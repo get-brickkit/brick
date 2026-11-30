@@ -63,8 +63,12 @@ How the page is put together:
 - `components/`: parts of the views (`request-log`, `request-drawer`,
   `waterfall`, `facet-panel`, `timeline-strip`, `time-range-picker`,
   `service-graph`, `log-row`, the API reference's `api-*`, and `docs/`).
-- `ui.ts`, `icons.ts`: the design system's view helpers (`Button`, `Badge`,
-  `Panel`, `Table`, `Metric`, ...) and `icon(h, lucideNode)`.
+- `ui.ts`, `icons.ts`: the design system's view helpers (`Badge`, `Panel`,
+  `Table`, `Metric`, ...) and `icon(h, lucideNode)`; `ui.ts` re-exports `sdk.ts`.
+- `sdk.ts`, `sdk-elements.ts`, `sdk-register.ts`: the base components on UI SDK's
+  web components (see Base components).
+- `markdown.ts`: OpenAPI descriptions as views (`marked` lexes, the tokens
+  become `h` elements; no HTML string is inserted).
 - `format.ts`, `graph.ts`, `filters.ts`, `history.ts`, `logs.ts`,
   `time-range.ts`, `request-report.ts`, `schedules.ts`, `api-operations.ts`,
   `docs-runtime.ts`, `docs-link.ts`, `docs-tree.ts`: pure modules with tests in
@@ -84,13 +88,57 @@ How the page is put together:
 
 ## Shared modules
 
-An extension (and the docs components) imports `effect`, `@effect/ui` and
-`@effect/ui-kit` by name. The page must hand it the dashboard's own copy, or the
-two would not share services, the router or the live state. So the build makes
-every public module of those packages an entry of its own (`effect--Schema.js`,
-`scripts/shared-modules.ts`) and lists them in `dashboard-dist/modules.json`;
-the shell's import map (`src/dev-dashboard-shell.ts`) points each specifier at
-its file, and the extension bundler (`bundleComponents`) leaves them external.
+An extension (and the docs components) imports `effect`, `@effect/ui`,
+`@effect/ui-kit`, `@ui-sdk/web` and `@ui-sdk/core` by name. The page must hand it
+the dashboard's own copy, or the two would not share services, the router or the
+live state, and a second copy of a UI SDK entry would define its custom elements
+again (`customElements.define` throws for a name that is taken). So the build
+makes every public module of those packages an entry of its own
+(`effect--Schema.js`, `ui-sdk--web--dialog.js`, `scripts/shared-modules.ts`) and
+lists them in `dashboard-dist/modules.json`; the shell's import map
+(`src/dev-dashboard-shell.ts`) points each specifier at its file, and the
+extension bundler (`bundleComponents`) leaves them external. For UI SDK that is
+every entry of its `exports` map except the manifest, the stylesheet and the test
+helpers (`test/dashboard-sdk.test.ts`).
+
+## Base components
+
+The base components are [UI SDK](https://ui-sdk.dev)'s web components
+(`@ui-sdk/web`, with `@ui-sdk/core`, both build-time devDependencies of
+`@brickkit/cli`: the dashboard ships built), used from Effect UI as custom
+elements.
+
+- `sdk-elements.ts`: each tag bound with `Html.customElement` (its properties and
+  events as Schemas), as functions of `h`: `UiSelect(h).prop("value", v).on(
+  "valuechange", ({ value }) => ...)`. It registers nothing, so a scene test can
+  import it. Every change event's `detail` has `value`, `reason`, `source` and
+  `event`; only `value` is declared. A property written from the view fires no
+  event (UI SDK's rule), so a Model that renders a value back never hears itself.
+- `sdk-register.ts`: imports the entries (`@ui-sdk/web/button`, ...) that define
+  the elements. `main.ts` imports it; the elements exist once per page.
+- `sdk.ts`: the styled parts and components: `Button` (`ui-button` around a
+  native `button`), `Input`, `Textarea`, `Select` (items as data), `Tabs` parts,
+  `Popover`, `Tooltip`, `Dialog`, `Drawer`, `Menu`, `Switch`, `Checkbox`,
+  `Toggle`/`ToggleGroup`, `SegmentedControl`, `ScrollArea`, `ToastRegion` and
+  `toast`. They keep the shadcn (`base-nova`) class strings, styled through the
+  elements' `data-*` state (`data-checked:`, `data-open:`, `data-selected:`,
+  `group-data-selected/tab:`) and the dashboard's tokens; the optional
+  `@ui-sdk/core/web.css` is not used. `styles.css` declares `@layer ui-sdk;`
+  first, so the few rules UI SDK injects lose to ours, and holds the toast stack.
+  `@brickkit/cli/dashboard` re-exports it all for extensions.
+
+Where each is used: `Button` and `Input` everywhere; `Select` for Try it's server,
+content type and code language; `Tabs` for the docs tabs and the request drawer's
+tabs; `Popover` for the custom time range; `SegmentedControl` for the ranges and
+sort orders; `ToggleGroup` for the log levels; `Checkbox` for the filter panel;
+`Drawer` for the sidebar on a narrow screen; `Tooltip` for the icon buttons and
+the collapsed rail; `ScrollArea` for the API and docs sidebars and the request
+drawer; `toast` for Restart app; `ui-waterfall` for the trace waterfall
+(`components/waterfall.ts`: spans nested into UI SDK's items, the dashboard's
+bars and colors as the row's parts). Not used by a built-in screen, but exported
+for extensions: `Dialog`, `Menu`, `Switch`, `Textarea`'s siblings, `Toggle` alone.
+The request drawer itself stays an `aside`: it is a column of the layout at wide
+widths, not a modal sheet, so a `ui-drawer` would change what it is.
 
 ## Design system
 
@@ -184,12 +232,20 @@ site's `:root` and `.dark`.
   `/api/openapi` (Fumadocs OpenAPI is React-only). `api-operations.ts` lists the
   operations by tag for the sidebar (`components/api-reference.ts`), and the open
   one is in the address, `#/apis/<document>/<method>/<path>`. The detail shows
-  parameters, request and response schemas with `$ref`s resolved, and curl and
-  fetch samples (`components/api-detail.ts`, `api-schema.ts`, `api-samples.ts`).
-  The view stays mounted once opened, with its scroll position kept. Try it goes
-  through the server's `/api/proxy?url=…`, which forwards only to the app, and
-  each response is followed by the app's trace of it (`components/api-trace.ts`,
-  matched by the response's `x-trace-id`).
+  parameters, request and response schemas with `$ref`s resolved, and their
+  descriptions as markdown (`markdown.ts`) (`components/api-detail.ts`,
+  `api-schema.ts`). The view stays mounted once opened, with its scroll position
+  kept. Try it (`components/api-playground.ts`) sends through the server's
+  `/api/proxy?url=…`, which forwards only to the app. Its request is shown as code
+  in JavaScript, cURL, Python, Go, Java, C# and Rust (`api-codegen.ts`, ported from
+  the Fumadocs generators the reference used before), from the same
+  `buildRequest` the Send button runs (`api-samples.ts`). What was typed is kept per
+  operation, and the chosen language for all (`api-drafts.ts`): in localStorage
+  under the old `brick-dashboard-openapi-` prefix, with a memory copy for when
+  storage is refused, so it survives switching operations and reloads. Each
+  response is followed by the app's trace of it (`components/api-trace.ts`, matched
+  by the response's `x-trace-id`), with its spans as the same waterfall as the
+  request drawer's.
 - **Docs:** the app's `documentation` folder, from `src/dev-docs.ts`. The server
   builds the page tree with fumadocs-core, compiles each page's MDX to a function
   body with Shiki highlighting, and watches the folder. The dashboard runs the
@@ -222,5 +278,5 @@ site's `:root` and `.dark`.
   `production: true`.
 - **Controls:** outline buttons, compact segmented toggles, and a `kbd` hint on
   the search button. Hover states stay quiet. The class strings are shadcn's
-  (`base-nova`), kept in `ui.ts`; behaviour (popovers, toggle groups) comes from
-  `@effect/ui-kit`'s headless components.
+  (`base-nova`), kept in `sdk.ts`; behaviour (popovers, selects, tabs, toggle
+  groups, tooltips) comes from UI SDK's web components.

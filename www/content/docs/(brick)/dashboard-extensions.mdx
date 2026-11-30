@@ -111,11 +111,17 @@ bun add -d effect@4.1.7 lucide \
   @effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@6679263b0b1ee6560c71656d39a2ae559b06a27c
 ```
 
+To use [UI SDK](https://ui-sdk.dev)'s web components directly (see [UI kit](#ui-kit)), add its two packages at the version the dashboard is built with. They are for your types and editor; the dashboard serves the copy it runs:
+
+```bash
+bun add -d @ui-sdk/web@0.1.0-beta.20 @ui-sdk/core@0.1.0-beta.20
+```
+
 Your tsconfig needs `strict` and `exactOptionalPropertyTypes` (Effect UI's types need both) and `"moduleResolution": "bundler"`. The Effect UI guide ships in the package as `node_modules/@effect/ui/AGENTS.md`; point your coding agent at it.
 
 ## How it loads
 
-The dashboard page publishes `effect`, `@effect/ui`, `@effect/ui-kit` (every public module of each) and its own UI kit through an import map. Brick bundles your module with those left as imports (Bun's bundler, or Vite's under Node), so there is one copy of Effect and Effect UI on the page: your components and the dashboard's share services, the router and the live state. Anything else your module imports, such as `lucide` icons or your own libraries, is bundled into it.
+The dashboard page publishes `effect`, `@effect/ui`, `@effect/ui-kit`, `@ui-sdk/web` and `@ui-sdk/core` (every public module of each) and its own UI kit through an import map. Brick bundles your module with those left as imports (Bun's bundler, or Vite's under Node), so there is one copy of Effect, Effect UI and UI SDK on the page: your components and the dashboard's share services, the router, the live state, and the web components (an element can only be defined once, so a bundled second copy would throw). Anything else your module imports, such as `lucide` icons or your own libraries, is bundled into it.
 
 `brick dev` watches the module's folder. When the bundle changes, it rebuilds and reloads the dashboard over its event stream. A build error shows at the top of the dashboard, and the dashboard keeps working without the extension.
 
@@ -345,11 +351,35 @@ A write tool is reachable by an agent that has read a log line with an injected 
 `@brickkit/cli/dashboard` also exports the dashboard's view helpers, so pages match it. Each takes the `h` of your view and returns a builder you chain `.class(...)`, `.on(...)` and `.children(...)` on:
 
 - `Panel(h)` with `PanelTitle(h, title)`, `Metric(h, { label, value, note?, spark?, icon? })`, `SparkBars(h, values)`, `PageHeader(h, { title, description?, actions? })`, `Empty(h, title, hint?)`
-- `Button(h, { variant?, size? })`, `buttonClass(variant, size)` for a link that looks like one, `Badge(h, variant?)`, `Card(h)` with its parts, `Kbd(h)`, `Separator(h)`, `Input(h)`
+- `Badge(h, variant?)`, `Card(h)` with its parts, `Kbd(h)`, `Separator(h)`
 - `Table(h)`, `TableHeader`, `TableBody`, `TableRow`, `TableHead`, `TableCell`
 - `icon(h, node, className?)`, to draw a lucide icon
 
-For behaviour (dialogs, popovers, selects, tabs, virtual lists) use the headless components of `@effect/ui-kit` and style them with the same classes.
+The interactive ones are built on [UI SDK](https://ui-sdk.dev)'s web components (`@ui-sdk/web`), which bring the focus handling, keyboard use, ARIA and positioning, and are styled with the dashboard's tokens:
+
+- `Button(h, { variant?, size? })` (`buttonClass(variant, size)` for a link that looks like one), `Input(h)`, `Textarea(h)`. What you chain lands on the native `button`, `input` or `textarea` inside the `ui-*` wrapper.
+- `Select(h, { label, value, items, onChange, placeholder?, size? })`, for a list of options. For groups, search or icons, compose `UiSelect` and the `ui-select-*` parts as UI SDK documents.
+- `Tabs(h)`, `TabsList(h)`, `TabsTab(h)` (a wrapper of a native button; style the button with `TABS_TAB_BUTTON`), `TabsPanel(h)`.
+- `Popover(h)`, `PopoverTrigger`, `PopoverContent`, `PopoverTitle`, `PopoverDescription`, `PopoverClose`; `Tooltip(h, label, trigger, { side? })`; `Dialog(h)` with `DialogTrigger`, `DialogBackdrop`, `DialogContent`, `DialogTitle`, `DialogDescription`, `DialogClose`; `Drawer(h)` with the same parts (`side="start" | "end" | "top" | "bottom"`); `Menu(h)` with `MenuTrigger`, `MenuContent`, `MenuItem`, `MenuGroup`, `MenuGroupLabel`, `MenuSeparator`, `MenuShortcut`.
+- `Switch(h)`, `Checkbox(h, check)`, `Toggle(h, value?)` in a `ToggleGroup(h)`, `SegmentedControl(h)` with `SegmentedControlItem(h)`, `ScrollArea(h, { class?, horizontal? })`.
+- `toast("Saved")`, `toast.error(...)`, and the rest of UI SDK's `toast`: the dashboard's shell has the `ToastRegion` they appear in.
+
+Every `Ui*` element is also exported bound for Effect UI (`UiSwitch`, `UiSelectContent`, ...: a tag, its properties and its events, made with `Html.customElement`), so a part the helpers do not cover is bound the same way: `UiSwitch(h).prop("checked", on).on("checkedchange", ({ value }) => ...)`. A popup is controlled with its `open` property and `openchange` event; a value with `value` and `valuechange`. UI SDK's docs list each element's attributes, events and `data-*` state hooks, which Tailwind styles as `data-checked:`, `data-open:` and `group-data-selected/tab:`.
+
+```ts
+import { Button, Popover, PopoverContent, PopoverTrigger } from "@brickkit/cli/dashboard";
+
+view: (h, model) =>
+  Popover(h)
+    .prop("open", model.open)
+    .on("openchange", ({ value }) => Message.ChangedOpen({ open: value }))
+    .children(
+      PopoverTrigger(h).children(Button(h, { variant: "outline" }).children("Filters")),
+      PopoverContent(h).children("..."),
+    ),
+```
+
+Import more elements straight from `@ui-sdk/web/<component>` (for example `import "@ui-sdk/web/slider"` to define a slider); the page's import map serves the dashboard's copy, and the dashboard already defines the elements above. Only elements the page has imported are defined, so import any other one before you use it. The headless components of `@effect/ui-kit` are still shared, if you prefer them.
 
 For your own classes, Brick compiles your module's Tailwind classes against the dashboard's tokens, so `bg-primary`, `text-muted-foreground` and the rest match. Write class strings as literals in your `.ts` files. This needs `tailwindcss` (v4) installed in your project. Without it, the helpers are still styled, and Brick says once that your own classes are not compiled.
 
