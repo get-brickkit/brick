@@ -125,7 +125,7 @@ it("shares one connection per app, closed when it stops", async () => {
 it("fails with a typed error naming the package when a driver is not installed", async () => {
   // A fresh process: in this one another test may have loaded the driver already.
   const child = Bun.spawn(
-    ["bun", `${import.meta.dir}/fixtures/missing-driver.ts`],
+    [process.execPath, `${import.meta.dir}/fixtures/missing-driver.ts`],
     {
       stdout: "pipe",
       stderr: "pipe",
