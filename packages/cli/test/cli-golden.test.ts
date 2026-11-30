@@ -109,6 +109,17 @@ const CASES: string[][] = [
   ["--config", "nope.ts", "info", entry],
   ["info", entry, "--config", "nope.ts"],
   ["schedules", entry, "--run"],
+  ["db"],
+  ["db", "help"],
+  ["db", "help", "push"],
+  ["-v"],
+  ["dev", "--wat", "--help"],
+  ["dev", "--help", "--wat"],
+  ["start", entry, "--dashboard-extension"],
+  ["gen", "client", entry, "extra"],
+  ["gen", "openapi", entry, "--output", "x.json", "more"],
+  ["--config", "nope.ts", "--help"],
+  ["info", "--config", "nope.ts", "-h"],
 ];
 
 const label = (args: string[]) => args.join(" ") || "(none)";
