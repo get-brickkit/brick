@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
@@ -6,6 +7,7 @@ import {
   brick,
   defineDatabase,
   defineService,
+  hmacSignature,
   recordWebhook,
   spanStore,
   telemetryLayer,
@@ -400,6 +402,55 @@ describe("schedule runs", () => {
       "brick.webhook": "stripe",
       "brick.webhook.event_id": "evt_1",
       "brick.webhook.outcome": "accepted",
+    });
+  });
+});
+
+describe("webhook deliveries", () => {
+  const body = JSON.stringify({ id: "1" });
+  const signature = (text: string) =>
+    `sha256=${createHmac("sha256", "s").update(text).digest("hex")}`;
+  const hooks = () => {
+    const service = defineService("hooks");
+    service.webhook({
+      name: "stripe",
+      verify: hmacSignature({
+        secret: "s",
+        header: "x-signature",
+        prefix: "sha256=",
+      }),
+      input: Schema.Struct({ id: Schema.String }),
+      replay: false,
+      execute: () => Effect.void,
+    });
+    return track(
+      brick({ services: [service], requestLogging: false, telemetry: true }),
+    );
+  };
+  const deliver = (app: ReturnType<typeof hooks>, signed: boolean) =>
+    app.handle(
+      new Request("http://localhost/api/hooks/stripe", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-signature": signed ? signature(body) : "sha256=bad",
+        },
+        body,
+      }),
+    );
+
+  it("note the webhook and what became of the delivery on the request span", async () => {
+    const app = hooks();
+    expect((await deliver(app, true)).status).toBe(200);
+    expect(spanNamed("POST /api/hooks/stripe").attributes).toMatchObject({
+      "brick.webhook": "stripe",
+      "brick.webhook.outcome": "processed",
+    });
+    spanStore.clear();
+    expect((await deliver(app, false)).status).toBe(401);
+    expect(spanNamed("POST /api/hooks/stripe").attributes).toMatchObject({
+      "brick.webhook": "stripe",
+      "brick.webhook.outcome": "refused",
     });
   });
 });

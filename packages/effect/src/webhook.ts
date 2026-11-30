@@ -17,6 +17,7 @@ import {
 import { defaultLogger, type CallContext } from "./context";
 import { BrickError, normalizeFailures } from "./errors";
 import { requireStorage, storageKey } from "./storage";
+import { recordWebhook } from "./telemetry";
 import type { AuditOptions } from "./audit";
 import { isObjectSchema } from "./routes";
 import type { RateLimits } from "./rate-limit";
@@ -105,6 +106,12 @@ const eventIdFrom = (value: unknown): string | undefined =>
     : typeof value === "string" && value
       ? value
       : undefined;
+
+/** What `recordWebhook` says of a delivery: set as the delivery moves on, so a refusal says where it stopped. */
+interface Delivery {
+  outcome: string;
+  eventId: string | undefined;
+}
 
 const refuse = (code: string, message: string, status: number) =>
   new BrickError({ code, message, status });
@@ -274,10 +281,12 @@ export function createWebhook(
     request: Request,
     given: string | undefined,
     callContext: CallContext,
+    delivery: Delivery,
   ): Stage => ({
     name: "replay",
     run: (call, next) =>
       Effect.gen(function* () {
+        delivery.outcome = "failed";
         const eventId =
           given ??
           eventIdFrom(
@@ -290,17 +299,20 @@ export function createWebhook(
               }) ?? Effect.succeed(undefined)
             ),
           );
+        delivery.eventId = eventId;
         if (ttlMs === undefined) return yield* next({ ...call, eventId });
         const storage = yield* requireStorage(
           host,
           `Webhook '${name}' of service "${host.name}", which remembers the events it has handled,`,
         );
-        if (!eventId)
+        if (!eventId) {
+          delivery.outcome = "no_event_id";
           return yield* refuse(
             "BAD_REQUEST",
             "The delivery has no event id",
             400,
           );
+        }
         const key = storageKey("webhook", [host.name, name, eventId]);
         const mine = `pending:${crypto.randomUUID()}`;
         const release = storage.compareAndDelete(key, mine).pipe(Effect.ignore);
@@ -310,25 +322,32 @@ export function createWebhook(
             Effect.catchTag("StorageUnavailableError", (cause) =>
               Effect.andThen(
                 release,
-                Effect.fail(
-                  new BrickError({
-                    code: "SERVICE_UNAVAILABLE",
-                    message: "Webhook storage is unavailable; retry later",
-                    status: 503,
-                    details: cause.message,
-                  }),
-                ),
+                Effect.suspend(() => {
+                  delivery.outcome = "unavailable";
+                  return Effect.fail(
+                    new BrickError({
+                      code: "SERVICE_UNAVAILABLE",
+                      message: "Webhook storage is unavailable; retry later",
+                      status: 503,
+                      details: cause.message,
+                    }),
+                  );
+                }),
               ),
             ),
           );
-        if (!claimed.stored)
-          return claimed.value === HANDLED
-            ? { duplicate: true }
-            : yield* refuse(
-                "CONFLICT",
-                "Another delivery of this event is being handled; retry later",
-                409,
-              );
+        if (!claimed.stored) {
+          if (claimed.value === HANDLED) {
+            delivery.outcome = "duplicate";
+            return { duplicate: true };
+          }
+          delivery.outcome = "in_flight";
+          return yield* refuse(
+            "CONFLICT",
+            "Another delivery of this event is being handled; retry later",
+            409,
+          );
+        }
         const result = yield* next({ ...call, eventId }).pipe(
           Effect.onError(() => release),
         );
@@ -351,17 +370,20 @@ export function createWebhook(
       }),
   });
 
-  const deliver = (request: Request, callContext: CallContext) =>
-    Effect.gen(function* () {
+  const deliver = (request: Request, callContext: CallContext) => {
+    const delivery: Delivery = { outcome: "failed", eventId: undefined };
+    return Effect.gen(function* () {
       const rawBody = yield* Effect.promise(() =>
         readBody(request, maxBodyBytes),
       );
-      if (!rawBody)
+      if (!rawBody) {
+        delivery.outcome = "too_large";
         return yield* refuse(
           "PAYLOAD_TOO_LARGE",
           `Request body exceeds ${maxBodyBytes} bytes`,
           413,
         );
+      }
       const verdict = yield* verified(
         {
           rawBody,
@@ -374,17 +396,21 @@ export function createWebhook(
       const given = eventIdFrom(
         typeof verdict === "object" ? verdict.eventId : undefined,
       );
-      if (verdict !== true && !given)
+      if (verdict !== true && !given) {
+        delivery.outcome = "refused";
         return yield* refuse(
           "UNAUTHORIZED",
           "Webhook verification failed",
           401,
         );
+      }
+      delivery.eventId = given;
+      delivery.outcome = "invalid";
       const { input, wire } = yield* payloadOf(name, request, rawBody);
       const result = yield* runStages(
         [
           ...beforeClaim,
-          claim(request, given, callContext),
+          claim(request, given, callContext, delivery),
           {
             name: "context",
             run: (call, next) =>
@@ -402,13 +428,24 @@ export function createWebhook(
           wire,
         },
       );
+      if (delivery.outcome === "failed")
+        delivery.outcome =
+          result instanceof Response && result.status >= 400
+            ? "failed"
+            : "processed";
       return result === undefined ? { ok: true } : result;
     }).pipe(
       normalizeFailures({
         logger: callContext.logger ?? defaultLogger,
         requestId: callContext.requestId,
       }),
+      Effect.ensuring(
+        Effect.suspend(() =>
+          recordWebhook(name, delivery.eventId, delivery.outcome),
+        ),
+      ),
     );
+  };
 
   return {
     ...base,

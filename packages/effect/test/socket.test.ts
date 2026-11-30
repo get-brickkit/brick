@@ -5,7 +5,13 @@ import {
   type BrickClientSocket,
 } from "@brickkit/core/client";
 import { Context, Effect, Layer, Schema } from "effect";
-import { BrickError, brick, defineService, type Service } from "../src";
+import {
+  BrickError,
+  brick,
+  defineService,
+  runInTransaction,
+  type Service,
+} from "../src";
 import { track } from "./helpers";
 import {
   chatContract,
@@ -1026,4 +1032,49 @@ it("refuses a replayed emit that its room and sequence would push past the frame
       run(live.emit(room, "message", fitting(room) + "a")),
     ).rejects.toThrow("too large");
   }
+});
+
+it("emits { after: tx } when the transaction commits, and drops it when it rolls back", async () => {
+  const sent: unknown[] = [];
+  const service = defineService("chat");
+  const live = service.socket({
+    name: "live",
+    input: {},
+    output: { message: Schema.String },
+    handlers: {},
+  });
+  track(
+    brick({
+      services: [service],
+      requestLogging: false,
+      sockets: {
+        broker: {
+          publish: (message) => void sent.push(message),
+          subscribe: () => () => {},
+        },
+      },
+    }),
+  );
+  const db = {
+    transaction: (fn: (tx: object) => Effect.Effect<unknown>) => fn({}),
+  };
+  await run(
+    runInTransaction(db, (tx) =>
+      Effect.gen(function* () {
+        yield* live.emit("doc:1", "message", "committed", { after: tx });
+        expect(sent).toHaveLength(0);
+      }),
+    ),
+  );
+  expect(sent).toHaveLength(1);
+  await run(
+    Effect.flip(
+      runInTransaction(db, (tx) =>
+        live
+          .emit("doc:1", "message", "rolled back", { after: tx })
+          .pipe(Effect.andThen(Effect.fail("boom"))),
+      ),
+    ),
+  );
+  expect(sent).toHaveLength(1);
 });

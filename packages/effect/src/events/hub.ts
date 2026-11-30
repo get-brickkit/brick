@@ -13,6 +13,7 @@ import {
   type OutboxCounts,
 } from "./dispatcher";
 import { newEventId } from "./id";
+import { traceScheduleRun } from "../telemetry";
 import { validateListener } from "./listener";
 import {
   isOutboxTable,
@@ -177,6 +178,7 @@ const NO_OUTBOX =
 export function createEvents(
   options: EventsOptions,
   services: readonly AnyService[],
+  telemetry = false,
 ) {
   const byName = new Map<string, EventListener>();
   for (const listener of options.listeners ?? []) {
@@ -297,10 +299,12 @@ export function createEvents(
           db,
           table: scheduleSource.table,
           schedules,
-          runner: (schedule, run) =>
-            Effect.suspend(() => schedule.run(run)).pipe(
+          runner: (schedule, run) => {
+            const ran = Effect.suspend(() => schedule.run(run)).pipe(
               Effect.provideContext(context),
-            ),
+            );
+            return telemetry ? traceScheduleRun(run, ran) : ran;
+          },
           options: {
             timer: settings.timer ?? true,
             intervalMs: settings.intervalMs ?? 1_000,

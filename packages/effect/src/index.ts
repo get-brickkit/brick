@@ -91,6 +91,8 @@ export {
   type SocketBroker,
   type SocketBrokerMessage,
   type SocketConfig,
+  type SocketEmitArgs,
+  type SocketEmitOptions,
   type SocketEventArgs,
   type SocketPayloads,
   type SocketReplay,

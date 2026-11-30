@@ -338,7 +338,8 @@ export function brick(options: BrickOptions): BrickApp {
   const base: Layer.Layer<never, any, never> = layers.length
     ? Layer.mergeAll(...(layers as [Layer.Layer<never, any, never>]))
     : Layer.empty;
-  const events = options.events && createEvents(options.events, services);
+  const events =
+    options.events && createEvents(options.events, services, telemetry);
   const definition = Object.freeze({
     services: Object.freeze([...services]),
     prefix,

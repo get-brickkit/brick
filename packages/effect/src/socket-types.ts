@@ -10,6 +10,19 @@ export type SocketEventArgs<Events> = {
   [K in keyof Events & string]: [event: K, payload: Events[K]];
 }[keyof Events & string];
 
+/** What an `emit` takes beside the event and its payload. */
+export interface SocketEmitOptions {
+  /** The `tx` of a `runInTransaction`: the emit is sent when that transaction commits, and dropped when it rolls back. Outside one it is sent at once. */
+  readonly after?: unknown;
+}
+export type SocketEmitArgs<Events> = {
+  [K in keyof Events & string]: [
+    event: K,
+    payload: Events[K],
+    options?: SocketEmitOptions,
+  ];
+}[keyof Events & string];
+
 /** What a handler sends through. Each call is an Effect that does nothing until it runs. */
 export interface BrickSocketSender<Events> {
   /** Locally accepts a message. Does not acknowledge remote delivery. An invalid payload or a closed socket is a defect. */
@@ -92,7 +105,7 @@ export interface BrickSocketHandle<Output> {
   /** Validates and serializes once, then sends to every connection in the rooms. At most once, unacknowledged. An invalid room or payload is a defect. */
   emit(
     rooms: string | readonly string[],
-    ...args: SocketEventArgs<Output>
+    ...args: SocketEmitArgs<Output>
   ): Effect.Effect<void>;
   /** Removes connections from a room; `also` limits it to connections also in that room. */
   kick(

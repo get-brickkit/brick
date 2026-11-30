@@ -1,6 +1,7 @@
 import { Data, Effect } from "effect";
 import { errorHelpers } from "./action";
 import { kebabCase } from "./routes";
+import { onTransactionCommit } from "./events/transaction";
 import { socketCodecs } from "./socket-schema";
 import {
   SOCKET_MAX_BYTES,
@@ -184,7 +185,7 @@ export function defineServiceSocket<
     });
   const handle: BrickSocketHandle<any> = {
     name: config.name,
-    emit: (rooms, event, payload) =>
+    emit: (rooms, event, payload, options) =>
       Effect.gen(function* () {
         const unique = [
           ...new Set(typeof rooms === "string" ? [rooms] : rooms),
@@ -200,7 +201,10 @@ export function defineServiceSocket<
           )
         )
           return yield* Effect.die(new Error("Socket output too large"));
-        yield* publish(topics.map((topic) => ({ type: "emit", topic, frame })));
+        const send = publish(
+          topics.map((topic) => ({ type: "emit", topic, frame })),
+        );
+        yield* options?.after === undefined ? send : onTransactionCommit(send);
       }),
     kick: (room, options = {}) =>
       Effect.suspend(() =>

@@ -14,6 +14,8 @@ import {
   defineService,
   DuplicateNameError,
   scheduleTable,
+  spanStore,
+  telemetryLayer,
   type ScheduleConfig,
   type ScheduleRun,
 } from "../src";
@@ -37,7 +39,7 @@ const at = (iso: string) => {
 const table = scheduleTable("sqlite");
 
 /** The schedules of an app over a database of their own, built the way `brick` builds them. */
-async function setup(configs: ScheduleConfig[]) {
+async function setup(configs: ScheduleConfig[], telemetry = false) {
   const database = defineDatabase({
     tables: { schedules: table },
     sqlite: ":memory:",
@@ -52,11 +54,18 @@ async function setup(configs: ScheduleConfig[]) {
       dispatch: { timer: false },
     },
     [service],
+    telemetry,
   );
   const runtime = disposeAfter(
     ManagedRuntime.make(
       events.layer.pipe(
-        Layer.provideMerge(Layer.merge(database.layer, migrate)),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            database.layer,
+            migrate,
+            ...(telemetry ? [telemetryLayer] : []),
+          ),
+        ),
       ),
     ),
   );
@@ -455,6 +464,22 @@ describe("schedules", () => {
       ["succeeded", "manual", "2026-01-02T00:05:00.000Z", 1],
       ["failed", "schedule", "2026-01-02T00:00:00.000Z", 1],
     ]);
+  });
+
+  it("traces a run as a root span when telemetry is on", async () => {
+    spanStore.clear();
+    const traced = await setup(
+      [{ name: "report", every: "1h", run: () => Effect.void }],
+      true,
+    );
+    await traced.schedules.drain();
+    const span = spanStore.spans().find((s) => s.name === "schedule report");
+    expect(span?.parentSpanId).toBeUndefined();
+    expect(span?.attributes).toMatchObject({
+      "brick.schedule": "report",
+      "brick.schedule.trigger": "schedule",
+      "brick.schedule.outcome": "succeeded",
+    });
   });
 
   it("moves to a changed cron time even when the old code finished the last run", async () => {
