@@ -115,7 +115,7 @@ export function groupOperations(document: Record<string, unknown>): ApiGroup[] {
 }
 
 /** A name for each document in the address bar; they must all differ. */
-export function documentSlugs(documents: ApiDocument[]): string[] {
+export function documentSlugs(documents: ReadonlyArray<ApiDocument>): string[] {
   const taken = new Set<string>();
   return documents.map((item, index) => {
     const base =
@@ -130,9 +130,28 @@ export function documentSlugs(documents: ApiDocument[]): string[] {
   });
 }
 
-/** The documents to list. Their servers point at the app being shown. */
+const entriesOf = new WeakMap<
+  ReadonlyArray<ApiDocument>,
+  Map<string | undefined, ApiEntry[]>
+>();
+
+/**
+ * The documents to list. Their servers point at the app being shown. The same
+ * documents give the same entries, so what the page works out from one
+ * document (`operationDetail`) is kept between draws.
+ */
 export function apiEntries(
-  documents: ApiDocument[],
+  documents: ReadonlyArray<ApiDocument>,
+  appUrl: string | undefined,
+): ApiEntry[] {
+  let kept = entriesOf.get(documents);
+  if (!kept) entriesOf.set(documents, (kept = new Map()));
+  if (!kept.has(appUrl)) kept.set(appUrl, buildEntries(documents, appUrl));
+  return kept.get(appUrl)!;
+}
+
+function buildEntries(
+  documents: ReadonlyArray<ApiDocument>,
   appUrl: string | undefined,
 ): ApiEntry[] {
   const slugs = documentSlugs(documents);

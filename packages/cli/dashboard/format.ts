@@ -42,12 +42,13 @@ export function formatClock(ms: number): string {
 }
 
 /** Month and day with the time, for requests that are days or weeks old. */
-export function formatDateTime(ms: number): string {
+export function formatDateTime(ms: number, withSeconds = false): string {
   return new Date(ms).toLocaleString([], {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    ...(withSeconds ? { second: "2-digit" as const } : {}),
     hour12: false,
   });
 }
@@ -112,7 +113,12 @@ export interface TraceBreakdown {
   fetches: SpanTotals;
   /** The first exception recorded on a span, with where it came from. */
   exception:
-    | { message?: string; stack?: string; code?: string; span: string }
+    | {
+        message?: string | undefined;
+        stack?: string | undefined;
+        code?: string | undefined;
+        span: string;
+      }
     | undefined;
 }
 

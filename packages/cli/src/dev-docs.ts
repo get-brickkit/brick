@@ -29,7 +29,8 @@ import {
  * Developer documentation for the dashboard's Docs tab. The folder follows
  * Fumadocs' layout (frontmatter, meta.json, folder groups), and fumadocs-core
  * builds the page tree and search. MDX is compiled here and run in the browser
- * with the dashboard's components plus the project's own.
+ * against a small element-tree runtime, then drawn by Effect UI with the
+ * dashboard's components plus the project's own (view functions).
  *
  * fumadocs-core and @mdx-js/mdx are optional peers, loaded only when an app
  * sets `documentation`, so projects without docs do not install them.
@@ -414,6 +415,14 @@ export class DevDocs {
         {
           outputFormat: "function-body",
           development: false,
+          // The page runs this against its own tiny JSX runtime (`jsx`, `jsxs`,
+          // `Fragment`, taken from the function's first argument), which builds
+          // a plain element tree for Effect UI to draw. HTML names and CSS
+          // property names (`class`, `--shiki-light`) are what it wants, not
+          // React's (`className`, camelCase).
+          jsxRuntime: "automatic",
+          elementAttributeNameCase: "html",
+          stylePropertyNameCase: "css",
           remarkPlugins: [
             plugins.remarkGfm,
             plugins.remarkHeading,

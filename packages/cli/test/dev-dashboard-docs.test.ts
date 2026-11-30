@@ -126,10 +126,10 @@ describe("dashboard docs routes", () => {
 
   it("serves the project's components bundle, and says when there is none", async () => {
     const { base, stop } = await setup(
-      { dir: "./docs", components: "./docs/components.tsx" },
+      { dir: "./docs", components: "./docs/components.ts" },
       {
-        "docs/components.tsx":
-          "export const Badge = () => <b>badge</b>;\nexport const components = { Badge };\n",
+        "docs/components.ts":
+          'export const Badge = (h: any) => h.b.children("badge");\nexport const components = { Badge };\n',
       },
     );
     try {
@@ -156,8 +156,8 @@ describe("dashboard docs routes", () => {
 
   it("explains a components module that does not build", async () => {
     const { base, stop } = await setup(
-      { dir: "./docs", components: "./docs/components.tsx" },
-      { "docs/components.tsx": "export const x = ;\n" },
+      { dir: "./docs", components: "./docs/components.ts" },
+      { "docs/components.ts": "export const x = ;\n" },
     );
     try {
       const response = await fetch(`${base}/api/docs/components.js`);

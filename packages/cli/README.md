@@ -87,11 +87,13 @@ brick dev src/app.ts --history-days 0         # live requests only, nothing on d
 brick dev src/app.ts --no-dashboard           # API only
 ```
 
-The dashboard is a React app in `packages/cli/dashboard`, styled with Tailwind
-and shadcn components. `bun run --filter @brickkit/cli build` bundles it into
-`dashboard-dist`, which the package ships (about 2 MB, most of it the API
-reference, which loads only when the APIs tab opens). See
-`packages/cli/dashboard/README.md`.
+The dashboard is an Effect UI app in `packages/cli/dashboard`, styled with
+Tailwind. `bun run --filter @brickkit/cli build` bundles it into
+`dashboard-dist`, which the package ships, so an app needs no Effect UI to run
+it. An app with a dashboard extension or docs components writes against
+`@brickkit/cli/dashboard` and adds `@effect/ui` and `effect` as devDependencies
+for their types (`@effect/ui` is not on npm yet; the extensions example pins it).
+See `packages/cli/dashboard/README.md`.
 
 The Overview tab draws the app as a graph of clients, services, and databases,
 with each service's actions and tools and each database's name, engine, and
@@ -101,11 +103,11 @@ services with their databases and resources. SQL statements appear as child
 spans under the action that ran them, with the statement text on hover. Spans
 are colored by type: request, action, service call, and SQL.
 
-The APIs tab renders the app's OpenAPI documents with Fumadocs OpenAPI, in the
-dashboard's colors, so the app serves no reference page of its own. A sidebar
+The APIs tab renders the app's OpenAPI documents with the dashboard's own
+renderer, in its colors, so the app serves no reference page of its own. A sidebar
 lists each document's operations by tag, with a filter; the open one shows its
 parameters, responses, and example requests, which default to JavaScript
-`fetch`. Try in Playground sends the call to the app through the dashboard (the
+`fetch`. Try it sends the call to the app through the dashboard (the
 app is another origin), so the call also appears in the Requests tab, and the
 response comes with the app's trace of it (when `telemetry` is on): the error, its stack trace when the
 app threw one, and the spans. The dashboard forwards only to the app it shows.
@@ -133,7 +135,7 @@ pages. Both are optional peers, loaded only when `documentation` is set; without
 them the tab says what to install (`bun add -d fumadocs-core @mdx-js/mdx`).
 Saving a file updates the tab. Pages can use Fumadocs' components without
 importing them (Callout, Cards, Tabs, Steps, Accordions, Files, TypeTable,
-InlineTOC, Banner), and `components` names a module of your own React components
+InlineTOC, Banner), and `components` names a module of your own Effect UI view functions
 to add, which the dashboard bundles. Links between pages and local images work as
 they do on a docs site. See `packages/cli/dashboard/README.md`.
 

@@ -3,7 +3,7 @@ import { brick, definePlugin, defineService } from "@brickkit/core";
 // A plugin whose dashboard extension does not build.
 const broken = definePlugin({
   name: "@acme/brick-broken",
-  dashboard: "./plugin-dashboard/broken.tsx",
+  dashboard: "./plugin-dashboard/broken.ts",
   app: () => {},
 });
 export default brick({

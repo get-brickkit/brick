@@ -1,4 +1,4 @@
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, readFileSync, watch, type FSWatcher } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -6,14 +6,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { ConfigError } from "./config";
 import {
   ASSETS,
-  SHARED_MODULES,
+  SHARED_MODULES_FILE,
   type ExtensionPart,
 } from "./dashboard-protocol";
 
 /*
  * The dashboard's extension: one module of the project's own, built with the
- * dashboard's React and UI kit left external (the page's import map hands it
- * the dashboard's copies), and its Tailwind classes compiled against the
+ * dashboard's Effect, Effect UI and UI kit left external (the page's import map
+ * hands it the dashboard's copies), and its Tailwind classes compiled against the
  * dashboard's theme.css. Plus the theme, which needs no code at all.
  */
 
@@ -131,10 +131,29 @@ export function themeCss(theme: DashboardTheme | undefined): string {
   return rules.length ? `${rules.join("\n")}\n` : "";
 }
 
-const SHARED = SHARED_MODULES.map((module) => module.specifier);
+/**
+ * The modules the page hands to the project's own code, by specifier, with
+ * the file in the dashboard build that serves each (`modules.json`, written by
+ * `scripts/build-dashboard.ts`). Empty when the dashboard is not built; a build
+ * without its `modules.json` is a broken one, and says so.
+ */
+export function sharedModules(
+  directory = assetsDirectory(),
+): Record<string, string> {
+  if (!directory) return {};
+  const file = join(directory, SHARED_MODULES_FILE);
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
+  } catch (error) {
+    throw new Error(
+      `Brick: the dashboard build has no usable ${file} (${error instanceof Error ? error.message : String(error)}). Reinstall @brickkit/cli, or rebuild it in the repo.`,
+    );
+  }
+}
 
-/** Bundle a module of React components for the dashboard to import (an extension, or the docs' components), with its shared modules left to the page. */
+/** Bundle a module of Effect UI components for the dashboard to import (an extension, or the docs' components), with its shared modules left to the page. */
 export async function bundleComponents(entry: string): Promise<string> {
+  const SHARED = Object.keys(sharedModules());
   if (typeof Bun !== "undefined") {
     const result = await Bun.build({
       entrypoints: [entry],
@@ -162,8 +181,6 @@ export async function bundleComponents(entry: string): Promise<string> {
     configFile: false,
     logLevel: "silent",
     root: dirname(entry),
-    oxc: { jsx: { runtime: "automatic" } },
-    esbuild: { jsx: "automatic" },
     define: { "process.env.NODE_ENV": '"development"' },
     build: {
       write: false,
@@ -182,7 +199,7 @@ export async function bundleComponents(entry: string): Promise<string> {
   throw new Error("Brick: the dashboard module produced no output.");
 }
 
-/** The built React app, next to `src/` in the repo and next to `dist/` when published. */
+/** The built dashboard app, next to `src/` in the repo and next to `dist/` when published. */
 export function assetsDirectory(): string | undefined {
   for (const relative of ["../dashboard-dist/", "../../dashboard-dist/"]) {
     const directory = fileURLToPath(new URL(relative, import.meta.url));

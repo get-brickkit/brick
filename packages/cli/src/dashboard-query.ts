@@ -52,8 +52,8 @@ export const OUTCOMES: readonly Outcome[] = ["ok", "client", "server"];
 export interface HistoryQuery extends RowFilters {
   from: number;
   to: number;
-  limit?: number;
-  offset?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
 }
 
 /** A history query as the query string the history API takes. */
@@ -111,15 +111,15 @@ export function decodeHistoryQuery(
 
 /** A filter groups its values with OR; separate filters combine with AND. */
 export interface RowFilters {
-  endpoints?: string[];
-  methods?: string[];
-  services?: string[];
-  outcomes?: Outcome[];
+  endpoints?: string[] | undefined;
+  methods?: string[] | undefined;
+  services?: string[] | undefined;
+  outcomes?: Outcome[] | undefined;
   /** Only requests at least this slow, in milliseconds. */
-  minMs?: number;
+  minMs?: number | undefined;
   /** Matches the endpoint, path, span name, action or failure message. */
-  query?: string;
-  sort?: "recent" | "slowest";
+  query?: string | undefined;
+  sort?: "recent" | "slowest" | undefined;
 }
 
 export type Facet = keyof HistoryFacets;

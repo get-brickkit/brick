@@ -17,6 +17,9 @@
     "@brickkit/cli": "workspace:*"
   },
   "devDependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@6679263b0b1ee6560c71656d39a2ae559b06a27c",
+    "effect": "4.1.7",
     "oxfmt": "^0.78.0",
     "oxlint": "^1.93.0"
   }

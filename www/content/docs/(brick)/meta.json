@@ -41,6 +41,7 @@
     "testing",
     "openapi",
     "dashboard-extensions",
+    "migrate-dashboard-extension",
     "type-inference",
     "database"
   ]

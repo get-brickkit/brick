@@ -12,7 +12,7 @@
 - adds a `pageComment` resource with CRUD routes under
   `/api/pages/page-comment`, attached as `page.comments`;
 - declares `comments.added` in the host's event catalog;
-- ships a dashboard extension (`dashboard.tsx`) that `brick dev` merges with
+- ships a dashboard extension (`dashboard.ts`, Effect UI) that `brick dev` merges with
   the app's own.
 
 Run `bun run --cwd examples/extensions demo` to exercise the compiled HTTP

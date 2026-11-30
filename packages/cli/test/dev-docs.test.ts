@@ -155,6 +155,11 @@ describe("DevDocs", () => {
       // Shiki's output for both themes travels with the page.
       expect(page!.code).toContain("--shiki-light");
       expect(page!.code).toContain("--shiki-dark");
+      // The page runs it against its own JSX runtime: HTML attribute names and CSS property names, not React's.
+      expect(page!.code).toContain('class: "shiki');
+      expect(page!.code).toContain("tabindex");
+      expect(page!.code).not.toContain("className");
+      expect(page!.code).not.toContain("tabIndex");
       // Links to other pages are dashboard routes; images come from the folder.
       expect(page!.code).toContain("#/docs/guide/deploy");
       expect(page!.code).toContain('"#/docs"');
@@ -324,28 +329,27 @@ describe("openDocs", () => {
 });
 
 describe("components", () => {
-  it("bundles the project's components, leaving React to the dashboard", async () => {
+  it("bundles the project's components, leaving Effect UI to the dashboard", async () => {
     const root = await project({
       "docs/index.mdx": "# Hi\n",
-      "docs/components.tsx": `import { useState } from "react";
+      "docs/components.ts": `import type { DocsComponent } from "@brickkit/cli/dashboard";
+import { Badge } from "@brickkit/cli/dashboard";
 import { shout } from "./shout";
-export const Counter = () => {
-  const [count] = useState(0);
-  return <b>{shout("count")}{count}</b>;
-};
+export const Counter: DocsComponent<{ count?: number }> = (h, props) =>
+  Badge(h).children(shout("count"), String(props.count ?? 0));
 export default { Counter };
 `,
       "docs/shout.ts":
         "export const shout = (text: string) => text.toUpperCase();\n",
     });
-    const docs = await ready(root, { components: "./docs/components.tsx" });
+    const docs = await ready(root, { components: "./docs/components.ts" });
     try {
       expect(docs.info().components).toBe(true);
       const code = (await docs.components())!;
-      // Imported modules are inlined; React is imported by name for the import map.
+      // Imported modules are inlined; the dashboard's kit is imported by name for the import map.
       expect(code).toContain("toUpperCase");
-      expect(code).toMatch(/from\s*["']react["']/);
-      expect(code).toMatch(/from\s*["']react\/jsx-(dev-)?runtime["']/);
+      expect(code).toMatch(/from\s*["']@brickkit\/cli\/dashboard["']/);
+      expect(code).not.toMatch(/from\s*["']react/);
       expect(code).toContain("Counter");
     } finally {
       docs.close();
@@ -353,9 +357,9 @@ export default { Counter };
   });
 
   it("reports a module that does not build", async () => {
-    const root = await project({ "components.tsx": "export const x = ;\n" });
+    const root = await project({ "components.ts": "export const x = ;\n" });
     await expect(
-      bundleComponents(join(root, "components.tsx")),
+      bundleComponents(join(root, "components.ts")),
     ).rejects.toThrow();
   });
 
@@ -448,8 +452,8 @@ describe("under Node", () => {
       const root = await project({
         "docs/index.mdx":
           "---\ntitle: Home\n---\n\n## Part\n\nHello <Thing />.\n",
-        "docs/components.tsx":
-          "export const Thing = () => <i>thing</i>;\nexport const components = { Thing };\n",
+        "docs/components.ts":
+          'import { Badge } from "@brickkit/cli/dashboard";\nexport const Thing = (h: any) => Badge(h).children("thing");\nexport const components = { Thing };\n',
       });
       // Bundled inside the package, so Node finds fumadocs-core and Vite there.
       const out = await tempProject("node-docs");
@@ -465,7 +469,7 @@ describe("under Node", () => {
       const script = `
       import { openDocs } from ${JSON.stringify(join(out, "dev-docs.js"))};
       const opened = await openDocs({ base: ${JSON.stringify(root)},
-        documentation: { dir: "./docs", components: "./docs/components.tsx" }, warn: console.warn });
+        documentation: { dir: "./docs", components: "./docs/components.ts" }, warn: console.warn });
       if (opened.status !== "ready") { console.log(JSON.stringify(opened)); process.exit(0); }
       const docs = opened.docs;
       const page = await docs.page([]);
@@ -475,7 +479,7 @@ describe("under Node", () => {
       console.log(JSON.stringify({ runtime: process.versions.bun ? "bun" : "node",
         error: page.error, toc: page.toc, shiki: page.code.includes("Thing"),
         bundleHasThing: bundle.includes("Thing"),
-        bundleImportsReact: /from\\s*["']react\\/jsx-(dev-)?runtime["']/.test(bundle),
+        bundleImportsKit: /from\\s*["']@brickkit\\/cli\\/dashboard["']/.test(bundle),
         hits: hits.length > 0 }));
     `;
       const result = Bun.spawnSync(
@@ -490,7 +494,7 @@ describe("under Node", () => {
         toc: [{ title: "Part", url: "#part", depth: 2 }],
         shiki: true,
         bundleHasThing: true,
-        bundleImportsReact: true,
+        bundleImportsKit: true,
         hits: true,
       });
     },
