@@ -96,3 +96,24 @@ describe("DashboardApi.proxy", () => {
     ).toBe(false);
   });
 });
+
+describe("DashboardApi.app", () => {
+  it("sends the caller's content type with the body, not text/plain", async () => {
+    const { seen, api } = serving(new Response("{}", { status: 200 }));
+    await Effect.runPromise(
+      api.pipe(
+        Effect.flatMap((service) =>
+          service.app("/api/pages/query", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: '{"limit":20}',
+          }),
+        ),
+      ),
+    );
+    const call = seen[0]!;
+    expect(call.url).toContain("/app/api/pages/query");
+    expect(call.headers["content-type"]).toContain("application/json");
+    expect(call.body).toBe('{"limit":20}');
+  });
+});

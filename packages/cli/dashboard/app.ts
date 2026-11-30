@@ -413,7 +413,6 @@ const ShellDef = Html.component({
           const link = h.a
             .attr("href", item.href)
             .attr("aria-label", item.label)
-            .attr("title", expanded ? "" : item.label)
             .attr("aria-current", item.key === current?.key ? "page" : "false")
             .on("click", ShellMessage.ClickedSidebarLink())
             .class(
@@ -439,7 +438,15 @@ const ShellDef = Html.component({
           const external = item.external
             ? link.attr("target", "_blank").attr("rel", "noreferrer")
             : link;
-          return h.div.key(item.key).children(heading, external);
+          // On the collapsed rail only the icon shows: the tooltip names it.
+          return h.div
+            .key(item.key)
+            .children(
+              heading,
+              expanded
+                ? external
+                : Tooltip(h, item.label, external, { side: "right" }),
+            );
         }),
         h.div
           .class("mt-auto")

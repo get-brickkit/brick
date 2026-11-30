@@ -309,10 +309,11 @@ export class DashboardApi extends Context.Service<
           const url = `${ROUTES.app.path}${path.startsWith("/") ? path : `/${path}`}`;
           const method = (init?.method ?? "GET").toUpperCase();
           let request = HttpClientRequest.make(method as "GET")(url);
-          for (const [name, value] of Object.entries(init?.headers ?? {}))
-            request = HttpClientRequest.setHeader(request, name, value);
+          // The body first: `bodyText` sets `content-type: text/plain`, which the caller's headers must override.
           if (init?.body !== undefined)
             request = HttpClientRequest.bodyText(request, init.body);
+          for (const [name, value] of Object.entries(init?.headers ?? {}))
+            request = HttpClientRequest.setHeader(request, name, value);
           return client.execute(request).pipe(Effect.mapError(failed(url)));
         },
       });

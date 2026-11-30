@@ -36,6 +36,17 @@ describe("Markdown", () => {
     expect(html).toContain('rel="noreferrer noopener"');
   });
 
+  it("keeps inline code, emphasis and links inside list items", async () => {
+    const html = await render(
+      "- returns `404` when missing\n- see [docs](https://brickkit.dev)\n- **bold** item",
+    );
+    expect(html.match(/<li/g)?.length).toBe(3);
+    expect(html).toMatch(/<li[^>]*>.*<code[^>]*>404<\/code>/);
+    expect(html).toContain('href="https://brickkit.dev"');
+    expect(html).toContain("bold</strong>");
+    expect(html).not.toContain("&lt;");
+  });
+
   it("renders a fenced block as pre and code", async () => {
     const html = await render("```ts\nconst a = 1\n```");
     expect(html).toContain("<pre");

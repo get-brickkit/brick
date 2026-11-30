@@ -137,6 +137,16 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
                 ) as never,
               );
           }
+          case "text": {
+            // A tight list item's text: inline content with no paragraph of its own.
+            const text = token as Tokens.Text;
+            return h.span
+              .key(key)
+              .class("leading-relaxed")
+              .children(
+                (text.tokens ? inline(text.tokens) : [text.text]) as never,
+              );
+          }
           case "hr":
             return h.hr.key(key);
           case "table": {

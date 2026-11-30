@@ -88,19 +88,20 @@ export * from "./sdk-elements";
 // Button
 
 const BUTTON_BASE =
-  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-[pending]:pointer-events-none data-[pending]:opacity-70 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
+  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-[pending]:pointer-events-none data-[pending]:opacity-70 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
 
 const BUTTON_VARIANTS = {
-  default: "bg-primary text-primary-foreground hover:bg-primary/80",
+  default:
+    "border-transparent bg-primary text-primary-foreground hover:bg-primary/80",
   outline:
     "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
   secondary:
-    "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+    "border-transparent bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
   ghost:
-    "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
+    "border-transparent hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
   destructive:
-    "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
-  link: "text-primary underline-offset-4 hover:underline",
+    "border-transparent bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
+  link: "border-transparent text-primary underline-offset-4 hover:underline",
 } as const;
 
 const BUTTON_SIZES = {
@@ -224,7 +225,7 @@ export const Drawer = <M>(h: Html.H<M>) => UiDrawer(h);
 export const DrawerTrigger = <M>(h: Html.H<M>) => UiDrawerTrigger(h);
 export const DrawerClose = UiDrawerClose;
 export const DrawerBackdrop = <M>(h: Html.H<M>) =>
-  UiDrawerBackdrop(h).class("bg-background/60 backdrop-blur-sm");
+  UiDrawerBackdrop(h).class("fixed inset-0 bg-background/60 backdrop-blur-sm");
 export const DrawerViewport = <M>(h: Html.H<M>) => UiDrawerViewport(h);
 /** The sheet itself: the drawer places and moves it, this gives it a size and a surface. */
 export const DrawerContent = <M>(h: Html.H<M>) =>
@@ -334,10 +335,10 @@ export const Select = <M>(
 export const Tabs = <M>(h: Html.H<M>) => UiTabs(h);
 export const TabsList = <M>(h: Html.H<M>) =>
   UiTabsList(h).class("flex gap-1 border-b px-2");
-/** The wrapper of a tab's button: style the button with `group-data-selected/tab:`. */
-export const TabsTab = <M>(h: Html.H<M>) => UiTabsTab(h).class("group/tab");
+/** The wrapper of a tab's button: UI SDK puts the role and the state (`aria-selected`, `data-selected`) on the button inside, which is what `TABS_TAB_BUTTON` styles. */
+export const TabsTab = <M>(h: Html.H<M>) => UiTabsTab(h);
 export const TABS_TAB_BUTTON =
-  "-mb-px border-b-2 border-transparent px-2 py-2 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground group-data-selected/tab:border-foreground group-data-selected/tab:text-foreground";
+  "-mb-px border-b-2 border-transparent px-2 py-2 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground aria-selected:border-foreground aria-selected:text-foreground";
 export const TabsPanel = <M>(h: Html.H<M>) => UiTabsPanel(h);
 
 // ---------------------------------------------------------------------------

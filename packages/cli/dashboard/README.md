@@ -121,8 +121,8 @@ elements.
   `Popover`, `Tooltip`, `Dialog`, `Drawer`, `Menu`, `Switch`, `Checkbox`,
   `Toggle`/`ToggleGroup`, `SegmentedControl`, `ScrollArea`, `ToastRegion` and
   `toast`. They keep the shadcn (`base-nova`) class strings, styled through the
-  elements' `data-*` state (`data-checked:`, `data-open:`, `data-selected:`,
-  `group-data-selected/tab:`) and the dashboard's tokens; the optional
+  elements' `data-*` state (`data-checked:`, `data-open:`, `data-selected:`;
+  a tab's state is on its button, as `aria-selected:`) and the dashboard's tokens; the optional
   `@ui-sdk/core/web.css` is not used. `styles.css` declares `@layer ui-sdk;`
   first, so the few rules UI SDK injects lose to ours, and holds the toast stack.
   `@brickkit/cli/dashboard` re-exports it all for extensions.

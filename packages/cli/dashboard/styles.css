@@ -59,6 +59,7 @@
 
 /* Toasts (UI SDK's `ui-toast-region`): a stack at the bottom right, on the card color. */
 [data-slot="toast-region"] {
+  margin: 1rem;
   width: min(356px, calc(100vw - 2rem));
   height: var(--toast-front-height);
 }

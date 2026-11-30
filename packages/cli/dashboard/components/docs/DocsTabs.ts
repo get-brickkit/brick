@@ -57,7 +57,7 @@ export const DocsTabs = Html.component({
                   h.button
                     .attr("type", "button")
                     .class(
-                      "-mb-px cursor-pointer rounded-t-md border border-transparent px-3 py-1.5 text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 group-data-selected/tab:border-border group-data-selected/tab:border-b-card group-data-selected/tab:bg-card group-data-selected/tab:font-medium group-data-selected/tab:text-foreground",
+                      "-mb-px cursor-pointer rounded-t-md border border-transparent px-3 py-1.5 text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-selected:border-border aria-selected:border-b-card aria-selected:bg-card aria-selected:font-medium aria-selected:text-foreground",
                     )
                     .children(label),
                 ),
