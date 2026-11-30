@@ -71,6 +71,7 @@
   "dependencies": {
     "@opentelemetry/api": "^1.9.0",
     "@sinclair/typebox": "^0.34.52",
+    "effect": "^4.1.7",
     "elysia": "2.0.0-rc.1",
     "postgres": "^4.1.1"
   },
@@ -93,8 +94,7 @@
   "peerDependencies": {
     "@tanstack/query-core": "^5.0.0",
     "drizzle-kit": "^0.31.0",
-    "drizzle-orm": "^0.45.2",
-    "effect": "^4.0.0"
+    "drizzle-orm": "^0.45.2"
   },
   "peerDependenciesMeta": {
     "@tanstack/query-core": {

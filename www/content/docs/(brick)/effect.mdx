@@ -32,7 +32,7 @@ The action's `output` still checks what the Effect succeeds with, and `getPage.r
 
 ## Install Effect
 
-`effect@4` is a peer dependency of `@brickkit/core`, so your app and Brick share one copy:
+`@brickkit/core` depends on `effect@4` and installs it with itself. To write Effects in your app, add it to your own dependencies too, so your app and Brick share one copy:
 
 ```bash
 bun add effect@4
