@@ -93,6 +93,14 @@ export {
   type HandlerFactory,
 } from "./compiler";
 export { deny } from "./compiler/runtime";
+export {
+  settle,
+  type AppLayer,
+  type AppServices,
+  type NotEffect,
+  type Register,
+  type Returns,
+} from "./effect";
 
 export { defineService } from "./service";
 export type {

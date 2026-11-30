@@ -66,11 +66,23 @@ import {
   localFilesRoute,
 } from "./file-storage";
 import { portOf } from "./service-port";
+import {
+  appRuntime,
+  bindRuntime,
+  unbindRuntime,
+  withRuntime,
+  type AppLayer,
+} from "./effect";
 import { bodyLimitParser, rawBodyParser } from "./compiler/runtime";
 import { markAddressSource, type ClientIp } from "./rate-limit";
 
 export interface CreateServerOptions {
   port?: number;
+  /**
+   * The Effect layer that provides the services in `Register`, for every Effect
+   * a callback returns. Built on first use; released when the app stops.
+   */
+  layer?: AppLayer;
   /** Run the plugins' preparations (such as CRUD's prepared queries) at startup (default true). */
   compiler?: boolean;
   /** Ahead-of-time handlers already bound to the supplied services. */
@@ -207,6 +219,8 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   }
 
   const services = options.services ?? getGlobalRegistry().list();
+  const effects = appRuntime(options.layer);
+  for (const service of services) bindRuntime(service, effects);
   const plugins = setupAppPlugins(
     services.flatMap((service) => installedPlugins(service)),
     options.plugins ?? [],
@@ -222,7 +236,8 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
     markAddressSource(request, addressSource);
   });
   if (options.cors) app.onRequest(corsHook(options.cors));
-  for (const handler of plugins.middleware) app.onRequest(handler);
+  for (const handler of plugins.middleware)
+    app.onRequest((context) => withRuntime(effects, () => handler(context)));
 
   // Mounted and registered in one call, so actions and sockets can't shadow them.
   const registeredRoutes = new Map<string, boolean>();
@@ -278,9 +293,12 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
       }
     : options.events;
   const events = eventsOptions
-    ? new EventsHub(eventsOptions, appDeps(services), telemetry).attach(
-        services,
-      )
+    ? new EventsHub(
+        eventsOptions,
+        appDeps(services),
+        telemetry,
+        effects,
+      ).attach(services)
     : undefined;
   if (events?.workflows)
     app.all(WEBHOOK_ROUTE, ({ request }) => events.webhook(request));
@@ -303,6 +321,8 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   if (localDirs.size) builtIn(LOCAL_FILES_ROUTE, localFilesRoute(localDirs));
 
   const endpointDefs: EndpointDefinition[] = [];
+  /** The endpoints a route serves: a refused one is not described in OpenAPI. */
+  const served = new Set<EndpointDefinition>();
   let endpointRevision = 0;
 
   const buildSpec = () => {
@@ -315,7 +335,7 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
     });
     const paths = { ...spec.paths };
     for (const [path, operations] of Object.entries(
-      endpointPaths(endpointDefs),
+      endpointPaths(endpointDefs.filter((def) => served.has(def))),
     ))
       paths[path] = { ...paths[path], ...operations };
     return { ...spec, paths };
@@ -437,7 +457,7 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
 
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     const handler = createEndpointHandler(def, services);
-    mountRoute(
+    const mounted = mountRoute(
       def.method,
       def.path,
       telemetry
@@ -448,6 +468,7 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
         : handler,
       plugin,
     );
+    if (mounted) served.add(def);
     endpointDefs.push(def);
     endpointRevision++;
   };
@@ -570,7 +591,11 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   Object.defineProperty(brickApp, "definition", { value: definition });
   Object.defineProperty(brickApp, "events", { value: events });
   // Plugin lifecycle: start before serving, stop after the server stops.
-  const lifecycle = pluginLifecycle(plugins.lifecycles);
+  const plugged = pluginLifecycle(plugins.lifecycles);
+  const lifecycle = {
+    start: () => withRuntime(effects, plugged.start),
+    stop: () => withRuntime(effects, plugged.stop),
+  };
   const releaseStorages = useStorages([
     ...services.map((service) => portOf(service).deps),
     ...plugins.deps,
@@ -585,6 +610,10 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
       console.error("[Brick-TS] A plugin failed to start:", error);
       return Promise.resolve(stop(true))
         .finally(releaseStorages)
+        .finally(async () => {
+          for (const service of services) unbindRuntime(service, effects);
+          await effects?.dispose();
+        })
         .catch((stopError) =>
           console.error(
             "[Brick-TS] Stopping after a failed plugin start failed:",
@@ -601,7 +630,12 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
       try {
         await lifecycle.stop();
       } finally {
-        await releaseStorages();
+        try {
+          await releaseStorages();
+        } finally {
+          for (const service of services) unbindRuntime(service, effects);
+          await effects?.dispose();
+        }
       }
     }
   }) as typeof brickApp.stop;

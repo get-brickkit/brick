@@ -1,0 +1,483 @@
+import { describe, expect, it, spyOn } from "bun:test";
+import { Effect, Schema } from "effect";
+import {
+  StorageUnavailableError,
+  brick,
+  clientAddress,
+  defineService,
+  defineStorage,
+  generateOpenApiSpec,
+  memory,
+  type AnyService,
+  type BrickApp,
+  type RateLimits,
+} from "../src";
+import { markAddressSource } from "../src/rate-limit";
+import { postJson, track } from "./helpers";
+
+const Login = Schema.Struct({ email: Schema.String });
+
+const memoryStorage = () => defineStorage({ driver: memory() });
+
+function limited(
+  rateLimit: RateLimits,
+  extra: object = {},
+  options: { storage?: ReturnType<typeof memoryStorage> } = {},
+) {
+  const service = defineService("auth", options);
+  const action = service.action({
+    name: "login",
+    input: Login,
+    rateLimit: rateLimit as any,
+    execute: () => Effect.succeed({ ok: true }),
+    ...extra,
+  });
+  return { service, action };
+}
+
+const serve = (
+  service: AnyService,
+  options: Partial<Parameters<typeof brick>[0]> = {},
+) =>
+  track(
+    brick({
+      services: [service],
+      storage: memoryStorage(),
+      requestLogging: false,
+      ...options,
+    }),
+  );
+
+const login = (app: BrickApp, email = "a@b.c", headers = {}) =>
+  postJson(app, "/api/auth/login", { email }, headers);
+
+describe("rate limits", () => {
+  it("refuses the call after max with 429, Retry-After and the error envelope", async () => {
+    const { service } = limited({ per: () => "k", max: 3, windowMs: 60_000 });
+    const app = serve(service);
+    for (let i = 0; i < 3; i++) expect((await login(app)).status).toBe(200);
+    const refused = await login(app);
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toBe("60");
+    expect(await refused.json()).toMatchObject({
+      name: "ActionExecutionError",
+      code: "RATE_LIMITED",
+      status: 429,
+      details: { retryAfterSeconds: 60 },
+      requestId: expect.any(String),
+    });
+  });
+
+  it("lets calls through again once the window ends", async () => {
+    const { service } = limited({ per: () => "k", max: 1, windowMs: 200 });
+    const app = serve(service);
+    expect((await login(app)).status).toBe(200);
+    const refused = await login(app);
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toBe("1");
+    await Bun.sleep(250);
+    expect((await login(app)).status).toBe(200);
+  });
+
+  it("refuses at the first entry over its max", async () => {
+    const { service } = limited([
+      { per: () => "k", max: 1, windowMs: 60_000 },
+      { per: () => "k", max: 1, windowMs: 3_600_000 },
+    ]);
+    const app = serve(service);
+    expect((await login(app)).status).toBe(200);
+    const refused = await login(app);
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toBe("60");
+  });
+
+  it("lets exactly max of many concurrent calls through", async () => {
+    const { service } = limited({ per: () => "k", max: 5, windowMs: 60_000 });
+    const app = serve(service);
+    const statuses = await Promise.all(
+      Array.from({ length: 40 }, () => login(app).then((r) => r.status)),
+    );
+    expect(statuses.filter((status) => status === 200)).toHaveLength(5);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(35);
+  });
+
+  it("hashes a key part longer than 128 characters, and still tells keys apart", async () => {
+    const { service } = limited({
+      per: ({ input }) => input.email,
+      max: 1,
+      windowMs: 60_000,
+    });
+    const app = serve(service);
+    const long = (tail: string) => "x".repeat(200) + tail;
+    expect((await login(app, long("a"))).status).toBe(200);
+    expect((await login(app, long("b"))).status).toBe(200);
+    expect((await login(app, long("a"))).status).toBe(429);
+  });
+
+  it("does not count a malformed call, and counts one authorize refuses", async () => {
+    const { service } = limited(
+      { per: () => "k", max: 2, windowMs: 60_000 },
+      { authorize: () => Effect.succeed(false) },
+    );
+    const app = serve(service);
+    for (let i = 0; i < 5; i++)
+      expect((await postJson(app, "/api/auth/login", {})).status).toBe(400);
+    expect((await login(app)).status).toBe(401);
+    expect((await login(app)).status).toBe(401);
+    expect((await login(app)).status).toBe(429);
+  });
+
+  it("keys by the custom function, and skips the limit when it returns null or undefined", async () => {
+    const { service } = limited({
+      per: ({ input }) =>
+        input.email === "skip"
+          ? null
+          : input.email === "none"
+            ? undefined
+            : input.email,
+      max: 1,
+      windowMs: 60_000,
+    });
+    const app = serve(service);
+    expect((await login(app, "a")).status).toBe(200);
+    expect((await login(app, "b")).status).toBe(200);
+    expect((await login(app, "a")).status).toBe(429);
+    for (let i = 0; i < 3; i++) {
+      expect((await login(app, "skip")).status).toBe(200);
+      expect((await login(app, "none")).status).toBe(200);
+    }
+  });
+
+  it("keeps keys with separators and newlines apart, and each action and entry apart", async () => {
+    const service = defineService("auth");
+    const per = ({ input }: { input: { readonly email: string } }) =>
+      input.email;
+    for (const name of ["login", "login:0"])
+      service.action({
+        name,
+        input: Login,
+        rateLimit: [
+          { per, max: 1, windowMs: 60_000 },
+          { per, max: 1, windowMs: 60_000 },
+        ],
+        execute: () => Effect.succeed({ ok: true }),
+      });
+    const app = serve(service);
+    for (const email of ["a:b", "a", "b", "a\nb", 'a","b', "a\\", "0"])
+      expect((await login(app, email)).status).toBe(200);
+    expect((await login(app, "1:x")).status).toBe(200);
+    expect(
+      (await postJson(app, "/api/auth/login:0", { email: "x" })).status,
+    ).toBe(200);
+    expect(
+      (await postJson(app, "/api/auth/login:0", { email: "a:b" })).status,
+    ).toBe(200);
+    expect((await login(app, "a:b")).status).toBe(429);
+  });
+
+  it("an app can refuse a call itself with error.RATE_LIMITED", async () => {
+    const service = defineService("auth");
+    service.action({
+      name: "login",
+      execute: ({ error }) =>
+        error.RATE_LIMITED(undefined, { retryAfterSeconds: 7 }),
+    });
+    const refused = await postJson(serve(service), "/api/auth/login");
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toBe("7");
+    expect((await refused.json()).message).toBe("Too Many Requests");
+  });
+
+  it("counts in-process calls with a custom key", async () => {
+    const { action } = limited(
+      { per: () => "k", max: 1, windowMs: 60_000 },
+      {},
+      { storage: memoryStorage() },
+    );
+    const refused = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* action.run({ email: "a" });
+        return yield* Effect.flip(action.run({ email: "a" }));
+      }),
+    );
+    expect(refused).toMatchObject({ code: "RATE_LIMITED", status: 429 });
+  });
+});
+
+describe('per: "ip"', () => {
+  const listen = (
+    service: AnyService,
+    options: Partial<Parameters<typeof brick>[0]> = {},
+  ) => {
+    const app = serve(service, options);
+    const { port } = app.listen(0);
+    return (headers: Record<string, string> = {}) =>
+      fetch(`http://localhost:${port}/api/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify({ email: "a@b.c" }),
+      });
+  };
+
+  it("counts by the socket peer, and never by X-Forwarded-For", async () => {
+    const { service } = limited({ per: "ip", max: 2, windowMs: 60_000 });
+    const call = listen(service);
+    expect((await call({ "x-forwarded-for": "1.1.1.1" })).status).toBe(200);
+    expect((await call({ "x-forwarded-for": "2.2.2.2" })).status).toBe(200);
+    expect((await call({ "x-forwarded-for": "3.3.3.3" })).status).toBe(429);
+  });
+
+  it("counts by the address clientIp returns", async () => {
+    const { service } = limited({ per: "ip", max: 1, windowMs: 60_000 });
+    const peers: (string | undefined)[] = [];
+    const call = listen(service, {
+      clientIp: ({ request, peer }) => {
+        peers.push(peer);
+        return request.headers.get("fly-client-ip") ?? peer;
+      },
+    });
+    expect((await call({ "fly-client-ip": "1.1.1.1" })).status).toBe(200);
+    expect((await call({ "fly-client-ip": "2.2.2.2" })).status).toBe(200);
+    expect((await call({ "fly-client-ip": "1.1.1.1" })).status).toBe(429);
+    expect((await call()).status).toBe(200);
+    expect((await call()).status).toBe(429);
+    expect(peers[0]).toMatch(/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/);
+  });
+
+  it("counts by clientIp through app.handle, where there is no peer", async () => {
+    const { service } = limited({ per: "ip", max: 1, windowMs: 60_000 });
+    const peers: (string | undefined)[] = [];
+    const app = serve(service, {
+      clientIp: ({ request, peer }) => {
+        peers.push(peer);
+        return request.headers.get("fly-client-ip") ?? undefined;
+      },
+    });
+    const via = { "fly-client-ip": "1.1.1.1" };
+    expect((await login(app, "a", via)).status).toBe(200);
+    expect((await login(app, "a", via)).status).toBe(429);
+    expect((await login(app)).status).toBe(200);
+    expect((await login(app)).status).toBe(200);
+    expect(peers).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it("is skipped without an address: in-process, and through app.handle", async () => {
+    const { service, action } = limited(
+      { per: "ip", max: 1, windowMs: 60_000 },
+      {},
+      { storage: memoryStorage() },
+    );
+    const app = serve(service);
+    for (let i = 0; i < 3; i++) {
+      expect((await login(app)).status).toBe(200);
+      expect(await Effect.runPromise(action.run({ email: "a" }))).toEqual({
+        ok: true,
+      });
+    }
+  });
+
+  it("fails the call when clientIp returns anything but a non-empty string or undefined", async () => {
+    const { service } = limited({ per: "ip", max: 5, windowMs: 60_000 });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const bad of ["", 7, Promise.resolve("1.1.1.1")]) {
+        const app = serve(service, { clientIp: (() => bad) as never });
+        expect((await login(app)).status).toBe(500);
+      }
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("counts every spelling of an address, an IPv6 /64 and a mapped or NAT64 IPv4 address as one", () => {
+    const at = (address: string) => {
+      const request = new Request("http://x");
+      markAddressSource(request, { clientIp: () => address });
+      return clientAddress({ request });
+    };
+    expect(at("::ffff:1.2.3.4")).toBe("1.2.3.4");
+    expect(at("::ffff:102:304")).toBe("1.2.3.4");
+    expect(at("64:ff9b::1.2.3.4")).toBe("1.2.3.4");
+    expect(at("2001:DB8:0:1::5")).toBe(at("2001:db8:0:1:0:0:0:9"));
+    expect(at("2001:db8:0:1::5")).not.toBe(at("2001:db8:0:2::5"));
+    expect(at("fe80::1%eth0")).toBe(at("fe80::1"));
+  });
+});
+
+describe('per: "actor"', () => {
+  const crm = (storage?: ReturnType<typeof memoryStorage>) =>
+    defineService("crm", {
+      ...(storage && { storage }),
+      identity: ({ request }) => {
+        const id = request.headers.get("x-user");
+        return Effect.succeed(id ? { id } : null);
+      },
+    });
+
+  it("counts each actor apart, and an anonymous caller by IP", async () => {
+    const service = crm();
+    service.action({
+      name: "export",
+      rateLimit: { per: "actor", max: 1, windowMs: 60_000 },
+      execute: () => Effect.succeed("ok"),
+    });
+    const app = track(
+      brick({
+        services: [service],
+        storage: memoryStorage(),
+        requestLogging: false,
+      }),
+    );
+    const { port } = app.listen(0);
+    const call = (user?: string) =>
+      fetch(`http://localhost:${port}/api/crm/export`, {
+        method: "POST",
+        headers: user ? { "x-user": user } : {},
+      });
+    expect((await call("u1")).status).toBe(200);
+    expect((await call("u2")).status).toBe(200);
+    expect((await call("u1")).status).toBe(429);
+    expect((await call()).status).toBe(200);
+    expect((await call()).status).toBe(429);
+    expect((await call("::1")).status).toBe(200);
+    expect((await call("127.0.0.1")).status).toBe(200);
+  });
+
+  it("counts in-process calls by the ctx's user", async () => {
+    const service = crm(memoryStorage());
+    const exportAll = service.action({
+      name: "export",
+      rateLimit: { per: "actor", max: 2, windowMs: 60_000 },
+      execute: () => Effect.succeed("ok"),
+    });
+    const ctx = {
+      request: new Request("http://x", { headers: { "x-user": "u1" } }),
+    };
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const first = yield* exportAll.run(undefined, ctx);
+        const second = yield* exportAll.run(undefined, ctx);
+        const refused = yield* Effect.flip(exportAll.run(undefined, ctx));
+        return { first, second, refused };
+      }),
+    );
+    expect(outcome).toMatchObject({
+      first: "ok",
+      second: "ok",
+      refused: { code: "RATE_LIMITED", status: 429 },
+    });
+  });
+});
+
+describe("rate limits at startup", () => {
+  it("counts in the service's own storage when the app has none", async () => {
+    const { service } = limited(
+      { per: () => "k", max: 1, windowMs: 60_000 },
+      {},
+      { storage: memoryStorage() },
+    );
+    const app = serve(service, { storage: undefined });
+    expect((await login(app)).status).toBe(200);
+    expect((await login(app)).status).toBe(429);
+  });
+
+  it("fails the call, naming what is missing, when neither the service nor the app has a storage", async () => {
+    const { service } = limited({ per: () => "k", max: 1, windowMs: 1000 });
+    const app = serve(service, { storage: undefined });
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await login(app)).status).toBe(500);
+      expect(error.mock.calls.flat().join(" ")).toContain(
+        `Action 'login' of service "auth", which declares rateLimit, needs a key-value storage`,
+      );
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('refuses per: "actor" on a service without identity', () => {
+    expect(() =>
+      defineService("anon").action({
+        name: "export",
+        rateLimit: { per: "actor", max: 1, windowMs: 1000 },
+        execute: () => Effect.succeed("ok"),
+      }),
+    ).toThrow(
+      `Service "anon": action 'export' limits per "actor", but the service declares no identity`,
+    );
+  });
+
+  it("refuses a limit without a positive integer max and windowMs, or a known per", () => {
+    const define = (rateLimit: unknown) => () =>
+      defineService("s").action({
+        name: "x",
+        rateLimit: rateLimit as never,
+        execute: () => Effect.succeed(1),
+      });
+    for (const bad of [
+      { per: "ip", max: 0, windowMs: 1000 },
+      { per: "ip", max: 1.5, windowMs: 1000 },
+      { per: "ip", max: 1, windowMs: 0 },
+      { per: "user", max: 1, windowMs: 1000 },
+    ])
+      expect(define(bad)).toThrow("each rateLimit needs per");
+  });
+
+  it("refuses an empty list", () => {
+    expect(() =>
+      defineService("s").action({
+        name: "x",
+        rateLimit: [],
+        execute: () => Effect.succeed(1),
+      }),
+    ).toThrow("rateLimit is an empty list");
+  });
+});
+
+describe("rate limits while the storage is down", () => {
+  function flaky() {
+    const inner = memory();
+    const state = { down: false };
+    const storage = defineStorage({
+      driver: {
+        ...inner,
+        increment: (key, ttlMs) =>
+          state.down
+            ? Promise.reject(new StorageUnavailableError({ message: "down" }))
+            : inner.increment(key, ttlMs),
+      },
+    });
+    return { state, storage };
+  }
+
+  it("counts in process memory and warns once", async () => {
+    const { state, storage } = flaky();
+    const { service } = limited({ per: () => "k", max: 2, windowMs: 60_000 });
+    const app = serve(service, { storage });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await login(app)).status).toBe(200);
+      state.down = true;
+      expect((await login(app)).status).toBe(200);
+      expect((await login(app)).status).toBe(200);
+      expect((await login(app)).status).toBe(429);
+      expect(
+        warn.mock.calls.filter(([line]) =>
+          String(line).includes("storage is unavailable"),
+        ),
+      ).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("rate limits elsewhere", () => {
+  it("is described in OpenAPI, without its key", () => {
+    const { service } = limited({ per: "ip", max: 1, windowMs: 1000 });
+    const spec = generateOpenApiSpec({ services: [service] });
+    const operation = spec.paths["/api/auth/login"].post;
+    expect(operation.responses["429"].headers["Retry-After"]).toBeDefined();
+    expect(JSON.stringify(spec)).not.toContain("windowMs");
+  });
+});

@@ -26,6 +26,8 @@
     "audit-log",
     "webhooks",
     "validation-and-errors",
+    "effect",
+    "migrate-to-effect",
     "sensitive-fields",
     "hooks",
     "events",

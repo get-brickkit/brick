@@ -1,4 +1,5 @@
-import { getGlobalRegistry, type BrickApp } from "@brickkit/core";
+import type { BrickApp } from "@brickkit/core";
+import { architectureOf } from "./app-guard";
 import type { DashboardExtensionOptions } from "./dashboard-extension";
 import { openDashboard } from "./dashboard-host";
 import { startInspector, type Inspector } from "./dev-inspector";
@@ -102,10 +103,7 @@ export async function startProductionDashboard(
     );
   }
   const generation = store.startGeneration("application started");
-  store.setArchitecture(
-    getGlobalRegistry().exportArchitecture(app.definition),
-    generation,
-  );
+  store.setArchitecture(architectureOf(app), generation);
   return {
     host,
     port: started.port,

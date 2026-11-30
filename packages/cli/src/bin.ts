@@ -4,8 +4,8 @@ import { Command, InvalidArgumentError } from "commander";
 import { startDevServer, startProdServer, startWorker } from "./runner";
 import { buildApplication } from "./build";
 import { writeClientContract } from "./client-contract-file";
-import { getGlobalRegistry } from "@brickkit/core";
 import { loadBrickApp } from "./app-entry";
+import { architectureOf } from "./app-guard";
 import {
   ConfigError,
   DEFAULT_DASHBOARD_PORT,
@@ -528,10 +528,7 @@ ${PORT_RESOLUTION_HELP}`,
           requireEntry(command, entry, project),
           project,
         );
-        const architecture = getGlobalRegistry().exportArchitecture(
-          app.definition,
-        );
-        console.log(JSON.stringify(architecture, null, 2));
+        console.log(JSON.stringify(architectureOf(app), null, 2));
       },
     );
 

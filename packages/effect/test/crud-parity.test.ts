@@ -1,0 +1,157 @@
+import { expect, test } from "bun:test";
+import {
+  brick as coreBrick,
+  defineDatabase as coreDatabase,
+  defineService as coreService,
+  integer as coreInteger,
+  resetGlobalRegistry,
+  sqliteTable as coreSqliteTable,
+  syncSchema,
+  text as coreText,
+} from "@brickkit/core";
+import { crud as coreCrud } from "@brickkit/crud";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect } from "effect";
+import { crud } from "../src";
+import { json, sqliteFixture } from "./crud-helpers";
+
+const fields = {
+  id: { read: true, filter: ["eq", "in", "gt"], sort: true },
+  name: {
+    read: true,
+    create: true,
+    update: true,
+    filter: ["eq", "contains", "isNull"],
+    sort: true,
+  },
+  note: { read: true, create: true, update: true, filter: ["isNull"] },
+  rank: { read: true, create: true, filter: ["between"], sort: true },
+} as const;
+
+const articles = sqliteTable("articles", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull().unique(),
+  note: text("note"),
+  rank: integer("rank").notNull().default(0),
+});
+
+function effectApp() {
+  const f = sqliteFixture({ articles }, [
+    "create table articles (id integer primary key autoincrement, name text not null unique, note text, rank integer not null default 0)",
+  ]);
+  crud(f.service, {
+    name: "article",
+    table: articles,
+    access: { authorize: () => Effect.succeed(true) },
+    operations: { bulkCreate: true, bulkDelete: true },
+    fields,
+  });
+  return { app: f.app(), base: `/api/${f.service.name}/article` };
+}
+
+function classicApp() {
+  resetGlobalRegistry();
+  const table = coreSqliteTable("articles", {
+    id: coreInteger("id").primaryKey({ autoIncrement: true }),
+    name: coreText("name").notNull().unique(),
+    note: coreText("note"),
+    rank: coreInteger("rank").notNull().default(0),
+  });
+  const database = coreDatabase({ tables: [table] });
+  syncSchema([table], database.getDb());
+  const service = coreService("classic", { database });
+  service.resource({ name: "article", table, id: table.id }).use(
+    coreCrud({
+      access: { authorize: () => true },
+      operations: { bulkCreate: true, bulkDelete: true },
+      fields: fields as any,
+    }),
+  );
+  return {
+    app: coreBrick({ services: [service], docs: false, requestLogging: false }),
+    base: "/api/classic/article",
+  };
+}
+
+type Step = [method: string, path: string, body?: unknown];
+
+const script: Step[] = [
+  ["POST", "", { name: "alpha", note: "n", rank: 3 }],
+  ["POST", "", { name: "beta", rank: 1 }],
+  ["POST", "/bulk-create", { items: [{ name: "gamma" }, { name: "delta" }] }],
+  ["GET", "/1"],
+  ["GET", "/1?select=name&select=rank"],
+  ["PATCH", "/2", { data: { name: "beta2", note: "x" } }],
+  ["POST", "/query", {}],
+  ["POST", "/query", { limit: 2, offset: 1, includeTotal: true }],
+  ["POST", "/query", { orderBy: [{ field: "rank", direction: "desc" }] }],
+  [
+    "POST",
+    "/query",
+    { select: ["id"], where: { field: "id", op: "gt", value: 2 } },
+  ],
+  ["POST", "/query", { limit: 2, cursor: null }],
+  [
+    "POST",
+    "/query",
+    {
+      where: {
+        or: [
+          { field: "name", op: "contains", value: "a" },
+          { field: "rank", op: "between", value: [1, 2] },
+        ],
+      },
+    },
+  ],
+  ["POST", "/find-one", { where: { field: "note", op: "isNull" } }],
+  ["POST", "/find-one", { where: { field: "name", op: "eq", value: "none" } }],
+  ["POST", "/count", { where: { field: "id", op: "in", value: [1, 2, 9] } }],
+  ["POST", "/exists", {}],
+  ["DELETE", "/4"],
+  ["POST", "/bulk-delete", { ids: [3] }],
+  ["POST", "/query", {}],
+  // Failures answer with the same status and code.
+  ["POST", "", { name: "alpha" }],
+  ["POST", "", { name: "x", hidden: 1 }],
+  ["POST", "", { name: 5 }],
+  ["GET", "/99"],
+  ["DELETE", "/99"],
+  ["PATCH", "/1", { data: {} }],
+  ["PATCH", "/1", { data: { id: 5 } }],
+  ["POST", "/query", { limit: 0 }],
+  ["POST", "/query", { select: ["nope"] }],
+  ["POST", "/query", { where: { field: "note", op: "eq", value: "x" } }],
+  ["POST", "/query", { cursor: "garbage" }],
+  ["POST", "/bulk-delete", { ids: [] }],
+  ["POST", "/bulk-delete", { ids: [1, 99] }],
+  ["PUT", "/1", {}],
+  ["GET", ""],
+];
+
+test("the same requests get the same answers as @brickkit/crud on core", async () => {
+  const classic = classicApp();
+  const next = effectApp();
+  for (const [method, path, body] of script) {
+    const answers = await Promise.all(
+      [classic, next].map(async ({ app, base }) => {
+        const response = await json(app, method, `${base}${path}`, body);
+        const answer = await response.json().catch(() => undefined);
+        return {
+          status: response.status,
+          body:
+            response.status < 400
+              ? answer
+              : {
+                  // Core's router answers an unmatched route with its own code.
+                  code:
+                    answer?.code === "not-found" ? "NOT_FOUND" : answer?.code,
+                  ...(answer?.details ? { details: answer.details } : {}),
+                },
+        };
+      }),
+    );
+    expect(answers[1], `${method} ${path} ${JSON.stringify(body)}`).toEqual(
+      answers[0]!,
+    );
+  }
+});

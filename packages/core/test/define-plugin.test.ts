@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { Effect, Layer } from "effect";
 import { getTableConfig as pgTableConfig } from "drizzle-orm/pg-core";
 import {
   brick,
@@ -80,6 +81,15 @@ describe("satisfiesRange", () => {
     ["0.12.1", "^0.10.0 || ^0.12.0", true],
     ["5.0.0", "*", true],
     ["0.11.0-beta.2", "^0.11.0", true],
+    ["0.12.5", ">0.12", false],
+    ["0.13.0", ">0.12", true],
+    ["0.12.5", "<=0.12", true],
+    ["0.13.0", "<=0.12", false],
+    ["1.5.0", ">1", false],
+    ["2.0.0", ">1", true],
+    ["1.5.0", "<=1", true],
+    ["0.12.5", ">0.12.4", true],
+    ["0.12.4", ">0.12.4", false],
   ])("%s in %s is %s", (version, range, expected) => {
     expect(satisfiesRange(version, range)).toBe(expected);
   });
@@ -377,6 +387,34 @@ describe("app part and lifecycle", () => {
       expect(logged).toHaveBeenCalled();
     } finally {
       logged.mockRestore();
+    }
+  });
+
+  it("releases the app's layer when a plugin fails to start in listen", async () => {
+    let released = false;
+    const layer = Layer.effectDiscard(
+      Effect.addFinalizer(() => Effect.sync(() => void (released = true))),
+    );
+    const broken = definePlugin({
+      name: "@acme/broken",
+      app: ({ on }) =>
+        on("start", () => Effect.fail(new Error("no connection"))),
+    });
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    const app = brick({
+      services: [],
+      requestLogging: false,
+      layer: layer as any,
+      plugins: [broken()],
+    });
+    try {
+      app.listen(0);
+      await waitFor(() => logged.mock.calls.length > 0);
+      await Bun.sleep(20);
+      expect(released).toBe(true);
+    } finally {
+      logged.mockRestore();
+      await app.stop();
     }
   });
 

@@ -33,8 +33,17 @@ async function tempRoot() {
   return root;
 }
 
-async function brick(args: string[], env: Record<string, string | undefined>) {
-  const { code, stdout, stderr } = await runCli(["db", ...args, entry], {
+const effectEntry = join(
+  import.meta.dir,
+  "../../effect/test/fixtures/cli-db-app.ts",
+);
+
+async function brick(
+  args: string[],
+  env: Record<string, string | undefined>,
+  file = entry,
+) {
+  const { code, stdout, stderr } = await runCli(["db", ...args, file], {
     env: { BRICK_DB_V2: undefined, ...env },
   });
   return { code, out: stdout + stderr };
@@ -286,4 +295,128 @@ const url = process.env.TEST_DATABASE_URL;
       await db.close();
     }
   });
+});
+
+const effectBrick = (args: string[], env: Record<string, string | undefined>) =>
+  brick(args, env, effectEntry);
+
+describe("brick db on an Effect app (SQLite)", () => {
+  it("generates, migrates, pushes, and names the folder from defineDatabase({ name })", async () => {
+    const root = await tempRoot();
+    const out = join(root, "drizzle");
+    const file = join(root, "app.db");
+    const env = { BRICK_DB_FILE: file, BRICK_DB_NAME: "main" };
+    const generated = await effectBrick(["generate", "--out", out], env);
+    expect(generated.out).toContain(join(out, "main", "0000_migration.sql"));
+    const first = await readFile(
+      join(out, "main", "0000_migration.sql"),
+      "utf8",
+    );
+    for (const table of ["notes", "tags", "brick_outbox"])
+      expect(first).toContain(`CREATE TABLE \`${table}\``);
+
+    expect((await effectBrick(["migrate", "--out", out], env)).out).toContain(
+      "applied",
+    );
+    const db = new Database(file);
+    expect(
+      db.query("SELECT name FROM sqlite_master WHERE name = 'notes'").all(),
+    ).toEqual([{ name: "notes" }]);
+
+    // A second migration for a new column.
+    const v2 = { ...env, BRICK_DB_V2: "1" };
+    expect(
+      (await effectBrick(["generate", "--out", out, "--name", "add_title"], v2))
+        .out,
+    ).toContain("0001_add_title.sql");
+    expect((await effectBrick(["migrate", "--out", out], v2)).code).toBe(0);
+    db.run("INSERT INTO notes (id, body, title) VALUES ('1', 'b', 't')");
+    expect((await effectBrick(["generate", "--out", out], v2)).out).toContain(
+      "no schema changes",
+    );
+
+    // Push brings a database that migrations never touched in line, leaves
+    // other tables alone, and needs --force to drop the column again.
+    const pushed = join(root, "pushed.db");
+    const other = new Database(pushed);
+    other.run("CREATE TABLE other (id INTEGER PRIMARY KEY)");
+    const pushEnv = { BRICK_DB_FILE: pushed };
+    expect((await effectBrick(["push"], pushEnv)).out).toContain("applied");
+    expect((await effectBrick(["push"], pushEnv)).out).toContain(
+      "no schema changes",
+    );
+    expect(
+      (await effectBrick(["push"], { ...pushEnv, BRICK_DB_V2: "1" })).code,
+    ).toBe(0);
+    other.run("INSERT INTO notes VALUES ('1', 'b', 't')");
+    const refused = await effectBrick(["push"], pushEnv);
+    expect(refused.code).toBe(1);
+    expect(refused.out).toContain("--force");
+    expect((await effectBrick(["push", "--force"], pushEnv)).code).toBe(0);
+    expect(other.query("SELECT * FROM notes").all()).toEqual([
+      { id: "1", body: "b" },
+    ]);
+    expect(other.query("SELECT * FROM other").all()).toEqual([]);
+    db.close();
+    other.close();
+  }, 60_000);
+
+  it("names the folder after the first service without a database name", async () => {
+    const root = await tempRoot();
+    const out = join(root, "drizzle");
+    const generated = await effectBrick(["generate", "--out", out], {
+      BRICK_DB_FILE: join(root, "app.db"),
+    });
+    expect(generated.out).toContain(join(out, "notes", "0000_migration.sql"));
+  }, 60_000);
+});
+
+(runsIf(Boolean(url), "set TEST_DATABASE_URL to run brick db on Postgres")
+  ? describe
+  : describe.skip)("brick db on an Effect app (Postgres)", () => {
+  const name = `brick_db_fx_${randomUUID().slice(0, 8)}`;
+  const admin = new SQL(url ?? "postgres://localhost/unused");
+  const target = new URL(url ?? "postgres://localhost/unused");
+  target.pathname = `/${name}`;
+  const env = { BRICK_DB_URL: target.href, BRICK_DB_NAME: "main" };
+  afterAll(async () => {
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await admin.close();
+  });
+
+  it("generates, migrates and pushes against a real database", async () => {
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const root = await tempRoot();
+    const out = join(root, "drizzle");
+    expect((await effectBrick(["generate", "--out", out], env)).code).toBe(0);
+    const first = await readFile(
+      join(out, "main", "0000_migration.sql"),
+      "utf8",
+    );
+    for (const table of ["notes", "tags", "brick_outbox"])
+      expect(first).toContain(`CREATE TABLE "${table}"`);
+    expect((await effectBrick(["migrate", "--out", out], env)).out).toContain(
+      "applied",
+    );
+
+    const db = new SQL(target.href);
+    try {
+      await db.unsafe(`CREATE TABLE other (id int PRIMARY KEY)`);
+      const v2 = { ...env, BRICK_DB_V2: "1" };
+      expect((await effectBrick(["push"], v2)).out).toContain(
+        "applied 1 change",
+      );
+      await db.unsafe(`INSERT INTO notes VALUES ('1', 'b', 't')`);
+      expect((await effectBrick(["push"], env)).code).toBe(1);
+      expect((await effectBrick(["push", "--force"], env)).code).toBe(0);
+      expect(await db.unsafe(`SELECT * FROM notes`)).toEqual([
+        { id: "1", body: "b" },
+      ]);
+      expect(await db.unsafe(`SELECT to_regclass('other') AS t`)).toEqual([
+        { t: "other" },
+      ]);
+    } finally {
+      await db.close();
+    }
+  }, 60_000);
 });

@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { generateClientContract } from "./client-contract";
-import { requireBrickApp } from "@brickkit/core";
 import { loadBrickApp } from "./app-entry";
+import { requireBrickApp } from "./app-guard";
 
 /** Generate a client contract without loading Vite or starting a server. */
 export async function writeClientContract(entry: string, output: string) {

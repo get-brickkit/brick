@@ -1,6 +1,7 @@
 import {
   afterAll,
   afterEach,
+  beforeEach,
   beforeAll,
   describe,
   expect,
@@ -34,6 +35,8 @@ beforeAll(() => {
   );
 });
 
+// Another test file in the same process may have left the dashboard collecting.
+beforeEach(() => capture(false));
 afterEach(() => {
   capture(false);
   exporter.reset();

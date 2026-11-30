@@ -28,6 +28,7 @@ import {
 } from "../audit";
 import { withRedaction, type Sensitivity } from "../sensitive";
 import type { Coercion, RouteIR } from "./ir";
+import { withRuntime } from "../effect";
 
 /*
  * The action pipeline, as stages: request ids → read input → validate →
@@ -119,10 +120,18 @@ function coerceQueryValue(
 export const BODY_TOO_LARGE = Symbol("brick.bodyTooLarge");
 
 export function bodyLimitParser(limit: number) {
-  return ({ request }: { request: Request }) =>
-    Number(request.headers.get("content-length")) > limit
-      ? BODY_TOO_LARGE
-      : undefined;
+  return async ({ request }: { request: Request }) => {
+    if (Number(request.headers.get("content-length")) > limit)
+      return BODY_TOO_LARGE;
+    // A chunked body declares no length: count a copy of it as it streams, and stop at the limit.
+    if (request.headers.has("content-length") || !request.body)
+      return undefined;
+    let size = 0;
+    for await (const chunk of request.clone()
+      .body as unknown as AsyncIterable<Uint8Array>)
+      if ((size += chunk.byteLength) > limit) return BODY_TOO_LARGE;
+    return undefined;
+  };
 }
 
 export function rawBodyParser(limit: number) {
@@ -658,7 +667,10 @@ function resolveServiceDeps(ctx: any, plan: CompiledRoutePlan) {
 
 /** The HTTP handler of one route: the pipeline's stages, synchronous when no stage needs to wait. */
 export function bindRoute(plan: CompiledRoutePlan): CompiledHandler {
-  if (plan.route.kind === "webhook") return bindWebhook(plan);
+  if (plan.route.kind === "webhook") {
+    const webhook = bindWebhook(plan);
+    return (context) => withRuntime(plan.service, () => webhook(context));
+  }
   const {
     route,
     execute,
@@ -724,11 +736,15 @@ export function bindRoute(plan: CompiledRoutePlan): CompiledHandler {
       }
     };
     return stages.sensitive
-      ? (context) => withRedaction(() => brickAction(context))
-      : brickAction;
+      ? (context) =>
+          withRuntime(plan.service, () =>
+            withRedaction(() => brickAction(context)),
+          )
+      : (context) => withRuntime(plan.service, () => brickAction(context));
   }
   // Nothing to wait for before `execute`: the same stages, without `authorize`, `rateLimit` or `audit`, synchronously.
-  return function brickAction(context) {
+  return (context) => withRuntime(plan.service, () => syncAction(context));
+  function syncAction(context: any) {
     const ctx = requestContext(plan, context);
     try {
       const input = readInput(route, context);
@@ -742,7 +758,7 @@ export function bindRoute(plan: CompiledRoutePlan): CompiledHandler {
     } catch (err) {
       return mapError(err, context.set, ctx);
     }
-  };
+  }
 }
 
 /** What `bindCompiledApplication`'s handler factories receive. */

@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  defineDatabase,
   drizzleSchema,
+  getTableColumns,
   getTableName,
   migrateDatabase,
   sql,
@@ -9,6 +11,7 @@ import {
   type DatabaseHandle,
   type Table,
 } from "@brickkit/core";
+import { isEffectApp } from "./app-guard";
 
 /** A database the app's services use, with every table Brick knows on it. */
 export interface AppDatabase {
@@ -18,18 +21,76 @@ export interface AppDatabase {
   tables: Table[];
 }
 
+const isTable = (value: unknown): value is Table =>
+  typeof value === "object" &&
+  value !== null &&
+  Symbol.for("drizzle:Name") in value;
+
+/**
+ * drizzle 1.0 leaves a `.unique()` column unnamed until its own drizzle-kit
+ * runs, where the 0.31 kit the CLI holds reads that name for the index it
+ * writes. Name it as 0.31 would: `<table>_<column>_unique`.
+ */
+function nameUniqueColumns(table: Table): void {
+  for (const column of Object.values(getTableColumns(table)) as {
+    name: string;
+    isUnique?: boolean;
+    uniqueName?: string;
+  }[])
+    if (column.isUnique && !column.uniqueName)
+      column.uniqueName = `${getTableName(table)}_${column.name}_unique`;
+}
+
+/** What an `@brickkit/effect` `defineDatabase` handle offers the CLI. */
+interface EffectDatabase {
+  name?: string;
+  engine: "sqlite" | "postgres";
+  tables: Record<string, unknown>;
+  connection: Record<string, unknown> & { filename?: string; url?: string };
+}
+
+/**
+ * A core handle onto the connection an Effect `defineDatabase` describes, so
+ * `migrate` and `push` run through core's drivers (the CLI holds no copy of
+ * `effect`). It connects only when used.
+ */
+function openEffectDatabase(database: EffectDatabase): DatabaseHandle<unknown> {
+  const { engine, filename, url, ...options } = database.connection;
+  // Core's drivers have no pool minimum or idle timeout.
+  const defined = Object.fromEntries(
+    Object.entries(options).filter(
+      ([key, value]) =>
+        value !== undefined && key !== "min" && key !== "idleTimeout",
+    ),
+  );
+  return (defineDatabase as (options: object) => DatabaseHandle<unknown>)({
+    name: database.name,
+    ...defined,
+    ...(engine === "postgres"
+      ? { engine: "postgres", url }
+      : { path: filename }),
+  });
+}
+
 /**
  * The app's databases and their tables: those passed to `defineDatabase`
  * (outbox tables included), resource tables, and the tables plugins own.
  * Throws when two handles share a name, since the name picks the migrations folder.
  */
 export function appDatabases(app: BrickApp): AppDatabase[] {
+  const effect = isEffectApp(app);
   const found = new Map<
-    DatabaseHandle<unknown>,
-    { name: string; services: number; tables: Set<Table> }
+    unknown,
+    {
+      name: string;
+      services: number;
+      tables: Set<Table>;
+      handle: DatabaseHandle<unknown>;
+    }
   >();
-  for (const service of app.definition.services) {
-    const database = service.getDatabaseHandle?.();
+  for (const service of app.definition.services as any[]) {
+    const database: (DatabaseHandle<unknown> & EffectDatabase) | undefined =
+      effect ? service.database : service.getDatabaseHandle?.();
     if (!database) continue;
     let entry = found.get(database);
     if (!entry) {
@@ -37,21 +98,29 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
         name: database.name ?? service.name,
         services: 0,
         tables: new Set(),
+        handle: effect ? openEffectDatabase(database) : database,
       };
       found.set(database, entry);
     }
     entry.services++;
     // By table object: same-named tables in different Postgres schemas both count.
-    for (const table of [
-      ...Object.values(database.tables),
-      ...service.tables.values(),
-    ])
-      entry.tables.add(table);
+    const own: unknown[] = effect
+      ? service
+          .listResources()
+          .map((resource: { table: unknown }) => resource.table)
+      : [...service.tables.values()];
+    for (const table of [...Object.values(database.tables), ...own]) {
+      if (effect && !isTable(table)) continue;
+      if (effect) nameUniqueColumns(table as Table);
+      entry.tables.add(table as Table);
+    }
   }
-  const databases = [...found].filter(([, entry]) => entry.tables.size > 0);
-  const names = new Map<string, DatabaseHandle<unknown>>();
-  for (const [database, entry] of databases) {
-    if (!database.name && entry.services > 1)
+  const databases = [...found.values()].filter(
+    (entry) => entry.tables.size > 0,
+  );
+  const names = new Set<string>();
+  for (const entry of databases) {
+    if (entry.handle.name === undefined && entry.services > 1)
       throw new Error(
         `Brick: services share a database without a name, so its migrations folder would follow service order; give it \`defineDatabase({ name })\`.`,
       );
@@ -59,11 +128,11 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
       throw new Error(
         `Brick: two databases are named "${entry.name}"; give each \`defineDatabase({ name })\` its own name, or share one handle between the services.`,
       );
-    names.set(entry.name, database);
+    names.add(entry.name);
   }
-  return databases.map(([database, entry]) => ({
+  return databases.map((entry) => ({
     name: entry.name,
-    database,
+    database: entry.handle,
     tables: [...entry.tables],
   }));
 }

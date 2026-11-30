@@ -74,6 +74,20 @@ describe("defineSecret() type-safe env loading", () => {
     );
   });
 
+  it("resolveSecrets() reports invalid secrets together with the missing ones", () => {
+    process.env.BRICK_TEST_OPT = "nope";
+    defineSecret("BRICK_TEST_OPT").url();
+    defineSecret("BRICK_TEST_MISSING");
+    let message = "";
+    try {
+      resolveSecrets();
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("BRICK_TEST_MISSING");
+    expect(message).toContain("BRICK_TEST_OPT");
+  });
+
   it("resolveSecrets() passes when everything is set and returns values", () => {
     process.env.BRICK_TEST_REQ = "req-val";
     defineSecret("BRICK_TEST_REQ");
@@ -124,8 +138,35 @@ describe("defineSecret() type-safe env loading", () => {
         throw new Error("boom");
       });
       expect(() => defineSecret("BRICK_TEST_REQ").require()).toThrow(
-        'Invalid value for secret "BRICK_TEST_REQ": transform failed (boom)',
+        'Invalid value for secret "BRICK_TEST_REQ": transform failed',
       );
+    });
+
+    it("validators declared before transform check the raw string", () => {
+      process.env.BRICK_TEST_REQ = "http://a.b:8080";
+      const port = defineSecret("BRICK_TEST_REQ")
+        .url()
+        .transform((v) => new URL(v).port)
+        .validate((p) => p === "8080" || "wrong port");
+      expect(port.require()).toBe("8080");
+      process.env.BRICK_TEST_REQ = "not a url";
+      expect(() => port.require()).toThrow("must be a valid URL");
+    });
+
+    it("transform failure does not echo the secret value", () => {
+      process.env.BRICK_TEST_REQ = '{"a": hunter2}';
+      defineSecret("BRICK_TEST_REQ").transform(JSON.parse);
+      let error: Error | undefined;
+      try {
+        defineSecret("BRICK_TEST_REQ").require();
+      } catch (e) {
+        error = e as Error;
+      }
+      expect(error?.message).toContain(
+        'Invalid value for secret "BRICK_TEST_REQ"',
+      );
+      expect(error?.message).not.toContain("hunter2");
+      expect(error?.cause).toBeInstanceOf(SyntaxError);
     });
 
     it("validate() accepts, rejects with reason, and propagates throws", () => {

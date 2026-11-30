@@ -20,6 +20,35 @@ import { scheduleTable } from "@brickkit/core";
 export const schedules = scheduleTable("postgres");
 ```
 
+<Tabs items={["Effect", "Plain TypeScript"]}>
+  <Tab value="Effect">
+
+```ts title="src/app.ts"
+import { brick, defineSchedule } from "@brickkit/core";
+import { Effect } from "effect";
+
+const backup = defineSchedule({
+  name: "db-backup",
+  cron: "0 3 * * *",
+  timeZone: "Europe/Berlin",
+  run: () => Effect.promise(() => backupDatabase()),
+});
+
+const sweep = defineSchedule({
+  name: "clear-expired-sessions",
+  every: "1h",
+  run: () => Effect.promise(() => clearExpiredSessions()),
+});
+
+export default brick({
+  services: [accountsService], // its database holds `schedules`
+  events: { schedules: [backup, sweep] },
+});
+```
+
+  </Tab>
+  <Tab value="Plain TypeScript">
+
 ```ts title="src/app.ts"
 import { brick, defineSchedule } from "@brickkit/core";
 
@@ -41,6 +70,11 @@ export default brick({
   events: { schedules: [backup, sweep] },
 });
 ```
+
+  </Tab>
+</Tabs>
+
+A schedule's `run` may return an [Effect](/docs/effect). It can need the services your app's `layer` provides, and a failed Effect counts as a failed run.
 
 `brick dev`, `brick start`, `brick worker` and a built server run them. Importing the app runs nothing: schedules start with the app's events, so `brick build`, `brick gen` and your tests can load the app without a backup starting.
 

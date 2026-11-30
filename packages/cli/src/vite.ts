@@ -10,7 +10,8 @@ import {
   type ResolvedConfig,
   type EnvironmentModuleNode,
 } from "vite";
-import { dashboardKey, GLOBAL_SYMBOL, requireBrickApp } from "@brickkit/core";
+import { dashboardKey, GLOBAL_SYMBOL } from "@brickkit/core";
+import { requireBrickApp } from "./app-guard";
 import { startViteDashboard, type ViteDashboard } from "./dev-vite-dashboard";
 import type {
   DashboardExtensionOptions,
@@ -240,7 +241,7 @@ globalThis[Symbol.for(${JSON.stringify(GLOBAL_SYMBOL.dashboardKey)})] = ${JSON.s
       const reporter = dashboard
         ? `import ${JSON.stringify(reporterId)};\n`
         : "";
-      return `${reporter}import { requireBrickApp } from "@brickkit/core";
+      return `${reporter}import { requireBrickApp } from ${JSON.stringify(ownModule("app-guard"))};
 import app from ${JSON.stringify(entry)};
 export default requireBrickApp(app);
 `;

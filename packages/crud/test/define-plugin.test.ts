@@ -1,4 +1,4 @@
-import { beforeEach, expect, it } from "bun:test";
+import { beforeEach, expect, it, spyOn } from "bun:test";
 import {
   brick,
   defineDatabase,
@@ -132,6 +132,29 @@ it("service-level hooks see every resource's writes, after commit too", async ()
   service.use(watcher());
   await item.create.run({ id: "c", name: "Cherry" });
   expect(seen).toEqual(["in tx c", "committed create c"]);
+});
+
+it("runs every afterCommit hook when an earlier one throws", async () => {
+  const seen: string[] = [];
+  const watcher = definePlugin({
+    name: "@acme/committed",
+    service: ({ hooks }) => {
+      hooks.afterCommit(() => {
+        throw new Error("first failed");
+      });
+      hooks.afterCommit(({ id }) => void seen.push(`committed ${id}`));
+      return {};
+    },
+  });
+  const { item, service } = setup();
+  service.use(watcher());
+  const spy = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await item.create.run({ id: "d", name: "Date" });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(seen).toEqual(["committed d"]);
 });
 
 it("plugin hooks and crud() inside a plugin read the plugin's deps as ctx.deps", async () => {

@@ -12,6 +12,7 @@ import { portOf } from "./service-port";
 import { Type } from "./typebox";
 import { isSensitive, Sensitive, sensitivity } from "./sensitive";
 import { runInTransaction } from "./events/transaction";
+import { settle } from "./effect";
 import { entryOf, inlineAudit, isAuditTable, recordInline } from "./audit";
 import { checkPayload, crudEventSource, type EventRef } from "./events/catalog";
 import {
@@ -58,7 +59,7 @@ export async function loadRecord(
   const scope =
     args.access === "public"
       ? undefined
-      : await args.access.scope({ ctx: args.ctx });
+      : await settle(args.access.scope({ ctx: args.ctx }));
   const [row] = await db
     .select()
     .from(resource.table)
@@ -148,7 +149,7 @@ function defineResourceAction(
         ? await loadRecord(resource, { id: input.id, ctx, access })
         : undefined;
       if (record && row === undefined) notFound(resource, input.id, error);
-      return execute({ input, ctx, error, row } as any);
+      return settle(execute({ input, ctx, error, row } as any));
     },
   } as any);
   const info: ResourceActionInfo = {
@@ -242,6 +243,14 @@ function defineCommand(
     name: child,
     ...childInfo(resource, child, where),
   }));
+  const columns = getTableColumns(
+    resource.table as Parameters<typeof getTableColumns>[0],
+  );
+  for (const { name: child } of loaded)
+    if (Object.hasOwn(columns, child))
+      throw new Error(
+        `${where} loads the child '${child}', which is also a column of '${resource.name}', so the rows would replace its value`,
+      );
   const error = commandErrors(config.errors);
   const decide = (row: any, input: any) =>
     config.decide(row, input, { error } as any);
@@ -341,7 +350,15 @@ function defineCommand(
         const [updated] = await tx
           .select()
           .from(resource.table)
-          .where(eq(resource.id, id))
+          // `set` may have changed the id.
+          .where(
+            eq(
+              resource.id,
+              (set as Record<string, unknown> | undefined)?.[
+                resource.idField
+              ] ?? id,
+            ),
+          )
           .limit(1);
         for (const child of loaded)
           updated[child.name] = await tx

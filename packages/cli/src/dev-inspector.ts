@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BrickApp, ScheduleControl } from "@brickkit/core";
 import type { CreateFetchHandler } from "../../workflow-inspector/server/handler";
+import { isEffectApp } from "./app-guard";
 import {
   INSPECTOR_READ_ONLY_HEADER,
   INSPECTOR_TOKEN_HEADER,
@@ -14,6 +15,9 @@ const INSPECTOR_PATH = ROUTES.workflows.path;
 
 const READ_ONLY =
   "This sign-in can look but not change anything. To run a schedule or change a run, sign in as a user: dashboard.auth.authorize must return { user }.";
+
+const EFFECT_READ_ONLY =
+  "An Effect app's workflow runs are shown, not changed: cancelling, replaying and waking a run, and hooks, are not supported for them yet.";
 
 export interface Inspector {
   readonly port: number;
@@ -104,13 +108,17 @@ export async function startInspector(
   app: BrickApp,
   directory = INSPECTOR_DIRECTORY,
 ): Promise<Inspector | undefined> {
-  const target = app.events?.workflows;
+  // An Effect app's runs are read from its engine's state; core's from its world.
+  const effect = isEffectApp(app);
+  const world = effect
+    ? await app.workflowWorld()
+    : app.events?.workflows?.world;
   const schedules = app.events?.schedules;
-  if (!target && !schedules) return undefined;
+  if (!world && !schedules) return undefined;
   // An unbuilt inspector costs the Workflows view, not the schedules.
   const workflows =
-    target &&
-    (await workflowsPage(target, directory).catch((error: unknown) => {
+    world &&
+    (await workflowsPage(world, directory).catch((error: unknown) => {
       if (!schedules) throw error;
       console.warn(`[Brick-TS] ${(error as Error).message}`);
       return undefined;
@@ -136,7 +144,10 @@ export async function startInspector(
       if (!workflows) return new Response("Not found", { status: 404 });
       return (
         browserAsset(request, workflows.client) ??
-        workflows.page(request, { readOnly, refusal: READ_ONLY })
+        workflows.page(request, {
+          readOnly: readOnly || effect,
+          refusal: effect ? EFFECT_READ_ONLY : READ_ONLY,
+        })
       );
     },
   });
@@ -148,10 +159,7 @@ export async function startInspector(
   };
 }
 
-async function workflowsPage(
-  target: NonNullable<NonNullable<BrickApp["events"]>["workflows"]>,
-  directory: string,
-) {
+async function workflowsPage(world: object, directory: string) {
   const entry = join(directory, "server", "index.js");
   if (!existsSync(entry))
     throw new Error(
@@ -162,7 +170,7 @@ async function workflowsPage(
   };
   const page = createFetchHandler(INSPECTOR_PATH, {
     // Core types only the parts of the world it calls; the world is a whole Workflow SDK World.
-    world: target.world as Parameters<CreateFetchHandler>[1]["world"],
+    world: world as Parameters<CreateFetchHandler>[1]["world"],
   });
   return { page, client: join(directory, "client") };
 }

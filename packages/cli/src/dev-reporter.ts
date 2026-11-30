@@ -18,8 +18,10 @@ export interface DevReporterOptions {
  * not running never affects the app.
  */
 export function installDevReporter(options: DevReporterOptions): boolean {
+  // The fetch of before the app loads: an app's own is traced inside a request, and posting spans would make more.
+  const send = globalThis.fetch;
   const post = (body: IngestPayload) => {
-    void fetch(options.url, {
+    void send(options.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",

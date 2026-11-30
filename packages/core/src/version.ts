@@ -59,9 +59,14 @@ export function satisfiesRange(version: string, range: string): boolean {
         if (given === 0) return true;
         const cmp = compare(current, low);
         if (operator === ">=") return cmp >= 0;
-        if (operator === ">") return cmp > 0;
+        // `>0.12` means `>=0.13.0` and `<=0.12` means `<0.13.0`.
+        const next: Triple =
+          given === 1 ? [low[0] + 1, 0, 0] : [low[0], low[1] + 1, 0];
+        if (operator === ">")
+          return given < 3 ? compare(current, next) >= 0 : cmp > 0;
         if (operator === "<") return cmp < 0;
-        if (operator === "<=") return cmp <= 0;
+        if (operator === "<=")
+          return given < 3 ? compare(current, next) < 0 : cmp <= 0;
         let high: Triple;
         if (operator === "^")
           high =

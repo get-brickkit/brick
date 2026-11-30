@@ -78,6 +78,10 @@ dist/brick/
 
 `brick build` exits once these are written, even when loading the app started timers or opened connections.
 
+### An Effect app
+
+`brick build` bundles an `@brickkit/effect` app too, with no Elysia step to precompile: `--no-aot` has no effect, and there is no `routes.js`. `brick-ir.json` lists the app's services and routes, with `"target": "bun-effect"`. `server.js` serves the app as `brick start` does, with its dashboard when the app sets `dashboard`.
+
 ### Production Readiness
 
 The generated `server.js` includes:

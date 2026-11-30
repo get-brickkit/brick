@@ -1,5 +1,6 @@
 import { traceScheduleRun } from "../telemetry";
 import { GLOBAL_SYMBOL } from "../telemetry-names";
+import { settle, withRuntime, type appRuntime } from "../effect";
 import { Dispatcher, type OutboxCounts } from "./dispatcher";
 import { newEventId } from "./id";
 import { listenerDeps, validateListener } from "./listener";
@@ -29,8 +30,20 @@ export function matchesEvent(pattern: string, name: string): boolean {
   return pattern === name;
 }
 
-/** The service of each database that records events, so `emitEvent(ctx, ...)` can find it from `ctx.db`. */
-export const recordingServices = new WeakMap<object, ServicePort>();
+/** The services of each database that records events, by name, so `emitEvent(ctx, ...)` can find one from `ctx.db`. */
+const recordingServices = new WeakMap<object, Map<string, ServicePort>>();
+
+/** The service over `db` that checks event `name`: the one whose name prefixes it, else the last. */
+export function recordingService(
+  db: object,
+  name: string,
+): ServicePort | undefined {
+  const services = [...(recordingServices.get(db)?.values() ?? [])];
+  return (
+    services.find((service) => name.startsWith(`${service.name}.`)) ??
+    services.at(-1)
+  );
+}
 
 // Shared by name: the CLI that stops the hubs may hold another copy of this package.
 const startedHubs = ((globalThis as Record<symbol, unknown>)[
@@ -123,6 +136,7 @@ export class EventsHub {
     options: EventsOptions,
     private readonly deps: Record<string, unknown> = {},
     private readonly telemetry = false,
+    private readonly effects?: ReturnType<typeof appRuntime>,
   ) {
     for (const listener of options.listeners ?? []) {
       validateListener(listener);
@@ -181,7 +195,11 @@ export class EventsHub {
         this.bind(table, (name, payload) => service.checkEvent(name, payload)),
       );
       const db = service.getDb();
-      if (db && typeof db === "object") recordingServices.set(db, service);
+      if (db && typeof db === "object") {
+        const named = recordingServices.get(db) ?? new Map();
+        named.set(service.name, service);
+        recordingServices.set(db, named);
+      }
       if (!this.dispatchers.has(table))
         this.dispatchers.set(
           table,
@@ -277,7 +295,11 @@ export class EventsHub {
         const start = () =>
           schedule.workflow
             ? this.runtime!.startScheduled(schedule, run)
-            : runWithDeps(this.deps, async () => schedule.run!(run));
+            : runWithDeps(this.deps, () =>
+                withRuntime(this.effects, async () =>
+                  settle(schedule.run!(run)),
+                ),
+              );
         return this.telemetry ? traceScheduleRun(run, start) : start();
       },
       {
@@ -407,7 +429,10 @@ export class EventsHub {
         ...(maxAttempts !== undefined ? { maxAttempts } : {}),
         run: workflow
           ? (delivery) => this.runtime!.startRun(listener, delivery)
-          : (delivery) => runWithDeps(deps, () => run!(delivery)),
+          : (delivery) =>
+              runWithDeps(deps, () =>
+                withRuntime(this.effects, () => settle(run!(delivery))),
+              ),
       };
       this.deliverables.set(name, found);
     }
