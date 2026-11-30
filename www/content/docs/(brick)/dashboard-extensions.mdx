@@ -364,7 +364,7 @@ The interactive ones are built on [UI SDK](https://ui-sdk.dev)'s web components 
 - `Switch(h)`, `Checkbox(h, check)`, `Toggle(h, value?)` in a `ToggleGroup(h)`, `SegmentedControl(h)` with `SegmentedControlItem(h)`, `ScrollArea(h, { class?, horizontal? })`.
 - `toast("Saved")`, `toast.error(...)`, and the rest of UI SDK's `toast`: the dashboard's shell has the `ToastRegion` they appear in.
 
-Every `Ui*` element is also exported bound for Effect UI (`UiSwitch`, `UiSelectContent`, ...: a tag, its properties and its events, made with `Html.customElement`), so a part the helpers do not cover is bound the same way: `UiSwitch(h).prop("checked", on).on("checkedchange", ({ value }) => ...)`. A popup is controlled with its `open` property and `openchange` event; a value with `value` and `valuechange`. UI SDK's docs list each element's attributes, events and `data-*` state hooks, which Tailwind styles as `data-checked:`, `data-open:` and `group-data-selected/tab:`.
+Every `Ui*` element is also exported bound for Effect UI (`UiSwitch`, `UiSelectContent`, ...: a tag, its properties and its events, made with `Html.customElement`), so a part the helpers do not cover is bound the same way: `UiSwitch(h).prop("checked", on).on("checkedchange", ({ value }) => ...)`. A popup is controlled with its `open` property and `openchange` event; a value with `value` and `valuechange`. UI SDK's docs list each element's attributes, events and `data-*` state hooks, which Tailwind styles as `data-checked:`, `data-open:` or `aria-selected:` (UI SDK puts a part's state on the element it binds: a tab's on its native button).
 
 ```ts
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@brickkit/cli/dashboard";
