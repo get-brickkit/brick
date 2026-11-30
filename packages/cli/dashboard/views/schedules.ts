@@ -108,7 +108,7 @@ export const SchedulesViewNoDeps = SchedulesViewDef.make({
       ),
       Panel(h).children(
         schedules === undefined
-          ? Empty(h, "Loading schedules")
+          ? Empty(h, loadError ? "Schedules did not load" : "Loading schedules")
           : schedules.length === 0
             ? Empty(h, "This app has no schedules")
             : Table(h).children(

@@ -35,7 +35,8 @@ export const WaterfallMessage = UiSchema.TaggedEnum({
 /**
  * The spans as UI SDK's waterfall wants them: milliseconds from the trace's
  * start, each with the spans it started. A span whose parent is not in the
- * trace is a root. Siblings keep the order the trace lists them in.
+ * trace is a root, and so is the first span of a parent cycle. Siblings keep
+ * the order the trace lists them in.
  */
 export function waterfallItems(
   spans: ReadonlyArray<TraceSpan>,
@@ -51,20 +52,26 @@ export function waterfallItems(
         : undefined;
     children.set(parent, [...(children.get(parent) ?? []), span]);
   }
-  const build = (span: TraceSpan, seen: ReadonlySet<string>): WaterfallItem => {
-    const kids = seen.has(span.spanId) ? [] : (children.get(span.spanId) ?? []);
-    const next = new Set(seen).add(span.spanId);
+  // A span is placed once, which also stops a parent cycle from looping.
+  const placed = new Set<string>();
+  const build = (span: TraceSpan): WaterfallItem => {
+    placed.add(span.spanId);
+    const kids: WaterfallItem[] = [];
+    for (const kid of children.get(span.spanId) ?? [])
+      if (!placed.has(kid.spanId)) kids.push(build(kid));
     return {
       value: span.spanId,
       label: span.name,
       start: span.startMs - start,
       duration: Math.max((span.endMs ?? now) - span.startMs, 0),
-      ...(kids.length === 0
-        ? {}
-        : { children: kids.map((kid) => build(kid, next)) }),
+      ...(kids.length === 0 ? {} : { children: kids }),
     };
   };
-  return (children.get(undefined) ?? []).map((span) => build(span, new Set()));
+  const roots = (children.get(undefined) ?? []).map(build);
+  // Spans no root reaches (a parent cycle, a span its own parent) become roots, so none is lost.
+  for (const span of spans)
+    if (!placed.has(span.spanId)) roots.push(build(span));
+  return roots;
 }
 
 /** The rows in the order the waterfall reads them: each span before the spans it started. */

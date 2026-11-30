@@ -152,7 +152,13 @@ export const mountExtension = <M>(
     key,
     props,
     ...(slots ? { slots } : {}),
-    fallback: (result) => ExtensionError(h, name, failureMessage(result)),
+    // A failed wrapper (a root) still gives what it wraps, below the error.
+    fallback: (result) => {
+      const error = ExtensionError(h, name, failureMessage(result));
+      return slots?.children === undefined
+        ? error
+        : h.div.children(error, slots.children as never);
+    },
   });
 
 type ComponentSlot = Exclude<keyof DashboardSlots, "request.drawer.tabs">;

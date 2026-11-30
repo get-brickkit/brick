@@ -24,8 +24,8 @@ export function activeHeading(
   return current;
 }
 
-/** The active heading as the page scrolls, one answer per frame at most, and only when it changes. */
-const readingStream = (
+/** The active heading as the page scrolls, one answer per frame at most; the update drops a repeat, so a click's mark is corrected too. */
+export const readingStream = (
   ids: ReadonlyArray<string>,
 ): Stream.Stream<string | null> =>
   Stream.callback<string | null>((queue) =>
@@ -55,7 +55,7 @@ const readingStream = (
       }),
       (stop) => Effect.sync(stop),
     ),
-  ).pipe(Stream.changes);
+  );
 
 export const DocsTocMessage = UiSchema.TaggedEnum({
   ChangedReading: { id: Schema.NullOr(Schema.String) },
@@ -84,7 +84,8 @@ export const DocsToc = Html.component({
   init: () => ({ reading: null }),
   update: ($, message) =>
     DocsTocMessage.match(message, {
-      ChangedReading: ({ id }) => $.evolve({ reading: id }),
+      ChangedReading: ({ id }) =>
+        id === $.model.reading ? $.model : $.evolve({ reading: id }),
       ClickedHeading: ({ id }) =>
         $.evolve({ reading: id }).run(ScrollToHeading.make({ id })),
     }),

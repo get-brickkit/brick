@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Query } from "@effect/ui";
+import { HtmlScene } from "@effect/ui/html/testing";
+import { Locator } from "@effect/ui/testing";
 import { Effect, Layer, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import {
@@ -12,6 +14,7 @@ import { runNotice, ScheduleState } from "../dashboard/schedules";
 import {
   RunSchedule,
   SchedulesViewMessage,
+  SchedulesViewNoDeps,
 } from "../dashboard/views/schedules";
 
 const schedule = {
@@ -221,4 +224,22 @@ describe("DashboardApi over HTTP", () => {
     expect(error.message).toBe("No schedule named 'nope'");
     expect(error.status).toBe(404);
   });
+});
+
+describe("SchedulesView", () => {
+  it("says the load failed, not that it is still loading, when the first load fails", () =>
+    Effect.runSync(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scene = yield* HtmlScene.make(SchedulesViewNoDeps, {});
+          scene.expect(Locator.text("Loading schedules")).toExist();
+          scene.loadFailed(
+            "schedules",
+            new ApiError({ url: "/api/schedules", message: "down" }),
+          );
+          scene.expect(Locator.text("down")).toExist();
+          scene.expect(Locator.text("Loading schedules")).toBeAbsent();
+        }),
+      ),
+    ));
 });

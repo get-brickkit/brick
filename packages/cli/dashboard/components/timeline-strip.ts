@@ -31,10 +31,17 @@ export type TrackEvent =
  */
 export const TrackPointer = Mount.makeStream(
   "TrackPointer",
-  {},
-  (node: HTMLElement) =>
+  { args: { brushable: Schema.Boolean } },
+  (node: HTMLElement, args, changes) =>
     Stream.callback<TrackEvent>(
       Effect.fnUntraced(function* (queue) {
+        // Only a strip that can be brushed holds on to the pointer through a drag.
+        let brushable = args.brushable;
+        yield* Effect.forkScoped(
+          Stream.runForEach(changes, (next) =>
+            Effect.sync(() => void (brushable = next.brushable)),
+          ),
+        );
         const at = (event: PointerEvent): number => {
           const box = node.getBoundingClientRect();
           return box.width === 0
@@ -43,7 +50,7 @@ export const TrackPointer = Mount.makeStream(
         };
         const listeners = {
           pointerdown: (event: PointerEvent) => {
-            node.setPointerCapture(event.pointerId);
+            if (brushable) node.setPointerCapture(event.pointerId);
             Queue.offerUnsafe(queue, { kind: "pressed", at: at(event) });
           },
           pointermove: (event: PointerEvent) =>
@@ -181,7 +188,7 @@ export const TimelineStrip = Html.component({
         .class("relative h-14 touch-none select-none")
         .style({ cursor: brushable ? "crosshair" : "default" })
         .onMount(
-          TrackPointer().pipe(
+          TrackPointer({ brushable }).pipe(
             Mount.map((event) => {
               switch (event.kind) {
                 case "pressed":

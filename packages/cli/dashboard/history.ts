@@ -20,6 +20,10 @@ export const RANGES = [
 
 export type RangeValue = (typeof RANGES)[number]["value"];
 
+/** The ranges the kept history reaches back far enough to fill. */
+export const rangesWithin = (historyDays: number) =>
+  RANGES.filter((item) => item.ms <= historyDays * DAY + 1);
+
 export const rangeMs = (range: RangeValue): number =>
   (RANGES.find((item) => item.value === range) ?? RANGES[2]).ms;
 

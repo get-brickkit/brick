@@ -30,16 +30,26 @@ export const LogEntrySchema = Schema.Struct({
   route: Schema.String,
   method: Schema.optional(Schema.String),
 });
-// Both directions, so a field added to one side only fails to compile.
-export const logEntryMatches: [LogEntry, typeof LogEntrySchema.Type] = [
-  {} as typeof LogEntrySchema.Type,
-  {} as LogEntry,
-];
+// Exactly the same fields, optional ones too (assignability both ways would let
+// an optional field exist on one side only).
+type Same<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+    ? true
+    : false;
+export const logEntryMatches: Same<
+  LogEntry,
+  {
+    -readonly [
+      K in keyof typeof LogEntrySchema.Type
+    ]: (typeof LogEntrySchema.Type)[K];
+  }
+> = true;
 
 export const LogRowMessage = UiSchema.TaggedEnum({
   ClickedFold: {},
   ClickedCopy: {},
   CompletedCopyLine: {},
+  FailedCopyLine: {},
   CompletedWaitBeforeResettingCopied: {},
   ClickedOnlyRequest: {},
 });
@@ -55,18 +65,22 @@ export const CopyLine = Command.make(
   "CopyLine",
   { args: { text: Schema.String } },
   ({ text }) =>
-    Effect.promise(
-      async () => void (await navigator.clipboard?.writeText(text)),
-    ).pipe(
-      // A refused write (no permission, no secure context) just shows no tick.
-      Effect.catchCause(() => Effect.void),
-      Effect.as(LogRowMessage.CompletedCopyLine()),
+    Effect.tryPromise(async () => {
+      if (!navigator.clipboard) throw new Error("No clipboard");
+      await navigator.clipboard.writeText(text);
+    }).pipe(
+      Effect.match({
+        onSuccess: () => LogRowMessage.CompletedCopyLine(),
+        // A refused write (no permission, no secure context) shows no tick.
+        onFailure: () => LogRowMessage.FailedCopyLine(),
+      }),
     ),
 );
 
+// A later copy restarts the wait, so an earlier timer cannot cut its tick short.
 export const WaitBeforeResettingCopied = Command.make(
   "WaitBeforeResettingCopied",
-  {},
+  { mode: "switch" },
   () =>
     Effect.sleep(COPIED_FOR).pipe(
       Effect.as(LogRowMessage.CompletedWaitBeforeResettingCopied()),
@@ -97,6 +111,7 @@ export const LogRow = LogRowDef.make({
       ClickedCopy: () => $.run(CopyLine.make({ text: $.props.entry.message })),
       CompletedCopyLine: () =>
         $.evolve({ copied: true }).run(WaitBeforeResettingCopied.make({})),
+      FailedCopyLine: () => $.model,
       CompletedWaitBeforeResettingCopied: () => $.evolve({ copied: false }),
       ClickedOnlyRequest: () =>
         $.emit(

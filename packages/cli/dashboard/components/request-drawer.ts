@@ -217,8 +217,11 @@ export const RequestDrawerNoDeps = RequestDrawerDef.make({
     });
   },
   subscriptions: ({ model }) => [
-    HtmlSubscription.onDocument("keydown", ({ key }) =>
-      key === "Escape" ? RequestDrawerMessage.PressedEscape() : undefined,
+    // Escape in a field belongs to the field (it clears a search), not to the drawer.
+    HtmlSubscription.onDocument("keydown", ({ key, editable }) =>
+      key === "Escape" && !editable
+        ? RequestDrawerMessage.PressedEscape()
+        : undefined,
     ),
     model.copied !== null &&
       Subscription.make("copied-notice", model.copied, () =>
@@ -256,7 +259,7 @@ export const RequestDrawerNoDeps = RequestDrawerDef.make({
               Step(h, {
                 tone: "muted",
                 title: "Request started",
-                aside: `${formatDateTime(source.startMs)}.${String(
+                aside: `${formatDateTime(source.startMs, true)}.${String(
                   Math.floor(source.startMs % 1000),
                 ).padStart(3, "0")}`,
               }),

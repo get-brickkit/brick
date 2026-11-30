@@ -255,8 +255,9 @@ const ShellDef = Html.component({
               ? pathOf(route)
               : kept,
           workflowsOpened: (opened) => opened || viewOf(route) === "workflows",
+          // Failures that arrived while the Errors view was open were seen there.
           seenFailure: (seen) =>
-            viewOf(route) === "errors"
+            viewOf(route) === "errors" || viewOf($.model.route) === "errors"
               ? ($.reads.dashboard.failures[0]?.id ?? seen)
               : seen,
         }),
@@ -344,7 +345,7 @@ const ShellDef = Html.component({
     };
     const current = nav.find((item) => item.key === routeKey(context.route));
     const newest = state.failures[0]?.id ?? 0;
-    const hasNewErrors = newest > model.seenFailure;
+    const hasNewErrors = view !== "errors" && newest > model.seenFailure;
     // Shown for any app that runs workflows, so the view can say how to turn the inspector on.
     const hasWorkflows =
       state.inspector ||

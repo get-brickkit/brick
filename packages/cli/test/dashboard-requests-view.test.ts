@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { Story } from "@effect/ui/testing";
+import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
+import { Locator, Story } from "@effect/ui/testing";
+import { Effect } from "effect";
 import { DashboardProvider } from "../dashboard/dashboard-provider";
 import {
   PersistRange,
@@ -11,6 +13,10 @@ import {
   RequestDrawerMessage,
   RequestDrawerNoDeps,
 } from "../dashboard/components/request-drawer";
+import {
+  FacetPanel,
+  FacetPanelEvents,
+} from "../dashboard/components/facet-panel";
 import type { TraceSummary } from "../src/dashboard-protocol";
 import { initialState } from "../dashboard/state";
 
@@ -38,6 +44,64 @@ const waiting = (s: Cursor) =>
     .keepPending("summary");
 
 describe("RequestLog", () => {
+  /** Starts the log with `range` saved from an earlier visit. */
+  const startWithSaved = (range: string, historyDays: number) => {
+    const original = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "localStorage",
+    );
+    Object.defineProperty(globalThis, "localStorage", {
+      value: { getItem: () => range },
+      configurable: true,
+    });
+    try {
+      return start({ historyDays });
+    } finally {
+      if (original) Object.defineProperty(globalThis, "localStorage", original);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  };
+
+  it("hands the search text to the facet panel, and clears it with Clear all", () =>
+    Effect.runSync(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scene: any = yield* HtmlScene.make(RequestLogNoDeps, {
+            ...props,
+          } as never);
+          scene.shared(DashboardProvider, initialState);
+          const search = HtmlLocator.role("searchbox", {
+            name: "Search requests",
+          });
+          scene.type(search, "boom");
+          // The panel shows Clear all when its filters include a search.
+          const children = (node: any): any[] => [
+            node,
+            ...(node.children ?? []).flatMap(children),
+          ];
+          const panel = children(scene.root).find(
+            (node) => node?._tag === "Child" && node.props?.filters,
+          );
+          expect(panel.props.filters.query).toBe("boom");
+          // Clear all sends the panel's filters back with the search empty.
+          scene.childEmit(
+            FacetPanel,
+            "facets",
+            FacetPanelEvents.RequestedFilters({
+              filters: { ...panel.props.filters, query: "" },
+            }),
+          );
+          scene.expect(search).toHaveValue("");
+        }),
+      ),
+    ));
+
+  it("restores a saved range only when the history reaches that far back", () => {
+    expect(startWithSaved("7d", 7).model.choice).toBe("7d");
+    // The toolbar offers no 90 days here, so the saved choice would be hidden but in force.
+    expect(startWithSaved("90d", 7).model.choice).toBe("live");
+  });
+
   it("asks history again a moment after the app's activity changes, once per change", () => {
     const s = start().send(RequestLogMessage.PickedRange({ choice: "7d" }));
     s.keepPending(PersistRange);
@@ -139,4 +203,44 @@ describe("RequestDrawer", () => {
     expect(s.model.copied).toBe("traceId");
     expect(s.subscriptions).toContain('copied-notice:"traceId"');
   });
+
+  it("shows when the request started down to the second, then the milliseconds", () =>
+    Effect.runSync(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const startMs = new Date(2026, 10, 30, 14, 5, 7, 123).getTime();
+          const scene = yield* HtmlScene.make(RequestDrawerNoDeps, {
+            traceId: "t1",
+            live: { ...trace, startMs, endMs: startMs + 10 },
+            lookBack: true,
+            now: startMs + 2000,
+            className: "",
+            theme: "dark",
+            production: false,
+          } as never);
+          expect(Locator.textOf(scene.root)).toMatch(/14:05:07\.123/);
+        }),
+      ),
+    ));
+
+  it("closes on Escape pressed anywhere but in a field the person is typing in", () =>
+    Effect.runSync(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scene: any = yield* HtmlScene.make(RequestDrawerNoDeps, {
+            traceId: "t1",
+            live: trace,
+            lookBack: true,
+            now: 2000,
+            className: "",
+            theme: "dark",
+            production: false,
+          } as never);
+          scene.fireDocument("keydown", { key: "Escape", editable: true });
+          scene.expectIgnored();
+          scene.fireDocument("keydown", { key: "Escape", editable: false });
+          scene.emitted(RequestDrawerEvents.RequestedClose());
+        }),
+      ),
+    ));
 });

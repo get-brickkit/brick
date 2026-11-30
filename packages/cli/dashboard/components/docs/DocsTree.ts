@@ -56,10 +56,12 @@ const nodes = (
         )
         .class(LINK)
         .children(node.name);
+    // A folder's choice follows its name, not its position, so a docs edit above it cannot move the choice.
+    const folderId = `${prefix}/${node.name}`;
     const open =
-      context.chosen[id] ??
+      context.chosen[folderId] ??
       (holds(node, context.current) || node.defaultOpen === true);
-    const toggle = DocsTreeMessage.ToggledFolder({ id, open: !open });
+    const toggle = DocsTreeMessage.ToggledFolder({ id: folderId, open: !open });
     const heading = "flex-1 font-medium text-foreground";
     return h.div.key(id).children(
       h.div.class("flex items-center").children(
@@ -100,7 +102,7 @@ const nodes = (
       open
         ? h.div
             .class("ml-2 border-l pl-1.5")
-            .children(nodes(h, node.children, context, id))
+            .children(nodes(h, node.children, context, folderId))
         : null,
     );
   });
