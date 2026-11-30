@@ -1,6 +1,6 @@
 {
   "name": "@brickkit/effect",
-  "version": "0.16.0-beta.5",
+  "version": "0.16.0-beta.6",
   "description": "Brick built on Effect alone: services, actions, HTTP, events and more, with no Elysia or TypeBox",
   "homepage": "https://brickkit.dev",
   "keywords": [
