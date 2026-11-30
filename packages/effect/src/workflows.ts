@@ -198,17 +198,34 @@ export function workflowEngine(
     const clocks = yield* FiberMap.make<string>();
     const runSetup = Semaphore.makeUnsafe(1);
 
-    const finish = (name: string, executionId: string) =>
+    /** Marks the execution done, with its result, which `poll` reads once the process that ran it is gone. */
+    const finish = (name: string, executionId: string, result: Run) =>
       Effect.flatMap(store.get(executionKey(name, executionId)), (row) =>
         row === undefined
           ? Effect.void
-          : Effect.asVoid(
-              store.set(
-                executionKey(name, executionId),
-                JSON.stringify({ ...JSON.parse(row), done: true }),
+          : Effect.flatMap(encodeResult(result), (saved) =>
+              Effect.asVoid(
+                store.set(
+                  executionKey(name, executionId),
+                  JSON.stringify({
+                    ...JSON.parse(row),
+                    done: true,
+                    result: saved,
+                  }),
+                ),
               ),
             ),
       );
+
+    /** The result of an execution that finished before this process started, if it did. */
+    const saved = (name: string, executionId: string) =>
+      Effect.gen(function* () {
+        const row = yield* store.get(executionKey(name, executionId));
+        const { result } = row ? JSON.parse(row) : ({} as { result?: string });
+        return result === undefined
+          ? Option.none<Run>()
+          : Option.some(yield* decodeResult(result));
+      });
 
     const resume: (executionId: string, mode: WakeMode) => Effect.Effect<void> =
       Effect.fnUntraced(function* (
@@ -295,7 +312,11 @@ export function workflowEngine(
                 );
               return close.pipe(
                 Effect.andThen(
-                  finish(instance.workflow._tag, instance.executionId),
+                  finish(
+                    instance.workflow._tag,
+                    instance.executionId,
+                    exit.value,
+                  ),
                 ),
                 Effect.andThen(Deferred.succeed(state.done, void 0)),
                 Effect.ensuring(Effect.withFiber(wakeParents)),
@@ -465,10 +486,11 @@ export function workflowEngine(
             }),
           );
         }),
-        poll: (_workflow, executionId) =>
+        poll: (workflow, executionId) =>
           Effect.suspend(() => {
             const state = executions.get(executionId);
-            const exit = state?.fiber?.pollUnsafe();
+            if (!state) return saved(workflow._tag, executionId);
+            const exit = state.fiber?.pollUnsafe();
             if (!exit) return Effect.succeedNone;
             return exit._tag === "Success"
               ? Effect.succeedSome(exit.value)

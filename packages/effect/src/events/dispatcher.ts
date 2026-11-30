@@ -19,7 +19,7 @@ import {
 } from "./outbox";
 import { runInTransaction } from "./transaction";
 import { query } from "./query";
-import { unref } from "./unref";
+import { pollUnref } from "./unref";
 import type { DispatchOptions, EventDelivery, EventListener } from "./types";
 
 /** How many outbox rows are in each state. */
@@ -172,7 +172,12 @@ export function makeDispatcher(config: {
               ),
             ),
         );
-        return picked.map((row) => ({ ...row, attempts: row.attempts + 1 }));
+        return picked.map((row) => ({
+          ...row,
+          status: "claimed" as const,
+          claimedAt: now,
+          attempts: row.attempts + 1,
+        }));
       }),
     ) as Effect.Effect<OutboxRow[]>;
   };
@@ -192,18 +197,26 @@ export function makeDispatcher(config: {
       ) as Effect.Effect<unknown>;
   });
 
+  /** Still the claim this delivery made: a late outcome must not overwrite the claim that took the row over. */
+  const held = (row: OutboxRow) =>
+    and(
+      eq(table.seq, row.seq),
+      eq(table.status, "claimed"),
+      eq(table.claimedAt, row.claimedAt),
+    );
+
   const park = (row: OutboxRow, message: string) =>
     logged(
       db
         .update(table)
         .set({ status: "dead", lastError: message, claimedAt: null })
-        .where(eq(table.seq, row.seq)),
+        .where(held(row)),
     );
 
   const markDelivered = (row: OutboxRow) =>
     logged(
       options.retainDeliveredMs === 0
-        ? db.delete(table).where(eq(table.seq, row.seq))
+        ? db.delete(table).where(held(row))
         : db
             .update(table)
             .set({
@@ -211,7 +224,7 @@ export function makeDispatcher(config: {
               deliveredAt: new Date(),
               lastError: null,
             })
-            .where(eq(table.seq, row.seq)),
+            .where(held(row)),
     );
 
   const fail = (
@@ -234,7 +247,7 @@ export function makeDispatcher(config: {
             Date.now() + backoffMs(row.attempts, options.maxBackoffMs),
           ),
         })
-        .where(eq(table.seq, row.seq)),
+        .where(held(row)),
     );
   };
 
@@ -275,7 +288,8 @@ export function makeDispatcher(config: {
       inFlight.add(fiber);
       fiber.addObserver(() => inFlight.delete(fiber));
     }
-    yield* purgeDelivered;
+    // The deliveries are started: a failed purge must not hide them from `drain`.
+    yield* logged(purgeDelivered);
     return rows.length;
   }).pipe(
     Effect.catch((error) => Effect.as(logError(error), 0)),
@@ -283,17 +297,22 @@ export function makeDispatcher(config: {
   );
 
   // Uninterruptible: stopping must not abandon rows that are claimed but not yet started.
-  const tick: Effect.Effect<number> = turn.withPermits(1)(
-    Effect.uninterruptible(claimAndRun),
-  );
+  const tickWhen = (allowed: () => boolean): Effect.Effect<number> =>
+    turn.withPermits(1)(
+      Effect.uninterruptible(
+        Effect.suspend(() => (allowed() ? claimAndRun : Effect.succeed(0))),
+      ),
+    );
+  const tick = tickWhen(() => true);
+  // For the ticks that `notify` and `retryDead` fork: one that waited for its
+  // turn behind a `stop` finds the dispatcher stopped, and claims nothing.
+  const backgroundTick = tickWhen(() => worker !== undefined);
   const settled = Effect.suspend(() => Fiber.awaitAll([...inFlight]));
 
   return {
     start: Effect.suspend(() => {
       if (worker || !options.timer) return Effect.void;
-      return tick.pipe(
-        Effect.repeat(Schedule.fixed(options.intervalMs)),
-        unref,
+      return pollUnref(tick, Schedule.fixed(options.intervalMs)).pipe(
         Effect.forkIn(scope),
         Effect.map((fiber) => {
           worker = fiber;
@@ -308,7 +327,9 @@ export function makeDispatcher(config: {
       yield* settled;
     }),
     notify: Effect.suspend(() =>
-      worker ? Effect.asVoid(Effect.forkIn(tick, scope)) : Effect.void,
+      worker
+        ? Effect.asVoid(Effect.forkIn(backgroundTick, scope))
+        : Effect.void,
     ),
     drain: Effect.gen(function* () {
       let total = 0;
@@ -345,7 +366,7 @@ export function makeDispatcher(config: {
             )
             .returning({ id: table.id }),
         );
-        if (rows.length && worker) yield* Effect.forkIn(tick, scope);
+        if (rows.length && worker) yield* Effect.forkIn(backgroundTick, scope);
         return rows.length;
       }).pipe(Effect.orDie),
   };

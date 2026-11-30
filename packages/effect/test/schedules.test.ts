@@ -6,7 +6,7 @@ import {
   setSystemTime,
   spyOn,
 } from "bun:test";
-import { Effect, Layer, ManagedRuntime, Scope } from "effect";
+import { Clock, Effect, Layer, ManagedRuntime, Scope } from "effect";
 import {
   brick,
   defineDatabase,
@@ -731,5 +731,42 @@ describe("schedules", () => {
     await waitFor(() => calls.length === 1);
     await app.stop();
     expect(calls).toHaveLength(1);
+  });
+
+  it("counts an interval from the end of the last run, when its tries ran out too", async () => {
+    at("2026-01-01T00:00:00Z");
+    const { schedules, row } = await setup([
+      {
+        name: "flaky",
+        every: "1h",
+        maxAttempts: 1,
+        run: () => Effect.fail(new Error("boom")),
+      },
+    ]);
+    await schedules.drain();
+    const state = await row("flaky");
+    expect(state.lastSuccessAt).toBeNull();
+    expect(state.nextAt.toISOString()).toBe("2026-01-01T01:00:00.000Z");
+  });
+
+  it("runs a schedule on the app's clock, not the polling clock", async () => {
+    const appClock = Effect.runSync(Clock.clockWith(Effect.succeed));
+    const seen: unknown[] = [];
+    const { process } = await setup([]);
+    const scheduler = process(
+      [defineSchedule({ name: "tick", every: "1h", run: noop })],
+      () =>
+        Effect.flatMap(Clock.clockWith(Effect.succeed), (clock) =>
+          sync(() => seen.push(clock)),
+        ),
+      { timer: true, intervalMs: 10 },
+    );
+    try {
+      await Effect.runPromise(scheduler.start);
+      await waitFor(() => seen.length === 1);
+    } finally {
+      await Effect.runPromise(scheduler.stop);
+    }
+    expect(seen[0]).toBe(appClock);
   });
 });

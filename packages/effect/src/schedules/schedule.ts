@@ -37,7 +37,8 @@ type When =
     }
   | {
       /**
-       * Run again this long after the last successful run finished: `"6h"`,
+       * Run again this long after the last run finished, once it succeeded or
+       * ran out of tries: `"6h"`,
        * `"15m"`, `"1h30m"`, or milliseconds. The first run is due as soon as a
        * process starts the schedules.
        */
@@ -93,7 +94,8 @@ export interface Schedule {
  * those that run the app. Pass it to `brick({ events: { schedules } })`.
  *
  * It runs either on a `cron` expression, at fixed wall-clock times in a time
- * zone, or `every` so long, counted from the end of the last successful run.
+ * zone, or `every` so long, counted from the end of the last run (a run that
+ * used up its tries counts too).
  * State lives in the app's `scheduleTable()`, so a due time runs once however
  * many processes there are, and a restart or deploy carries on where it
  * stopped. A due time counts as done only once its run succeeds: a run that
