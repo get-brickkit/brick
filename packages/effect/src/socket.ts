@@ -1,0 +1,300 @@
+import { Data, Effect } from "effect";
+import { errorHelpers } from "./action";
+import { kebabCase } from "./routes";
+import { socketCodecs } from "./socket-schema";
+import {
+  SOCKET_MAX_BYTES,
+  byteLength,
+  isControlEvent,
+  isSocketRoom,
+  replayHeadroom,
+} from "./socket-protocol";
+import type {
+  BrickSocketHandle,
+  BrickSocketSender,
+  RegisteredSocket,
+  SocketBroker,
+  SocketBrokerMessage,
+  SocketConfig,
+  SocketPayloads,
+  SocketSchemas,
+  SocketWire,
+} from "./socket-types";
+
+/** A socket refused the call: the upgrade, a message, or a join with a bad room. The connection is closed with 1008. */
+export class SocketDenied extends Data.TaggedError("SocketDenied") {}
+
+/** Delivers within this process. The default broker of every app. */
+export function localBroker(): SocketBroker {
+  const topics = new Map<string, Set<(message: SocketBrokerMessage) => void>>();
+  // Replay history: one rising counter per process, prefixed with its start so a restart reads as a gap.
+  const epoch = Date.now();
+  let counter = 0;
+  /** Rooms dropped from `kept` once idle, at counter values up to this. */
+  let swept = 0;
+  const kept = new Map<
+    string,
+    {
+      entries: { n: number; at: number; message: SocketBrokerMessage }[];
+      /** The highest n no longer kept. */
+      trimmed: number;
+      maxAgeMs: number;
+    }
+  >();
+  const prune = (names: Iterable<string>) => {
+    for (const topic of names) {
+      const room = kept.get(topic);
+      if (!room) continue;
+      const oldest = Date.now() - room.maxAgeMs;
+      while (room.entries[0] && room.entries[0].at < oldest)
+        room.trimmed = room.entries.shift()!.n;
+      if (!room.entries.length) {
+        kept.delete(topic);
+        swept = counter;
+      }
+    }
+  };
+  return {
+    publish(message, replay) {
+      if (message.type === "emit" && replay) {
+        const n = ++counter;
+        message = { ...message, seq: `${epoch}-${n}` };
+        const room = kept.get(message.topic) ?? {
+          entries: [],
+          trimmed: 0,
+          maxAgeMs: replay.maxAgeMs,
+        };
+        kept.set(message.topic, room);
+        room.entries.push({ n, at: Date.now(), message });
+        if (room.entries.length > replay.keep)
+          room.trimmed = room.entries.shift()!.n;
+        // shortcut: idle rooms are swept every 1000 emits, not on a timer; fine while emits keep coming.
+        if (n % 1000 === 0) prune([...kept.keys()]);
+      }
+      for (const deliver of topics.get(message.topic) ?? []) deliver(message);
+    },
+    head: () => `${epoch}-${counter}`,
+    history(topic, since) {
+      const [from, n] = since.split("-").map(Number) as [number, number];
+      if (from !== epoch || n > counter) return undefined;
+      prune([topic]);
+      const room = kept.get(topic);
+      if (!room) return n >= swept ? [] : undefined;
+      if (n < room.trimmed) return undefined;
+      return room.entries
+        .filter((entry) => entry.n > n)
+        .map((entry) => entry.message);
+    },
+    subscribe(topic, deliver) {
+      const listeners = topics.get(topic) ?? new Set();
+      listeners.add(deliver);
+      topics.set(topic, listeners);
+      return () => {
+        listeners.delete(deliver);
+        if (!listeners.size) topics.delete(topic);
+      };
+    },
+  };
+}
+
+/**
+ * The socket a service declares. `resolve` builds the `ctx` of a request, and
+ * runs again before every message so each one sees fresh identity.
+ */
+export function defineServiceSocket<
+  I extends SocketSchemas,
+  O extends SocketSchemas,
+  Ctx,
+  TErrors extends Record<string, { message: string; status?: number }>,
+>(
+  service: string,
+  config: SocketConfig<I, O, Ctx, TErrors>,
+  resolve: (request: Request) => Effect.Effect<Ctx, unknown, any>,
+): RegisteredSocket {
+  if (
+    !config.name ||
+    config.name.split(".").some((part) => !/^[a-zA-Z_][\w-]*$/.test(part))
+  )
+    throw new Error("Invalid socket name");
+  if (
+    config.path !== undefined &&
+    (!config.path.startsWith("/") ||
+      /[?#*]/.test(config.path) ||
+      config.path.split("/").some((segment) => segment.startsWith(":")))
+  )
+    throw new Error(
+      "Socket path must be a static route (relative to its service) without a query or fragment",
+    );
+  const input = Object.freeze({ ...config.input });
+  const output = Object.freeze({ ...config.output });
+  const handlers = { ...config.handlers };
+  if (
+    Object.keys(input).length !== Object.keys(handlers).length ||
+    Object.keys(input).some(
+      (key) =>
+        !Object.hasOwn(handlers, key) || typeof handlers[key] !== "function",
+    )
+  )
+    throw new Error("Every socket input event needs exactly one handler");
+  if ([...Object.keys(input), ...Object.keys(output)].some(isControlEvent))
+    throw new Error("Socket event names starting with $ are reserved");
+  const maxRooms = config.maxRooms ?? 100;
+  if (!Number.isInteger(maxRooms) || maxRooms < 1)
+    throw new Error("Socket maxRooms must be a positive integer");
+  const replay = config.replay && { ...config.replay };
+  if (
+    replay &&
+    !(
+      Number.isInteger(replay.keep) &&
+      replay.keep > 0 &&
+      replay.maxAgeMs > 0 &&
+      Number.isFinite(replay.maxAgeMs)
+    )
+  )
+    throw new Error(
+      "Socket replay needs a positive integer keep and a positive finite maxAgeMs",
+    );
+  const inputs = socketCodecs(input);
+  const outputs = socketCodecs(output);
+  const typed = (wire: SocketWire): BrickSocketSender<any> => ({
+    send: (event, payload) =>
+      Effect.flatMap(outputs.frame(event, payload), (frame) =>
+        Effect.sync(() => wire.send(frame)),
+      ),
+    close: () => Effect.sync(() => wire.close()),
+  });
+  const error = errorHelpers(config.errors);
+  const context = (request: Request) =>
+    Effect.gen(function* () {
+      const ctx = yield* resolve(request);
+      if (config.authorize && !(yield* config.authorize({ ctx })))
+        return yield* new SocketDenied();
+      return ctx;
+    });
+  const topicPrefix = `${service}.${config.name}:`;
+  const topic = (room: string) => {
+    if (!isSocketRoom(room)) throw new Error(`Invalid socket room: ${room}`);
+    return topicPrefix + room;
+  };
+  const brokers = new Set<SocketBroker>();
+  const publish = (messages: SocketBrokerMessage[]) =>
+    Effect.sync(() => {
+      for (const broker of brokers)
+        for (const message of messages) broker.publish(message, replay);
+    });
+  const handle: BrickSocketHandle<any> = {
+    name: config.name,
+    emit: (rooms, event, payload) =>
+      Effect.gen(function* () {
+        const unique = [
+          ...new Set(typeof rooms === "string" ? [rooms] : rooms),
+        ];
+        const topics = unique.map(topic);
+        const frame = yield* outputs.frame(event, payload);
+        // Room and sequence are added to each replayed frame on delivery.
+        if (
+          replay &&
+          unique.some(
+            (room) =>
+              byteLength(frame) + replayHeadroom(room) > SOCKET_MAX_BYTES,
+          )
+        )
+          return yield* Effect.die(new Error("Socket output too large"));
+        yield* publish(topics.map((topic) => ({ type: "emit", topic, frame })));
+      }),
+    kick: (room, options = {}) =>
+      Effect.suspend(() =>
+        publish([
+          {
+            type: "kick",
+            topic: topic(room),
+            ...(options.also !== undefined
+              ? { also: topic(options.also) }
+              : {}),
+            ...(options.reason !== undefined
+              ? { reason: String(options.reason) }
+              : {}),
+          },
+        ]),
+      ),
+  };
+  return {
+    schema: {
+      name: config.name,
+      path: config.path,
+      description: config.description,
+      input: Object.keys(input),
+      output: Object.keys(output),
+      hasAuthorize: !!config.authorize,
+    },
+    input,
+    output,
+    errors: config.errors && { ...config.errors },
+    allowedOrigins: config.allowedOrigins && [...config.allowedOrigins],
+    allowMissingOrigin: config.allowMissingOrigin,
+    maxRooms,
+    replay,
+    brokers,
+    topicPrefix,
+    topic,
+    handle,
+    connect: (request) =>
+      Effect.gen(function* () {
+        const initial = yield* context(request);
+        const rooms = [
+          ...new Set(config.rooms ? yield* config.rooms({ ctx: initial }) : []),
+        ];
+        rooms.forEach(topic);
+        if (rooms.length > maxRooms)
+          return yield* Effect.die(new Error("Too many socket rooms"));
+        return {
+          rooms,
+          open: (wire) =>
+            config.open
+              ? config.open({ ctx: initial, socket: typed(wire) })
+              : Effect.void,
+          message: (event, data, wire) =>
+            Effect.gen(function* () {
+              const payload = yield* inputs
+                .decode(event, data)
+                .pipe(Effect.mapError(() => new SocketDenied()));
+              const ctx = yield* context(request);
+              if (!wire.isOpen) return;
+              // The event was decoded above, so it has a handler.
+              yield* handlers[event as keyof I]!({
+                input: payload,
+                ctx,
+                socket: typed(wire) as BrickSocketSender<SocketPayloads<O>>,
+                error,
+              });
+            }),
+          join: (room) =>
+            Effect.gen(function* () {
+              const ctx = yield* context(request);
+              return config.join ? yield* config.join({ ctx, room }) : false;
+            }),
+          close: (wire, code, reason) =>
+            config.close
+              ? config.close({
+                  ctx: initial,
+                  socket: typed(wire),
+                  code,
+                  reason,
+                })
+              : Effect.void,
+        };
+      }),
+  };
+}
+
+/** The route of a socket: `${prefix}/${service}/${socket}`; an explicit path is relative to the service. */
+export function socketPath(
+  prefix: string,
+  service: string,
+  { schema: { name, path } }: Pick<RegisteredSocket, "schema">,
+): string {
+  const base = `${prefix.replace(/\/$/, "")}/${kebabCase(service)}`;
+  return path === undefined
+    ? `${base}/${kebabCase(name)}`
+    : `${base}${path === "/" ? "" : path}`;
+}

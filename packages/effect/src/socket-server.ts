@@ -1,0 +1,549 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { Cause, Effect, Exit, Result } from "effect";
+import { createLogger } from "./context";
+import { BrickError, STANDARD_ERRORS, toWireError } from "./errors";
+import type { RouteIR } from "./routes";
+import type { AnyService } from "./service";
+import { SocketDenied, localBroker, socketPath } from "./socket";
+import {
+  SOCKET_BUFFER_BYTES,
+  SOCKET_BUFFER_MESSAGES,
+  SOCKET_CLOSE,
+  SOCKET_CONTROL,
+  SOCKET_MAX_BYTES,
+  SOCKET_PROTOCOL,
+  SOCKET_SIGNATURE_LENGTH,
+  SOCKET_TOKEN_PROTOCOL,
+  byteLength,
+  encodeFrame,
+  isSocketEnvelope,
+  isSocketRoom,
+  isSocketSeq,
+  replayFrame,
+  signSeq,
+  splitSeq,
+} from "./socket-protocol";
+import type {
+  RegisteredSocket,
+  SocketBroker,
+  SocketBrokerMessage,
+  SocketSession,
+  SocketWire,
+} from "./socket-types";
+
+/** `brick({ sockets })`. */
+export interface SocketsOptions {
+  /** Carries emits and kicks between processes (default: `localBroker()`, this process only). */
+  broker?: SocketBroker;
+  /** Signs replay sequences, so they hold across processes and restarts (default: random per process). */
+  secret?: string;
+}
+
+/** Runs an Effect in the app's runtime. */
+export type SocketRunner = <A, E>(
+  effect: Effect.Effect<A, E, any>,
+) => Promise<Exit.Exit<A, E>>;
+
+interface Connection {
+  ws: Bun.ServerWebSocket<SocketData>;
+  session: SocketSession;
+  wire: SocketWire;
+  tail: Promise<void>;
+  pending: number;
+  bytes: number;
+  closed: boolean;
+  /** Every room topic the connection is in. */
+  rooms: Set<string>;
+  /** The topics the client joined, which it may leave. */
+  requested: Set<string>;
+}
+
+interface SocketData {
+  mounted: MountedSocket;
+  session: SocketSession;
+  connection?: Connection;
+}
+
+/** Carries a failed run to the place that decides what it means for the connection. */
+class Failed {
+  constructor(readonly cause: Cause.Cause<unknown>) {}
+}
+
+const protocols = (request: Request) =>
+  (request.headers.get("sec-websocket-protocol") ?? "")
+    .split(",")
+    .map((protocol) => protocol.trim())
+    .filter(Boolean);
+
+/** The origin a browser saw, so TLS-terminating proxies still pass the same-origin check. */
+function publicOrigin(request: Request): string {
+  // Browsers cannot set X-Forwarded-* on a WebSocket handshake, so a cross-site page cannot forge a match.
+  const forwarded = (name: string) =>
+    request.headers.get(name)?.split(",")[0]?.trim() || undefined;
+  const url = new URL(request.url);
+  const proto = forwarded("x-forwarded-proto");
+  return `${proto ? `${proto}:` : url.protocol}//${forwarded("x-forwarded-host") ?? url.host}`;
+}
+
+/** Moves a `brick.token.<token>` subprotocol into `Authorization: Bearer` for the context resolver. */
+function tokenRequest(request: Request): {
+  token: boolean;
+  request: Request;
+} {
+  const offered = protocols(request);
+  const token = offered
+    .find((protocol) => protocol.startsWith(SOCKET_TOKEN_PROTOCOL))
+    ?.slice(SOCKET_TOKEN_PROTOCOL.length);
+  if (!token) return { token: false, request };
+  const headers = new Headers(request.headers);
+  headers.set("authorization", `Bearer ${token}`);
+  const rest = offered.filter(
+    (protocol) => !protocol.startsWith(SOCKET_TOKEN_PROTOCOL),
+  );
+  if (rest.length) headers.set("sec-websocket-protocol", rest.join(", "));
+  else headers.delete("sec-websocket-protocol");
+  return {
+    token: true,
+    request: new Request(request.url, { method: request.method, headers }),
+  };
+}
+
+/** What `app.listen` serves sockets with: a check and an upgrade for the `fetch` handler, and the `websocket` handler. */
+export interface SocketMount {
+  /** Whether `request` asks to upgrade to one of the app's sockets. */
+  matches(request: Request): boolean;
+  /** Upgrades the request, or answers why it can't be. Resolves to `undefined` once upgraded, as `Bun.serve` requires. */
+  upgrade(
+    request: Request,
+    server: Bun.Server<SocketData>,
+  ): Promise<Response | undefined>;
+  readonly websocket: Bun.WebSocketHandler<SocketData>;
+  dispose(): Promise<void>;
+}
+
+/**
+ * Mounts the sockets of the services: validates their routes, registers the
+ * broker with them, and builds the `Bun.serve` handlers that speak the
+ * `brick.v1` protocol.
+ *
+ * @throws When two sockets share a route, a socket shares one with an action,
+ * or a socket has replay and the broker has no history.
+ */
+export function mountSockets(options: {
+  services: readonly AnyService[];
+  prefix: string;
+  routes: readonly RouteIR[];
+  run: SocketRunner;
+  sockets?: SocketsOptions | undefined;
+}): SocketMount | undefined {
+  const { services, prefix, routes, run } = options;
+  const { broker = localBroker(), secret } = options.sockets ?? {};
+  if (secret === "") throw new Error("Brick: sockets.secret can't be empty");
+  const sockets = services.flatMap((service) =>
+    service.listSockets().map((definition) => ({
+      service: service.name,
+      path: socketPath(prefix, service.name, definition),
+      definition,
+    })),
+  );
+  if (!sockets.length && !options.sockets) return undefined;
+  const taken = new Set<string>();
+  for (const { path } of sockets) {
+    if (taken.has(path))
+      throw new Error(`Brick: duplicate socket route '${path}'`);
+    taken.add(path);
+  }
+  for (const { method, path } of routes)
+    if (method === "GET" && taken.has(path))
+      throw new Error(
+        `Brick: route '${method} ${path}' conflicts with a socket`,
+      );
+  if (
+    sockets.some(({ definition }) => definition.replay) &&
+    !(broker.head && broker.history)
+  )
+    throw new Error("Brick: the socket broker does not support replay");
+  // A sequence is signed for its room, so a client resumes only a room it was sent that sequence in.
+  const key = secret ?? randomBytes(32);
+  const signature = (topic: string, seq: string) =>
+    createHmac("sha256", key)
+      .update(`${topic}\n${seq}`)
+      .digest("base64url")
+      .slice(0, SOCKET_SIGNATURE_LENGTH);
+  const sign = (topic: string, seq: string) =>
+    signSeq(seq, signature(topic, seq));
+  const verify = (topic: string, signed: string) => {
+    const [seq, sig] = splitSeq(signed);
+    return timingSafeEqual(Buffer.from(sig), Buffer.from(signature(topic, seq)))
+      ? seq
+      : undefined;
+  };
+  for (const { definition } of sockets) definition.brokers.add(broker);
+
+  let server: Bun.Server<SocketData> | undefined;
+  const closing = new Set<Promise<void>>();
+  const mounted = sockets.map((socket) => ({
+    path: socket.path,
+    socket: mountSocket(socket, broker, run, () => server, sign, verify),
+  }));
+  const byPath = new Map(mounted.map(({ path, socket }) => [path, socket]));
+  const find = (request: Request) =>
+    request.method === "GET" &&
+    request.headers.get("upgrade")?.toLowerCase() === "websocket"
+      ? byPath.get(new URL(request.url).pathname)
+      : undefined;
+  return {
+    matches: (request) => find(request) !== undefined,
+    async upgrade(request, bun) {
+      server = bun;
+      return find(request)!.upgrade(request, bun);
+    },
+    websocket: {
+      maxPayloadLength: SOCKET_MAX_BYTES,
+      backpressureLimit: SOCKET_BUFFER_BYTES,
+      closeOnBackpressureLimit: true,
+      open: (ws) => ws.data.mounted.open(ws),
+      message: (ws, value) => ws.data.mounted.message(ws, value),
+      close(ws, code, reason) {
+        const closed = ws.data.mounted.close(ws, code, reason);
+        closing.add(closed);
+        void closed.finally(() => closing.delete(closed));
+      },
+    },
+    async dispose() {
+      // The `close` hooks of connections the server just dropped finish before the runtime goes.
+      await Promise.all(closing);
+      for (const { definition } of sockets) definition.brokers.delete(broker);
+      await broker.close?.();
+    },
+  };
+}
+
+interface MountedSocket {
+  upgrade(
+    request: Request,
+    server: Bun.Server<SocketData>,
+  ): Promise<Response | undefined>;
+  open(ws: Bun.ServerWebSocket<SocketData>): Promise<void>;
+  message(ws: Bun.ServerWebSocket<SocketData>, value: string | Buffer): void;
+  close(
+    ws: Bun.ServerWebSocket<SocketData>,
+    code: number,
+    reason: string,
+  ): Promise<void>;
+}
+
+/** Each connection owns its queue and session. */
+function mountSocket(
+  { service, definition }: { service: string; definition: RegisteredSocket },
+  broker: SocketBroker,
+  run: SocketRunner,
+  getServer: () => Bun.Server<SocketData> | undefined,
+  sign: (topic: string, seq: string) => string,
+  verify: (topic: string, signed: string) => string | undefined,
+): MountedSocket {
+  const logger = createLogger();
+  const where = `[Brick socket ${service}.${definition.schema.name}]`;
+  const holders = new Map<
+    string,
+    { connections: Set<Connection>; unsubscribe: () => void }
+  >();
+  const roomOf = (topic: string) => topic.slice(definition.topicPrefix.length);
+  const control = (
+    ws: Bun.ServerWebSocket<SocketData>,
+    event: string,
+    data: unknown,
+  ) => {
+    if (ws.readyState === 1) ws.send(encodeFrame(event, data));
+  };
+  const attempt = async <A>(effect: Effect.Effect<A, unknown, any>) => {
+    const exit = await run(effect);
+    if (Exit.isSuccess(exit)) return exit.value;
+    throw new Failed(exit.cause);
+  };
+  /** The typed failure of a run, else what was thrown. */
+  const failureOf = (error: unknown) => {
+    if (!(error instanceof Failed)) return error;
+    const found = Cause.findError(error.cause);
+    return Result.isSuccess(found) ? found.success : error;
+  };
+  const describe = (error: unknown) =>
+    error instanceof Failed ? Cause.pretty(error.cause) : error;
+  /** Joins a room; resolves once the broker delivers its messages here. `live: false` holds the room without receiving yet. */
+  const enter = async (connection: Connection, topic: string, live = true) => {
+    if (connection.rooms.has(topic)) return;
+    connection.rooms.add(topic);
+    if (live) connection.ws.subscribe(topic);
+    let holder = holders.get(topic);
+    if (!holder) {
+      holder = { connections: new Set(), unsubscribe: () => {} };
+      holders.set(topic, holder);
+      holder.unsubscribe = broker.subscribe(topic, deliver);
+    }
+    holder.connections.add(connection);
+    await broker.ready?.(topic).catch(() => {});
+  };
+  const leave = (connection: Connection, topic: string) => {
+    if (!connection.rooms.delete(topic)) return;
+    connection.requested.delete(topic);
+    if (connection.ws.readyState === 1) connection.ws.unsubscribe(topic);
+    const holder = holders.get(topic);
+    if (!holder?.connections.delete(connection) || holder.connections.size)
+      return;
+    holders.delete(topic);
+    holder.unsubscribe();
+  };
+  const frameOf = (message: SocketBrokerMessage & { type: "emit" }) =>
+    message.seq === undefined
+      ? message.frame
+      : replayFrame(
+          message.frame,
+          roomOf(message.topic),
+          sign(message.topic, message.seq),
+        );
+  const deliver = (message: SocketBrokerMessage) => {
+    if (message.type === "emit") {
+      getServer()?.publish(message.topic, frameOf(message));
+      return;
+    }
+    for (const connection of holders.get(message.topic)?.connections ?? []) {
+      if (message.also && !connection.ws.isSubscribed(message.also)) continue;
+      leave(connection, message.topic);
+      control(connection.ws, SOCKET_CONTROL.left, {
+        room: roomOf(message.topic),
+        ...(message.reason !== undefined ? { reason: message.reason } : {}),
+      });
+    }
+  };
+  /** `$join` and `$leave`, acknowledged with the same event. */
+  const room = async (connection: Connection, event: string, data: unknown) => {
+    const fields = (data && typeof data === "object" ? data : {}) as Record<
+      string,
+      unknown
+    >;
+    const { room: name, since } = fields;
+    if (!isSocketRoom(name) || (since !== undefined && !isSocketSeq(since)))
+      throw new SocketDenied();
+    const topic = definition.topic(name);
+    if (event === SOCKET_CONTROL.leave) {
+      if (connection.requested.has(topic)) leave(connection, topic);
+      control(connection.ws, SOCKET_CONTROL.leave, { room: name });
+      return;
+    }
+    const isOpen = () => !connection.closed && connection.ws.readyState === 1;
+    const ok =
+      connection.rooms.has(topic) ||
+      (connection.rooms.size < definition.maxRooms &&
+        (await attempt(connection.session.join(name))));
+    if (!isOpen()) return;
+    const replay = definition.replay;
+    let seq: string | undefined;
+    if (ok && !connection.rooms.has(topic)) {
+      const entered = enter(connection, topic, !replay);
+      connection.requested.add(topic);
+      await entered;
+      if (replay && connection.rooms.has(topic)) {
+        // Held in this process before reading history, so later emits are either in it or arrive live.
+        // A since not signed for this room gets no history, only $gap.
+        const start =
+          since === undefined
+            ? await broker.head!(topic)
+            : verify(topic, since);
+        const missed =
+          start === undefined
+            ? undefined
+            : await broker.history!(topic, start, replay);
+        const restart = missed ? undefined : await broker.head!(topic);
+        if (!isOpen()) return;
+        if (connection.rooms.has(topic)) {
+          connection.ws.subscribe(topic);
+          if (since === undefined) seq = sign(topic, start!);
+          for (const message of missed ?? [])
+            if (message.type === "emit") connection.ws.send(frameOf(message));
+          if (restart !== undefined)
+            control(connection.ws, SOCKET_CONTROL.gap, {
+              room: name,
+              seq: sign(topic, restart),
+            });
+        }
+      }
+    }
+    // A kick while joining wins.
+    control(connection.ws, SOCKET_CONTROL.join, {
+      room: name,
+      ok: ok && connection.rooms.has(topic),
+      ...(seq !== undefined ? { seq } : {}),
+    });
+  };
+  // The codes a handler can raise with `error.CODE()`: declared plus standard.
+  const raisable = { ...STANDARD_ERRORS, ...definition.errors };
+  const fail = (ws: Bun.ServerWebSocket<SocketData>, error: unknown) => {
+    const denied = failureOf(error) instanceof SocketDenied;
+    if (!denied) logger.error(where, describe(error));
+    if (ws.readyState !== 1) return;
+    ws.close(
+      denied ? SOCKET_CLOSE.policy : SOCKET_CLOSE.serverError,
+      denied ? "Message refused" : "Socket handler failed",
+    );
+  };
+  const mounted: MountedSocket = {
+    async upgrade(request, server) {
+      const { token, request: resolved } = tokenRequest(request);
+      const origin = request.headers.get("origin");
+      if (
+        origin
+          ? !(definition.allowedOrigins ?? [publicOrigin(request)]).includes(
+              origin,
+            )
+          : // Without cookies a missing Origin is no hijacking risk.
+            !(definition.allowMissingOrigin ?? token)
+      )
+        return new Response("Socket origin refused", { status: 403 });
+      let session: SocketSession;
+      try {
+        session = await attempt(definition.connect(resolved));
+      } catch (error) {
+        const denied = failureOf(error) instanceof SocketDenied;
+        if (!denied) logger.error(where, describe(error));
+        return new Response("Socket connection refused", {
+          status: denied ? 403 : 500,
+        });
+      }
+      const upgraded = server.upgrade(request, {
+        data: { mounted, session },
+        ...(protocols(request).includes(SOCKET_PROTOCOL) && {
+          headers: { "Sec-WebSocket-Protocol": SOCKET_PROTOCOL },
+        }),
+      });
+      return upgraded
+        ? undefined
+        : new Response("Socket upgrade failed", { status: 400 });
+    },
+    async open(ws) {
+      const wire: SocketWire = {
+        get isOpen() {
+          return !connection.closed && ws.readyState === 1;
+        },
+        send(frame) {
+          if (!wire.isOpen) throw new Error("Socket is closed");
+          if (ws.send(frame) === 0) {
+            ws.close(SOCKET_CLOSE.tryAgainLater, "Socket buffer full");
+            throw new Error("Socket buffer full");
+          }
+        },
+        close() {
+          ws.close(SOCKET_CLOSE.normal, "");
+        },
+      };
+      const connection: Connection = {
+        ws,
+        session: ws.data.session,
+        wire,
+        tail: Promise.resolve(),
+        pending: 0,
+        bytes: 0,
+        closed: false,
+        rooms: new Set(),
+        requested: new Set(),
+      };
+      ws.data.connection = connection;
+      try {
+        await Promise.all(
+          connection.session.rooms.map((name) =>
+            enter(connection, definition.topic(name)),
+          ),
+        );
+        await attempt(connection.session.open(wire));
+      } catch (error) {
+        fail(ws, error);
+      }
+    },
+    message(ws, value) {
+      const connection = ws.data.connection;
+      if (!connection || connection.closed || ws.readyState !== 1) return;
+      if (typeof value !== "string") {
+        ws.close(SOCKET_CLOSE.unsupportedData, "Only JSON text is supported");
+        return;
+      }
+      const size = byteLength(value);
+      if (size > SOCKET_MAX_BYTES) {
+        ws.close(SOCKET_CLOSE.tooLarge, "Message too large");
+        return;
+      }
+      let frame: unknown;
+      try {
+        frame = JSON.parse(value);
+      } catch {
+        ws.close(SOCKET_CLOSE.invalidPayload, "Expected JSON envelope");
+        return;
+      }
+      if (!isSocketEnvelope(frame)) {
+        ws.close(SOCKET_CLOSE.policy, "Invalid socket envelope");
+        return;
+      }
+      if (
+        connection.pending >= SOCKET_BUFFER_MESSAGES ||
+        connection.bytes + size > SOCKET_BUFFER_BYTES
+      ) {
+        ws.close(SOCKET_CLOSE.tryAgainLater, "Socket queue full");
+        return;
+      }
+      const { event, data } = frame;
+      const isRoom =
+        event === SOCKET_CONTROL.join || event === SOCKET_CONTROL.leave;
+      connection.pending++;
+      connection.bytes += size;
+      connection.tail = connection.tail
+        .then(async () => {
+          if (connection.closed || ws.readyState !== 1) return;
+          if (isRoom) await room(connection, event, data);
+          else
+            await attempt(
+              connection.session.message(event, data, connection.wire),
+            );
+        })
+        .catch((error: unknown) => {
+          // A declared error answers a handler message; the connection stays
+          // open. A failed $join or $leave, or an error with an undeclared
+          // code (from a nested action, say), is logged and closes it, which
+          // also rejects the client's pending joins.
+          const failure = failureOf(error);
+          if (
+            failure instanceof BrickError &&
+            !connection.closed &&
+            !isRoom &&
+            Object.hasOwn(raisable, failure.code)
+          )
+            try {
+              const reply = encodeFrame(SOCKET_CONTROL.error, {
+                event,
+                ...toWireError(failure),
+              });
+              if (byteLength(reply) > SOCKET_MAX_BYTES)
+                throw new Error("Socket error too large", { cause: error });
+              if (ws.readyState === 1) ws.send(reply);
+              return;
+            } catch (unsent) {
+              return fail(ws, unsent);
+            }
+          fail(ws, error);
+        })
+        .finally(() => {
+          connection.pending--;
+          connection.bytes -= size;
+        });
+    },
+    async close(ws, code, reason) {
+      const connection = ws.data.connection;
+      if (!connection || connection.closed) return;
+      connection.closed = true;
+      for (const topic of connection.rooms) leave(connection, topic);
+      try {
+        await attempt(connection.session.close(connection.wire, code, reason));
+      } catch (error) {
+        logger.error(where, "cleanup", describe(error));
+      }
+    },
+  };
+  return mounted;
+}

@@ -19,6 +19,14 @@ import {
   type ReplayRequirement,
   type WebhookConfig,
 } from "./webhook";
+import { defineServiceSocket } from "./socket";
+import type {
+  BrickSocketHandle,
+  RegisteredSocket,
+  SocketConfig,
+  SocketPayloads,
+  SocketSchemas,
+} from "./socket-types";
 
 type DbPart<TDb> = [TDb] extends [undefined] ? {} : { db: TDb };
 type DbRequirement<TDb> = [TDb] extends [undefined]
@@ -148,6 +156,19 @@ export interface Service<TName extends string, TCtx, TRequirement> {
   >;
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
+  /**
+   * Declare a WebSocket on the service, served at `/api/<service>/<socket>`
+   * by `app.listen`. Its events are typed by Schemas, its handlers return Effects.
+   * The result sends to rooms: `yield* live.emit("doc:1", "message", payload)`.
+   */
+  socket<
+    const I extends SocketSchemas,
+    const O extends SocketSchemas,
+    const TErrors extends ErrorDefinitions = {},
+  >(
+    config: SocketConfig<I, O, TCtx, TErrors>,
+  ): BrickSocketHandle<SocketPayloads<O>>;
+  listSockets(): RegisteredSocket[];
   /** Builds the `ctx` of a call: the request fields, `db`, what `context` adds, then `user`. A `ctx` this service built is returned as it is. */
   resolveContext(call?: CallContext): Effect.Effect<unknown, unknown, any>;
 }
@@ -191,6 +212,7 @@ export function defineService<
   DbRequirement<TDb> | RC | RI
 > {
   const actions = new Map<string, AnyAction>();
+  const sockets = new Map<string, RegisteredSocket>();
   const resolved = new WeakSet<object>();
   const { database, context, identity } = options;
   const auditTable = auditTableOf(database);
@@ -235,6 +257,18 @@ export function defineService<
     webhook: (config: any) => register(config, createWebhook),
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
+    socket(config: SocketConfig<any, any, any, any>) {
+      if (sockets.has(config.name))
+        throw new DuplicateNameError(
+          `Brick: duplicate socket "${config.name}" in service "${name}"`,
+        );
+      const socket = defineServiceSocket(name, config, (request) =>
+        resolveContext({ request }),
+      );
+      sockets.set(config.name, socket);
+      return socket.handle;
+    },
+    listSockets: () => [...sockets.values()],
     resolveContext,
   };
   return service as any;
