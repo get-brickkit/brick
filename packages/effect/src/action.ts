@@ -67,6 +67,12 @@ export interface ActionConfigBase<
   readonly output?: TOutput;
   /** Error codes of its own, which `error.CODE()` raises and OpenAPI lists. */
   readonly errors?: TErrors;
+  /** Reject keys the `input` schema does not declare, at any depth, instead of dropping them. */
+  readonly strict?: boolean;
+  /** Runs on the raw input before it is decoded. Returns the issues that reject it. */
+  readonly checkInput?: (
+    input: unknown,
+  ) => ReadonlyArray<ValidationIssue> | undefined;
 }
 
 /** An action that anyone may call. */
@@ -247,7 +253,8 @@ export interface Stage {
  * `authorize` and `output`.
  */
 export function stagesOf(config: AnyActionConfig): readonly Stage[] {
-  const { name, input, output, authorize, execute } = config;
+  const { name, input, output, authorize, execute, strict, checkInput } =
+    config;
   const decode = input && {
     value: Schema.decodeUnknownEffect(Schema.toType(input)),
     json: Schema.decodeUnknownEffect(Schema.toCodecJson(input)),
@@ -259,19 +266,26 @@ export function stagesOf(config: AnyActionConfig): readonly Stage[] {
     value: Schema.decodeUnknownEffect(Schema.toType(output)),
     json: Schema.encodeUnknownEffect(Schema.toCodecJson(output)),
   };
-  const all = { errors: "all" } as const;
+  const all = {
+    errors: "all",
+    ...(strict && { onExcessProperty: "error" }),
+  } as const;
   return [
     ...(decode
       ? [
           {
             name: "input",
-            run: (call, next) =>
-              decode[call.wire ?? "value"](call.input, all).pipe(
+            run: (call, next) => {
+              const issues = checkInput?.(call.input);
+              if (issues?.length)
+                return Effect.fail(invalid(name, "input", issues));
+              return decode[call.wire ?? "value"](call.input, all).pipe(
                 Effect.mapError((error: Schema.SchemaError) =>
                   invalid(name, "input", issuesOf(error)),
                 ),
                 Effect.flatMap((decoded) => next({ ...call, input: decoded })),
-              ),
+              );
+            },
           } satisfies Stage,
         ]
       : []),
