@@ -125,6 +125,22 @@ function analyze(ast: SchemaAST.AST): Analysis {
   return analysis;
 }
 
+/**
+ * Where a schema marks a field `Sensitive`, as a JSON pointer, or `undefined`
+ * when it marks none. A mark under a `Suspend` is reported at the suspend.
+ */
+export function sensitivePointer(schema: Schema.Top): string | undefined {
+  for (const ast of [
+    Schema.toType(schema).ast,
+    Schema.toCodecJson(schema).ast,
+  ]) {
+    const { paths, hidden } = analyze(ast);
+    if (paths[0]) return pointer(paths[0].segments);
+    if (hidden) return hidden;
+  }
+  return undefined;
+}
+
 const admits = (segment: Segment, key: string): boolean =>
   segment === null ||
   (typeof segment === "string"

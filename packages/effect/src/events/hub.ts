@@ -21,7 +21,7 @@ import {
   OUTBOX_STATUSES,
   type OutboxTable,
 } from "./outbox";
-import { onTransactionCommit, runInTransaction } from "./transaction";
+import { onTransactionCommitOnce, runInTransaction } from "./transaction";
 import type { EventListener, EventsOptions } from "./types";
 
 export function matchesEvent(pattern: string, name: string): boolean {
@@ -367,18 +367,13 @@ export function createEvents(
           Effect.suspend(() => {
             const recorder = recorders.get(db);
             if (!recorder) return Effect.die(new Error(NO_OUTBOX));
-            let notifying = false;
+            const notify = Effect.andThen(start, recorder.dispatcher.notify);
             return runInTransaction(db, (tx) =>
               fn(tx, (name, payload) =>
                 Effect.flatMap(
                   insert(recorder, tx, eventContext, name, payload),
                   (recorded) =>
-                    recorded && !notifying
-                      ? ((notifying = true),
-                        onTransactionCommit(
-                          Effect.andThen(start, recorder.dispatcher.notify),
-                        ))
-                      : Effect.void,
+                    recorded ? onTransactionCommitOnce(notify) : Effect.void,
                 ),
               ),
             );

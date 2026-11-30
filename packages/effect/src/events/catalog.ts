@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import type { AnySchema } from "../action";
+import { sensitivePointer } from "../sensitive";
 
 /**
  * One declared event. Pass it to `defineListener({ on })` for a typed payload,
@@ -36,7 +37,7 @@ export function isEventRef(value: unknown): value is EventRef {
  *
  * @param service - The service the events belong to: their names are `<service>.<event>`.
  * @param catalog - A payload schema per event, named like `shipped` or `itemAdded`.
- * @throws When an event name is not a plain name.
+ * @throws When an event name is not a plain name, a payload is not a schema, or it marks a field `Sensitive`.
  * @example
  * const events = defineEvents("orders", {
  *   shipped: Schema.Struct({ id: Schema.String, trackingId: Schema.String }),
@@ -52,6 +53,15 @@ export function defineEvents<const C extends Record<string, AnySchema>>(
     if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(key))
       throw new Error(
         `Event "${key}" in service "${service}" must be a plain name such as shipped or itemAdded`,
+      );
+    if (!Schema.isSchema(schema))
+      throw new Error(
+        `Event "${service}.${key}" needs a payload schema, such as Schema.Struct({ ... })`,
+      );
+    const at = sensitivePointer(schema);
+    if (at)
+      throw new Error(
+        `Event "${service}.${key}" payload marks '${at}' Sensitive, which event payloads do not support yet; carry an id and load the secret in the listener`,
       );
     refs[key] = Object.freeze({ name: `${service}.${key}`, service, schema });
   }

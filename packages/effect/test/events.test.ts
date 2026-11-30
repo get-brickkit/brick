@@ -1,8 +1,8 @@
-import { describe, expect, it, spyOn } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Clock, Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import {
@@ -17,6 +17,7 @@ import {
   onTransactionCommit,
   outboxTable,
   runInTransaction,
+  Sensitive,
   stopAllEvents,
   type AnyDatabaseHandle,
   type ErrorDefinitions,
@@ -32,6 +33,9 @@ const items = sqliteTable("items", {
   label: text("label").notNull(),
 });
 const outbox = outboxTable("sqlite");
+
+const dir = mkdtempSync(join(tmpdir(), "brick-events-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 let serial = 0;
 
@@ -177,17 +181,20 @@ describe("EventsHub", () => {
 
   it("warns when events are set but no database has an outbox", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    const plain = defineService(`events_test_${++serial}`, {
-      database: defineDatabase({ tables: { items }, sqlite: ":memory:" }),
-    });
-    createEvents(
-      { listeners: [defineListener({ name: "a", on: "x", run: noop })] },
-      [plain],
-    );
-    expect(warn.mock.calls[0]?.[0]).toContain(
-      "no service database has an outbox table",
-    );
-    warn.mockRestore();
+    try {
+      const plain = defineService(`events_test_${++serial}`, {
+        database: defineDatabase({ tables: { items }, sqlite: ":memory:" }),
+      });
+      createEvents(
+        { listeners: [defineListener({ name: "a", on: "x", run: noop })] },
+        [plain],
+      );
+      expect(warn.mock.calls[0]?.[0]).toContain(
+        "no service database has an outbox table",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("describes itself as plain data that survives structured clone", async () => {
@@ -532,10 +539,7 @@ describe("delivering events", () => {
   });
 
   it("parks a delivery whose listener is no longer registered", async () => {
-    const file = join(
-      mkdtempSync(join(tmpdir(), "brick-events-")),
-      "db.sqlite",
-    );
+    const file = join(dir, "db.sqlite");
     const ctx = await setup(
       [{ name: "gone", on: "item.create", run: noop }],
       {},
@@ -1169,5 +1173,187 @@ describe("typed listener errors", () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe("review findings", () => {
+  it("refuses a catalog payload that marks a field Sensitive", () => {
+    expect(() =>
+      defineEvents("orders", {
+        paid: Schema.Struct({
+          id: Schema.String,
+          token: Sensitive(Schema.String),
+        }),
+      }),
+    ).toThrow("/token");
+  });
+
+  it("refuses an event without a payload schema", () => {
+    expect(() => defineEvents("orders", { paid: undefined as any })).toThrow(
+      "orders.paid",
+    );
+  });
+
+  it("runs every commit callback when one fails", async () => {
+    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const ran: string[] = [];
+    const runtime = disposeAfter(ManagedRuntime.make(database.layer));
+    const db = await runtime.runPromise(database.Database);
+    await expect(
+      runtime.runPromise(
+        runInTransaction(db, () =>
+          Effect.gen(function* () {
+            yield* onTransactionCommit(Effect.die(new Error("first")));
+            yield* onTransactionCommit(sync(() => ran.push("second")));
+          }),
+        ) as Effect.Effect<void, unknown, never>,
+      ),
+    ).rejects.toThrow("first");
+    expect(ran).toEqual(["second"]);
+  });
+
+  it("still notifies after a rolled-back savepoint recorded first", async () => {
+    const seen: unknown[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: (d) => sync(() => seen.push(d.payload)),
+        },
+      ],
+      { timer: true, intervalMs: 60_000 },
+    );
+    await ctx.hub.start();
+    await Bun.sleep(30);
+    await ctx.run(
+      Events.use((events) =>
+        events.transaction(ctx.db, {}, (tx, rec) =>
+          Effect.gen(function* () {
+            yield* Effect.ignore(
+              runInTransaction(tx, () =>
+                Effect.andThen(
+                  rec("item.create", { id: 1 }),
+                  Effect.fail("undo"),
+                ),
+              ),
+            );
+            yield* rec("item.create", { id: 2 });
+          }),
+        ),
+      ),
+    );
+    await waitFor(() => seen.length > 0, 1000);
+    expect(seen).toEqual([{ id: 2 }]);
+  });
+
+  it("a failing purge does not hide the deliveries a tick started", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ctx = await setup(
+        [{ name: "mail", on: "item.create", run: noop }],
+        {
+          retainDeliveredMs: 1,
+        },
+      );
+      await ctx.run(
+        ctx.db.insert(outbox).values({
+          id: "old:mail",
+          eventId: "old",
+          listener: "mail",
+          name: "item.create",
+          payload: {},
+          occurredAt: new Date(0),
+          status: "delivered",
+          attempts: 1,
+          availableAt: new Date(0),
+          deliveredAt: new Date(0),
+        }),
+      );
+      await ctx.run(
+        ctx.db.run(
+          sql`create trigger no_purge before delete on brick_outbox begin select raise(abort, 'no purge'); end`,
+        ),
+      );
+      await ctx.record();
+      expect(await ctx.hub.drain()).toBe(1);
+      expect(log).toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("runs listeners on the app's clock, not the polling clock", async () => {
+    const appClock = Effect.runSync(Clock.clockWith(Effect.succeed));
+    const seen: unknown[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: () =>
+            Effect.flatMap(Clock.clockWith(Effect.succeed), (clock) =>
+              sync(() => seen.push(clock)),
+            ),
+        },
+      ],
+      { timer: true, intervalMs: 5 },
+    );
+    await ctx.hub.start();
+    await ctx.record();
+    await waitFor(() => seen.length > 0);
+    expect(seen[0]).toBe(appClock);
+  });
+
+  it("starts no delivery after stop returns", async () => {
+    let ran = 0;
+    const ctx = await setup(
+      [{ name: "mail", on: "item.create", run: () => sync(() => ran++) }],
+      { timer: true, intervalMs: 60_000 },
+    );
+    await ctx.hub.start();
+    await Bun.sleep(30);
+    await ctx.record();
+    await ctx.hub.stop();
+    const after = ran;
+    await Bun.sleep(50);
+    expect(ran).toBe(after);
+    expect((await ctx.rows())[0].status).not.toBe("claimed");
+  });
+
+  it("a late failure does not overwrite the claim that took over", async () => {
+    const gates: (() => void)[] = [];
+    let calls = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: () => {
+            const call = ++calls;
+            return Effect.promise(
+              () => new Promise<void>((resolve) => gates.push(resolve)),
+            ).pipe(
+              Effect.flatMap(() =>
+                call === 1 ? Effect.fail(new Error("late")) : Effect.void,
+              ),
+            );
+          },
+        },
+      ],
+      { claimTimeoutMs: 20 },
+    );
+    await ctx.record();
+    const first = ctx.hub.drain();
+    await waitFor(() => calls === 1);
+    await Bun.sleep(40);
+    const second = ctx.hub.drain();
+    await waitFor(() => calls === 2);
+    gates[0]!();
+    await Bun.sleep(30);
+    expect((await ctx.rows())[0].status).toBe("claimed");
+    gates[1]!();
+    await Promise.all([first, second]);
+    expect((await ctx.rows())[0].status).toBe("delivered");
   });
 });

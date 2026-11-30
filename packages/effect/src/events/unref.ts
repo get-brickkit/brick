@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect } from "effect";
+import { Clock, Duration, Effect, type Schedule } from "effect";
 
 // Effect's own clock keeps the process alive while it sleeps; Brick's polling must not.
 const unrefClock: Clock.Clock = Object.assign(
@@ -19,3 +19,18 @@ const unrefClock: Clock.Clock = Object.assign(
 /** Runs `effect` on a clock whose sleeps do not hold the process open. */
 export const unref = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provideService(effect, Clock.Clock, unrefClock);
+
+/**
+ * Repeats `tick` on `schedule`, with the pauses on the unref clock. The tick
+ * itself, and the fibers it forks (listener deliveries, schedule runs), keep
+ * the clock of the caller: a listener that sleeps must hold the process open.
+ */
+export const pollUnref = <A, E, R, O>(
+  tick: Effect.Effect<A, E, R>,
+  schedule: Schedule.Schedule<O, unknown>,
+) =>
+  Effect.clockWith((clock) =>
+    unref(
+      Effect.repeat(Effect.provideService(tick, Clock.Clock, clock), schedule),
+    ),
+  );

@@ -45,7 +45,12 @@ export function disposeAfter<T extends ManagedRuntime.ManagedRuntime<any, any>>(
 }
 
 afterEach(async () => {
-  for (const runtime of runtimes.splice(0)) await runtime.dispose();
+  // Every runtime is disposed even when one fails; the first failure is raised after.
+  const results = await Promise.allSettled(
+    runtimes.splice(0).map((runtime) => runtime.dispose()),
+  );
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 });
 
 export async function waitFor(

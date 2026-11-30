@@ -1,4 +1,4 @@
-import { Context, Effect, Option } from "effect";
+import { Cause, Context, Effect, Exit, Option } from "effect";
 
 /** What the outermost `runInTransaction` of a fiber collects for after its commit. */
 class OpenTransaction extends Context.Service<
@@ -40,7 +40,16 @@ export const runInTransaction = <A, E, R>(
     const result = yield* (db.transaction(fn) as Effect.Effect<A, E, R>).pipe(
       Effect.provideService(OpenTransaction, open),
     );
-    for (const commit of open.commits) yield* commit;
+    // Every callback runs, even after one fails: the commit is done either way.
+    const failures: Cause.Cause<unknown>[] = [];
+    for (const commit of open.commits) {
+      const exit = yield* Effect.exit(commit);
+      if (Exit.isFailure(exit)) failures.push(exit.cause);
+    }
+    if (failures.length)
+      return yield* Effect.failCause(
+        failures.reduce((all, cause) => Cause.combine(all, cause)),
+      );
     return result;
   });
 
@@ -48,10 +57,25 @@ export const runInTransaction = <A, E, R>(
  * Run `effect` once the transaction opened by `runInTransaction` has committed,
  * or now when there is none. It never runs when that transaction, or the
  * savepoint it was queued in, rolls back. A failure of it reaches the caller of
- * the outermost `runInTransaction`, after the commit.
+ * the outermost `runInTransaction`, after the commit and after the other
+ * callbacks have run.
  */
 export const onTransactionCommit = <E, R>(
   effect: Effect.Effect<void, E, R>,
+): Effect.Effect<void, E, R> => queueOnCommit(effect, () => true);
+
+/**
+ * `onTransactionCommit`, unless `effect` is already queued. A savepoint that
+ * rolled back took its queued copy away, so it is queued again.
+ */
+export const onTransactionCommitOnce = <E, R>(
+  effect: Effect.Effect<void, E, R>,
+): Effect.Effect<void, E, R> =>
+  queueOnCommit(effect, (commits) => !commits.includes(effect));
+
+const queueOnCommit = <E, R>(
+  effect: Effect.Effect<void, E, R>,
+  wanted: (commits: Effect.Effect<void, unknown, any>[]) => boolean,
 ): Effect.Effect<void, E, R> =>
   Effect.flatMap(
     Effect.serviceOption(OpenTransaction),
@@ -59,7 +83,7 @@ export const onTransactionCommit = <E, R>(
       onNone: () => effect,
       onSome: ({ commits }) =>
         Effect.sync(() => {
-          commits.push(effect);
+          if (wanted(commits)) commits.push(effect);
         }),
     }),
   );

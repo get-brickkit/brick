@@ -1,4 +1,14 @@
-import { and, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  getTableColumns,
+  inArray,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import {
   Cause,
   Effect,
@@ -9,7 +19,7 @@ import {
   type Scope,
 } from "effect";
 import { query } from "../events/query";
-import { unref } from "../events/unref";
+import { pollUnref, unref } from "../events/unref";
 import { nextDue, type Schedule, type ScheduleRun } from "./schedule";
 import {
   scheduleEngine,
@@ -472,9 +482,7 @@ export function makeScheduler(config: {
   return {
     start: Effect.suspend(() => {
       if (worker || !options.timer) return Effect.void;
-      return tick.pipe(
-        Effect.repeat(Every.spaced(options.intervalMs)),
-        unref,
+      return pollUnref(tick, Every.spaced(options.intervalMs)).pipe(
         Effect.forkIn(scope),
         Effect.map((fiber) => {
           worker = fiber;
@@ -490,7 +498,17 @@ export function makeScheduler(config: {
     }),
     list: Effect.gen(function* () {
       const now = new Date();
-      const rows = yield* query<ScheduleRow[]>(db.select().from(table));
+      // A lease is timed by the database's clock on Postgres, so judge it there.
+      const rows = yield* query<(ScheduleRow & { live?: boolean })[]>(
+        postgres
+          ? db
+              .select({
+                ...getTableColumns(table),
+                live: sql<boolean>`coalesce(${table.leaseUntil} > now(), false)`,
+              })
+              .from(table)
+          : db.select().from(table),
+      );
       const stored = new Map(rows.map((row) => [row.name, row]));
       return [...byName.values()].map((schedule): ScheduleState => {
         const row = stored.get(schedule.name);
@@ -503,7 +521,8 @@ export function makeScheduler(config: {
           enabled: schedule.enabled,
           nextRunAt: row ? row.nextAt.toISOString() : null,
           running: Boolean(
-            row?.runId && row.leaseUntil && row.leaseUntil > now,
+            row?.runId &&
+            (postgres ? row.live : row.leaseUntil && row.leaseUntil > now),
           ),
           attempts: row?.attempts ?? 0,
           lastSuccessAt: row?.lastSuccessAt?.toISOString() ?? null,

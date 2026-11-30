@@ -190,6 +190,43 @@ describe("workflowEngine", () => {
     expect(runs).toBe(1);
   });
 
+  it("polls a finished run for its result after a restart", async () => {
+    const { file } = newDatabase();
+    let runs = 0;
+    const handler = () =>
+      Effect.gen(function* () {
+        yield* Activity.make({
+          name: "work",
+          execute: Effect.sync(() => void runs++),
+        });
+        return "done";
+      });
+    const executionId = await Effect.runPromise(
+      Order.executionId({ id: "o4" }),
+    );
+    await Effect.runPromise(
+      Order.execute({ id: "o4" }).pipe(
+        Effect.provide(
+          process_(newDatabase(file).database, Order.toLayer(handler)),
+        ),
+      ),
+    );
+    const polled = await Effect.runPromise(
+      Order.poll(executionId).pipe(
+        Effect.provide(
+          process_(newDatabase(file).database, Order.toLayer(handler)),
+        ),
+      ),
+    );
+    expect(polled).toMatchObject(
+      Option.some({
+        _tag: "Complete",
+        exit: { _tag: "Success", value: "done" },
+      }),
+    );
+    expect(runs).toBe(1);
+  });
+
   it("keeps a completed durable deferred across a restart", async () => {
     const { file } = newDatabase();
     const Approval = DurableDeferred.make("approval", {
