@@ -159,3 +159,31 @@ it("gives the app's layer to a context hook and a plugin endpoint, called direct
   const hooked = await postJson(app, `/api/${service.name}/hook`, {});
   expect(await hooked.json()).toEqual({ text: "hey you" });
 });
+
+it("does not leave an earlier app's layer bound to a service a later app without a layer shares", async () => {
+  const service = defineService(`layer_${++serial}`);
+  const action = service.action({
+    name: "hi",
+    input: t.Object({ name: t.String() }),
+    execute: ({ input }) =>
+      Effect.gen(function* () {
+        const { greet } = yield* Greeter;
+        return { text: greet(input.name) };
+      }),
+  });
+  const first = brick({
+    services: [service],
+    layer: greeterLayer("first", []),
+    requestLogging: false,
+    docs: false,
+  });
+  expect(await action.run({ name: "ada" })).toEqual({ text: "first ada" });
+  const second = brick({
+    services: [service],
+    requestLogging: false,
+    docs: false,
+  });
+  await expect(action.run({ name: "ada" })).rejects.toThrow();
+  await second.stop();
+  await first.stop();
+});

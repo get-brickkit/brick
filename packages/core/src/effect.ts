@@ -55,6 +55,15 @@ export function appRuntime(layer: AppLayer | undefined): Runtime | undefined {
 
 export function bindRuntime(owner: object, runtime: Runtime | undefined): void {
   if (runtime) runtimes.set(owner, runtime);
+  else runtimes.delete(owner);
+}
+
+/** Drop `owner`'s binding if it is still `runtime`, so a later app's binding survives this one's stop. */
+export function unbindRuntime(
+  owner: object,
+  runtime: Runtime | undefined,
+): void {
+  if (runtime && runtimes.get(owner) === runtime) runtimes.delete(owner);
 }
 
 /** Run `fn` so the Effects its callbacks return get the runtime bound to `owner` (a service), or `runtime`. */
