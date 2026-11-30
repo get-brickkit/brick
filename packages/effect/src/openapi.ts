@@ -1,0 +1,206 @@
+import { Schema } from "effect";
+import type { ErrorDefinition } from "./action";
+import { describeRoutes, pathParamNames, toOpenApiPath } from "./routes";
+import type { AnyService } from "./service";
+
+/** The OpenAPI document's defaults, shared by `brick()` and `generateOpenApiSpec`. */
+export const OPENAPI_DEFAULTS = Object.freeze({
+  title: "Brick API",
+  version: "1.0.0",
+  path: "/openapi.json",
+});
+
+/** What `generateOpenApiSpec` describes, and how the document names it. */
+export interface OpenApiOptions {
+  title?: string;
+  version?: string;
+  description?: string;
+  prefix?: string;
+  services: readonly AnyService[];
+}
+
+type Json = Record<string, any>;
+
+/**
+ * Build the OpenAPI 3.1 document for the services: one path per action route,
+ * with request and response schemas from the actions' Schemas, their declared
+ * errors, tags by service, and a bearer security scheme where an action
+ * authorizes. `brick()` serves it at `/openapi.json`.
+ */
+export function generateOpenApiSpec({
+  title = OPENAPI_DEFAULTS.title,
+  version = OPENAPI_DEFAULTS.version,
+  description = "OpenAPI specification of the Brick services.",
+  prefix = "/api",
+  services,
+}: OpenApiOptions): Json {
+  const paths: Json = {};
+  const schemas: Json = { ErrorEnvelope };
+  let authorizes = false;
+  const toJson = (schema: Schema.ConstraintCodec<any, any>) => {
+    const { schema: root, definitions } = Schema.toJsonSchemaDocument(schema);
+    for (const [name, definition] of Object.entries(definitions))
+      schemas[name] ??= definition;
+    return root as Json;
+  };
+  const propertiesOf = (root: Json) => {
+    const target = root.$ref
+      ? schemas[String(root.$ref).split("/").pop()!]
+      : root;
+    return {
+      properties: (target?.properties ?? {}) as Json,
+      required: (target?.required ?? []) as string[],
+    };
+  };
+
+  const { routes, bindings } = describeRoutes(services, prefix);
+  for (const [index, route] of routes.entries()) {
+    const { action } = bindings[index]!;
+    const { input, output, errors, authorize } = action.config;
+    const method = route.method.toLowerCase();
+    const pathParams = pathParamNames(route.path);
+    const responses: Json = {
+      "200": {
+        description: "Successful response",
+        ...(output && {
+          content: { "application/json": { schema: toJson(output) } },
+        }),
+      },
+    };
+    const alternatives = new Set<string>();
+    const addError = (code: string, status: number, message: string) => {
+      const key = `${status}:${code}`;
+      if (alternatives.has(key)) return;
+      alternatives.add(key);
+      const schema = {
+        allOf: [
+          { $ref: "#/components/schemas/ErrorEnvelope" },
+          {
+            type: "object",
+            properties: { code: { const: code }, status: { const: status } },
+          },
+        ],
+      };
+      const existing = responses[String(status)];
+      if (existing) {
+        existing.description += `; ${message}`;
+        existing.content["application/json"].schema.oneOf.push(schema);
+      } else
+        responses[String(status)] = {
+          description: message,
+          content: { "application/json": { schema: { oneOf: [schema] } } },
+        };
+    };
+    if (input) addError("VALIDATION_FAILED", 400, "Validation error");
+    if (authorize) {
+      authorizes = true;
+      addError("UNAUTHORIZED", 401, "Authentication required");
+      addError("FORBIDDEN", 403, "Access denied");
+    }
+    for (const [code, definition] of Object.entries(errors ?? {}) as [
+      string,
+      ErrorDefinition,
+    ][])
+      addError(code, definition.status || 400, definition.message || code);
+    addError("INTERNAL_SERVER_ERROR", 500, "Internal server error");
+    if (output) addError("VALIDATION_FAILED", 500, "Output validation error");
+
+    const operation: Json = {
+      operationId: `${route.service}_${action.name}_${method}`,
+      summary: `${route.service}.${action.name}`,
+      description:
+        action.config.description ??
+        `Execute action '${action.name}' on service '${route.service}'`,
+      tags: [...new Set([route.service, ...(action.config.tags ?? [])])],
+      responses,
+    };
+    const root = input && toJson(input);
+    const { properties, required } = root
+      ? propertiesOf(root)
+      : { properties: {}, required: [] };
+    const parameters: Json[] = [...new Set(pathParams)].map((name) => ({
+      name,
+      in: "path",
+      required: true,
+      schema: properties[name] ?? { type: "string" },
+    }));
+    if (root && route.inputSource === "query") {
+      for (const [name, schema] of Object.entries(properties))
+        if (!pathParams.includes(name))
+          parameters.push({
+            name,
+            in: "query",
+            required: required.includes(name),
+            schema,
+          });
+    } else if (root) {
+      const body = pathParams.length
+        ? {
+            ...(root.$ref
+              ? schemas[String(root.$ref).split("/").pop()!]
+              : root),
+            properties: Object.fromEntries(
+              Object.entries(properties).filter(
+                ([n]) => !pathParams.includes(n),
+              ),
+            ),
+            required: required.filter((n) => !pathParams.includes(n)),
+          }
+        : root;
+      operation.requestBody = {
+        required: true,
+        content: { "application/json": { schema: body } },
+      };
+    }
+    if (parameters.length) operation.parameters = parameters;
+    if (authorize) operation.security = [{ bearerAuth: [] }];
+    (paths[toOpenApiPath(route.path)] ??= {})[method] = operation;
+  }
+
+  const spec = {
+    openapi: "3.1.0",
+    info: { title, version, description },
+    paths,
+    tags: services.map((service) => ({
+      name: service.name,
+      description: `Actions exposed by '${service.name}' service`,
+    })),
+    components: {
+      schemas,
+      ...(authorizes && {
+        securitySchemes: {
+          bearerAuth: {
+            type: "http",
+            scheme: "bearer",
+            bearerFormat: "JWT",
+            description: "Enter your Bearer authentication token",
+          },
+        },
+      }),
+    },
+  };
+  return JSON.parse(
+    JSON.stringify(spec).replaceAll("#/$defs/", "#/components/schemas/"),
+  );
+}
+
+const ErrorEnvelope = {
+  type: "object",
+  required: ["name", "code", "message", "status", "requestId"],
+  properties: {
+    name: { type: "string" },
+    code: { type: "string" },
+    message: { type: "string" },
+    status: { type: "integer" },
+    requestId: { type: "string" },
+    details: {},
+    errors: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["path", "message"],
+        properties: { path: { type: "string" }, message: { type: "string" } },
+      },
+    },
+  },
+};

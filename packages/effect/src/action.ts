@@ -1,0 +1,349 @@
+import { Effect, Schema, SchemaIssue } from "effect";
+import {
+  BrickError,
+  STANDARD_ERRORS,
+  ValidationError,
+  normalizeFailures,
+  type StandardErrorCode,
+  type ValidationIssue,
+} from "./errors";
+import { defaultLogger, type CallContext } from "./context";
+
+/** The HTTP methods an action can use. */
+export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+/** One of the methods in `HTTP_METHODS`. */
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
+/** A schema that needs no services to decode or encode. */
+export type AnySchema = Schema.ConstraintCodec<any, any>;
+
+/** A declared error code: its default message and HTTP status. */
+export interface ErrorDefinition {
+  readonly message: string;
+  /** The HTTP status (default 400). */
+  readonly status?: number;
+}
+/** The `errors` of an action: a definition per code. */
+export type ErrorDefinitions = { readonly [code: string]: ErrorDefinition };
+
+/** One function per error code, standard ones included. `yield* error.NOT_FOUND()` fails the call with that code. */
+export type ErrorHelpers<TErrors extends ErrorDefinitions> = {
+  readonly [K in StandardErrorCode | Extract<keyof TErrors, string>]: (
+    message?: string,
+    details?: unknown,
+  ) => Effect.Effect<never, BrickError>;
+};
+
+type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
+type ResultOf<S, A> = S extends AnySchema ? S["Type"] : A;
+/** Where `authorize` is declared, `execute` can rely on `ctx.user`. */
+type Narrow<TCtx> = TCtx extends { user: infer U }
+  ? Omit<TCtx, "user"> & { user: NonNullable<U> }
+  : TCtx;
+
+/** What `execute` and `authorize` receive. */
+export interface ActionParams<TInput, TCtx, TErrors extends ErrorDefinitions> {
+  readonly input: InputOf<TInput>;
+  readonly ctx: TCtx;
+  readonly error: ErrorHelpers<TErrors>;
+}
+
+/** The declaration of an action, but for what it does with the call. */
+export interface ActionConfigBase<
+  TInput extends AnySchema | undefined,
+  TOutput extends AnySchema | undefined,
+  TErrors extends ErrorDefinitions,
+> {
+  readonly name: string;
+  readonly description?: string;
+  /** POST unless set. GET and DELETE read their input from the query string. */
+  readonly method?: HttpMethod;
+  /** Relative to the service's route: `/documents/:name`. Path parameters are strings: decode them with `Schema.NumberFromString` and the like. */
+  readonly path?: string;
+  readonly tags?: readonly string[];
+  /** Decoded from the call: the JSON body, the query string, or the value `run` is given. */
+  readonly input?: TInput;
+  /** The result is checked against it, and encoded for the response. */
+  readonly output?: TOutput;
+  /** Error codes of its own, which `error.CODE()` raises and OpenAPI lists. */
+  readonly errors?: TErrors;
+}
+
+/** An action that anyone may call. */
+export interface ActionConfig<
+  TInput extends AnySchema | undefined,
+  TOutput extends AnySchema | undefined,
+  TErrors extends ErrorDefinitions,
+  TCtx,
+  A,
+  E,
+  R,
+> extends ActionConfigBase<TInput, TOutput, TErrors> {
+  readonly authorize?: undefined;
+  readonly execute: (
+    params: ActionParams<TInput, TCtx, TErrors>,
+  ) => Effect.Effect<ResultOf<TOutput, A>, E, R>;
+}
+
+/**
+ * An action with an `authorize` step. It returns `false` to refuse the call:
+ * `UNAUTHORIZED` (401) with no `ctx.user`, `FORBIDDEN` (403) with one. Where it
+ * is given, `execute` can rely on `ctx.user`.
+ */
+export interface AuthorizedActionConfig<
+  TInput extends AnySchema | undefined,
+  TOutput extends AnySchema | undefined,
+  TErrors extends ErrorDefinitions,
+  TCtx,
+  A,
+  E,
+  R,
+  RA,
+> extends ActionConfigBase<TInput, TOutput, TErrors> {
+  readonly authorize: (
+    params: ActionParams<TInput, TCtx, TErrors>,
+  ) => Effect.Effect<boolean, any, RA>;
+  readonly execute: (
+    params: ActionParams<TInput, Narrow<TCtx>, TErrors>,
+  ) => Effect.Effect<ResultOf<TOutput, A>, E, R>;
+}
+
+/** The declaration of any action, as the pipeline sees it. */
+export type AnyActionConfig = ActionConfigBase<any, any, any> & {
+  readonly authorize?: (params: any) => Effect.Effect<boolean, any, any>;
+  readonly execute: (params: any) => Effect.Effect<any, any, any>;
+};
+
+/** How the input of a call arrived: as a JSON body or as a query string. In-process calls have neither. */
+export type Wire = "json" | "query";
+
+/** What `action.execute` takes: the input, and the context the caller carries. */
+export interface ExecuteParams<TInput> {
+  readonly input?: InputOf<TInput>;
+  readonly ctx?: CallContext;
+  /** Set by the HTTP server: `input` is raw JSON or query data, and the result is the JSON body. */
+  readonly wire?: Wire;
+}
+
+type RunArgs<TInput> = TInput extends AnySchema
+  ? [input: TInput["Type"], ctx?: CallContext]
+  : [input?: undefined, ctx?: CallContext];
+
+/** A declared action: serve it with `brick`, or call it with `run`. */
+export interface Action<
+  TInput extends AnySchema | undefined,
+  TOutput extends AnySchema | undefined,
+  TErrors extends ErrorDefinitions,
+  A,
+  R,
+> {
+  readonly name: string;
+  readonly serviceName: string;
+  readonly config: ActionConfigBase<TInput, TOutput, TErrors> &
+    Pick<AnyActionConfig, "authorize" | "execute">;
+  /**
+   * Run the whole call in-process, as over HTTP: resolve the context, check the
+   * input, authorize, execute, check the output. Fails with a `BrickError` or a
+   * `ValidationError`; anything else that goes wrong is logged and becomes a 500.
+   */
+  run(
+    ...args: RunArgs<TInput>
+  ): Effect.Effect<ResultOf<TOutput, A>, BrickError | ValidationError, R>;
+  execute(
+    params: ExecuteParams<TInput>,
+  ): Effect.Effect<ResultOf<TOutput, A>, BrickError | ValidationError, R>;
+}
+
+/** Any action, whatever its schemas. */
+export type AnyAction = Action<any, any, any, any, any>;
+
+/** The error helpers of an action: the standard codes, then its own. */
+export function errorHelpers<TErrors extends ErrorDefinitions>(
+  errors?: TErrors,
+): ErrorHelpers<TErrors> {
+  const helpers: Record<string, unknown> = {};
+  for (const [code, definition] of Object.entries({
+    ...STANDARD_ERRORS,
+    ...errors,
+  }) as [string, ErrorDefinition][])
+    helpers[code] = (message?: string, details?: unknown) =>
+      Effect.fail(
+        new BrickError({
+          code,
+          message: message || definition.message,
+          status: definition.status || 400,
+          details,
+        }),
+      );
+  return helpers as ErrorHelpers<TErrors>;
+}
+
+const pointer = (path: ReadonlyArray<unknown>) =>
+  path
+    .map((item) =>
+      String(
+        typeof item === "object" && item !== null && "key" in item
+          ? item.key
+          : item,
+      ),
+    )
+    .map((key) => `/${key}`)
+    .join("");
+
+/** The `{ path, message }` items of a schema failure. Paths are JSON pointers, as in core; messages never carry the rejected value. */
+function issuesOf(error: Schema.SchemaError): ValidationIssue[] {
+  return SchemaIssue.makeFormatterStandardSchemaV1()(error.issue).issues.map(
+    ({ path, message }) => ({ path: pointer(path ?? []), message }),
+  );
+}
+
+/** The error for input (400) or output (500) that fails its schema. */
+export function invalid(
+  action: string,
+  stage: "input" | "output",
+  errors: ReadonlyArray<ValidationIssue>,
+): ValidationError {
+  return new ValidationError({
+    message: `Validation failed for action '${action}' ${stage}`,
+    status: stage === "output" ? 500 : 400,
+    errors,
+  });
+}
+
+/** A refused `authorize`: 401 without a user, 403 with one. */
+export const deny = (action: string, user: unknown) =>
+  Effect.fail(
+    new BrickError({
+      code: user == null ? "UNAUTHORIZED" : "FORBIDDEN",
+      message: `Access denied for action '${action}'`,
+      status: user == null ? 401 : 403,
+    }),
+  );
+
+/** What a stage sees of a call. `input` is raw until the `input` stage replaces it with the decoded one. */
+export interface Call {
+  readonly input: unknown;
+  readonly ctx: any;
+  readonly error: ErrorHelpers<ErrorDefinitions>;
+  readonly wire?: Wire | undefined;
+}
+
+/** Continues a call with the next stage. */
+export type Next = (call: Call) => Effect.Effect<unknown, unknown, any>;
+
+/** One step of the pipeline. It runs `next` to continue, or fails to stop the call. */
+export interface Stage {
+  readonly name: string;
+  readonly run: (
+    call: Call,
+    next: Next,
+  ) => Effect.Effect<unknown, unknown, any>;
+}
+
+/**
+ * The stages of an action, outermost first: `input` → `authorize` → `output` →
+ * `execute`. This is where the order of a call is decided. A later module adds
+ * its stage here: rate limits between `input` and `authorize`, an audit between
+ * `authorize` and `output`.
+ */
+export function stagesOf(config: AnyActionConfig): readonly Stage[] {
+  const { name, input, output, authorize, execute } = config;
+  const decode = input && {
+    value: Schema.decodeUnknownEffect(Schema.toType(input)),
+    json: Schema.decodeUnknownEffect(Schema.toCodecJson(input)),
+    query: Schema.decodeUnknownEffect(
+      Schema.toCodecArrayFromSingle(Schema.toCodecStringTree(input)),
+    ),
+  };
+  const check = output && {
+    value: Schema.decodeUnknownEffect(Schema.toType(output)),
+    json: Schema.encodeUnknownEffect(Schema.toCodecJson(output)),
+  };
+  const all = { errors: "all" } as const;
+  return [
+    ...(decode
+      ? [
+          {
+            name: "input",
+            run: (call, next) =>
+              decode[call.wire ?? "value"](call.input, all).pipe(
+                Effect.mapError((error: Schema.SchemaError) =>
+                  invalid(name, "input", issuesOf(error)),
+                ),
+                Effect.flatMap((decoded) => next({ ...call, input: decoded })),
+              ),
+          } satisfies Stage,
+        ]
+      : []),
+    ...(authorize
+      ? [
+          {
+            name: "authorize",
+            run: (call, next) =>
+              authorize(call).pipe(
+                Effect.flatMap((allowed) =>
+                  allowed ? next(call) : deny(name, call.ctx.user),
+                ),
+              ),
+          } satisfies Stage,
+        ]
+      : []),
+    ...(check
+      ? [
+          {
+            name: "output",
+            run: (call, next) =>
+              next(call).pipe(
+                Effect.flatMap((result) =>
+                  check[call.wire ? "json" : "value"](result, all).pipe(
+                    Effect.mapError((error: Schema.SchemaError) =>
+                      invalid(name, "output", issuesOf(error)),
+                    ),
+                  ),
+                ),
+              ),
+          } satisfies Stage,
+        ]
+      : []),
+    { name: "execute", run: (call) => execute(call) } satisfies Stage,
+  ];
+}
+
+/** Runs a call through its stages. */
+export const runStages = (stages: readonly Stage[], call: Call) =>
+  stages.reduceRight<Next>(
+    (next, stage) => (current) => stage.run(current, next),
+    () => Effect.die("A call needs a final stage"),
+  )(call);
+
+/** What an action needs of the service it was declared on. */
+export interface ActionHost {
+  readonly name: string;
+  readonly resolveContext: (
+    call?: CallContext,
+  ) => Effect.Effect<unknown, unknown, any>;
+}
+
+export function createAction(
+  host: ActionHost,
+  config: AnyActionConfig,
+): AnyAction {
+  const stages = stagesOf(config);
+  const error = errorHelpers(config.errors);
+  const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
+    Effect.flatMap(host.resolveContext(callContext), (ctx) =>
+      runStages(stages, { input, ctx, error, wire }),
+    ).pipe(
+      normalizeFailures({
+        logger: callContext?.logger ?? defaultLogger,
+        requestId: callContext?.requestId,
+      }),
+    );
+  return {
+    name: config.name,
+    serviceName: host.name,
+    config,
+    run: (input?: unknown, ctx?: CallContext) => execute({ input, ctx }),
+    execute,
+  } as AnyAction;
+}

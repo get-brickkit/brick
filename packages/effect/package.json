@@ -22,6 +22,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
     }
   },
   "files": [
@@ -54,6 +58,7 @@
     }
   },
   "devDependencies": {
+    "@brickkit/core": "workspace:*",
     "@effect/sql-pg": "4.1.7",
     "@effect/sql-sqlite-bun": "4.1.7",
     "@types/bun": "^1.4.4",
