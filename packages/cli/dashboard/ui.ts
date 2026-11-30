@@ -79,11 +79,12 @@ export const Separator = <M>(
     );
 
 // Tables
+// `forward` wraps the root in what it returns: the scroll box goes around the table, not inside it.
 export const Table = <M>(h: Html.H<M>) =>
-  h.div
-    .class("relative w-full overflow-x-auto")
+  h.table
+    .class("w-full caption-bottom text-sm")
     .forward((root) =>
-      h.table.class("w-full caption-bottom text-sm").children(root),
+      h.div.class("relative w-full overflow-x-auto").children(root),
     );
 export const TableHeader = <M>(h: Html.H<M>) =>
   h.thead.class("[&_tr]:border-b");

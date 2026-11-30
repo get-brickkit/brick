@@ -114,7 +114,7 @@ export const OverviewView = Html.component({
       PageHeader(h, {
         title: "Overview",
         description:
-          "Routes and services of the running app. Counts cover the recent requests kept in memory.",
+          "Routes of the running app. Counts cover the recent requests kept in memory.",
       }),
       Slot(h, "overview.top", h.props.context),
       !architecture
@@ -275,55 +275,6 @@ export const OverviewView = Html.component({
                     ),
                   )
               : null,
-            SectionHeading(h, "Services"),
-            h.div
-              .key("services")
-              .class(
-                "grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4",
-              )
-              .children(
-                services.map((service) =>
-                  Panel(h)
-                    .key(service.name)
-                    .children(
-                      h.div.class("flex flex-col gap-1 p-4 text-sm").children(
-                        h.div.class("font-semibold").children(service.name),
-                        h.div.class("text-muted-foreground").children(
-                          service.databaseConfig
-                            ? `${service.databaseConfig.engine} · tables: ${
-                                service.databaseConfig.tables
-                                  .map((table) => {
-                                    const plugin =
-                                      service.databaseConfig?.plugins?.[table];
-                                    return plugin
-                                      ? `${table} (${plugin})`
-                                      : table;
-                                  })
-                                  .join(", ") || "none"
-                              }`
-                            : "No database",
-                        ),
-                        h.div
-                          .class("text-muted-foreground")
-                          .children(
-                            `Resources: ${
-                              (service.resources ?? [])
-                                .map((item) => item.name)
-                                .join(", ") || "none"
-                            }`,
-                          ),
-                        h.div
-                          .class("text-muted-foreground")
-                          .children(`Actions: ${service.actions.length}`),
-                        service.sockets && service.sockets.length > 0
-                          ? h.div
-                              .class("text-muted-foreground")
-                              .children(`WebSockets: ${service.sockets.length}`)
-                          : null,
-                      ),
-                    ),
-                ),
-              ),
           ],
     );
   },
