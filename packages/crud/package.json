@@ -53,5 +53,8 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "effect": "^4.1.7"
   }
 }

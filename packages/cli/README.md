@@ -32,6 +32,12 @@ brick gen client <entry> [--output _brick/contract.ts]
 brick info <entry>
 ```
 
+An entry may export an app made by `brick()` of `@brickkit/effect` instead:
+every command above loads it, and the dashboard shows its requests, traces,
+logs, services, sockets and schedules. `brick build` bundles it with no Elysia
+step, and `brick db generate`, `migrate` and `push` work on its databases
+through a connection of their own.
+
 Build the backend directly from registered services:
 
 ```ts

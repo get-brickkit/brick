@@ -1,9 +1,6 @@
 import { dirname } from "node:path";
-import {
-  getGlobalRegistry,
-  type ApiDocument,
-  type BrickApp,
-} from "@brickkit/core";
+import type { ApiDocument, BrickApp } from "@brickkit/core";
+import { architectureOf } from "./app-guard";
 import { openDashboard } from "./dashboard-host";
 import { ROUTES } from "./dashboard-protocol";
 import type { DashboardExtensionOptions } from "./dashboard-extension";
@@ -71,10 +68,7 @@ export async function startViteDashboard(options: {
   return {
     ingestUrl: `http://127.0.0.1:${dashboard.port}${ROUTES.ingest.path}`,
     architecture(app) {
-      store.setArchitecture(
-        getGlobalRegistry().exportArchitecture(app.definition),
-        store.latestGeneration,
-      );
+      store.setArchitecture(architectureOf(app), store.latestGeneration);
       void docs?.configure(
         dirname(options.entry),
         app.definition.documentation,

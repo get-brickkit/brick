@@ -31,14 +31,17 @@ export function connection(
   let failures = 0;
   let failure: unknown;
   const waiters: (() => void)[] = [];
-  const lost = (client: RedisClient) => {
+  const lost = (client: RedisClient, delay?: number) => {
     if (redis !== client) return;
     redis = undefined;
     if (closed || timer) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      start();
-    }, reconnectDelay(failures++));
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        start();
+      },
+      delay ?? reconnectDelay(failures++),
+    );
     timer.unref();
   };
   const start = () => {
@@ -75,12 +78,22 @@ export function connection(
       if (redis?.connected) return Promise.resolve();
       start();
       return new Promise((resolve) => {
-        const timeout = setTimeout(resolve, ms);
-        waiters.push(() => {
+        const wake = () => {
           clearTimeout(timeout);
           resolve();
-        });
+        };
+        const timeout = setTimeout(() => {
+          const at = waiters.indexOf(wake);
+          if (at >= 0) waiters.splice(at, 1);
+          resolve();
+        }, ms);
+        waiters.push(wake);
       });
+    },
+    /** Drops `client` and dials a fresh one after `delay`, as if it had closed. */
+    reset(client: RedisClient, delay: number) {
+      lost(client, delay);
+      client.close();
     },
     close() {
       closed = true;
@@ -136,8 +149,16 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
     }
     for (const deliver of listeners.get(name) ?? []) deliver(message);
   };
+  let subscribeFailures = 0;
   const subscribe = (redis: RedisClient, name: string) => {
-    const done = redis.subscribe(name, receive).catch(warn("SUBSCRIBE"));
+    const done = redis
+      .subscribe(name, receive)
+      .then(() => void (subscribeFailures = 0))
+      .catch((error) => {
+        warn("SUBSCRIBE")(error);
+        // The connection stays up, so nothing else would subscribe the channel again; a fresh one does.
+        subscriber.reset(redis, reconnectDelay(subscribeFailures++));
+      });
     pending.set(name, done);
     void done.then(() => {
       if (pending.get(name) === done) pending.delete(name);

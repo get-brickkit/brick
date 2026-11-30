@@ -16,7 +16,7 @@
  *
  * Resolution order per secret: test/session override → source (`process.env`
  * by default) → declared `default`. `resolveSecrets()` validates every
- * registered secret at boot and throws listing all missing required ones.
+ * registered secret at boot and throws listing all missing and invalid ones.
  */
 
 import { definitionSite } from "./definition-site";
@@ -48,6 +48,8 @@ export class SecretRef<T = string> {
   readonly options: SecretOptions;
   private transformFn?: (raw: string) => T;
   private validators: SecretValidator<T>[] = [];
+  /** Validators declared before `transform`: they check the raw string. */
+  private rawValidators: SecretValidator<string>[] = [];
 
   constructor(name: string, options: SecretOptions = {}) {
     this.name = name;
@@ -67,9 +69,12 @@ export class SecretRef<T = string> {
 
   /**
    * Convert the raw string (e.g. `Number`, `JSON.parse`, `v === "true"`).
-   * Runs before validators; a throwing transform fails resolution.
+   * Validators declared before it check the raw string, those after it the
+   * converted value; a throwing transform fails resolution.
    */
   transform<U>(fn: (raw: string) => U): SecretRef<U> {
+    this.rawValidators.push(...(this.validators as SecretValidator<any>[]));
+    this.validators = [];
     this.transformFn = fn as unknown as (raw: string) => T;
     return this as unknown as SecretRef<U>;
   }
@@ -98,20 +103,8 @@ export class SecretRef<T = string> {
     );
   }
 
-  private coerce(raw: string): T {
-    let value: T;
-    if (this.transformFn) {
-      try {
-        value = this.transformFn(raw);
-      } catch (err) {
-        throw new Error(
-          `Invalid value for secret "${this.name}": transform failed (${err instanceof Error ? err.message : String(err)})`,
-        );
-      }
-    } else {
-      value = raw as unknown as T;
-    }
-    for (const fn of this.validators) {
+  private check<V>(validators: SecretValidator<V>[], value: V): void {
+    for (const fn of validators) {
       let result: void | boolean | string;
       try {
         result = fn(value);
@@ -129,6 +122,25 @@ export class SecretRef<T = string> {
         throw new Error(`Invalid value for secret "${this.name}": ${result}`);
       }
     }
+  }
+
+  private coerce(raw: string): T {
+    this.check(this.rawValidators, raw);
+    let value: T;
+    if (this.transformFn) {
+      try {
+        value = this.transformFn(raw);
+      } catch (err) {
+        // The cause stays off the message: parser errors such as JSON.parse's quote the raw value.
+        throw new Error(
+          `Invalid value for secret "${this.name}": transform failed`,
+          { cause: err },
+        );
+      }
+    } else {
+      value = raw as unknown as T;
+    }
+    this.check(this.validators, value);
     return value;
   }
 
@@ -171,6 +183,7 @@ export function defineSecret(
     if (site !== undefined && sites.get(name) === site) {
       (existing as { options: SecretOptions }).options = options;
       existing["validators"] = [];
+      existing["rawValidators"] = [];
       existing["transformFn"] = undefined;
     }
     return existing;
@@ -190,15 +203,27 @@ export function resolveSecrets(
 ): Record<string, unknown> {
   const source = opts.source ?? envSource;
   const missing: string[] = [];
+  const invalid: string[] = [];
   const resolved: Record<string, unknown> = {};
   for (const ref of registry.values()) {
-    const v = ref.value(source);
-    if (v === undefined) missing.push(ref.name);
-    else resolved[ref.name] = v;
+    try {
+      const v = ref.value(source);
+      if (v === undefined) missing.push(ref.name);
+      else resolved[ref.name] = v;
+    } catch (error) {
+      invalid.push((error as Error).message);
+    }
   }
-  if (missing.length > 0) {
+  if (missing.length > 0 || invalid.length > 0) {
     throw new Error(
-      `Missing required secrets: ${missing.join(", ")}. Set them in .env (local) or the environment (prod)`,
+      [
+        ...(missing.length > 0
+          ? [
+              `Missing required secrets: ${missing.join(", ")}. Set them in .env (local) or the environment (prod)`,
+            ]
+          : []),
+        ...invalid,
+      ].join("; "),
     );
   }
   return resolved;

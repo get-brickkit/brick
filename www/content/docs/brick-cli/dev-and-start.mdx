@@ -162,6 +162,8 @@ A document that throws is skipped with a warning. Documents load again on each r
 
 For an app with workflow listeners (see [Events](/docs/events)), the dashboard gains a Workflows tab that shows the Workflow SDK's observability UI for the world the app runs on: runs, step and sleep traces, events, streams, hooks, replay and cancel. The UI is a vendored copy of `@workflow/web` that ships with the CLI, without its own header, in the dashboard's colors and fonts and following its light or dark theme. Nothing needs installing. The app serves the UI on a loopback port of its own and the dashboard passes requests to it at `/workflows`, so the address stays the same when the app reloads. It can cancel runs and resume hooks, so the dashboard accepts changes to it only from its own page, and the production dashboard serves it only when the app asks for it: see [Schedules and Workflows in production](#schedules-and-workflows-in-production).
 
+For an `@brickkit/effect` app the Workflows tab shows the runs of its `workflowEngine`, read from its `brick_workflow_state` table: the runs, each with its payload, result or error, its steps (the attempts of its activities) and its events. It is read-only: cancel, replay and wake are refused, and hooks and streams are empty. Schedules, requests, traces, logs, services and sockets are the same.
+
 ### Developer Docs
 
 Set `documentation` on the app and the dashboard gains a Docs tab that shows a folder of pages, so the notes about how your backend works live beside the app and its requests. The folder follows Fumadocs' layout: `.md` and `.mdx` files with frontmatter (`title`, `description`), and `meta.json` files for the order of pages and folders. `fumadocs-core` builds the page tree and search.

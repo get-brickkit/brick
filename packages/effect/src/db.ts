@@ -1,0 +1,310 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import type { ConnectionOptions } from "node:tls";
+import { Context, Effect, Layer, Redacted } from "effect";
+import type { Duration, Scope } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { SqlError, UnknownError } from "effect/sql/SqlError";
+import { defineRelations } from "drizzle-orm";
+import type {
+  ExtractTablesFromSchema,
+  ExtractTablesWithRelations,
+} from "drizzle-orm";
+import type { EffectSQLiteBunDatabase } from "drizzle-orm/effect-sqlite-bun";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
+
+type RelationsOf<TTables extends Record<string, unknown>> =
+  ExtractTablesWithRelations<{}, ExtractTablesFromSchema<TTables>>;
+
+/** The `Database` service of one database: what `ctx.db` of its services is. */
+export interface DatabaseService<TDb> {
+  readonly "~brick/database": TDb;
+}
+
+/** What `defineDatabase` returns: the tables, the `Database` service, and the layer that connects it. */
+export interface DatabaseHandle<TDb, TTables = Record<string, unknown>> {
+  readonly kind: "brick-database";
+  readonly tables: TTables;
+  readonly engine: "sqlite" | "postgres";
+  /** `defineDatabase({ name })`: names the folder `brick db` keeps this database's migrations in. */
+  readonly name?: string;
+  /**
+   * How `defineDatabase` was told to connect, for `brick db migrate` and `push`,
+   * which open a connection of their own. Not enumerable, so the URL's password
+   * does not travel with the handle into a log or a JSON body.
+   */
+  readonly connection: DatabaseConnection;
+  /** The service `ctx.db` is read from. Yield it to reach the same database outside an action. */
+  readonly Database: Context.Service<DatabaseService<TDb>, TDb>;
+  /** Opens the connection when first used and closes it with the app (`brick`'s runtime). */
+  readonly layer: Layer.Layer<DatabaseService<TDb>, SqlError>;
+}
+
+/** Any database, whatever its engine. */
+export type AnyDatabaseHandle = DatabaseHandle<any, any>;
+
+/**
+ * Whether a value is a database handle made by `defineDatabase`.
+ *
+ * @param value - Anything.
+ * @returns `true` for a handle, narrowing its type.
+ */
+export function isDatabaseHandle(value: unknown): value is AnyDatabaseHandle {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    value.kind === "brick-database"
+  );
+}
+
+/** The settings a database was defined with: its SQLite file or Postgres URL, and the engine's options. */
+export type DatabaseConnection =
+  | ({ engine: "sqlite"; filename: string } & SQLiteOptions)
+  | ({ engine: "postgres"; url: string } & PostgresOptions);
+
+/** What every database takes besides its connection. */
+export interface DatabaseNaming {
+  /** Names the folder `brick db` writes this database's migrations to (default: the first service that uses it). Give each database its own. */
+  name?: string;
+}
+
+/** What SQLite takes besides its file. */
+export interface SQLiteOptions {
+  /** Enforce foreign key constraints, by `PRAGMA foreign_keys` (default `true`). */
+  foreignKeys?: boolean;
+  /** Use the write-ahead log journal (default `true`). It does not apply to `":memory:"`. */
+  wal?: boolean;
+}
+
+/** What Postgres takes besides its URL. */
+export interface PostgresOptions {
+  /** Encrypt the connection: `true`, or Node's TLS options (`{ rejectUnauthorized: false }`, a `ca`). A `sslmode` in the URL works too. */
+  ssl?: boolean | ConnectionOptions;
+  /** Most connections the pool opens. */
+  max?: number;
+  /** Fewest connections the pool keeps open. */
+  min?: number;
+  /** How long an idle connection stays open, as a Duration (`"30 seconds"`). */
+  idleTimeout?: Duration.Input;
+  /**
+   * Cache prepared statements (default `true`). Turn it off behind a pooler in
+   * transaction mode, such as Supabase's Supavisor on :6543.
+   */
+  prepare?: boolean;
+}
+
+type Tables = Record<string, unknown>;
+
+/** What `createSQLiteDatabase` takes: `defineDatabase`'s SQLite options, and the file. */
+export interface SQLiteDatabaseConfig<
+  TTables extends Tables = Tables,
+> extends SQLiteOptions {
+  /** The database file, made with its folders when missing; `":memory:"` (the default) for tests. */
+  filename?: string;
+  /** The drizzle tables, so `db.query` knows them. */
+  tables?: TTables;
+}
+
+/** What `createPostgresDatabase` takes: `defineDatabase`'s Postgres options, and the URL. */
+export interface PostgresDatabaseConfig<
+  TTables extends Tables = Tables,
+> extends PostgresOptions {
+  /** The connection URL, such as `postgresql://user:pass@host:5432/dbname`. */
+  url: string;
+  /** The drizzle tables, so `db.query` knows them. */
+  tables?: TTables;
+}
+
+const driverError = (cause: unknown, driver: string) =>
+  new SqlError({
+    reason: new UnknownError({
+      cause,
+      message: `Brick: could not load the database driver; install ${driver}`,
+    }),
+  });
+
+/**
+ * Open a SQLite database over drizzle's Effect driver, until the scope closes:
+ * the file's folders are made, `PRAGMA foreign_keys` is set, and the journal is
+ * the write-ahead log, unless `foreignKeys` or `wal` say otherwise. Needs
+ * `@effect/sql-sqlite-bun`, loaded here and nowhere else.
+ *
+ * @param config - The `filename` (default `":memory:"`), `tables`, `foreignKeys` and `wal`.
+ * @returns The drizzle database, whose queries are Effects.
+ * @example
+ * const db = yield* createSQLiteDatabase({ filename: "./data/app.db", tables: { pages } });
+ * const rows = yield* db.select().from(pages);
+ */
+export function createSQLiteDatabase<
+  const TTables extends Tables = Record<never, never>,
+>(
+  config: SQLiteDatabaseConfig<TTables> = {},
+): Effect.Effect<
+  EffectSQLiteBunDatabase<RelationsOf<TTables>>,
+  SqlError,
+  Scope.Scope
+> {
+  const filename = config.filename ?? ":memory:";
+  return Effect.gen(function* () {
+    const [client, drizzle] = yield* Effect.tryPromise({
+      try: () =>
+        Promise.all([
+          import("@effect/sql-sqlite-bun/SqliteClient"),
+          import("drizzle-orm/effect-sqlite-bun"),
+        ]),
+      catch: (cause) => driverError(cause, "@effect/sql-sqlite-bun"),
+    });
+    if (filename !== ":memory:" && !filename.startsWith("file:")) {
+      yield* Effect.try({
+        try: () => mkdirSync(dirname(filename), { recursive: true }),
+        catch: (cause) =>
+          new SqlError({
+            reason: new UnknownError({
+              cause,
+              message: `Brick: could not create the folder of the SQLite file ${filename}`,
+            }),
+          }),
+      });
+    }
+    const context = yield* Layer.build(
+      client.layer({ filename, disableWAL: config.wal === false }),
+    );
+    // The client holds one connection, so the pragma holds for every query.
+    if (config.foreignKeys !== false)
+      yield* Context.get(context, SqlClient).unsafe("PRAGMA foreign_keys = ON");
+    return (yield* drizzle
+      .makeWithDefaults({ relations: defineRelations(config.tables ?? {}) })
+      .pipe(Effect.provide(context))) as any;
+  });
+}
+
+/**
+ * Open a Postgres database over drizzle's Effect driver, until the scope
+ * closes. Needs `@effect/sql-pg`, loaded here and nowhere else.
+ *
+ * @param config - The `url`, `tables`, and the connection's `ssl`, pool size (`max`, `min`, `idleTimeout`) and `prepare`.
+ * @returns The drizzle database, whose queries are Effects.
+ * @example
+ * const db = yield* createPostgresDatabase({ url: process.env.DATABASE_URL!, ssl: true, max: 10 });
+ */
+export function createPostgresDatabase<
+  const TTables extends Tables = Record<never, never>,
+>(
+  config: PostgresDatabaseConfig<TTables>,
+): Effect.Effect<
+  EffectPgDatabase<RelationsOf<TTables>>,
+  SqlError,
+  Scope.Scope
+> {
+  return Effect.gen(function* () {
+    const [client, drizzle] = yield* Effect.tryPromise({
+      try: () =>
+        Promise.all([
+          import("@effect/sql-pg/PgClient"),
+          import("drizzle-orm/effect-postgres"),
+        ]),
+      catch: (cause) => driverError(cause, "@effect/sql-pg"),
+    });
+    const context = yield* Layer.build(
+      client.layer({
+        url: Redacted.make(config.url),
+        ...(config.ssl !== undefined && { ssl: config.ssl }),
+        ...(config.max !== undefined && { maxConnections: config.max }),
+        ...(config.min !== undefined && { minConnections: config.min }),
+        ...(config.idleTimeout !== undefined && {
+          idleTimeout: config.idleTimeout,
+        }),
+        ...(config.prepare !== undefined && { prepare: config.prepare }),
+      }),
+    );
+    return (yield* drizzle
+      .makeWithDefaults({ relations: defineRelations(config.tables ?? {}) })
+      .pipe(Effect.provide(context))) as any;
+  });
+}
+
+let databases = 0;
+
+/**
+ * Declare a database over drizzle's Effect drivers. Queries are Effects:
+ * `yield* ctx.db.select().from(tables.pages)`. SQLite needs `@effect/sql-sqlite-bun`
+ * and Postgres `@effect/sql-pg`, loaded only for the engine in use. Nothing
+ * connects until the layer is built, so defining one has no side effects.
+ *
+ * @param config - The drizzle `tables`, and the SQLite file (`":memory:"` for tests) or the Postgres URL, with the engine's options: `foreignKeys` and `wal` for SQLite; `ssl`, `max`, `min`, `idleTimeout` and `prepare` for Postgres.
+ */
+export function defineDatabase<const TTables extends Record<string, unknown>>(
+  config: {
+    tables: TTables;
+    sqlite: string;
+  } & SQLiteOptions &
+    DatabaseNaming,
+): DatabaseHandle<EffectSQLiteBunDatabase<RelationsOf<TTables>>, TTables>;
+export function defineDatabase<const TTables extends Record<string, unknown>>(
+  config: {
+    tables: TTables;
+    postgres: string;
+  } & PostgresOptions &
+    DatabaseNaming,
+): DatabaseHandle<EffectPgDatabase<RelationsOf<TTables>>, TTables>;
+export function defineDatabase(
+  config: { tables: Tables } & DatabaseNaming &
+    (
+      | ({ sqlite: string } & SQLiteOptions)
+      | ({ postgres: string } & PostgresOptions)
+    ),
+): DatabaseHandle<any, any> {
+  const Database = Context.Service<DatabaseService<any>, any>(
+    `@brickkit/effect/Database/${++databases}`,
+  );
+  const { tables } = config;
+  const open =
+    "sqlite" in config
+      ? createSQLiteDatabase({
+          filename: config.sqlite,
+          tables,
+          foreignKeys: config.foreignKeys,
+          wal: config.wal,
+        })
+      : createPostgresDatabase({
+          url: config.postgres,
+          tables,
+          ssl: config.ssl,
+          max: config.max,
+          min: config.min,
+          idleTimeout: config.idleTimeout,
+          prepare: config.prepare,
+        });
+  const connection: DatabaseConnection =
+    "sqlite" in config
+      ? {
+          engine: "sqlite",
+          filename: config.sqlite,
+          foreignKeys: config.foreignKeys,
+          wal: config.wal,
+        }
+      : {
+          engine: "postgres",
+          url: config.postgres,
+          ssl: config.ssl,
+          max: config.max,
+          min: config.min,
+          idleTimeout: config.idleTimeout,
+          prepare: config.prepare,
+        };
+  return Object.defineProperty(
+    {
+      kind: "brick-database",
+      name: config.name,
+      tables,
+      engine: connection.engine,
+      Database,
+      layer: Layer.effect(Database)(
+        open as Effect.Effect<any, SqlError, Scope.Scope>,
+      ),
+    },
+    "connection",
+    { value: connection },
+  ) as DatabaseHandle<any, any>;
+}

@@ -14,6 +14,7 @@ export default defineConfig({
     "src/bin.ts",
     "src/compiler.ts",
     "src/config.ts",
+    "src/app-guard.ts",
     "src/serve.ts",
     "src/production-dashboard.ts",
     "src/workflows.ts",

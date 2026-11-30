@@ -62,6 +62,51 @@ export default brick({ services: [service], requestLogging: false });
   }
 }, 10000);
 
+it("loads an @brickkit/effect app, writes its contract, and serves it through the virtual module", async () => {
+  const root = await tempProject("vite-effect");
+  await Bun.write(
+    join(root, "app.ts"),
+    `import { Effect, Schema } from "effect";
+import { brick, defineService } from "@brickkit/effect";
+const service = defineService("pages");
+service.action({
+  name: "title",
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.String,
+  execute: ({ input }) => Effect.succeed("page " + input.id),
+});
+export default brick({ services: [service], requestLogging: false });
+`,
+  );
+  const server = await createServer({
+    configFile: false,
+    root,
+    logLevel: "silent",
+    plugins: [brickClient({ entry: "./app.ts", dashboard: false })],
+    server: { middlewareMode: true },
+  });
+  try {
+    const environment = server.environments.ssr!;
+    if (!isRunnableDevEnvironment(environment))
+      throw new Error("Missing runnable SSR environment");
+    expect(await Bun.file(join(root, "_brick/contract.ts")).text()).toContain(
+      'BrickClientAction<{ "id": string; }, string, {}>',
+    );
+    const app = (await environment.runner.import("virtual:brick-app")).default;
+    const response = await app.fetch(
+      new Request("http://localhost/api/pages/title", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: "7" }),
+      }),
+    );
+    expect(await response.text()).toBe("page 7");
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 10000);
+
 it("rejects a non-BrickApp default export and prevents browser imports of the backend", async () => {
   const root = await tempProject("vite-test");
   await Bun.write(join(root, "bad.ts"), "export default {};\n");

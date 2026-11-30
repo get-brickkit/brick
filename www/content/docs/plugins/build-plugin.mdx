@@ -196,6 +196,8 @@ The `app` part receives `on`, `middleware` and `listeners`:
 
 Setup stays synchronous. Open connections in `on("start")`, never while the plugin installs.
 
+The handlers of `on`, the hooks, `middleware` and a route `handler` may return an [Effect](/docs/effect). It can need the services your app's `layer` provides.
+
 ## Events
 
 `events: { added: t.Object({ ... }) }` adds `comments.added` to the host service's catalog. In the parts, `events.added` is the event reference, recorded as `<service>.comments.added`. Emit it with `emitEvent(ctx, events.added, payload, { tx })`; listeners take it with `defineListener({ on: events.added })`. Emitting needs `brick({ events })` and an outbox, so a plugin that should work without them checks `service.recorder` first.

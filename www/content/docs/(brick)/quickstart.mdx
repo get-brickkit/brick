@@ -94,6 +94,12 @@ export const app = brick({
 export default app;
 ```
 
+<Callout type="info">
+  Custom actions, listeners and schedules can return an [Effect](/docs/effect)
+  as well as a value or a Promise. See [Services and
+  Actions](/docs/services-and-actions) for an action written both ways.
+</Callout>
+
 ### Schema
 
 These columns match the Drizzle tables in the example. Defaults marked as application defaults run in Drizzle, rather than in SQL.

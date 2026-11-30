@@ -15,6 +15,8 @@ Rules come in two kinds:
 - **File rules** need one file. They run in the editor through ESLint or oxlint, and in `brick lint`.
 - **App rules** need the whole app: which service owns which table, whether every emitted event is declared, whether a test exists. Only `brick lint` runs them. It loads the app the same way `brick gen client` does and checks the real service graph, instead of guessing from imports.
 
+For an `@brickkit/effect` app the file rules run as for any, and the app rules `single-app-entry`, `test-colocated`, `no-cross-service-tables` and `declared-events` too. They read an Effect service as a core one: `no-cross-service-tables` knows the tables of each service's `database` and of its resources, and `declared-events` checks the names an action lists in `emits`, and the string names in `emitEvent(ctx, "name", ...)` calls, against the service's `events` catalog (a service without one allows any name). An event passed as a reference (`emitEvent(ctx, service.events.shipped, ...)`) cannot be undeclared, so it is not scanned.
+
 ## `brick lint`
 
 ```bash

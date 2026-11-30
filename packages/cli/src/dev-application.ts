@@ -1,5 +1,6 @@
-import { brick, isBrickApp } from "@brickkit/core";
+import { brick } from "@brickkit/core";
 import { importEntry } from "./app-entry";
+import { isBrickApp } from "./app-guard";
 import { writeAppContract } from "./client-contract-file";
 import { sendToSupervisor, type WorkerOptions } from "./dev-protocol";
 import { printBanner, serveApp } from "./serve";

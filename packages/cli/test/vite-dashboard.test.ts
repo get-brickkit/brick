@@ -6,7 +6,7 @@ import { context, propagation, trace } from "@opentelemetry/api";
 import { createServer } from "vite";
 import { brickClient } from "../src/vite";
 import { startViteDashboard } from "../src/dev-vite-dashboard";
-import { freePort, tempProject, waitFor } from "./helpers";
+import { freePort, resetTracing, tempProject, waitFor } from "./helpers";
 
 afterAll(() => {
   // The tracer provider is process-wide; release it for other test files.
@@ -113,6 +113,69 @@ it("serves the dashboard for the app's requests during vite dev", async () => {
     await rm(root, { recursive: true, force: true });
   }
   await expect(fetch(`http://127.0.0.1:${port}/api/state`)).rejects.toThrow();
+}, 30000);
+
+it("serves the dashboard for an @brickkit/effect app's requests, logs and services during vite dev", async () => {
+  // The first test left its tracer registered; this one needs to register its own.
+  resetTracing();
+  const root = await tempProject("vite-dashboard-effect");
+  await Bun.write(
+    join(root, "app.ts"),
+    `import { Effect, Schema } from "effect";
+import { brick, defineService } from "@brickkit/effect";
+const service = defineService("dash");
+service.action({
+  name: "echo",
+  input: Schema.Struct({ text: Schema.String }),
+  output: Schema.String,
+  execute: ({ input, ctx }) => Effect.sync(() => {
+    ctx.logger.info("echoing " + input.text);
+    return input.text;
+  }),
+});
+export default brick({ services: [service], requestLogging: false, telemetry: true });
+`,
+  );
+  const port = await freePort();
+  const server = await createServer({
+    configFile: false,
+    root,
+    logLevel: "silent",
+    plugins: [brickClient({ entry: "./app.ts", dashboard: { port } })],
+    server: { middlewareMode: true },
+  });
+  try {
+    const environment = server.environments.ssr!;
+    const app = (await environment.runner.import("virtual:brick-app")).default;
+    const response = await app.fetch(
+      new Request("http://localhost/api/dash/echo", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "hello" }),
+      }),
+    );
+    expect(await response.text()).toBe("hello");
+    const state = await eventually(
+      () => fetch(`http://127.0.0.1:${port}/api/state`).then((r) => r.json()),
+      (value) => value.traces.length > 0,
+    );
+    const requestTrace = state.traces.find(
+      (item: { route?: string }) => item.route === "/api/dash/echo",
+    );
+    expect(requestTrace.status).toBe("ok");
+    const log = requestTrace.spans
+      .flatMap((span: { events: { name: string }[] }) => span.events)
+      .find((event: { name: string }) => event.name === "log");
+    expect(log.attributes["log.message"]).toBe("echoing hello");
+    expect(
+      state.architecture.schema.services.map(
+        (svc: { name: string }) => svc.name,
+      ),
+    ).toEqual(["dash"]);
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
 }, 30000);
 
 it("keeps nothing on disk when history is turned off", async () => {

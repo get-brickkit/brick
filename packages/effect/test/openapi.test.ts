@@ -1,0 +1,225 @@
+import { expect, it } from "bun:test";
+import { Effect, Schema } from "effect";
+import { defineService, generateOpenApiSpec } from "../src";
+
+it("generates a complete OpenAPI 3.1 document from the services", () => {
+  const pages = defineService("pages");
+  pages.action({
+    name: "createPage",
+    description: "Create a new page",
+    tags: ["content", "pages"],
+    input: Schema.Struct({
+      title: Schema.String.annotate({ description: "Page title" }),
+      slug: Schema.String.check(Schema.isMinLength(3)),
+      isPublic: Schema.optional(Schema.Boolean),
+    }),
+    output: Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      slug: Schema.String,
+    }),
+    errors: { SLUG_EXISTS: { status: 409, message: "Slug is already taken" } },
+    authorize: () => Effect.succeed(true),
+    execute: ({ input }) =>
+      Effect.succeed({ id: "p_1", title: input.title, slug: input.slug }),
+  });
+  pages.action({
+    name: "getPage",
+    method: "GET",
+    description: "Get page by id",
+    input: Schema.Struct({
+      id: Schema.String.annotate({ description: "Target page ID" }),
+    }),
+    output: Schema.Struct({ id: Schema.String, title: Schema.String }),
+    execute: ({ input }) => Effect.succeed({ id: input.id, title: "Test" }),
+  });
+
+  const spec = generateOpenApiSpec({
+    title: "Pages Publishing Mesh",
+    version: "1.2.0",
+    description: "Production API specification",
+    services: [pages],
+  });
+  expect(spec.openapi).toBe("3.1.0");
+  expect(spec.info).toEqual({
+    title: "Pages Publishing Mesh",
+    version: "1.2.0",
+    description: "Production API specification",
+  });
+  expect(spec.tags.some((tag: any) => tag.name === "pages")).toBe(true);
+
+  const create = spec.paths["/api/pages/create-page"].post;
+  expect(create.operationId).toBe("pages_createPage_post");
+  expect(create.tags).toEqual(["pages", "content"]);
+  expect(create.summary).toBe("pages.createPage");
+  expect(create.description).toBe("Create a new page");
+  expect(create.requestBody.required).toBe(true);
+  const body = create.requestBody.content["application/json"].schema;
+  expect(body.properties.title).toMatchObject({
+    type: "string",
+    description: "Page title",
+  });
+  expect(body.properties.slug.minLength).toBeGreaterThan(0);
+  expect(body.required).toEqual(["title", "slug"]);
+  expect(
+    create.responses["200"].content["application/json"].schema.properties.id,
+  ).toBeDefined();
+  expect(create.responses["400"]).toBeDefined();
+  expect(create.responses["403"]).toBeDefined();
+  expect(create.responses["409"].description).toBe("Slug is already taken");
+  expect(create.responses["500"]).toBeDefined();
+  expect(create.security).toEqual([{ bearerAuth: [] }]);
+  expect(spec.components.securitySchemes.bearerAuth).toMatchObject({
+    type: "http",
+    scheme: "bearer",
+  });
+
+  const read = spec.paths["/api/pages/get-page"];
+  expect(read.post).toBeUndefined();
+  expect(read.get.operationId).toBe("pages_getPage_get");
+  expect(read.get.parameters).toEqual([
+    {
+      name: "id",
+      in: "query",
+      required: true,
+      schema: { type: "string", description: "Target page ID" },
+    },
+  ]);
+});
+
+it("handles actions without inputs, outputs or authorization", () => {
+  const system = defineService("system");
+  system.action({
+    name: "ping",
+    execute: () => Effect.succeed({ status: "ok" }),
+  });
+  const spec = generateOpenApiSpec({ services: [system] });
+  const ping = spec.paths["/api/system/ping"].post;
+  expect(ping.requestBody).toBeUndefined();
+  expect(ping.security).toBeUndefined();
+  expect(ping.responses["200"]).toEqual({ description: "Successful response" });
+  expect(spec.components.schemas.ErrorEnvelope).toBeDefined();
+  expect(spec.components.securitySchemes).toBeUndefined();
+});
+
+it("deduplicates declared and framework errors with the same code and status", () => {
+  const service = defineService("overrides");
+  service.action({
+    name: "fail",
+    input: Schema.Struct({ value: Schema.String }),
+    output: Schema.String,
+    authorize: () => Effect.succeed(false),
+    errors: {
+      INTERNAL_SERVER_ERROR: { status: 500, message: "Declared failure" },
+      VALIDATION_FAILED: { status: 400, message: "Invalid value" },
+      UNAUTHORIZED: { status: 401, message: "Sign in" },
+      FORBIDDEN: { status: 403, message: "No permission" },
+      OTHER: { status: 500, message: "Other failure" },
+    },
+    execute: () => Effect.succeed("ok"),
+  });
+  const responses = generateOpenApiSpec({ services: [service] }).paths[
+    "/api/overrides/fail"
+  ].post.responses;
+  for (const [status, code] of [
+    [400, "VALIDATION_FAILED"],
+    [401, "UNAUTHORIZED"],
+    [403, "FORBIDDEN"],
+    [500, "INTERNAL_SERVER_ERROR"],
+  ] as const) {
+    const alternatives =
+      responses[status].content["application/json"].schema.oneOf;
+    expect(
+      alternatives.filter(
+        (schema: any) =>
+          schema.allOf[1].properties.code.const === code &&
+          schema.allOf[1].properties.status.const === status,
+      ),
+    ).toHaveLength(1);
+  }
+  expect(responses[500].content["application/json"].schema.oneOf).toHaveLength(
+    3,
+  );
+});
+
+it("moves named schemas to components and points refs at them", () => {
+  class Deal extends Schema.Class<Deal>("Deal")({
+    id: Schema.String,
+    amount: Schema.Int,
+  }) {}
+  const service = defineService("deals");
+  service.action({
+    name: "create",
+    input: Deal,
+    output: Schema.Struct({ deal: Deal }),
+    execute: ({ input }) => Effect.succeed({ deal: input }),
+  });
+  service.action({
+    name: "list",
+    method: "GET",
+    input: Deal,
+    execute: () => Effect.void,
+  });
+  const spec = generateOpenApiSpec({ services: [service] });
+  expect(JSON.stringify(spec)).not.toContain("$defs");
+  expect(spec.components.schemas.DealEncoded.properties.id).toEqual({
+    type: "string",
+  });
+  expect(
+    spec.paths["/api/deals/create"].post.requestBody.content["application/json"]
+      .schema,
+  ).toEqual({
+    $ref: "#/components/schemas/DealEncoded",
+  });
+  expect(
+    spec.paths["/api/deals/list"].get.parameters.map((p: any) => p.name),
+  ).toEqual(["id", "amount"]);
+});
+
+it("keeps two different schemas that share an identifier apart", () => {
+  const service = defineService("things");
+  service.action({
+    name: "one",
+    output: Schema.Struct({ a: Schema.String }).annotate({
+      identifier: "Thing",
+    }),
+    execute: () => Effect.succeed({ a: "x" }),
+  });
+  service.action({
+    name: "two",
+    output: Schema.Struct({ b: Schema.Number }).annotate({
+      identifier: "Thing",
+    }),
+    execute: () => Effect.succeed({ b: 1 }),
+  });
+  const spec = generateOpenApiSpec({ services: [service] });
+  const shape = (name: string) =>
+    spec.paths[`/api/things/${name}`].post.responses["200"].content[
+      "application/json"
+    ].schema;
+  const resolve = (schema: any) =>
+    schema.$ref
+      ? spec.components.schemas[String(schema.$ref).split("/").pop()!]
+      : schema;
+  expect(Object.keys(resolve(shape("one")).properties)).toEqual(["a"]);
+  expect(Object.keys(resolve(shape("two")).properties)).toEqual(["b"]);
+});
+
+it("does not let a schema called ErrorEnvelope replace the error envelope", () => {
+  const service = defineService("things");
+  service.action({
+    name: "one",
+    output: Schema.Struct({ a: Schema.String }).annotate({
+      identifier: "ErrorEnvelope",
+    }),
+    execute: () => Effect.succeed({ a: "x" }),
+  });
+  const spec = generateOpenApiSpec({ services: [service] });
+  const ref = spec.paths["/api/things/one"].post.responses["200"].content[
+    "application/json"
+  ].schema.$ref as string;
+  expect(
+    spec.components.schemas[ref.split("/").pop()!].properties.a,
+  ).toBeDefined();
+  expect(spec.components.schemas.ErrorEnvelope.properties.code).toBeDefined();
+});
