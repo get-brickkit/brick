@@ -29,6 +29,7 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
   - Drizzle 1.0 rc Effect drivers: `drizzle-orm/effect-postgres` and `drizzle-orm/effect-sqlite-bun`.
   - `defineDatabase` returns a Layer plus the tables. Queries are Effects.
   - Framework tables (outbox, schedules, audit) use the same columns as core, so a migrating app keeps its data.
+  - `defineDatabase` takes core's connection options under the same names: `foreignKeys` and `wal` for SQLite (and it makes the file's folder), `ssl`, `max`, `prepare` for Postgres. `createSQLiteDatabase` and `createPostgresDatabase` are what it is built on. `syncSchema`, `migrateDatabase`, `ensureResourceIndexes` and `ensureSQLiteFts` are Effects. `syncSchema` writes Postgres DDL itself, since the package may import only `effect` and `drizzle-orm`.
 - **Parity map.** Each `@brickkit/core` module gets an Effect counterpart, under the same file name where possible:
   - action, service, server and endpoints;
   - errors and protocol;
@@ -47,3 +48,4 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
   - plugins;
   - testing.
 - **Tests.** Port the behaviour from the matching `packages/core/test/*.test.ts`: the same cases, written for this API.
+  - The Postgres paths (events, schedules, audit, crud, workflows, `syncSchema`) have `*.postgres.test.ts` suites that run when `TEST_DATABASE_URL` is set. CI sets it, and `requireDatabase` in `test/postgres.ts` fails a suite there instead of skipping it. Start with `TEST_DATABASE_URL=postgresql://localhost:5432/brick_test bun test`.

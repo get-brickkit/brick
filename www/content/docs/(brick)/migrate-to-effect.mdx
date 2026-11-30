@@ -65,7 +65,7 @@ Work through the app in this order. Each step has a before and after below.
 1. Install the packages and remove the old ones.
 2. Upgrade Drizzle: tables, relations and your migration folder.
 3. Rewrite schemas from `t.*` to `Schema.*`.
-4. Replace `defineDatabase` options (`sqlite` or `postgres` instead of `engine` and `filename` or `url`). Drop `syncSchema`.
+4. Replace `defineDatabase` options (`sqlite` or `postgres` instead of `engine` and `filename` or `url`). `syncSchema` and `migrateDatabase` stay, as Effects.
 5. Move each service's `deps` into Effect services, and give `brick({ layer })` the layer that builds them.
 6. Rewrite `context` and `identity` to return Effects. Note that `identity` now sets `ctx.user`.
 7. Rewrite each action: `async` becomes `Effect.gen`, `throw error.X()` becomes `return yield* error.X()`, and `await` of a query becomes `yield*`.
@@ -262,13 +262,58 @@ export const database = defineDatabase({
   </Tab>
 </Tabs>
 
-Things the classic handle did that this one does not:
+The connection options moved with it. Pass them beside `sqlite` or `postgres`:
 
-- **No `syncSchema`.** Create tables with migrations (below), or with `db.run(sql`create table ...`)` in a test layer.
-- **No `brick db`.** Use `drizzle-kit generate` against your schema file, and apply the migrations from a layer.
-- **No folder creation.** Core created the folder of a SQLite file. Create `./data` yourself, or opening the database fails.
-- **No connection options.** SQLite gets WAL and a 5 second busy timeout from the driver. Postgres gets the URL and nothing else: no `ssl`, no pool size. Put what you need in the URL.
-- **No `foreign_keys` pragma.** Classic turned SQLite foreign keys on by default. Run `PRAGMA foreign_keys = ON` from a layer if you rely on them.
+| Classic                       | Effect                                                                                                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `foreignKeys`, `wal` (SQLite) | The same names. Both default to `true`, and `wal` does not apply to `:memory:`.                                                                                                |
+| The folder of the SQLite file | Made when the layer opens the database, as before.                                                                                                                             |
+| `ssl` (Postgres)              | `ssl: true`, or Node's TLS options (`{ rejectUnauthorized: false }`, a `ca`). The strings `"require"` and `"verify-full"` become `true`, and `sslmode` in the URL still works. |
+| `max` (Postgres)              | `max`, with `min` and `idleTimeout` (a Duration, `"30 seconds"`) beside it.                                                                                                    |
+| `prepare` (Postgres)          | `prepare`. Turn it off behind a pooler in transaction mode.                                                                                                                    |
+
+```ts title="src/database-postgres.ts"
+export const database = defineDatabase({
+  tables: { orders, outbox, schedules, auditLog },
+  postgres: defineSecret("DATABASE_URL").require(),
+  ssl: true,
+  max: 10,
+});
+```
+
+The rest of the classic handle has no counterpart:
+
+- **No `getDb()` or `close()`.** The `layer` opens the connection when the app starts and closes it when the app stops. Outside an action, read `yield* database.Database`.
+- **No injected `client`**, and no `schemaName`. Build your own connection as a layer when you need one, and provide it where `database.layer` goes.
+- **No `brick db`.** Use `drizzle-kit generate` against your schema file, and apply the migrations from a layer (below).
+- **No `attachDatabase`.** A service's database is fixed when it is defined, so that `ctx.db` has its type: pass `database` to `defineService`.
+- **`isDatabaseHandle` and `createSQLiteDatabase` and `createPostgresDatabase`** are there. The `create` functions return an Effect that opens the database until its scope closes, and `defineDatabase` is built on them.
+
+`syncSchema` creates the tables of a handle that do not exist yet, and never changes one that does. It is a development and test helper: use migrations in production. Both engines are supported. On Postgres it also creates the enums, schemas, foreign keys and indexes the missing tables need, in one transaction, and it needs no `drizzle-kit`. It is an Effect:
+
+<Tabs items={["Before", "After"]}>
+  <Tab value="Before">
+
+```ts title="src/database.test.ts"
+import { syncSchema } from "@brickkit/core";
+
+await syncSchema(database.tables, database.getDb());
+```
+
+  </Tab>
+  <Tab value="After">
+
+```ts title="src/database.test.ts"
+import { syncSchema } from "@brickkit/effect";
+
+// Pass the handle, or `syncSchema(tables, db)` with the tables as a list or record.
+yield * syncSchema(database);
+```
+
+  </Tab>
+</Tabs>
+
+`ensureResourceIndexes` and `ensureSQLiteFts` are Effects too, and they still warn instead of failing when an index or full-text table cannot be made. `generateSQLiteTableDdl`, `generateSQLiteIndexDdl` and `buildFtsMatchQuery` are the same plain functions.
 
 To apply migrations when the app starts, use Drizzle's Effect migrator in a layer:
 
@@ -285,6 +330,18 @@ export const Migrated = Layer.effectDiscard(
 ```
 
 Put `Migrated` in `brick({ layer })`. On Postgres import `migrate` from `drizzle-orm/effect-postgres/migrator`.
+
+`migrateDatabase(database, folder)` is that layer in one call, for either engine: it picks the migrator from the handle's engine. It takes the folder `drizzle-kit` 1.0 writes (one folder per migration, each with a `migration.sql`) and refuses one with a `meta/_journal.json`, which an older drizzle-kit wrote: run `drizzle-kit up` on it first. The `__drizzle_migrations` table is the one Drizzle 1.0 keeps.
+
+```ts title="src/migrate.ts"
+import { migrateDatabase } from "@brickkit/effect";
+import { Layer } from "effect";
+import { database } from "./database";
+
+export const Migrated = Layer.effectDiscard(
+  migrateDatabase(database, "./drizzle"),
+).pipe(Layer.provide(database.layer));
+```
 
 ### Services, context and identity
 
@@ -1627,7 +1684,7 @@ test("ships an order in process", async () => {
   </Tab>
 </Tabs>
 
-A test database is `defineDatabase({ tables, sqlite: ":memory:" })`. Create its tables in a layer, as `Migrated` does above, or with `db.run(sql`create table ...`)`. Drive events by hand with `app.events?.drain()`, and set `dispatch: { timer: false }` so nothing runs on its own.
+A test database is `defineDatabase({ tables, sqlite: ":memory:" })`. Create its tables in a layer with `syncSchema(database)`, as `Migrated` does above, or with `db.run(sql`create table ...`)`. Drive events by hand with `app.events?.drain()`, and set `dispatch: { timer: false }` so nothing runs on its own.
 
 ## Not at parity yet
 
@@ -1654,7 +1711,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 - **No `resource.action` and no `resource.command`**, so no record actions with `access`, no commands, and no `loadRecord`. Write these as service actions.
 - **No CRUD events.** A write records no `<resource>.create`, `.update` or `.delete` event, and the service event catalog has no equivalent of the check that only declared events are recorded.
 - **No CRUD route moves.** There is no `routes` option on `crud`.
-- **Audit and CRUD.** A CRUD write records its audit row after the call, not inside the write's transaction, and a `create` or bulk write has no `recordId`.
+- **Audit and CRUD.** A CRUD write records its audit row after the call, not inside the write's transaction, a `create` or bulk write has no `recordId`, and a bulk write is one row (`<resource>.bulkCreate`) where core writes one per record.
 - **`resource.use(crud())` does not exist.** `crud` is a function of the service, and runs the plugin hooks of the resource named by its `name`.
 - **Plugin manifests have no `events`, `secrets` or `dashboard`.**
 
@@ -1667,10 +1724,10 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Database**
 
-- **PostgreSQL is untested.** The test suite runs on SQLite only. The Postgres paths (the outbox claim with `FOR UPDATE SKIP LOCKED`, the schedule clock, the audit and workflow tables, the `@effect/sql-pg` connection) have not been run by the package's tests. Try your own app against a staging database first.
-- **Connection options.** `defineDatabase` takes a URL or a file and nothing else (no `ssl`, no pool size, no `foreign_keys` pragma).
+- **PostgreSQL is tested, but not by CI's default job alone.** The outbox claim with `FOR UPDATE SKIP LOCKED`, the schedule clock and takeover, the audit and workflow tables, CRUD (cursors, transactions, audit) and `syncSchema` have Postgres suites that run when `TEST_DATABASE_URL` is set. CI sets it, and fails a suite that would be skipped, as for core. Locally they skip with a warning. The `ssl` option is tested only against a server without TLS.
 - **Drizzle's driver quirks apply.** `drizzle-orm` documents columns its Effect drivers do not support, such as `macaddr` and `vector`, and a `timestamp` in `string` mode that loses microseconds.
-- **No `syncSchema`, `migrateDatabase`, `ensureResourceIndexes` or `ensureSQLiteFts`.**
+- **`syncSchema` writes simpler DDL than drizzle-kit.** On SQLite it writes the columns (types, primary key, not null, unique, defaults), and no table-level indexes, composite keys or foreign keys, as in core. On Postgres it covers columns, keys, unique constraints, foreign keys with their actions, enums, schemas and indexes, and not checks, policies or views. It does not alter a table that exists.
+- **Migration folders** from drizzle-kit 0.31 (with `meta/_journal.json`) are refused: run `drizzle-kit up`.
 
 **Smaller differences**
 
