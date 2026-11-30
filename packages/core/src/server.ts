@@ -607,6 +607,10 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
       console.error("[Brick-TS] A plugin failed to start:", error);
       return Promise.resolve(stop(true))
         .finally(releaseStorages)
+        .finally(async () => {
+          for (const service of services) unbindRuntime(service, effects);
+          await effects?.dispose();
+        })
         .catch((stopError) =>
           console.error(
             "[Brick-TS] Stopping after a failed plugin start failed:",

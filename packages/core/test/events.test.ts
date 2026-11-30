@@ -1,4 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
+import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   brick,
@@ -905,5 +906,94 @@ describe("typed listener errors", () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe("dispatcher review findings", () => {
+  const record = (
+    ctx: ReturnType<typeof setup>,
+    payload: unknown = { id: 1 },
+  ) =>
+    ctx.events.transaction(ctx.db, { source: "s.i" }, async (_tx, rec) => {
+      await rec("item.create", payload);
+    });
+
+  it("a failing purge does not hide the deliveries a tick started", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ctx = setup([{ name: "mail", on: "item.create", run: () => {} }], {
+        retainDeliveredMs: 1,
+      });
+      ctx.db
+        .insert(outbox)
+        .values({
+          id: "old:mail",
+          eventId: "old",
+          listener: "mail",
+          name: "item.create",
+          payload: {},
+          occurredAt: new Date(0),
+          status: "delivered",
+          attempts: 1,
+          availableAt: new Date(0),
+          deliveredAt: new Date(0),
+        })
+        .run();
+      ctx.db.run(
+        sql`create trigger no_purge before delete on brick_outbox begin select raise(abort, 'no purge'); end`,
+      );
+      await record(ctx);
+      expect(await ctx.hub.drain()).toBe(1);
+      expect(log).toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("starts no delivery after stop returns", async () => {
+    let ran = 0;
+    const ctx = setup(
+      [{ name: "mail", on: "item.create", run: () => void ran++ }],
+      { timer: true, intervalMs: 60_000 },
+    );
+    ctx.hub.start();
+    await Bun.sleep(30);
+    await record(ctx);
+    await ctx.hub.stop();
+    const after = ran;
+    await Bun.sleep(50);
+    expect(ran).toBe(after);
+    expect(rows(ctx.db)[0].status).not.toBe("claimed");
+  });
+
+  it("a late failure does not overwrite the claim that took over", async () => {
+    const gates: (() => void)[] = [];
+    let calls = 0;
+    const ctx = setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: async () => {
+            const call = ++calls;
+            await new Promise<void>((resolve) => gates.push(resolve));
+            if (call === 1) throw new Error("late");
+          },
+        },
+      ],
+      { claimTimeoutMs: 20 },
+    );
+    await record(ctx);
+    const first = ctx.hub.drain();
+    await waitFor(() => calls === 1);
+    await Bun.sleep(40);
+    const second = ctx.hub.drain();
+    await waitFor(() => calls === 2);
+    gates[0]!();
+    await Bun.sleep(30);
+    expect(rows(ctx.db)[0].status).toBe("claimed");
+    gates[1]!();
+    await Promise.all([first, second]);
+    expect(rows(ctx.db)[0].status).toBe("delivered");
   });
 });

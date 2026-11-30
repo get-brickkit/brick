@@ -129,13 +129,27 @@ export class Dispatcher {
   /** Look for work soon, without waiting for the timer. Safe to call often. */
   notify(): void {
     if (!this.worker) return;
-    setTimeout(() => void Effect.runPromise(this.tick()), 0).unref?.();
+    setTimeout(
+      () => void Effect.runPromise(this.backgroundTick()),
+      0,
+    ).unref?.();
   }
 
   /** Claim what is due and run it, once, after the ticks before it. @returns How many deliveries it started. */
-  private tick(): Effect.Effect<number> {
+  private tick(allowed: () => boolean = () => true): Effect.Effect<number> {
     // Uninterruptible: stopping must not abandon rows that are claimed but not yet started.
-    return this.turn.withPermits(1)(Effect.uninterruptible(this.claimAndRun()));
+    return this.turn.withPermits(1)(
+      Effect.uninterruptible(
+        Effect.suspend(() =>
+          allowed() ? this.claimAndRun() : Effect.succeed(0),
+        ),
+      ),
+    );
+  }
+
+  /** For the ticks `notify` and `retryDead` fork: one that waited behind a `stop` finds the dispatcher stopped, and claims nothing. */
+  private backgroundTick(): Effect.Effect<number> {
+    return this.tick(() => this.worker !== undefined);
   }
 
   private settled(): Effect.Effect<unknown> {
@@ -206,7 +220,8 @@ export class Dispatcher {
         this.inFlight.add(run);
         run.addObserver(() => this.inFlight.delete(run));
       }
-      yield* tryRun(() => this.purgeDelivered());
+      // The deliveries are started: a failed purge must not hide them from `drain`.
+      yield* this.logged(() => this.purgeDelivered());
       return rows.length;
     }).pipe(
       Effect.catch(this.loggedAsNone),
@@ -246,7 +261,12 @@ export class Dispatcher {
             picked.map((row) => row.seq),
           ),
         );
-      return picked.map((row) => ({ ...row, attempts: row.attempts + 1 }));
+      return picked.map((row) => ({
+        ...row,
+        status: "claimed" as const,
+        claimedAt: now,
+        attempts: row.attempts + 1,
+      }));
     };
     return this.engine === "postgres"
       ? this.db.transaction(claimIn)
@@ -274,11 +294,21 @@ export class Dispatcher {
     );
   }
 
+  /** Still the claim this delivery made: a late outcome must not overwrite the claim that took the row over. */
+  private held(row: OutboxRow) {
+    const t = this.table as any;
+    return and(
+      eq(t.seq, row.seq),
+      eq(t.status, "claimed"),
+      eq(t.claimedAt, row.claimedAt),
+    );
+  }
+
   private markDelivered(row: OutboxRow): Effect.Effect<void> {
     const t = this.table as any;
     return this.logged(() =>
       this.options.retainDeliveredMs === 0
-        ? this.db.delete(t).where(eq(t.seq, row.seq))
+        ? this.db.delete(t).where(this.held(row))
         : this.db
             .update(t)
             .set({
@@ -286,7 +316,7 @@ export class Dispatcher {
               deliveredAt: new Date(),
               lastError: null,
             })
-            .where(eq(t.seq, row.seq)),
+            .where(this.held(row)),
     );
   }
 
@@ -311,7 +341,7 @@ export class Dispatcher {
             Date.now() + backoffMs(row.attempts, this.options.maxBackoffMs),
           ),
         })
-        .where(eq(t.seq, row.seq)),
+        .where(this.held(row)),
     );
   }
 
@@ -321,7 +351,7 @@ export class Dispatcher {
       this.db
         .update(t)
         .set({ status: "dead", lastError: message, claimedAt: null })
-        .where(eq(t.seq, row.seq)),
+        .where(this.held(row)),
     );
   }
 
