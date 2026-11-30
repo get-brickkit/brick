@@ -16,8 +16,9 @@ const fakeProbe = Layer.succeed(Probe, {
       : Effect.succeed({ status: 200, latencyMs: 12 }),
 });
 
-function setup() {
+function setup(adminToken = "s3cret") {
   const made = createMonitorApp({
+    adminToken,
     path: ":memory:",
     probe: fakeProbe,
     serviceName: `uptime_${++serial}`,
@@ -94,11 +95,25 @@ describe("uptime example", () => {
     expect(list.body.items[0].url).toBe("");
   });
 
-  it("lets only an admin clear checks, through an Effect context and authorize", async () => {
+  it("lets only the holder of the admin token clear checks, through an Effect context and authorize", async () => {
     const { call } = setup();
     expect((await call("/clear-checks", {})).status).toBe(401);
-    const res = await call("/clear-checks", {}, { "x-admin": "1" });
+    // Any client can send a bare flag header, so it grants nothing.
+    expect((await call("/clear-checks", {}, { "x-admin": "1" })).status).toBe(
+      401,
+    );
+    expect(
+      (await call("/clear-checks", {}, { "x-admin-token": "wrong" })).status,
+    ).toBe(401);
+    const res = await call("/clear-checks", {}, { "x-admin-token": "s3cret" });
     expect(res).toEqual({ status: 200, body: { cleared: true } });
+  });
+
+  it("has no admin when no token is configured", async () => {
+    const { call } = setup("");
+    expect(
+      (await call("/clear-checks", {}, { "x-admin-token": "" })).status,
+    ).toBe(401);
   });
 
   it("checks every monitor from a schedule that returns an Effect", async () => {

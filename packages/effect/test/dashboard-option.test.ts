@@ -79,6 +79,10 @@ describe("brick({ dashboard })", () => {
     expect(build({ auth: { token: [token, "short"] } })).toThrow(
       /at least 16 characters/,
     );
+    expect(build({ auth: null })).toThrow(/auth must be an object/);
+    expect(build({ auth: { token: 42 } })).toThrow(
+      /token must be a string or an array/,
+    );
     expect(build({ auth: {} })).toThrow(/needs a token or an authorize/);
     expect(build({ auth: { token: [] } })).toThrow(
       /needs a token or an authorize/,

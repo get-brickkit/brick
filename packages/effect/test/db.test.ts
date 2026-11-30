@@ -86,11 +86,26 @@ it("runs an action in-process against the database layer", async () => {
 
 it("shares one connection per app, closed when it stops", async () => {
   const { service } = notesService();
+  let connection:
+    | { run: (query: any) => Effect.Effect<unknown, any> }
+    | undefined;
+  service.action({
+    name: "probe",
+    output: Schema.Struct({ ok: Schema.Boolean }),
+    execute: ({ ctx }) =>
+      Effect.sync(() => {
+        connection = ctx.db;
+        return { ok: true };
+      }),
+  });
   const { app, fetch, cleanup } = createTestApp({
     services: [service],
     layer: migrate,
   });
-  expect(app.definition.routes).toHaveLength(2);
+  // Stops the app even when an assertion below fails.
+  track(app);
+  expect(app.definition.routes).toHaveLength(3);
+  await fetch("/api/notes/probe", { method: "POST", body: "{}" });
   await fetch("/api/notes/add", {
     method: "POST",
     body: JSON.stringify({ body: "a" }),
@@ -100,5 +115,39 @@ it("shares one connection per app, closed when it stops", async () => {
     body: JSON.stringify({ body: "b" }),
   });
   expect(await second.json()).toEqual({ id: 2, body: "b" });
+  const query = () =>
+    Effect.runPromise(Effect.result(connection!.run(sql`select 1`)));
+  expect((await query())._tag).toBe("Success");
   await cleanup();
+  expect((await query())._tag).toBe("Failure");
+});
+
+it("fails with a typed error naming the package when a driver is not installed", async () => {
+  // Resolution of the driver fails, as it does when the package is not installed.
+  Bun.plugin({
+    name: "hide-sql-pg",
+    setup: (build) => {
+      build.onResolve({ filter: /^@effect\/sql-pg\/PgClient$/ }, () => {
+        throw new Error("Cannot find module '@effect/sql-pg/PgClient'");
+      });
+    },
+  });
+  try {
+    const exit = await Effect.runPromiseExit(
+      Layer.build(
+        defineDatabase({ tables: { notes }, postgres: "postgres://x/y" }).layer,
+      ).pipe(Effect.scoped),
+    );
+    expect(exit._tag).toBe("Failure");
+    const failure =
+      exit._tag === "Failure"
+        ? exit.cause.reasons.find((reason) => reason._tag === "Fail")
+        : undefined;
+    expect(failure).toBeDefined();
+    expect(String((failure as { error: Error }).error.message)).toContain(
+      "@effect/sql-pg",
+    );
+  } finally {
+    Bun.plugin.clearAll();
+  }
 });

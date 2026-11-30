@@ -39,9 +39,41 @@ export function generateOpenApiSpec({
   let authorizes = false;
   const toJson = (schema: Schema.ConstraintCodec<any, any>) => {
     const { schema: root, definitions } = Schema.toJsonSchemaDocument(schema);
+    const keys = new Map(Object.keys(definitions).map((name) => [name, name]));
+    const rewrite = (value: any): any =>
+      Array.isArray(value)
+        ? value.map(rewrite)
+        : value && typeof value === "object"
+          ? Object.fromEntries(
+              Object.entries(value).map(([key, item]) => [
+                key,
+                key === "$ref" && typeof item === "string"
+                  ? item.replace(/[^/]+$/, (name) => keys.get(name) ?? name)
+                  : rewrite(item),
+              ]),
+            )
+          : value;
+    // A name already holding another definition (or a schema pointing at one) gets a new name.
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const [name, definition] of Object.entries(definitions)) {
+        const held = schemas[keys.get(name)!];
+        if (held === undefined) continue;
+        if (JSON.stringify(held) === JSON.stringify(rewrite(definition)))
+          continue;
+        let n = 2;
+        while (
+          `${name}${n}` in schemas ||
+          [...keys.values()].includes(`${name}${n}`)
+        )
+          n++;
+        keys.set(name, `${name}${n}`);
+        changed = true;
+      }
+    }
     for (const [name, definition] of Object.entries(definitions))
-      schemas[name] ??= definition;
-    return root as Json;
+      schemas[keys.get(name)!] ??= rewrite(definition);
+    return rewrite(root) as Json;
   };
   const propertiesOf = (root: Json) => {
     const target = root.$ref

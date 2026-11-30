@@ -84,21 +84,19 @@ export interface DashboardOptions {
    * and span attributes such as SQL text. Turn it on only for a dashboard
    * whose data you are willing to send there.
    *
-   * It also serves the app's own tools marked `dashboard: true` (see
-   * `service.tool`), next to the dashboard's. A tool that is not marked
-   * `readOnlyHint: true` can change data, and is offered only to a signed-in
-   * user (one `auth.authorize` returned as `{ user }`).
+   * An Effect app serves no tools of its own there: `service.tool` has no
+   * `dashboard` option, and the app does not answer `DASHBOARD_MCP_ROUTE`.
    */
   mcp?: boolean;
 }
 
 /**
- * Where the app answers MCP for the dashboard's `/mcp`: its tools marked
- * `dashboard: true`. Only a request signed by the dashboard gets in.
+ * Where a classic Brick app answers MCP for the dashboard's `/mcp`. An Effect
+ * app does not serve it.
  */
 export const DASHBOARD_MCP_ROUTE = "/_brick/dashboard/mcp";
 
-/** The dashboard's own MCP tools. A `dashboard: true` tool may not take one of these names. */
+/** The dashboard's own MCP tools. */
 export const DASHBOARD_MCP_TOOLS = [
   "summary",
   "list_requests",
@@ -157,6 +155,16 @@ export function normalizeDashboard(
     ...(mcp !== undefined ? { mcp } : {}),
   };
   if (auth !== undefined) {
+    if (typeof auth !== "object" || auth === null)
+      throw new Error("Brick: dashboard auth must be an object.");
+    if (
+      auth.token !== undefined &&
+      typeof auth.token !== "string" &&
+      !Array.isArray(auth.token)
+    )
+      throw new Error(
+        "Brick: dashboard token must be a string or an array of strings.",
+      );
     const tokens =
       auth.token === undefined
         ? undefined

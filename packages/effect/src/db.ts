@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Redacted } from "effect";
-import type { SqlError } from "effect/sql/SqlError";
+import { SqlError, UnknownError } from "effect/sql/SqlError";
 import { defineRelations } from "drizzle-orm";
 import type {
   ExtractTablesFromSchema,
@@ -60,26 +60,37 @@ export function defineDatabase(
     `@brickkit/effect/Database/${++databases}`,
   );
   const relations = defineRelations(config.tables);
+  const driver =
+    "sqlite" in config ? "@effect/sql-sqlite-bun" : "@effect/sql-pg";
   const layer = Layer.unwrap(
-    Effect.promise(async () => {
-      if ("sqlite" in config) {
+    Effect.tryPromise({
+      try: async () => {
+        if ("sqlite" in config) {
+          const [client, drizzle] = await Promise.all([
+            import("@effect/sql-sqlite-bun/SqliteClient"),
+            import("drizzle-orm/effect-sqlite-bun"),
+          ]);
+          return Layer.effect(Database)(
+            drizzle.makeWithDefaults({ relations }),
+          ).pipe(Layer.provide(client.layer({ filename: config.sqlite })));
+        }
         const [client, drizzle] = await Promise.all([
-          import("@effect/sql-sqlite-bun/SqliteClient"),
-          import("drizzle-orm/effect-sqlite-bun"),
+          import("@effect/sql-pg/PgClient"),
+          import("drizzle-orm/effect-postgres"),
         ]);
         return Layer.effect(Database)(
           drizzle.makeWithDefaults({ relations }),
-        ).pipe(Layer.provide(client.layer({ filename: config.sqlite })));
-      }
-      const [client, drizzle] = await Promise.all([
-        import("@effect/sql-pg/PgClient"),
-        import("drizzle-orm/effect-postgres"),
-      ]);
-      return Layer.effect(Database)(
-        drizzle.makeWithDefaults({ relations }),
-      ).pipe(
-        Layer.provide(client.layer({ url: Redacted.make(config.postgres) })),
-      );
+        ).pipe(
+          Layer.provide(client.layer({ url: Redacted.make(config.postgres) })),
+        );
+      },
+      catch: (cause) =>
+        new SqlError({
+          reason: new UnknownError({
+            cause,
+            message: `Brick: could not load the database driver; install ${driver}`,
+          }),
+        }),
     }),
   );
   return {

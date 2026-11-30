@@ -175,3 +175,51 @@ it("moves named schemas to components and points refs at them", () => {
     spec.paths["/api/deals/list"].get.parameters.map((p: any) => p.name),
   ).toEqual(["id", "amount"]);
 });
+
+it("keeps two different schemas that share an identifier apart", () => {
+  const service = defineService("things");
+  service.action({
+    name: "one",
+    output: Schema.Struct({ a: Schema.String }).annotate({
+      identifier: "Thing",
+    }),
+    execute: () => Effect.succeed({ a: "x" }),
+  });
+  service.action({
+    name: "two",
+    output: Schema.Struct({ b: Schema.Number }).annotate({
+      identifier: "Thing",
+    }),
+    execute: () => Effect.succeed({ b: 1 }),
+  });
+  const spec = generateOpenApiSpec({ services: [service] });
+  const shape = (name: string) =>
+    spec.paths[`/api/things/${name}`].post.responses["200"].content[
+      "application/json"
+    ].schema;
+  const resolve = (schema: any) =>
+    schema.$ref
+      ? spec.components.schemas[String(schema.$ref).split("/").pop()!]
+      : schema;
+  expect(Object.keys(resolve(shape("one")).properties)).toEqual(["a"]);
+  expect(Object.keys(resolve(shape("two")).properties)).toEqual(["b"]);
+});
+
+it("does not let a schema called ErrorEnvelope replace the error envelope", () => {
+  const service = defineService("things");
+  service.action({
+    name: "one",
+    output: Schema.Struct({ a: Schema.String }).annotate({
+      identifier: "ErrorEnvelope",
+    }),
+    execute: () => Effect.succeed({ a: "x" }),
+  });
+  const spec = generateOpenApiSpec({ services: [service] });
+  const ref = spec.paths["/api/things/one"].post.responses["200"].content[
+    "application/json"
+  ].schema.$ref as string;
+  expect(
+    spec.components.schemas[ref.split("/").pop()!].properties.a,
+  ).toBeDefined();
+  expect(spec.components.schemas.ErrorEnvelope.properties.code).toBeDefined();
+});
