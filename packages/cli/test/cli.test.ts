@@ -12,7 +12,7 @@ const run = (
   env?: Record<string, string | undefined>,
 ) => runCli(args, { cwd, env });
 
-describe("brick CLI (commander)", () => {
+describe("brick CLI", () => {
   it("shows top-level help with commands, port resolution, and examples", async () => {
     const root = await tempProject("cli-test");
     try {

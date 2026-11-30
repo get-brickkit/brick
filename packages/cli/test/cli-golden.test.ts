@@ -156,7 +156,11 @@ describe("brick CLI golden output", () => {
         });
       }
       if (process.env.UPDATE_GOLDEN) {
-        await Bun.write(GOLDEN, `${JSON.stringify(actual, null, 2)}\n`);
+        const target =
+          process.env.UPDATE_GOLDEN === "1"
+            ? GOLDEN
+            : process.env.UPDATE_GOLDEN!;
+        await Bun.write(target, `${JSON.stringify(actual, null, 2)}\n`);
         return;
       }
       const golden = await Bun.file(GOLDEN).json();

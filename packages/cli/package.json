@@ -100,8 +100,8 @@
     "@opentelemetry/sdk-trace": "^3.1.1",
     "@sinclair/typebox": "^0.34.52",
     "class-variance-authority": "^0.7.1",
-    "commander": "^15.1.0",
     "drizzle-kit": "^0.31.11",
+    "effect": "^4.1.7",
     "elysia": "2.0.0-rc.1"
   },
   "devDependencies": {
@@ -117,7 +117,6 @@
     "@vitejs/plugin-react": "^6.3.0",
     "@workflow/builders": "5.1.0",
     "clsx": "^2.1.1",
-    "effect": "4.1.7",
     "fumadocs-core": "16.19.3",
     "fumadocs-openapi": "12.6.4",
     "fumadocs-ui": "npm:@fumadocs/base-ui@16.19.3",
