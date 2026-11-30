@@ -3,6 +3,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import { crud, generateOpenApiSpec } from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
+import { defineActionElsewhere } from "./fixtures/define-elsewhere";
 
 const notes = sqliteTable("rest_notes", {
   id: text("id").primaryKey(),
@@ -196,7 +197,14 @@ test("a resource name is kebab-cased in its routes, and names may not repeat", (
     f.service.getAction("blogPage.list") &&
       Object.keys(generateOpenApiSpec({ services: [f.service] }).paths),
   ).toContain(`/api/${f.service.name}/blog-page/query`);
-  expect(() => crud(f.service, options)).toThrow("duplicate action");
+  // The same file again replaces it (a reload); another file may not take the name.
+  expect(() => crud(f.service, options)).not.toThrow();
+  expect(() =>
+    defineActionElsewhere(f.service, {
+      name: "blogPage.list",
+      execute: () => Effect.void,
+    }),
+  ).toThrow("duplicate action");
 });
 
 test("operations: false declares nothing", () => {

@@ -296,15 +296,32 @@ describe("HTTP surface, against core", () => {
           }),
       );
     }
-    // An error response carries them too (the 404s differ in body between the versions, as they did before).
-    const { classic, effect } = both();
-    const request = () =>
-      new Request("http://localhost/nope", { headers: { origin: APP } });
-    const [ours, theirs] = [
-      await seen(await effect.handle(request())),
-      await seen(await classic.handle(request())),
-    ];
-    expect([ours.status, ours.cors]).toEqual([theirs.status, theirs.cors]);
+    // An error response carries them too.
+    await same(
+      () => new Request("http://localhost/nope", { headers: { origin: APP } }),
+    );
+  });
+
+  it("answers an unknown route with Elysia's problem+json 404, the same body and type", async () => {
+    for (const [method, path] of [
+      ["GET", "/nope"],
+      ["POST", "/api/nope"],
+      ["GET", "/api/files/upload"],
+      ["DELETE", "/api/files/upload"],
+      ["POST", "/api/files/upload/extra"],
+    ] as const)
+      await same(() => new Request(`http://localhost${path}`, { method }));
+    const { effect } = both();
+    const response = await effect.handle(new Request("http://localhost/nope"));
+    expect(response.headers.get("content-type")).toStartWith(
+      "application/problem+json",
+    );
+    expect(await response.json()).toEqual({
+      type: "not-found",
+      code: "not-found",
+      status: 404,
+      title: "Not Found",
+    });
   });
 
   it("serves the same docs pages at the same configured paths", async () => {

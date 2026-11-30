@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   BrickError,
+  DuplicateNameError,
   brick,
   defineDatabase,
   defineService,
@@ -346,5 +347,21 @@ describe("app.endpoint()", () => {
     );
     expect(await response.text()).toBe("ABC");
     expect((await postJson(app, "/text", { a: 1 })).status).toBe(200);
+  });
+
+  it("refuses a GET endpoint on a socket's route after startup, as brick({ endpoints }) does", async () => {
+    const chat = defineService("chat");
+    chat.socket({ name: "live", input: {}, output: {}, handlers: {} });
+    const app = track(brick({ services: [chat], requestLogging: false }));
+    const late = (method: "GET" | "POST") => () =>
+      app.endpoint({
+        method,
+        path: "/api/chat/live",
+        handler: () => Effect.succeed("x"),
+      });
+    expect(late("GET")).toThrow("conflicts with a socket");
+    expect(late("GET")).toThrow(DuplicateNameError);
+    expect(app.listEndpoints()).toEqual([]);
+    expect(late("POST")).not.toThrow();
   });
 });

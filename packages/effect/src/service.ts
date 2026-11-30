@@ -16,11 +16,12 @@ import { carryClientRequest } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
 import { bindAction, isStandalone } from "./standalone";
 import { DuplicateNameError } from "./errors";
+import { claimName, definitionSite } from "./definition-site";
 import { auditTableOf, bindAuditTarget, type AuditOptions } from "./audit";
 import { defineEvents, type EventRef, type EventRefs } from "./events/catalog";
 import type { RateLimits } from "./rate-limit";
 import type { Reveal } from "./sensitive";
-import { createWebhook, type WebhookConfig } from "./webhook";
+import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
 import type { KeyValueStorage } from "./storage";
 import { defineServiceSocket } from "./socket";
 import type {
@@ -367,15 +368,29 @@ export function defineService<
           if (auditTable) bindAuditTarget(ctx, name, auditTable);
           return ctx;
         });
+  // Where each action was defined: the same file again replaces it (a dev reload), another file throws, as in core.
+  const sites = new Map<string, string | undefined>();
+  const place = (action: AnyAction, site: string | undefined) => {
+    const previous = actions.get(action.name);
+    if (previous === action) return;
+    if (previous && isWebhook(previous) !== isWebhook(action))
+      throw new DuplicateNameError(
+        `Brick: duplicate action "${action.name}" in service "${name}": it is defined both as a webhook and as an action. Give one of them another name: an action of the same name would answer in place of the webhook, without its check.`,
+      );
+    claimName(
+      sites,
+      `action "${action.name}" in service "${name}"`,
+      action.name,
+      site,
+    );
+  };
   const register = (
     config: { name: string },
     create: (host: any, config: any) => AnyAction,
   ) => {
-    if (actions.has(config.name))
-      throw new DuplicateNameError(
-        `Brick: duplicate action "${config.name}" in service "${name}"`,
-      );
+    const site = definitionSite();
     const action = create(service, config);
+    place(action, site);
     actions.set(config.name, action);
     touch();
     return action;
@@ -393,12 +408,9 @@ export function defineService<
     hasCatalog: options.events !== undefined,
     action(config: any) {
       const existing = typeof config.run === "function";
-      const previous = actions.get(config.name);
-      if (previous && !(existing && previous === config))
-        throw new DuplicateNameError(
-          `Brick: duplicate action "${config.name}" in service "${name}"`,
-        );
+      const site = definitionSite();
       const action = existing ? config : createAction(service, config);
+      place(action, site);
       if (isStandalone(action))
         bindAction(action, service, isTool(action) ? "Tool" : "Action");
       actions.set(config.name, action);
@@ -459,7 +471,7 @@ export function defineService<
     },
     snapshot() {
       const savedEvents = events;
-      const maps = [actions, sockets, tools, resources] as Map<
+      const maps = [actions, sockets, tools, resources, sites] as Map<
         unknown,
         unknown
       >[];

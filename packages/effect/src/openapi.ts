@@ -1,7 +1,12 @@
 import { Schema } from "effect";
 import type { ErrorDefinition } from "./action";
 import { fileFields } from "./file-schema";
-import { describeRoutes, pathParamNames, toOpenApiPath } from "./routes";
+import {
+  actionOwners,
+  describeRoutes,
+  pathParamNames,
+  toOpenApiPath,
+} from "./routes";
 import type { AnyService } from "./service";
 
 /** The OpenAPI document's defaults, shared by `brick()` and `generateOpenApiSpec`. */
@@ -86,9 +91,22 @@ export function generateOpenApiSpec({
     };
   };
 
+  // `service · resource` groups, by service, in the order their routes come.
+  const groups = new Map<string, Map<string, string>>();
   const { routes, bindings } = describeRoutes(services, prefix);
   for (const [index, route] of routes.entries()) {
     const { action } = bindings[index]!;
+    const { resource } = actionOwners(action);
+    // Resource routes group under `service · resource`.
+    const group = resource ? `${route.service} · ${resource}` : route.service;
+    if (resource) {
+      const own = groups.get(route.service) ?? new Map<string, string>();
+      groups.set(route.service, own);
+      own.set(
+        group,
+        `Routes of resource '${resource}' in service '${route.service}'`,
+      );
+    }
     const { input, output, errors, authorize } = action.config;
     const method = route.method.toLowerCase();
     const pathParams = pathParamNames(route.path);
@@ -180,9 +198,10 @@ export function generateOpenApiSpec({
       description:
         action.config.description ??
         `Execute action '${action.name}' on service '${route.service}'`,
-      tags: [...new Set([route.service, ...(action.config.tags ?? [])])],
+      tags: [...new Set([group, ...(action.config.tags ?? [])])],
       ...(webhook && { "x-brick-webhook": true }),
       ...(route.plugin && { "x-brick-plugin": route.plugin }),
+      ...(resource && { "x-brick-resource": resource }),
       responses,
     };
     const root = input && toJson(input);
@@ -272,10 +291,16 @@ export function generateOpenApiSpec({
     openapi: "3.1.0",
     info: { title, version, description },
     paths,
-    tags: services.map((service) => ({
-      name: service.name,
-      description: `Actions exposed by '${service.name}' service`,
-    })),
+    tags: services.flatMap((service) => [
+      {
+        name: service.name,
+        description: `Actions exposed by '${service.name}' service`,
+      },
+      ...[...(groups.get(service.name) ?? [])].map(([name, description]) => ({
+        name,
+        description,
+      })),
+    ]),
     ...(Object.keys(events).length && { "x-brick-events": events }),
     components: {
       schemas,

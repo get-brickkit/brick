@@ -300,6 +300,8 @@ export interface Stage {
 export function stagesOf(
   config: AnyActionConfig,
   host: ActionHost,
+  /** The action these stages run, so `setActionAudit` can change how it is recorded. */
+  action?: () => object,
 ): readonly Stage[] {
   const { name, input, authorize, execute, strict, checkInput, dashboard } =
     config;
@@ -309,7 +311,11 @@ export function stagesOf(
     `Service '${host.name}' action '${name}'`,
   );
   const rateLimit = rateLimitStage(config, host);
-  const audit = auditStage(config, host);
+  const audit = auditStage(
+    config,
+    host,
+    action && (() => actionMeta(action()).audit),
+  );
   const decode = input && {
     value: Schema.decodeUnknownEffect(Schema.toType(input)),
     json: Schema.decodeUnknownEffect(Schema.toCodecJson(input)),
@@ -438,11 +444,12 @@ export function createAction(
   config: AnyActionConfig,
   deferred = false,
 ): AnyAction {
-  let built = deferred ? undefined : stagesOf(config, host);
+  const own = () => action;
+  let built = deferred ? undefined : stagesOf(config, host, own);
   const error = errorHelpers(config.errors);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
     Effect.flatMap(host.resolveContext(callContext), (resolved) => {
-      const stages = (built ??= stagesOf(config, host));
+      const stages = (built ??= stagesOf(config, host, own));
       const plugin = actionMeta(action).deps?.values;
       // A plugin's action runs with the plugin's deps, its file storages scoped to the caller's tenant.
       const ctx = plugin

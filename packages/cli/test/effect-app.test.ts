@@ -189,6 +189,10 @@ describe("the client contract of an Effect app", () => {
     const service = defineService("loop");
     const app = effectBrick({ services: [service], requestLogging: false });
     expect(generateClientContract(app)).toBe(generateClientContract(app));
+    // useService(service) on an Effect app is typed from the same contract.
+    expect(generateClientContract(app)).toContain(
+      'declare module "@brickkit/effect" {\n  interface BrickServices extends AppContract {}',
+    );
     const Node: Schema.Codec<any, any> = Schema.Struct({
       next: Schema.optional(Schema.suspend(() => Node)),
     });

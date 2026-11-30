@@ -12,11 +12,14 @@ import {
   Sensitive,
   StorageUnavailableError,
   brick,
+  defineSecret,
   defineService,
   defineStorage,
   generateOpenApiSpec,
   hmacSignature,
   memory,
+  overrideSecret,
+  resetSecrets,
   standardWebhooks,
   twilioSignature,
   type AnyService,
@@ -198,6 +201,37 @@ describe("hmacSignature", () => {
         })
       ).status,
     ).toBe(401);
+  });
+
+  it("reads a SecretRef at each delivery, so a rotated secret takes effect without a restart", async () => {
+    resetSecrets();
+    try {
+      const hook = defineSecret("WEBHOOK_TEST_SECRET");
+      overrideSecret("WEBHOOK_TEST_SECRET", "first");
+      const { service } = integrations({
+        verify: hmacSignature({
+          secret: [hook, "old-secret"],
+          header: "x-signature",
+        }),
+      });
+      const app = serve(service);
+      const as = (secret: string) =>
+        createHmac("sha256", secret).update(body).digest("hex");
+      const status = async (id: string, secret: string) =>
+        (
+          await post(app, body, {
+            "x-delivery": id,
+            "x-signature": as(secret),
+          })
+        ).status;
+      expect(await status("1", "first")).toBe(200);
+      expect(await status("2", "old-secret")).toBe(200);
+      overrideSecret("WEBHOOK_TEST_SECRET", "second");
+      expect(await status("3", "first")).toBe(401);
+      expect(await status("4", "second")).toBe(200);
+    } finally {
+      resetSecrets();
+    }
   });
 
   it("refuses everything when the secret is empty, never accepting an empty key", async () => {

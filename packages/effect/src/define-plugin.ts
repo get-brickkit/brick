@@ -7,6 +7,7 @@ import { actionMeta } from "./action-meta";
 import type { BaseContext } from "./context";
 import { freezeAsBuiltDeps } from "./deps";
 import type { EventRef, EventRefs } from "./events/catalog";
+import type { EventListener } from "./events/types";
 import { INTERNALS, type Internals } from "./plugin-app";
 import {
   addHostHooks,
@@ -124,6 +125,11 @@ export interface PluginAppContext<
       set: { status?: number | string; headers: Record<string, string> };
     }) => Effect.Effect<unknown, unknown, any>,
   ): void;
+  /**
+   * Event listeners to add to the app's `events`. `useDeps()` in their `run`,
+   * and in their workflow, returns the plugin's deps, never the host's.
+   */
+  listeners(...listeners: EventListener[]): void;
 }
 
 export interface PluginManifest<
@@ -171,7 +177,7 @@ export interface PluginManifest<
     context: PluginSetupContext<OptionsOf<O>, S, T, E, P>,
   ) => SA & (SA extends PromiseLike<unknown> ? never : unknown);
   /**
-   * The app-wide part: lifecycle and middleware. Runs once per plugin instance
+   * The app-wide part: lifecycle, middleware and listeners. Runs once per plugin instance
    * when `brick()` creates the app, whether the plugin was installed with
    * `brick({ plugins })`, `service.use()` or `resource.use()`.
    */

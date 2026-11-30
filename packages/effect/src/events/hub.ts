@@ -21,6 +21,8 @@ import {
   type WorkflowStarter,
 } from "./workflow";
 import { validateListener } from "./listener";
+import { appDeps, listenerDeps, withAmbientDeps } from "../deps";
+import type { Schedule } from "../schedules/schedule";
 import {
   isOutboxTable,
   outboxRows,
@@ -197,15 +199,24 @@ export function createEvents(
   telemetry = false,
 ) {
   const byName = new Map<string, EventListener>();
+  const ambient = appDeps(services);
   for (const listener of options.listeners ?? []) {
     validateListener(listener);
     if (byName.has(listener.name))
       throw new DuplicateNameError(
         `Duplicate event listener '${listener.name}'`,
       );
-    byName.set(listener.name, listener);
+    // `useDeps()` in it returns the plugin's deps for a plugin's listener, else the app's.
+    const deps = listenerDeps(listener) ?? ambient;
+    byName.set(listener.name, {
+      ...listener,
+      run: (delivery) => withAmbientDeps(listener.run(delivery), deps),
+    });
   }
-  const schedules = options.schedules ?? [];
+  const schedules = (options.schedules ?? []).map((schedule): Schedule => ({
+    ...schedule,
+    run: (run) => withAmbientDeps(schedule.run(run), ambient),
+  }));
   const scheduleNames = new Set<string>();
   for (const schedule of schedules) {
     if (scheduleNames.has(schedule.name))

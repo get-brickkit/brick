@@ -329,6 +329,7 @@ export function crud<
     columns,
     readable,
     defaultLimit,
+    engine: service.database?.engine,
     hostHooks: () =>
       [resource, service].flatMap((host) => {
         const hooks = getHostHooks(host);

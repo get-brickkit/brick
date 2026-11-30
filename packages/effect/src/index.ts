@@ -67,10 +67,13 @@ export {
   type ActionAccessPolicy,
   getActionAccess,
   setActionAccess,
+  setActionAudit,
 } from "./access";
 export { type ActionRoute, actionOwners, getActionRoute } from "./routes";
 export { isWebhook } from "./webhook";
 export {
+  type BrickServices,
+  type ContractServiceClient,
   type ProxyOptions,
   type ServiceActions,
   type ServiceClient,

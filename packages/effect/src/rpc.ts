@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import type { AnyAction } from "./action";
 import type { CallContext } from "./context";
+import type { BrickError, ValidationError } from "./errors";
 import { carryClientRequest } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
 import { getPluginActionRoute } from "./plugin";
@@ -18,6 +19,38 @@ export type ServiceClient<T> = {
   readonly [K in keyof T]: T[K] extends AnyAction
     ? T[K]["run"]
     : ServiceClient<T[K]>;
+};
+
+/**
+ * The contract of each service by name, which types `useService(service)`. The
+ * generated contract (`_brick/contract.ts`, which `brick dev` and `brick gen
+ * client` keep current) fills it in; nothing needs to be written by hand.
+ */
+export interface BrickServices {}
+
+type ContractCaller<Types> = Types extends { input: infer I; output: infer O }
+  ? undefined extends I
+    ? (
+        input?: I,
+        ctx?: CallContext,
+      ) => Effect.Effect<O, BrickError | ValidationError>
+    : (
+        input: I,
+        ctx?: CallContext,
+      ) => Effect.Effect<O, BrickError | ValidationError>
+  : never;
+
+/**
+ * What `useService(service)` returns once the contract describes the service:
+ * its actions as methods that return Effects, a resource's actions under the
+ * resource's name. Sockets are left out.
+ */
+export type ContractServiceClient<T> = {
+  readonly [
+    K in keyof T as T[K] extends { kind: "socket" } ? never : K
+  ]: T[K] extends { kind: "action"; __types?: infer Types }
+    ? ContractCaller<NonNullable<Types>>
+    : ContractServiceClient<T[K]>;
 };
 
 /** What `useService` returns while it is not told the service's actions: anything goes, and nothing is checked. */
@@ -39,8 +72,14 @@ export interface ProxyOptions {
  * A call runs through the target's own validation and authorization, with the
  * target's database, context, identity and deps (never the caller's), and shows
  * as an `rpc` span in the trace. The caller's `user`, trace ids and client
- * address carry over. Name the actions in the type argument to type the
- * methods: `useService<{ charge: typeof charge }>(billing)`.
+ * address carry over.
+ *
+ * `useService(service)` is typed from the app's generated contract
+ * (`_brick/contract.ts`, which `brick dev` and `brick gen client` keep
+ * current), as in `@brickkit/core`: renaming an action or changing its input
+ * is a compile error at every caller. Until the contract describes the
+ * service, the client is untyped. To type the methods without the contract,
+ * name the actions: `useService<{ charge: typeof charge }>(billing)`.
  *
  * A service that is not registered, or an action it does not have, is a
  * defect when the Effect runs.
@@ -49,13 +88,23 @@ export interface ProxyOptions {
  * @param options - `from` (the calling service's name, which becomes
  * `ctx.caller` in the target) and `context` (defaults for every call).
  * @example
- * const billing = useService<{ charge: typeof charge }>(billingService, { from: "orders" });
+ * const billing = useService(billingService, { from: "orders" });
  * const receipt = yield* billing.charge({ orderId, amountCents });
  */
-export function useService<T extends ServiceActions = never>(
+export function useService<const N extends string = string>(
+  service: { readonly name: N },
+  options?: ProxyOptions,
+): N extends keyof BrickServices
+  ? ContractServiceClient<BrickServices[N]>
+  : UntypedServiceClient;
+export function useService<T extends ServiceActions>(
+  service: { readonly name: string },
+  options?: ProxyOptions,
+): ServiceClient<T>;
+export function useService(
   service: { readonly name: string },
   options: ProxyOptions = {},
-): [T] extends [never] ? UntypedServiceClient : ServiceClient<T> {
+): any {
   return serviceRef(service.name, options, []);
 }
 

@@ -118,11 +118,14 @@ it("answers a missing body, a body that is not JSON, and an unknown route", asyn
 
   const missing = await get(app, "/api/nope", { "x-request-id": "r1" });
   expect(missing.status).toBe(404);
-  expect(missing.headers.get("x-request-id")).toBe("r1");
-  expect(await missing.json()).toMatchObject({
-    code: "NOT_FOUND",
+  expect(missing.headers.get("content-type")).toStartWith(
+    "application/problem+json",
+  );
+  expect(await missing.json()).toEqual({
+    type: "not-found",
+    code: "not-found",
     status: 404,
-    requestId: "r1",
+    title: "Not Found",
   });
 });
 

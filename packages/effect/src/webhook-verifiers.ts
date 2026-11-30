@@ -1,15 +1,20 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Effect, Redacted } from "effect";
+import type { SecretRef } from "./secrets";
 import type { WebhookRequest, WebhookVerifier } from "./webhook";
 
-type SecretInput = string | Redacted.Redacted<string>;
-/** One secret, or several so a secret can be rotated: any one that verifies accepts. A `Redacted` keeps it out of logs. */
+type SecretInput = string | Redacted.Redacted<string> | SecretRef<string>;
+/** One secret, or several so a secret can be rotated: any one that verifies accepts. A `Redacted` keeps it out of logs; a `SecretRef` (from `defineSecret`) is read at each delivery. */
 export type WebhookSecret = SecretInput | readonly SecretInput[];
 
 function valuesOf(secret: WebhookSecret): string[] {
   const list = Array.isArray(secret) ? secret : [secret];
   const values = list.map((item: SecretInput) =>
-    typeof item === "string" ? item : Redacted.value(item),
+    typeof item === "string"
+      ? item
+      : Redacted.isRedacted(item)
+        ? Redacted.value(item)
+        : item.require(),
   );
   if (!values.length || values.some((value) => !value.trim()))
     throw new Error("A webhook secret is empty");

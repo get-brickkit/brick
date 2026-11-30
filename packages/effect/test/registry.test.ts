@@ -7,8 +7,11 @@ import {
   getGlobalRegistry,
   resetGlobalRegistry,
 } from "../src";
-import { defineServiceElsewhere } from "./fixtures/define-elsewhere";
-import { get, track } from "./helpers";
+import {
+  defineActionElsewhere,
+  defineServiceElsewhere,
+} from "./fixtures/define-elsewhere";
+import { get, postJson, track } from "./helpers";
 
 const ok = () => Effect.succeed(true);
 
@@ -132,6 +135,31 @@ it("rebuilds the served OpenAPI document and architecture when a definition chan
 it("replaces a service defined again from the same file", () => {
   for (const _ of [1, 2]) defineService("orders");
   expect(getGlobalRegistry().list()).toHaveLength(1);
+});
+
+it("replaces an action defined again from the same file", async () => {
+  const service = defineService("orders");
+  for (const value of [1, 2])
+    service.action({ name: "ship", execute: () => Effect.succeed(value) });
+  expect(service.listActions()).toHaveLength(1);
+  const app = track(brick({ services: [service], requestLogging: false }));
+  expect(await (await postJson(app, "/api/orders/ship", {})).json()).toBe(2);
+});
+
+it("throws on a duplicate action from another file and names both sites", () => {
+  const service = defineService("orders");
+  service.action({ name: "ship", execute: ok });
+  let message = "";
+  try {
+    defineActionElsewhere(service, { name: "ship", execute: ok });
+  } catch (error) {
+    expect(error).toBeInstanceOf(DuplicateNameError);
+    message = (error as Error).message;
+  }
+  const [title, first, second] = message.split("\n");
+  expect(title).toBe('Brick: duplicate action "ship" in service "orders"');
+  expect(first).toMatch(/registry\.test\.ts:\d+$/);
+  expect(second).toMatch(/define-elsewhere\.ts:\d+$/);
 });
 
 it("throws on a duplicate service name from another file", () => {
