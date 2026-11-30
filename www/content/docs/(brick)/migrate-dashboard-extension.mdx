@@ -1,0 +1,214 @@
+---
+title: Migrate a dashboard extension to Effect UI
+description: Rewrite a React dashboard extension (and docs components) as Effect UI components. There is no React bridge.
+---
+
+The Brick dashboard is now an [Effect UI](https://ui.effect.website) app, and a dashboard extension is made of Effect UI components. The dashboard no longer ships React, so an extension that imports `react` doesn't load: the dashboard reports the build error and runs without it. This guide moves a [dashboard extension](/docs/dashboard-extensions) across. The same goes for the project's docs components: they are view functions now (see [Docs components](#docs-components)).
+
+Nothing changes on the app side. `/app`, `ctx.dashboard`, `dashboard: true` tools, `dashboard.theme` and the production rules work as before.
+
+## Set up
+
+Effect UI isn't on npm yet. Install the snapshot the dashboard is built with, plus `effect` and the icon data package:
+
+```bash
+bun remove react react-dom @types/react lucide-react
+bun add -d effect@4.1.7 lucide \
+  @effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c \
+  @effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@6679263b0b1ee6560c71656d39a2ae559b06a27c
+```
+
+In `tsconfig.json`, remove `"jsx": "react-jsx"` and add `"exactOptionalPropertyTypes": true` next to `"strict": true`. Rename `index.tsx` to `index.ts` (there is no JSX) and update `dashboard.extension` and `definePlugin({ dashboard })` to the new file name.
+
+## The mental model
+
+A React component is a function that returns elements and keeps state in hooks. An Effect UI component is a small program in the Elm style: a Model, Messages that say what happened, a pure `update`, and a `view` that draws the Model. Side effects are Effects the runtime runs for you (Commands, Subscriptions, Queries). Read the [Effect UI guide](https://ui.effect.website) (`node_modules/@effect/ui/AGENTS.md` once installed).
+
+| React                                    | Effect UI                                                                                |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `function Page(props) { ... }`           | `Html.component({ name, props, model, message }).make({ init, update, view })`           |
+| `useState`                               | a field of the Model, changed in `update` in response to a Message                       |
+| `useEffect` + `fetch`                    | a `Query` (cached data) or a `Command` (an action), both over the `DashboardApi` service |
+| `useEffect` + a timer or an event source | a `Subscription`                                                                         |
+| `<Panel title="x">...</Panel>`           | `Panel(h).children(PanelTitle(h, "x"), ...)`                                             |
+| `className="..."`                        | `.class("...")`                                                                          |
+| `onClick={...}`                          | `.on("click", Message.ClickedSave())`                                                    |
+| an error boundary                        | built in: a component that fails shows its error in place                                |
+| `children` of the root                   | a slot: `slots: ["children"]` and `h.slots.children`                                     |
+
+## Before and after
+
+A page that reads the app, in React:
+
+```tsx title="src/dashboard/index.tsx (before)"
+import {
+  defineDashboard,
+  Panel,
+  Metric,
+  useAppFetch,
+} from "@brickkit/cli/dashboard";
+import { Boxes } from "lucide-react";
+
+function QueuesPage() {
+  const { data } = useAppFetch<{ waiting: number }>("/api/admin/queues");
+  return (
+    <Panel title="Queues">
+      <Metric label="Waiting" value={data?.waiting} />
+    </Panel>
+  );
+}
+
+export default defineDashboard({
+  pages: [
+    { id: "queues", label: "Queues", icon: <Boxes />, component: QueuesPage },
+  ],
+});
+```
+
+The same page with Effect UI:
+
+```ts title="src/dashboard/index.ts (after)"
+import {
+  ApiError,
+  DashboardApi,
+  Metric,
+  PageProps,
+  Panel,
+  PanelTitle,
+  appJson,
+  defineDashboard,
+} from "@brickkit/cli/dashboard";
+import { Component, Query } from "@effect/ui";
+import { Html } from "@effect/ui/html";
+import { Effect, Schema } from "effect";
+import { Boxes } from "lucide";
+
+const Queues = Schema.Struct({ waiting: Schema.Number });
+
+// What useAppFetch did: a cached read of the app, decoded with a Schema.
+class GetQueues extends Query.Service<GetQueues>()("queues/GetQueues", {
+  success: Queues,
+  error: ApiError,
+  staleTime: "3 seconds",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* DashboardApi;
+      return () =>
+        appJson("/api/admin/queues", Queues).pipe(
+          Effect.provideService(DashboardApi, api),
+        );
+    }),
+  );
+}
+
+const QueuesPageNoDeps = Html.component({
+  name: "QueuesPage",
+  props: PageProps,
+  model: Schema.Struct({}),
+  message: Schema.Never,
+  queries: { queues: { query: GetQueues, args: () => ({}) } },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    Panel(h).children(
+      PanelTitle(h, "Queues"),
+      AsyncResult.match(h.queries.queues, {
+        onInitial: () => Metric(h, { label: "Waiting", value: undefined }),
+        onFailure: () =>
+          h.p.class("p-4 text-destructive").children("Failed to load"),
+        onSuccess: ({ value }) =>
+          Metric(h, { label: "Waiting", value: value.waiting }),
+      }),
+    ),
+});
+
+const QueuesPage = QueuesPageNoDeps.pipe(Component.provide(GetQueues.layer));
+
+export default defineDashboard({
+  pages: [
+    { id: "queues", label: "Queues", icon: Boxes, component: QueuesPage },
+  ],
+});
+```
+
+Add `import { AsyncResult } from "effect/reactivity";` for `AsyncResult.match`.
+
+## Every old export, and what replaces it
+
+| Old export (React)                                                           | Now                                                                                                                                                                 |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defineDashboard`                                                            | unchanged; its pieces are Effect UI components                                                                                                                      |
+| `PageProps`, `SlotContext`, `DrawerTabContext`, `SidebarSlotContext` (types) | Schemas of the same names: use them as a component's `props`; their `.Type` is the old type                                                                         |
+| `root: ({ children }) => <X>{children}</X>`                                  | `root`: a component with `slots: ["children"]` that places `h.slots.children`                                                                                       |
+| `slots["topbar.end"]: () => <X />`                                           | a component whose props are `SlotContext` (`SidebarSlotContext` for the sidebar slots)                                                                              |
+| `slots["request.drawer.tabs"]`                                               | the same list of `{ id, label, component }`; the component's props are `DrawerTabContext`                                                                           |
+| `icon: <Boxes />` (a lucide-react element)                                   | `icon: Boxes` (lucide data: `import { Boxes } from "lucide"`)                                                                                                       |
+| `useAppFetch(path, init)`                                                    | `appJson(path, schema, init)` or `appFetch(path, init)` inside a `Query.Service` (reads) or `Command.Service` (writes)                                              |
+| `appFetch(path, init)` (a promise)                                           | `appFetch(path, init)`: an Effect that needs `DashboardApi`; `init.body` is text                                                                                    |
+| `useAppQuery(fn, deps)`                                                      | a `Query.Service` with `args`; its arguments are the deps                                                                                                           |
+| `createAppClient`                                                            | unchanged, still promises; run a call with `Effect.tryPromise`                                                                                                      |
+| `useRequests()`                                                              | `reads: { dashboard: DashboardProvider }`, then `h.reads.dashboard.traces`                                                                                          |
+| `useArchitecture()`                                                          | `h.reads.dashboard.architecture?.schema`                                                                                                                            |
+| `Panel` (`title` prop)                                                       | `Panel(h)` and `PanelTitle(h, title)`                                                                                                                               |
+| `Metric`, `SparkBars`, `PageHeader`, `Empty`                                 | the same names, as functions of `h`: `Metric(h, { label, value })`                                                                                                  |
+| `Badge`, `Button`, `Card`, `Input`, `Kbd`, `Separator`, `Table` and parts    | the same names as functions of `h` (`Button(h, { variant })`); `Checkbox`, `Popover`, `Toggle`, `ToggleGroup`, `Tooltip`: use the headless ones in `@effect/ui-kit` |
+| `cn(...)`                                                                    | `.class(...)` takes several class tokens                                                                                                                            |
+| `ExtensionPage.url` (a frame)                                                | unchanged                                                                                                                                                           |
+
+## Slots
+
+A slot component is an ordinary component whose props are the context. In React:
+
+```tsx
+slots: { "topbar.end": ({ production }) => <span>{production ? "prod" : "dev"}</span> }
+```
+
+With Effect UI:
+
+```ts
+const EnvBadge = Html.component({
+  name: "EnvBadge",
+  props: SlotContext,
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) => h.span.children(h.props.production ? "prod" : "dev"),
+});
+
+slots: { "topbar.end": EnvBadge }
+```
+
+## Root
+
+Providers from React (`QueryClientProvider`, theme providers) have no counterpart: components get services from Layers instead. Provide a service with `Component.provide(MyService.layer)` on the page that uses it, or on a `root` component to cover the whole dashboard. A root is a component with a `children` slot:
+
+```ts
+const Root = Html.component({
+  name: "Root",
+  props: Schema.Struct({}),
+  slots: ["children"],
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) => h.div.class("contents").children(h.slots.children),
+});
+```
+
+## Docs components
+
+The `documentation.components` module of your docs (see [Developer docs](/docs/brick-cli/dev-and-start)) exported React components. It now exports view functions: `(h, props, children, docs) => builder`, typed `DocsComponent` from `@brickkit/cli/dashboard`, and the module is `components.ts`. The same rules apply as for the extension: no `react` import, no JSX, and `className` becomes `.class(...)`. A docs component has no state or events of its own; to keep state, place an Effect UI component of yours from inside it, with a `key`.
+
+## Check it
+
+Run `brick dev`. The dashboard shows a build error at the top when the module fails to bundle, and an error in place when a component fails at run time. The page of your extension is at `#/x/<id>`.
+
+## Not carried over
+
+- Third-party React libraries (`@tanstack/react-query`, chart libraries built on React): use Effect UI's `Query`, or a framework-free library mounted with a `Mount`.
+- Components that must run inside the React tree of the dashboard: there is none.

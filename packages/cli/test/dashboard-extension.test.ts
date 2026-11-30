@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Option } from "effect";
 import {
   mergeExtensions,
   mergeNav,
@@ -22,7 +23,7 @@ import {
   type NavItem,
 } from "../dashboard/extension-registry";
 import { loadParts } from "../dashboard/extension";
-import { parseRoute } from "../dashboard/state";
+import { AppRoute } from "../dashboard/routes";
 import { buildApplication } from "../src/build";
 import {
   buildDashboardExtension,
@@ -33,7 +34,7 @@ import { startDevDashboard } from "../src/dev-dashboard";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
 
 const fixture = join(import.meta.dir, "fixtures/dashboard-extension");
-const entry = join(fixture, "index.tsx");
+const entry = join(fixture, "index.ts");
 const Page = () => null;
 
 const builtIn: NavItem[] = ["overview", "requests", "errors"].map((view) => ({
@@ -139,11 +140,14 @@ describe("mergeNav", () => {
   });
 
   it("routes #/x/<id>/… to an extension page", () => {
-    expect(parseRoute("#/x/queues/a%20b/c")).toEqual({
-      view: "x",
-      page: "queues",
-      path: ["a b", "c"],
-    });
+    // The Router strips the `#`, so the address is `/x/<id>/…`. Other test files mount components under a Router, which sets the union's base.
+    AppRoute.setBase("");
+    const route = Option.getOrThrow(AppRoute.parse("/x/queues/a%20b/c"));
+    expect(route._tag).toBe("ExtensionPath");
+    expect(route.params).toEqual({ page: "queues", "*": "a b/c" });
+    expect(Option.getOrThrow(AppRoute.parse("/x/queues"))._tag).toBe(
+      "Extension",
+    );
   });
 });
 
@@ -227,12 +231,13 @@ describe("mergeExtensions", () => {
 });
 
 describe("the extension build", () => {
-  it("leaves React and the UI kit to the page, and compiles its own classes", async () => {
+  it("leaves Effect, Effect UI and the UI kit to the page, and compiles its own classes", async () => {
     const built = await buildDashboardExtension(entry);
     expect(built.js).toContain('from "@brickkit/cli/dashboard"');
-    expect(built.js).toMatch(/from "react\/jsx(-dev)?-runtime"/);
-    // React's internals object: React 18 and 19 name it differently.
-    expect(built.js).not.toMatch(/__(SECRET|CLIENT)_INTERNALS/);
+    expect(built.js).toContain('from "@effect/ui/html"');
+    expect(built.js).toContain('from "effect"');
+    // Only the extension's own code is in the bundle, not a copy of Effect.
+    expect(built.js.length).toBeLessThan(20_000);
     expect(built.css).toContain(".bg-chart-3");
     expect(built.css).toContain("var(--chart-3)");
     expect(built.css).toContain(".p-7");
@@ -283,9 +288,9 @@ describe("the dashboard server with an extension", () => {
     try {
       const page = await (await fetch(`${base}/`)).text();
       expect(page).toContain('"@brickkit/cli/dashboard":"/assets/kit.js"');
-      expect(page).toContain(
-        '"react-dom/client":"/assets/react-dom-client.js"',
-      );
+      expect(page).toContain('"effect/Schema":"/assets/effect--Schema.js"');
+      expect(page).toContain('"@effect/ui/html":"/assets/effect--ui--html.js"');
+      expect(page).not.toContain('"react"');
       expect(page).toContain(
         '<meta name="brick-extension" data-revision="1" data-src="/assets/extension.js?v=1">',
       );
@@ -309,7 +314,7 @@ describe("the dashboard server with an extension", () => {
 
   it("reports a failed build instead of failing to start", async () => {
     const { dashboard, base } = await start({
-      dashboard: { extension: join(fixture, "missing.tsx") },
+      dashboard: { extension: join(fixture, "missing.ts") },
     });
     try {
       const page = await (await fetch(`${base}/`)).text();
@@ -331,7 +336,7 @@ describe("the dashboard server with an extension", () => {
     const folder = mkdtempSync(join(tmpdir(), "brick-extension-"));
     cpSync(fixture, folder, { recursive: true });
     const { dashboard, base } = await start({
-      dashboard: { extension: join(folder, "index.tsx") },
+      dashboard: { extension: join(folder, "index.ts") },
     });
     const abort = new AbortController();
     try {
@@ -341,10 +346,10 @@ describe("the dashboard server with an extension", () => {
       const reader = events.body!.getReader();
       await reader.read(); // the snapshot
       writeFileSync(
-        join(folder, "index.tsx"),
-        readFileSync(join(folder, "index.tsx"), "utf8").replace(
-          'title="Queues"',
-          'title="Waiting jobs"',
+        join(folder, "index.ts"),
+        readFileSync(join(folder, "index.ts"), "utf8").replace(
+          "Queue depth",
+          "Waiting jobs",
         ),
       );
       let text = "";
@@ -533,7 +538,7 @@ describe("plugin dashboard extensions", () => {
       console.error = (...args: unknown[]) => void errors.push(args);
       let merged: DashboardExtension;
       try {
-        merged = await loadParts(
+        const loaded = await loadParts(
           [
             { name: "app", src: "./app.js", plugin: false },
             { name: "@acme/brick-comments", src: "./plugin.js", plugin: true },
@@ -541,6 +546,7 @@ describe("plugin dashboard extensions", () => {
           ],
           pathToFileURL(join(folder, "extension.js")).href,
         );
+        merged = loaded.extension!;
       } finally {
         console.error = original;
       }
@@ -577,11 +583,11 @@ describe("plugin dashboard extensions", () => {
           name: "@acme/brick-comments",
           dashboard: join(
             import.meta.dir,
-            "fixtures/plugin-dashboard/index.tsx",
+            "fixtures/plugin-dashboard/index.ts",
           ),
         },
         { name: "@acme/no-dashboard" },
-        { name: "@acme/broken", dashboard: join(fixture, "missing.tsx") },
+        { name: "@acme/broken", dashboard: join(fixture, "missing.ts") },
       ]);
       const loader = await (await fetch(`${base}/assets/extension.js`)).text();
       expect(loader).toContain('"name":"app"');
@@ -612,7 +618,7 @@ describe("plugin dashboard extensions", () => {
           name: "@acme/brick-comments",
           dashboard: join(
             import.meta.dir,
-            "fixtures/plugin-dashboard/index.tsx",
+            "fixtures/plugin-dashboard/index.ts",
           ),
         },
       ]);
@@ -631,7 +637,7 @@ describe("plugin dashboard extensions", () => {
   const pluginApp = join(import.meta.dir, "fixtures/plugin-app.ts");
   const comments = {
     name: "@acme/brick-comments",
-    dashboard: join(import.meta.dir, "fixtures/plugin-dashboard/index.tsx"),
+    dashboard: join(import.meta.dir, "fixtures/plugin-dashboard/index.ts"),
   };
 
   it("brick build writes the app's and its plugins' parts and a loader, and production serves them", async () => {
@@ -766,7 +772,7 @@ describe("plugin dashboard extensions", () => {
 
 describe("createAppClient", () => {
   it("calls the app through the dashboard's /app proxy", async () => {
-    const { createAppClient } = await import("../dashboard/extension");
+    const { createAppClient } = await import("../dashboard/app-client");
     const original = Object.getOwnPropertyDescriptor(globalThis, "location");
     Object.defineProperty(globalThis, "location", {
       value: { origin: "http://dashboard.test" },

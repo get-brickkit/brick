@@ -1,101 +1,169 @@
-import { describe, expect, it } from "bun:test";
-import { parseRoute, routeHref } from "../dashboard/state";
-import { docsHref } from "../src/dashboard-protocol";
+import { beforeEach, describe, expect, it } from "bun:test";
+import { Option } from "effect";
+import { AppRoute, pathOf, viewHref, viewOf } from "../dashboard/routes";
+import { initialState, reduce } from "../dashboard/state";
+import { hashHref } from "../src/dashboard-protocol";
 import { apiHref } from "../dashboard/api-operations";
 import { pageHref } from "../dashboard/extension-registry";
+import { splitAnchor } from "../dashboard/docs-link";
 
-describe("parseRoute", () => {
+// The Router strips the `#` of the address and parses what follows.
+const parse = (hash: string) =>
+  Option.getOrThrow(AppRoute.parse(hash.replace(/^#/, "") || "/"));
+
+// Other test files mount components under a Router, which sets the union's base.
+beforeEach(() => AppRoute.setBase(""));
+
+describe("AppRoute", () => {
   it("reads a view and a selected request", () => {
-    expect(parseRoute("#/requests")).toEqual({ view: "requests", path: [] });
-    expect(parseRoute("#/requests/abc%20123")).toEqual({
-      view: "requests",
-      traceId: "abc 123",
-      path: ["abc 123"],
-    });
-    expect(routeHref("requests", "abc 123")).toBe("#/requests/abc%20123");
+    expect(parse("#/requests")._tag).toBe("Requests");
+    const route = parse("#/requests/abc%20123");
+    expect(route._tag).toBe("Request");
+    expect(route.params).toEqual({ traceId: "abc 123" });
+    expect(hashHref(["requests", "abc 123"])).toBe("#/requests/abc%20123");
   });
 
-  it("knows the workflows view", () => {
-    expect(parseRoute("#/workflows")).toEqual({ view: "workflows", path: [] });
+  it("knows every built-in view", () => {
+    for (const view of [
+      "requests",
+      "logs",
+      "overview",
+      "apis",
+      "docs",
+      "workflows",
+      "schedules",
+      "errors",
+      "reloads",
+    ] as const)
+      expect(viewOf(parse(`#/${view}`))).toBe(view);
   });
 
   it("falls back to requests for an address that is not a view", () => {
     // Old links, and anything else a page might put in the address.
-    expect(parseRoute("")).toMatchObject({ view: "requests" });
-    expect(parseRoute("#/analytics")).toMatchObject({ view: "requests" });
-    expect(parseRoute("#tag/pages/POST/api/pages/echo")).toMatchObject({
-      view: "requests",
-    });
+    expect(viewOf(parse(""))).toBe("requests");
+    expect(parse("#/analytics")._tag).toBe("NotFound");
+    expect(viewOf(parse("#/analytics"))).toBe("requests");
+    expect(viewOf(parse("#tag/pages/POST/api/pages/echo"))).toBe("requests");
   });
 
-  it("keeps the whole path of a docs page and the heading after it", () => {
-    expect(parseRoute("#/docs")).toEqual({ view: "docs", path: [] });
-    expect(parseRoute("#/docs/guides/add-a-tool")).toEqual({
-      view: "docs",
-      traceId: "guides",
-      path: ["guides", "add-a-tool"],
-    });
-    expect(parseRoute("#/docs/architecture#routes")).toEqual({
-      view: "docs",
-      traceId: "architecture",
-      path: ["architecture"],
-      anchor: "routes",
-    });
-  });
-
-  it("keeps working when part of the address is not valid encoding", () => {
-    expect(parseRoute("#/docs/100%/done#half%")).toEqual({
-      view: "docs",
-      traceId: "100%",
-      path: ["100%", "done"],
-      anchor: "half%",
-    });
+  it("keeps the whole path of a docs page", () => {
+    expect(parse("#/docs")._tag).toBe("Docs");
+    expect(pathOf(parse("#/docs/guides/add-a-tool"))).toEqual([
+      "guides",
+      "add-a-tool",
+    ]);
   });
 
   it("keeps the whole path of an API operation", () => {
-    expect(parseRoute("#/apis/pages-api/patch/api/page/%7Bid%7D")).toEqual({
-      view: "apis",
-      traceId: "pages-api",
-      path: ["pages-api", "patch", "api", "page", "{id}"],
+    expect(pathOf(parse("#/apis/pages-api/patch/api/page/%7Bid%7D"))).toEqual([
+      "pages-api",
+      "patch",
+      "api",
+      "page",
+      "{id}",
+    ]);
+  });
+
+  it("routes #/x/<id>/… to an extension page", () => {
+    const page = parse("#/x/queues");
+    expect(page._tag).toBe("Extension");
+    expect(page.params).toEqual({ page: "queues" });
+    const deep = parse("#/x/queues/a%20b/c");
+    expect(deep._tag).toBe("ExtensionPath");
+    expect(deep.params).toEqual({ page: "queues", "*": "a b/c" });
+    expect(pathOf(deep)).toEqual(["a b", "c"]);
+  });
+
+  it("reads back what the link builders write", () => {
+    expect(parse(pageHref("my page")).params).toEqual({ page: "my page" });
+    expect(pathOf(parse(apiHref("pages api", "get", "/a/{id}")))).toEqual([
+      "pages api",
+      "get",
+      "a",
+      "{id}",
+    ]);
+  });
+
+  it("prints a view's address", () => {
+    expect(viewHref("logs")).toMatch(/\/logs$/);
+  });
+});
+
+describe("a docs heading in the address", () => {
+  it("splits the anchor from the page's slugs", () => {
+    const route = parse("#/docs/guides/setup%23install");
+    expect(splitAnchor(pathOf(route))).toEqual({
+      slugs: ["guides", "setup"],
+      anchor: "install",
+    });
+    expect(splitAnchor(["guides", "setup"])).toEqual({
+      slugs: ["guides", "setup"],
+      anchor: undefined,
     });
   });
 });
 
-describe("docsHref", () => {
-  it("builds the address of a page, and of a heading in it", () => {
-    expect(docsHref([])).toBe("#/docs");
-    expect(docsHref(["guides", "add a tool"])).toBe(
-      "#/docs/guides/add%20a%20tool",
-    );
-    expect(docsHref(["architecture"], "routes")).toBe(
-      "#/docs/architecture#routes",
-    );
+describe("the live state", () => {
+  const trace = (traceId: string, status: "running" | "ok" = "ok") => ({
+    traceId,
+    name: "GET /a",
+    generation: 1,
+    startMs: 1,
+    status,
+    truncated: false,
+    spans: [],
   });
 
-  it("round-trips through parseRoute", () => {
-    const route = parseRoute(docsHref(["a b", "c"], "d e"));
-    expect(route).toMatchObject({
-      view: "docs",
-      path: ["a b", "c"],
-      anchor: "d e",
+  it("starts empty and is replaced by a snapshot", () => {
+    expect(initialState.loaded).toBe(false);
+    const state = reduce(initialState, {
+      type: "snapshot",
+      snapshot: {
+        traces: [trace("a")],
+        failures: [],
+        reloads: [],
+        architecture: null,
+        api: null,
+        docs: null,
+        inspector: true,
+        canRestart: true,
+        historyDays: 3,
+        mode: "production",
+        hiddenViews: ["apis"],
+        extension: null,
+      },
+    });
+    expect(state).toMatchObject({
+      loaded: true,
+      mode: "production",
+      inspectorSeen: true,
+      historyDays: 3,
     });
   });
-});
 
-describe("every link builder", () => {
-  it("writes what parseRoute reads back", () => {
-    expect(parseRoute(routeHref("requests", "a/b c"))).toMatchObject({
-      view: "requests",
-      traceId: "a/b c",
+  it("replaces a request it already holds and puts a new one first", () => {
+    let state = reduce(initialState, {
+      type: "trace",
+      trace: trace("a", "running"),
     });
-    expect(parseRoute(pageHref("my page"))).toMatchObject({
-      view: "x",
-      page: "my page",
-      path: [],
-    });
-    expect(parseRoute(apiHref("pages api", "get", "/a/{id}"))).toMatchObject({
-      view: "apis",
-      path: ["pages api", "get", "a", "{id}"],
-    });
+    state = reduce(state, { type: "trace", trace: trace("b") });
+    state = reduce(state, { type: "trace", trace: trace("a") });
+    expect(state.traces.map((item) => [item.traceId, item.status])).toEqual([
+      ["b", "ok"],
+      ["a", "ok"],
+    ]);
+  });
+
+  it("remembers that the inspector ran, though it stops while the app restarts", () => {
+    let state = reduce(initialState, { type: "inspector", inspector: true });
+    state = reduce(state, { type: "inspector", inspector: false });
+    expect(state.inspector).toBe(false);
+    expect(state.inspectorSeen).toBe(true);
+  });
+
+  it("follows the connection", () => {
+    expect(
+      reduce(initialState, { type: "connection", connected: true }).connected,
+    ).toBe(true);
   });
 });

@@ -113,5 +113,5 @@ export const comments = definePlugin({
     return { comments: comment };
   },
 
-  dashboard: "./dashboard.tsx",
+  dashboard: "./dashboard.ts",
 });

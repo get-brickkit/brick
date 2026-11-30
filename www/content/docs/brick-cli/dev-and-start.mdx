@@ -172,7 +172,7 @@ Set `documentation` on the app and the dashboard gains a Docs tab that shows a f
 // src/app.ts, with the docs in docs/ at the project root
 const app = brick({
   services: [pagesService],
-  documentation: "../docs", // or { dir: "../docs", components: "../docs/components.tsx" }
+  documentation: "../docs", // or { dir: "../docs", components: "../docs/components.ts" }
 });
 ```
 
@@ -199,16 +199,15 @@ Saving a file updates the tab without a reload. Links between pages (`[setup](./
 
 Pages can use Fumadocs' components without importing them: `Callout`, `Cards` and `Card`, `Tabs` and `Tab`, `Steps` and `Step`, `Accordions` and `Accordion`, `Files`, `File` and `Folder`, `TypeTable`, `InlineTOC`, `Banner`, and `DynamicCodeBlock` (shown without highlighting). Zoomable images, copyable code blocks with titles, and `npm` code blocks that show every package manager come with them. `AutoTypeTable`, `GithubInfo`, and `GraphView` need a build step or the network, so they show a note instead.
 
-Add your own with `components`: a module that exports React components, either as a `components` object or as the default export. The dashboard bundles it, so it can import anything the project has, and a component of the same name replaces a built-in one. React is shared with the dashboard, so hooks work.
+Add your own with `components`: a module that exports view functions, either as a `components` object or as the default export. A component is `(h, props, children, docs) => builder`, typed `DocsComponent` from `@brickkit/cli/dashboard`: `h` builds the elements (the dashboard is an [Effect UI](/docs/dashboard-extensions) app, so there is no React), `props` are the attributes as written in the MDX, `children` are the drawn children, and `docs` says where the component sits (`slugs`, `headings`, a unique `path`). The dashboard bundles the module, so it can import anything the project has, and a component of the same name replaces a built-in one. A component has no state of its own; to keep state, place an Effect UI component from inside it, with a `key`.
 
-```tsx title="docs/components.tsx"
-export function Endpoint({ method, path }: { method: string; path: string }) {
-  return (
-    <p>
-      <b>{method}</b> <code>{path}</code>
-    </p>
-  );
-}
+```ts title="docs/components.ts"
+import type { DocsComponent } from "@brickkit/cli/dashboard";
+
+export const Endpoint: DocsComponent<{ method: string; path: string }> = (
+  h,
+  { method, path },
+) => h.p(h.b(method), " ", h.code(path));
 
 export const components = { Endpoint };
 ```

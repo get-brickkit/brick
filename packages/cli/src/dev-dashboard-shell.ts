@@ -1,22 +1,22 @@
-import {
-  ASSETS,
-  assetUrl,
-  SHARED_MODULES,
-  THEME_STORAGE_KEY,
-} from "./dashboard-protocol";
+import { sharedModules } from "./dashboard-extension";
+import { ASSETS, assetUrl, THEME_STORAGE_KEY } from "./dashboard-protocol";
 
-const IMPORT_MAP = JSON.stringify({
-  imports: Object.fromEntries(
-    SHARED_MODULES.map((module) => [module.specifier, assetUrl(module.file)]),
-  ),
-});
+const importMap = (): string =>
+  JSON.stringify({
+    imports: Object.fromEntries(
+      Object.entries(sharedModules()).map(([specifier, file]) => [
+        specifier,
+        assetUrl(file),
+      ]),
+    ),
+  });
 
 /**
- * The page the dashboard serves at `/`. The React app and its styles load from
+ * The page the dashboard serves at `/`. The dashboard app and its styles load from
  * `/assets/`; the inline script applies the saved theme before first paint. The
  * import map hands the project's own modules (its docs components and its
  * dashboard extension), bundled apart from the dashboard, the dashboard's copy
- * of React and its UI kit, so there is one of each on the page.
+ * of Effect, Effect UI and its UI kit, so there is one of each on the page.
  *
  * `extension` describes the project's extension: `revision` changes with every
  * rebuild (the page reloads when it does), `js` and `css` say what it built.
@@ -49,7 +49,7 @@ export function dashboardShell(
 </script>
 <link rel="stylesheet" href="${assetUrl(ASSETS.appCss)}">
 ${extension?.css ? `<link rel="stylesheet" href="${assetUrl(ASSETS.extensionCss)}${version}">\n` : ""}${theme ? `<link rel="stylesheet" href="${assetUrl(ASSETS.theme)}" data-brick-theme>\n` : ""}${extension ? `<meta name="brick-extension" data-revision="${extension.revision}"${extension.js ? ` data-src="${assetUrl(ASSETS.extension)}${version}"` : ""}>\n` : ""}<script type="importmap">
-${IMPORT_MAP}
+${importMap()}
 </script>
 </head>
 <body>

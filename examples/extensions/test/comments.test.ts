@@ -91,7 +91,7 @@ test("comments.added joins the host's catalog and dashboard extension is declare
       scope: "resource",
       service: "comment_events",
       resource: "page",
-      dashboard: expect.stringMatching(/extensions\/comments\/dashboard\.tsx$/),
+      dashboard: expect.stringMatching(/extensions\/comments\/dashboard\.ts$/),
     },
   ]);
   await cleanup();
