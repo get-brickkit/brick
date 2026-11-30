@@ -144,7 +144,12 @@ const program = Effect.gen(function* () {
   yield* scanDependencies;
 
   const app = yield* devApplication(options).pipe(
-    Effect.tapError((error) => attempt(() => reportOnce("startup", error))),
+    // A throw from brick() is a defect, not a failure; report both.
+    Effect.tapCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.void
+        : attempt(() => reportOnce("startup", Cause.squash(cause))),
+    ),
   );
   startupComplete = true;
   if (telemetry) yield* reportStarted(app);

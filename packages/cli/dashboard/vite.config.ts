@@ -13,7 +13,7 @@ const here = fileURLToPath(new URL(".", import.meta.url));
 //
 // Besides the app and `kit.js` (what `@brickkit/cli/dashboard` is), every
 // public module of effect, @effect/ui and @effect/ui-kit is an entry of its
-// own (`effect--Schema.js`), which the page's import map hands to the
+// own (`effect--_schema.js`), which the page's import map hands to the
 // project's extension, so the extension and the dashboard share one copy.
 const shared = Object.fromEntries(
   sharedModules().map((module) => [

@@ -1,10 +1,16 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { Option } from "effect";
-import { AppRoute, pathOf, viewHref, viewOf } from "../dashboard/routes";
+import {
+  AppRoute,
+  pathOf,
+  readableHash,
+  viewHref,
+  viewOf,
+} from "../dashboard/routes";
 import { initialState, reduce } from "../dashboard/state";
 import { hashHref } from "../src/dashboard-protocol";
 import { apiHref } from "../dashboard/api-operations";
-import { pageHref } from "../dashboard/extension-registry";
+import { contextRoute, pageHref } from "../dashboard/extension-registry";
 import { splitAnchor } from "../dashboard/docs-link";
 
 // The Router strips the `#` of the address and parses what follows.
@@ -52,6 +58,28 @@ describe("AppRoute", () => {
       "guides",
       "add-a-tool",
     ]);
+  });
+
+  it("starts from an address that is not valid encoding, as the router needs", () => {
+    // The router dies on an initial address its routes do not parse.
+    expect(AppRoute.parse("/docs/100%/done")._tag).toBe("None");
+    const route = parse(readableHash("#/docs/100%/done"));
+    expect(route._tag).toBe("DocsPath");
+    expect(pathOf(route)).toEqual(["100%", "done"]);
+    expect(readableHash("#/docs/guide")).toBe("#/docs/guide");
+    expect(viewOf(parse(readableHash("#/requests/%E0%A4")))).toBe("requests");
+  });
+
+  it("gives an extension a docs page's heading as the anchor, not in the path", () => {
+    expect(contextRoute(parse("#/docs/guide/setup%23install"))).toEqual({
+      view: "docs",
+      path: ["guide", "setup"],
+      anchor: "install",
+    });
+    expect(contextRoute(parse("#/docs/guide/setup"))).toEqual({
+      view: "docs",
+      path: ["guide", "setup"],
+    });
   });
 
   it("keeps the whole path of an API operation", () => {

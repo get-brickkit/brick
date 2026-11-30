@@ -4,7 +4,7 @@
  * link is built with `AppRoute.<Name>.href(...)`.
  */
 import { Route } from "@effect/ui";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import type { ViewName } from "../src/dashboard-protocol";
 
 export const AppRoute = Route.union({
@@ -30,6 +30,19 @@ export const AppRoute = Route.union({
 });
 
 export type AppRoute = typeof AppRoute.Type;
+
+/**
+ * The address to start from. The router cannot mount on one it does not parse,
+ * and a hand-typed `%` that starts no escape (`#/docs/100%/done`) is one; the
+ * stray `%` is written as `%25`, and an address that still does not parse is
+ * dropped, which lands on Requests like any unknown address.
+ */
+export const readableHash = (hash: string): string => {
+  const fixed = hash.replace(/%(?![0-9a-f]{2})/gi, "%25");
+  return Option.isSome(AppRoute.parse(fixed.replace(/^#/, "") || "/"))
+    ? fixed
+    : "";
+};
 
 /** The built-in view a route shows; `x` for an extension's page. */
 export type View = ViewName | "x";

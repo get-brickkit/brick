@@ -35,6 +35,7 @@ import {
   mountExtension,
 } from "./extension";
 import {
+  contextRoute,
   mergeNav,
   routeKey,
   type NavItem,
@@ -329,14 +330,7 @@ const ShellDef = Html.component({
       extensionError = error instanceof Error ? error.message : String(error);
     }
     const context: SlotContext = {
-      route: {
-        view,
-        path: pathOf(route),
-        ...(route._tag === "Request" ? { traceId: route.params.traceId } : {}),
-        ...(route._tag === "Extension" || route._tag === "ExtensionPath"
-          ? { page: route.params.page }
-          : {}),
-      },
+      route: contextRoute(route),
       theme:
         model.theme === "system"
           ? model.systemDark

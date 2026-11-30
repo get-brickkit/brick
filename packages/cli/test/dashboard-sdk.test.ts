@@ -13,6 +13,7 @@ import {
   UiSegmentedControl,
   UiSelect,
 } from "../dashboard/ui";
+import { existsSync } from "node:fs";
 import { sharedModules } from "../scripts/shared-modules";
 
 const Message = UiSchema.TaggedEnum({
@@ -157,8 +158,36 @@ describe("shared modules", () => {
       expect(specifiers).not.toContain(name);
   });
 
-  it("gives each its own file, which no other module shares", () => {
-    const files = sharedModules().map((module) => module.file);
+  it("gives each its own file, which no other module shares even when case is ignored", () => {
+    const files = sharedModules().map((module) => module.file.toLowerCase());
     expect(new Set(files).size).toBe(files.length);
   });
+});
+
+describe("the kit's types", () => {
+  const types = new URL("../dist/dashboard.d.ts", import.meta.url);
+
+  // `dist/dashboard.d.ts` leaves these imports in place, so a project that
+  // types against `@brickkit/cli/dashboard` needs each one installed.
+  it.skipIf(!existsSync(types))(
+    "import only packages the CLI depends on or asks for as peers",
+    async () => {
+      const manifest = await Bun.file(
+        new URL("../package.json", import.meta.url),
+      ).json();
+      const declared = new Set([
+        ...Object.keys(manifest.dependencies),
+        ...Object.keys(manifest.peerDependencies),
+        manifest.name,
+      ]);
+      const imported = new Set(
+        [
+          ...(await Bun.file(types).text()).matchAll(
+            /(?:from|import\()\s*"(@[^/"]+\/[^/"]+|[^@/"][^/"]*)/g,
+          ),
+        ].map((match) => match[1]!),
+      );
+      expect([...imported].filter((name) => !declared.has(name))).toEqual([]);
+    },
+  );
 });

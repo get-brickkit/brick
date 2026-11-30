@@ -15,15 +15,8 @@ const optional = Schema.optionalKey;
 // ---------------------------------------------------------------------------
 // Spans and requests
 
-/** An OpenTelemetry attribute value, as the span records carry them. */
-export const AttributeValue = Schema.Union([
-  Schema.String,
-  Schema.Number,
-  Schema.Boolean,
-  Schema.Array(Schema.NullishOr(Schema.String)),
-  Schema.Array(Schema.NullishOr(Schema.Number)),
-  Schema.Array(Schema.NullishOr(Schema.Boolean)),
-]);
+/** An OpenTelemetry attribute value: `unknown` in `@opentelemetry/api` 1.10, so the page cannot narrow it. */
+export const AttributeValue = Schema.Unknown;
 
 export const Attributes = Schema.Record(
   Schema.String,
@@ -308,7 +301,7 @@ type DeepMutable<T> =
     : T extends object
       ? { -readonly [K in keyof T]: DeepMutable<T[K]> }
       : T;
-type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 
 /**
  * A schema typed as the protocol's interface `P`. The server's interfaces use
