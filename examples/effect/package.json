@@ -16,7 +16,7 @@
     "@brickkit/cli": "workspace:*",
     "@brickkit/core": "workspace:*",
     "@brickkit/crud": "workspace:*",
-    "effect": "4.1.5"
+    "effect": "4.1.7"
   },
   "devDependencies": {
     "oxfmt": "^0.78.0",
