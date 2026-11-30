@@ -6,10 +6,6 @@
 
 @import "tailwindcss";
 @import "tw-animate-css";
-/* Fumadocs' components for the Docs and APIs tabs, in the dashboard's own colors. */
-@import "@fumadocs/base-ui/css/shadcn.css";
-@import "@fumadocs/base-ui/css/preset.css";
-@import "fumadocs-openapi/css/preset.css";
 /* Colors, type and radii: shared with the workflow inspector, which this dashboard frames. */
 @import "./theme.css";
 

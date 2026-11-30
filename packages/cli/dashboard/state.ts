@@ -1,24 +1,8 @@
-import {
-  useCallback,
-  useEffect,
-  useReducer,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { Schema } from "effect";
 import {
   LIVE_LIMITS,
-  ROUTES,
-  SHELL,
-  TELEMETRY_EVENTS,
-  THEME_STORAGE_KEY,
-  VIEW_NAMES,
-  decode,
-  hashHref,
-  type ViewName,
-  type DashboardEvents,
   type DashboardSnapshot,
   type DevTelemetryEvent,
-  type ExtensionBuild,
 } from "../src/dashboard-protocol";
 
 export interface DashboardState extends DashboardSnapshot {
@@ -27,18 +11,18 @@ export interface DashboardState extends DashboardSnapshot {
 }
 
 /**
- * The page runs the extension it was served with. When the server has built
- * another since, the page reloads to run that one.
+ * The state as a Schema, for component props and models. The data was decoded
+ * on arrival (`schema.ts`), so this only recognizes it.
  */
-function followExtension(build: ExtensionBuild | null) {
-  const served = document
-    .querySelector(SHELL.extensionMeta)
-    ?.getAttribute("data-revision");
-  // A page served without an extension reloads when one appears (a plugin's).
-  if (build && served !== String(build.revision)) location.reload();
-}
+export const DashboardStateSchema: Schema.Codec<DashboardState> = Schema.declare(
+  (value: unknown): value is DashboardState =>
+    typeof value === "object" &&
+    value !== null &&
+    "traces" in value &&
+    "mode" in value,
+);
 
-type Action =
+export type Action =
   | { type: "snapshot"; snapshot: DashboardSnapshot }
   | DevTelemetryEvent
   | { type: "connection"; connected: boolean };
@@ -105,196 +89,4 @@ export function reduce(state: DashboardState, action: Action): DashboardState {
     case "connection":
       return { ...state, connected: action.connected };
   }
-}
-
-/** Subscribe to the dashboard's event stream; it reconnects on its own. */
-export function useDashboard(): DashboardState {
-  const [state, dispatch] = useReducer(reduce, initialState);
-  useEffect(() => {
-    const source = new EventSource(ROUTES.events.path);
-    const listen = <K extends keyof DashboardEvents>(
-      name: K,
-      handle: (data: DashboardEvents[K]) => void,
-    ) =>
-      source.addEventListener(name, (event) =>
-        handle(
-          JSON.parse(
-            (event as MessageEvent<string>).data,
-          ) as DashboardEvents[K],
-        ),
-      );
-    listen("snapshot", (snapshot) => {
-      followExtension(snapshot.extension);
-      dispatch({ type: "snapshot", snapshot });
-    });
-    listen("extension", followExtension);
-    for (const name of TELEMETRY_EVENTS) listen(name, dispatch);
-    source.onopen = () => dispatch({ type: "connection", connected: true });
-    source.onerror = () => dispatch({ type: "connection", connected: false });
-    return () => source.close();
-  }, []);
-  return state;
-}
-
-export type View =
-  | ViewName
-  /** An extension's page, at `#/x/<id>/…`, so it never clashes with a built-in one. */
-  | "x";
-export interface Route {
-  view: View;
-  traceId?: string;
-  /** Segments after the view, for views with pages of their own (APIs, Docs). For `x`, after the page's id. */
-  path: string[];
-  /** The `#heading` after a docs page's path. */
-  anchor?: string;
-  /** The extension page's id, for `x`. */
-  page?: string;
-}
-
-export function parseRoute(hash: string): Route {
-  const body = hash.replace(/^#\/?/, "");
-  // A second `#` names a heading inside a docs page: #/docs/guide/setup#install
-  const anchorAt = body.indexOf("#");
-  const location = anchorAt >= 0 ? body.slice(0, anchorAt) : body;
-  const anchor = anchorAt >= 0 ? decode(body.slice(anchorAt + 1)) : undefined;
-  const [view, ...rest] = location.split("/");
-  const path = rest.filter(Boolean).map(decode);
-  if (view === "x" && path[0])
-    return {
-      view: "x",
-      page: path[0],
-      path: path.slice(1),
-      ...(anchor ? { anchor } : {}),
-    };
-  return {
-    // An unknown view (such as the old History) lands on Requests.
-    view: VIEW_NAMES.includes(view as ViewName)
-      ? (view as ViewName)
-      : "requests",
-    traceId: path[0],
-    path,
-    ...(anchor ? { anchor } : {}),
-  };
-}
-
-export function routeHref(view: View, traceId?: string): string {
-  return hashHref(traceId ? [view, traceId] : [view]);
-}
-
-/** The view and selected request, kept in the URL hash so links can be shared. */
-export function useRoute(): Route {
-  const [route, setRoute] = useState(() => parseRoute(location.hash));
-  useEffect(() => {
-    const update = () => setRoute(parseRoute(location.hash));
-    window.addEventListener("hashchange", update);
-    return () => window.removeEventListener("hashchange", update);
-  }, []);
-  return route;
-}
-
-export type Theme = "light" | "dark" | "system";
-
-function applyTheme(theme: Theme) {
-  const dark =
-    theme === "dark" ||
-    (theme === "system" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.classList.toggle("dark", dark);
-}
-
-export function useTheme(): { theme: Theme; cycle: () => void } {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const stored = localStorage.getItem(THEME_STORAGE_KEY);
-    return stored === "light" || stored === "dark" ? stored : "system";
-  });
-  useEffect(() => {
-    applyTheme(theme);
-    if (theme !== "system") return;
-    const query = window.matchMedia("(prefers-color-scheme: dark)");
-    const follow = () => applyTheme("system");
-    query.addEventListener("change", follow);
-    return () => query.removeEventListener("change", follow);
-  }, [theme]);
-  const cycle = useCallback(() => {
-    setTheme((current) => {
-      const next: Theme =
-        current === "system" ? "dark" : current === "dark" ? "light" : "system";
-      if (next === "system") localStorage.removeItem(THEME_STORAGE_KEY);
-      else localStorage.setItem(THEME_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
-  return { theme, cycle };
-}
-
-/** Current time, refreshed while `active` so running requests keep growing. */
-export function useNow(active: boolean, intervalMs = 500): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    setNow(Date.now());
-    if (!active) return;
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [active, intervalMs]);
-  return now;
-}
-
-export function useMediaQuery(query: string): boolean {
-  return useSyncExternalStore(
-    (notify) => {
-      const list = window.matchMedia(query);
-      list.addEventListener("change", notify);
-      return () => list.removeEventListener("change", notify);
-    },
-    () => window.matchMedia(query).matches,
-    () => true,
-  );
-}
-
-const SIDEBAR_KEY = "brick-dashboard-sidebar";
-
-export interface SidebarState {
-  /** Wide screens keep the sidebar in the layout; narrow ones overlay it. */
-  desktop: boolean;
-  /** Whether labels are showing next to the icons. */
-  expanded: boolean;
-  /** Whether the sidebar is on screen at all. */
-  visible: boolean;
-  toggle: () => void;
-  close: () => void;
-}
-
-/**
- * The sidebar is an icon rail that opens to show labels. The choice is saved
- * for wide screens; on narrow screens it opens as an overlay instead.
- */
-export function useSidebar(): SidebarState {
-  const desktop = useMediaQuery("(min-width: 768px)");
-  const [expanded, setExpanded] = useState(
-    () => localStorage.getItem(SIDEBAR_KEY) === "expanded",
-  );
-  const [overlay, setOverlay] = useState(false);
-
-  useEffect(() => {
-    if (desktop) setOverlay(false);
-  }, [desktop]);
-
-  const toggle = useCallback(() => {
-    if (!desktop) {
-      setOverlay((open) => !open);
-      return;
-    }
-    setExpanded((open) => {
-      localStorage.setItem(SIDEBAR_KEY, open ? "collapsed" : "expanded");
-      return !open;
-    });
-  }, [desktop]);
-
-  return {
-    desktop,
-    expanded: desktop ? expanded : true,
-    visible: desktop || overlay,
-    toggle,
-    close: useCallback(() => setOverlay(false), []),
-  };
 }

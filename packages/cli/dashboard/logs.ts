@@ -24,7 +24,7 @@ export interface LogEntry {
   span: string;
   /** The request: its route or path, and method. */
   route: string;
-  method?: string;
+  method?: string | undefined;
 }
 
 /**
@@ -106,7 +106,7 @@ type Field = (typeof FIELDS)[number];
 
 /** One condition of a search: a word or phrase anywhere, or a field's value. */
 export interface LogMatcher {
-  field?: Field;
+  field?: Field | undefined;
   /** Lower case. */
   value: string;
   negate: boolean;
