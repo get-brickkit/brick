@@ -248,6 +248,9 @@ export function workflowEngine(
     const deferredResults = new Map<string, Exit.Exit<any, any>>();
     const clocks = yield* FiberMap.make<string>();
     const runSetup = Semaphore.makeUnsafe(1);
+    // Wall-clock time, like a run's own; a step ending in the same millisecond as the last one is stamped later.
+    let lastStamp = 0;
+    const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 0.001));
 
     /** Marks the execution done, with its result, which `poll` reads once the process that ran it is gone. */
     const finish = (name: string, executionId: string, result: Run) =>
@@ -543,8 +546,7 @@ export function workflowEngine(
                           activity.name,
                           attempt,
                         ),
-                        // Fractional, so activities that end in one millisecond keep their order.
-                        String(performance.timeOrigin + performance.now()),
+                        String(stamp()),
                       ),
                     ),
                   )

@@ -243,6 +243,14 @@ function defineCommand(
     name: child,
     ...childInfo(resource, child, where),
   }));
+  const columns = getTableColumns(
+    resource.table as Parameters<typeof getTableColumns>[0],
+  );
+  for (const { name: child } of loaded)
+    if (Object.hasOwn(columns, child))
+      throw new Error(
+        `${where} loads the child '${child}', which is also a column of '${resource.name}', so the rows would replace its value`,
+      );
   const error = commandErrors(config.errors);
   const decide = (row: any, input: any) =>
     config.decide(row, input, { error } as any);
@@ -342,7 +350,15 @@ function defineCommand(
         const [updated] = await tx
           .select()
           .from(resource.table)
-          .where(eq(resource.id, id))
+          // `set` may have changed the id.
+          .where(
+            eq(
+              resource.id,
+              (set as Record<string, unknown> | undefined)?.[
+                resource.idField
+              ] ?? id,
+            ),
+          )
           .limit(1);
         for (const child of loaded)
           updated[child.name] = await tx

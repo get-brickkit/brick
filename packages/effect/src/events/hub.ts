@@ -237,9 +237,9 @@ export function createEvents(
   ];
   const recording = handles.flatMap((handle) => {
     const table = tablesOf(handle, isOutboxTable);
-    // As in core, the last service over a database checks what is emitted with it.
-    const owner = services.findLast((s) => s.database === handle)!;
-    return table ? [{ handle, table, owner }] : [];
+    // The service whose name prefixes an event checks it; the last one checks the rest.
+    const owners = services.filter((s) => s.database === handle);
+    return table ? [{ handle, table, owners }] : [];
   });
   const recorderNames = services
     .filter((s) => s.database && tablesOf(s.database, isOutboxTable))
@@ -320,13 +320,17 @@ export function createEvents(
 
       const recorders = new Map<
         unknown,
-        { table: OutboxTable; dispatcher: Dispatcher; owner: EventChecker }
+        {
+          table: OutboxTable;
+          dispatcher: Dispatcher;
+          owners: readonly EventChecker[];
+        }
       >();
-      for (const { handle, table, owner } of recording) {
+      for (const { handle, table, owners } of recording) {
         const db = yield* (handle as any).Database;
         recorders.set(db, {
           table,
-          owner,
+          owners,
           dispatcher: makeDispatcher({
             db,
             table,
@@ -388,7 +392,7 @@ export function createEvents(
       });
 
       const insert = (
-        recorder: { table: OutboxTable; owner: EventChecker },
+        recorder: { table: OutboxTable; owners: readonly EventChecker[] },
         tx: any,
         context: EventContext,
         name: string,
@@ -396,7 +400,14 @@ export function createEvents(
         encoded = false,
       ): Effect.Effect<boolean> =>
         Effect.flatMap(
-          checkEvent(context.service ?? recorder.owner, name, payload, encoded),
+          checkEvent(
+            context.service ??
+              recorder.owners.find((s) => name.startsWith(`${s.name}.`)) ??
+              recorder.owners.at(-1)!,
+            name,
+            payload,
+            encoded,
+          ),
           (json) => write(recorder, tx, context, name, json),
         );
       const write = (

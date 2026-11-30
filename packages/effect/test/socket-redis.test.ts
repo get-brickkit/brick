@@ -1,6 +1,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema } from "effect";
 import { brick, defineService, redisBroker } from "../src";
+import { heapStats } from "bun:jsc";
 import { connection, reconnectDelay } from "../src/socket-redis";
 import { redisReachable, requireService, track } from "./helpers";
 import { openSocket, run, waitFor } from "./socket-helpers";
@@ -152,6 +153,20 @@ it("waits out the backoff instead of dialing Redis on every get()", async () => 
   }
 });
 
+it("forgets a caller that stopped waiting for Redis", async () => {
+  const redis = connection("redis://127.0.0.1:1", () => {});
+  const objects = () => {
+    Bun.gc(true);
+    return heapStats().objectCount;
+  };
+  const before = objects();
+  // Nothing listens on port 1: each call waits its 1 ms out, then goes on without Redis.
+  await Promise.all(Array.from({ length: 20_000 }, () => redis.opened(1)));
+  // Each stale waiter would keep several objects alive.
+  expect(objects() - before).toBeLessThan(5_000);
+  redis.close();
+});
+
 it("logs a failed publish once, and keeps going", async () => {
   const bun = Bun as any;
   const original = bun.RedisClient;
@@ -183,3 +198,51 @@ it("logs a failed publish once, and keeps going", async () => {
     bun.RedisClient = original;
   }
 });
+
+it.skipIf(!url)(
+  "subscribes a channel again when its SUBSCRIBE failed on a live connection",
+  async () => {
+    const admin = new Bun.RedisClient(url!);
+    const user = `u${crypto.randomUUID().slice(0, 8)}`;
+    // A user who may do everything but subscribe, until the test says otherwise.
+    await admin.send("ACL", [
+      "SETUSER",
+      user,
+      "on",
+      ">p",
+      "~*",
+      "&*",
+      "+@all",
+      "-subscribe",
+    ]);
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const login = new URL(url!);
+    login.username = user;
+    login.password = "p";
+    const broker = redisBroker({ url: login.toString() });
+    try {
+      const got: unknown[] = [];
+      const topic = `t${crypto.randomUUID()}`;
+      broker.subscribe(topic, (message) => got.push(message));
+      await broker.ready!(topic);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("SUBSCRIBE failed");
+      await admin.send("ACL", ["SETUSER", user, "+subscribe"]);
+      await waitFor(() => {
+        broker.publish({ type: "kick", topic } as any);
+        return got.length > 0;
+      }, 5000);
+      // A listener left from the failed attempt would deliver twice.
+      await Bun.sleep(100);
+      const delivered = got.length;
+      broker.publish({ type: "kick", topic } as any);
+      await waitFor(() => got.length > delivered);
+      await Bun.sleep(100);
+      expect(got.length - delivered).toBe(1);
+    } finally {
+      warn.mockRestore();
+      broker.close!();
+      await admin.send("ACL", ["DELUSER", user]);
+      admin.close();
+    }
+  },
+);

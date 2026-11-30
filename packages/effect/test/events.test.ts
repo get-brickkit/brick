@@ -955,6 +955,50 @@ describe("emitEvent", () => {
     ]);
   });
 
+  it("checks a declared event against its own service when services share a database", async () => {
+    const database = defineDatabase({
+      tables: { items, outbox },
+      sqlite: ":memory:",
+    });
+    const first = defineService("first", {
+      database,
+      events: { done: Schema.Struct({ id: Schema.Number }) },
+    });
+    const second = defineService("second", {
+      database,
+      events: { other: Schema.Struct({ id: Schema.Number }) },
+    });
+    const events = createEvents(
+      {
+        listeners: [
+          defineListener({
+            name: "l",
+            on: "first.done",
+            run: () => Effect.void,
+          }),
+        ],
+        dispatch: false,
+      },
+      [first, second],
+    );
+    const runtime = disposeAfter(
+      ManagedRuntime.make(
+        events.layer.pipe(Layer.provideMerge(database.layer)),
+      ),
+    );
+    const db: any = await runtime.runPromise(database.Database);
+    await runtime.runPromise(db.run(OUTBOX_DDL) as Effect.Effect<unknown>);
+    events.bind(runtime);
+    const run = (effect: Effect.Effect<any, any, any>) =>
+      runtime.runPromise(effect as Effect.Effect<any>);
+    await run(emitEvent({ db }, first.events.done, { id: 1 }));
+    expect(await run(db.select().from(outbox))).toHaveLength(1);
+    // A name its service does not declare is still refused.
+    await expect(run(emitEvent({ db }, "first.nope", {}))).rejects.toThrow(
+      'not in the event catalog of service "first"',
+    );
+  });
+
   it("records nothing when no listener wants the event", async () => {
     const { service, rows, run } = await setup([
       { name: "other", on: "x.y", run: noop },

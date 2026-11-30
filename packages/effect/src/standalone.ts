@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import {
+  RESET_STAGES,
   createAction,
   stagesOf,
   type Action,
@@ -71,6 +72,7 @@ export function bindAction(
     );
   stagesOf(action.config as AnyActionConfig, service);
   bound.service = service;
+  (action as unknown as Record<symbol, () => void>)[RESET_STAGES]!();
 }
 
 /**

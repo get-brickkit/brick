@@ -1,6 +1,13 @@
+import { Database } from "bun:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import {
+  auditTable,
+  defineDatabase,
   actionOwners,
   brick,
   defineAction,
@@ -15,6 +22,7 @@ import {
   setActionAccess,
   defineStorage,
 } from "../src";
+import { defineActionElsewhere } from "./fixtures/define-elsewhere";
 import { get, postJson, track } from "./helpers";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
@@ -106,6 +114,54 @@ describe("defineAction", () => {
     expect(() => defineService("two").action(shared)).toThrow(
       "Action 'shared' is already registered on service 'one'",
     );
+  });
+});
+
+describe("defineAction, bound late", () => {
+  it("audits an action that ran before a service took it", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "standalone-")), "db.sqlite");
+    const sqlite = new Database(file);
+    sqlite.run(
+      "create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)",
+    );
+    const database = defineDatabase({
+      tables: {
+        notes: sqliteTable("notes", { id: text("id").primaryKey() }),
+        auditLog: auditTable("sqlite"),
+      },
+      sqlite: file,
+    });
+    const service = defineService("notes", {
+      database,
+      identity: () => Effect.succeed({ id: "u" }),
+    });
+    const poke = defineAction({
+      name: "poke",
+      output: Schema.String,
+      execute: () => Effect.succeed("ok"),
+    });
+    await run(poke.run());
+    service.action(poke);
+    await run(Effect.provide(poke.run(), database.layer));
+    expect(
+      sqlite.query("select action, service from brick_audit").all(),
+    ).toEqual([{ action: "poke", service: "notes" }]);
+  });
+
+  it("does not keep the name of an action another service refused", () => {
+    const poke = defineAction({
+      name: "poke",
+      execute: () => Effect.succeed(1),
+    });
+    defineService("holder").action(poke);
+    const other = defineService("other");
+    expect(() => other.action(poke)).toThrow("already registered");
+    expect(() =>
+      defineActionElsewhere(other, {
+        name: "poke",
+        execute: () => Effect.succeed(2),
+      }),
+    ).not.toThrow();
   });
 });
 
