@@ -147,6 +147,7 @@ export function generateOpenApiSpec({
         `Execute action '${action.name}' on service '${route.service}'`,
       tags: [...new Set([route.service, ...(action.config.tags ?? [])])],
       ...(webhook && { "x-brick-webhook": true }),
+      ...(route.plugin && { "x-brick-plugin": route.plugin }),
       responses,
     };
     const root = input && toJson(input);

@@ -7,6 +7,7 @@ import {
   type StandardErrorCode,
   type ValidationIssue,
 } from "./errors";
+import { actionMeta } from "./action-meta";
 import { defaultLogger, type CallContext } from "./context";
 import type { DatabaseHandle } from "./db";
 import { auditStage, type AuditOptions } from "./audit";
@@ -118,17 +119,28 @@ export interface AuthorizedActionConfig<
   ) => Effect.Effect<ResultOf<TOutput, A>, E, R>;
 }
 
+/** What a plugin adds to the checks of the actions it registers. */
+export interface PluginActionChecks {
+  /** Checked instead of `output` at run time, while `output` stays the published contract (OpenAPI, client types). */
+  readonly runtimeOutput?: AnySchema;
+  /** Runs before the input is decoded, in-process and over HTTP. The issues it returns reject the input with a 400. */
+  readonly checkInput?: (
+    input: unknown,
+  ) => ReadonlyArray<ValidationIssue> | undefined;
+}
+
 /** The declaration of any action, as the pipeline sees it. */
-export type AnyActionConfig = ActionConfigBase<any, any, any> & {
-  readonly authorize?: (params: any) => Effect.Effect<boolean, any, any>;
-  readonly execute: (params: any) => Effect.Effect<any, any, any>;
-  /** At most `max` calls per `windowMs`, per key. */
-  readonly rateLimit?: RateLimits | undefined;
-  /** Whether a call may see the output's `Sensitive` fields. */
-  readonly reveal?: Reveal<any> | undefined;
-  /** What the audit row says, or `false` for none. */
-  readonly audit?: false | AuditOptions | undefined;
-};
+export type AnyActionConfig = ActionConfigBase<any, any, any> &
+  PluginActionChecks & {
+    readonly authorize?: (params: any) => Effect.Effect<boolean, any, any>;
+    readonly execute: (params: any) => Effect.Effect<any, any, any>;
+    /** At most `max` calls per `windowMs`, per key. */
+    readonly rateLimit?: RateLimits | undefined;
+    /** Whether a call may see the output's `Sensitive` fields. */
+    readonly reveal?: Reveal<any> | undefined;
+    /** What the audit row says, or `false` for none. */
+    readonly audit?: false | AuditOptions | undefined;
+  };
 
 /** How the input of a call arrived: as a JSON body or as a query string. In-process calls have neither. */
 export type Wire = "json" | "query";
@@ -269,7 +281,7 @@ export interface Stage {
 }
 
 /**
- * The stages of an action, outermost first: `input` → `sensitive` →
+ * The stages of an action, outermost first: `checkInput` → `input` → `sensitive` →
  * `rateLimit` → `authorize` → `audit` → `output` → `execute`. This is where
  * the order of a call is decided, as in core. A stage a call has no use for
  * is left out.
@@ -278,8 +290,8 @@ export function stagesOf(
   config: AnyActionConfig,
   host: ActionHost,
 ): readonly Stage[] {
-  const { name, input, output, authorize, execute, strict, checkInput } =
-    config;
+  const { name, input, authorize, execute, strict, checkInput } = config;
+  const output = config.runtimeOutput ?? config.output;
   const sensitive = sensitiveStage(
     config,
     `Service '${host.name}' action '${name}'`,
@@ -302,21 +314,30 @@ export function stagesOf(
     ...(strict && { onExcessProperty: "error" }),
   } as const;
   return [
+    ...(checkInput
+      ? [
+          {
+            name: "checkInput",
+            run: (call, next) => {
+              const issues = checkInput(call.input);
+              return issues?.length
+                ? Effect.fail(invalid(name, "input", issues))
+                : next(call);
+            },
+          } satisfies Stage,
+        ]
+      : []),
     ...(decode
       ? [
           {
             name: "input",
-            run: (call, next) => {
-              const issues = checkInput?.(call.input);
-              if (issues?.length)
-                return Effect.fail(invalid(name, "input", issues));
-              return decode[call.wire ?? "value"](call.input, all).pipe(
+            run: (call, next) =>
+              decode[call.wire ?? "value"](call.input, all).pipe(
                 Effect.mapError((error: Schema.SchemaError) =>
                   invalid(name, "input", issuesOf(error)),
                 ),
                 Effect.flatMap((decoded) => next({ ...call, input: decoded })),
-              );
-            },
+              ),
           } satisfies Stage,
         ]
       : []),
@@ -381,19 +402,22 @@ export function createAction(
   const stages = stagesOf(config, host);
   const error = errorHelpers(config.errors);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
-    Effect.flatMap(host.resolveContext(callContext), (ctx) =>
-      runStages(stages, { input, ctx, error, wire }),
-    ).pipe(
+    Effect.flatMap(host.resolveContext(callContext), (resolved) => {
+      const deps = actionMeta(action).deps?.values;
+      const ctx = deps ? { ...(resolved as object), deps } : resolved;
+      return runStages(stages, { input, ctx, error, wire });
+    }).pipe(
       normalizeFailures({
         logger: callContext?.logger ?? defaultLogger,
         requestId: callContext?.requestId,
       }),
     );
-  return {
+  const action = {
     name: config.name,
     serviceName: host.name,
     config,
     run: (input?: unknown, ctx?: CallContext) => execute({ input, ctx }),
     execute,
   } as AnyAction;
+  return action;
 }

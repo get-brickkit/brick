@@ -19,6 +19,7 @@ export interface DatabaseService<TDb> {
 /** What `defineDatabase` returns: the tables, the `Database` service, and the layer that connects it. */
 export interface DatabaseHandle<TDb, TTables = Record<string, unknown>> {
   readonly tables: TTables;
+  readonly engine: "sqlite" | "postgres";
   /** The service `ctx.db` is read from. Yield it to reach the same database outside an action. */
   readonly Database: Context.Service<DatabaseService<TDb>, TDb>;
   /** Opens the connection when first used and closes it with the app (`brick`'s runtime). */
@@ -81,5 +82,10 @@ export function defineDatabase(
       );
     }),
   );
-  return { tables: config.tables, Database, layer };
+  return {
+    tables: config.tables,
+    engine: "sqlite" in config ? "sqlite" : "postgres",
+    Database,
+    layer,
+  };
 }
