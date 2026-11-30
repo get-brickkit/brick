@@ -51,8 +51,9 @@ describe("captureConsole", () => {
         ["error", "failed: db down"],
         ["debug", "detail x"],
       ]);
+      // The calls themselves, so a failure shows what reached the terminal.
       for (const spy of [log, warn, error, debug, info])
-        expect(spy).not.toHaveBeenCalled();
+        expect(spy.mock.calls).toEqual([]);
     } finally {
       captureConsole()();
       for (const spy of [log, warn, error, debug, info]) spy.mockRestore();

@@ -2,11 +2,11 @@ import { plugin } from "bun";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer } from "effect";
 
-// Registered before the package loads, so the driver resolves as if not installed.
+// Registered before the package loads, so loading the driver fails as if it were not installed.
 plugin({
   name: "hide-sql-pg",
   setup: (build) => {
-    build.onResolve({ filter: /^@effect\/sql-pg\/PgClient$/ }, () => {
+    build.onLoad({ filter: /@effect[\\/]sql-pg[\\/].*PgClient\.js$/ }, () => {
       throw new Error("Cannot find module '@effect/sql-pg/PgClient'");
     });
   },
