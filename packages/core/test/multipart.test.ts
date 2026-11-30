@@ -77,6 +77,24 @@ it("refuses a file over maxSize, and a body over the limit before reading it", a
   expect((await declared.json()).code).toBe("PAYLOAD_TOO_LARGE");
 });
 
+it("holds the limit for a chunked body that declares no length", async () => {
+  const { app } = filesApp();
+  const form = new FormData();
+  form.append("file", new File(["x".repeat(2 * 1024 * 1024)], "big.txt"));
+  form.append("copies", "1");
+  const encoded = new Response(form);
+  const request = new Request("http://localhost/api/files/upload", {
+    method: "POST",
+    headers: { "content-type": encoded.headers.get("content-type")! },
+    body: encoded.body,
+    duplex: "half",
+  } as RequestInit);
+  expect(request.headers.has("content-length")).toBe(false);
+  const response = await app.handle(request);
+  expect(response.status).toBe(413);
+  expect((await response.json()).code).toBe("PAYLOAD_TOO_LARGE");
+});
+
 it("sends FormData from the client when the input holds a file", async () => {
   const { app, upload } = filesApp();
   const bodies: unknown[] = [];

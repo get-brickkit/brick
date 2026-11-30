@@ -243,6 +243,7 @@ export function scopeFiles<T extends Readonly<Record<string, unknown>>>(
         throw new Error(
           "File storage: this call has no tenant. The service's identity must return { id, tenant } for callers that use files; outside a request use files.in(tenantId)",
         );
+      tenantKey(tenant); // `in` throws for a tenant the storage cannot use
       return tenant;
     },
     catch: (error) =>

@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  pgEnum,
   pgTable,
   text as pgText,
   timestamp,
@@ -225,6 +226,53 @@ describe("syncSchema on SQLite", () => {
           },
         ]);
       }),
+    );
+  });
+
+  it("makes tables whose defaults are SQL, dates or JSON", async () => {
+    const stamped = sqliteTable("stamped", {
+      id: text("id").primaryKey(),
+      at: integer("at")
+        .notNull()
+        .default(sql`(unixepoch())`),
+      since: integer("since", { mode: "timestamp" }).default(new Date(1000)),
+      meta: text("meta", { mode: "json" }).default({ a: 1 }),
+    });
+    const database = defineDatabase({
+      tables: { stamped },
+      sqlite: ":memory:",
+    });
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* syncSchema(database);
+        yield* db.insert(stamped).values({ id: "a" });
+        const [row] = yield* db.select().from(stamped);
+        expect(row.at).toBeGreaterThan(0);
+        expect(row.since).toEqual(new Date(1000));
+        expect(row.meta).toEqual({ a: 1 });
+      }),
+    );
+  });
+
+  it("skips enums in a schema record, on SQLite and Postgres", async () => {
+    const mood = pgEnum("mood", ["a", "b"]);
+    const things = pgTable("things", { id: pgText("id").primaryKey() });
+    const executed: string[] = [];
+    const exec = (query: any) => {
+      executed.push(JSON.stringify(query.queryChunks));
+      return Effect.succeed({ rows: [] });
+    };
+    const pg = {
+      execute: exec,
+      transaction: (body: (tx: unknown) => unknown) => body({ execute: exec }),
+    };
+    await Effect.runPromise(syncSchema({ mood, things }, pg) as any);
+    expect(executed.some((s) => s.includes("CREATE TABLE"))).toBe(true);
+
+    await Effect.runPromise(
+      syncSchema({ mood, items }, { run: () => Effect.void }),
     );
   });
 

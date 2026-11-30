@@ -120,10 +120,18 @@ function coerceQueryValue(
 export const BODY_TOO_LARGE = Symbol("brick.bodyTooLarge");
 
 export function bodyLimitParser(limit: number) {
-  return ({ request }: { request: Request }) =>
-    Number(request.headers.get("content-length")) > limit
-      ? BODY_TOO_LARGE
-      : undefined;
+  return async ({ request }: { request: Request }) => {
+    if (Number(request.headers.get("content-length")) > limit)
+      return BODY_TOO_LARGE;
+    // A chunked body declares no length: count a copy of it as it streams, and stop at the limit.
+    if (request.headers.has("content-length") || !request.body)
+      return undefined;
+    let size = 0;
+    for await (const chunk of request.clone()
+      .body as unknown as AsyncIterable<Uint8Array>)
+      if ((size += chunk.byteLength) > limit) return BODY_TOO_LARGE;
+    return undefined;
+  };
 }
 
 export function rawBodyParser(limit: number) {

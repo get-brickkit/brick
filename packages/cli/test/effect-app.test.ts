@@ -434,6 +434,17 @@ describe("socket schemas from JSON Schema", () => {
     ).not.toContain('"format"');
   });
 
+  it("keeps the type of a node whose checks come as allOf", () => {
+    const check = checker(
+      Schema.Struct({
+        name: Schema.String.check(Schema.isBetweenCodePoints(2, 5)),
+      }),
+    );
+    expect(check({ name: "abc" })).toBe(true);
+    expect(check({ name: 7 })).toBe(false);
+    expect(check({ name: "a" })).toBe(false);
+  });
+
   it("writes a definition used twice out in place", () => {
     class Point extends Schema.Class<Point>("Point")({ x: Schema.Number }) {}
     const check = checker(Schema.Struct({ a: Point, b: Point }));

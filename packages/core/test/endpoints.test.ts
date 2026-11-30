@@ -135,6 +135,26 @@ describe("app.endpoint()", () => {
     expect(await res.text()).toBe("once");
   });
 
+  it("describes in OpenAPI only the endpoint a route serves", async () => {
+    const app = brick({ services: [] });
+    app.endpoint({
+      handler: () => "first",
+      method: "GET",
+      path: "/dup",
+      summary: "served",
+    });
+    app.endpoint({
+      handler: () => "second",
+      method: "GET",
+      path: "/dup",
+      summary: "refused",
+    });
+    expect(
+      await (await app.handle(new Request("http://localhost/dup"))).text(),
+    ).toBe("first");
+    expect(app.openApiDocument().paths["/dup"]?.get?.summary).toBe("served");
+  });
+
   it("maps handler errors to mesh-consistent JSON", async () => {
     const app = brick({ services: [] });
     app.endpoint({

@@ -313,6 +313,25 @@ describe("file storage in a service's deps", () => {
     );
   });
 
+  it("fails a file call whose tenant is not usable with a StorageError, not a defect", async () => {
+    const service = tenants();
+    const put = service.action({
+      name: "put",
+      output: Schema.String,
+      execute: ({ ctx }) =>
+        ctx.deps.files.put(new Blob(["x"])).pipe(
+          Effect.match({
+            onFailure: (error) => `${error._tag}: ${error.message}`,
+            onSuccess: () => "stored",
+          }),
+        ),
+    });
+    for (const org of [".", ".."])
+      expect(await run(put.run(undefined, from(org)))).toContain(
+        "StorageError: File storage: the tenant must be",
+      );
+  });
+
   it("refuses an app whose service has file storage but no identity", () => {
     const service = defineService("anonymous", {
       deps: { files: localFiles() },

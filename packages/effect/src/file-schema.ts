@@ -162,7 +162,8 @@ export function fileFields(schema: unknown): FileField[] {
   const found: FileField[] = [];
   for (const [key, { ast }] of Object.entries(fields ?? {})) {
     const array = arraysOf(ast);
-    const mark = array ? markOf(array.rest[0]) : markOf(ast);
+    // A tuple has no rest element: it holds no files.
+    const mark = array ? array.rest[0] && markOf(array.rest[0]) : markOf(ast);
     if (!mark) continue;
     const count = array ? mark.maxItems : 1;
     found.push({

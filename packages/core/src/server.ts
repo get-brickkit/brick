@@ -321,6 +321,8 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   if (localDirs.size) builtIn(LOCAL_FILES_ROUTE, localFilesRoute(localDirs));
 
   const endpointDefs: EndpointDefinition[] = [];
+  /** The endpoints a route serves: a refused one is not described in OpenAPI. */
+  const served = new Set<EndpointDefinition>();
   let endpointRevision = 0;
 
   const buildSpec = () => {
@@ -333,7 +335,7 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
     });
     const paths = { ...spec.paths };
     for (const [path, operations] of Object.entries(
-      endpointPaths(endpointDefs),
+      endpointPaths(endpointDefs.filter((def) => served.has(def))),
     ))
       paths[path] = { ...paths[path], ...operations };
     return { ...spec, paths };
@@ -455,7 +457,7 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
 
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     const handler = createEndpointHandler(def, services);
-    mountRoute(
+    const mounted = mountRoute(
       def.method,
       def.path,
       telemetry
@@ -466,6 +468,7 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
         : handler,
       plugin,
     );
+    if (mounted) served.add(def);
     endpointDefs.push(def);
     endpointRevision++;
   };
