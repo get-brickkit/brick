@@ -117,7 +117,9 @@ export function operations(model: CrudModel) {
         name === "afterCommit"
           ? // The write is committed: every hook runs, and the first failure is reported.
             (args) =>
-              Effect.forEach(chain, (hook) => Effect.exit(hook(args))).pipe(
+              Effect.forEach(chain, (hook) =>
+                Effect.exit(Effect.suspend(() => hook(args))),
+              ).pipe(
                 Effect.flatMap((exits) => {
                   const failed = exits.find(Exit.isFailure);
                   return failed ? Effect.failCause(failed.cause) : Effect.void;

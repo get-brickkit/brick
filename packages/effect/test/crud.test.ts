@@ -643,6 +643,9 @@ test("runs every afterCommit hook when an earlier one fails, and gives service h
           Effect.sync(() => void seen.push(resource.serviceName)),
         );
         hooks.afterCommit(() => Effect.fail("first failed"));
+        hooks.afterCommit(() => {
+          throw new Error("thrown, not failed");
+        });
         hooks.afterCommit(({ operation }) =>
           Effect.sync(() => void seen.push(operation)),
         );
