@@ -31,9 +31,16 @@ export const Root = Html.component({
     const roots = loadedExtension().roots ?? [];
     return roots.reduceRight<() => unknown>(
       (inner, root, index) => () =>
-        mountExtension(h, "root", root, `root-${index}`, {}, {
-          children: inner(),
-        }),
+        mountExtension(
+          h,
+          "root",
+          root,
+          `root-${index}`,
+          {},
+          {
+            children: inner(),
+          },
+        ),
       content,
     )() as ReturnType<typeof content>;
   },

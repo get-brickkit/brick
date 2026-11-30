@@ -20,10 +20,22 @@ export {
   type SidebarLink,
   type SlotName,
 } from "./extension-registry";
+/*
+ * What a project's `documentation.components` module exports: view functions
+ * `(h, props, children, docs) => builder`, typed `DocsComponent`. Export them
+ * by name, or as `components` (or the default export) in one object. `children`
+ * is what the page put inside the element, already drawn; `docs` says where the
+ * element sits (`docs.slugs`, `docs.headings`, `docs.path`). See `docs-runtime.ts`.
+ */
+export type {
+  DocsComponent,
+  DocsComponents,
+  DocsContext,
+} from "./docs-runtime";
 export { DashboardProvider } from "./dashboard-provider";
 export type { DashboardState } from "./state";
 export { DashboardApi, ApiError } from "./api";
-export { appFetch, createAppClient } from "./app-client";
+export { appFetch, appJson, createAppClient } from "./app-client";
 export type { TraceSummary, TraceSpan } from "../src/dashboard-protocol";
 
 export * from "./ui";

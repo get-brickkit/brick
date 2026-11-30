@@ -5,10 +5,7 @@
  * its error where it would have been and the rest of the dashboard keeps working.
  */
 import type { Html } from "@effect/ui/html";
-import {
-  SHELL,
-  type ExtensionPart,
-} from "../src/dashboard-protocol";
+import { SHELL, type ExtensionPart } from "../src/dashboard-protocol";
 import {
   mergeExtensions,
   type DashboardExtension,
@@ -155,8 +152,7 @@ export const mountExtension = <M>(
     key,
     props,
     ...(slots ? { slots } : {}),
-    fallback: (result) =>
-      ExtensionError(h, name, failureMessage(result)),
+    fallback: (result) => ExtensionError(h, name, failureMessage(result)),
   });
 
 type ComponentSlot = Exclude<keyof DashboardSlots, "request.drawer.tabs">;

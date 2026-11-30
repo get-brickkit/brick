@@ -21,11 +21,16 @@ export const appFetch = (
     readonly headers?: Record<string, string>;
     readonly body?: string;
   },
-): Effect.Effect<HttpClientResponse.HttpClientResponse, ApiError, DashboardApi> =>
-  DashboardApi.use((api) => api.app(path, init));
+): Effect.Effect<
+  HttpClientResponse.HttpClientResponse,
+  ApiError,
+  DashboardApi
+> => DashboardApi.use((api) => api.app(path, init));
 
 /** `appFetch`, with the JSON body decoded by `schema`. */
-export const appJson = <S extends Schema.Constraint & { readonly DecodingServices: never }>(
+export const appJson = <
+  S extends Schema.Constraint & { readonly DecodingServices: never },
+>(
   path: string,
   schema: S,
   init?: Parameters<typeof appFetch>[1],

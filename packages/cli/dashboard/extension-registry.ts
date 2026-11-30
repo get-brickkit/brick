@@ -64,8 +64,9 @@ export const DrawerTabContext = Schema.Struct({
   ...SlotContext.fields,
   /** The request the drawer shows; absent while its spans load. */
   request: Schema.optionalKey(
-    Schema.declare((value: unknown): value is TraceSummary =>
-      typeof value === "object" && value !== null && "traceId" in value,
+    Schema.declare(
+      (value: unknown): value is TraceSummary =>
+        typeof value === "object" && value !== null && "traceId" in value,
     ),
   ),
 });
@@ -85,8 +86,10 @@ export type PageProps = typeof PageProps.Type;
  * (`Component.provide`); the dashboard supplies the router, `HttpClient` and
  * the `DashboardProvider` it can read.
  */
-export type ExtensionComponent<Props, Slots extends string = never> =
-  Component.Mountable<Props, unknown, any, Slots>;
+export type ExtensionComponent<
+  Props,
+  Slots extends string = never,
+> = Component.Mountable<Props, unknown, any, Slots>;
 
 /** A tab of the request drawer, beside its own Details. */
 export interface DrawerTab {
@@ -209,7 +212,7 @@ export function mergeExtensions(
     ...VIEW_NAMES,
     ...sidebar.map((_, index) => `link:${index}`),
   ]);
-  for (let size = -1; size !== pages.length; ) {
+  for (let size = -1; size !== pages.length;) {
     size = pages.length;
     const ids = new Set([...known, ...pages.map((page) => page.id)]);
     const at = pages.findIndex((page) => page.after && !ids.has(page.after));
@@ -246,7 +249,10 @@ export function pageHref(id: string): string {
 }
 
 /** The sidebar entry a route belongs to. */
-export function routeKey(route: { view: string; page?: string | undefined }): string {
+export function routeKey(route: {
+  view: string;
+  page?: string | undefined;
+}): string {
   return route.view === "x" ? (route.page ?? "") : route.view;
 }
 
