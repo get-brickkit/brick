@@ -372,7 +372,7 @@ suite("crud writes are recorded on Postgres", () => {
     };
   }
 
-  it("records create, update and delete, and one row for a bulk write", async () => {
+  it("records create, update and delete, and one row per record of a bulk write", async () => {
     const { api, run, rows } = fixture();
     const created = await run(api.create.run({ name: "Ada" }));
     await run(api.update.run({ id: created.id, data: { name: "Ada L." } }));
@@ -384,8 +384,9 @@ suite("crud writes are recorded on Postgres", () => {
       ["person.create", "person", "u1"],
       ["person.update", "person", "u1"],
       ["person.delete", "person", "u1"],
-      // Core writes one row per record of a bulk write; here it is one row for the call.
-      ["person.bulkCreate", "person", "u1"],
+      // As core: one row per record of a bulk write.
+      ["person.create", "person", "u1"],
+      ["person.create", "person", "u1"],
     ]);
     expect((await rows())[1]).toMatchObject({
       recordId: String(created.id),

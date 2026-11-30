@@ -1867,7 +1867,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 **Tooling**
 
 - **`brick db migrate` and `brick db push` cannot reach an Effect app's database**, since its queries are Effects and the CLI holds no connection to it. `brick db generate` works (it reads the tables), then apply the migration with `drizzle-kit`. The database is named after the first service that uses it, because `defineDatabase` takes no `name`.
-- **The dashboard has no Workflows view for an Effect app.** The workflow inspector reads a Workflow SDK `world`, which `effect/workflow` does not have. Traces, logs, services, sockets, schedules and the dashboard's MCP work.
+- **The dashboard has no Workflows view for an Effect app**, so workflows are not in the workflow inspector. It reads a Workflow SDK `world`, which `effect/workflow` does not have. Traces, logs, services, sockets, schedules and the dashboard's MCP work.
 - **`brick lint` skips the rules that read core's internals** for an Effect app: `declared-events` (an Effect service has no event catalog to check), and `no-cross-service-tables` only knows the tables of `service.database`. The file rules run as before.
 - **A socket schema cannot refer to itself.** `brick gen client` writes an Effect socket's output as plain JSON for the browser to check, which has no references, so a recursive `Schema.suspend` in a socket fails with a message naming it. Recursion in an action's types is fine.
 - **A socket's output is checked in the browser by its JSON shape.** A Schema `filter` or `check`, or a transformation, is not in it, so the server stays the only place that enforces them. A `format` is dropped.
@@ -1875,7 +1875,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **HTTP and app**
 
-- **`useService` is untyped unless you name the actions** in its type argument, because there is no generated contract. A service with `deps` has no zero-argument `useDeps()` for listeners and schedules: call `useDeps(service)`.
+- **`useService` is untyped unless you name the actions** in its type argument. `brick gen client` writes the contract for browser clients, and `useService` does not read it. A service with `deps` has no zero-argument `useDeps()` for listeners and schedules: call `useDeps(service)`.
 - **File fields** must be top-level fields of a `Schema.Struct`, optional or not: a form has no nesting.
 - **An unknown route** answers Brick's `NOT_FOUND` error JSON. Core answers Elysia's own `application/problem+json` 404 there.
 - **An action defined twice in one service throws**, also from the same file. Core replaces it, for a dev reload. A _service_ defined twice from the same file is replaced, as in core.
@@ -1885,12 +1885,12 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 - **`resource.use(crud())` does not exist.** `crud` is a function of the service, and runs the plugin hooks of the resource named by its `name`.
 - **OpenAPI does not group a resource's routes** under `service · resource` tags, and does not mark them with `x-brick-resource`. The paths are the same.
+- **No `setActionAudit`.** A plugin cannot mark an action it owns as recorded inline or never recorded. Give the action an `audit` option.
 - **A plugin's `app` part has no `listeners(...)`**, since there is no `useDeps()` for the listener to read the plugin's deps with. Close over them instead.
 
 **Sockets, workflows and events**
 
 - **Workflow listeners and schedules run on `workflowEngine`**, not on the Workflow SDK. There is no `world`, and `@brickkit/redis-world` and `@brickkit/bullmq-world` do not apply. A listener's `workflow` is `true`, not a `"use workflow"` function.
-- **Workflows are not in the workflow inspector.**
 
 **Database**
 
