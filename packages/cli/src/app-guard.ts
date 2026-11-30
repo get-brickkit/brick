@@ -17,6 +17,8 @@ export interface EffectApp {
   architecture(): ArchitectureSchema;
   /** The routes and sockets with the JSON Schemas of what travels. */
   clientContract(): ClientContractSource;
+  /** The runs of its workflow engine, as the part of a Workflow SDK world the inspector reads; `undefined` without an engine. */
+  workflowWorld(): Promise<object | undefined>;
 }
 
 /** Whether a value is an app made by `brick()` of `@brickkit/effect`. */

@@ -1,4 +1,4 @@
-import { Effect, Layer, ManagedRuntime, type Tracer } from "effect";
+import { Effect, Layer, ManagedRuntime, Option, type Tracer } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
 import {
@@ -57,7 +57,8 @@ import { resolveSecrets, type SecretSource } from "./secrets";
 import {
   instrumentFetch,
   recordResponse,
-  telemetryLayer,
+  telemetryLayerOf,
+  type TelemetryOptions,
   traceparentOf,
   traceRequest,
 } from "./telemetry";
@@ -88,6 +89,8 @@ import {
 } from "./events/hub";
 import type { EventsOptions } from "./events/types";
 import { mountSockets, type SocketsOptions } from "./socket-server";
+import { workflowWorld, type WorkflowWorld } from "./workflow-world";
+import { WorkflowState } from "./workflows";
 import { socketPath } from "./socket";
 
 export type { RequestLoggingOptions };
@@ -171,7 +174,7 @@ export interface BrickOptions {
    * statement (default false). `brick dev` and the dashboard read them from
    * `spanStore`.
    */
-  telemetry?: boolean;
+  telemetry?: boolean | TelemetryOptions;
   /**
    * Monitoring dashboard for `brick start`, on a port of its own and behind
    * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
@@ -227,6 +230,12 @@ export interface BrickApp {
   architecture(): ArchitectureSchema;
   /** What the CLI generates the client contract from: each route and socket with the JSON Schemas of what travels. */
   clientContract(): ClientContractSource;
+  /**
+   * The runs of the app's `workflowEngine`, as the part of a Workflow SDK world
+   * the dashboard's Workflows view reads. `undefined` when the app's layer has
+   * no engine. It builds the app's layer if nothing has yet.
+   */
+  workflowWorld(): Promise<WorkflowWorld | undefined>;
   readonly definition: {
     readonly services: readonly AnyService[];
     readonly prefix: string;
@@ -432,7 +441,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
     resolveSecrets({ source: options.secrets?.source });
   const dashboard = normalizeDashboard(options.dashboard);
   // The dashboard shows what is traced, so having one means tracing.
-  const telemetry = options.telemetry === true || dashboard !== undefined;
+  const telemetry = Boolean(options.telemetry) || dashboard !== undefined;
   if (telemetry) instrumentFetch();
   const cors = options.cors ? corsHook(options.cors) : undefined;
   const documentation = normalizeDocumentation(options.documentation);
@@ -594,7 +603,15 @@ export function brick(options: BrickOptions = {}): BrickApp {
     ...databases,
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
-    ...(telemetry ? [telemetryLayer] : []),
+    ...(telemetry
+      ? [
+          telemetryLayerOf(
+            typeof options.telemetry === "object"
+              ? options.telemetry.otlp
+              : undefined,
+          ),
+        ]
+      : []),
   ];
   const base: Layer.Layer<never, any, never> = layers.length
     ? Layer.mergeAll(...(layers as [Layer.Layer<never, any, never>]))
@@ -1066,6 +1083,14 @@ export function brick(options: BrickOptions = {}): BrickApp {
     openApiDocument,
     architecture: () => JSON.parse(architectureJson()) as ArchitectureSchema,
     clientContract: () => describeClientContract(services, routes, prefix),
+    workflowWorld: async () => {
+      const state = Option.getOrUndefined(
+        await runtime.runPromise(Effect.serviceOption(WorkflowState)),
+      );
+      return (
+        state && workflowWorld(state, (effect) => runtime.runPromise(effect))
+      );
+    },
     referenceDocuments: async () => {
       const documents: ApiDocument[] = docs
         ? [{ title, document: openApiDocument() as OpenApiDocument }]

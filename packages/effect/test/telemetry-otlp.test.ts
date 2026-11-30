@@ -1,0 +1,137 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { Effect, Schema } from "effect";
+import { brick, defineService, spanStore, type TelemetryOptions } from "../src";
+import { postJson } from "./helpers";
+
+type Span = {
+  name: string;
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  attributes: { key: string; value: Record<string, unknown> }[];
+};
+
+const stops: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const stop of stops.splice(0)) await stop();
+  spanStore.clear();
+});
+
+/** An OTLP/HTTP endpoint that keeps the spans it is sent. */
+function collector() {
+  const received: { headers: Headers; spans: Span[] }[] = [];
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const body = (await request.json()) as {
+        resourceSpans: {
+          resource: { attributes: { key: string; value: unknown }[] };
+          scopeSpans: { spans: Span[] }[];
+        }[];
+      };
+      received.push({
+        headers: request.headers,
+        spans: body.resourceSpans.flatMap((resource) =>
+          resource.scopeSpans.flatMap((scope) => scope.spans),
+        ),
+      });
+      return new Response("{}");
+    },
+  });
+  stops.push(() => server.stop(true));
+  return {
+    url: `http://127.0.0.1:${server.port}/v1/traces`,
+    spans: () => received.flatMap((item) => item.spans),
+    received,
+  };
+}
+
+const waitFor = async (condition: () => boolean) => {
+  for (let i = 0; i < 200 && !condition(); i++) await Bun.sleep(25);
+  if (!condition()) throw new Error("Timed out");
+};
+
+function app(telemetry: boolean | TelemetryOptions) {
+  const users = defineService("users");
+  users.action({
+    name: "getUser",
+    input: Schema.Struct({ id: Schema.String }),
+    execute: ({ input }) => Effect.succeed({ id: input.id }),
+  });
+  const instance = brick({
+    services: [users],
+    requestLogging: false,
+    telemetry,
+  });
+  stops.push(() => instance.stop());
+  return instance;
+}
+
+describe("telemetry over OTLP", () => {
+  it("exports the spans Brick records, under the same ids, to the endpoint", async () => {
+    const sink = collector();
+    const instance = app({
+      otlp: {
+        url: sink.url,
+        headers: { "x-api-key": "secret" },
+        resource: { serviceName: "orders-api" },
+        exportInterval: "50 millis",
+      },
+    });
+    expect(
+      (await postJson(instance, "/api/users/get-user", { id: "1" })).status,
+    ).toBe(200);
+    await waitFor(() =>
+      ["POST /api/users/get-user", "action users.getUser"].every((name) =>
+        sink.spans().some((span) => span.name === name),
+      ),
+    );
+
+    const [request, action] = [
+      "POST /api/users/get-user",
+      "action users.getUser",
+    ].map((name) => sink.spans().find((span) => span.name === name)!) as [
+      Span,
+      Span,
+    ];
+    expect(action.parentSpanId).toBe(request.spanId);
+    expect(action.traceId).toBe(request.traceId);
+    // The store holds the same spans, under the same ids.
+    const stored = spanStore
+      .spans()
+      .find((span) => span.name === request.name)!;
+    expect([stored.traceId, stored.spanId]).toEqual([
+      request.traceId,
+      request.spanId,
+    ]);
+    expect(
+      action.attributes.find((attribute) => attribute.key === "brick.service")
+        ?.value,
+    ).toEqual({ stringValue: "users" });
+    expect(sink.received[0]!.headers.get("x-api-key")).toBe("secret");
+    // Sending a batch is not itself traced, or the exporter would feed on itself.
+    await Bun.sleep(150);
+    expect(
+      sink.spans().filter((span) => span.name.includes("/v1/traces")),
+    ).toEqual([]);
+  });
+
+  it("sends nothing without an endpoint when told to read the environment", async () => {
+    const instance = app({ otlp: true });
+    expect(
+      (await postJson(instance, "/api/users/get-user", { id: "1" })).status,
+    ).toBe(200);
+    // Brick's own store still has the span.
+    expect(
+      spanStore.spans().some((span) => span.name === "action users.getUser"),
+    ).toBe(true);
+  });
+
+  it("is off unless asked for", async () => {
+    const sink = collector();
+    const instance = app(true);
+    await postJson(instance, "/api/users/get-user", { id: "1" });
+    await Bun.sleep(200);
+    expect(sink.spans()).toEqual([]);
+  });
+});

@@ -25,14 +25,18 @@ const LENGTH_KEYS = ["minItems", "maxItems", "uniqueItems"];
  * contract holds a socket's output (see `serializeSocketSchema`): each node
  * names its TypeBox kind in `__brick_kind`, so the client checks what the
  * server sends with TypeBox as for a core app. A `$ref` is written out in
- * place, a `format` is dropped (the browser registers none), and a schema that
- * refers to itself is refused.
+ * place. A definition that refers to itself keeps a `$id` and is referred to
+ * by `This` nodes, as TypeBox's `Recursive` is, which its checker resolves
+ * from the enclosing `$id`. A `format` is dropped: TypeBox fails a string
+ * whose format nobody registered, and the browser registers none. Effect's own
+ * formats (`uuid`, `byte`) come with a `pattern`, which is kept.
  *
- * @throws When the schema holds a reference to itself, or a type JSON has none of.
+ * @throws When a reference does not resolve, or a type is one JSON has none of.
  */
 export function jsonToSocketSchema(root: unknown): unknown {
   const defs: Json = (root as Json | undefined)?.$defs ?? {};
   const resolving: string[] = [];
+  const recursive = new Set<string>();
   const any = () => serializeSocketSchema(t.Json());
   const convert = (node: unknown): Json => {
     if (node === undefined || node === true) return any() as Json;
@@ -44,13 +48,14 @@ export function jsonToSocketSchema(root: unknown): unknown {
       const name = schema.$ref.split("/").pop()!;
       if (!schema.$ref.startsWith("#/$defs/") || !(name in defs))
         throw new Error(`unresolved schema reference '${schema.$ref}'`);
-      if (resolving.includes(name))
-        throw new Error(
-          `socket schemas cannot refer to themselves ('${name}'); use a flat shape`,
-        );
+      if (resolving.includes(name)) {
+        recursive.add(name);
+        return { $ref: name, [KIND]: "This" };
+      }
       resolving.push(name);
       try {
-        return convert(defs[name]);
+        const body = convert(defs[name]);
+        return recursive.has(name) ? { ...body, $id: name } : body;
       } finally {
         resolving.pop();
       }
@@ -114,6 +119,7 @@ export function jsonToSocketSchema(root: unknown): unknown {
           return {
             type: "object",
             patternProperties: { "^(.*)$": convert(extra) },
+            ...pick(schema, ["minProperties", "maxProperties"]),
             [KIND]: "Record",
           };
         return {
@@ -125,6 +131,7 @@ export function jsonToSocketSchema(root: unknown): unknown {
             ]),
           ),
           ...(schema.required?.length && { required: schema.required }),
+          ...pick(schema, ["minProperties", "maxProperties"]),
           ...(extra !== undefined && {
             additionalProperties:
               typeof extra === "boolean" ? extra : convert(extra),

@@ -65,6 +65,35 @@ describe("defineDatabase options", () => {
     expect(isDatabaseHandle("brick-database")).toBe(false);
   });
 
+  it("keeps its name and connection settings for brick db, out of sight", () => {
+    const sqlite = defineDatabase({
+      tables: { items },
+      sqlite: "./a.db",
+      name: "main",
+      wal: false,
+    });
+    expect(sqlite.name).toBe("main");
+    expect(sqlite.connection).toEqual({
+      engine: "sqlite",
+      filename: "./a.db",
+      foreignKeys: undefined,
+      wal: false,
+    });
+    const postgres = defineDatabase({
+      tables: { items },
+      postgres: "postgres://u:secret@h/db",
+      max: 3,
+    });
+    expect(postgres.name).toBeUndefined();
+    expect(postgres.connection).toMatchObject({
+      engine: "postgres",
+      url: "postgres://u:secret@h/db",
+      max: 3,
+    });
+    // The URL's password must not travel with the handle into a log.
+    expect(Object.keys(postgres)).not.toContain("connection");
+  });
+
   it("enforces foreign keys unless told not to", async () => {
     const tables = {};
     const schema = (database: AnyDatabaseHandle) =>

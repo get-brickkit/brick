@@ -73,7 +73,7 @@ Work through the app in this order. Each step has a before and after below.
 9. Rewrite listeners, schedules and event emits.
 10. Rewrite webhooks, rate limits, audit and sensitive fields.
 11. Rewrite sockets, tools and plugins.
-12. Keep the CLI commands you used (`brick dev`, `start`, `build`, `gen client`, `schedules`). Replace `brick db migrate` and `brick db push` with `drizzle-kit`.
+12. Keep the CLI commands you used (`brick dev`, `start`, `build`, `gen client`, `schedules`, `db`). `brick db` takes the `name` your `defineDatabase` now has.
 13. Move the tests to `@brickkit/effect/testing`.
 14. Run the old and the new app against the same requests, and compare the responses.
 
@@ -228,7 +228,7 @@ export const database = defineDatabase({
   </Tab>
 </Tabs>
 
-`defineDatabase` takes `sqlite: "<file or :memory:>"` or `postgres: "<url>"`. It returns the tables, the engine, a `Database` service and the `layer` that connects it. `brick` builds that layer for you, once, and closes it when the app stops. Code outside an action reaches the database with `yield* database.Database`.
+`defineDatabase` takes `sqlite: "<file or :memory:>"` or `postgres: "<url>"`, and core's `name`, which names the folder `brick db` writes its migrations to. It returns the tables, the engine, a `Database` service and the `layer` that connects it. `brick` builds that layer for you, once, and closes it when the app stops. Code outside an action reaches the database with `yield* database.Database`.
 
 For Postgres, pass the URL. A secret reads at module load, because the option takes a string, not a `SecretRef`:
 
@@ -285,7 +285,7 @@ The rest of the classic handle has no counterpart:
 
 - **No `getDb()` or `close()`.** The `layer` opens the connection when the app starts and closes it when the app stops. Outside an action, read `yield* database.Database`.
 - **No injected `client`**, and no `schemaName`. Build your own connection as a layer when you need one, and provide it where `database.layer` goes.
-- **No `brick db`.** Use `drizzle-kit generate` against your schema file, and apply the migrations from a layer (below).
+- **`brick db generate`, `migrate` and `push` work**, and `defineDatabase` takes core's `name` for the migrations folder. The CLI opens a connection of its own from the file or URL you gave `defineDatabase`, and writes the folder drizzle-kit 0.31 writes, which is what core's `brick db` writes. The package's own `migrateDatabase` reads drizzle 1.0's layout instead (below), so to migrate from a layer, generate the folder with drizzle-kit 1.0.
 - **No `attachDatabase`.** A service's database is fixed when it is defined, so that `ctx.db` has its type: pass `database` to `defineService`.
 - **`isDatabaseHandle` and `createSQLiteDatabase` and `createPostgresDatabase`** are there. The `create` functions return an Effect that opens the database until its scope closes, and `defineDatabase` is built on them.
 
@@ -1505,8 +1505,8 @@ Install it as before: `ordersService.use(pulse({ greeting: "hi" }))`, or `brick(
 
 `telemetry: true` records a span for each request, action, outbound `fetch` and SQL statement, from Effect's tracer. The `dashboard` option and the trace ids are the same. Two differences:
 
-- **Spans go to Brick's own store** (`spanStore`), which the dashboard reads. They are not sent to an OpenTelemetry provider you registered.
-- **The dashboard is the CLI's, as for core.** `brick dev` serves its dev dashboard, and `brick start` serves the one the `dashboard` option asks for, with the app's requests, traces, logs, services, sockets and schedules. Set `dashboard.inspector` to show the Schedules view in production. The Workflows view is empty for an Effect app (see [the gaps](#not-at-parity-yet)).
+- **Spans go to Brick's own store** (`spanStore`), which the dashboard reads, and not to an OpenTelemetry provider you registered. Core hands its spans to the global provider, and Effect has none, so export is set on the option instead: `telemetry: { otlp: { url: "http://localhost:4318/v1/traces" } }` also sends every span, under the same trace and span ids, over OTLP/HTTP as JSON (`headers`, `resource` and `exportInterval` tune it), and `telemetry: { otlp: true }` reads the standard `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SDK_DISABLED`, sending nothing when no endpoint is set. It uses `effect/observability` and `fetch`, so there is nothing to install. Batches go out in the background and are flushed when the app stops. Only spans are exported, not logs or metrics.
+- **The dashboard is the CLI's, as for core.** `brick dev` serves its dev dashboard, and `brick start` serves the one the `dashboard` option asks for, with the app's requests, traces, logs, services, sockets and schedules. Set `dashboard.inspector` to show the Schedules view in production. The Workflows view lists the runs of the app's `workflowEngine`, read-only (see [Workflows](#workflows)).
 
 ```ts title="src/monitoring.ts"
 import { brick } from "@brickkit/effect";
@@ -1616,6 +1616,8 @@ export const fulfil = defineListener({
 ```
 
 Without a `WorkflowEngine` in the layer, the app's events fail to start and say so. There is no `events.world` and no bundle to build.
+
+The dashboard's Workflows view reads the engine's `brick_workflow_state` table through `app.workflowWorld()`, which presents it as the part of a Workflow SDK world the view calls. A run is an execution, with its payload, status, result or error and when it started and ended. A step is one attempt of an activity (`reserve:1`, `reserve:2`), and the events are made from both: `run_created`, `step_created`, `step_started`, `step_completed` or `step_failed`, and `run_completed` or `run_failed`. The view is read-only: cancelling, replaying and waking a run are refused. An attempt's start time is taken to be when the one before it finished, since the engine records only when each ended, and a run saved by an older version shows the epoch for its times.
 
 A `DurableClock.sleep` of 60 seconds or less runs in memory, but its wake time is saved with the run, so after a restart it sleeps only what was left. A longer clock is saved by the engine as before.
 
@@ -1866,12 +1868,11 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Tooling**
 
-- **`brick db migrate` and `brick db push` cannot reach an Effect app's database**, since its queries are Effects and the CLI holds no connection to it. `brick db generate` works (it reads the tables), then apply the migration with `drizzle-kit`. The database is named after the first service that uses it, because `defineDatabase` takes no `name`.
-- **The dashboard has no Workflows view for an Effect app**, so workflows are not in the workflow inspector. It reads a Workflow SDK `world`, which `effect/workflow` does not have. Traces, logs, services, sockets, schedules and the dashboard's MCP work.
-- **`brick lint` skips the rules that read core's internals** for an Effect app: `declared-events` (an Effect service has no event catalog to check), and `no-cross-service-tables` only knows the tables of `service.database`. The file rules run as before.
-- **A socket schema cannot refer to itself.** `brick gen client` writes an Effect socket's output as plain JSON for the browser to check, which has no references, so a recursive `Schema.suspend` in a socket fails with a message naming it. Recursion in an action's types is fine.
-- **A socket's output is checked in the browser by its JSON shape.** A Schema `filter` or `check`, or a transformation, is not in it, so the server stays the only place that enforces them. A `format` is dropped.
-- **No OpenTelemetry export.** Spans go to Brick's store only.
+- **`brick db` writes drizzle-kit 0.31's migration folder**, with `meta/_journal.json`, as for core. The package's own `migrateDatabase` reads drizzle 1.0's layout and refuses that folder, so a layer that migrates at startup needs a folder from drizzle-kit 1.0, and `brick db migrate` needs the CLI's.
+- **The dashboard's Workflows view is read-only.** It lists runs, shows one with its steps (activity attempts) and events, and follows it. Cancelling, replaying and waking a run are refused, and it shows no hooks, streams or `DurableDeferred`s and `DurableClock`s as waits. Times are when an execution started and ended and when each activity attempt finished; an attempt's start is the end of the one before it. It reads every row of the state table on each call, which is fine for a development dashboard and slow for a table with many thousands of runs.
+- **`declared-events` scans string event names only.** `emitEvent(ctx, "name", ...)` and an action's `emits` are checked against the catalog. An event passed as a reference cannot be undeclared, so it is not scanned.
+- **A socket's output is checked in the browser by its JSON shape.** A recursive `Schema.suspend` is checked to any depth, and the constraints JSON Schema holds (lengths, patterns, ranges, `multipleOf`, item counts, `uniqueItems`, property counts) are kept. A custom `Schema.makeFilter` and a transformation have no JSON Schema form, so only the server enforces them. A `format` is dropped, since the browser has no format checkers (Effect's `uuid` and `byte` carry a `pattern`, which is kept).
+- **OpenTelemetry export covers spans.** `telemetry: { otlp }` sends spans over OTLP/HTTP as JSON. There is no protobuf, and no log or metric export.
 
 **HTTP and app**
 

@@ -177,9 +177,12 @@ function tableOwners(app: BrickApp) {
   const owners = new Map<unknown, string>();
   const users = new Map<DatabaseHandle<unknown>, string[]>();
   for (const service of app.definition.services) {
-    // An Effect service has no `tables` or `options`: its database is `service.database`.
-    for (const table of service.tables?.values() ?? [])
-      owners.set(table, service.name);
+    // An Effect service has no `tables` or `options`: its database is
+    // `service.database`, and the tables of its resources come from them.
+    const tables: Iterable<unknown> =
+      service.tables?.values() ??
+      service.listResources().map((resource) => resource.table);
+    for (const table of tables) owners.set(table, service.name);
     const database = service.options?.database ?? (service as any).database;
     if (database)
       users.set(database, [...(users.get(database) ?? []), service.name]);
@@ -259,7 +262,8 @@ async function noCrossServiceTables(check: AppCheck, app: BrickApp, add: Add) {
 
 function declaredEvents(check: AppCheck, app: BrickApp, add: Add) {
   for (const service of app.definition.services) {
-    if (!service.options?.events) continue; // no catalog: any name goes
+    // No catalog: any name goes. An Effect service says so with `hasCatalog`.
+    if (!(service.options?.events ?? (service as any).hasCatalog)) continue;
     const names = new Set(Object.values(service.events).map((e) => e.name));
     const resources = service.listResources().map((r) => r.name);
     const declared = (name: string) =>
