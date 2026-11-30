@@ -46,7 +46,6 @@ result.then((rows) => {
   void rows.items[0].name;
 });
 resource.list.run({ select: ["name"] }).then((rows) => {
-  // An Effect-returning scrub reads as the value it succeeds with.
   const name: string = rows.items[0].name;
   void name;
 });

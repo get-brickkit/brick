@@ -27,7 +27,7 @@ export type NotEffect =
 const isEffect = (value: unknown): value is EffectOf<unknown> =>
   typeof value === "object" && value !== null && "~effect/Effect" in value;
 
-/** The parts of `effect` Brick runs Effects with, typed here so apps without effect never resolve it. */
+// Typed by hand: a published .d.ts that imports "effect" fails to resolve in apps without it.
 type EffectRuntime = {
   Effect: {
     runPromiseExit(

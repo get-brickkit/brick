@@ -9,7 +9,6 @@ afterEach(async () => {
   for (const { app } of apps.splice(0)) await app.stop?.();
 });
 
-/** A fake target: `down` URLs fail, the rest answer 200 in 12 ms. */
 const fakeProbe = Layer.succeed(Probe, {
   get: (url) =>
     url.includes("down")

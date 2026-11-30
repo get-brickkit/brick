@@ -89,8 +89,8 @@ export async function buildApplication(options: BuildApplicationOptions) {
       ? join(outdir, "dashboard")
       : undefined;
     const theme = JSON.stringify(options.dashboard?.theme);
-    // Core imports effect lazily, which a bundle cannot follow; bundle the app's copy when it has one.
-    const effectPath = resolveEffect(entry);
+    // Bun.build cannot follow core's variable-specifier import("effect"), so the app's copy is bundled here.
+    const effectPath = resolveDeclaredEffect(entry);
     const effect = effectPath
       ? `import { Effect, Cause } from ${JSON.stringify(effectPath)};
 import { useEffectRuntime } from "@brickkit/core";
@@ -180,11 +180,7 @@ if (import.meta.main) {
   }
 }
 
-/**
- * The `effect` module to bundle: only when the app's nearest package.json
- * declares effect, so a copy hoisted for some other package is not bundled.
- */
-export function resolveEffect(entry: string): string | undefined {
+export function resolveDeclaredEffect(entry: string): string | undefined {
   for (let dir = dirname(entry); ; dir = dirname(dir)) {
     const manifest = join(dir, "package.json");
     if (existsSync(manifest)) {

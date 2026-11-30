@@ -14,20 +14,14 @@ import { liveProbe, Probe } from "./probe";
 import { checks, monitors, schedules } from "./schema";
 
 export interface MonitorAppOptions {
-  /** SQLite file, or `:memory:`. */
   path: string;
-  /** How targets are reached. Tests pass a fake. */
   probe?: Layer.Layer<Probe>;
-  /** Unique per app in one process. */
   serviceName?: string;
-  /** Tests pass `{ timer: false }` and run schedules with `drain()`. */
   dispatch?: { timer?: boolean };
 }
 
-/** Strip credentials, query string and fragment, so a token in a URL never comes back on read. */
 const publicUrl = (value: string) =>
   Effect.sync(() => {
-    // A row with no valid URL reads as empty rather than failing the whole list.
     if (!URL.canParse(value)) return "";
     const url = new URL(value);
     url.username = url.password = url.search = url.hash = "";
@@ -42,17 +36,14 @@ export function createMonitorApp(options: MonitorAppOptions) {
   const db = database.getDb();
   syncSchema(database.tables, db);
   const probeLayer = options.probe ?? liveProbe;
-  // Every Effect handed to Brick must need nothing: services are provided here, once.
   const run = <A, E>(effect: Effect.Effect<A, E, Probe>) =>
     Effect.provide(effect, probeLayer);
 
   const service = defineService(options.serviceName ?? "uptime", {
     database,
-    // A context hook may return an Effect too.
-    // Demo only: anyone can send this header. A real app derives admin from a signed-in user.
     context: (ctx) =>
       Effect.sync(() => ({
-        admin: ctx.request?.headers.get("x-admin") === "1",
+        claimsAdmin: ctx.request?.headers.get("x-admin") === "1",
       })),
   });
 
@@ -66,7 +57,6 @@ export function createMonitorApp(options: MonitorAppOptions) {
         url: {
           read: true,
           create: true,
-          // A scrubbed field reads as unknown unless it names its schema.
           schema: t.String(),
           scrub: ({ value }) => publicUrl(String(value)),
         },
@@ -79,7 +69,6 @@ export function createMonitorApp(options: MonitorAppOptions) {
       db.select().from(monitors).where(eq(monitors.id, id)).limit(1),
     ).pipe(Effect.map((rows) => rows[0]));
 
-  /** Probe one monitor and record the outcome. A failed probe is a result, not an error. */
   const probe = (monitor: typeof monitors.$inferSelect) =>
     Effect.gen(function* () {
       const { get } = yield* Probe;
@@ -122,7 +111,6 @@ export function createMonitorApp(options: MonitorAppOptions) {
       run(
         Effect.gen(function* () {
           const monitor = yield* load(input.id);
-          // A thrown Brick error keeps its code and status inside an Effect.
           if (!monitor) return error.NOT_FOUND("No such monitor");
           return yield* probe(monitor);
         }),
@@ -150,9 +138,8 @@ export function createMonitorApp(options: MonitorAppOptions) {
 
   service.action({
     name: "clearChecks",
-    // authorize may return an Effect of a boolean.
     authorize: ({ ctx }) =>
-      Effect.succeed((ctx as { admin?: boolean }).admin === true),
+      Effect.succeed((ctx as { claimsAdmin?: boolean }).claimsAdmin === true),
     execute: () =>
       Effect.promise(() => db.delete(checks)).pipe(
         Effect.as({ cleared: true }),

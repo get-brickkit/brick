@@ -12,7 +12,6 @@ const needsMailer = Effect.gen(function* () {
 
 const output = t.Object({ sum: t.Number() });
 
-// The output type is checked against what the Effect succeeds with.
 const sum = defineAction({
   name: "sum",
   input: t.Object({ a: t.Number() }),
@@ -35,7 +34,6 @@ defineAction({
   execute: () => Effect.succeed({ sum: "no" }),
 });
 
-// An Effect that needs a service has not been provided one.
 defineAction({
   name: "needs",
   output,
@@ -49,7 +47,6 @@ defineAction({
   execute: () => needsMailer.pipe(Effect.provideService(Mailer, { send() {} })),
 });
 
-// The service's context hook infers `ctx` from an Effect, and so does authorize.
 defineService("effects", {
   context: () => Effect.succeed({ user: { id: "u" } }),
 }).action({
@@ -70,12 +67,10 @@ defineListener({
   run: () => needsMailer,
 });
 
-// The real effect module fits what `useEffectRuntime` takes.
 import { Cause as RealCause, Effect as RealEffect } from "effect";
 import { useEffectRuntime } from "../src";
 useEffectRuntime({ Effect: RealEffect, Cause: RealCause });
 
-// A plugin endpoint may return an Effect, but not one that still needs services.
 import { defineServicePlugin } from "../src";
 declare const needsMailerEffect: Effect.Effect<string, never, Mailer>;
 defineServicePlugin({
