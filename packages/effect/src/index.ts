@@ -248,3 +248,90 @@ export {
 export { type PluginTableBuilders, pluginOwner } from "./plugin-tables";
 export { type PluginActionChecks } from "./action";
 export { satisfiesRange } from "./version";
+export {
+  type ActionSchema,
+  type ArchitectureApplication,
+  type ArchitectureSchema,
+  type ServiceSchema,
+  exportArchitecture,
+} from "./architecture";
+export { isBrickApp, requireBrickApp } from "./app-entry";
+export {
+  type DashboardAuth,
+  type DashboardOptions,
+  DASHBOARD_MCP_ROUTE,
+  DASHBOARD_MCP_TOOLS,
+  normalizeDashboard,
+} from "./dashboard";
+export {
+  type DashboardIdentity,
+  type DashboardMcpCaller,
+  type DashboardUser,
+  DASHBOARD_IDENTITY_HEADER,
+  DASHBOARD_KEY_ENV,
+  dashboardIdentity,
+  dashboardKey,
+  dashboardMcpCaller,
+  dashboardUser,
+  markDashboardArrival,
+  signDashboardIdentity,
+  signDashboardMcp,
+} from "./dashboard-identity";
+export {
+  type FinishedSpan,
+  type SpanAttributes,
+  type SpanEndRecord,
+  type SpanEventRecord,
+  type SpanStartRecord,
+  type TelemetryRecord,
+  SpanStore,
+  Telemetry,
+  recordWebhook,
+  spanStore,
+  telemetryLayer,
+  traceScheduleRun,
+} from "./telemetry";
+export { ATTR, GLOBAL_SYMBOL, SPAN } from "./telemetry-names";
+export {
+  type SecretOptions,
+  type SecretSource,
+  type SecretValidator,
+  SecretRef,
+  defineSecret,
+  envSource,
+  listSecrets,
+  overrideSecret,
+  resetSecrets,
+  resolveSecrets,
+} from "./secrets";
+export {
+  type FrameworkStorage,
+  type KeyValueDriver,
+  type RedisStorageOptions,
+  type StorageDriver,
+  type StorageOf,
+  StorageError,
+  defineStorage,
+  frameworkStorage,
+  memory,
+  redis,
+  storageKey,
+} from "./storage";
+export {
+  type FileDriver,
+  type FileStorage,
+  type S3StorageOptions,
+  type ScopedFiles,
+  type StoredFile,
+  LOCAL_FILES_ROUTE,
+  s3,
+} from "./file-storage";
+export {
+  WORKFLOW_TABLE,
+  Activity,
+  DurableClock,
+  DurableDeferred,
+  Workflow,
+  WorkflowEngine,
+  workflowEngine,
+} from "./workflows";

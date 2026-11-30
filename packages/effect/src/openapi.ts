@@ -131,6 +131,8 @@ export function generateOpenApiSpec({
         },
       };
     }
+    if (action.config.dashboard === true)
+      addError("UNAUTHORIZED", 401, "Only for the dashboard");
     for (const [code, definition] of Object.entries(errors ?? {}) as [
       string,
       ErrorDefinition,

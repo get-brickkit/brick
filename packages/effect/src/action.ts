@@ -13,6 +13,7 @@ import type { DatabaseHandle } from "./db";
 import { auditStage, type AuditOptions } from "./audit";
 import { rateLimitStage, type RateLimits } from "./rate-limit";
 import { sensitiveStage, type Reveal } from "./sensitive";
+import { traceAction } from "./telemetry";
 
 /** The HTTP methods an action can use. */
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -78,6 +79,8 @@ export interface ActionConfigBase<
   readonly checkInput?: (
     input: unknown,
   ) => ReadonlyArray<ValidationIssue> | undefined;
+  /** Only the dashboard may call it: through its `/app/*` proxy, which signs the caller. Anyone else gets `UNAUTHORIZED` (401). `ctx.dashboard` is then set. */
+  readonly dashboard?: boolean;
 }
 
 /** An action that anyone may call. */
@@ -281,16 +284,17 @@ export interface Stage {
 }
 
 /**
- * The stages of an action, outermost first: `checkInput` → `input` → `sensitive` →
- * `rateLimit` → `authorize` → `audit` → `output` → `execute`. This is where
- * the order of a call is decided, as in core. A stage a call has no use for
- * is left out.
+ * The stages of an action, outermost first: `dashboard` → `checkInput` →
+ * `input` → `sensitive` → `rateLimit` → `authorize` → `audit` → `output` →
+ * `execute`. This is where the order of a call is decided, as in core. A stage
+ * a call has no use for is left out.
  */
 export function stagesOf(
   config: AnyActionConfig,
   host: ActionHost,
 ): readonly Stage[] {
-  const { name, input, authorize, execute, strict, checkInput } = config;
+  const { name, input, authorize, execute, strict, checkInput, dashboard } =
+    config;
   const output = config.runtimeOutput ?? config.output;
   const sensitive = sensitiveStage(
     config,
@@ -314,6 +318,23 @@ export function stagesOf(
     ...(strict && { onExcessProperty: "error" }),
   } as const;
   return [
+    ...(dashboard
+      ? [
+          {
+            name: "dashboard",
+            run: (call, next) =>
+              call.ctx.dashboard
+                ? next(call)
+                : Effect.fail(
+                    new BrickError({
+                      code: "UNAUTHORIZED",
+                      message: `Action '${name}' is only for the dashboard`,
+                      status: 401,
+                    }),
+                  ),
+          } satisfies Stage,
+        ]
+      : []),
     ...(checkInput
       ? [
           {
@@ -405,7 +426,12 @@ export function createAction(
     Effect.flatMap(host.resolveContext(callContext), (resolved) => {
       const deps = actionMeta(action).deps?.values;
       const ctx = deps ? { ...(resolved as object), deps } : resolved;
-      return runStages(stages, { input, ctx, error, wire });
+      return traceAction(
+        host.name,
+        config.name,
+        wire !== undefined,
+        runStages(stages, { input, ctx, error, wire }),
+      );
     }).pipe(
       normalizeFailures({
         logger: callContext?.logger ?? defaultLogger,
