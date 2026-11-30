@@ -25,6 +25,7 @@ import {
   traceparentOf,
   traceRequest,
 } from "./telemetry";
+import { AppStorage, type KeyValueStorage } from "./storage";
 import { markAddressSource, type ClientIp } from "./rate-limit";
 import { getPluginEndpoints, installedPlugins } from "./plugin";
 import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
@@ -86,6 +87,12 @@ export interface BrickOptions {
   clientIp?: ClientIp;
   /** Where the services' sockets deliver: a broker to reach other processes, and the secret that signs replay sequences. `listen` serves the sockets. */
   sockets?: SocketsOptions;
+  /**
+   * The key-value storage of the app, from `defineStorage`: where `rateLimit`
+   * and webhook replay count, for the services that have no `storage` of their own.
+   * The app closes it when it stops.
+   */
+  storage?: KeyValueStorage;
   /**
    * App-wide plugins from `definePlugin`, in install order: their `app` part
    * adds start/stop lifecycle and middleware. Plugins installed with
@@ -315,9 +322,17 @@ export function brick(options: BrickOptions): BrickApp {
       service.database ? [service.database.layer] : [],
     ),
   );
+  const storages = new Set([
+    ...(options.storage ? [options.storage] : []),
+    ...services.flatMap((service) =>
+      service.storage ? [service.storage] : [],
+    ),
+  ]);
   const layers = [
     ...(options.layer ? [options.layer] : []),
     ...databases,
+    ...[...storages].map((storage) => storage.layer),
+    ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
     ...(telemetry ? [telemetryLayer] : []),
   ];
   const base: Layer.Layer<never, any, never> = layers.length

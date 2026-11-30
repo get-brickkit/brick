@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Effect, Layer } from "effect";
+import { Context, Effect, Layer, Option } from "effect";
 import { fileStorage, type FileDriver, type FileStorage } from "./file-storage";
 import { StorageError, StorageUnavailableError } from "./storage-errors";
 
@@ -100,6 +100,33 @@ const frameworkSides = new WeakMap<object, FrameworkStorage>();
 export const frameworkStorage = (
   storage: KeyValueStorage,
 ): FrameworkStorage | undefined => frameworkSides.get(storage);
+
+/** The key-value storage of the app, which `brick({ storage })` provides to every service that has none of its own. */
+export class AppStorage extends Context.Service<AppStorage, KeyValueStorage>()(
+  "@brickkit/effect/AppStorage",
+) {}
+
+/**
+ * Brick's side of the storage a feature keeps its own keys in: the service's,
+ * else the app's. Without one the call dies, saying what needs it.
+ */
+export const requireStorage = (
+  service: { readonly storage: KeyValueStorage | undefined },
+  needer: string,
+) =>
+  Effect.gen(function* () {
+    const handle =
+      service.storage ??
+      Option.getOrUndefined(yield* Effect.serviceOption(AppStorage));
+    const side = handle && frameworkStorage(handle);
+    if (!side)
+      return yield* Effect.die(
+        new Error(
+          `${needer} needs a key-value storage, but neither its service nor the app has one. Add one: brick({ storage: defineStorage({ driver: memory() }) }) for tests and development, a shared one such as redis() for production, or defineService(name, { storage }).`,
+        ),
+      );
+    return side;
+  });
 
 const notACounter = (key: string) =>
   new StorageError({ message: `Storage: "${key}" does not hold a counter` });

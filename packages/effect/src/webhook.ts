@@ -16,7 +16,7 @@ import {
 } from "./action";
 import { defaultLogger, type CallContext } from "./context";
 import { BrickError, normalizeFailures } from "./errors";
-import { KeyValueStorage, requireStorage, storageKey } from "./key-value";
+import { requireStorage, storageKey } from "./storage";
 import type { AuditOptions } from "./audit";
 import { isObjectSchema } from "./routes";
 import type { RateLimits } from "./rate-limit";
@@ -54,7 +54,6 @@ export interface WebhookConfig<
   A,
   E,
   R,
-  TReplay,
 > extends Pick<
   ActionConfigBase<TInput, undefined, TErrors>,
   "description" | "path" | "tags" | "errors"
@@ -78,11 +77,11 @@ export interface WebhookConfig<
     url: string;
     method: string;
   }) => Effect.Effect<string | number | undefined>;
-  /** `false` runs every delivery, with no check for repeats. Else `ttlMs` is how long a handled id is remembered (default 7 days); the app's `KeyValueStorage` remembers it. */
-  readonly replay?: TReplay;
+  /** `false` runs every delivery, with no check for repeats. Else `ttlMs` is how long a handled id is remembered (default 7 days); the service's or the app's key-value storage remembers it. */
+  readonly replay?: false | { readonly ttlMs?: number };
   /** Largest body accepted, in bytes (default 1 MiB). */
   readonly maxBodyBytes?: number;
-  /** At most `max` deliveries per `windowMs`, per key, counted in the app's `KeyValueStorage`, which its layer must provide. */
+  /** At most `max` deliveries per `windowMs`, per key, counted in the service's or the app's key-value storage. */
   readonly rateLimit?: RateLimits<InputOf<TInput>, TCtx>;
   /** The delivery's audit row when the service's database holds an audit table: written when the handler returns, not for a refused or repeated delivery or one whose handler fails. `false` leaves it out. */
   readonly audit?: false | AuditOptions<InputOf<TInput>, unknown>;
@@ -99,11 +98,6 @@ export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 export const DEFAULT_REPLAY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const IN_FLIGHT_CLAIM_MS = 5 * 60_000;
 const HANDLED = "handled";
-
-/** What a webhook with this `replay` needs of the app's layer. */
-export type ReplayRequirement<TReplay> = [TReplay] extends [false]
-  ? never
-  : KeyValueStorage;
 
 const eventIdFrom = (value: unknown): string | undefined =>
   Number.isSafeInteger(value)
@@ -227,7 +221,7 @@ export function createWebhook(
     name: string;
     method?: "POST" | "GET";
     verify: WebhookVerifier;
-    eventId?: WebhookConfig<any, any, any, any, any, any, any>["eventId"];
+    eventId?: WebhookConfig<any, any, any, any, any, any>["eventId"];
     replay?: false | { ttlMs?: number };
     maxBodyBytes?: number;
     errors?: ErrorDefinitions;
@@ -250,7 +244,10 @@ export function createWebhook(
     method: config.method ?? "POST",
   } as AnyActionConfig;
   const base = createAction(host, actionConfig);
-  const [inputStage, ...rest] = stagesOf(actionConfig, host);
+  const stages = stagesOf(actionConfig, host);
+  const inputAt = stages.findIndex((stage) => stage.name === "input");
+  const beforeClaim = stages.slice(0, inputAt + 1);
+  const rest = stages.slice(inputAt + 1);
   const error = errorHelpers(config.errors);
   const { name } = config;
 
@@ -295,6 +292,7 @@ export function createWebhook(
           );
         if (ttlMs === undefined) return yield* next({ ...call, eventId });
         const storage = yield* requireStorage(
+          host,
           `Webhook '${name}' of service "${host.name}", which remembers the events it has handled,`,
         );
         if (!eventId)
@@ -385,7 +383,7 @@ export function createWebhook(
       const { input, wire } = yield* payloadOf(name, request, rawBody);
       const result = yield* runStages(
         [
-          inputStage!,
+          ...beforeClaim,
           claim(request, given, callContext),
           {
             name: "context",

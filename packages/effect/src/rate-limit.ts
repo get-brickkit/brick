@@ -7,12 +7,14 @@ import {
   requireStorage,
   storageKey,
   type Counter,
-  type KeyValueStore,
-} from "./key-value";
+  type FrameworkStorage,
+  type KeyValueStorage,
+  type StorageError,
+} from "./storage";
 
 /**
  * A limit on how often an action runs: at most `max` calls per `windowMs`, per key.
- * A fixed window, counted in the app's `KeyValueStorage`.
+ * A fixed window, counted in the service's or the app's key-value storage.
  */
 export interface RateLimit<TInput = any, TCtx = any> {
   /**
@@ -149,7 +151,7 @@ interface Fallback {
 const QUIET_MS = 10_000;
 const PROBE_MS = 1_000;
 const SWEEP_MS = 1_000;
-const fallbacks = new WeakMap<KeyValueStore, Fallback>();
+const fallbacks = new WeakMap<FrameworkStorage, Fallback>();
 
 function sweep(fallback: Fallback, now: number): void {
   for (const [key, entry] of fallback.counters)
@@ -178,7 +180,7 @@ function countInMemory(
 }
 
 function probe(
-  storage: KeyValueStore,
+  storage: FrameworkStorage,
   fallback: Fallback,
   key: string,
   windowMs: number,
@@ -212,10 +214,10 @@ function probe(
 
 /** Counts one hit. While the storage is unavailable it counts in this process's memory, probes it once a second, and goes back after it has answered for a while. */
 function increment(
-  storage: KeyValueStore,
+  storage: FrameworkStorage,
   key: string,
   windowMs: number,
-): Effect.Effect<Counter> {
+): Effect.Effect<Counter, StorageError> {
   return Effect.suspend(() => {
     let fallback = fallbacks.get(storage);
     if (fallback) {
@@ -299,7 +301,11 @@ function keyOf(
  */
 export function rateLimitStage(
   config: { name: string; rateLimit?: RateLimits | undefined },
-  service: { name: string; hasIdentity: boolean },
+  service: {
+    name: string;
+    hasIdentity: boolean;
+    storage: KeyValueStorage | undefined;
+  },
 ): Stage | undefined {
   const limits = rateLimitsOf(config);
   if (!limits) return undefined;
@@ -312,6 +318,7 @@ export function rateLimitStage(
     run: (call, next) =>
       Effect.gen(function* () {
         const storage = yield* requireStorage(
+          service,
           `Action '${config.name}' of service "${service.name}", which declares rateLimit,`,
         );
         for (const [index, limit] of limits.entries()) {

@@ -7,20 +7,21 @@ import {
   spyOn,
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { Effect, Redacted, Schema } from "effect";
 import {
-  KeyValueStorage,
   Sensitive,
   StorageUnavailableError,
   brick,
   defineService,
+  defineStorage,
   generateOpenApiSpec,
   hmacSignature,
-  memoryStorage,
+  memory,
   standardWebhooks,
   twilioSignature,
   type AnyService,
-  type KeyValueStore,
+  type KeyValueDriver,
+  type KeyValueStorage,
   type WebhookVerifier,
 } from "../src";
 import { track } from "./helpers";
@@ -38,14 +39,16 @@ const github = hmacSignature({
 const delivery = ({ headers }: { headers: Headers }) =>
   Effect.succeed(headers.get("x-delivery") ?? undefined);
 
+const memoryStorage = () => defineStorage({ driver: memory() });
+
 function serve(
   service: AnyService,
-  options: { layer?: Layer.Layer<any> } = {},
+  options: { storage?: KeyValueStorage } = {},
 ) {
   return track(
     brick({
       services: [service],
-      layer: options.layer ?? memoryStorage(),
+      storage: options.storage ?? memoryStorage(),
       requestLogging: false,
     }),
   );
@@ -937,7 +940,7 @@ describe("a delivery sent twice", () => {
     const app = track(
       brick({
         services: [first.service, other.service],
-        layer: memoryStorage(),
+        storage: memoryStorage(),
         requestLogging: false,
       }),
     );
@@ -1112,21 +1115,18 @@ describe("a delivery sent twice", () => {
 
 describe("when the storage cannot answer", () => {
   function storage(options: {
-    putIfAbsent?: KeyValueStore["putIfAbsent"];
-    put?: KeyValueStore["put"];
+    putIfAbsent?: KeyValueDriver["putIfAbsent"];
+    put?: KeyValueDriver["put"];
   }) {
-    const inner = Effect.runSync(
-      Effect.service(KeyValueStorage).pipe(Effect.provide(memoryStorage())),
-    );
-    return Layer.succeed(KeyValueStorage)({ ...inner, ...options });
+    return defineStorage({ driver: { ...memory(), ...options } });
   }
   const unavailable = () =>
-    Effect.fail(new StorageUnavailableError({ message: "down" }));
+    Promise.reject(new StorageUnavailableError({ message: "down" }));
 
   it("answers 503 without running execute, and never calls the delivery handled", async () => {
     const { service, calls } = integrations();
     const app = serve(service, {
-      layer: storage({ putIfAbsent: unavailable }),
+      storage: storage({ putIfAbsent: unavailable }),
     });
     const log = spyOn(console, "error").mockImplementation(() => {});
     const response = await send(app, "evt").finally(() => log.mockRestore());
@@ -1142,7 +1142,7 @@ describe("when the storage cannot answer", () => {
     const { service, calls } = integrations();
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const app = serve(service, { layer: storage({ put: unavailable }) });
+      const app = serve(service, { storage: storage({ put: unavailable }) });
       expect((await send(app, "evt")).status).toBe(200);
       expect(calls).toHaveLength(1);
       expect(warn.mock.calls.flat().join(" ")).toContain(
@@ -1229,9 +1229,7 @@ describe("webhook.run", () => {
     const { webhook, calls } = integrations();
     for (let i = 0; i < 2; i++)
       await Effect.runPromise(
-        webhook
-          .run({ action: "direct" })
-          .pipe(Effect.provide(memoryStorage())) as unknown as Effect.Effect<
+        webhook.run({ action: "direct" }) as unknown as Effect.Effect<
           unknown,
           unknown
         >,

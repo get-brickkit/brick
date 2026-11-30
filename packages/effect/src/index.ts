@@ -53,14 +53,6 @@ export {
   isAuditTable,
   recordAudit,
 } from "./audit";
-export {
-  type Counter,
-  type KeyValueStore,
-  type PutIfAbsentResult,
-  KeyValueStorage,
-  StorageUnavailableError,
-  memoryStorage,
-} from "./key-value";
 export { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
 export {
   type ClientIp,
@@ -305,12 +297,16 @@ export {
   resolveSecrets,
 } from "./secrets";
 export {
+  type Counter,
   type FrameworkStorage,
   type KeyValueDriver,
+  type KeyValueStorage,
+  type PutIfAbsentResult,
   type RedisStorageOptions,
   type StorageDriver,
   type StorageOf,
   StorageError,
+  StorageUnavailableError,
   defineStorage,
   frameworkStorage,
   memory,

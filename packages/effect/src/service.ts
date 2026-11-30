@@ -14,11 +14,8 @@ import { DuplicateNameError } from "./errors";
 import { auditTableOf, bindAuditTarget, type AuditOptions } from "./audit";
 import type { RateLimits } from "./rate-limit";
 import type { Reveal } from "./sensitive";
-import {
-  createWebhook,
-  type ReplayRequirement,
-  type WebhookConfig,
-} from "./webhook";
+import { createWebhook, type WebhookConfig } from "./webhook";
+import type { KeyValueStorage } from "./storage";
 import { defineServiceSocket } from "./socket";
 import type {
   BrickSocketHandle,
@@ -70,6 +67,8 @@ export type ServiceContext<TDb, TExtra, TUser> = BaseContext &
 export interface ServiceOptions<TDb, TExtra, RC, TUser, RI> {
   /** From `defineDatabase`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any>;
+  /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `defineStorage`. */
+  readonly storage?: KeyValueStorage;
   /** Adds fields, such as the request's session, to the `ctx` of every action. It sees the request and `db`. */
   readonly context?: (
     ctx: BaseContext & DbPart<TDb>,
@@ -84,7 +83,7 @@ type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
 
 /** The options of an action that sit beside what `ActionConfig` declares. */
 interface ActionFeatures<TInput, TOutput, TCtx> {
-  /** At most `max` calls per `windowMs`, per key, counted in the app's `KeyValueStorage`, which its layer must provide. A call over it fails with `RATE_LIMITED` (429). */
+  /** At most `max` calls per `windowMs`, per key, counted in the service's or the app's key-value storage. A call over it fails with `RATE_LIMITED` (429). */
   readonly rateLimit?: RateLimits<InputType<TInput>, TCtx>;
   /** Whether a call may see the output's `Sensitive` fields: `true`, or a check per field. */
   readonly reveal?: Reveal<InputType<TInput>, TCtx>;
@@ -101,6 +100,8 @@ interface ActionFeatures<TInput, TOutput, TCtx> {
 export interface Service<TName extends string, TCtx, TRequirement> {
   readonly name: TName;
   readonly database: DatabaseHandle<any, any> | undefined;
+  /** Its own key-value storage, if it has one; else the app's serves it. */
+  readonly storage: KeyValueStorage | undefined;
   /** Whether it has a `context` hook. */
   readonly hasContext: boolean;
   /** Whether it has an `identity` hook. */
@@ -147,8 +148,8 @@ export interface Service<TName extends string, TCtx, TRequirement> {
    * Declare a webhook: a route a provider calls. `verify` checks the raw body
    * first and nothing else runs until it accepts; then the payload is checked
    * against `input`, a delivery already handled is answered `{ duplicate: true }`,
-   * and `execute` runs. Unless `replay` is `false`, the app's `KeyValueStorage`
-   * remembers the event ids.
+   * and `execute` runs. Unless `replay` is `false`, the service's or the app's key-value
+   * storage remembers the event ids.
    *
    * @example
    * export const push = hooks.webhook({
@@ -165,16 +166,9 @@ export interface Service<TName extends string, TCtx, TRequirement> {
     A = never,
     E = never,
     R = never,
-    TReplay extends false | { readonly ttlMs?: number } | undefined = undefined,
   >(
-    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, TReplay>,
-  ): Action<
-    TInput,
-    undefined,
-    TErrors,
-    A,
-    R | TRequirement | ReplayRequirement<TReplay>
-  >;
+    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R>,
+  ): Action<TInput, undefined, TErrors, A, R | TRequirement>;
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
   /**
@@ -323,6 +317,7 @@ export function defineService<
   const service = {
     name,
     database,
+    storage: options.storage,
     hasContext: context !== undefined,
     hasIdentity: identity !== undefined,
     action(config: any) {

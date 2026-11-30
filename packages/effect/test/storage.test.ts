@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { Effect } from "effect";
 import {
   StorageError,
+  StorageUnavailableError,
   brick,
   defineService,
   defineStorage,
@@ -11,8 +12,8 @@ import {
   redis,
   storageKey,
   type KeyValueDriver,
+  type KeyValueStorage,
 } from "../src";
-import { StorageUnavailableError, type KeyValueStorage } from "../src/storage";
 import { track } from "./helpers";
 
 const url = process.env.REDIS_URL;

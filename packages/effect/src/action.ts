@@ -10,6 +10,7 @@ import {
 import { actionMeta } from "./action-meta";
 import { defaultLogger, type CallContext } from "./context";
 import type { DatabaseHandle } from "./db";
+import type { KeyValueStorage } from "./storage";
 import { auditStage, type AuditOptions } from "./audit";
 import { rateLimitStage, type RateLimits } from "./rate-limit";
 import { sensitiveStage, type Reveal } from "./sensitive";
@@ -410,6 +411,7 @@ export const runStages = (stages: readonly Stage[], call: Call) =>
 export interface ActionHost {
   readonly name: string;
   readonly hasIdentity: boolean;
+  readonly storage: KeyValueStorage | undefined;
   readonly database: DatabaseHandle<any, any> | undefined;
   readonly resolveContext: (
     call?: CallContext,

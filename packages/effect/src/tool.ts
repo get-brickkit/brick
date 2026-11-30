@@ -102,6 +102,9 @@ export function defineTool(config: any): AnyTool {
     get hasIdentity() {
       return bound.service?.hasIdentity ?? false;
     },
+    get storage() {
+      return bound.service?.storage;
+    },
     get database() {
       return bound.service?.database;
     },

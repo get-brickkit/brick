@@ -1,16 +1,15 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import {
-  KeyValueStorage,
   StorageUnavailableError,
   brick,
   clientAddress,
   defineService,
+  defineStorage,
   generateOpenApiSpec,
-  memoryStorage,
+  memory,
   type AnyService,
   type BrickApp,
-  type KeyValueStore,
   type RateLimits,
 } from "../src";
 import { markAddressSource } from "../src/rate-limit";
@@ -18,8 +17,14 @@ import { postJson, track } from "./helpers";
 
 const Login = Schema.Struct({ email: Schema.String });
 
-function limited(rateLimit: RateLimits, extra: object = {}) {
-  const service = defineService("auth");
+const memoryStorage = () => defineStorage({ driver: memory() });
+
+function limited(
+  rateLimit: RateLimits,
+  extra: object = {},
+  options: { storage?: ReturnType<typeof memoryStorage> } = {},
+) {
+  const service = defineService("auth", options);
   const action = service.action({
     name: "login",
     input: Login,
@@ -37,7 +42,7 @@ const serve = (
   track(
     brick({
       services: [service],
-      layer: memoryStorage(),
+      storage: memoryStorage(),
       requestLogging: false,
       ...options,
     }),
@@ -184,12 +189,16 @@ describe("rate limits", () => {
   });
 
   it("counts in-process calls with a custom key", async () => {
-    const { action } = limited({ per: () => "k", max: 1, windowMs: 60_000 });
+    const { action } = limited(
+      { per: () => "k", max: 1, windowMs: 60_000 },
+      {},
+      { storage: memoryStorage() },
+    );
     const refused = await Effect.runPromise(
       Effect.gen(function* () {
         yield* action.run({ email: "a" });
         return yield* Effect.flip(action.run({ email: "a" }));
-      }).pipe(Effect.provide(memoryStorage())),
+      }),
     );
     expect(refused).toMatchObject({ code: "RATE_LIMITED", status: 429 });
   });
@@ -253,19 +262,17 @@ describe('per: "ip"', () => {
   });
 
   it("is skipped without an address: in-process, and through app.handle", async () => {
-    const { service, action } = limited({
-      per: "ip",
-      max: 1,
-      windowMs: 60_000,
-    });
+    const { service, action } = limited(
+      { per: "ip", max: 1, windowMs: 60_000 },
+      {},
+      { storage: memoryStorage() },
+    );
     const app = serve(service);
     for (let i = 0; i < 3; i++) {
       expect((await login(app)).status).toBe(200);
-      expect(
-        await Effect.runPromise(
-          action.run({ email: "a" }).pipe(Effect.provide(memoryStorage())),
-        ),
-      ).toEqual({ ok: true });
+      expect(await Effect.runPromise(action.run({ email: "a" }))).toEqual({
+        ok: true,
+      });
     }
   });
 
@@ -298,8 +305,9 @@ describe('per: "ip"', () => {
 });
 
 describe('per: "actor"', () => {
-  const crm = () =>
+  const crm = (storage?: ReturnType<typeof memoryStorage>) =>
     defineService("crm", {
+      ...(storage && { storage }),
       identity: ({ request }) => {
         const id = request.headers.get("x-user");
         return Effect.succeed(id ? { id } : null);
@@ -316,7 +324,7 @@ describe('per: "actor"', () => {
     const app = track(
       brick({
         services: [service],
-        layer: memoryStorage(),
+        storage: memoryStorage(),
         requestLogging: false,
       }),
     );
@@ -336,7 +344,7 @@ describe('per: "actor"', () => {
   });
 
   it("counts in-process calls by the ctx's user", async () => {
-    const service = crm();
+    const service = crm(memoryStorage());
     const exportAll = service.action({
       name: "export",
       rateLimit: { per: "actor", max: 2, windowMs: 60_000 },
@@ -351,7 +359,7 @@ describe('per: "actor"', () => {
         const second = yield* exportAll.run(undefined, ctx);
         const refused = yield* Effect.flip(exportAll.run(undefined, ctx));
         return { first, second, refused };
-      }).pipe(Effect.provide(memoryStorage())),
+      }),
     );
     expect(outcome).toMatchObject({
       first: "ok",
@@ -362,9 +370,20 @@ describe('per: "actor"', () => {
 });
 
 describe("rate limits at startup", () => {
-  it("fails the call, naming what is missing, when the layer provides no storage", async () => {
+  it("counts in the service's own storage when the app has none", async () => {
+    const { service } = limited(
+      { per: () => "k", max: 1, windowMs: 60_000 },
+      {},
+      { storage: memoryStorage() },
+    );
+    const app = serve(service, { storage: undefined });
+    expect((await login(app)).status).toBe(200);
+    expect((await login(app)).status).toBe(429);
+  });
+
+  it("fails the call, naming what is missing, when neither the service nor the app has a storage", async () => {
     const { service } = limited({ per: () => "k", max: 1, windowMs: 1000 });
-    const app = serve(service, { layer: Layer.empty });
+    const app = serve(service, { storage: undefined });
     const error = spyOn(console, "error").mockImplementation(() => {});
     try {
       expect((await login(app)).status).toBe(500);
@@ -417,24 +436,24 @@ describe("rate limits at startup", () => {
 
 describe("rate limits while the storage is down", () => {
   function flaky() {
-    const inner = Effect.runSync(
-      Effect.service(KeyValueStorage).pipe(Effect.provide(memoryStorage())),
-    );
+    const inner = memory();
     const state = { down: false };
-    const store: KeyValueStore = {
-      ...inner,
-      increment: (key, ttlMs) =>
-        state.down
-          ? Effect.fail(new StorageUnavailableError({ message: "down" }))
-          : inner.increment(key, ttlMs),
-    };
-    return { state, layer: Layer.succeed(KeyValueStorage)(store) };
+    const storage = defineStorage({
+      driver: {
+        ...inner,
+        increment: (key, ttlMs) =>
+          state.down
+            ? Promise.reject(new StorageUnavailableError({ message: "down" }))
+            : inner.increment(key, ttlMs),
+      },
+    });
+    return { state, storage };
   }
 
   it("counts in process memory and warns once", async () => {
-    const { state, layer } = flaky();
+    const { state, storage } = flaky();
     const { service } = limited({ per: () => "k", max: 2, windowMs: 60_000 });
-    const app = serve(service, { layer });
+    const app = serve(service, { storage });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       expect((await login(app)).status).toBe(200);

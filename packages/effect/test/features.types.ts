@@ -1,12 +1,6 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { Effect, Schema } from "effect";
-import {
-  KeyValueStorage,
-  Sensitive,
-  defineService,
-  hmacSignature,
-  type Action,
-} from "../src";
+import { Sensitive, defineService, hmacSignature, type Action } from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -39,7 +33,7 @@ const limited = service.action({
   },
   execute: () => Effect.succeed(1),
 });
-// A rate limit counts in the app's storage, which the layer must provide: it is not part of the type.
+// A rate limit counts in the storage of the service or the app: it is not part of the type.
 assert<Equal<Requirement<typeof limited>, never>>();
 
 const hook = {
@@ -51,8 +45,8 @@ const hook = {
   execute: () => Effect.void,
 } as const;
 const remembered = service.webhook(hook);
-// A webhook remembers the events it handled in the app's storage, unless replay is off.
-assert<Equal<Requirement<typeof remembered>, KeyValueStorage>>();
+// A webhook remembers the events it handled in that storage too: nor is it part of the type.
+assert<Equal<Requirement<typeof remembered>, never>>();
 const everything = service.webhook({ ...hook, replay: false });
 assert<Equal<Requirement<typeof everything>, never>>();
 
