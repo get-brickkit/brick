@@ -19,6 +19,10 @@ brick db push     [entry] [--force] [--config <path>]
 
 With a [`brick.config.ts`](/docs/brick-cli/config), the entry comes from the config file and the migrations folder defaults to `drizzle/` beside it. Each database writes to its own subfolder, named after `defineDatabase({ name })` or else the one service that uses it, such as `drizzle/pages/`. A handle that several services share needs a `name`.
 
+## Effect apps
+
+`brick db generate` loads an [`@brickkit/effect`](/docs/migrate-to-effect) app too, and diffs the tables of each service's `defineDatabase` and of its resources. Its folder is named after the first service that uses the database, since an Effect `defineDatabase` takes no `name`. `brick db migrate` and `brick db push` stop with an error: the app's queries are Effects, so the CLI has no connection to open. Apply the migration folder with `drizzle-kit migrate`.
+
 ## Migrations for production
 
 Write a migration whenever the schema changes, commit it, and apply it on deploy:

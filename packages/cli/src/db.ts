@@ -9,6 +9,8 @@ import {
   type DatabaseHandle,
   type Table,
 } from "@brickkit/core";
+import { isEffectApp } from "./app-guard";
+import { ConfigError } from "./config";
 
 /** A database the app's services use, with every table Brick knows on it. */
 export interface AppDatabase {
@@ -24,6 +26,7 @@ export interface AppDatabase {
  * Throws when two handles share a name, since the name picks the migrations folder.
  */
 export function appDatabases(app: BrickApp): AppDatabase[] {
+  if (isEffectApp(app)) return effectDatabases(app);
   const found = new Map<
     DatabaseHandle<unknown>,
     { name: string; services: number; tables: Set<Table> }
@@ -68,6 +71,53 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
   }));
 }
 
+const isTable = (value: unknown): value is Table =>
+  typeof value === "object" &&
+  value !== null &&
+  Symbol.for("drizzle:Name") in value;
+
+/**
+ * The databases of an `@brickkit/effect` app: each service's `database` and the
+ * tables of its resources. The name is the first service that uses it, since
+ * that app's `defineDatabase` takes none. It has no connection to hand over
+ * (its queries are Effects), so only `brick db generate` reads these.
+ */
+function effectDatabases(app: BrickApp): AppDatabase[] {
+  const found = new Map<
+    unknown,
+    { name: string; engine: "sqlite" | "postgres"; tables: Set<Table> }
+  >();
+  for (const service of app.definition.services as any[]) {
+    const database = service.database as
+      | { engine: "sqlite" | "postgres"; tables: Record<string, unknown> }
+      | undefined;
+    if (!database) continue;
+    let entry = found.get(database);
+    if (!entry) {
+      entry = {
+        name: service.name,
+        engine: database.engine,
+        tables: new Set(),
+      };
+      found.set(database, entry);
+    }
+    for (const table of Object.values(database.tables))
+      if (isTable(table)) entry.tables.add(table);
+    for (const resource of service.listResources() as { table: unknown }[])
+      if (isTable(resource.table)) entry.tables.add(resource.table);
+  }
+  return [...found.values()]
+    .filter((entry) => entry.tables.size > 0)
+    .map((entry) => ({
+      name: entry.name,
+      database: {
+        engine: entry.engine,
+        name: entry.name,
+      } as DatabaseHandle<unknown>,
+      tables: [...entry.tables],
+    }));
+}
+
 export interface DbCommandOptions {
   /** Migrations folder; each database writes to its own `<out>/<name>` subfolder. */
   out: string;
@@ -86,6 +136,10 @@ export async function runDbCommand(
   const databases = appDatabases(app);
   if (!databases.length)
     throw new Error("Brick: the app has no database with tables.");
+  if (isEffectApp(app) && command !== "generate")
+    throw new ConfigError(
+      `Brick: \`brick db ${command}\` cannot reach an Effect app's database yet, since its queries are Effects. Write the migration with \`brick db generate\` and apply it with drizzle-kit.`,
+    );
   try {
     // All or nothing: a missing journal stops migrate before any database moves.
     if (command === "migrate")

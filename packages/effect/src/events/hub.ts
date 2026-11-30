@@ -160,6 +160,8 @@ export interface AppEvents {
   retryDead(deliveryId?: string): Promise<number>;
   /** The app's schedules, when it has any. Running them follows `start()` and `stop()`. */
   readonly schedules: ScheduleControl | undefined;
+  /** The listeners and settings of `events`, as plain data: what `app.definition.events` holds. */
+  describe(): EventsDefinition;
 }
 
 const NO_OUTBOX =
@@ -480,6 +482,7 @@ export function createEvents(
       retryDead: (deliveryId) =>
         run(Events.use((hub) => hub.retryDead(deliveryId))),
       schedules: schedules.length ? control : undefined,
+      describe,
     };
   };
 

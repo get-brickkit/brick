@@ -28,6 +28,11 @@ const LOG_CAPTURE = Symbol.for(GLOBAL_SYMBOL.logsCapture);
 /** Core's function that records a line on the running span; see `recordActive` there. */
 const LOG_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
 const CONSOLE_CAPTURED = Symbol.for("brickkit.console.captured");
+/**
+ * The functions that hear @brickkit/effect's spans, by the name that package
+ * reads. Filled here before the app loads, so no copy of it has to exist yet.
+ */
+const EFFECT_SPAN_LISTENERS = Symbol.for("brickkit.effect.telemetry.listeners");
 
 const CONSOLE_LEVELS = {
   log: "info",
@@ -67,8 +72,25 @@ export function installTracing(
   if (registered) {
     (globalThis as Record<symbol, unknown>)[LOG_CAPTURE] = true;
     captureConsole();
+    listenToEffectSpans(batcher);
   }
   return registered;
+}
+
+/** The listener the last `installTracing` gave @brickkit/effect, replaced by the next. */
+let effectListener: ((records: TelemetryRecord[]) => void) | undefined;
+
+/** Send the spans of an @brickkit/effect app to `batcher`: the OpenTelemetry provider never sees them. */
+function listenToEffectSpans(batcher: RecordBatcher): void {
+  const globals = globalThis as Record<symbol, unknown>;
+  const listeners = (globals[EFFECT_SPAN_LISTENERS] ??= new Set()) as Set<
+    (records: TelemetryRecord[]) => void
+  >;
+  if (effectListener) listeners.delete(effectListener);
+  effectListener = (records) => {
+    for (const record of records) batcher.push(record);
+  };
+  listeners.add(effectListener);
 }
 
 type Restore = () => void;

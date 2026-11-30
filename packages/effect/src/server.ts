@@ -1,10 +1,26 @@
 import { Effect, Layer, ManagedRuntime, type Tracer } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
-import { exportArchitecture } from "./architecture";
+import {
+  exportArchitecture,
+  type AppSocket,
+  type ArchitectureSchema,
+} from "./architecture";
+import { describeClientContract, type ClientContractSource } from "./contract";
 import { createLogger, requestIds } from "./context";
-import { markDashboardArrival } from "./dashboard-identity";
-import { normalizeDashboard, type DashboardOptions } from "./dashboard";
+import { dashboardMcpCaller, markDashboardArrival } from "./dashboard-identity";
+import {
+  DASHBOARD_MCP_ROUTE,
+  DASHBOARD_MCP_TOOLS,
+  normalizeDashboard,
+  type DashboardOptions,
+} from "./dashboard";
+import {
+  createMcpHandler,
+  createMcpRegistry,
+  type McpRegistry,
+  type McpToolDefinition,
+} from "./mcp";
 import {
   BrickError,
   DuplicateNameError,
@@ -39,6 +55,7 @@ import {
   type RouteIR,
 } from "./routes";
 import type { AnyService } from "./service";
+import type { AnyTool } from "./tool";
 import {
   createEvents,
   type AppEvents,
@@ -46,6 +63,7 @@ import {
 } from "./events/hub";
 import type { EventsOptions } from "./events/types";
 import { mountSockets, type SocketsOptions } from "./socket-server";
+import { socketPath } from "./socket";
 
 export interface RequestLoggingOptions {
   /** Where each line goes (default: the console). */
@@ -154,10 +172,16 @@ export interface BrickApp {
   referenceDocuments(): Promise<
     { title: string; document: Record<string, any> }[]
   >;
+  /** The architecture `/_brick/services` serves: what the CLI's dashboard and `brick info` read. */
+  architecture(): ArchitectureSchema;
+  /** What the CLI generates the client contract from: each route and socket with the JSON Schemas of what travels. */
+  clientContract(): ClientContractSource;
   readonly definition: {
     readonly services: readonly AnyService[];
     readonly prefix: string;
     readonly routes: readonly RouteIR[];
+    /** The sockets the services declare, each at the path `listen` serves it on. */
+    readonly sockets: readonly AppSocket[];
     readonly events?: EventsDefinition;
     readonly plugins: readonly InstalledPlugin[];
     /** Whether spans are recorded: `telemetry`, or a `dashboard`. */
@@ -344,6 +368,15 @@ export function brick(options: BrickOptions): BrickApp {
     services: Object.freeze([...services]),
     prefix,
     routes: Object.freeze(routes),
+    sockets: Object.freeze(
+      services.flatMap((service) =>
+        service.listSockets().map((socket) => ({
+          ...socket.schema,
+          service: service.name,
+          path: socketPath(prefix, service.name, socket),
+        })),
+      ),
+    ),
     ...(events ? { events: events.describe() } : {}),
     plugins: Object.freeze(plugins.plugins),
     telemetry,
@@ -511,6 +544,53 @@ export function brick(options: BrickOptions): BrickApp {
       );
     }),
   );
+  const dashboardTools = new Map<string, { tool: AnyTool; service: string }>();
+  for (const service of services)
+    for (const tool of service.listTools()) {
+      if ((tool.config as { dashboard?: boolean }).dashboard !== true) continue;
+      if ((DASHBOARD_MCP_TOOLS as readonly string[]).includes(tool.name))
+        throw new DuplicateNameError(
+          `Brick: the tool '${tool.name}' is marked dashboard: true, but the dashboard's MCP endpoint has a tool of that name. Rename yours.`,
+        );
+      const other = dashboardTools.get(tool.name);
+      if (other)
+        throw new DuplicateNameError(
+          `Brick: the services '${other.service}' and '${service.name}' both have a tool '${tool.name}' marked dashboard: true. The dashboard's MCP endpoint needs one name per tool, so rename one of them.`,
+        );
+      dashboardTools.set(tool.name, { tool, service: service.name });
+    }
+  if (taken.has(routeKey("POST", DASHBOARD_MCP_ROUTE)))
+    throw new DuplicateNameError(
+      `Brick: 'POST ${DASHBOARD_MCP_ROUTE}' is the dashboard's MCP endpoint`,
+    );
+  const toolRegistry = createMcpRegistry({
+    tools: [...dashboardTools.values()].map(({ tool }) => tool),
+  });
+  const readsOnly = (tool: McpToolDefinition) =>
+    tool.annotations.readOnlyHint === true;
+  // A tool that can change data is for a signed-in user: a token only reads.
+  const forCaller = (write: boolean): McpRegistry => ({
+    listTools: () =>
+      toolRegistry.listTools().filter((tool) => write || readsOnly(tool)),
+    callTool(name, args, ctx) {
+      const tool = toolRegistry.listTools().find((item) => item.name === name);
+      return tool && !write && !readsOnly(tool)
+        ? Effect.fail(
+            new BrickError({
+              code: "FORBIDDEN",
+              status: 403,
+              message: `${name} can change data, so only a signed-in user may call it: dashboard.auth.authorize must return { user }. A token, or authorize returning true, can only read.`,
+            }),
+          )
+        : toolRegistry.callTool(name, args, ctx);
+    },
+  });
+  const mcpHandlers = [false, true].map((write) =>
+    createMcpHandler({
+      registry: forCaller(write),
+      serverInfo: { name: title, version },
+    }),
+  );
   const get = (
     path: `/${string}`,
     response: () => HttpServerResponse.HttpServerResponse,
@@ -549,6 +629,22 @@ export function brick(options: BrickOptions): BrickApp {
       HttpServerResponse.text(architectureJson(), {
         contentType: "application/json;charset=utf-8",
       }),
+    ),
+    HttpRouter.route(
+      "POST",
+      DASHBOARD_MCP_ROUTE,
+      serve((_, web) =>
+        Effect.gen(function* () {
+          const caller = dashboardMcpCaller(web);
+          if (!caller)
+            return HttpServerResponse.text("Unauthorized", { status: 401 });
+          const context = yield* runtime.contextEffect;
+          const response = yield* mcpHandlers[caller.write ? 1 : 0]!(web, {
+            dashboard: caller.user ? { user: caller.user } : {},
+          }).pipe(Effect.provideContext(context));
+          return HttpServerResponse.fromWeb(response);
+        }),
+      ),
     ),
     ...(localFileDirs().size
       ? [
@@ -700,6 +796,8 @@ export function brick(options: BrickOptions): BrickApp {
     },
     shutdown: () => app.stop(),
     openApiDocument,
+    architecture: () => JSON.parse(architectureJson()) as ArchitectureSchema,
+    clientContract: () => describeClientContract(services, routes, prefix),
     referenceDocuments: async () =>
       docs ? [{ title, document: openApiDocument() }] : [],
     definition,

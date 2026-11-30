@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { requireBrickApp, type BrickApp } from "@brickkit/core";
+import type { BrickApp } from "@brickkit/core";
+import { requireBrickApp } from "./app-guard";
 import { ConfigError } from "./config";
 import { registerWorkflowTransform } from "./workflows";
 

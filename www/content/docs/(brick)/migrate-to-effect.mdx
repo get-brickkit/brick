@@ -47,7 +47,7 @@ Remove what Effect replaces:
 bun remove @brickkit/core @brickkit/crud elysia @sinclair/typebox
 ```
 
-Remove `postgres` too if you only used it for Brick's driver, and `@brickkit/cli` once nothing runs it (the CLI cannot load an Effect app yet, see [the gaps](#not-at-parity-yet)). Frontends keep `@brickkit/core` for `@brickkit/core/client`.
+Remove `postgres` too if you only used it for Brick's driver. Keep `@brickkit/cli`: it runs an Effect app as it runs a core one (see [Running the app](#running-the-app)). Frontends keep `@brickkit/core` for `@brickkit/core/client`.
 
 ### Drizzle 0.45 to 1.0
 
@@ -73,7 +73,7 @@ Work through the app in this order. Each step has a before and after below.
 9. Rewrite listeners, schedules and event emits. Emit the CRUD events yourself, because Effect's `crud` does not.
 10. Rewrite webhooks, rate limits, audit and sensitive fields.
 11. Rewrite sockets, tools and plugins.
-12. Replace the CLI commands you used (`brick dev`, `brick db`, `brick gen client`) with a server file and `drizzle-kit`.
+12. Keep the CLI commands you used (`brick dev`, `start`, `build`, `gen client`, `schedules`). Replace `brick db migrate` and `brick db push` with `drizzle-kit`.
 13. Move the tests to `@brickkit/effect/testing`.
 14. Run the old and the new app against the same requests, and compare the responses.
 
@@ -1305,6 +1305,8 @@ export const app = brick({ services: [ordersService] });
 
 An `app` scope route is mounted under the prefix, so the endpoint is `POST /api/mcp`, not `/mcp`. Point your MCP clients at the new URL, or put a proxy rule in front. The handler does no authentication: use the `ctx` you pass it, or check the request first.
 
+A tool marked `dashboard: true` is served to the dashboard's MCP (`/mcp` of `brick dev`, and of the production dashboard with `dashboard.mcp`), as in core: the app answers `POST /_brick/dashboard/mcp` to a request the dashboard signed, and nothing else. A tool that does not set `readOnlyHint` is for a signed-in user only. Two tools of one name, or one named like the dashboard's own, fail at startup.
+
 ### Plugins
 
 `definePlugin` has the same manifest (`name`, `brick`, `requires`, `options`, `deps`, `tables`) and the same parts (`service`, `resource`, `app`). What changes:
@@ -1377,7 +1379,7 @@ Install it as before: `ordersService.use(pulse({ greeting: "hi" }))`, or `brick(
 `telemetry: true` records a span for each request, action, outbound `fetch` and SQL statement, from Effect's tracer. The `dashboard` option and the trace ids are the same. Two differences:
 
 - **Spans go to Brick's own store** (`spanStore`), which the dashboard reads. They are not sent to an OpenTelemetry provider you registered.
-- **The dashboard is served by the CLI**, which cannot load an Effect app yet. The `dashboard` option is accepted and turns telemetry on, but nothing serves the dashboard until the CLI can.
+- **The dashboard is the CLI's, as for core.** `brick dev` serves its dev dashboard, and `brick start` serves the one the `dashboard` option asks for, with the app's requests, traces, logs, services, sockets and schedules. Set `dashboard.inspector` to show the Schedules view in production. The Workflows view is empty for an Effect app (see [the gaps](#not-at-parity-yet)).
 
 ```ts title="src/monitoring.ts"
 import { brick } from "@brickkit/effect";
@@ -1390,7 +1392,7 @@ export default brick({
 });
 ```
 
-`ctx.dashboard` and `dashboard: true` actions work the same once the dashboard serves the app.
+`ctx.dashboard` and `dashboard: true` actions work the same. So do `dashboard: true` tools, which the dashboard's own MCP offers beside its tools (see [Tools and MCP](#tools-and-mcp)).
 
 ### Workflows
 
@@ -1471,7 +1473,7 @@ A `DurableClock.sleep` of 60 seconds or less runs in memory by default, so a res
 
 ### Running the app
 
-`brick(...)` returns an app with `fetch`, `handle`, `listen`, `stop` and `definition`. There is no `brick dev` or `brick start` for it yet, so give it a server file:
+`brick(...)` returns an app with `fetch`, `handle`, `listen`, `stop` and `definition`. The CLI runs it as it runs a core app: `brick dev src/app.ts`, `brick start src/app.ts`, `brick worker`, `brick schedules`, `brick build`, `brick gen client`, `brick gen openapi`, `brick info` and `brick lint` load the file's default export. `brick build` bundles the app into `server.js` with a `brick-ir.json` of its routes, and has no Elysia step to precompile. You can still give it a server file of your own:
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -1492,8 +1494,6 @@ export default brick({
   events: { listeners: [notifyShipped], schedules: [purgeCancelled] },
 });
 ```
-
-Core ran this with `brick dev src/app.ts` and `brick start src/app.ts`.
 
   </Tab>
   <Tab value="After">
@@ -1533,7 +1533,7 @@ console.log(`listening on ${server.url}`);
 process.on("SIGTERM", () => void app.stop().then(() => process.exit(0)));
 ```
 
-Run it with `bun run src/server.ts`. Unlike core, `brick` does not read services from a global registry: list every service in `services`. Importing an action's module is what registers it on its service, so import them all.
+Run it with `bun run src/server.ts`, or with `brick start src/app.ts`. Unlike core, `brick` does not read services from a global registry: list every service in `services`. Importing an action's module is what registers it on its service, so import them all.
 
 `app.stop()` stops the server, then the plugins, the events and the layer, which closes the databases and storages.
 
@@ -1635,9 +1635,11 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Tooling**
 
-- **The CLI cannot load an Effect app.** `brick dev`, `start`, `worker`, `schedules`, `build`, `openapi`, `gen client`, `db`, `lint` and `info` load the entry through core's `isBrickApp`, which an Effect app does not pass. Run the app with a server file, and use `drizzle-kit` for migrations.
-- **No dashboard, and no schedule or workflow inspector.** The `dashboard` option is accepted, and `telemetry: true` records spans, but no process serves them. The same goes for the dashboard's MCP.
-- **No client contract generation.** `brick gen client` cannot read an Effect app, so there is no generated contract and no socket contract. Frontends keep the contract they have, which stays valid because the routes and shapes are the same. `app.definition` and `/_brick/services` list actions but not sockets.
+- **`brick db migrate` and `brick db push` cannot reach an Effect app's database**, since its queries are Effects and the CLI holds no connection to it. `brick db generate` works (it reads the tables), then apply the migration with `drizzle-kit`. The database is named after the first service that uses it, because `defineDatabase` takes no `name`.
+- **The dashboard has no Workflows view for an Effect app.** The workflow inspector reads a Workflow SDK `world`, which `effect/workflow` does not have. Traces, logs, services, sockets, schedules and the dashboard's MCP work.
+- **`brick lint` skips the rules that read core's internals** for an Effect app: `declared-events` (an Effect service has no event catalog to check), and `no-cross-service-tables` only knows the tables of `service.database`. The file rules run as before.
+- **A socket schema cannot refer to itself.** `brick gen client` writes an Effect socket's output as plain JSON for the browser to check, which has no references, so a recursive `Schema.suspend` in a socket fails with a message naming it. Recursion in an action's types is fine.
+- **A socket's output is checked in the browser by its JSON shape.** A Schema `filter` or `check`, or a transformation, is not in it, so the server stays the only place that enforces them. A `format` is dropped.
 - **No OpenTelemetry export.** Spans go to Brick's store only.
 
 **HTTP and app**

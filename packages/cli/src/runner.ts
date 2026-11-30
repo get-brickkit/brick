@@ -1,12 +1,8 @@
 import { existsSync, watch } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import {
-  brick,
-  dashboardKey,
-  DASHBOARD_KEY_ENV,
-  isBrickApp,
-} from "@brickkit/core";
+import { brick, dashboardKey, DASHBOARD_KEY_ENV } from "@brickkit/core";
 import { importEntry } from "./app-entry";
+import { isBrickApp } from "./app-guard";
 import { TEMPORARY_FILE_PREFIX } from "./client-contract-file";
 import {
   ConfigError,
@@ -107,7 +103,8 @@ export async function startWorker(options: { entry: string }) {
     throw new ConfigError(
       "Brick: this app has no events, so a worker has nothing to deliver.",
     );
-  if (!app.events.describe().dispatch)
+  const { listeners, schedules = [], dispatch } = app.events.describe();
+  if (!dispatch)
     throw new ConfigError(
       "Brick: this app only records events (events.dispatch is false), so a worker would deliver nothing. Enable dispatch for the worker process.",
     );
@@ -115,7 +112,6 @@ export async function startWorker(options: { entry: string }) {
   await app.start();
   app.events.start();
   shutdownOnSignal(app);
-  const { listeners, schedules = [] } = app.events.describe();
   console.log(`\n🧱 Brick-TS Worker`);
   console.log(
     `   Delivering events to ${listeners.length} ${listeners.length === 1 ? "listener" : "listeners"}: ${listeners.map((l) => l.name).join(", ") || "none"}`,

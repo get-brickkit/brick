@@ -2,6 +2,10 @@ import { Schema } from "effect";
 import type { AnySchema, ErrorDefinition, HttpMethod } from "./action";
 import type { RouteIR } from "./routes";
 import type { AnyService } from "./service";
+import type { SocketSchema } from "./socket-types";
+
+/** A socket of the app, as `definition.sockets` lists it: its schema, its service and its path. */
+export type AppSocket = SocketSchema & { service: string; path: string };
 
 export interface ActionSchema {
   name: string;
@@ -27,6 +31,8 @@ export interface ServiceSchema {
     engine: "sqlite" | "postgres";
     tables: string[];
   };
+  /** Present when the application lists its sockets. */
+  sockets?: AppSocket[];
   actions: ActionSchema[];
 }
 
@@ -44,6 +50,7 @@ export interface ArchitectureSchema {
 export interface ArchitectureApplication {
   services: readonly AnyService[];
   routes: readonly RouteIR[];
+  sockets?: readonly AppSocket[];
   events?: unknown;
   plugins?: readonly unknown[];
 }
@@ -83,6 +90,11 @@ export function exportArchitecture(
             engine: service.database.engine,
             tables: Object.keys(service.database.tables),
           },
+        }),
+        ...(application.sockets && {
+          sockets: application.sockets.filter(
+            (socket) => socket.service === service.name,
+          ),
         }),
         actions: service.listActions().map((action) => {
           const { config } = action;

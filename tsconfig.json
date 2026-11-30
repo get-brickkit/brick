@@ -14,6 +14,7 @@
       "@brickkit/crud": ["./packages/crud/src"],
       "@brickkit/core": ["./packages/core/src"],
       "@brickkit/core/*": ["./packages/core/src/*"],
+      "@brickkit/effect": ["./packages/effect/src"],
       "@brickkit/cli": ["./packages/cli/src"],
       "@brickkit/cli/compiler": ["./packages/cli/src/compiler.ts"],
       "@brickkit/cli/workflows": ["./packages/cli/src/workflows.ts"]

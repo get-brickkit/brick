@@ -24,6 +24,7 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
 - **App.**
   - `brick({ services, layer, prefix, title, version, docs, events, ... })` returns `{ fetch, handle, listen, stop, definition }`.
   - `definition` matches core's `BrickApp.definition` shape, so the CLI and dashboard can read it.
+  - The CLI holds no copy of `effect`, so it knows an Effect app by `architecture()` and `clientContract()` (JSON Schemas of what travels), and reads `events`, `serve`, `shutdown` and `referenceDocuments` as it does core's. Its tracer hears the spans through a `Set` of listeners under `brickkit.effect.telemetry.listeners`.
   - One `ManagedRuntime` per app is built from `layer`, and it is released on `stop`.
 - **Database.**
   - Drizzle 1.0 rc Effect drivers: `drizzle-orm/effect-postgres` and `drizzle-orm/effect-sqlite-bun`.

@@ -1,0 +1,142 @@
+import { serializeSocketSchema, t } from "@brickkit/core";
+
+type Json = Record<string, any>;
+
+const KIND = "__brick_kind";
+
+const pick = (schema: Json, keys: string[]): Json =>
+  Object.fromEntries(
+    keys
+      .filter((key) => schema[key] !== undefined)
+      .map((key) => [key, schema[key]]),
+  );
+
+const NUMBER_KEYS = [
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+];
+const LENGTH_KEYS = ["minItems", "maxItems", "uniqueItems"];
+
+/**
+ * A JSON Schema document, as an Effect app writes it, in the form a browser
+ * contract holds a socket's output (see `serializeSocketSchema`): each node
+ * names its TypeBox kind in `__brick_kind`, so the client checks what the
+ * server sends with TypeBox as for a core app. A `$ref` is written out in
+ * place, a `format` is dropped (the browser registers none), and a schema that
+ * refers to itself is refused.
+ *
+ * @throws When the schema holds a reference to itself, or a type JSON has none of.
+ */
+export function jsonToSocketSchema(root: unknown): unknown {
+  const defs: Json = (root as Json | undefined)?.$defs ?? {};
+  const resolving: string[] = [];
+  const any = () => serializeSocketSchema(t.Json());
+  const convert = (node: unknown): Json => {
+    if (node === undefined || node === true) return any() as Json;
+    if (node === false) return { not: {}, [KIND]: "Never" };
+    if (!node || typeof node !== "object")
+      throw new Error("Invalid socket schema");
+    const schema = node as Json;
+    if (typeof schema.$ref === "string") {
+      const name = schema.$ref.split("/").pop()!;
+      if (!schema.$ref.startsWith("#/$defs/") || !(name in defs))
+        throw new Error(`unresolved schema reference '${schema.$ref}'`);
+      if (resolving.includes(name))
+        throw new Error(
+          `socket schemas cannot refer to themselves ('${name}'); use a flat shape`,
+        );
+      resolving.push(name);
+      try {
+        return convert(defs[name]);
+      } finally {
+        resolving.pop();
+      }
+    }
+    if (Object.hasOwn(schema, "const"))
+      return {
+        const: schema.const,
+        type: schema.const === null ? "null" : typeof schema.const,
+        [KIND]: "Literal",
+      };
+    if (schema.enum)
+      return {
+        anyOf: schema.enum.map((value: unknown) => convert({ const: value })),
+        [KIND]: "Union",
+      };
+    const variants = schema.anyOf ?? schema.oneOf;
+    if (variants) return { anyOf: variants.map(convert), [KIND]: "Union" };
+    if (schema.allOf)
+      return { allOf: schema.allOf.map(convert), [KIND]: "Intersect" };
+    if (Array.isArray(schema.type))
+      return {
+        anyOf: schema.type.map((type: string) => convert({ ...schema, type })),
+        [KIND]: "Union",
+      };
+    switch (schema.type) {
+      case "string":
+        return {
+          type: "string",
+          ...pick(schema, ["minLength", "maxLength", "pattern"]),
+          [KIND]: "String",
+        };
+      case "number":
+      case "integer":
+        return {
+          type: schema.type,
+          ...pick(schema, NUMBER_KEYS),
+          [KIND]: schema.type === "integer" ? "Integer" : "Number",
+        };
+      case "boolean":
+        return { type: "boolean", [KIND]: "Boolean" };
+      case "null":
+        return { type: "null", [KIND]: "Null" };
+      case "array":
+        return schema.prefixItems
+          ? {
+              type: "array",
+              items: schema.prefixItems.map(convert),
+              additionalItems: false,
+              ...pick(schema, ["minItems", "maxItems"]),
+              [KIND]: "Tuple",
+            }
+          : {
+              type: "array",
+              items: convert(schema.items),
+              ...pick(schema, LENGTH_KEYS),
+              [KIND]: "Array",
+            };
+      case "object": {
+        const extra = schema.additionalProperties;
+        if (!schema.properties && extra && typeof extra === "object")
+          return {
+            type: "object",
+            patternProperties: { "^(.*)$": convert(extra) },
+            [KIND]: "Record",
+          };
+        return {
+          type: "object",
+          properties: Object.fromEntries(
+            Object.entries(schema.properties ?? {}).map(([key, child]) => [
+              key,
+              convert(child),
+            ]),
+          ),
+          ...(schema.required?.length && { required: schema.required }),
+          ...(extra !== undefined && {
+            additionalProperties:
+              typeof extra === "boolean" ? extra : convert(extra),
+          }),
+          [KIND]: "Object",
+        };
+      }
+      case undefined:
+        return any() as Json;
+      default:
+        throw new Error(`unsupported socket schema type '${schema.type}'`);
+    }
+  };
+  return convert(root);
+}

@@ -1,10 +1,15 @@
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { compileBrickApplication, WORKFLOW_BUNDLE } from "@brickkit/core";
+import {
+  compileBrickApplication,
+  WORKFLOW_BUNDLE,
+  type BrickIR,
+} from "@brickkit/core";
 import type { BunPlugin } from "bun";
 import { emitCompiledApplication } from "./compiler";
 import { brickAot } from "./compiler/aot";
 import { loadBrickApp } from "./app-entry";
+import { isEffectApp } from "./app-guard";
 import { ownModule } from "./own-module";
 import { DEFAULT_OUTDIR, resolvePort } from "./config";
 import { shipWorkflows, workflowTransformPlugin } from "./workflows";
@@ -47,6 +52,9 @@ const productionDashboardAtRunTime: BunPlugin = {
 /** The files `brick build` writes to the output folder, `server.js` last. */
 const OUTPUTS = ["routes.js", "brick-ir.json", "server.js.map", "server.js"];
 
+/** What an Effect build records of the app: its routes, as `definition` lists them. There is nothing to precompile. */
+type EffectIR = Omit<BrickIR, "target"> & { readonly target: "bun-effect" };
+
 /** Bundle an exported BrickApp with its compiled IR and its original configuration. */
 export async function buildApplication(options: BuildApplicationOptions) {
   const entry = resolve(options.entry);
@@ -67,19 +75,33 @@ export async function buildApplication(options: BuildApplicationOptions) {
       `Brick compiler: dashboard extension not found: ${extension}`,
     );
   const app = await loadBrickApp(entry);
+  const effect = isEffectApp(app);
   const root = app.events?.workflows?.root ?? process.cwd();
-  const services = [...app.definition.services];
-  const compilation = compileBrickApplication({
-    services,
-    prefix: app.definition.prefix,
-  });
+  const compilation: { ir: BrickIR | EffectIR } = effect
+    ? {
+        ir: {
+          version: 1,
+          target: "bun-effect",
+          prefix: app.definition.prefix,
+          services: app.definition.services.map((service) => service.name),
+          routes: app.definition.routes,
+          preparations: [],
+          diagnostics: [],
+        },
+      }
+    : compileBrickApplication({
+        services: [...app.definition.services],
+        prefix: app.definition.prefix,
+      });
   await mkdir(dirname(outdir), { recursive: true });
   const staging = await mkdtemp(join(dirname(outdir), ".brick-build-"));
   try {
-    await Bun.write(
-      join(staging, "routes.js"),
-      emitCompiledApplication(compilation.ir),
-    );
+    // Only a core server checks its app against the compiled routes.
+    if (!effect)
+      await Bun.write(
+        join(staging, "routes.js"),
+        emitCompiledApplication(compilation.ir as BrickIR),
+      );
     const dashboard = (await writeDashboardExtension(
       extension,
       app.definition.plugins ?? [],
@@ -88,15 +110,20 @@ export async function buildApplication(options: BuildApplicationOptions) {
       ? join(outdir, "dashboard")
       : undefined;
     const theme = JSON.stringify(options.dashboard?.theme);
-    const source = `import { existsSync } from "node:fs";
+    const load = effect
+      ? `import { fileURLToPath } from "node:url";
+import app from ${JSON.stringify(entry)};
+export { app };`
+      : `import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadCompiledBrickApp } from "@brickkit/core";
-import { resolvePort } from ${JSON.stringify(ownModule("config"))};
-import { serveApp, shutdownOnSignal } from ${JSON.stringify(ownModule("serve"))};
 const workflows = fileURLToPath(new URL(${JSON.stringify(`./${WORKFLOW_BUNDLE.dir}`)}, import.meta.url));
 export const app = await loadCompiledBrickApp(() => import(${JSON.stringify(entry)}), undefined, {
   workflows: existsSync(workflows) ? workflows : undefined,
-});
+});`;
+    const source = `${load}
+import { resolvePort } from ${JSON.stringify(ownModule("config"))};
+import { serveApp, shutdownOnSignal } from ${JSON.stringify(ownModule("serve"))};
 export default app;
 if (import.meta.main) {
   await serveApp(app, {
@@ -111,9 +138,12 @@ if (import.meta.main) {
     // Whether to ship workflows depends on the files the bundle holds, not on
     // the env: an app may declare its workflow listeners only at run time.
     let directives = false;
-    const transform = await workflowTransformPlugin(root, () => {
-      directives = true;
-    });
+    // An Effect app has no workflow files to transform.
+    const transform = effect
+      ? undefined
+      : await workflowTransformPlugin(root, () => {
+          directives = true;
+        });
     const result = await Bun.build({
       entrypoints: [join(staging, "entry.ts")],
       target: "bun",
@@ -124,7 +154,7 @@ if (import.meta.main) {
       // AOT first: the workflow plugin loads every project file it sees, so after
       // it the AOT plugin would never get to transform the entry.
       plugins: [
-        ...(options.aot === false
+        ...(effect || options.aot === false
           ? []
           : [
               brickAot(
@@ -147,7 +177,8 @@ if (import.meta.main) {
     );
     await mkdir(outdir, { recursive: true });
     for (const name of OUTPUTS)
-      await rename(join(staging, name), join(outdir, name));
+      if (!(effect && name === "routes.js"))
+        await rename(join(staging, name), join(outdir, name));
     // Only the bundle is ours: other files under .well-known stay.
     const bundle = join(outdir, WORKFLOW_BUNDLE.dir);
     await rm(bundle, { recursive: true, force: true });

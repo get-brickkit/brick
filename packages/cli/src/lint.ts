@@ -152,9 +152,9 @@ function singleAppEntry(check: AppCheck, _app: BrickApp, add: Add) {
   let calls = 0;
   for (const file of sourceFiles(check)) {
     const source = readFileSync(file, "utf8");
-    // shortcut: a text search for brick( in files that import it from core.
+    // shortcut: a text search for brick( in files that import it from core or effect.
     if (
-      !/import\s*\{[^}]*\bbrick\b[^}]*\}\s*from\s*["']@brickkit\/core["']/.test(
+      !/import\s*\{[^}]*\bbrick\b[^}]*\}\s*from\s*["']@brickkit\/(?:core|effect)["']/.test(
         source,
       )
     )
@@ -177,9 +177,10 @@ function tableOwners(app: BrickApp) {
   const owners = new Map<unknown, string>();
   const users = new Map<DatabaseHandle<unknown>, string[]>();
   for (const service of app.definition.services) {
-    for (const table of service.tables.values())
+    // An Effect service has no `tables` or `options`: its database is `service.database`.
+    for (const table of service.tables?.values() ?? [])
       owners.set(table, service.name);
-    const { database } = service.options;
+    const database = service.options?.database ?? (service as any).database;
     if (database)
       users.set(database, [...(users.get(database) ?? []), service.name]);
   }
@@ -258,7 +259,7 @@ async function noCrossServiceTables(check: AppCheck, app: BrickApp, add: Add) {
 
 function declaredEvents(check: AppCheck, app: BrickApp, add: Add) {
   for (const service of app.definition.services) {
-    if (!service.options.events) continue; // no catalog: any name goes
+    if (!service.options?.events) continue; // no catalog: any name goes
     const names = new Set(Object.values(service.events).map((e) => e.name));
     const resources = service.listResources().map((r) => r.name);
     const declared = (name: string) =>

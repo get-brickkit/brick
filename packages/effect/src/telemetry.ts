@@ -83,6 +83,14 @@ export class SpanStore {
   readonly #finished: FinishedSpan[] = [];
   readonly #listeners = new Set<(records: TelemetryRecord[]) => void>();
 
+  /** Our own subscribers, and those a CLI registered by name before this package loaded. */
+  #audience(): Iterable<(records: TelemetryRecord[]) => void> {
+    const shared = (globalThis as Record<symbol, unknown>)[
+      Symbol.for(GLOBAL_SYMBOL.spanListeners)
+    ] as Set<(records: TelemetryRecord[]) => void> | undefined;
+    return shared?.size ? [...this.#listeners, ...shared] : this.#listeners;
+  }
+
   /** The finished spans, oldest first. */
   spans(): readonly FinishedSpan[] {
     return this.#finished;
@@ -100,14 +108,15 @@ export class SpanStore {
 
   /** @internal */
   start(record: SpanStartRecord): void {
-    for (const listener of this.#listeners) listener([record]);
+    for (const listener of this.#audience()) listener([record]);
   }
 
   /** @internal */
   finish(span: FinishedSpan): void {
     this.#finished.push(span);
     if (this.#finished.length > MAX_FINISHED) this.#finished.shift();
-    if (this.#listeners.size === 0) return;
+    const audience = this.#audience();
+    if (audience === this.#listeners && this.#listeners.size === 0) return;
     const record: SpanEndRecord = {
       phase: "end",
       traceId: span.traceId,
@@ -121,7 +130,7 @@ export class SpanStore {
       attributes: span.attributes,
       events: span.events,
     };
-    for (const listener of this.#listeners) listener([record]);
+    for (const listener of audience) listener([record]);
   }
 }
 
