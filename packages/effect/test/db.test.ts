@@ -123,31 +123,17 @@ it("shares one connection per app, closed when it stops", async () => {
 });
 
 it("fails with a typed error naming the package when a driver is not installed", async () => {
-  // Resolution of the driver fails, as it does when the package is not installed.
-  Bun.plugin({
-    name: "hide-sql-pg",
-    setup: (build) => {
-      build.onResolve({ filter: /^@effect\/sql-pg\/PgClient$/ }, () => {
-        throw new Error("Cannot find module '@effect/sql-pg/PgClient'");
-      });
+  // A fresh process: in this one another test may have loaded the driver already.
+  const child = Bun.spawn(
+    ["bun", `${import.meta.dir}/fixtures/missing-driver.ts`],
+    {
+      stdout: "pipe",
+      stderr: "pipe",
     },
-  });
-  try {
-    const exit = await Effect.runPromiseExit(
-      Layer.build(
-        defineDatabase({ tables: { notes }, postgres: "postgres://x/y" }).layer,
-      ).pipe(Effect.scoped),
-    );
-    expect(exit._tag).toBe("Failure");
-    const failure =
-      exit._tag === "Failure"
-        ? exit.cause.reasons.find((reason) => reason._tag === "Fail")
-        : undefined;
-    expect(failure).toBeDefined();
-    expect(String((failure as { error: Error }).error.message)).toContain(
-      "@effect/sql-pg",
-    );
-  } finally {
-    Bun.plugin.clearAll();
-  }
+  );
+  const out = await new Response(child.stdout).text();
+  expect(await child.exited).toBe(0);
+  const result = JSON.parse(out.trim().split("\n").at(-1)!);
+  expect(result.exit).toBe("Failure");
+  expect(result.message).toContain("@effect/sql-pg");
 });
