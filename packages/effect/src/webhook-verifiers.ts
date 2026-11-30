@@ -184,8 +184,12 @@ export function twilioSignature(
         )
           return false;
         let signed = url;
-        if (request.headers.get("content-type")?.includes("json")) {
-          const claimed = new URL(url).searchParams.get("bodySHA256");
+        const claimed = new URL(url).searchParams.get("bodySHA256");
+        // A signed bodySHA256 binds the body whatever content-type the delivery claims.
+        if (
+          request.headers.get("content-type")?.includes("json") ||
+          (request.method === "POST" && claimed !== null)
+        ) {
           const actual = createHash("sha256")
             .update(request.rawBody)
             .digest("hex");

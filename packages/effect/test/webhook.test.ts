@@ -475,6 +475,29 @@ describe("twilioSignature", () => {
       ).status,
     ).toBe(401);
   });
+
+  it("checks the body against bodySHA256 whatever content-type the delivery claims", async () => {
+    const json = JSON.stringify({ CallSid: "CA1", Digits: 7 });
+    const hash = createHash("sha256").update(json).digest("hex");
+    const url = `https://example.com/hook?bodySHA256=${hash}`;
+    const signature = createHmac("sha1", TOKEN).update(url).digest("base64");
+    const verify = twilioSignature({ authToken: TOKEN, url });
+    const check = (contentType: string | undefined, rawBody: string) =>
+      Effect.runPromise(
+        verify({
+          rawBody: new TextEncoder().encode(rawBody),
+          headers: new Headers({
+            "x-twilio-signature": signature,
+            ...(contentType ? { "content-type": contentType } : {}),
+          }),
+          url,
+          method: "POST",
+        }),
+      );
+    expect(await check("application/json", json)).toBe(true);
+    expect(await check(undefined, "")).toBe(false);
+    expect(await check("text/plain", json.replace("7", "8"))).toBe(false);
+  });
 });
 
 describe("a GET webhook", () => {
@@ -979,6 +1002,42 @@ describe("a delivery sent twice", () => {
     expect(await (await first).json()).toEqual({ ran: true });
     expect(await (await send(app, "evt")).json()).toEqual({ duplicate: true });
     expect(started).toEqual(["1"]);
+  });
+
+  it("keeps its claim while execute runs past the claim's lifetime", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const started: string[] = [];
+    const { service } = integrations({
+      execute: ({ ctx }: any) =>
+        Effect.gen(function* () {
+          started.push(ctx.request.headers.get("x-run"));
+          yield* Effect.promise(() => gate);
+          return { ran: true };
+        }),
+    });
+    const app = serve(service);
+    // Make the minutes-long renewal timer fire within milliseconds.
+    const realSetTimeout = globalThis.setTimeout;
+    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: () => void,
+      ms?: number,
+    ) => realSetTimeout(fn, ms! >= 60_000 ? 10 : ms)) as any);
+    try {
+      const first = send(app, "evt", { "x-run": "1" });
+      await Bun.sleep(50);
+      setSystemTime(new Date(Date.now() + 6 * 60_000));
+      await Bun.sleep(50);
+      const second = send(app, "evt", { "x-run": "2" });
+      await Bun.sleep(50);
+      const handledTwice = started.length > 1;
+      release();
+      await first;
+      expect((await second).status).toBe(handledTwice ? 200 : 409);
+      expect(handledTwice).toBe(false);
+    } finally {
+      timers.mockRestore();
+    }
   });
 
   it("releases the claim when execute fails, so the provider's retry runs", async () => {

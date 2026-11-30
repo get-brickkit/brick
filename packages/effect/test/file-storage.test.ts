@@ -247,6 +247,9 @@ describe("the local files route", () => {
     const dir = join(root, `store-${dirs}`);
     return { files, dir, app: serve(files) };
   }
+  // Always differs from `mac`: the real one may already end in "AA".
+  const tampered = (mac: string) =>
+    `${mac.slice(0, -2)}${mac.endsWith("AA") ? "BA" : "AA"}`;
   const tokenOf = (link: string) =>
     new URL(link, "http://localhost").searchParams.get("token")!;
 
@@ -277,12 +280,30 @@ describe("the local files route", () => {
       JSON.stringify({ ...claims, key: "files/globex/x" }),
     ).toString("base64url");
     expect((await route(`${forged}.${mac}`)).status).toBe(403);
-    expect((await route(`${payload}.${mac!.slice(0, -2)}AA`)).status).toBe(403);
+    expect((await route(`${payload}.${tampered(mac!)}`)).status).toBe(403);
     expect((await route("")).status).toBe(403);
     for (const other of [root, dir, digest(root)])
       expect(
         (await route(signFileLink({ ...claims, dirDigest: other }))).status,
       ).toBe(403);
+  });
+
+  it("refuses a tampered MAC even when the real one already ends in the tamper's characters", async () => {
+    const { files, dir, app: served } = app();
+    const { id } = await run(files.in("acme").put(new Blob(["x"])));
+    const mine = {
+      dirDigest: digest(dir),
+      key: `files/${digest("acme")}/${id}`,
+      disposition: "attachment" as const,
+    };
+    let expiresAt = Date.now() + 60_000;
+    while (!signFileLink({ ...mine, expiresAt }).endsWith("AA")) expiresAt++;
+    const [payload, mac] = signFileLink({ ...mine, expiresAt }).split(".");
+    const response = await open(
+      served,
+      `${LOCAL_FILES_ROUTE}?token=${payload}.${tampered(mac!)}`,
+    );
+    expect(response.status).toBe(403);
   });
 
   it("answers a signed link for a directory it was told of, and 404 for a file that is not there", async () => {

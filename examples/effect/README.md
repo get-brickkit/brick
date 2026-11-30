@@ -6,8 +6,8 @@ A small uptime checker that writes its logic with [Effect](https://effect.websit
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `check` action `execute`         | `Effect.gen` over a `Probe` service, `Effect.catchTag` to record a failed probe as a down check, `error.NOT_FOUND()` inside the Effect still answers 404 |
 | `status` action `execute`        | a plain `Effect.gen` with no services                                                                                                                    |
-| service `context`                | reads the `x-admin` header in `Effect.sync`                                                                                                              |
-| `clearChecks` action `authorize` | returns `Effect<boolean>`: 401 without `x-admin: 1`                                                                                                      |
+| service `context`                | compares the `x-admin-token` header with the `ADMIN_TOKEN` env secret in `Effect.sync`                                                                   |
+| `clearChecks` action `authorize` | returns `Effect<boolean>`: 401 unless the header carries `ADMIN_TOKEN` (a demo gate; a real app verifies a session or signed token)                      |
 | CRUD `url` field `scrub`         | strips credentials, query string and fragment, so tokens never come back on read                                                                         |
 | `check-all` schedule `run`       | `Effect.forEach` over every monitor, four at a time                                                                                                      |
 

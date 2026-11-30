@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import {
   brick,
   defineDatabase,
@@ -18,6 +19,8 @@ export interface MonitorAppOptions {
   probe?: Layer.Layer<Probe>;
   serviceName?: string;
   dispatch?: { timer?: boolean };
+  /** The secret an admin sends in `x-admin-token`. Defaults to `ADMIN_TOKEN`; without one nobody is admin. */
+  adminToken?: string;
 }
 
 const publicUrl = (value: string) =>
@@ -36,11 +39,19 @@ export function createMonitorApp(options: MonitorAppOptions) {
   const db = database.getDb();
   syncSchema(database.tables, db);
 
+  // A demo gate: a real app would verify a session or a signed token.
+  const adminToken = options.adminToken ?? process.env.ADMIN_TOKEN;
+  const digest = (value: string) => createHash("sha256").update(value).digest();
   const service = defineService(options.serviceName ?? "uptime", {
     database,
     context: (ctx) =>
       Effect.sync(() => ({
-        claimsAdmin: ctx.request?.headers.get("x-admin") === "1",
+        claimsAdmin:
+          !!adminToken &&
+          timingSafeEqual(
+            digest(ctx.request?.headers.get("x-admin-token") ?? ""),
+            digest(adminToken),
+          ),
       })),
   });
 

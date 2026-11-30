@@ -297,7 +297,10 @@ export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
             `Storage: Redis cannot serve the command right now (${(error as Error).message})`,
             error,
           );
-        throw error;
+        // Any other reply is Redis refusing this command, not an outage.
+        throw new StorageError({
+          message: `Storage: Redis refused the command (${(error as Error)?.message})`,
+        });
       }
       if (client === current) client = undefined;
       current.close();

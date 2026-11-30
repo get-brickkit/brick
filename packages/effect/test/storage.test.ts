@@ -127,6 +127,7 @@ function suite(name: string, driver: () => KeyValueDriver, skip = false) {
       await run(storage.put(k, "9223372036854775807", 1000));
       const error = await fails(storage.increment(k, 1000));
       expect(error.message).toContain("overflow");
+      expect((error as { _tag: string })._tag).toBe("StorageError");
       expect(error.message).not.toContain("does not hold a counter");
     });
 

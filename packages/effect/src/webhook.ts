@@ -348,7 +348,15 @@ export function createWebhook(
             409,
           );
         }
+        // The marker expires, so renew it while the handler runs: a slow one must not lose its claim to a retry.
+        const renew = Effect.forever(
+          Effect.sleep(IN_FLIGHT_CLAIM_MS / 3).pipe(
+            Effect.andThen(storage.put(key, mine, IN_FLIGHT_CLAIM_MS)),
+            Effect.ignore,
+          ),
+        );
         const result = yield* next({ ...call, eventId }).pipe(
+          Effect.raceFirst(renew),
           Effect.onError(() => release),
         );
         if (result instanceof Response && result.status >= 400) yield* release;
