@@ -11,6 +11,7 @@ import {
   type RouteIR,
 } from "./routes";
 import type { AnyService } from "./service";
+import { mountSockets, type SocketsOptions } from "./socket-server";
 
 export interface RequestLoggingOptions {
   /** Where each line goes (default: the console). */
@@ -34,6 +35,8 @@ export interface BrickOptions {
   docs?: boolean;
   /** Log `METHOD /path → status (Nms)` per request (default true). */
   requestLogging?: boolean | RequestLoggingOptions;
+  /** Where the services' sockets deliver: a broker to reach other processes, and the secret that signs replay sequences. `listen` serves the sockets. */
+  sockets?: SocketsOptions;
 }
 
 export interface ListeningServer {
@@ -295,6 +298,15 @@ export function brick(options: BrickOptions): BrickApp {
         ? input
         : new Request(input, init),
     );
+  const sockets = mountSockets({
+    services,
+    prefix,
+    routes,
+    sockets: options.sockets,
+    // The layer is the app's only source of services, as for actions.
+    run: (effect) =>
+      runtime.runPromiseExit(effect as Effect.Effect<any, any, never>),
+  });
   let server:
     | (ListeningServer & { stop(force?: boolean): unknown })
     | undefined;
@@ -302,12 +314,20 @@ export function brick(options: BrickOptions): BrickApp {
     fetch,
     handle: fetch,
     listen(port) {
-      server = Bun.serve({ port, fetch: (request) => fetch(request) });
+      server = Bun.serve({
+        port,
+        fetch: (request, bun) =>
+          sockets?.matches(request)
+            ? sockets.upgrade(request, bun)
+            : fetch(request),
+        websocket: sockets?.websocket ?? { message() {} },
+      });
       return server;
     },
     async stop() {
       await server?.stop(true);
       server = undefined;
+      await sockets?.dispose();
       await web.dispose();
       await runtime.dispose();
     },

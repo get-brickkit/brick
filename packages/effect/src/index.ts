@@ -54,6 +54,21 @@ export {
   defineService,
 } from "./service";
 export {
+  type BrickSocketHandle,
+  type BrickSocketSender,
+  type RegisteredSocket,
+  type SocketBroker,
+  type SocketBrokerMessage,
+  type SocketConfig,
+  type SocketEventArgs,
+  type SocketPayloads,
+  type SocketReplay,
+  type SocketSchema,
+  type SocketSchemas,
+} from "./socket-types";
+export { SocketDenied, localBroker } from "./socket";
+export type { SocketsOptions } from "./socket-server";
+export {
   type BrickApp,
   type BrickOptions,
   type ListeningServer,
