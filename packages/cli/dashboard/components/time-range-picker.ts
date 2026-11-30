@@ -5,7 +5,6 @@
  */
 import { Command, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Popover } from "@effect/ui-kit";
 import { Clock, Effect, Schema } from "effect";
 import { CalendarRange, X } from "lucide";
 import { formatDateTime } from "../format";
@@ -17,7 +16,15 @@ import {
   windowFromInputs,
   type Preset,
 } from "../time-range";
-import { Button, Input, buttonClass, icon } from "../ui";
+import {
+  Button,
+  Input,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  buttonClass,
+  icon,
+} from "../ui";
 
 const HOUR = 3_600_000;
 
@@ -109,104 +116,93 @@ export const TimeRangePicker = Html.component({
     const problem = "problem" in checked ? checked.problem : undefined;
 
     return h.div.class("inline-flex items-center gap-1").children(
-      Popover(h, {
-        key: "popover",
-        props: { open: model.open, align: "start", sideOffset: 6 },
-        onEmit: {
-          RequestedOpen: () => TimeRangePickerMessage.RequestedOpenPicker(),
-          RequestedClose: () => TimeRangePickerMessage.RequestedClosePicker(),
-          Settled: () => undefined,
-        },
-        view: (popover) =>
-          h.div.children(
-            popover
-              .trigger({
-                element: h.button
-                  .attr("type", "button")
-                  .attr("aria-label", "Choose a time range")
-                  .class(buttonClass("outline"), "tabular-nums"),
-              })
+      Popover(h)
+        .key("popover")
+        .prop("open", model.open)
+        .on("openchange", ({ value: open }) =>
+          open
+            ? TimeRangePickerMessage.RequestedOpenPicker()
+            : TimeRangePickerMessage.RequestedClosePicker(),
+        )
+        .children(
+          PopoverTrigger(h).children(
+            h.button
+              .attr("type", "button")
+              .attr("aria-label", "Choose a time range")
+              .class(buttonClass("outline"), "tabular-nums")
               .children(
                 icon(h, CalendarRange),
                 value
                   ? `${formatDateTime(value.from)} – ${formatDateTime(value.to)}`
                   : "Custom",
               ),
-            popover.portal(h.div)?.children(
-              popover.positioner(h.div.class("isolate z-50")).children(
-                popover
-                  .popup(
-                    h.div.class(
-                      "z-50 w-80 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-md outline-none",
-                    ),
-                  )
-                  .children(
-                    h.form
-                      .class("flex flex-col gap-3")
-                      .on("submit", TimeRangePickerMessage.SubmittedRange())
-                      .children(
-                        h.label
-                          .class("flex flex-col gap-1 text-xs font-medium")
-                          .children(
-                            "From",
-                            Input(h)
-                              .attrs({ type: "datetime-local", step: "1" })
-                              .value(model.from)
-                              .on("input", ({ value: next }) =>
-                                TimeRangePickerMessage.UpdatedFrom({
-                                  value: next,
-                                }),
-                              ),
-                          ),
-                        h.label
-                          .class("flex flex-col gap-1 text-xs font-medium")
-                          .children(
-                            "To",
-                            Input(h)
-                              .attrs({ type: "datetime-local", step: "1" })
-                              .value(model.to)
-                              .on("input", ({ value: next }) =>
-                                TimeRangePickerMessage.UpdatedTo({
-                                  value: next,
-                                }),
-                              ),
-                          ),
-                        h.div.class("flex flex-wrap gap-1.5").children(
-                          PRESETS.map((preset) =>
-                            Button(h, { variant: "outline", size: "xs" })
-                              .key(preset.value)
-                              .on(
-                                "click",
-                                TimeRangePickerMessage.PickedPreset({
-                                  preset: preset.value,
-                                }),
-                              )
-                              .children(preset.label),
-                          ),
-                        ),
-                        problem
-                          ? h.p
-                              .attr("role", "alert")
-                              .class("text-xs text-destructive")
-                              .children(problem)
-                          : h.p
-                              .class("text-xs text-muted-foreground")
-                              .children(
-                                `Times are in your time zone. History keeps ${historyDays} ${historyDays === 1 ? "day" : "days"}.`,
-                              ),
-                        h.div.class("flex justify-end").children(
-                          h.button
-                            .attr("type", "submit")
-                            .disabled(problem !== undefined)
-                            .class(buttonClass("default"))
-                            .children("Apply"),
-                        ),
-                      ),
-                  ),
-              ),
-            ),
           ),
-      }),
+          PopoverContent(h)
+            .attr("align", "start")
+            .children(
+              h.form
+                .class("flex flex-col gap-3")
+                .on("submit", TimeRangePickerMessage.SubmittedRange())
+                .children(
+                  h.label
+                    .class("flex flex-col gap-1 text-xs font-medium")
+                    .children(
+                      "From",
+                      Input(h)
+                        .attrs({ type: "datetime-local", step: "1" })
+                        .value(model.from)
+                        .on("input", ({ value: next }) =>
+                          TimeRangePickerMessage.UpdatedFrom({
+                            value: next,
+                          }),
+                        ),
+                    ),
+                  h.label
+                    .class("flex flex-col gap-1 text-xs font-medium")
+                    .children(
+                      "To",
+                      Input(h)
+                        .attrs({ type: "datetime-local", step: "1" })
+                        .value(model.to)
+                        .on("input", ({ value: next }) =>
+                          TimeRangePickerMessage.UpdatedTo({
+                            value: next,
+                          }),
+                        ),
+                    ),
+                  h.div.class("flex flex-wrap gap-1.5").children(
+                    PRESETS.map((preset) =>
+                      Button(h, { variant: "outline", size: "xs" })
+                        .key(preset.value)
+                        .on(
+                          "click",
+                          TimeRangePickerMessage.PickedPreset({
+                            preset: preset.value,
+                          }),
+                        )
+                        .children(preset.label),
+                    ),
+                  ),
+                  problem
+                    ? h.p
+                        .attr("role", "alert")
+                        .class("text-xs text-destructive")
+                        .children(problem)
+                    : h.p
+                        .class("text-xs text-muted-foreground")
+                        .children(
+                          `Times are in your time zone. History keeps ${historyDays} ${historyDays === 1 ? "day" : "days"}.`,
+                        ),
+                  h.div.class("flex justify-end").children(
+                    h.button
+                      .attr("type", "submit")
+                      .disabled(problem !== undefined)
+                      .class(buttonClass("default"))
+                      .children("Apply"),
+                  ),
+                ),
+            ),
+        ),
       value
         ? Button(h, { variant: "outline", size: "icon" })
             .attr("aria-label", "Clear time range")

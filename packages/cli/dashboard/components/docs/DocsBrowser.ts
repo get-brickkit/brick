@@ -14,7 +14,7 @@ import { firstPage } from "../../docs-tree";
 import { GetDocsInfo } from "../../queries/DocsInfo";
 import { GetDocsPage } from "../../queries/DocsPage";
 import { LoadDocsComponents } from "../../queries/DocsComponents";
-import { Empty } from "../../ui";
+import { Empty, ScrollArea } from "../../ui";
 import { DocsContent } from "./DocsContent";
 import { DocsSearch } from "./DocsSearch";
 import { DocsToc } from "./DocsToc";
@@ -204,11 +204,19 @@ const DocsBrowserNoDeps = Html.component({
       model.wide
         ? h.aside
             .class(
-              "sticky top-14 flex h-[calc(100svh-3.5rem)] w-64 shrink-0 flex-col gap-3 overflow-y-auto border-r p-3",
+              "sticky top-14 h-[calc(100svh-3.5rem)] w-64 shrink-0 border-r",
             )
             .children(
-              h.div.class("px-1 pt-1 text-sm font-semibold").children(name),
-              sidebar,
+              ScrollArea(h, { class: "h-full" }).children(
+                h.div
+                  .class("flex flex-col gap-3 p-3")
+                  .children(
+                    h.div
+                      .class("px-1 pt-1 text-sm font-semibold")
+                      .children(name),
+                    sidebar,
+                  ),
+              ),
             )
         : null,
       h.div
@@ -230,15 +238,19 @@ const DocsBrowserNoDeps = Html.component({
         ),
       h.aside
         .class(
-          "sticky top-14 hidden h-[calc(100svh-3.5rem)] w-56 shrink-0 overflow-y-auto p-4 pt-10 xl:block",
+          "sticky top-14 hidden h-[calc(100svh-3.5rem)] w-56 shrink-0 xl:block",
         )
         .children(
-          page && page.error === undefined
-            ? DocsToc(h, {
-                key: page.path,
-                props: { slugs, headings: page.toc },
-              })
-            : null,
+          ScrollArea(h, { class: "h-full" }).children(
+            h.div.class("p-4 pt-10").children(
+              page && page.error === undefined
+                ? DocsToc(h, {
+                    key: page.path,
+                    props: { slugs, headings: page.toc },
+                  })
+                : null,
+            ),
+          ),
         ),
     );
   },

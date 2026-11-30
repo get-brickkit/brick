@@ -5,8 +5,8 @@
  */
 import { UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Tabs } from "@effect/ui-kit";
 import { Schema } from "effect";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "../../sdk";
 
 /** The most tabs one group shows; a page with more keeps the first ones. */
 export const MAX_TABS = 12;
@@ -26,7 +26,7 @@ export const DocsTabs = Html.component({
     /** The tab shown first, by position. */
     initial: Schema.Number,
   }),
-  // The active tab's position, as text (the kit's tabs are named by strings).
+  // The active tab's position, as text (tabs are named by strings).
   model: Schema.Struct({ value: Schema.String }),
   message: DocsTabsMessage,
   slots: SLOT_NAMES,
@@ -39,49 +39,40 @@ export const DocsTabs = Html.component({
   view: (h, model) => {
     const labels = h.props.labels.slice(0, MAX_TABS);
     const slots = h.slots as unknown as Record<string, never>;
-    return Tabs(h, {
-      props: {
-        value: model.value,
-        tabs: labels.map((_, index) => ({ value: String(index) })),
-      },
-      onEmit: {
-        Selected: ({ value }) => DocsTabsMessage.SelectedTab({ value }),
-      },
-      view: (tabs) =>
-        tabs
-          .root(h.div.class("my-4 overflow-hidden rounded-lg border bg-card"))
+    return Tabs(h)
+      .class("my-4 block overflow-hidden rounded-lg border bg-card")
+      .prop("value", model.value)
+      .on("valuechange", ({ value }) =>
+        value === null ? undefined : DocsTabsMessage.SelectedTab({ value }),
+      )
+      .children(
+        TabsList(h)
+          .class("overflow-x-auto bg-muted/40 pt-1.5")
           .children(
-            tabs
-              .list(
-                h.div.class(
-                  "flex gap-1 overflow-x-auto border-b bg-muted/40 px-2 pt-1.5",
-                ),
-              )
-              .children(
-                labels.map((label, index) =>
-                  tabs
-                    .tab({
-                      element: h.button
-                        .key(String(index))
-                        .attr("type", "button")
-                        .class(
-                          "-mb-px cursor-pointer rounded-t-md border border-transparent px-3 py-1.5 text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-active:border-border data-active:border-b-card data-active:bg-card data-active:font-medium data-active:text-foreground",
-                        ),
-                      value: String(index),
-                    })
+            labels.map((label, index) =>
+              TabsTab(h)
+                .key(String(index))
+                .attr("value", String(index))
+                .children(
+                  h.button
+                    .attr("type", "button")
+                    .class(
+                      "-mb-px cursor-pointer rounded-t-md border border-transparent px-3 py-1.5 text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 group-data-selected/tab:border-border group-data-selected/tab:border-b-card group-data-selected/tab:bg-card group-data-selected/tab:font-medium group-data-selected/tab:text-foreground",
+                    )
                     .children(label),
                 ),
-              ),
-            labels.map((_, index) =>
-              tabs
-                .panel({
-                  element: h.div.key(String(index)),
-                  value: String(index),
-                })
-                ?.class("p-3 [&>:first-child]:mt-0 [&>:last-child]:mb-0")
-                .children(slots[`panel${index}`]),
             ),
           ),
-    });
+        labels.map((_, index) =>
+          TabsPanel(h)
+            .key(String(index))
+            .attr("value", String(index))
+            .class("p-3 [&>:first-child]:mt-0 [&>:last-child]:mb-0")
+            // Only the active tab's page content is drawn.
+            .children(
+              model.value === String(index) ? slots[`panel${index}`] : null,
+            ),
+        ),
+      );
   },
 });

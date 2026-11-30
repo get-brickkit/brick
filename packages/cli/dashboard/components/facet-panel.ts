@@ -11,7 +11,7 @@ import { hasFilters, type LogFilters } from "../filters";
 import { formatCount } from "../format";
 import { LogFiltersSchema } from "../history";
 import { HistoryFacetsCodec } from "../schema";
-import { Button, icon } from "../ui";
+import { Button, Checkbox, icon } from "../ui";
 import type { FacetValue, Outcome } from "../../src/dashboard-protocol";
 
 const OUTCOMES: { value: Outcome; label: string }[] = [
@@ -158,15 +158,9 @@ const Choice = (
       "flex min-h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-sm hover:bg-muted/60",
     )
     .children(
-      h.button
-        .attr("type", "button")
-        .attr("role", "checkbox")
-        .attr("aria-checked", options.checked ? "true" : "false")
-        .on("click", options.onToggle)
-        .class(
-          "relative flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-checked:border-primary aria-checked:bg-primary aria-checked:text-primary-foreground dark:bg-input/30 dark:aria-checked:bg-primary",
-        )
-        .children(options.checked ? icon(h, Check, "size-3.5") : null),
+      Checkbox(h, icon(h, Check, "size-3.5"))
+        .prop("checked", options.checked)
+        .on("checkedchange", () => options.onToggle),
       h.span
         .class(
           "min-w-0 flex-1 truncate",

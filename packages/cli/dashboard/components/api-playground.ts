@@ -11,7 +11,7 @@ import { Command, Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
 import { DashboardApi, ProxyRequest, ProxyResponse } from "../api";
-import { Button, Input, Panel } from "../ui";
+import { Button, Input, Panel, Select, Textarea } from "../ui";
 import { statusColor } from "./api-detail";
 import { CODE_LANGUAGES, codeSample } from "./api-codegen";
 import {
@@ -220,24 +220,22 @@ export const ApiPlaygroundNoDeps = Html.component({
       h.div.class("border-b px-4 py-3 text-sm font-medium").children("Try it"),
       h.div.class("flex flex-col gap-3 p-4").children(
         operation.servers.length > 1
-          ? h.label.class(label).children(
+          ? h.div.class(label).children(
               h.span.class("text-muted-foreground").children("Server"),
-              h.select
-                .class(
-                  "h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
-                )
-                .value(String(model.server))
-                .on("change", ({ value }) =>
-                  ApiPlaygroundMessage.UpdatedServer({ server: Number(value) }),
-                )
-                .children(
-                  operation.servers.map((server, index) =>
-                    h.option
-                      .key(String(index))
-                      .attr("value", String(index))
-                      .children(server.url),
-                  ),
-                ),
+              Select(h, {
+                label: "Server",
+                value: String(model.server),
+                items: operation.servers.map((server, index) => ({
+                  value: String(index),
+                  label: server.url,
+                })),
+                onChange: (value) =>
+                  value === null
+                    ? undefined
+                    : ApiPlaygroundMessage.UpdatedServer({
+                        server: Number(value),
+                      }),
+              }),
             )
           : null,
         operation.parameters.map((parameter) =>
@@ -272,36 +270,30 @@ export const ApiPlaygroundNoDeps = Html.component({
           ? null
           : h.div.class("flex flex-col gap-3").children(
               operation.requestBody.content.length > 1
-                ? h.label.class(label).children(
+                ? h.div.class(label).children(
                     h.span
                       .class("text-muted-foreground")
                       .children("Content type"),
-                    h.select
-                      .class(
-                        "h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
-                      )
-                      .value(model.contentType)
-                      .on("change", ({ value }) =>
-                        ApiPlaygroundMessage.UpdatedContentType({
-                          contentType: value,
-                        }),
-                      )
-                      .children(
-                        operation.requestBody.content.map((media) =>
-                          h.option
-                            .key(media.contentType)
-                            .attr("value", media.contentType)
-                            .children(media.contentType),
-                        ),
-                      ),
+                    Select(h, {
+                      label: "Content type",
+                      value: model.contentType,
+                      items: operation.requestBody.content.map((media) => ({
+                        value: media.contentType,
+                        label: media.contentType,
+                      })),
+                      onChange: (contentType) =>
+                        contentType === null
+                          ? undefined
+                          : ApiPlaygroundMessage.UpdatedContentType({
+                              contentType,
+                            }),
+                    }),
                   )
                 : null,
               h.label.class(label).children(
                 h.span.class("text-muted-foreground").children("Body"),
-                h.textarea
-                  .class(
-                    "min-h-32 w-full rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-xs leading-[18px] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
-                  )
+                Textarea(h)
+                  .class("min-h-32 font-mono text-xs leading-[18px]")
                   .attr("rows", "8")
                   .attr("spellcheck", "false")
                   .value(model.body)
@@ -323,25 +315,25 @@ export const ApiPlaygroundNoDeps = Html.component({
             .children(`${request.method} ${request.url}`),
         ),
         h.div.class("flex flex-col gap-1").children(
-          h.label.class("flex items-center gap-2 text-xs").children(
-            h.span.class("text-muted-foreground").children("Example request"),
-            h.select
-              .class(
-                "ml-auto h-7 rounded-lg border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
-              )
-              .attr("aria-label", "Code language")
-              .value(model.language)
-              .on("change", ({ value }) =>
-                ApiPlaygroundMessage.UpdatedLanguage({ language: value }),
-              )
-              .children(
-                CODE_LANGUAGES.map((language) =>
-                  h.option
-                    .key(language.id)
-                    .attr("value", language.id)
-                    .children(language.label),
-                ),
-              ),
+          h.div.class("flex items-center gap-2 text-xs").children(
+            h.span
+              .class("text-muted-foreground whitespace-nowrap")
+              .children("Example request"),
+            h.div.class("ml-auto").children(
+              Select(h, {
+                label: "Code language",
+                value: model.language,
+                size: "sm",
+                items: CODE_LANGUAGES.map((language) => ({
+                  value: language.id,
+                  label: language.label,
+                })),
+                onChange: (language) =>
+                  language === null
+                    ? undefined
+                    : ApiPlaygroundMessage.UpdatedLanguage({ language }),
+              }),
+            ),
           ),
           CodeBlock(h, codeSample(model.language, request)),
         ),

@@ -7,7 +7,6 @@
  */
 import { Command, Component, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { ToggleGroup } from "@effect/ui-kit";
 import { Clock, Effect, Schema, Stream } from "effect";
 import { Pause, Play, Search, X } from "lucide";
 import type { TraceSummary } from "../../src/dashboard-protocol";
@@ -25,7 +24,16 @@ import {
   type LogLevel,
   type LogSince,
 } from "../logs";
-import { Button, Empty, icon, Input, PageHeader, Panel } from "../ui";
+import {
+  Button,
+  Empty,
+  icon,
+  Input,
+  PageHeader,
+  Panel,
+  Toggle,
+  ToggleGroup,
+} from "../ui";
 
 /** The newest lines kept to search through. */
 const LIMIT = 2000;
@@ -93,9 +101,6 @@ const linesOf = (traces: TraceSummary[]) => {
   }
   return lastLines;
 };
-
-const TOGGLE =
-  "group/toggle inline-flex h-8 min-w-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-input bg-transparent px-2.5 text-sm font-medium whitespace-nowrap transition-all outline-none hover:bg-muted hover:text-foreground focus:z-10 focus-visible:z-10 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-pressed:bg-muted";
 
 const LogsViewDef = Html.component({
   name: "LogsView",
@@ -264,38 +269,27 @@ export const LogsView = LogsViewDef.make({
           items: LOG_SINCE.map(({ value, label }) => ({ value, label })),
           onPick: (since) => LogsViewMessage.PickedSince({ since }),
         }),
-        ToggleGroup(h, {
-          key: "levels",
-          props: {
-            multiple: true,
-            value: [...model.levels],
-            items: LOG_LEVELS.map((value) => ({ value })),
-          },
-          onEmit: ({ value }) =>
-            LogsViewMessage.ToggledLevels({ levels: value }),
-          view: (toggleGroup) =>
-            toggleGroup
-              .root(
-                h.div
-                  .attr("aria-label", "Levels")
-                  .class("flex w-fit flex-row items-center gap-2 rounded-lg"),
-              )
-              .children(
-                LOG_LEVELS.map((level: LogLevel) =>
-                  toggleGroup
-                    .item({
-                      element: h.button.key(level).class(TOGGLE),
-                      value: level,
-                    })
-                    .children(
-                      h.span.class("capitalize").children(level),
-                      h.span
-                        .class("text-xs text-muted-foreground tabular-nums")
-                        .children(formatCount(counts[level])),
-                    ),
+        ToggleGroup(h)
+          .key("levels")
+          .attr("multiple", "")
+          .attr("aria-label", "Levels")
+          .prop("value", [...model.levels])
+          .class("flex w-fit flex-row items-center gap-2 rounded-lg")
+          .on("valuechange", ({ value }) =>
+            LogsViewMessage.ToggledLevels({ levels: [...value] }),
+          )
+          .children(
+            LOG_LEVELS.map((level: LogLevel) =>
+              Toggle(h, level)
+                .key(level)
+                .children(
+                  h.span.class("capitalize").children(level),
+                  h.span
+                    .class("text-xs text-muted-foreground tabular-nums")
+                    .children(formatCount(counts[level])),
                 ),
-              ),
-        }),
+            ),
+          ),
       ),
       h.p
         .class("-mt-2 text-xs text-muted-foreground")

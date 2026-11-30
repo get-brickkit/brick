@@ -18,7 +18,7 @@ import {
   type ApiSelection,
 } from "../api-operations";
 import { OpenApiDocuments } from "../queries/OpenApiDocuments";
-import { Empty, Input, icon } from "../ui";
+import { Empty, Input, ScrollArea, icon } from "../ui";
 import {
   METHOD_COLOR,
   OperationHeader,
@@ -232,9 +232,13 @@ export const ApiReferenceNoDeps = ApiReferenceDef.make({
         // One sidebar: beside the operation on wide screens, in a fold above it on narrow ones.
         h.aside
           .class(
-            "sticky top-14 hidden h-[calc(100svh-3.5rem)] w-72 shrink-0 overflow-y-auto border-r p-3 lg:block",
+            "sticky top-14 hidden h-[calc(100svh-3.5rem)] w-72 shrink-0 border-r lg:block",
           )
-          .children(sidebar),
+          .children(
+            ScrollArea(h, { class: "h-full" }).children(
+              h.div.class("p-3").children(sidebar),
+            ),
+          ),
         h.div.class("min-w-0 flex-1").children(
           h.details
             .class("border-b p-3 lg:hidden")

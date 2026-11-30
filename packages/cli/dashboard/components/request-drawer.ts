@@ -27,10 +27,24 @@ import { logsOfTrace } from "../logs";
 import { HistoryTrace } from "../queries/HistoryTrace";
 import { requestReport } from "../request-report";
 import { HistoryTraceCodec, TraceSummaryCodec } from "../schema";
-import { Badge, Button, icon, type ButtonSize } from "../ui";
+import {
+  Badge,
+  Button,
+  TABS_TAB_BUTTON,
+  ScrollArea,
+  Tabs,
+  TabsList,
+  TabsPanel,
+  TabsTab,
+  icon,
+  type ButtonSize,
+} from "../ui";
 import { LogLevelLabel } from "./log-level";
 import { routeLabel } from "./route-label";
 import { Waterfall } from "./waterfall";
+
+/** The built-in tab's value: an extension's tab ids are its own words, and this one cannot collide with a tab id that is a word. */
+const DETAILS_TAB = "details tab";
 
 export const RequestDrawerMessage = UiSchema.TaggedEnum({
   ClickedTab: { tabId: Schema.NullOr(Schema.String) },
@@ -518,6 +532,24 @@ export const RequestDrawerNoDeps = RequestDrawerDef.make({
               : h.div("Loading request"),
           );
 
+    const content = tab
+      ? ([
+          mountExtension(
+            h,
+            `drawer tab "${tab.id}"`,
+            tab.component,
+            `drawer-tab-${tab.id}`,
+            {
+              route: { view: "requests", path: [], traceId },
+              theme,
+              production,
+              selectedRequestId: traceId,
+              ...(trace ? { request: trace } : {}),
+            },
+          ),
+        ] as const)
+      : ([details, logSection, waterfall] as const);
+
     return h.aside
       .attr("aria-label", "Request details")
       .class("flex flex-col border bg-card", className)
@@ -543,49 +575,40 @@ export const RequestDrawerNoDeps = RequestDrawerDef.make({
             .children(icon(h, X)),
         ),
         tabs.length > 0
-          ? h.div
-              .attr("role", "tablist")
-              .class("flex gap-1 border-b px-2")
-              .children(
-                [{ id: null, label: "Details" }, ...tabs].map((item) =>
-                  h.button
-                    .key(item.id ?? "")
-                    .attr("type", "button")
-                    .attr("role", "tab")
-                    .attr(
-                      "aria-selected",
-                      item.id === (tab?.id ?? null) ? "true" : "false",
-                    )
-                    .on(
-                      "click",
-                      RequestDrawerMessage.ClickedTab({ tabId: item.id }),
-                    )
-                    .class(
-                      "-mb-px border-b-2 border-transparent px-2 py-2 text-xs font-medium text-muted-foreground hover:text-foreground aria-selected:border-foreground aria-selected:text-foreground",
-                    )
-                    .children(item.label),
-                ),
+          ? Tabs(h)
+              .class("flex min-h-0 flex-1 flex-col")
+              .prop("value", tab?.id ?? DETAILS_TAB)
+              .on("valuechange", ({ value }) =>
+                value === null
+                  ? undefined
+                  : RequestDrawerMessage.ClickedTab({
+                      tabId: value === DETAILS_TAB ? null : value,
+                    }),
               )
-          : null,
-        tab
-          ? h.div.class("min-h-0 flex-1 overflow-auto p-3").children(
-              mountExtension(
-                h,
-                `drawer tab "${tab.id}"`,
-                tab.component,
-                `drawer-tab-${tab.id}`,
-                {
-                  route: { view: "requests", path: [], traceId },
-                  theme,
-                  production,
-                  selectedRequestId: traceId,
-                  ...(trace ? { request: trace } : {}),
-                },
-              ),
-            )
-          : h.div
-              .class("min-h-0 flex-1 overflow-auto")
-              .children(details, logSection, waterfall),
+              .children(
+                TabsList(h).children(
+                  [{ id: DETAILS_TAB, label: "Details" }, ...tabs].map((item) =>
+                    TabsTab(h)
+                      .key(item.id)
+                      .attr("value", item.id)
+                      .children(
+                        h.button
+                          .attr("type", "button")
+                          .class(TABS_TAB_BUTTON)
+                          .children(item.label),
+                      ),
+                  ),
+                ),
+                TabsPanel(h)
+                  .attr("value", tab?.id ?? DETAILS_TAB)
+                  .class("flex min-h-0 flex-1 flex-col")
+                  .children(
+                    ScrollArea(h, { class: "min-h-0 flex-1" }).children(
+                      h.div.class(tab ? "p-3" : "").children(...content),
+                    ),
+                  ),
+              )
+          : ScrollArea(h, { class: "min-h-0 flex-1" }).children(...content),
       );
   },
 });

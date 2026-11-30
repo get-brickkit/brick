@@ -546,9 +546,12 @@ describe("a page drawn by Effect UI", () => {
       { Note },
     );
     expect(html).toContain("Careful");
-    expect(html).toContain('role="tablist"');
+    // UI SDK's tabs: the list, a tab per label, and a panel per tab.
+    expect(html).toContain("<ui-tabs-list");
+    expect(html.match(/<ui-tabs-tab /g)?.length).toBe(2);
+    expect(html.match(/<ui-tabs-panel /g)?.length).toBe(2);
     expect(html).toContain("first");
-    // Only the active tab's panel is drawn.
+    // Only the active tab's content is drawn.
     expect(html).not.toContain("second");
     expect(html).toContain('class="note"');
     expect(html).toContain("custom");

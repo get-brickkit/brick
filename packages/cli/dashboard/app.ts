@@ -44,10 +44,16 @@ import { AppRoute, pathOf, viewHref, viewOf } from "./routes";
 import {
   Badge,
   Button,
+  Drawer,
+  DrawerBackdrop,
+  DrawerContent,
   Empty,
   Kbd,
   Separator,
+  ToastRegion,
+  Tooltip,
   icon,
+  toast,
   type IconNode,
 } from "./ui";
 import { ApisView } from "./views/apis";
@@ -169,6 +175,10 @@ export class RestartApp extends Command.Service<RestartApp>()(
       const api = yield* DashboardApi;
       return () =>
         api.restart.pipe(
+          Effect.tap(() => Effect.sync(() => toast("Restarting the app"))),
+          Effect.tapError(() =>
+            Effect.sync(() => toast.error("Could not restart the app")),
+          ),
           Effect.match({
             onSuccess: () => ShellMessage.CompletedRestart(),
             onFailure: () => ShellMessage.CompletedRestart(),
@@ -360,87 +370,83 @@ const ShellDef = Html.component({
     const sidebarVisible = model.desktop || model.overlay;
     const expanded = model.desktop ? model.expanded : true;
 
-    const sidebar = !sidebarVisible
-      ? null
-      : h.nav
-          .attr("aria-label", "Dashboard")
-          .attr("data-expanded", String(expanded))
+    // On a wide screen the sidebar is part of the layout; on a narrow one it is
+    // a UI SDK drawer from the start edge (focus, Escape, outside press, backdrop).
+    const navigation = h.nav
+      .attr("aria-label", "Dashboard")
+      .attr("data-expanded", String(expanded))
+      .class(
+        "flex flex-col gap-1 overflow-hidden bg-background p-2",
+        model.desktop
+          ? "sticky top-0 h-screen shrink-0 border-r transition-[width] duration-200"
+          : "h-full w-full",
+        model.desktop ? (expanded ? "w-52" : "w-12") : "",
+      )
+      .children(
+        h.div
           .class(
-            "flex shrink-0 flex-col gap-1 overflow-hidden border-r bg-background p-2 transition-[width] duration-200",
-            model.desktop
-              ? "sticky top-0 h-screen"
-              : "fixed inset-y-0 left-0 z-50 h-screen shadow-xl",
-            expanded ? "w-52" : "w-12",
+            "mb-2 flex h-8 items-center gap-2 px-1.5 whitespace-nowrap [&_svg]:size-[18px] [&_svg]:shrink-0",
           )
           .children(
-            h.div
-              .class(
-                "mb-2 flex h-8 items-center gap-2 px-1.5 whitespace-nowrap [&_svg]:size-[18px] [&_svg]:shrink-0",
-              )
-              .children(
-                icon(h, Blocks),
-                expanded
-                  ? h.span
-                      .class("font-semibold")
-                      .children(production ? "Brick" : "Brick dev")
-                  : null,
-              ),
-            Slot(h, "sidebar.header", { ...context, expanded }),
-            visibleNav.map((item, index, all) => {
-              const showCount =
-                item.view === "errors" && state.failures.length > 0;
-              // An extension's section starts with its heading.
-              const heading =
-                item.section !== undefined &&
-                item.section !== all[index - 1]?.section
-                  ? expanded
-                    ? h.div
-                        .class(
-                          "mt-3 mb-1 truncate px-2 text-xs font-medium text-muted-foreground",
-                        )
-                        .children(item.section)
-                    : Separator(h).class("my-2")
-                  : null;
-              const link = h.a
-                .attr("href", item.href)
-                .attr("aria-label", item.label)
-                .attr("title", expanded ? "" : item.label)
-                .attr(
-                  "aria-current",
-                  item.key === current?.key ? "page" : "false",
-                )
-                .on("click", ShellMessage.ClickedSidebarLink())
-                .class(
-                  "relative flex h-8 items-center gap-2 rounded-lg text-sm font-medium whitespace-nowrap text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=page]:bg-muted aria-[current=page]:text-foreground aria-[current=page]:[&_svg]:text-ring [&_svg]:size-4 [&_svg]:shrink-0",
-                  expanded ? "px-2" : "w-8 justify-center",
-                )
-                .children(
-                  item.icon ? icon(h, item.icon) : null,
-                  expanded
-                    ? h.span.class("flex-1 truncate").children(item.label)
-                    : null,
-                  expanded && showCount
-                    ? Badge(
-                        h,
-                        hasNewErrors ? "destructive" : "outline",
-                      ).children(String(state.failures.length))
-                    : null,
-                  !expanded && item.view === "errors" && hasNewErrors
-                    ? h.span.class(
-                        "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-destructive",
-                      )
-                    : null,
-                );
-              const external = item.external
-                ? link.attr("target", "_blank").attr("rel", "noreferrer")
-                : link;
-              return h.div.key(item.key).children(heading, external);
-            }),
-            h.div
-              .class("mt-auto")
-              .children(Slot(h, "sidebar.footer", { ...context, expanded })),
-            // The rail: click the sidebar's edge to open or close it.
-            h.button
+            icon(h, Blocks),
+            expanded
+              ? h.span
+                  .class("font-semibold")
+                  .children(production ? "Brick" : "Brick dev")
+              : null,
+          ),
+        Slot(h, "sidebar.header", { ...context, expanded }),
+        visibleNav.map((item, index, all) => {
+          const showCount = item.view === "errors" && state.failures.length > 0;
+          // An extension's section starts with its heading.
+          const heading =
+            item.section !== undefined &&
+            item.section !== all[index - 1]?.section
+              ? expanded
+                ? h.div
+                    .class(
+                      "mt-3 mb-1 truncate px-2 text-xs font-medium text-muted-foreground",
+                    )
+                    .children(item.section)
+                : Separator(h).class("my-2")
+              : null;
+          const link = h.a
+            .attr("href", item.href)
+            .attr("aria-label", item.label)
+            .attr("title", expanded ? "" : item.label)
+            .attr("aria-current", item.key === current?.key ? "page" : "false")
+            .on("click", ShellMessage.ClickedSidebarLink())
+            .class(
+              "relative flex h-8 items-center gap-2 rounded-lg text-sm font-medium whitespace-nowrap text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=page]:bg-muted aria-[current=page]:text-foreground aria-[current=page]:[&_svg]:text-ring [&_svg]:size-4 [&_svg]:shrink-0",
+              expanded ? "px-2" : "w-8 justify-center",
+            )
+            .children(
+              item.icon ? icon(h, item.icon) : null,
+              expanded
+                ? h.span.class("flex-1 truncate").children(item.label)
+                : null,
+              expanded && showCount
+                ? Badge(h, hasNewErrors ? "destructive" : "outline").children(
+                    String(state.failures.length),
+                  )
+                : null,
+              !expanded && item.view === "errors" && hasNewErrors
+                ? h.span.class(
+                    "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-destructive",
+                  )
+                : null,
+            );
+          const external = item.external
+            ? link.attr("target", "_blank").attr("rel", "noreferrer")
+            : link;
+          return h.div.key(item.key).children(heading, external);
+        }),
+        h.div
+          .class("mt-auto")
+          .children(Slot(h, "sidebar.footer", { ...context, expanded })),
+        // The rail: click the sidebar's edge to open or close it.
+        model.desktop
+          ? h.button
               .attr("type", "button")
               .attr("aria-label", "Toggle sidebar")
               .attr("tabindex", "-1")
@@ -449,7 +455,21 @@ const ShellDef = Html.component({
               .class(
                 "absolute inset-y-0 right-0 z-10 w-2 after:absolute after:inset-y-0 after:right-0 after:w-px after:transition-colors hover:after:bg-ring",
                 expanded ? "cursor-w-resize" : "cursor-e-resize",
-              ),
+              )
+          : null,
+      );
+    const sidebar = model.desktop
+      ? navigation
+      : Drawer(h)
+          .key("sidebar-drawer")
+          .attr("side", "start")
+          .prop("open", model.overlay)
+          .on("openchange", ({ value }) =>
+            value ? undefined : ShellMessage.ClickedSidebarBackdrop(),
+          )
+          .children(
+            DrawerBackdrop(h),
+            DrawerContent(h).class("w-52 shadow-xl").children(navigation),
           );
 
     const themeIcon =
@@ -460,15 +480,19 @@ const ShellDef = Html.component({
       )
       .children(
         h.div.class("flex items-center gap-2").children(
-          Button(h, { variant: "ghost", size: "icon" })
-            .attr("aria-label", "Toggle sidebar")
-            .attr("title", "Toggle sidebar (⌘B)")
-            .attr(
-              "aria-expanded",
-              sidebarVisible && expanded ? "true" : "false",
-            )
-            .on("click", ShellMessage.ClickedSidebar())
-            .children(icon(h, PanelLeft)),
+          Tooltip(
+            h,
+            "Toggle sidebar (⌘B)",
+            Button(h, { variant: "ghost", size: "icon" })
+              .attr("aria-label", "Toggle sidebar")
+              .attr(
+                "aria-expanded",
+                sidebarVisible && expanded ? "true" : "false",
+              )
+              .on("click", ShellMessage.ClickedSidebar())
+              .children(icon(h, PanelLeft)),
+            { side: "bottom" },
+          ),
           Separator(h, "vertical").class("mr-1 h-4 self-center"),
           h.div
             .class(
@@ -519,11 +543,15 @@ const ShellDef = Html.component({
                   )
                 : null,
             ),
-          Button(h, { variant: "outline", size: "icon" })
-            .attr("aria-label", `Theme: ${model.theme}`)
-            .attr("title", `Theme: ${model.theme}`)
-            .on("click", ShellMessage.ClickedTheme())
-            .children(icon(h, themeIcon)),
+          Tooltip(
+            h,
+            `Theme: ${model.theme}`,
+            Button(h, { variant: "outline", size: "icon" })
+              .attr("aria-label", `Theme: ${model.theme}`)
+              .on("click", ShellMessage.ClickedTheme())
+              .children(icon(h, themeIcon)),
+            { side: "bottom" },
+          ),
           state.canRestart
             ? Button(h, { variant: "outline" })
                 .on("click", ShellMessage.ClickedRestart())
@@ -608,18 +636,12 @@ const ShellDef = Html.component({
           : null,
       );
 
-    const content = h.div
-      .class("flex min-h-screen")
-      .children(
-        sidebar,
-        !model.desktop && model.overlay
-          ? h.div
-              .attr("aria-hidden", "true")
-              .on("click", ShellMessage.ClickedSidebarBackdrop())
-              .class("fixed inset-0 z-40 bg-background/60 backdrop-blur-sm")
-          : null,
-        h.div.class("flex min-w-0 flex-1 flex-col").children(topbar, main),
-      );
+    const content = h.div.class("flex min-h-screen").children(
+      sidebar,
+      h.div.class("flex min-w-0 flex-1 flex-col").children(topbar, main),
+      // Where `toast(...)` appears, for the shell and for extensions.
+      ToastRegion(h).attr("side", "bottom").attr("align", "end"),
+    );
     return content;
   },
 });
