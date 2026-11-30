@@ -1,6 +1,7 @@
 /*
- * Routes and services of the running app, from the architecture the app
- * reported. Counts cover the recent requests kept in memory.
+ * The service graph and the routes, sockets and events of the running app,
+ * from the architecture the app reported. Counts cover the recent requests
+ * kept in memory.
  */
 import { Html } from "@effect/ui/html";
 import { Schema } from "effect";
