@@ -56,6 +56,8 @@ interface Connection {
   rooms: Set<string>;
   /** The topics the client joined, which it may leave. */
   requested: Set<string>;
+  /** Emits that arrive for a replay room while its history is read; sent after it. */
+  joining: Map<string, (SocketBrokerMessage & { type: "emit" })[]>;
 }
 
 interface SocketData {
@@ -107,6 +109,13 @@ function tokenRequest(request: Request): {
     request: new Request(request.url, { method: request.method, headers }),
   };
 }
+
+/** Whether broker sequence `a` is after `b`; both are `<number>-<number>`. */
+const seqAfter = (a: string, b: string) => {
+  const [a0, a1] = a.split("-").map(Number) as [number, number];
+  const [b0, b1] = b.split("-").map(Number) as [number, number];
+  return a0 > b0 || (a0 === b0 && a1 > b1);
+};
 
 /** What `app.listen` serves sockets with: a check and an upgrade for the `fetch` handler, and the `websocket` handler. */
 export interface SocketMount {
@@ -304,6 +313,8 @@ function mountSocket(
   const deliver = (message: SocketBrokerMessage) => {
     if (message.type === "emit") {
       getServer()?.publish(message.topic, frameOf(message));
+      for (const connection of holders.get(message.topic)?.connections ?? [])
+        connection.joining.get(message.topic)?.push(message);
       return;
     }
     for (const connection of holders.get(message.topic)?.connections ?? []) {
@@ -339,33 +350,49 @@ function mountSocket(
     const replay = definition.replay;
     let seq: string | undefined;
     if (ok && !connection.rooms.has(topic)) {
+      // The socket is not subscribed yet, so what is emitted from here on is kept for after the history.
+      if (replay) connection.joining.set(topic, []);
       const entered = enter(connection, topic, !replay);
       connection.requested.add(topic);
-      await entered;
-      if (replay && connection.rooms.has(topic)) {
-        // Held in this process before reading history, so later emits are either in it or arrive live.
-        // A since not signed for this room gets no history, only $gap.
-        const start =
-          since === undefined
-            ? await broker.head!(topic)
-            : verify(topic, since);
-        const missed =
-          start === undefined
-            ? undefined
-            : await broker.history!(topic, start, replay);
-        const restart = missed ? undefined : await broker.head!(topic);
-        if (!isOpen()) return;
-        if (connection.rooms.has(topic)) {
-          connection.ws.subscribe(topic);
-          if (since === undefined) seq = sign(topic, start!);
-          for (const message of missed ?? [])
-            if (message.type === "emit") connection.ws.send(frameOf(message));
-          if (restart !== undefined)
-            control(connection.ws, SOCKET_CONTROL.gap, {
-              room: name,
-              seq: sign(topic, restart),
-            });
+      try {
+        await entered;
+        if (replay && connection.rooms.has(topic)) {
+          // Held in this process before reading history, so later emits are in it, kept for after it, or arrive live.
+          // A since not signed for this room gets no history, only $gap.
+          const start =
+            since === undefined
+              ? await broker.head!(topic)
+              : verify(topic, since);
+          const missed =
+            start === undefined
+              ? undefined
+              : await broker.history!(topic, start, replay);
+          const restart = missed ? undefined : await broker.head!(topic);
+          if (!isOpen()) return;
+          if (connection.rooms.has(topic)) {
+            connection.ws.subscribe(topic);
+            if (since === undefined) seq = sign(topic, start!);
+            for (const message of missed ?? [])
+              if (message.type === "emit") connection.ws.send(frameOf(message));
+            if (restart !== undefined)
+              control(connection.ws, SOCKET_CONTROL.gap, {
+                room: name,
+                seq: sign(topic, restart),
+              });
+            // Emits published after the history was read, which the subscription would have missed.
+            const last =
+              restart ??
+              missed!
+                .flatMap((m) => (m.type === "emit" && m.seq ? [m.seq] : []))
+                .at(-1) ??
+              start!;
+            for (const message of connection.joining.get(topic) ?? [])
+              if (seqAfter(message.seq!, last))
+                connection.ws.send(frameOf(message));
+          }
         }
+      } finally {
+        connection.joining.delete(topic);
       }
     }
     // A kick while joining wins.
@@ -445,6 +472,7 @@ function mountSocket(
         closed: false,
         rooms: new Set(),
         requested: new Set(),
+        joining: new Map(),
       };
       ws.data.connection = connection;
       try {

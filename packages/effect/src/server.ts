@@ -642,11 +642,12 @@ export function brick(options: BrickOptions): BrickApp {
     start: plugged.start,
     listen(port) {
       const ready = plugins.lifecycles.length ? plugged.start() : undefined;
+      void server?.stop(true);
       server = Bun.serve({
         port,
         fetch: async (request, bun) => {
-          if (sockets?.matches(request)) return sockets.upgrade(request, bun);
           await ready;
+          if (sockets?.matches(request)) return sockets.upgrade(request, bun);
           return fetch(request);
         },
         websocket: sockets?.websocket ?? { message() {} },
@@ -658,7 +659,14 @@ export function brick(options: BrickOptions): BrickApp {
       if (ready)
         ready.then(startEvents, (error) => {
           console.error("[Brick] A plugin failed to start:", error);
-          void server?.stop(true);
+          app
+            .stop()
+            .catch((stopError) =>
+              console.error(
+                "[Brick] Stopping after a failed start failed:",
+                stopError,
+              ),
+            );
         });
       else startEvents();
       return server;
@@ -667,8 +675,11 @@ export function brick(options: BrickOptions): BrickApp {
       await server?.stop(true);
       server = undefined;
       try {
-        await sockets?.dispose();
-        await plugged.stop();
+        try {
+          await sockets?.dispose();
+        } finally {
+          await plugged.stop();
+        }
       } finally {
         try {
           await appEvents?.stop();
@@ -683,6 +694,7 @@ export function brick(options: BrickOptions): BrickApp {
       return server;
     },
     async serve({ port }) {
+      await plugged.start();
       app.listen(port);
       return app;
     },

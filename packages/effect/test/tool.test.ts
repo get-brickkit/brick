@@ -123,6 +123,25 @@ describe("tools", () => {
     expect(service.listTools()).toContain(publicTool);
   });
 
+  it("gives an identified input schema a top-level object type", () => {
+    const Input = Schema.Struct({ name: Schema.String }).annotate({
+      identifier: "GreetInput",
+    });
+    const registry = createMcpRegistry({
+      tools: [
+        defineTool({
+          name: "greet",
+          input: Input,
+          execute: ({ input }) => Effect.succeed(input.name),
+        }),
+      ],
+    });
+    expect(registry.listTools()[0]?.inputSchema).toMatchObject({
+      type: "object",
+      properties: { name: { type: "string" } },
+    });
+  });
+
   it("supports standalone tools, late definitions and detects duplicate names", async () => {
     const { service, registry } = setup();
     const standalone = defineTool({
