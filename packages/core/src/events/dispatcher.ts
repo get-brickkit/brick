@@ -1,4 +1,5 @@
 import { and, asc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
+import { Clock, Duration, Effect, Fiber, Schedule, Semaphore } from "effect";
 import {
   deliveryOf,
   OUTBOX_STATUSES,
@@ -30,6 +31,26 @@ function resolveDispatchOptions(
 export type OutboxCounts = Record<OutboxStatus, number>;
 
 const PURGE_INTERVAL_MS = 60_000;
+
+// Effect's own clock keeps the process alive while it sleeps; the poll must not.
+const pollClock: Clock.Clock = Object.assign(
+  Object.create(Effect.runSync(Clock.clockWith(Effect.succeed))),
+  {
+    sleep: (duration: Duration.Duration) =>
+      Effect.callback<void>((resume) => {
+        const handle = setTimeout(
+          () => resume(Effect.void),
+          Duration.toMillis(duration),
+        );
+        handle.unref?.();
+        return Effect.sync(() => clearTimeout(handle));
+      }),
+  },
+);
+
+/** Runs a Promise, or thunk that may throw, keeping the thrown value as the Effect's error. */
+const tryRun = <A>(run: () => PromiseLike<A> | A) =>
+  Effect.tryPromise({ try: async () => run(), catch: (error) => error });
 
 /** Listeners whose `retry` threw, logged once each. */
 const brokenRetry = new WeakSet<Deliverable>();
@@ -81,9 +102,9 @@ export function backoffMs(attempt: number, maxBackoffMs: number): number {
 export class Dispatcher {
   private readonly engine: "sqlite" | "postgres";
   private readonly options: Required<DispatchOptions>;
-  private readonly inFlight = new Set<Promise<void>>();
-  private timer?: ReturnType<typeof setInterval>;
-  private tickQueue?: Promise<number>;
+  private readonly inFlight = new Set<Fiber.Fiber<void>>();
+  private readonly turn = Semaphore.makeUnsafe(1);
+  private worker?: Fiber.Fiber<number>;
   private lastPurge = 0;
 
   constructor(
@@ -98,33 +119,42 @@ export class Dispatcher {
 
   /** Start looking for due deliveries on a timer. Does nothing if it already is. */
   start(): void {
-    if (this.timer || !this.options.timer) return;
-    this.timer = setInterval(() => void this.tick(), this.options.intervalMs);
-    this.timer.unref?.();
-    void this.tick();
+    if (this.worker || !this.options.timer) return;
+    this.worker = Effect.runFork(
+      this.tick().pipe(
+        Effect.repeat(Schedule.fixed(this.options.intervalMs)),
+        Effect.provideService(Clock.Clock, pollClock),
+      ),
+    );
   }
 
   /** Stop the timer and wait for the deliveries that are running to finish. */
   async stop(): Promise<void> {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
-    await this.tickQueue;
-    await Promise.allSettled(this.inFlight);
+    const worker = this.worker;
+    this.worker = undefined;
+    await Effect.runPromise(
+      Effect.gen({ self: this }, function* () {
+        if (worker) yield* Fiber.interrupt(worker);
+        yield* this.turn.withPermits(1)(Effect.void);
+        yield* this.settled();
+      }),
+    );
   }
 
   /** Look for work soon, without waiting for the timer. Safe to call often. */
   notify(): void {
-    if (!this.timer) return;
-    setTimeout(() => void this.tick(), 0).unref?.();
+    if (!this.worker) return;
+    setTimeout(() => void Effect.runPromise(this.tick()), 0).unref?.();
   }
 
-  /** Claim what is due and run it, once. @returns How many deliveries it started. */
-  private tick(): Promise<number> {
-    this.tickQueue = (this.tickQueue ?? Promise.resolve(0)).then(
-      () => this.claimAndRun(),
-      () => this.claimAndRun(),
-    );
-    return this.tickQueue;
+  /** Claim what is due and run it, once, after the ticks before it. @returns How many deliveries it started. */
+  private tick(): Effect.Effect<number> {
+    // Uninterruptible: stopping must not abandon rows that are claimed but not yet started.
+    return this.turn.withPermits(1)(Effect.uninterruptible(this.claimAndRun()));
+  }
+
+  private settled(): Effect.Effect<unknown> {
+    return Fiber.awaitAll([...this.inFlight]);
   }
 
   /**
@@ -133,14 +163,18 @@ export class Dispatcher {
    *
    * @returns How many deliveries it ran.
    */
-  async drain(): Promise<number> {
-    let total = 0;
-    for (;;) {
-      const started = await this.tick();
-      await Promise.allSettled(this.inFlight);
-      if (started === 0) return total;
-      total += started;
-    }
+  drain(): Promise<number> {
+    return Effect.runPromise(
+      Effect.gen({ self: this }, function* () {
+        let total = 0;
+        for (;;) {
+          const started = yield* this.tick();
+          yield* this.settled();
+          if (started === 0) return total;
+          total += started;
+        }
+      }),
+    );
   }
 
   async counts(): Promise<OutboxCounts> {
@@ -177,23 +211,26 @@ export class Dispatcher {
     return rows.length;
   }
 
-  private async claimAndRun(): Promise<number> {
-    try {
+  private claimAndRun(): Effect.Effect<number> {
+    return Effect.gen({ self: this }, function* () {
       const room = this.options.batchSize - this.inFlight.size;
       if (room <= 0) return 0;
-      const rows = await this.claim(room);
+      const rows = yield* tryRun(() => this.claim(room));
       for (const row of rows) {
-        const run = this.deliver(row).finally(() => {
-          this.inFlight.delete(run);
-        });
+        const run = Effect.runFork(this.deliver(row));
         this.inFlight.add(run);
+        run.addObserver(() => this.inFlight.delete(run));
       }
-      await this.purgeDelivered();
+      yield* tryRun(() => this.purgeDelivered());
       return rows.length;
-    } catch (error) {
-      this.logError(error);
-      return 0;
-    }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          this.logError(error);
+          return 0;
+        }),
+      ),
+    );
   }
 
   private async claim(limit: number): Promise<OutboxRow[]> {
@@ -235,59 +272,55 @@ export class Dispatcher {
       : runInTransaction(this.db, claimIn);
   }
 
-  private async deliver(row: OutboxRow): Promise<void> {
+  private deliver(row: OutboxRow): Effect.Effect<void> {
     const listener = this.listeners(row.listener);
-    if (!listener) {
-      await this.park(row, `No listener named '${row.listener}' is registered`);
-      return;
-    }
-    try {
-      await listener.run(deliveryOf(row));
-    } catch (error) {
-      await this.fail(
+    if (!listener)
+      return this.park(
         row,
-        error,
-        listener.maxAttempts ?? this.options.maxAttempts,
-        decideRetry(row.listener, listener, error),
+        `No listener named '${row.listener}' is registered`,
       );
-      return;
-    }
-    await this.markDelivered(row);
+    return tryRun(() => listener.run(deliveryOf(row))).pipe(
+      Effect.matchEffect({
+        onFailure: (error) =>
+          this.fail(
+            row,
+            error,
+            listener.maxAttempts ?? this.options.maxAttempts,
+            decideRetry(row.listener, listener, error),
+          ),
+        onSuccess: () => this.markDelivered(row),
+      }),
+    );
   }
 
-  private async markDelivered(row: OutboxRow): Promise<void> {
+  private markDelivered(row: OutboxRow): Effect.Effect<void> {
     const t = this.table as any;
-    try {
-      if (this.options.retainDeliveredMs === 0)
-        await this.db.delete(t).where(eq(t.seq, row.seq));
-      else
-        await this.db
-          .update(t)
-          .set({
-            status: "delivered",
-            deliveredAt: new Date(),
-            lastError: null,
-          })
-          .where(eq(t.seq, row.seq));
-    } catch (error) {
-      this.logError(error);
-    }
+    return this.logged(() =>
+      this.options.retainDeliveredMs === 0
+        ? this.db.delete(t).where(eq(t.seq, row.seq))
+        : this.db
+            .update(t)
+            .set({
+              status: "delivered",
+              deliveredAt: new Date(),
+              lastError: null,
+            })
+            .where(eq(t.seq, row.seq)),
+    );
   }
 
-  private async fail(
+  private fail(
     row: OutboxRow,
     error: unknown,
     maxAttempts: number,
     decision: "retry" | "dead",
-  ): Promise<void> {
+  ): Effect.Effect<void> {
     const message = error instanceof Error ? error.message : String(error);
-    if (decision === "dead" || row.attempts >= maxAttempts) {
-      await this.park(row, message);
-      return;
-    }
+    if (decision === "dead" || row.attempts >= maxAttempts)
+      return this.park(row, message);
     const t = this.table as any;
-    try {
-      await this.db
+    return this.logged(() =>
+      this.db
         .update(t)
         .set({
           status: "pending",
@@ -297,22 +330,26 @@ export class Dispatcher {
             Date.now() + backoffMs(row.attempts, this.options.maxBackoffMs),
           ),
         })
-        .where(eq(t.seq, row.seq));
-    } catch (writeError) {
-      this.logError(writeError);
-    }
+        .where(eq(t.seq, row.seq)),
+    );
   }
 
-  private async park(row: OutboxRow, message: string): Promise<void> {
+  private park(row: OutboxRow, message: string): Effect.Effect<void> {
     const t = this.table as any;
-    try {
-      await this.db
+    return this.logged(() =>
+      this.db
         .update(t)
         .set({ status: "dead", lastError: message, claimedAt: null })
-        .where(eq(t.seq, row.seq));
-    } catch (error) {
-      this.logError(error);
-    }
+        .where(eq(t.seq, row.seq)),
+    );
+  }
+
+  /** A write whose failure is logged, not thrown. */
+  private logged(write: () => PromiseLike<unknown>): Effect.Effect<void> {
+    return tryRun(write).pipe(
+      Effect.catch((error) => Effect.sync(() => this.logError(error))),
+      Effect.asVoid,
+    );
   }
 
   private logError(error: unknown): void {
