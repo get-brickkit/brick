@@ -101,6 +101,21 @@ Hooks run after input validation, `authorize`, and `scope`. Every hook except `a
 | `afterDelete`  | `{ id, ctx, error, tx }`       | After `DELETE`, in the transaction  | Cleaning up related rows                               |
 | `afterCommit`  | `{ operation, id, row?, ctx }` | After the transaction commits       | Cache clears, realtime publishes, search index updates |
 
+A hook may return an [Effect](/docs/effect) as well as a Promise. The Effect runs inside the write's transaction, so keep it to that work:
+
+```ts
+import { Effect } from "effect";
+
+hooks: {
+  beforeCreate: ({ data, error }) =>
+    Effect.sync(() => {
+      const title = String(data.title ?? "").trim();
+      if (!title) return error.BAD_REQUEST("Article title cannot be blank");
+      data.title = title;
+    }),
+},
+```
+
 Bulk operations (`bulkCreate`, `bulkUpdate`, `bulkDelete`) fire the same hooks once per row, in item order, all inside the batch's one transaction. Each row's `afterCommit` runs after the whole batch commits.
 
 `row` in `afterCreate` and `afterUpdate` is the full database row, including columns without `read` permission. The response is still limited to readable fields.

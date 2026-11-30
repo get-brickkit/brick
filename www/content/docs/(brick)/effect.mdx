@@ -3,7 +3,7 @@ title: Effect
 description: Return an Effect from an action, a listener, a schedule or a hook, and give it your services with one app-wide layer.
 ---
 
-Brick is built for [Effect](https://effect.website): every callback you give Brick may return an Effect where it would take a value or a Promise. Brick runs it on your app's runtime and uses what it succeeds with. Code that returns values or Promises keeps working unchanged.
+Brick is Effect-first: every callback you give Brick may return an [Effect](https://effect.website) where it would take a value or a Promise. Brick runs it on your app's runtime and uses what it succeeds with. Plain TypeScript stays supported: code that returns values or Promises keeps working unchanged, and you can mix both in one app.
 
 The [Effect example](https://github.com/get-brickkit/brick/tree/main/examples/effect) is an uptime checker that returns Effects from actions, `authorize`, a service's `context`, a CRUD `scrub` and a schedule, with its HTTP probe provided by a layer.
 

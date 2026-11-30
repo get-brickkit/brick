@@ -46,6 +46,57 @@ export const user = usersService
   );
 ```
 
+<Tabs items={["Effect", "Plain TypeScript"]}>
+  <Tab value="Effect">
+
+```ts title="src/app.ts"
+import { brick, defineListener } from "@brickkit/core";
+import { Context, Effect, Layer } from "effect";
+import { usersService } from "./services/users";
+
+class Mailer extends Context.Service<
+  Mailer,
+  {
+    readonly sendWelcome: (
+      to: string,
+      options: { idempotencyKey: string },
+    ) => Effect.Effect<void>;
+  }
+>()("Mailer") {}
+
+declare module "@brickkit/core" {
+  interface Register {
+    services: Mailer;
+  }
+}
+
+const welcome = defineListener({
+  name: "welcome-email",
+  on: "user.create",
+  run: ({ payload, deliveryId }) =>
+    Effect.gen(function* () {
+      const mailer = yield* Mailer;
+      yield* mailer.sendWelcome(payload.row.email, {
+        idempotencyKey: deliveryId,
+      });
+    }),
+});
+
+const MailerLive = Layer.succeed(Mailer, {
+  sendWelcome: (to, { idempotencyKey }) =>
+    Effect.log(`welcome ${to} (${idempotencyKey})`),
+});
+
+export default brick({
+  services: [usersService],
+  layer: MailerLive,
+  events: { listeners: [welcome] },
+});
+```
+
+  </Tab>
+  <Tab value="Plain TypeScript">
+
 ```ts title="src/app.ts"
 import { brick, defineListener } from "@brickkit/core";
 import { usersService } from "./services/users";
@@ -64,7 +115,12 @@ export default brick({
 });
 ```
 
+  </Tab>
+</Tabs>
+
 Creating a user now inserts the row and an event row together. `brick dev` and `brick start` deliver it to `welcome-email` a moment later.
+
+A listener's `run` may return an [Effect](/docs/effect). It can need the services your app's `layer` provides, and a failed Effect is retried like a thrown error.
 
 ## The outbox table
 
