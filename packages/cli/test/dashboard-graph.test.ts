@@ -2,7 +2,11 @@ import { describe, expect, it } from "bun:test";
 import { ATTR, SPAN } from "@brickkit/core";
 import {
   buildServiceGraph,
+  connectedNodes,
+  describeNode,
+  fitScale,
   layoutGraph,
+  MIN_SCALE,
   NODE_HEIGHT,
   NODE_WIDTH,
 } from "../dashboard/graph";
@@ -506,5 +510,83 @@ describe("layoutGraph", () => {
       width: 0,
       height: 0,
     });
+  });
+});
+
+describe("following a node", () => {
+  const layout = layoutGraph(
+    buildServiceGraph(
+      architecture([{ name: "a", routes: true }, { name: "b" }]),
+      [
+        trace(1_000, [
+          action("a1", "a"),
+          rpc("r1", "b", { parentSpanId: "a1" }),
+        ]),
+      ],
+    ),
+  );
+  const id = (kind: string, name: string) =>
+    layout.nodes.find(
+      (node) => node.kind === kind && node.label.includes(name),
+    )!.id;
+
+  it("lights the node and the nodes one call away", () => {
+    const a = id("service", "a");
+    const lit = connectedNodes(layout, a);
+    expect(lit.has(a)).toBe(true);
+    expect(lit.has(id("service", "b"))).toBe(true);
+    expect(lit.has(id("client", ""))).toBe(true);
+  });
+
+  it("lights nothing when nothing is followed", () => {
+    expect(connectedNodes(layout, null).size).toBe(0);
+  });
+
+  it("does not light the far end of a chain", () => {
+    const chain = {
+      edges: [
+        { from: "x", to: "y" },
+        { from: "y", to: "z" },
+      ],
+    } as never;
+    expect([...connectedNodes(chain, "y")].sort()).toEqual(["x", "y", "z"]);
+    expect([...connectedNodes(chain, "x")].sort()).toEqual(["x", "y"]);
+  });
+});
+
+describe("fitScale", () => {
+  it("leaves a canvas that fits, and one not measured yet, alone", () => {
+    expect(fitScale(800, 1000)).toBe(1);
+    expect(fitScale(800, 0)).toBe(1);
+    expect(fitScale(0, 500)).toBe(1);
+  });
+
+  it("shrinks a wide canvas to the width it has", () => {
+    expect(fitScale(1000, 800)).toBeCloseTo(0.8);
+  });
+
+  it("stops shrinking where the text is still readable", () => {
+    expect(fitScale(1000, 100)).toBe(MIN_SCALE);
+  });
+});
+
+describe("describeNode", () => {
+  it("adds what a node has seen only once it has seen calls", () => {
+    const [idle] = buildServiceGraph(
+      architecture([{ name: "a" }]),
+      [],
+    ).nodes.filter((node) => node.kind === "service");
+    expect(describeNode(idle!)).toBe(`${idle!.label} · ${idle!.detail}`);
+    expect(
+      describeNode({
+        ...idle!,
+        calls: 3,
+        failures: 1,
+        caption: "3 calls",
+        avgMs: 12,
+      }),
+    ).toBe(
+      `${idle!.label} · ${idle!.detail} · 3 calls · 1 failed · 12 ms average`,
+    );
   });
 });

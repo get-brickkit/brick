@@ -209,3 +209,57 @@ export function highlight(
     .map((text, index) => ({ text, hit: index % 2 === 1 }))
     .filter((part) => part.text !== "");
 }
+
+/** How far back the Logs view can look. */
+export const LOG_SINCE = [
+  { value: "all", label: "All", ms: Infinity },
+  { value: "5m", label: "5m", ms: 5 * 60_000 },
+  { value: "15m", label: "15m", ms: 15 * 60_000 },
+  { value: "1h", label: "1h", ms: 60 * 60_000 },
+] as const;
+export type LogSince = (typeof LOG_SINCE)[number]["value"];
+
+/** The levels a stored choice names, in order; all of them when nothing was stored. */
+export function parseStoredLevels(stored: string | null): LogLevel[] {
+  if (stored === null) return [...LOG_LEVELS];
+  const names = stored.split(",");
+  return LOG_LEVELS.filter((level) => names.includes(level));
+}
+
+/** `query` with `token` added, unless it is already there. */
+export function withToken(query: string, token: string): string {
+  const words = query.trim().split(/\s+/).filter(Boolean);
+  return words.includes(token) ? query : [...words, token].join(" ");
+}
+
+/**
+ * What the Logs view shows of `entries` (newest first): those since `cutoff`
+ * that the search matches, counted per level before the level filter, then
+ * narrowed to the levels chosen.
+ */
+export function searchLogs(
+  entries: readonly LogEntry[],
+  options: {
+    query: string;
+    levels: readonly LogLevel[];
+    /** Lines older than this (a time in milliseconds) are left out. */
+    cutoff: number;
+  },
+): {
+  shown: LogEntry[];
+  counts: Record<LogLevel, number>;
+  terms: string[];
+  /** Whether the search or the level filter leaves lines out. */
+  narrowed: boolean;
+} {
+  const matchers = parseLogQuery(options.query);
+  const recent = entries.filter((entry) => entry.timeMs >= options.cutoff);
+  const found = queryLogs(recent, matchers);
+  return {
+    shown: found.filter((entry) => options.levels.includes(entry.level)),
+    counts: countLevels(found),
+    terms: highlightTerms(matchers),
+    narrowed:
+      options.query.trim() !== "" || options.levels.length < LOG_LEVELS.length,
+  };
+}

@@ -8,7 +8,11 @@ import {
   highlightTerms,
   logsOfTrace,
   parseLogQuery,
+  parseStoredLevels,
   queryLogs,
+  searchLogs,
+  withToken,
+  type LogLevel,
 } from "../dashboard/logs";
 import { installTracing } from "../src/dev-telemetry";
 import type { TelemetryRecord, TraceSummary } from "../src/dashboard-protocol";
@@ -270,5 +274,75 @@ describe("from ctx.logger to the dashboard", () => {
       span: "action users.create",
       route: "/api/users/create",
     });
+  });
+});
+
+describe("parseStoredLevels", () => {
+  it("shows every level until a choice was kept", () => {
+    expect(parseStoredLevels(null)).toEqual(["debug", "info", "warn", "error"]);
+  });
+
+  it("keeps the levels named, in order, and drops what it does not know", () => {
+    expect(parseStoredLevels("error,info,trace")).toEqual(["info", "error"]);
+    expect(parseStoredLevels("")).toEqual([]);
+  });
+});
+
+describe("withToken", () => {
+  it("adds a word to a search once", () => {
+    expect(withToken("", "trace:abc")).toBe("trace:abc");
+    expect(withToken("needle", "trace:abc")).toBe("needle trace:abc");
+    expect(withToken("needle trace:abc", "trace:abc")).toBe("needle trace:abc");
+  });
+});
+
+describe("searchLogs", () => {
+  const entry = (
+    id: string,
+    timeMs: number,
+    level: LogLevel,
+    message: string,
+  ) => ({
+    id,
+    timeMs,
+    level,
+    message,
+    traceId: "t1",
+    span: "action users.create",
+    route: "/api/users/create",
+    method: "POST",
+  });
+  const lines = [
+    entry("a", 5000, "error", "needle failed"),
+    entry("b", 4000, "info", "needle done"),
+    entry("c", 1000, "warn", "old needle"),
+    entry("d", 3000, "info", "other"),
+  ];
+  const all = ["debug", "info", "warn", "error"] as const;
+
+  it("counts every level the search matches, before the level filter", () => {
+    const result = searchLogs(lines, {
+      query: "needle",
+      levels: ["error"],
+      cutoff: 0,
+    });
+    expect(result.shown.map((line) => line.id)).toEqual(["a"]);
+    expect(result.counts).toEqual({ debug: 0, info: 1, warn: 1, error: 1 });
+    expect(result.terms).toEqual(["needle"]);
+    expect(result.narrowed).toBe(true);
+  });
+
+  it("leaves out lines older than the cutoff", () => {
+    const result = searchLogs(lines, { query: "", levels: all, cutoff: 3500 });
+    expect(result.shown.map((line) => line.id)).toEqual(["a", "b"]);
+    expect(result.narrowed).toBe(false);
+  });
+
+  it("keeps the order it was given", () => {
+    expect(
+      searchLogs(lines, { query: "", levels: all, cutoff: 0 }).shown.map(
+        (line) => line.id,
+      ),
+    ).toEqual(["a", "b", "c", "d"]);
   });
 });
