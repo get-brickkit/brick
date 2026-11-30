@@ -64,6 +64,6 @@ export function docsLinkHref(
   return href;
 }
 
-/** Whether a link leaves the dashboard (another site, mail), so it opens in a tab of its own. */
+/** Whether a link leaves the dashboard (another site), so it opens in a tab of its own. */
 export const isOutsideLink = (href: string): boolean =>
   /^(https?:)?\/\//i.test(href);

@@ -24,11 +24,14 @@ const decodeDraft = Schema.decodeUnknownOption(SavedDraft);
 
 const memory = new Map<string, string>();
 
+// Memory first: it holds the latest write of this session, even one that storage refused.
 const read = (key: string): string | undefined => {
+  const kept = memory.get(key);
+  if (kept !== undefined) return kept;
   try {
-    return globalThis.localStorage?.getItem(key) ?? memory.get(key);
+    return globalThis.localStorage?.getItem(key) ?? undefined;
   } catch {
-    return memory.get(key);
+    return undefined;
   }
 };
 

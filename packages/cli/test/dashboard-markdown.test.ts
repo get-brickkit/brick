@@ -53,6 +53,14 @@ describe("Markdown", () => {
     expect(html).toContain("const a = 1");
   });
 
+  it("drops protocol-relative links, which leave the site without noopener", async () => {
+    const html = await render(
+      "[a](//evil.example) [b](/\\evil.example) [c](/pages/1)",
+    );
+    expect(html).not.toContain("evil.example");
+    expect(html).toContain('href="/pages/1"');
+  });
+
   it("shows raw HTML as text and drops unsafe links", async () => {
     const html = await render(
       "<script>alert(1)</script>\n\n[x](javascript:alert(1))",

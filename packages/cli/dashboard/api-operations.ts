@@ -130,8 +130,27 @@ export function documentSlugs(documents: ReadonlyArray<ApiDocument>): string[] {
   });
 }
 
-/** The documents to list. Their servers point at the app being shown. */
+const entriesOf = new WeakMap<
+  ReadonlyArray<ApiDocument>,
+  Map<string | undefined, ApiEntry[]>
+>();
+
+/**
+ * The documents to list. Their servers point at the app being shown. The same
+ * documents give the same entries, so what the page works out from one
+ * document (`operationDetail`) is kept between draws.
+ */
 export function apiEntries(
+  documents: ReadonlyArray<ApiDocument>,
+  appUrl: string | undefined,
+): ApiEntry[] {
+  let kept = entriesOf.get(documents);
+  if (!kept) entriesOf.set(documents, (kept = new Map()));
+  if (!kept.has(appUrl)) kept.set(appUrl, buildEntries(documents, appUrl));
+  return kept.get(appUrl)!;
+}
+
+function buildEntries(
   documents: ReadonlyArray<ApiDocument>,
   appUrl: string | undefined,
 ): ApiEntry[] {

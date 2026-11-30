@@ -3,7 +3,7 @@
  * (operations, parameters, schema fields, responses). `marked` only lexes: the
  * tokens become `h` elements, so no HTML string is ever inserted into the page
  * and the document's own `<script>` is just text. Raw HTML in a description is
- * shown as the text it is; links keep to http(s), mailto, and in-page ones.
+ * shown as the text it is; links keep to http(s), mailto, in-page ones and this site's own paths (not `//host`, which leaves it).
  *
  * The result has no font size of its own: it takes the surrounding text's.
  */
@@ -11,7 +11,7 @@ import type { Html } from "@effect/ui/html";
 import { Lexer, type Token, type Tokens } from "marked";
 
 const safeHref = (href: string): string | undefined =>
-  /^(https?:|mailto:|#|\/)/i.test(href) ? href : undefined;
+  /^(https?:|mailto:|#|\/(?![/\\]))/i.test(href) ? href : undefined;
 
 /** The plain text of tokens, for a link's label when it has none and for alt text. */
 const plain = (tokens: ReadonlyArray<Token> | undefined): string =>

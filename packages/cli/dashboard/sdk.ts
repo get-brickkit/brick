@@ -277,7 +277,7 @@ export const SelectItem = <M>(h: Html.H<M>) =>
   );
 
 /**
- * A select over `items`: `Select(h, { value, items, onChange })`. `value` is
+ * A select over `items`: `Select(h, { label, value, items, onChange })`. `value` is
  * the chosen item's value, or `null` for none (the placeholder shows). A
  * caller that needs more (groups, search, icons) composes `UiSelect` and the
  * `ui-select-*` parts as UI SDK documents.

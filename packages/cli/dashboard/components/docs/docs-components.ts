@@ -419,7 +419,13 @@ const Folder: DocsComponent<{
   defaultOpen?: boolean | string;
 }> = (h, props, children) =>
   h.details
-    .attr("open", props.defaultOpen === false ? undefined : "")
+    // Closed unless it asks, as Fumadocs' Folder is.
+    .attr(
+      "open",
+      props.defaultOpen === true || props.defaultOpen === "true"
+        ? ""
+        : undefined,
+    )
     .class("group")
     .children(
       h.summary

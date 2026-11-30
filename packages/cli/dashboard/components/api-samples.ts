@@ -60,7 +60,8 @@ export function buildRequest(draft: RequestDraft): BuiltRequest {
     .join("&");
   const headers: Record<string, string> = {};
   const cookie = of("cookie")
-    .map(([name, typed]) => `${name}=${typed}`)
+    // Only `;` is escaped: it would end the pair, and a value pasted from a browser is already encoded.
+    .map(([name, typed]) => `${name}=${typed.replaceAll(";", "%3B")}`)
     .join("; ");
   const body =
     draft.body.trim() !== "" && !NO_BODY.has(method) ? draft.body : undefined;

@@ -1,43 +1,29 @@
 /**
- * Components the docs can use besides Fumadocs' own. The dashboard bundles this
- * file, so it can import anything the project has. Export them by name.
+ * Components the docs can use besides the dashboard's own. A component is a
+ * function `(h, props, children, docs)` that returns a view built with `h`, the
+ * dashboard's Effect UI builder. The dashboard bundles this file, so it can
+ * import anything the project has. Export them by name.
  */
+import type { DocsComponent } from "@brickkit/cli/dashboard";
+
 const COLORS: Record<string, string> = {
-  GET: "#2563eb",
-  POST: "#16a34a",
-  PATCH: "#d97706",
-  DELETE: "#dc2626",
+  GET: "text-blue-600",
+  POST: "text-green-600",
+  PATCH: "text-amber-600",
+  DELETE: "text-red-600",
 };
 
-export function Endpoint({
-  method,
-  path,
-  note,
-}: {
+export const Endpoint: DocsComponent<{
   method: string;
   path: string;
   note?: string;
-}) {
-  return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 12,
-        margin: "8px 0",
-        padding: "8px 12px",
-        border: "1px solid var(--color-fd-border)",
-        borderRadius: 8,
-        fontSize: 14,
-      }}
-    >
-      <b style={{ color: COLORS[method] ?? "inherit", minWidth: 56 }}>
-        {method}
-      </b>
-      <code>{path}</code>
-      {note && <span style={{ opacity: 0.7 }}>{note}</span>}
-    </div>
-  );
-}
+}> = (h, { method, path, note }) =>
+  h.div
+    .class("my-2 flex items-center gap-3 rounded-lg border px-3 py-2 text-sm")
+    .children(
+      h.b.class(`min-w-14 ${COLORS[method] ?? ""}`).children(method),
+      h.code(path),
+      note ? h.span.class("opacity-70").children(note) : null,
+    );
 
 export const components = { Endpoint };

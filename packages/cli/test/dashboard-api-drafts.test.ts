@@ -76,6 +76,17 @@ describe("saved Try it inputs", () => {
     expect(loadLanguage()).toBe("go");
   });
 
+  it("reads the newest edit when storage refuses a later write", () => {
+    const local = storage();
+    use(local);
+    saveDraft("op", draft);
+    local.setItem = () => {
+      throw new Error("quota");
+    };
+    saveDraft("op", { ...draft, body: "[1]" });
+    expect(loadDraft("op")?.body).toBe("[1]");
+  });
+
   it("ignores what is not a saved draft", () => {
     const local = storage();
     use(local);

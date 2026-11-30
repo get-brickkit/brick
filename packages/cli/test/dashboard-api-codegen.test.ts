@@ -128,3 +128,23 @@ describe("code samples", () => {
     expect(codeSample("rust", bare)).not.toContain(".body(");
   });
 });
+
+describe("code samples that a compiler would read", () => {
+  it("keeps bidi control characters out of the Rust literal, as escapes", () => {
+    const bidi = buildRequest({ ...draft, body: "a‮b⁦c" });
+    const code = codeSample("rust", bidi);
+    // rustc denies these characters inside a literal.
+    expect(code).not.toMatch(/[‪-‮⁦-⁩]/);
+    expect(code).toContain("a\\u{202E}b\\u{2066}c");
+  });
+
+  it("hands C# only the media type, as StringContent parses nothing else", () => {
+    const withCharset = buildRequest({
+      ...draft,
+      contentType: "application/json; charset=utf-8",
+    });
+    expect(codeSample("csharp", withCharset)).toContain(
+      'Encoding.UTF8, "application/json");',
+    );
+  });
+});

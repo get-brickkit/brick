@@ -38,8 +38,9 @@ const jsTemplateLiteral = (value: string): string =>
 const goString = (value: string): string =>
   `\`${value.replace(/[`\r\0]/g, (c) => `\` + ${c === "`" ? '"`"' : c === "\r" ? '"\\r"' : '"\\x00"'} + \``)}\``;
 function rustString(value: string): string {
-  if (/[\r‪-‮⁦-⁩]/.test(value))
-    return `"${value.replace(/[\\"\r\t]/g, (c) => ({ "\\": "\\\\", '"': '\\"', "\r": "\\r", "\t": "\\t" })[c] ?? c)}"`;
+  // rustc denies bidi control characters in a literal, so they go in as escapes.
+  if (/[\r\u202A-\u202E\u2066-\u2069]/.test(value))
+    return `"${value.replace(/[\\"\r\t\u202A-\u202E\u2066-\u2069]/g, (c) => ({ "\\": "\\\\", '"': '\\"', "\r": "\\r", "\t": "\\t" })[c] ?? `\\u{${c.charCodeAt(0).toString(16).toUpperCase()}}`)}"`;
   let hashes = "#";
   while (value.includes(`"${hashes}`)) hashes += "#";
   return `r${hashes}"${value}"${hashes}`;
@@ -242,7 +243,7 @@ const csharp = (request: BuiltRequest): string => {
     ...(text === undefined
       ? []
       : [
-          `var body = new StringContent(${csharpRawString(text)}, Encoding.UTF8, "${type ?? "text/plain"}");`,
+          `var body = new StringContent(${csharpRawString(text)}, Encoding.UTF8, ${doubleQuote((type ?? "text/plain").split(";")[0]!.trim())});`,
           "",
         ]),
     "var client = new HttpClient();",
