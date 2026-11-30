@@ -299,6 +299,10 @@ export function crud<
     bulkDelete: struct({ count: Schema.Int }),
   };
 
+  // Plugin hooks, on the service too, are given a real resource, as in core.
+  const resource =
+    service.getResource(name) ??
+    service.resource({ name, table, id: idColumn } as any);
   const { perform, performBulk, authorize } = operations({
     access,
     hooks: options.hooks ?? {},
@@ -308,11 +312,9 @@ export function crud<
     readable,
     defaultLimit,
     hostHooks: () =>
-      [service.getResource(name), service].flatMap((host) => {
-        const hooks = host && getHostHooks(host);
-        return hooks
-          ? [{ hooks, ...(host !== service && { resource: host as any }) }]
-          : [];
+      [resource, service].flatMap((host) => {
+        const hooks = getHostHooks(host);
+        return hooks ? [{ hooks, resource: resource as any }] : [];
       }),
   });
   const base = `/${kebabCase(name)}`;
@@ -345,7 +347,10 @@ export function crud<
       audit: writes.has(operation)
         ? {
             resource: name,
-            ...(!bulk && { record: ({ input }: any) => input.id }),
+            ...(!bulk && {
+              // A create's id is the new row's, as core records it.
+              record: ({ input, result }: any) => input.id ?? result?.[idField],
+            }),
           }
         : false,
       // Rejects an over-nested `where` before decoding recurses into it.

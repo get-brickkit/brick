@@ -51,17 +51,22 @@ describe.skipIf(!url)("schedules on Postgres", () => {
       });
       const drained = yield* Effect.forkChild(scheduler.drain);
       yield* Effect.promise(() => waitFor(() => running));
-      try {
+      // A generator's finally does not run when an Effect in it fails; ensuring does.
+      return yield* Effect.suspend(() => {
         // This host's clock runs two hours ahead of the database's.
         setSystemTime(new Date(Date.now() + 2 * 3_600_000));
-        const [state] = yield* scheduler.list;
-        return state;
-      } finally {
-        setSystemTime();
-        release();
-        yield* Fiber.await(drained);
-        yield* db.execute(sql.raw(`drop table "${name}"`));
-      }
+        return scheduler.list;
+      }).pipe(
+        Effect.map(([state]) => state),
+        Effect.ensuring(
+          Effect.gen(function* () {
+            setSystemTime();
+            release();
+            yield* Fiber.await(drained);
+            yield* db.execute(sql.raw(`drop table "${name}"`));
+          }).pipe(Effect.orDie),
+        ),
+      );
     }).pipe(Effect.provide(database.layer));
     const state = await Effect.runPromise(program as Effect.Effect<any>);
     expect(state.running).toBe(true);

@@ -705,7 +705,7 @@ The Effect `crud` is checked against core's by a parity test that sends the same
 - **No `routes` option.** You cannot move a CRUD route or switch one off while keeping the action.
 - **No `events: false`**, since there are no events to turn off.
 - **Audit differs.** See [Audit](#sensitive-fields-and-audit).
-- **Plugin hooks run only for a resource declared with `service.resource`.** `crud` runs the hooks that plugins installed on the resource of its `name` and on the service, after its own `hooks`. `resource.use(crud())` does not exist.
+- **`crud(service, { name, ... })` replaces `resource.use(crud())`.** `crud` uses the resource of that `name`, declaring it with `service.resource` if you have not. It runs the hooks that plugins installed on that resource and on the service, after its own `hooks`.
 - **No `resource.action` or `resource.command`.** See [the gaps](#not-at-parity-yet).
 
 ### Events, listeners and the outbox

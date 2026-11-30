@@ -81,10 +81,23 @@ function withHostHooks(
       own?.[name],
       ...hosted.flatMap((item) => item[name] ?? []),
     ].filter((hook): hook is Hook => typeof hook === "function");
-    if (chain.length)
-      merged[name] = async (args) => {
-        for (const hook of chain) await settle(hook(args));
-      };
+    if (!chain.length) continue;
+    merged[name] =
+      name === "afterCommit"
+        ? // The write is committed: every hook runs, and the first failure is reported.
+          async (args) => {
+            const failures: unknown[] = [];
+            for (const hook of chain)
+              try {
+                await settle(hook(args));
+              } catch (error) {
+                failures.push(error);
+              }
+            if (failures.length) throw failures[0];
+          }
+        : async (args) => {
+            for (const hook of chain) await settle(hook(args));
+          };
   }
   return merged;
 }

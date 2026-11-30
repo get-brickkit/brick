@@ -675,7 +675,7 @@ describe("crud and the audit log", () => {
     );
     expect(patch.status).toBe(200);
     expect(audited()).toEqual([
-      { action: "note.create", resource: "note", record_id: null },
+      { action: "note.create", resource: "note", record_id: "1" },
       { action: "note.update", resource: "note", record_id: "1" },
     ]);
   });

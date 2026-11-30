@@ -1,4 +1,4 @@
-import { Cause, Effect, Result } from "effect";
+import { Cause, Effect, Exit, Result } from "effect";
 import {
   type Column,
   type SQL,
@@ -112,9 +112,19 @@ export function operations(model: CrudModel) {
       ].filter((hook) => hook !== undefined) as ((
         args: unknown,
       ) => Effect.Effect<unknown>)[];
-      if (chain.length)
-        merged[name] = (args) =>
-          Effect.forEach(chain, (hook) => hook(args), { discard: true });
+      if (!chain.length) continue;
+      merged[name] =
+        name === "afterCommit"
+          ? // The write is committed: every hook runs, and the first failure is reported.
+            (args) =>
+              Effect.forEach(chain, (hook) => Effect.exit(hook(args))).pipe(
+                Effect.flatMap((exits) => {
+                  const failed = exits.find(Exit.isFailure);
+                  return failed ? Effect.failCause(failed.cause) : Effect.void;
+                }),
+              )
+          : (args) =>
+              Effect.forEach(chain, (hook) => hook(args), { discard: true });
     }
     return merged as CrudHooks<any>;
   };

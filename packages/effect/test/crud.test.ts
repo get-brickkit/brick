@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
@@ -630,6 +630,39 @@ test("runs the hooks of plugins on the resource and the service after crud's own
   expect(
     (await fx.run(api.list.run({}))).items.map((row: any) => row.name),
   ).toEqual(["Alice"]);
+});
+
+test("runs every afterCommit hook when an earlier one fails, and gives service hooks the resource", async () => {
+  const fx = sqliteFixture({ records }, [recordsDdl]);
+  const seen: unknown[] = [];
+  fx.service.use(
+    definePlugin({
+      name: "@acme/commits",
+      service: ({ hooks }) => {
+        hooks.afterCreate(({ resource }) =>
+          Effect.sync(() => void seen.push(resource.serviceName)),
+        );
+        hooks.afterCommit(() => Effect.fail("first failed"));
+        hooks.afterCommit(({ operation }) =>
+          Effect.sync(() => void seen.push(operation)),
+        );
+        return {};
+      },
+    })(),
+  );
+  const api = crud(fx.service, {
+    name: "record",
+    table: records,
+    access: "public",
+    fields: { id: { read: true }, name: { read: true, create: true } },
+  });
+  const spy = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await fx.run(api.create.run({ name: "Alice" }));
+  } finally {
+    spy.mockRestore();
+  }
+  expect(seen).toEqual([fx.service.name, "create"]);
 });
 
 test("refuses filters and sorting on a Sensitive field, which would tell its value by guessing", () => {
