@@ -39,6 +39,10 @@ import {
   VolumeBucketCodec,
 } from "./schema";
 
+/** The dashboard address the proxy serves the app's `path` at. */
+export const appUrl = (path: string) =>
+  `${ROUTES.app.path}${path.startsWith("/") ? path : `/${path}`}`;
+
 /** A request the server refused or answered with something unreadable. */
 export class ApiError extends Schema.TaggedError<ApiError>()("ApiError", {
   /** The address asked for. */
@@ -306,7 +310,7 @@ export class DashboardApi extends Context.Service<
           )
           .pipe(Effect.asVoid, Effect.mapError(failed(ROUTES.restart.path))),
         app: (path, init) => {
-          const url = `${ROUTES.app.path}${path.startsWith("/") ? path : `/${path}`}`;
+          const url = appUrl(path);
           const method = (init?.method ?? "GET").toUpperCase();
           let request = HttpClientRequest.make(method as "GET")(url);
           // The body first: `bodyText` sets `content-type: text/plain`, which the caller's headers must override.

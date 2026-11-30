@@ -81,6 +81,7 @@ import {
 import { Component, Query } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { Boxes } from "lucide";
 
 const Queues = Schema.Struct({ waiting: Schema.Number });
@@ -132,8 +133,6 @@ export default defineDashboard({
   ],
 });
 ```
-
-Add `import { AsyncResult } from "effect/reactivity";` for `AsyncResult.match`.
 
 ## Every old export, and what replaces it
 

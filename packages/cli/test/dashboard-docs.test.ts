@@ -160,6 +160,23 @@ describe("attributes", () => {
     });
   });
 
+  it("gives a number a px length, as React does, except where a number is the unit", () => {
+    expect(
+      cssText({
+        marginTop: 8,
+        padding: 0,
+        opacity: 0.5,
+        zIndex: 3,
+        lineHeight: 1.5,
+        flex: 1,
+        fontWeight: 600,
+        "--gap": 8,
+      }),
+    ).toBe(
+      "margin-top:8px;padding:0;opacity:0.5;z-index:3;line-height:1.5;flex:1;font-weight:600;--gap:8",
+    );
+  });
+
   it("makes CSS text and plain text", () => {
     expect(cssText({ "--a": 1, fontSize: "2px" })).toBe("--a:1;font-size:2px");
     const tree = element(
@@ -213,6 +230,14 @@ describe("tabs", () => {
         element("Tab", {}, "2"),
       ]).panels,
     ).toHaveLength(2);
+  });
+
+  it("keeps defaultIndex on a tab that exists", () => {
+    const panels = [tab("a", "A"), tab("b", "B"), tab("c", "C")];
+    const items = ["a", "b", "c"];
+    expect(tabsOf({ items, defaultIndex: 5 }, panels).initial).toBe(2);
+    expect(tabsOf({ items, defaultIndex: -1 }, panels).initial).toBe(0);
+    expect(tabsOf({ items, defaultIndex: 1.5 }, panels).initial).toBe(1);
   });
 
   it("reads the code tabs a fence compiles to", () => {
@@ -555,6 +580,25 @@ describe("a page drawn by Effect UI", () => {
     expect(html).not.toContain("second");
     expect(html).toContain('class="note"');
     expect(html).toContain("custom");
+  });
+
+  it("shows a panel when defaultIndex is past the last tab", async () => {
+    const html = await draw(
+      '<Tabs items={["One", "Two"]} defaultIndex={5}>\n<Tab value="One">first</Tab>\n<Tab value="Two">second</Tab>\n</Tabs>\n',
+    );
+    expect(html).toContain("second");
+  });
+
+  it("draws a Folder closed unless it says defaultOpen, as Fumadocs does", async () => {
+    const folder = (props: string) =>
+      draw(
+        `<Files>\n<Folder name="src"${props}>\n<File name="a.ts" />\n</Folder>\n</Files>\n`,
+      );
+    expect(await folder("")).not.toMatch(/<details[^>]* open/);
+    expect(await folder(' defaultOpen="false"')).not.toMatch(
+      /<details[^>]* open/,
+    );
+    expect(await folder(" defaultOpen")).toMatch(/<details[^>]* open/);
   });
 
   it("says which component is missing instead of failing the page", async () => {

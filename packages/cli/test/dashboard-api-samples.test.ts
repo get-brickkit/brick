@@ -43,6 +43,19 @@ describe("buildRequest", () => {
     expect(request.body).toBe('{"text":"it\'s"}');
   });
 
+  it("keeps a typed semicolon inside its cookie, and a pasted value as it was", () => {
+    const request = buildRequest({
+      ...draft,
+      values: { "cookie:session": "a; admin=1" },
+    });
+    expect(request.cookie).toBe("session=a%3B admin=1");
+    const pasted = buildRequest({
+      ...draft,
+      values: { "cookie:session": "tok.sig%3D" },
+    });
+    expect(pasted.cookie).toBe("session=tok.sig%3D");
+  });
+
   it("leaves an empty path parameter as written and sends no body with GET", () => {
     const request = buildRequest({ ...draft, method: "GET", values: {} });
     expect(request.url).toBe("http://localhost:3000/users/{id}/notes");

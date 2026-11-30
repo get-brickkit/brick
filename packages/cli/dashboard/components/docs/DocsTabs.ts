@@ -33,7 +33,15 @@ export const DocsTabs = Html.component({
   restore: false,
 }).make({
   init: ($) => ({
-    value: String(Math.min(Math.max($.props.initial, 0), MAX_TABS - 1)),
+    value: String(
+      Math.max(
+        Math.min(
+          Math.floor($.props.initial),
+          Math.min($.props.labels.length, MAX_TABS) - 1,
+        ),
+        0,
+      ),
+    ),
   }),
   update: ($, { value }) => $.evolve({ value }),
   view: (h, model) => {

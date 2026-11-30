@@ -255,6 +255,9 @@ export function schemaTree(
         ...only,
         nullable: nullable || only.nullable,
         description: common.description ?? only.description,
+        deprecated: common.deprecated || only.deprecated,
+        defaultValue: common.defaultValue ?? only.defaultValue,
+        example: common.example ?? only.example,
       };
     }
     return {
@@ -284,6 +287,7 @@ export function schemaTree(
       type: items.alternatives ? "array" : `${items.type}[]`,
       nullable,
       description: common.description ?? items.description,
+      enumValues: common.enumValues ?? items.enumValues,
       ref: base.ref ?? items.ref,
       alternatives: items.alternatives,
       children: items.children,
@@ -507,8 +511,29 @@ function serversOf(...sources: unknown[]): ServerInfo[] {
   });
 }
 
-/** The operation as the page shows it, with every `$ref` it uses followed. */
+const details = new WeakMap<Obj, Map<string, OperationDetail | undefined>>();
+
+/**
+ * The operation as the page shows it, with every `$ref` it uses followed. Kept
+ * per document: the page asks on every draw, and a shared schema is walked
+ * once per use.
+ */
 export function operationDetail(
+  document: Obj,
+  operation: Pick<ApiOperation, "method" | "path" | "title">,
+): OperationDetail | undefined {
+  let kept = details.get(document);
+  if (!kept) details.set(document, (kept = new Map()));
+  const key = JSON.stringify([
+    operation.method,
+    operation.path,
+    operation.title,
+  ]);
+  if (!kept.has(key)) kept.set(key, buildDetail(document, operation));
+  return kept.get(key);
+}
+
+function buildDetail(
   document: Obj,
   operation: Pick<ApiOperation, "method" | "path" | "title">,
 ): OperationDetail | undefined {

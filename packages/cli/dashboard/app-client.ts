@@ -6,7 +6,7 @@ import {
   type BrickClientOptions,
 } from "@brickkit/core/client";
 import { ROUTES } from "../src/dashboard-protocol";
-import { ApiError, DashboardApi } from "./api";
+import { ApiError, DashboardApi, appUrl } from "./api";
 
 /**
  * Call the app through the dashboard's `/app` proxy, from the dashboard's own
@@ -42,7 +42,7 @@ export const appJson = <
         Effect.mapError(
           (cause) =>
             new ApiError({
-              url: `${ROUTES.app.path}${path}`,
+              url: appUrl(path),
               message: cause instanceof Error ? cause.message : String(cause),
             }),
         ),

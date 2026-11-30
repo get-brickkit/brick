@@ -177,7 +177,19 @@ const kebab = (name: string) =>
     ? name
     : name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 
-/** A style object as CSS text. `--shiki-light` and `background-color` stay as written; camelCase is converted. */
+// Where a number is not a length. shortcut: React's full list has more (grid lines, line-clamp), add one when a page needs it.
+const UNITLESS =
+  /^(opacity|z-index|line-height|flex|flex-grow|flex-shrink|font-weight|order|zoom|scale|aspect-ratio|columns|column-count|orphans|widows|tab-size)$/;
+
+const cssValue = (name: string, value: unknown): string =>
+  typeof value === "number" &&
+  value !== 0 &&
+  !name.startsWith("--") &&
+  !UNITLESS.test(name)
+    ? `${value}px`
+    : String(value);
+
+/** A style object as CSS text. `--shiki-light` and `background-color` stay as written; camelCase is converted; a number is px, as in React. */
 export const cssText = (style: Readonly<Record<string, unknown>>): string =>
   Object.entries(style)
     .filter(
@@ -187,7 +199,7 @@ export const cssText = (style: Readonly<Record<string, unknown>>): string =>
         value !== false &&
         value !== "",
     )
-    .map(([name, value]) => `${kebab(name)}:${String(value)}`)
+    .map(([name, value]) => `${kebab(name)}:${cssValue(kebab(name), value)}`)
     .join(";");
 
 const ATTRIBUTE_NAMES: Readonly<Record<string, string>> = {
@@ -288,7 +300,10 @@ export function tabsOf(
         : -1;
     const initial =
       typeof props.defaultIndex === "number"
-        ? props.defaultIndex
+        ? Math.max(
+            Math.min(Math.floor(props.defaultIndex), items.length - 1),
+            0,
+          )
         : Math.max(named, 0);
     return { labels: items, panels, initial };
   }
