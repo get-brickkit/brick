@@ -1,5 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Cause, Effect, Exit, ManagedRuntime, type Layer } from "effect";
+import {
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  ManagedRuntime,
+  type Layer,
+} from "effect";
 
 /**
  * Declare the services your app's `layer` provides, so a callback may return
@@ -80,3 +88,22 @@ export function settle<T>(value: Returns<T>): T | Promise<T> {
     throw Cause.squash(exit.cause);
   });
 }
+
+// Effect's own clock keeps the process alive while it sleeps; Brick's polling must not.
+const unrefClock: Clock.Clock = Object.assign(
+  Object.create(Effect.runSync(Clock.clockWith(Effect.succeed))),
+  {
+    sleep: (duration: Duration.Duration) =>
+      Effect.callback<void>((resume) => {
+        const handle = setTimeout(
+          () => resume(Effect.void),
+          Duration.toMillis(duration),
+        );
+        handle.unref?.();
+        return Effect.sync(() => clearTimeout(handle));
+      }),
+  },
+);
+
+export const unref = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.provideService(effect, Clock.Clock, unrefClock);

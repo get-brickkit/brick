@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
-import { Clock, Duration, Effect, Fiber, Schedule, Semaphore } from "effect";
+import { Effect, Fiber, Schedule, Semaphore } from "effect";
+import { unref } from "../effect";
 import {
   deliveryOf,
   OUTBOX_STATUSES,
@@ -31,22 +32,6 @@ function resolveDispatchOptions(
 export type OutboxCounts = Record<OutboxStatus, number>;
 
 const PURGE_INTERVAL_MS = 60_000;
-
-// Effect's own clock keeps the process alive while it sleeps; the poll must not.
-const pollClock: Clock.Clock = Object.assign(
-  Object.create(Effect.runSync(Clock.clockWith(Effect.succeed))),
-  {
-    sleep: (duration: Duration.Duration) =>
-      Effect.callback<void>((resume) => {
-        const handle = setTimeout(
-          () => resume(Effect.void),
-          Duration.toMillis(duration),
-        );
-        handle.unref?.();
-        return Effect.sync(() => clearTimeout(handle));
-      }),
-  },
-);
 
 /** Runs a Promise, or thunk that may throw, keeping the thrown value as the Effect's error. */
 const tryRun = <A>(run: () => PromiseLike<A> | A) =>
@@ -123,7 +108,7 @@ export class Dispatcher {
     this.worker = Effect.runFork(
       this.tick().pipe(
         Effect.repeat(Schedule.fixed(this.options.intervalMs)),
-        Effect.provideService(Clock.Clock, pollClock),
+        unref,
       ),
     );
   }

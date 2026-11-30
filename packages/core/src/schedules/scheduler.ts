@@ -1,6 +1,7 @@
 import { Effect, Fiber, Schedule as Every, Semaphore } from "effect";
 import { and, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { isSqliteDatabase } from "../events/transaction";
+import { unref } from "../effect";
 import { nextDue, type Schedule, type ScheduleRun } from "./schedule";
 import type { ScheduleRow, ScheduleRunRecord, ScheduleTable } from "./table";
 
@@ -83,7 +84,10 @@ export class Scheduler {
   start(): void {
     if (this.worker || !this.options.timer) return;
     this.worker = Effect.runFork(
-      this.tickOnce.pipe(Effect.repeat(Every.spaced(this.options.intervalMs))),
+      this.tickOnce.pipe(
+        Effect.repeat(Every.spaced(this.options.intervalMs)),
+        unref,
+      ),
     );
   }
 
@@ -411,6 +415,7 @@ export class Scheduler {
             Math.max(10, Math.floor(this.options.claimTimeoutMs / 3)),
           ),
         ),
+        unref,
       );
       yield* run.pipe(
         Effect.raceFirst(heartbeat),
