@@ -138,16 +138,16 @@ it("waits out the backoff instead of dialing Redis on every get()", async () => 
       if (args[0] === unreachable) dialsToUnreachable++;
     }
   };
+  // Nothing listens on port 1, so every connection fails.
+  const redis = connection(unreachable, () => {});
   try {
-    // Nothing listens on port 1, so every connection fails.
-    const redis = connection(unreachable, () => {});
     redis.get();
     // Let the first dial fail; the backoff (at least 250 ms) is still running.
     await Bun.sleep(50);
     for (let i = 0; i < 100; i++) redis.get();
     expect(dialsToUnreachable).toBe(1);
-    redis.close();
   } finally {
+    redis.close();
     bun.RedisClient = original;
   }
 });
@@ -167,8 +167,8 @@ it("logs a failed publish once, and keeps going", async () => {
     close() {}
   };
   const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const broker = redisBroker({ url: "redis://fake" });
   try {
-    const broker = redisBroker({ url: "redis://fake" });
     await broker.head!("room");
     for (let i = 0; i < 2; i++) {
       broker.publish({ type: "kick", topic: "room" } as any);
@@ -177,8 +177,8 @@ it("logs a failed publish once, and keeps going", async () => {
     }
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]![0])).toContain("PUBLISH failed");
-    broker.close!();
   } finally {
+    broker.close!();
     warn.mockRestore();
     bun.RedisClient = original;
   }

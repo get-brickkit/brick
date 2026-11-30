@@ -130,6 +130,8 @@ describe("brick({ cors })", () => {
 
   it('refuses the "*" origin at startup', () => {
     expect(() => app("*")).toThrow('cors origin "*"');
-    expect(() => app({ origin: ["*"], credentials: true })).toThrow();
+    expect(() => app({ origin: ["*"], credentials: true })).toThrow(
+      'cors origin "*"',
+    );
   });
 });

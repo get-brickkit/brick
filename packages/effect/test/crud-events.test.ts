@@ -169,7 +169,7 @@ describe("sensitive fields", () => {
   });
 
   it("writes a sensitive field without reading or emitting it", async () => {
-    const { resource, run, hub, seen, rows } = fixture({
+    const { resource, run, hub, seen, rows, people } = fixture({
       crud: { fields: fields({ create: true, update: true }) },
     });
     const created = await run(
@@ -181,6 +181,8 @@ describe("sensitive fields", () => {
       name: "Ada",
     });
     expect(JSON.stringify(await rows())).not.toContain(SECRET);
+    // The write did store it.
+    expect((await people())[0]!.secret).toBe(SECRET);
     await hub!.drain();
     expect(seen[0]!.payload).toEqual({ id: 1, row: { id: 1, name: "Ada" } });
   });

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema } from "effect";
 import { brick, defineService, spanStore, type TelemetryOptions } from "../src";
 import { postJson } from "./helpers";
@@ -117,14 +117,26 @@ describe("telemetry over OTLP", () => {
   });
 
   it("sends nothing without an endpoint when told to read the environment", async () => {
-    const instance = app({ otlp: true });
-    expect(
-      (await postJson(instance, "/api/users/get-user", { id: "1" })).status,
-    ).toBe(200);
-    // Brick's own store still has the span.
-    expect(
-      spanStore.spans().some((span) => span.name === "action users.getUser"),
-    ).toBe(true);
+    const saved = { ...process.env };
+    for (const key of Object.keys(process.env))
+      if (key.startsWith("OTEL_")) delete process.env[key];
+    const fetched = spyOn(globalThis, "fetch");
+    try {
+      const instance = app({ otlp: true });
+      expect(
+        (await postJson(instance, "/api/users/get-user", { id: "1" })).status,
+      ).toBe(200);
+      // Brick's own store still has the span.
+      expect(
+        spanStore.spans().some((span) => span.name === "action users.getUser"),
+      ).toBe(true);
+      // Stopping flushes whatever the exporter holds.
+      await instance.stop();
+      expect(fetched).not.toHaveBeenCalled();
+    } finally {
+      fetched.mockRestore();
+      Object.assign(process.env, saved);
+    }
   });
 
   it("is off unless asked for", async () => {

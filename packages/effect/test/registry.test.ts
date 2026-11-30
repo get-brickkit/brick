@@ -129,6 +129,10 @@ it("rebuilds the served OpenAPI document and architecture when a definition chan
   expect(await paths()).toEqual(["/api/records/save"]);
   expect(await names()).toEqual(["save"]);
   service.action({ name: "later", execute: ok });
+  expect((await paths()).sort()).toEqual([
+    "/api/records/later",
+    "/api/records/save",
+  ]);
   expect(await names()).toEqual(["save", "later"]);
 });
 

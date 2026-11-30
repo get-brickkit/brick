@@ -24,7 +24,7 @@ await Effect.runPromise(
         Effect.sync(() => console.log("running")).pipe(
           Effect.andThen(Effect.never),
         ),
-      options: { timer: false, intervalMs: 1000, claimTimeoutMs: 300 },
+      options: { timer: false, intervalMs: 1000, claimTimeoutMs: 2000 },
       scope,
     });
     yield* scheduler.drain;

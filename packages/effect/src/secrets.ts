@@ -19,33 +19,7 @@
  * registered secret at boot and throws listing all missing required ones.
  */
 
-import { fileURLToPath } from "node:url";
-
-// The package root (src/ or dist/ is beneath it), so Brick's own frames are skipped.
-const brickRoot = fileURLToPath(new URL("..", import.meta.url));
-
-/** The first `file:line` outside Brick on the current stack: where a name is being defined. */
-export function definitionSite(): string | undefined {
-  const limit = Error.stackTraceLimit;
-  Error.stackTraceLimit = 50;
-  const stack = new Error().stack;
-  Error.stackTraceLimit = limit;
-  for (const line of stack?.split("\n").slice(1) ?? []) {
-    const match =
-      /(?:\(|at )(?:file:\/\/)?([^\s()?]+)(?:\?[^\s():]*)?:(\d+):\d+\)?$/.exec(
-        line,
-      );
-    if (!match) continue;
-    const [, file, row] = match;
-    if (
-      file!.startsWith(`${brickRoot}src/`) ||
-      file!.startsWith(`${brickRoot}dist/`)
-    )
-      continue;
-    return `${file}:${row}`;
-  }
-  return undefined;
-}
+import { definitionSite } from "./definition-site";
 
 export interface SecretSource {
   get(name: string): string | undefined;

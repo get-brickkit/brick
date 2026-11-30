@@ -29,7 +29,8 @@ import {
   type ServicePlugin,
 } from "./plugin-types";
 import type { AnyResource, Resource } from "./resource";
-import { definitionSite, type SecretRef } from "./secrets";
+import { definitionSite } from "./definition-site";
+import type { SecretRef } from "./secrets";
 import { sensitivePointer } from "./sensitive";
 import type { AnyService, Service } from "./service";
 import { internalsOf } from "./service-internals";

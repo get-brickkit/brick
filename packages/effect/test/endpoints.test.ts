@@ -251,42 +251,45 @@ describe("app.endpoint()", () => {
 
   it("maps handler failures to the error JSON of actions", async () => {
     const error = spyOn(console, "error").mockImplementation(() => {});
-    const app = track(brick({ services: [], requestLogging: false }));
-    app.endpoint({
-      method: "GET",
-      path: "/fail-known",
-      handler: () =>
-        Effect.fail(
-          new BrickError({ code: "GONE", message: "nope", status: 410 }),
-        ),
-    });
-    app.endpoint({
-      method: "GET",
-      path: "/fail-status",
-      handler: () => Effect.fail({ status: 403, message: "stop" }),
-    });
-    app.endpoint({
-      method: "GET",
-      path: "/fail-unknown",
-      handler: () => Effect.die(new Error("kaput")),
-    });
-    expect((await get(app, "/fail-known")).status).toBe(410);
-    const status = await get(app, "/fail-status");
-    expect(status.status).toBe(403);
-    expect(await status.json()).toMatchObject({
-      code: "HTTP_ERROR",
-      message: "stop",
-      status: 403,
-    });
-    const unknown = await get(app, "/fail-unknown");
-    expect(unknown.status).toBe(500);
-    expect(await unknown.json()).toMatchObject({
-      name: "InternalServerError",
-      code: "INTERNAL_SERVER_ERROR",
-      status: 500,
-      requestId: expect.any(String),
-    });
-    error.mockRestore();
+    try {
+      const app = track(brick({ services: [], requestLogging: false }));
+      app.endpoint({
+        method: "GET",
+        path: "/fail-known",
+        handler: () =>
+          Effect.fail(
+            new BrickError({ code: "GONE", message: "nope", status: 410 }),
+          ),
+      });
+      app.endpoint({
+        method: "GET",
+        path: "/fail-status",
+        handler: () => Effect.fail({ status: 403, message: "stop" }),
+      });
+      app.endpoint({
+        method: "GET",
+        path: "/fail-unknown",
+        handler: () => Effect.die(new Error("kaput")),
+      });
+      expect((await get(app, "/fail-known")).status).toBe(410);
+      const status = await get(app, "/fail-status");
+      expect(status.status).toBe(403);
+      expect(await status.json()).toMatchObject({
+        code: "HTTP_ERROR",
+        message: "stop",
+        status: 403,
+      });
+      const unknown = await get(app, "/fail-unknown");
+      expect(unknown.status).toBe(500);
+      expect(await unknown.json()).toMatchObject({
+        name: "InternalServerError",
+        code: "INTERNAL_SERVER_ERROR",
+        status: 500,
+        requestId: expect.any(String),
+      });
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("lists raw endpoints in the OpenAPI document with {param} paths", async () => {

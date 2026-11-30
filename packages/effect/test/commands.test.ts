@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
@@ -44,9 +44,18 @@ const DDL = [
   "insert into order_items (order_id, code, qty) values ('o1', 'a', 1), ('o1', 'b', 2), ('o3', 'c', 3)",
 ];
 
+const cleanups: (() => void)[] = [];
+// The test's own SQLite handle and temp directory go after each test; the app is stopped by `track`.
+afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
+
 function fixture(extra?: (order: any) => void) {
-  const file = join(mkdtempSync(join(tmpdir(), "commands-")), "db.sqlite");
+  const dir = mkdtempSync(join(tmpdir(), "commands-"));
+  const file = join(dir, "db.sqlite");
   const sqlite = new Database(file);
+  cleanups.push(
+    () => sqlite.close(),
+    () => rmSync(dir, { recursive: true, force: true }),
+  );
   for (const statement of DDL) sqlite.run(statement);
   const database = defineDatabase({
     tables: { orders, items, outbox, auditLog },
@@ -323,7 +332,7 @@ describe("event catalog", () => {
     ]);
   });
 
-  it("emitEvent checks the payload against the schema and the name against the catalog", async () => {
+  it("emitEvent refuses to emit when the app has no events", async () => {
     const { service } = fixture();
     const database = service.database!;
     const run = (name: any, payload: unknown) =>

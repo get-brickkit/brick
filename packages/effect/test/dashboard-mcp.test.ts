@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
 import {
   DASHBOARD_IDENTITY_HEADER,
@@ -11,6 +11,7 @@ import {
 import { postJson, track } from "./helpers";
 
 const changes: (string | undefined)[] = [];
+beforeEach(() => void changes.splice(0));
 
 function setup() {
   const service = defineService("billing");
