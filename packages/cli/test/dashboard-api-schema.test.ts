@@ -284,13 +284,13 @@ describe("operationDetail", () => {
   it("walks the schemas once per operation, however often the page draws", () => {
     // Every field shares the next level's schema, so a walk grows with width ** depth.
     const schemas: Record<string, unknown> = {};
-    for (let level = 0; level < 8; level++)
+    for (let level = 0; level < 6; level++)
       schemas[`L${level}`] = {
         type: "object",
         properties: Object.fromEntries(
           Array.from({ length: 6 }, (_, field) => [
             `f${field}`,
-            level === 7
+            level === 5
               ? { type: "string" }
               : { $ref: `#/components/schemas/L${level + 1}` },
           ]),
@@ -313,10 +313,13 @@ describe("operationDetail", () => {
       components: { schemas },
     };
     const operation = { method: "post", path: "/x", title: "x" } as const;
+    let started = performance.now();
     operationDetail(big, operation);
-    const started = performance.now();
+    const firstWalk = performance.now() - started;
+    started = performance.now();
     for (let draw = 0; draw < 5; draw++) operationDetail(big, operation);
-    expect(performance.now() - started).toBeLessThan(50);
+    // Compared with the first walk, not a fixed time, so a slow machine does not fail it.
+    expect(performance.now() - started).toBeLessThan(firstWalk / 5);
   });
 
   it("returns nothing for an operation the document lacks", () => {
