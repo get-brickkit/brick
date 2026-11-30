@@ -705,7 +705,7 @@ The Effect `crud` is checked against core's by a parity test that sends the same
 - **No `routes` option.** You cannot move a CRUD route or switch one off while keeping the action.
 - **No `events: false`**, since there are no events to turn off.
 - **Audit differs.** See [Audit](#sensitive-fields-and-audit).
-- **Plugin hooks do not run.** A plugin's `hooks.afterCreate` and the others are stored but `crud` does not call them. Use the `hooks` option of `crud`.
+- **Plugin hooks run only for a resource declared with `service.resource`.** `crud` runs the hooks that plugins installed on the resource of its `name` and on the service, after its own `hooks`. `resource.use(crud())` does not exist.
 - **No `resource.action` or `resource.command`.** See [the gaps](#not-at-parity-yet).
 
 ### Events, listeners and the outbox
@@ -1144,7 +1144,7 @@ export const cancelOrder = ordersService.action({
   </Tab>
 </Tabs>
 
-CRUD and audit do not meet yet. In core, a CRUD write recorded its row inside the write's transaction, with `resource` and `recordId`, and CRUD reads recorded nothing. In Effect, `crud` sets none of that, so a write records a plain row after the call, with no `resource` or `recordId`, and `list`, `findOne`, `count` and `exists` (which are `POST` routes) record rows too. Give a CRUD resource its own audit rows from `hooks`, with `recordAudit(ctx, { resource, recordId }, { tx })`, until this is fixed.
+As in core, a CRUD write records a row with its `resource`, and `update` and `delete` with their `recordId`, and CRUD reads record nothing. Unlike core, the row is written after the call, not inside the write's transaction, and a `create` or bulk write has no `recordId`: record those from `hooks`, with `recordAudit(ctx, { resource, recordId }, { tx })`. Like core, `crud` refuses write operations on the audit table.
 
 ### Sockets
 
@@ -1314,7 +1314,7 @@ An `app` scope route is mounted under the prefix, so the endpoint is `POST /api/
 - **No `events`, `secrets` or `dashboard` in the manifest.**
 - **`brick` is checked against `@brickkit/effect`'s version.**
 - **`requires: ["@brickkit/crud"]` has no meaning**, since `crud` is not a plugin. Drop it.
-- **Host hooks do not run** (see [CRUD](#crud)).
+- **Host hooks run through `crud`** (see [CRUD](#crud)).
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -1654,8 +1654,8 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 - **No `resource.action` and no `resource.command`**, so no record actions with `access`, no commands, and no `loadRecord`. Write these as service actions.
 - **No CRUD events.** A write records no `<resource>.create`, `.update` or `.delete` event, and the service event catalog has no equivalent of the check that only declared events are recorded.
 - **No CRUD route moves.** There is no `routes` option on `crud`.
-- **Audit and CRUD.** A CRUD write records a plain audit row after the call, with no `resource` or `recordId`, and `list`, `findOne`, `count` and `exists` record rows.
-- **Plugin host hooks do not run.** `hooks.afterCreate` and the others are accepted by `definePlugin` but `crud` never calls them. `resource.use(crud())` does not exist.
+- **Audit and CRUD.** A CRUD write records its audit row after the call, not inside the write's transaction, and a `create` or bulk write has no `recordId`.
+- **`resource.use(crud())` does not exist.** `crud` is a function of the service, and runs the plugin hooks of the resource named by its `name`.
 - **Plugin manifests have no `events`, `secrets` or `dashboard`.**
 
 **Sockets, workflows and events**

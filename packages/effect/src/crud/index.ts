@@ -1,6 +1,9 @@
 import { Effect, Schema } from "effect";
 import { getTableColumns, type Column, type Table } from "drizzle-orm";
 import type { AnySchema } from "../action";
+import { isAuditTable } from "../audit";
+import { getHostHooks } from "../plugin-hooks";
+import { holdsMark } from "../sensitive";
 import { kebabCase } from "../routes";
 import type { Service } from "../service";
 import {
@@ -49,6 +52,14 @@ const methods: Record<
   bulkDelete: { method: "POST", path: "/bulk-delete" },
 };
 
+const writes = new Set<Operation | BulkOperation>([
+  "create",
+  "update",
+  "delete",
+  "bulkCreate",
+  "bulkUpdate",
+  "bulkDelete",
+]);
 const literals = (keys: string[]): AnySchema =>
   keys.length ? Schema.Literals(keys) : Schema.Never;
 const optional = (schema: AnySchema): AnySchema =>
@@ -155,6 +166,14 @@ export function crud<
     checkJsonSchema(schemas[key]);
     if (column === idColumn && policy.update)
       throw new Error("CRUD primary key cannot be updated");
+    // A filter or a sort on a hidden value tells it by guessing, whatever the output removes.
+    if (
+      (policy.filter?.length || policy.sort) &&
+      holdsMark(Schema.toType(schemas[key]!).ast)
+    )
+      throw new Error(
+        `CRUD field '${key}' on '${name}' is Sensitive and cannot have \`${policy.filter?.length ? "filter" : "sort"}\`; drop it`,
+      );
     checkFilters(key, column, policy.filter ?? []);
     if (policy.sort && !SORTABLE_TYPES.has(kindOf(column)))
       throw new Error(`Sorting is unsupported for '${key}'`);
@@ -288,20 +307,32 @@ export function crud<
     columns,
     readable,
     defaultLimit,
+    hostHooks: () =>
+      [service.getResource(name), service].flatMap((host) => {
+        const hooks = host && getHostHooks(host);
+        return hooks
+          ? [{ hooks, ...(host !== service && { resource: host as any }) }]
+          : [];
+      }),
   });
   const base = `/${kebabCase(name)}`;
   const api: Record<string, unknown> = {};
-  for (const operation of Object.keys(methods) as (
-    | Operation
-    | BulkOperation
-  )[]) {
+  const switches: Partial<Record<Operation | BulkOperation, boolean>> =
+    options.operations || {};
+  const enabled = (
+    Object.keys(methods) as (Operation | BulkOperation)[]
+  ).filter((operation) =>
+    operation in bulkOperations
+      ? switches[operation] === true
+      : switches[operation] !== false,
+  );
+  // As core: nothing but Brick inserts into the audit table.
+  if (isAuditTable(table) && enabled.some((operation) => writes.has(operation)))
+    throw new Error(
+      `CRUD resource '${name}' is over the audit table, so its writes would let callers forge or delete audit rows. Make it read-only: operations: { create: false, update: false, delete: false }`,
+    );
+  for (const operation of enabled) {
     const bulk = operation in bulkOperations;
-    if (
-      bulk
-        ? options.operations?.[operation] !== true
-        : options.operations?.[operation] === false
-    )
-      continue;
     const { method, path } = methods[operation];
     api[operation] = service.action({
       name: `${name}.${operation}`,
@@ -310,6 +341,13 @@ export function crud<
       input: inputs[operation],
       output: outputs[operation],
       strict: true,
+      // A query is not a change, so it leaves no audit row; a write names its resource and record.
+      audit: writes.has(operation)
+        ? {
+            resource: name,
+            ...(!bulk && { record: ({ input }: any) => input.id }),
+          }
+        : false,
       // Rejects an over-nested `where` before decoding recurses into it.
       checkInput: (input: unknown) =>
         whereDepthExceeded(input)

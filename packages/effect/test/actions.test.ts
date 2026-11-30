@@ -94,3 +94,23 @@ it("refuses duplicate action names in a service", () => {
     service.action({ name: "one", execute: () => Effect.void }),
   ).toThrow('duplicate action "one"');
 });
+
+it("strict rejects extra input keys, but the output check drops extra keys instead of failing", async () => {
+  const service = defineService("strictout");
+  service.action({
+    name: "go",
+    strict: true,
+    input: Schema.Struct({ a: Schema.String }),
+    output: Schema.Struct({ a: Schema.String }),
+    execute: ({ input }) =>
+      Effect.succeed({ a: input.a, extra: 1 } as { a: string }),
+  });
+  const app = track(
+    brick({ services: [service], requestLogging: false, docs: false }),
+  );
+  const response = await postJson(app, "/api/strictout/go", { a: "x" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ a: "x" });
+  const extra = await postJson(app, "/api/strictout/go", { a: "x", b: 1 });
+  expect(extra.status).toBe(400);
+});

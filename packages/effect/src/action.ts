@@ -298,7 +298,7 @@ export function stagesOf(
     config;
   const output = config.runtimeOutput ?? config.output;
   const sensitive = sensitiveStage(
-    config,
+    { ...config, output },
     `Service '${host.name}' action '${name}'`,
   );
   const rateLimit = rateLimitStage(config, host);
@@ -314,8 +314,10 @@ export function stagesOf(
     value: Schema.decodeUnknownEffect(Schema.toType(output)),
     json: Schema.encodeUnknownEffect(Schema.toCodecJson(output)),
   };
-  const all = {
-    errors: "all",
+  const all = { errors: "all" } as const;
+  // `strict` is about the input's keys: the output check still drops extra ones.
+  const strictInput = {
+    ...all,
     ...(strict && { onExcessProperty: "error" }),
   } as const;
   return [
@@ -354,7 +356,7 @@ export function stagesOf(
           {
             name: "input",
             run: (call, next) =>
-              decode[call.wire ?? "value"](call.input, all).pipe(
+              decode[call.wire ?? "value"](call.input, strictInput).pipe(
                 Effect.mapError((error: Schema.SchemaError) =>
                   invalid(name, "input", issuesOf(error)),
                 ),

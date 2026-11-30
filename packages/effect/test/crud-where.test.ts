@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { crud, generateOpenApiSpec } from "../src";
-import { sqliteFixture } from "./crud-helpers";
+import { json, sqliteFixture } from "./crud-helpers";
 
 const records = sqliteTable("where_records", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -256,4 +256,18 @@ test("field policies are checked against their columns when declared", () => {
       extra: { read: true, schema: undefined, resolve: () => {} },
     }),
   ).toThrow("Derived CRUD field 'extra'");
+});
+
+test("answers a non-object child of and/or with a 400, not a defect", async () => {
+  const { app, service } = fixture();
+  const served = app();
+  for (const where of [{ and: [null] }, { or: [1, "x"] }]) {
+    const response = await json(
+      served,
+      "POST",
+      `/api/${service.name}/record/query`,
+      { where },
+    );
+    expect(response.status).toBe(400);
+  }
 });

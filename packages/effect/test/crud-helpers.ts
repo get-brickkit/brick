@@ -22,9 +22,13 @@ let sequence = 0;
 export function sqliteFixture<const TTables extends Record<string, unknown>>(
   tables: TTables,
   ddl: readonly string[],
+  serviceOptions: { identity?: () => Effect.Effect<unknown> } = {},
 ) {
   const database = defineDatabase({ tables, sqlite: ":memory:" });
-  const service = defineService(`crud_${sequence++}`, { database });
+  const service = defineService(`crud_${sequence++}`, {
+    database,
+    ...serviceOptions,
+  });
   const migrate = Layer.effectDiscard(
     Effect.flatMap(database.Database, (db) =>
       Effect.forEach(ddl, (statement) => db.run(sql.raw(statement))),
