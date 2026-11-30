@@ -1,0 +1,73 @@
+import { afterEach } from "bun:test";
+import { sql } from "drizzle-orm";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import { brick, defineDatabase, defineService, type BrickApp } from "../src";
+
+const runtimes: { dispose(): Promise<void> }[] = [];
+const apps: BrickApp[] = [];
+
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0)) await runtime.dispose();
+  for (const app of apps.splice(0)) await app.stop();
+});
+
+let sequence = 0;
+
+/**
+ * A service over a fresh in-memory SQLite database holding `tables`, created
+ * with `ddl`. `run` runs an effect on that database; `fails` returns the error
+ * of an effect that must fail; `app` serves the service over HTTP, on its own
+ * database.
+ */
+export function sqliteFixture<const TTables extends Record<string, unknown>>(
+  tables: TTables,
+  ddl: readonly string[],
+) {
+  const database = defineDatabase({ tables, sqlite: ":memory:" });
+  const service = defineService(`crud_${sequence++}`, { database });
+  const migrate = Layer.effectDiscard(
+    Effect.flatMap(database.Database, (db) =>
+      Effect.forEach(ddl, (statement) => db.run(sql.raw(statement))),
+    ),
+  ).pipe(Layer.provide(database.layer));
+  const runtime = ManagedRuntime.make(Layer.merge(database.layer, migrate));
+  runtimes.push(runtime);
+  const run = (effect: Effect.Effect<any, any, any>): Promise<any> =>
+    runtime.runPromise(effect);
+  return {
+    database,
+    service,
+    runtime,
+    run,
+    fails: (effect: Effect.Effect<any, any, any>): Promise<any> =>
+      run(Effect.flip(effect)),
+    /** Query the database directly, as a test's own check. */
+    db: (use: (db: any) => Effect.Effect<any, any, any>): Promise<any> =>
+      run(Effect.flatMap(database.Database, use)),
+    app(): BrickApp {
+      const app = brick({
+        services: [service],
+        layer: migrate,
+        docs: false,
+        requestLogging: false,
+      });
+      apps.push(app);
+      return app;
+    },
+  };
+}
+
+export const json = (
+  app: { handle(request: Request): Response | Promise<Response> },
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+) =>
+  app.handle(
+    new Request(`http://localhost${path}`, {
+      method,
+      headers: { "content-type": "application/json", ...headers },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }),
+  );

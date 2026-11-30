@@ -18,7 +18,7 @@ type DbRequirement<TDb> = [TDb] extends [undefined]
   : DatabaseService<TDb>;
 
 /** What `TUser` is when a service has no `identity` hook. */
-interface NoIdentity {
+export interface NoIdentity {
   readonly "~brick/noIdentity": true;
 }
 type UserOf<TExtra, TUser> = [TUser] extends [NoIdentity]

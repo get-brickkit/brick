@@ -1,0 +1,337 @@
+import { Effect, Schema } from "effect";
+import { getTableColumns, type Column, type Table } from "drizzle-orm";
+import type { AnySchema } from "../action";
+import { kebabCase } from "../routes";
+import type { Service } from "../service";
+import {
+  SORTABLE_TYPES,
+  checkJsonSchema,
+  columnSchema,
+  idSchema,
+  kindOf,
+} from "./codec";
+import { bulkOperations, operations } from "./perform";
+import type {
+  BulkOperation,
+  CrudAPI,
+  CrudAccess,
+  CrudHooks,
+  CrudOptions,
+  CrudRequirements,
+  Fields,
+  IdOf,
+  Operation,
+  Operations,
+} from "./types";
+import {
+  MAX_WHERE_DEPTH,
+  checkFilters,
+  whereDepthExceeded,
+  whereSchema,
+} from "./where";
+
+export type * from "./types";
+
+const methods: Record<
+  Operation | BulkOperation,
+  { method: "GET" | "POST" | "PATCH" | "DELETE"; path: string }
+> = {
+  list: { method: "POST", path: "/query" },
+  get: { method: "GET", path: "/:id" },
+  create: { method: "POST", path: "/" },
+  update: { method: "PATCH", path: "/:id" },
+  delete: { method: "DELETE", path: "/:id" },
+  findOne: { method: "POST", path: "/find-one" },
+  count: { method: "POST", path: "/count" },
+  exists: { method: "POST", path: "/exists" },
+  bulkCreate: { method: "POST", path: "/bulk-create" },
+  bulkUpdate: { method: "POST", path: "/bulk-update" },
+  bulkDelete: { method: "POST", path: "/bulk-delete" },
+};
+
+const literals = (keys: string[]): AnySchema =>
+  keys.length ? Schema.Literals(keys) : Schema.Never;
+const optional = (schema: AnySchema): AnySchema =>
+  Schema.optional(schema) as unknown as AnySchema;
+const struct = (fields: Record<string, AnySchema>): AnySchema =>
+  Schema.Struct(fields as Schema.Struct.Fields) as unknown as AnySchema;
+
+/**
+ * Give a table its CRUD actions on a service: `list`, `get`, `create`,
+ * `update`, `delete`, `findOne`, `count` and `exists`, with validated input and
+ * output, filters and sorting, paging, and access rules. The actions are named
+ * `<name>.<operation>` and routed under `/<service>/<name>`:
+ * `POST /query`, `GET /:id`, `POST /`, `PATCH /:id`, `DELETE /:id`,
+ * `POST /find-one`, `/count` and `/exists`, and `POST /bulk-create`,
+ * `/bulk-update` and `/bulk-delete` when `operations` turns them on.
+ *
+ * It denies by default: `access` is required. A column is hidden from reads,
+ * writes and filters until its `fields` entry allows it.
+ *
+ * @param service - A service with a database.
+ * @param options - `fields` (per column: `read`, `create`, `update`, `filter`
+ * operators, `sort`, and `schema`, `scrub` and `resolve`), `access` (`"public"`,
+ * or `{ authorize, scope }`), `operations` to switch some off, `hooks` around
+ * writes, and `defaultLimit`, `maxLimit` and `maxBatchSize`.
+ * @returns The actions, which run in-process with `action.run`.
+ * @throws When a field is unknown, a filter does not fit its column, or the
+ * resource has no id column.
+ * @example
+ * export const page = crud(pages, {
+ *   name: "page",
+ *   table: tables.pages,
+ *   access: "public",
+ *   fields: {
+ *     id: { read: true, filter: ["eq", "in"] },
+ *     title: { read: true, create: true, update: true, sort: true },
+ *   },
+ * });
+ * const created = yield* page.create.run({ title: "Hello" });
+ */
+export function crud<
+  TCtx extends { db: any },
+  TReq,
+  T extends Table,
+  const F extends Fields<TCtx>,
+  // No defaults on these two: one would stand in for the constraint that types the callbacks.
+  A extends CrudAccess<F, TCtx>,
+  H extends CrudHooks<TCtx>,
+  const O extends Operations = {},
+  TId extends Column | undefined = undefined,
+>(
+  service: Service<string, TCtx, TReq>,
+  options: CrudOptions<T, TCtx, F, O, A, H, TId>,
+): CrudAPI<T, F, O, IdOf<TId>, TReq | CrudRequirements<F, A, H>> {
+  const { name, table, access } = options;
+  if (!name || name.includes("/") || name.includes("."))
+    throw new Error(`Invalid resource name '${name}'`);
+  if (options.operations === false) return {} as any;
+  const columns: Record<string, Column> = getTableColumns(table);
+  const idColumn: Column | undefined =
+    options.id ??
+    Object.values(columns).find(
+      (column) =>
+        column.primary &&
+        Object.values(columns).filter((other) => other.primary).length === 1,
+    );
+  const idField = Object.entries(columns).find(
+    ([, column]) => column === idColumn,
+  )?.[0];
+  if (!idColumn || !idField)
+    throw new Error(
+      `Resource '${name}' requires an id column belonging to its table`,
+    );
+  const fields: Fields = options.fields;
+  const schemas: Record<string, AnySchema> = {};
+  const readable = Object.keys(fields).filter(
+    (key) => fields[key]!.read && !fields[key]!.resolve,
+  );
+  const includable = Object.keys(fields).filter((key) => fields[key]!.resolve);
+  for (const [key, policy] of Object.entries(fields)) {
+    if (policy.resolve) {
+      if (
+        !policy.read ||
+        !policy.schema ||
+        policy.create ||
+        policy.update ||
+        policy.sort ||
+        policy.filter?.length
+      )
+        throw new Error(
+          `Derived CRUD field '${key}' requires read/schema and cannot enable writes, filters or sorting`,
+        );
+      if (Object.hasOwn(columns, key))
+        throw new Error(
+          `Derived CRUD field '${key}' cannot replace a table column`,
+        );
+      schemas[key] = policy.schema;
+      checkJsonSchema(policy.schema);
+      continue;
+    }
+    if (!Object.hasOwn(columns, key))
+      throw new Error(`Unknown CRUD field '${key}' on '${name}'`);
+    const column = columns[key]!;
+    schemas[key] = policy.schema ?? columnSchema(column);
+    checkJsonSchema(schemas[key]);
+    if (column === idColumn && policy.update)
+      throw new Error("CRUD primary key cannot be updated");
+    checkFilters(key, column, policy.filter ?? []);
+    if (policy.sort && !SORTABLE_TYPES.has(kindOf(column)))
+      throw new Error(`Sorting is unsupported for '${key}'`);
+  }
+  const defaultLimit = options.defaultLimit ?? 20;
+  const maxLimit = options.maxLimit ?? 100;
+  if (
+    !Number.isInteger(defaultLimit) ||
+    defaultLimit < 1 ||
+    !Number.isInteger(maxLimit) ||
+    maxLimit < defaultLimit
+  )
+    throw new Error("Invalid CRUD pagination limits");
+  const maxBatchSize = options.maxBatchSize ?? 100;
+  if (!Number.isInteger(maxBatchSize) || maxBatchSize < 1)
+    throw new Error("Invalid CRUD maxBatchSize");
+
+  const batch = (item: AnySchema, unique = false): AnySchema =>
+    Schema.Array(item).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(maxBatchSize),
+      ...(unique ? [Schema.isUnique()] : []),
+    );
+  const where = whereSchema(name, fields, schemas);
+  const selection = optional(
+    Schema.Array(literals(readable)).check(
+      Schema.isMinLength(1),
+      Schema.isUnique(),
+    ),
+  );
+  const includes = optional(
+    Schema.Array(literals(includable)).check(Schema.isUnique()),
+  );
+  const queryProperties = {
+    select: selection,
+    include: includes,
+    where: optional(where),
+    orderBy: optional(
+      Schema.Array(
+        struct({
+          field: literals(
+            Object.keys(fields).filter((key) => fields[key]!.sort),
+          ),
+          direction: Schema.Literals(["asc", "desc"]),
+        }),
+      ).check(Schema.isMaxLength(20)),
+    ),
+    limit: optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxLimit })),
+    ),
+    offset: optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    includeTotal: optional(Schema.Boolean),
+  };
+  const rowSchema = struct(
+    Object.fromEntries(
+      [...readable, ...includable].map((key) => [
+        key,
+        // Every field is optional: `select` and `include` return subsets.
+        optional(
+          fields[key]!.schema ??
+            (fields[key]!.scrub ? Schema.Unknown : schemas[key]!),
+        ),
+      ]),
+    ),
+  );
+  const writeSchema = (kind: "create" | "update") =>
+    struct(
+      Object.fromEntries(
+        Object.entries(fields)
+          .filter(([, policy]) => policy[kind])
+          .map(([key]) => [
+            key,
+            kind === "update" ||
+            columns[key]!.hasDefault ||
+            !columns[key]!.notNull
+              ? optional(schemas[key]!)
+              : schemas[key]!,
+          ]),
+      ),
+    );
+  const createSchema = writeSchema("create");
+  const updateSchema = writeSchema("update");
+  const pathId = idSchema(idColumn, true);
+  const bodyId = idSchema(idColumn, false);
+  const inputs: Record<Operation | BulkOperation, AnySchema> = {
+    list: struct({
+      ...queryProperties,
+      // `null` starts keyset pagination; a `nextCursor` continues it.
+      cursor: optional(
+        Schema.NullOr(Schema.String.check(Schema.isMaxLength(4096))),
+      ),
+    }),
+    findOne: struct(queryProperties),
+    get: struct({ id: pathId, select: selection, include: includes }),
+    create: createSchema,
+    update: struct({ id: pathId, data: updateSchema }),
+    delete: struct({ id: pathId }),
+    count: struct({ where: optional(where) }),
+    exists: struct({ where: optional(where) }),
+    bulkCreate: struct({ items: batch(createSchema) }),
+    bulkUpdate: struct({
+      items: batch(struct({ id: bodyId, data: updateSchema })),
+    }),
+    bulkDelete: struct({ ids: batch(bodyId, true) }),
+  };
+  const outputs: Record<Operation | BulkOperation, AnySchema> = {
+    list: struct({
+      items: Schema.Array(rowSchema),
+      total: optional(Schema.Int),
+      limit: Schema.Int,
+      offset: Schema.Int,
+      nextCursor: optional(Schema.NullOr(Schema.String)),
+    }),
+    findOne: Schema.NullOr(rowSchema),
+    get: rowSchema,
+    create: rowSchema,
+    update: rowSchema,
+    delete: struct({ success: Schema.Literal(true) }),
+    count: struct({ count: Schema.Int }),
+    exists: struct({ exists: Schema.Boolean }),
+    bulkCreate: struct({ items: Schema.Array(rowSchema) }),
+    bulkUpdate: struct({ items: Schema.Array(rowSchema) }),
+    bulkDelete: struct({ count: Schema.Int }),
+  };
+
+  const { perform, performBulk, authorize } = operations({
+    access,
+    hooks: options.hooks ?? {},
+    resource: { name, table, id: idColumn, idField },
+    fields,
+    columns,
+    readable,
+    defaultLimit,
+  });
+  const base = `/${kebabCase(name)}`;
+  const api: Record<string, unknown> = {};
+  for (const operation of Object.keys(methods) as (
+    | Operation
+    | BulkOperation
+  )[]) {
+    const bulk = operation in bulkOperations;
+    if (
+      bulk
+        ? options.operations?.[operation] !== true
+        : options.operations?.[operation] === false
+    )
+      continue;
+    const { method, path } = methods[operation];
+    api[operation] = service.action({
+      name: `${name}.${operation}`,
+      method,
+      path: path === "/" ? base : `${base}${path}`,
+      input: inputs[operation],
+      output: outputs[operation],
+      strict: true,
+      // Rejects an over-nested `where` before decoding recurses into it.
+      checkInput: (input: unknown) =>
+        whereDepthExceeded(input)
+          ? [
+              {
+                path: "where",
+                message: `Filter nesting exceeds ${MAX_WHERE_DEPTH} levels`,
+              },
+            ]
+          : undefined,
+      // A batch authorizes each of its items as the single operation.
+      ...(access !== "public" && {
+        authorize: ({ input, ctx }: any) =>
+          bulk
+            ? Effect.succeed(true)
+            : authorize(operation as Operation, input, ctx),
+      }),
+      execute: ({ input, ctx, error }: any) =>
+        bulk
+          ? performBulk(operation as BulkOperation, input, ctx, error)
+          : perform(operation as Operation, input, ctx, error),
+    } as any);
+  }
+  return api as any;
+}

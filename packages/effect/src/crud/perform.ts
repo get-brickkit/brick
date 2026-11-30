@@ -1,0 +1,520 @@
+import { Cause, Effect, Result } from "effect";
+import {
+  type Column,
+  type SQL,
+  and,
+  or,
+  eq,
+  gt,
+  lt,
+  asc,
+  desc,
+  sql,
+} from "drizzle-orm";
+import { deny, errorHelpers } from "../action";
+import { BrickError } from "../errors";
+import {
+  columnValue,
+  databaseValue,
+  decodeCursor,
+  encodeCursor,
+  invalid,
+  jsonValue,
+  reject,
+} from "./codec";
+import type {
+  BulkOperation,
+  CrudAccess,
+  CrudHooks,
+  CrudResource,
+  Fields,
+  Operation,
+} from "./types";
+import { condition } from "./where";
+
+/** Each bulk operation runs its single-row operation once per item. */
+export const bulkOperations: Record<
+  BulkOperation,
+  "create" | "update" | "delete"
+> = {
+  bulkCreate: "create",
+  bulkUpdate: "update",
+  bulkDelete: "delete",
+};
+
+/** The hooks that make a write open its own transaction. */
+const writeHooks = {
+  create: ["beforeCreate", "afterCreate"],
+  update: ["beforeUpdate", "afterUpdate"],
+  delete: ["beforeDelete", "afterDelete"],
+} as const satisfies Record<string, readonly (keyof CrudHooks)[]>;
+
+/** Whether an error, or what it wraps, is a unique or primary key violation. */
+function uniqueViolation(error: unknown, depth = 0): boolean {
+  if (depth > 6 || !error || typeof error !== "object") return false;
+  if (Cause.isCause(error)) {
+    const found = Cause.findError(error);
+    return Result.isSuccess(found) && uniqueViolation(found.success, depth + 1);
+  }
+  const { _tag, code, cause, reason } = error as Record<string, unknown>;
+  return (
+    _tag === "UniqueViolation" ||
+    [
+      "23505",
+      "SQLITE_CONSTRAINT_UNIQUE",
+      "SQLITE_CONSTRAINT_PRIMARYKEY",
+    ].includes(String(code)) ||
+    uniqueViolation(reason, depth + 1) ||
+    uniqueViolation(cause, depth + 1)
+  );
+}
+
+export interface CrudModel {
+  access: "public" | CrudAccess<any, any>;
+  hooks: CrudHooks<any>;
+  resource: CrudResource;
+  fields: Fields;
+  columns: Record<string, Column>;
+  readable: string[];
+  defaultLimit: number;
+}
+
+/** What a bulk call shares with each of its items: its transaction. */
+interface Outer {
+  tx: any;
+}
+
+const fail = errorHelpers();
+const attempt = <A>(build: () => A) =>
+  Effect.try({ try: build, catch: (error) => error });
+
+export function operations(model: CrudModel) {
+  const { access, hooks, resource, fields, columns, readable } = model;
+  const idColumn = resource.id;
+  const cursorColumns = new Set(
+    readable.filter((key) => !fields[key]!.scrub).map((key) => columns[key]),
+  );
+
+  /** A call's statement parts: the scope, the filters and, for one row, its id. */
+  const begin = (operation: Operation, input: any, scope: SQL | undefined) => {
+    // A create's input is the row, whose columns may be called `where` or `select`.
+    const asked = operation === "create" ? {} : input;
+    const derived: string[] = asked.include ?? [];
+    const selected: string[] = [...(asked.select ?? readable), ...derived];
+    const where = and(
+      scope,
+      asked.where ? condition(asked.where, columns) : undefined,
+      ["get", "update", "delete"].includes(operation)
+        ? eq(
+            idColumn,
+            // An id its column can't hold names no row.
+            columnValue(idColumn, input.id) ??
+              (() => {
+                throw reject("NOT_FOUND", "Resource not found");
+              })(),
+          )
+        : undefined,
+    );
+    return { operation, input, scope, derived, selected, where };
+  };
+  type Call = ReturnType<typeof begin> & {
+    db: any;
+    ctx: any;
+    error: any;
+    outer?: Outer;
+  };
+
+  /** The select behind list, findOne and get, with its cursor and limits. */
+  const rowsQuery = ({ operation, input, where, selected, derived }: Call) => {
+    // Keyset pagination: order by the sort fields plus the id, and start
+    // after the row the cursor names.
+    const paging = operation === "list" && input.cursor !== undefined;
+    const sorts: { field: string; direction: string }[] = input.orderBy ?? [];
+    // Postgres timestamps keep microseconds, but a cursor holds a millisecond
+    // Date: page on the millisecond so the cursor's tie still matches its row.
+    const sortKey = (column: Column): SQL =>
+      paging &&
+      column.columnType === "PgTimestamp" &&
+      ((column as { precision?: number }).precision ?? 6) > 3
+        ? sql`date_trunc('milliseconds', ${column})`
+        : sql`${column}`;
+    const keyset = sorts.map((sort) => ({
+      column: columns[sort.field] as Column,
+      key: sortKey(columns[sort.field] as Column),
+      desc: sort.direction === "desc",
+    }));
+    if (paging) {
+      if (input.offset) invalid("Use cursor or offset, not both");
+      if (!keyset.some((key) => key.column === idColumn))
+        keyset.push({ column: idColumn, key: sql`${idColumn}`, desc: false });
+      if (keyset.some((key) => !key.column.notNull))
+        invalid("Cursor pagination needs sort fields that are not null");
+      // A cursor carries its sort values to the client and back, so it may
+      // hold only what the caller already reads: no value leaks, and a
+      // forged cursor filters on nothing the caller cannot see.
+      if (keyset.some((key) => !cursorColumns.has(key.column)))
+        invalid(
+          "Cursor pagination needs sort fields and an ID that are readable and not scrubbed",
+        );
+    }
+    const cursorSpec = sorts
+      .map((sort) => `${sort.field}:${sort.direction}`)
+      .join(",");
+    let after: SQL | undefined;
+    if (paging && input.cursor !== null) {
+      const values = decodeCursor(input.cursor, cursorSpec, keyset);
+      // (a, b) after (x, y): a > x OR (a = x AND b > y), per direction.
+      for (let index = keyset.length - 1; index >= 0; index--) {
+        const { column, key, desc: down } = keyset[index]!;
+        const value = databaseValue(column, values[index]);
+        const past = down ? lt(key, value) : gt(key, value);
+        after = after ? or(past, and(eq(key, value), after)) : past;
+      }
+    }
+    const selectedProjection = Object.fromEntries(
+      selected
+        .filter((key) => !fields[key]!.resolve)
+        .map((key) => [key, columns[key]]),
+    );
+    // A sentinel permits resources with no readable fields without exposing the id.
+    const projection = {
+      ...(derived.length
+        ? columns
+        : Object.keys(selectedProjection).length
+          ? selectedProjection
+          : { __brickSentinel: idColumn }),
+      // The next cursor needs the sort values, even when not selected.
+      ...(paging
+        ? Object.fromEntries(
+            keyset.map((key, index) => [`__brickKey${index}`, key.column]),
+          )
+        : {}),
+    };
+    const limit =
+      operation === "list" ? (input.limit ?? model.defaultLimit) : 1;
+    const ordering = keyset.map((key) =>
+      key.desc ? desc(key.key) : asc(key.key),
+    );
+    return {
+      paging,
+      limit,
+      offset: input.offset ?? 0,
+      next: (last: Record<string, unknown>) =>
+        encodeCursor(
+          cursorSpec,
+          keyset.map((_, index) => last[`__brickKey${index}`]),
+        ),
+      // One extra row tells whether there is a next page.
+      build: (db: any) =>
+        db
+          .select(projection)
+          .from(resource.table)
+          .where(after ? and(where, after) : where)
+          .orderBy(...ordering)
+          .limit(paging ? limit + 1 : limit)
+          .offset(input.offset ?? 0),
+    };
+  };
+
+  const resolveRows = (call: Call, rows: Record<string, unknown>[]) =>
+    Effect.gen(function* () {
+      if (!rows.length) return rows;
+      const resolved = rows.map((row) => ({ ...row }));
+      for (const key of call.derived) {
+        const values = yield* fields[key]!.resolve!({ rows, ctx: call.ctx });
+        if (values.length !== rows.length)
+          return yield* Effect.die(
+            new Error(
+              `Derived CRUD field '${key}' returned an incorrect number of values`,
+            ),
+          );
+        for (let index = 0; index < rows.length; index++)
+          resolved[index]![key] = values[index];
+      }
+      return resolved;
+    });
+  const scrub = (call: Call, row: Record<string, unknown>) =>
+    Effect.gen(function* () {
+      const result: Record<string, unknown> = {};
+      for (const key of call.selected) {
+        const value = jsonValue(row[key]);
+        const scrubbed = fields[key]!.scrub;
+        result[key] = scrubbed
+          ? yield* scrubbed({ value, ctx: call.ctx })
+          : value;
+      }
+      return result;
+    });
+  const count = (call: Call): Effect.Effect<number, unknown, any> =>
+    Effect.map(
+      call.db
+        .select({ count: sql<number>`count(*)`.mapWith(Number) })
+        .from(resource.table)
+        .where(call.where) as Effect.Effect<{ count: number }[], unknown, any>,
+      (rows) => rows[0]!.count,
+    );
+
+  const read = (call: Call) =>
+    Effect.gen(function* () {
+      const { operation, input, db } = call;
+      const rowsOf = yield* attempt(() => rowsQuery(call));
+      const fetched: Record<string, unknown>[] = yield* rowsOf.build(db);
+      const more = rowsOf.paging && fetched.length > rowsOf.limit;
+      const rows = yield* resolveRows(
+        call,
+        more ? fetched.slice(0, rowsOf.limit) : fetched,
+      );
+      if (operation === "get") {
+        if (!rows[0]) return yield* fail.NOT_FOUND("Resource not found");
+        return yield* scrub(call, rows[0]);
+      }
+      if (operation === "findOne")
+        return rows[0] ? yield* scrub(call, rows[0]) : null;
+      const result: any = {
+        items: yield* Effect.forEach(rows, (row) => scrub(call, row)),
+        limit: rowsOf.limit,
+        offset: rowsOf.offset,
+      };
+      if (rowsOf.paging) {
+        const last = rows.at(-1);
+        result.nextCursor = more && last ? rowsOf.next(last) : null;
+      }
+      if (input.includeTotal) result.total = yield* count(call);
+      return result;
+    });
+
+  const run = <K extends keyof CrudHooks>(
+    name: K,
+    args: Parameters<NonNullable<CrudHooks[K]>>[0],
+  ): Effect.Effect<void, unknown, any> =>
+    ((hooks[name] as ((args: unknown) => Effect.Effect<void>) | undefined)?.(
+      args,
+    ) ?? Effect.void) as Effect.Effect<void, unknown, any>;
+
+  /** Runs a write in the bulk call's transaction, or in one opened for its hooks. */
+  const transaction = <A>(
+    call: Call,
+    fn: (tx: any) => Effect.Effect<A, unknown, any>,
+  ): Effect.Effect<A, unknown, any> => {
+    if (call.outer) return fn(call.outer.tx);
+    const hooked = writeHooks[call.operation as keyof typeof writeHooks].some(
+      (name) => hooks[name],
+    );
+    return hooked ? call.db.transaction(fn) : fn(call.db);
+  };
+
+  /** Runs `afterCommit` once the write is committed: after the outermost transaction's commit, if one is open. */
+  const committed = (
+    call: Call,
+    args:
+      | { operation: "create" | "update"; row: Record<string, unknown> }
+      | { operation: "delete" },
+  ): Effect.Effect<void, never, any> => {
+    const { afterCommit } = hooks;
+    if (!afterCommit) return Effect.void;
+    const hook = afterCommit({
+      ...args,
+      id: "row" in args ? args.row[resource.idField] : call.input.id,
+      ctx: call.ctx,
+    } as Parameters<typeof afterCommit>[0]).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() =>
+          // The write is committed: report the failure, keep the result.
+          call.ctx.logger?.error?.(
+            `${resource.name} afterCommit hook failed`,
+            Cause.pretty(cause),
+          ),
+        ),
+      ),
+    ) as Effect.Effect<void, never, any>;
+    const client = call.ctx.db?.$client;
+    return client?.afterCommit ? client.afterCommit(hook) : hook;
+  };
+
+  const remove = (call: Call) =>
+    Effect.gen(function* () {
+      const { input, ctx, error, where } = call;
+      yield* transaction(call, (tx) =>
+        Effect.gen(function* () {
+          const args = { id: input.id, ctx, error, tx, resource };
+          yield* run("beforeDelete", args);
+          const rows: unknown[] = yield* tx
+            .delete(resource.table)
+            .where(where)
+            .returning({ id: idColumn });
+          if (!rows.length) return yield* fail.NOT_FOUND("Resource not found");
+          yield* run("afterDelete", args);
+        }),
+      );
+      yield* committed(call, { operation: "delete" });
+      return { success: true };
+    });
+
+  const write = (call: Call) =>
+    Effect.gen(function* () {
+      const { input, ctx, error, where } = call;
+      const operation = call.operation as "create" | "update";
+      // Create scope cannot be enforced with INSERT WHERE: require explicit authorization.
+      if (operation === "create" && call.scope)
+        return yield* fail.FORBIDDEN(
+          "Row-scoped creation requires an explicit create policy",
+        );
+      const rows: Record<string, unknown>[] = yield* transaction(call, (tx) =>
+        Effect.gen(function* () {
+          const data = { ...(operation === "create" ? input : input.data) };
+          const args = { ctx, error, tx, resource };
+          if (operation === "create")
+            yield* run("beforeCreate", { ...args, data });
+          else yield* run("beforeUpdate", { ...args, id: input.id, data });
+          // Hooks are trusted and may set internal columns, but must use real table keys.
+          for (const field of Object.keys(data))
+            if (!Object.hasOwn(columns, field))
+              return yield* Effect.die(
+                new Error(`Write hook supplied unknown field '${field}'`),
+              );
+          if (operation === "update" && !Object.keys(data).length)
+            return yield* attempt(() =>
+              invalid("Update requires at least one field"),
+            );
+          const stored = yield* attempt(() =>
+            Object.fromEntries(
+              Object.keys(data)
+                .sort((a, b) => (a < b ? -1 : 1))
+                .map((field) => [
+                  field,
+                  databaseValue(columns[field]!, data[field]),
+                ]),
+            ),
+          );
+          const written: Record<string, unknown>[] = yield* (
+            operation === "create"
+              ? tx.insert(resource.table).values(stored).returning(columns)
+              : tx
+                  .update(resource.table)
+                  .set(stored)
+                  .where(where)
+                  .returning(columns)
+          ).pipe(
+            Effect.catch((cause: unknown) =>
+              uniqueViolation(cause)
+                ? fail.CONFLICT("Resource already exists")
+                : Effect.fail(cause),
+            ),
+          );
+          if (!written[0]) return yield* fail.NOT_FOUND("Resource not found");
+          if (operation === "create")
+            yield* run("afterCreate", { ...args, row: written[0] });
+          else
+            yield* run("afterUpdate", {
+              ...args,
+              id: input.id,
+              row: written[0],
+            });
+          return written;
+        }),
+      );
+      yield* committed(call, { operation, row: rows[0]! });
+      return yield* scrub(call, (yield* resolveRows(call, rows))[0]!);
+    });
+
+  /** Whether a call may go ahead: `access`' `authorize`, which is absent when nothing allows it. */
+  const authorize = (operation: Operation, input: any, ctx: any) =>
+    access === "public"
+      ? Effect.succeed(true)
+      : (access.authorize?.({ operation, input, ctx }) ??
+        Effect.succeed(false));
+
+  const perform = (
+    operation: Operation,
+    input: any,
+    ctx: any,
+    error: any,
+    outer?: Outer,
+  ): Effect.Effect<any, unknown, any> =>
+    Effect.gen(function* () {
+      if (outer && !(yield* authorize(operation, input, ctx)))
+        return yield* deny(`${resource.name}.${operation}`, ctx.user);
+      const db = outer?.tx ?? ctx.db;
+      if (!db)
+        return yield* Effect.die(
+          new Error("CRUD requires a configured database"),
+        );
+      const scope =
+        access === "public"
+          ? undefined
+          : access.scope
+            ? yield* access.scope({ operation, ctx })
+            : undefined;
+      const call: Call = {
+        ...(yield* attempt(() => begin(operation, input, scope))),
+        db,
+        ctx,
+        error,
+        outer,
+      };
+      switch (operation) {
+        case "list":
+        case "findOne":
+        case "get":
+          return yield* read(call);
+        case "count":
+          return { count: yield* count(call) };
+        case "exists": {
+          const rows: unknown[] = yield* db
+            .select({ id: idColumn })
+            .from(resource.table)
+            .where(call.where)
+            .limit(1);
+          return { exists: rows.length > 0 };
+        }
+        case "delete":
+          return yield* remove(call);
+        default:
+          return yield* write(call);
+      }
+    });
+
+  /** One transaction for the whole batch: every item goes through the single-row path (authorize, scope, hooks) or nothing is kept. */
+  const performBulk = (
+    operation: BulkOperation,
+    input: any,
+    ctx: any,
+    error: any,
+  ): Effect.Effect<any, unknown, any> =>
+    Effect.gen(function* () {
+      const single = bulkOperations[operation];
+      const items: any[] =
+        single === "delete"
+          ? input.ids.map((id: unknown) => ({ id }))
+          : input.items;
+      if (!ctx.db)
+        return yield* Effect.die(
+          new Error("CRUD requires a configured database"),
+        );
+      const results: unknown[] = yield* ctx.db.transaction((tx: any) =>
+        Effect.forEach(items, (item, index) =>
+          perform(single, item, ctx, error, { tx }).pipe(
+            Effect.mapError((cause) =>
+              cause instanceof BrickError
+                ? new BrickError({
+                    code: cause.code,
+                    message: `Item ${index}: ${cause.message}`,
+                    status: cause.status,
+                    details: {
+                      index,
+                      code: cause.code,
+                      message: cause.message,
+                    },
+                  })
+                : cause,
+            ),
+          ),
+        ),
+      );
+      return single === "delete"
+        ? { count: results.length }
+        : { items: results };
+    });
+
+  return { perform, performBulk, authorize };
+}
