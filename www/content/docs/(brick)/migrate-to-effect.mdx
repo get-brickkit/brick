@@ -1674,7 +1674,6 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Smaller differences**
 
-- **`declaration: true` can fail.** An exported `defineService(...)` or `crud(...)` result fails to compile with TS4023 when the project emits declarations, because `NoIdentity`, `QueryAction` and `GetAction` are not exported from the package index. Projects that do not emit declarations are not affected.
 - **Webhook secrets** are strings or `Redacted`, not `SecretRef`s. Wrap the verifier to read a secret per delivery.
 - **No `emits`** on an action.
 - **No prepared-statement cache** for CRUD.
