@@ -19,7 +19,7 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
-import { Effect, ManagedRuntime } from "effect";
+import { Cause, Effect, Exit, ManagedRuntime, Result } from "effect";
 import {
   auditTable,
   createPostgresDatabase,
@@ -111,7 +111,15 @@ suite("defineDatabase on Postgres", () => {
         Effect.flatMap(strict.Database, (db: any) => db.execute(sql`select 1`)),
       ).pipe(Effect.provide(strict.layer)) as Effect.Effect<unknown>,
     );
-    expect(exit._tag).toBe("Failure");
+    // A typed failure of the query, not a defect: callers can `catchTag` it.
+    expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(true);
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false);
+    const error: unknown = Exit.isFailure(exit)
+      ? Result.getOrUndefined(Cause.findError(exit.cause))
+      : undefined;
+    expect((error as { _tag?: string } | undefined)?._tag).toBe(
+      "EffectDrizzleQueryError",
+    );
   });
 
   it("opens a database on its own, until the scope closes", async () => {

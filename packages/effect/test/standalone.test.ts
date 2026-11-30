@@ -233,6 +233,11 @@ describe("action access", () => {
   });
 
   it("is in the architecture, with the events an action says it emits", async () => {
+    setActionAccess(guarded, {
+      hasAuthorize: true,
+      hasScope: true,
+      policy: "scoped",
+    });
     const app = track(brick({ services: [service], requestLogging: false }));
     const emitting = defineService("emitting");
     emitting.action({

@@ -1,18 +1,22 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Schema } from "effect";
+import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import {
   Sensitive,
   brick,
   defineDatabase,
+  defineListener,
   definePlugin,
   defineSecret,
   defineService,
   emitEvent,
   generateOpenApiSpec,
+  outboxTable,
   overrideSecret,
   resetSecrets,
 } from "../src";
+import { createEvents } from "../src/events/hub";
+import { OUTBOX_DDL } from "./events-helpers";
 import { get, track } from "./helpers";
 
 afterEach(resetSecrets);
@@ -61,16 +65,45 @@ describe("plugin events", () => {
   });
 
   it("are checked against the plugin's schema like any catalog event", async () => {
-    const { database, service, page } = host();
-    const api = page.use(notes());
-    await expect(
-      Effect.runPromise(
-        Effect.flatMap(database.Database, (db: any) =>
-          emitEvent({ db }, api.noteEvents.added, { id: 1 as never }),
-        ).pipe(Effect.provide(database.layer)) as Effect.Effect<void>,
+    const database = defineDatabase({
+      tables: { pages, outbox: outboxTable("sqlite") },
+      sqlite: ":memory:",
+    });
+    const service = defineService("pages_events", { database });
+    const api = service
+      .resource({ name: "page", table: pages, id: pages.id })
+      .use(notes());
+    const events = createEvents(
+      {
+        listeners: [
+          defineListener({ name: "all", on: ["*"], run: () => Effect.void }),
+        ],
+        dispatch: { timer: false },
+      },
+      [service],
+    );
+    const migrate = Layer.effectDiscard(
+      Effect.flatMap(database.Database, (db: any) => db.run(OUTBOX_DDL)),
+    ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
+    const runtime = ManagedRuntime.make(
+      events.layer.pipe(
+        Layer.provideMerge(Layer.merge(database.layer, migrate)),
       ),
-    ).rejects.toThrow(/does not match its schema|the app has no events/);
-    void service;
+    );
+    try {
+      const emit = (payload: unknown) =>
+        runtime.runPromise(
+          Effect.flatMap(database.Database, (db: any) =>
+            emitEvent({ db }, api.noteEvents.added, payload as never),
+          ) as Effect.Effect<void>,
+        );
+      await expect(emit({ id: 1 })).rejects.toThrow(
+        'Event "pages_events.notes.added" payload does not match its schema',
+      );
+      await emit({ id: "n1" });
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it("are shared by the same plugin on two resources of a service", () => {

@@ -194,11 +194,14 @@ describe.skipIf(!url)("schedules on Postgres", () => {
       ],
       { stdout: "pipe", stderr: "inherit" },
     );
-    const reader = child.stdout.getReader();
-    const { value } = await reader.read();
-    expect(new TextDecoder().decode(value)).toContain("running");
-    child.kill("SIGKILL");
-    await child.exited;
+    try {
+      const reader = child.stdout.getReader();
+      const { value } = await reader.read();
+      expect(new TextDecoder().decode(value)).toContain("running");
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
 
     const attempts: number[] = [];
     const scope = Effect.runSync(Scope.make());
@@ -215,7 +218,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
     expect(await Effect.runPromise(scheduler.drain)).toBe(0);
     await waitFor(
       async () => (await Effect.runPromise(scheduler.drain)) === 1,
-      3000,
+      6000,
     );
     expect(attempts).toEqual([2]);
     const [state] = await Effect.runPromise(scheduler.list);

@@ -41,8 +41,13 @@ async function dropEverything() {
   const runtime = ManagedRuntime.make(admin.layer);
   try {
     const db: any = await runtime.runPromise(admin.Database);
+    // A failed statement must not leave the later ones undone: run all, then raise the first failure.
+    const failures: unknown[] = [];
     for (const statement of drops.splice(0))
-      await runtime.runPromise(db.execute(sql.raw(statement)));
+      await runtime
+        .runPromise(db.execute(sql.raw(statement)))
+        .catch((error: unknown) => void failures.push(error));
+    if (failures.length > 0) throw failures[0];
   } finally {
     await runtime.dispose();
   }

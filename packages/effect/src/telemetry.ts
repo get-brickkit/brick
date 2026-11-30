@@ -376,8 +376,9 @@ export interface TelemetryOptions {
   /**
    * Also export spans over OTLP/HTTP (JSON). An object names the endpoint; `true`
    * reads the standard `OTEL_EXPORTER_OTLP_ENDPOINT` (or `_TRACES_ENDPOINT`),
-   * `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SDK_DISABLED`, and exports nothing
-   * when no endpoint is set. Spans still go to Brick's store too.
+   * `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SDK_DISABLED`, and exports only when
+   * `OTEL_TRACES_EXPORTER=otlp`, an endpoint and `OTEL_SERVICE_NAME` are all
+   * set. Spans still go to Brick's store too.
    */
   otlp?: true | OtlpOptions;
 }

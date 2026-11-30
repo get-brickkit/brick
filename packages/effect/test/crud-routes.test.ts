@@ -184,7 +184,7 @@ test("crud actions export under public names", () => {
   );
 });
 
-test("a resource name is kebab-cased in its routes, and names may not repeat", () => {
+test("a resource name is kebab-cased in its routes, and a name repeated in the same file replaces it, in another file is refused", () => {
   const f = sqliteFixture({ pages }, []);
   const options = {
     name: "blogPage",
