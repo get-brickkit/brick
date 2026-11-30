@@ -97,6 +97,8 @@ export function generateOpenApiSpec({
       addError("UNAUTHORIZED", 401, "Authentication required");
       addError("FORBIDDEN", 403, "Access denied");
     }
+    if (action.config.dashboard === true)
+      addError("UNAUTHORIZED", 401, "Only for the dashboard");
     for (const [code, definition] of Object.entries(errors ?? {}) as [
       string,
       ErrorDefinition,

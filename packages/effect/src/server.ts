@@ -1,9 +1,25 @@
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime, type Tracer } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
+import { exportArchitecture } from "./architecture";
 import { createLogger, requestIds } from "./context";
+import { markDashboardArrival } from "./dashboard-identity";
+import { normalizeDashboard, type DashboardOptions } from "./dashboard";
 import { BrickError, STANDARD_ERRORS, toErrorResponse } from "./errors";
+import {
+  LOCAL_FILES_ROUTE,
+  localFileDirs,
+  localFilesRoute,
+} from "./file-storage";
 import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
+import { resolveSecrets, type SecretSource } from "./secrets";
+import {
+  instrumentFetch,
+  recordResponse,
+  telemetryLayer,
+  traceparentOf,
+  traceRequest,
+} from "./telemetry";
 import {
   DEFAULT_PREFIX,
   describeRoutes,
@@ -34,6 +50,19 @@ export interface BrickOptions {
   docs?: boolean;
   /** Log `METHOD /path → status (Nms)` per request (default true). */
   requestLogging?: boolean | RequestLoggingOptions;
+  /**
+   * Record a span for each request, action, outbound `fetch` and SQL
+   * statement (default false). `brick dev` and the dashboard read them from
+   * `spanStore`.
+   */
+  telemetry?: boolean;
+  /**
+   * Monitoring dashboard for `brick start`, on a port of its own and behind
+   * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
+   */
+  dashboard?: DashboardOptions;
+  /** Where `defineSecret` reads from, and whether to check every secret at startup (default true). */
+  secrets?: { source?: SecretSource; validate?: boolean };
 }
 
 export interface ListeningServer {
@@ -57,10 +86,25 @@ export interface BrickApp {
   listen(port: number): ListeningServer;
   /** Stop the server, then release the layer and the databases. */
   stop(): Promise<void>;
+  /** The server `listen` or `serve` opened, until the app stops. */
+  readonly server: ListeningServer | undefined;
+  /** Start serving on `port`: what `brick start` and the CLI's workers call. */
+  serve(options: { port: number }): Promise<BrickApp>;
+  /** Stop for good: what the CLI calls at SIGINT and SIGTERM. */
+  shutdown(): Promise<void>;
+  /** The OpenAPI document `/openapi.json` serves. */
+  openApiDocument(): Record<string, any>;
+  /** The OpenAPI documents the dashboard's APIs view shows: the app's own, when `docs` is on. */
+  referenceDocuments(): Promise<
+    { title: string; document: Record<string, any> }[]
+  >;
   readonly definition: {
     readonly services: readonly AnyService[];
     readonly prefix: string;
     readonly routes: readonly RouteIR[];
+    /** Whether spans are recorded: `telemetry`, or a `dashboard`. */
+    readonly telemetry: boolean;
+    readonly dashboard: DashboardOptions | undefined;
   };
 }
 
@@ -144,25 +188,43 @@ export function brick(options: BrickOptions): BrickApp {
     docs = true,
     requestLogging = true,
   } = options;
+  if (options.secrets?.validate !== false)
+    resolveSecrets({ source: options.secrets?.source });
+  const dashboard = normalizeDashboard(options.dashboard);
+  // The dashboard shows what is traced, so having one means tracing.
+  const telemetry = options.telemetry === true || dashboard !== undefined;
+  if (telemetry) instrumentFetch();
   const { routes, bindings } = describeRoutes(services, prefix);
-  const spec = docs
-    ? JSON.stringify(
-        generateOpenApiSpec({
-          title,
-          version,
-          description: options.description,
-          prefix,
-          services,
-        }),
-      )
-    : "";
+  const definition = Object.freeze({
+    services: Object.freeze([...services]),
+    prefix,
+    routes: Object.freeze(routes),
+    telemetry,
+    dashboard,
+  });
+  let architecture: string | undefined;
+  const architectureJson = () =>
+    (architecture ??= JSON.stringify(exportArchitecture(definition)));
+  const openApiDocument = () =>
+    generateOpenApiSpec({
+      title,
+      version,
+      description: options.description,
+      prefix,
+      services,
+    });
+  const spec = docs ? JSON.stringify(openApiDocument()) : "";
 
   const databases = new Set(
     services.flatMap((service) =>
       service.database ? [service.database.layer] : [],
     ),
   );
-  const layers = [...(options.layer ? [options.layer] : []), ...databases];
+  const layers = [
+    ...(options.layer ? [options.layer] : []),
+    ...databases,
+    ...(telemetry ? [telemetryLayer] : []),
+  ];
   const runtime = ManagedRuntime.make(
     layers.length
       ? Layer.mergeAll(...(layers as [Layer.Layer<never, any, never>]))
@@ -177,7 +239,10 @@ export function brick(options: BrickOptions): BrickApp {
         : (requestLogging.logger ?? console.log);
   const logger = createLogger();
 
-  /** The route's response, with the trace ids echoed and the request logged. */
+  /**
+   * The route's response, with the trace ids echoed and the request logged.
+   * With `trace`, and `telemetry` on, the request is a span.
+   */
   const serve = (
     respond: (
       ids: ReturnType<typeof requestIds>,
@@ -187,6 +252,7 @@ export function brick(options: BrickOptions): BrickApp {
       unknown,
       HttpServerRequest.ParsedSearchParams | HttpRouter.RouteContext
     >,
+    trace?: { method: string; path: string },
   ) =>
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
@@ -194,24 +260,44 @@ export function brick(options: BrickOptions): BrickApp {
         request.source instanceof Request
           ? request.source
           : yield* HttpServerRequest.toWeb(request);
-      const ids = requestIds(web.headers);
+      markDashboardArrival(web);
       const started = Date.now();
-      const response = HttpServerResponse.setHeaders(
-        yield* respond(ids, web).pipe(
-          Effect.catchCause((cause) =>
-            Effect.sync(() => {
-              const envelope = toErrorResponse(cause, {
-                logger,
-                requestId: ids.requestId,
-              });
-              return HttpServerResponse.jsonUnsafe(envelope, {
-                status: envelope.status,
-              });
-            }),
-          ),
-        ),
-        { "x-trace-id": ids.traceId, "x-request-id": ids.requestId },
-      );
+      const answer = (span?: Tracer.Span) =>
+        Effect.gen(function* () {
+          const ids = requestIds(web.headers, span?.traceId);
+          let failure: ReturnType<typeof toErrorResponse> | undefined;
+          const response = HttpServerResponse.setHeaders(
+            yield* respond(ids, web).pipe(
+              Effect.catchCause((cause) =>
+                Effect.sync(() => {
+                  const envelope = toErrorResponse(cause, {
+                    logger,
+                    requestId: ids.requestId,
+                  });
+                  failure = envelope;
+                  return HttpServerResponse.jsonUnsafe(envelope, {
+                    status: envelope.status,
+                  });
+                }),
+              ),
+            ),
+            {
+              "x-trace-id": ids.traceId,
+              "x-request-id": ids.requestId,
+              ...(span && { traceparent: traceparentOf(span) }),
+            },
+          );
+          if (span) recordResponse(span, response, ids.traceId, failure);
+          return response;
+        });
+      const response =
+        trace && telemetry
+          ? yield* Effect.flatMap(runtime.contextEffect, (context) =>
+              traceRequest(web, trace.method, trace.path, answer).pipe(
+                Effect.provideContext(context),
+              ),
+            )
+          : yield* answer();
       log?.(
         `${web.method} ${new URL(web.url).pathname} → ${response.status} (${Date.now() - started}ms)`,
       );
@@ -224,19 +310,21 @@ export function brick(options: BrickOptions): BrickApp {
     return HttpRouter.route(
       route.method,
       route.path as `/${string}`,
-      serve(({ traceId, requestId }, web) =>
-        Effect.gen(function* () {
-          const input = yield* readInput(route, action);
-          const context = yield* runtime.contextEffect;
-          const result = yield* action
-            .execute({
-              input,
-              wire,
-              ctx: { request: web, logger, traceId, requestId },
-            })
-            .pipe(Effect.provideContext(context));
-          return success(result);
-        }),
+      serve(
+        ({ traceId, requestId }, web) =>
+          Effect.gen(function* () {
+            const input = yield* readInput(route, action);
+            const context = yield* runtime.contextEffect;
+            const result = yield* action
+              .execute({
+                input,
+                wire,
+                ctx: { request: web, logger, traceId, requestId },
+              })
+              .pipe(Effect.provideContext(context));
+            return success(result);
+          }),
+        { method: route.method, path: route.path },
       ),
     );
   });
@@ -274,6 +362,24 @@ export function brick(options: BrickOptions): BrickApp {
           ),
         ]
       : []),
+    get("/_brick/services", () =>
+      HttpServerResponse.text(architectureJson(), {
+        contentType: "application/json;charset=utf-8",
+      }),
+    ),
+    ...(localFileDirs().size
+      ? [
+          HttpRouter.route(
+            "GET",
+            LOCAL_FILES_ROUTE,
+            serve((_, web) =>
+              Effect.promise(() => localFilesRoute(localFileDirs())(web)).pipe(
+                Effect.map(HttpServerResponse.fromWeb),
+              ),
+            ),
+          ),
+        ]
+      : []),
   ];
   const notFound = HttpRouter.route(
     "*",
@@ -298,7 +404,7 @@ export function brick(options: BrickOptions): BrickApp {
   let server:
     | (ListeningServer & { stop(force?: boolean): unknown })
     | undefined;
-  return {
+  const app: BrickApp = {
     fetch,
     handle: fetch,
     listen(port) {
@@ -311,10 +417,18 @@ export function brick(options: BrickOptions): BrickApp {
       await web.dispose();
       await runtime.dispose();
     },
-    definition: Object.freeze({
-      services: Object.freeze([...services]),
-      prefix,
-      routes: Object.freeze(routes),
-    }),
+    get server() {
+      return server;
+    },
+    async serve({ port }) {
+      app.listen(port);
+      return app;
+    },
+    shutdown: () => app.stop(),
+    openApiDocument,
+    referenceDocuments: async () =>
+      docs ? [{ title, document: openApiDocument() }] : [],
+    definition,
   };
+  return app;
 }

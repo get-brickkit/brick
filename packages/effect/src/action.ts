@@ -8,6 +8,7 @@ import {
   type ValidationIssue,
 } from "./errors";
 import { defaultLogger, type CallContext } from "./context";
+import { traceAction } from "./telemetry";
 
 /** The HTTP methods an action can use. */
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -67,6 +68,8 @@ export interface ActionConfigBase<
   readonly output?: TOutput;
   /** Error codes of its own, which `error.CODE()` raises and OpenAPI lists. */
   readonly errors?: TErrors;
+  /** Only the dashboard may call it: through its `/app/*` proxy, which signs the caller. Anyone else gets `UNAUTHORIZED` (401). `ctx.dashboard` is then set. */
+  readonly dashboard?: boolean;
 }
 
 /** An action that anyone may call. */
@@ -247,7 +250,7 @@ export interface Stage {
  * `authorize` and `output`.
  */
 export function stagesOf(config: AnyActionConfig): readonly Stage[] {
-  const { name, input, output, authorize, execute } = config;
+  const { name, input, output, authorize, execute, dashboard } = config;
   const decode = input && {
     value: Schema.decodeUnknownEffect(Schema.toType(input)),
     json: Schema.decodeUnknownEffect(Schema.toCodecJson(input)),
@@ -261,6 +264,23 @@ export function stagesOf(config: AnyActionConfig): readonly Stage[] {
   };
   const all = { errors: "all" } as const;
   return [
+    ...(dashboard
+      ? [
+          {
+            name: "dashboard",
+            run: (call, next) =>
+              call.ctx.dashboard
+                ? next(call)
+                : Effect.fail(
+                    new BrickError({
+                      code: "UNAUTHORIZED",
+                      message: `Action '${name}' is only for the dashboard`,
+                      status: 401,
+                    }),
+                  ),
+          } satisfies Stage,
+        ]
+      : []),
     ...(decode
       ? [
           {
@@ -332,7 +352,12 @@ export function createAction(
   const error = errorHelpers(config.errors);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
     Effect.flatMap(host.resolveContext(callContext), (ctx) =>
-      runStages(stages, { input, ctx, error, wire }),
+      traceAction(
+        host.name,
+        config.name,
+        wire !== undefined,
+        runStages(stages, { input, ctx, error, wire }),
+      ),
     ).pipe(
       normalizeFailures({
         logger: callContext?.logger ?? defaultLogger,
