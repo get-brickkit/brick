@@ -1,3 +1,4 @@
+import { Effect, Fiber, Schedule as Every, Semaphore } from "effect";
 import { and, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { isSqliteDatabase } from "../events/transaction";
 import { nextDue, type Schedule, type ScheduleRun } from "./schedule";
@@ -8,6 +9,10 @@ const MISSED_AFTER_MS = 60_000;
 /** Runs kept per schedule. */
 const KEEP_RUNS = 20;
 const ABANDONED = "The process running it stopped before it finished";
+
+/** A promise, as an Effect that fails with whatever it rejected with. */
+const attempt = <A>(run: () => PromiseLike<A>) =>
+  Effect.tryPromise({ try: run, catch: (error) => error });
 
 /** A schedule as `schedules.list()` reports it. */
 export interface ScheduleState {
@@ -52,8 +57,12 @@ export interface SchedulerOptions {
 export class Scheduler {
   private readonly byName: Map<string, Schedule>;
   private readonly inFlight = new Map<string, Promise<void>>();
-  private timer?: ReturnType<typeof setInterval>;
-  private tickQueue?: Promise<number>;
+  private worker?: Fiber.Fiber<unknown>;
+  private readonly gate = Semaphore.makeUnsafe(1);
+  // Not interruptible: a claim made must reach `inFlight`, or its run is lost until the claim times out.
+  private readonly tickOnce = this.gate.withPermit(
+    Effect.uninterruptible(Effect.suspend(() => this.claimAndRun())),
+  );
   private synced?: Promise<void>;
   private readonly postgres: boolean;
 
@@ -72,17 +81,17 @@ export class Scheduler {
   }
 
   start(): void {
-    if (this.timer || !this.options.timer) return;
-    this.timer = setInterval(() => void this.tick(), this.options.intervalMs);
-    this.timer.unref?.();
-    void this.tick();
+    if (this.worker || !this.options.timer) return;
+    this.worker = Effect.runFork(
+      this.tickOnce.pipe(Effect.repeat(Every.spaced(this.options.intervalMs))),
+    );
   }
 
   /** Stop the timer and wait for the runs in progress. */
   async stop(): Promise<void> {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
-    await this.tickQueue;
+    if (this.worker) await Effect.runPromise(Fiber.interrupt(this.worker));
+    this.worker = undefined;
+    await Effect.runPromise(this.gate.withPermit(Effect.void));
     await Promise.allSettled(this.inFlight.values());
   }
 
@@ -143,7 +152,7 @@ export class Scheduler {
       trigger: "manual",
     });
     if (!set) return false;
-    if (this.timer) setTimeout(() => void this.tick(), 0).unref?.();
+    if (this.worker) setTimeout(() => void this.tick(), 0).unref?.();
     return true;
   }
 
@@ -258,37 +267,34 @@ export class Scheduler {
   }
 
   private tick(): Promise<number> {
-    this.tickQueue = (this.tickQueue ?? Promise.resolve(0)).then(
-      () => this.claimAndRun(),
-      () => this.claimAndRun(),
-    );
-    return this.tickQueue;
+    return Effect.runPromise(this.tickOnce);
   }
 
-  private async claimAndRun(): Promise<number> {
-    try {
-      await this.sync();
+  private claimAndRun(): Effect.Effect<number> {
+    return Effect.gen({ self: this }, function* () {
+      yield* attempt(() => this.sync());
       const t = this.table as any;
       const now = new Date();
-      const due: Pick<
-        ScheduleRow,
-        "name" | "spec" | "trigger" | "runId" | "startedAt"
-      >[] = await this.db
-        .select({
-          name: t.name,
-          spec: t.spec,
-          trigger: t.trigger,
-          runId: t.runId,
-          startedAt: t.startedAt,
-        })
-        .from(t)
-        .where(
-          and(
-            inArray(t.name, [...this.byName.keys()]),
-            lte(t.nextAt, now),
-            this.free(now),
+      const due = yield* attempt<
+        Pick<ScheduleRow, "name" | "spec" | "trigger" | "runId" | "startedAt">[]
+      >(() =>
+        this.db
+          .select({
+            name: t.name,
+            spec: t.spec,
+            trigger: t.trigger,
+            runId: t.runId,
+            startedAt: t.startedAt,
+          })
+          .from(t)
+          .where(
+            and(
+              inArray(t.name, [...this.byName.keys()]),
+              lte(t.nextAt, now),
+              this.free(now),
+            ),
           ),
-        );
+      );
       let started = 0;
       for (const candidate of due) {
         const schedule = this.byName.get(candidate.name)!;
@@ -298,102 +304,132 @@ export class Scheduler {
         // process's definition decides when it is due.
         if (candidate.spec !== schedule.spec) {
           const fresh = this.fresh(schedule, now);
-          if (fresh) await this.reset(schedule.name, now, fresh);
+          if (fresh)
+            yield* attempt(() => this.reset(schedule.name, now, fresh));
           continue;
         }
         const runId = crypto.randomUUID();
-        const [row]: ScheduleRow[] = await this.db
-          .update(t)
-          .set({
-            runId,
-            startedAt: now,
-            leaseUntil: this.leaseFrom(now),
-            // Counted at the claim, so a try whose process dies still counts.
-            attempts: sql`${t.attempts} + 1`,
-          })
-          .where(
-            and(
-              eq(t.name, schedule.name),
-              lte(t.nextAt, now),
-              this.free(now),
-              // As read: the abandoned try recorded below is that claim's.
-              this.unchanged(candidate.runId),
-            ),
-          )
-          .returning();
+        const [row] = yield* attempt<ScheduleRow[]>(() =>
+          this.db
+            .update(t)
+            .set({
+              runId,
+              startedAt: now,
+              leaseUntil: this.leaseFrom(now),
+              // Counted at the claim, so a try whose process dies still counts.
+              attempts: sql`${t.attempts} + 1`,
+            })
+            .where(
+              and(
+                eq(t.name, schedule.name),
+                lte(t.nextAt, now),
+                this.free(now),
+                // As read: the abandoned try recorded below is that claim's.
+                this.unchanged(candidate.runId),
+              ),
+            )
+            .returning(),
+        );
         if (!row) continue; // Another process won it, or changed it.
         started++;
         const run = this.execute(
           schedule,
           row,
           candidate.runId === null ? undefined : candidate.startedAt!,
-        )
-          .catch((error) => this.logError(error))
-          .finally(() => this.inFlight.delete(schedule.name));
+        ).pipe(
+          Effect.catch((error) => Effect.sync(() => this.logError(error))),
+          Effect.ensuring(
+            Effect.sync(() => this.inFlight.delete(schedule.name)),
+          ),
+          Effect.runPromise,
+        );
         this.inFlight.set(schedule.name, run);
       }
       return started;
-    } catch (error) {
-      this.logError(error);
-      return 0;
-    }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          this.logError(error);
+          return 0;
+        }),
+      ),
+    );
   }
 
-  private async execute(
+  private execute(
     schedule: Schedule,
     row: ScheduleRow,
     /** When the last try started, when its process stopped before it finished. */
     abandonedAt: Date | undefined,
-  ): Promise<void> {
-    const runs = [...row.runs];
-    const startedAt = row.startedAt!;
-    const attempt = row.attempts;
-    if (abandonedAt)
-      runs.unshift(
-        this.record(
-          { ...row, attempts: attempt - 1 },
-          abandonedAt,
-          "failed",
-          ABANDONED,
+  ): Effect.Effect<void, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const runs = [...row.runs];
+      const startedAt = row.startedAt!;
+      const attemptNo = row.attempts;
+      if (abandonedAt)
+        runs.unshift(
+          this.record(
+            { ...row, attempts: attemptNo - 1 },
+            abandonedAt,
+            "failed",
+            ABANDONED,
+          ),
+        );
+      const now = () => new Date();
+      if (
+        attemptNo === 1 &&
+        row.trigger === "schedule" &&
+        // An overdue interval has no later time to wait for.
+        schedule.cron &&
+        schedule.catchUp === "skip" &&
+        startedAt.getTime() - row.nextAt.getTime() > MISSED_AFTER_MS
+      ) {
+        runs.unshift(this.record(row, startedAt, "skipped"));
+        return yield* attempt(() =>
+          this.advance(schedule, row, runs, now(), false),
+        );
+      }
+      if (attemptNo > schedule.maxAttempts)
+        return yield* attempt(() =>
+          this.advance(schedule, row, runs, now(), false),
+        );
+      const slot = row.slot.toISOString();
+      const run = attempt(() =>
+        this.runner(schedule, {
+          schedule: schedule.name,
+          slot,
+          trigger: row.trigger,
+          attempt: attemptNo,
+          runKey: `${schedule.name}:${slot}`,
+        }),
+      );
+      // Renews the claim while the run goes on; raceFirst stops it with the run.
+      const heartbeat = attempt(() => this.renew(row)).pipe(
+        Effect.catch((error) => Effect.sync(() => this.logError(error))),
+        Effect.schedule(
+          Every.spaced(
+            Math.max(10, Math.floor(this.options.claimTimeoutMs / 3)),
+          ),
         ),
       );
-    const now = () => new Date();
-    if (
-      attempt === 1 &&
-      row.trigger === "schedule" &&
-      // An overdue interval has no later time to wait for.
-      schedule.cron &&
-      schedule.catchUp === "skip" &&
-      startedAt.getTime() - row.nextAt.getTime() > MISSED_AFTER_MS
-    ) {
-      runs.unshift(this.record(row, startedAt, "skipped"));
-      return this.advance(schedule, row, runs, now(), false);
-    }
-    if (attempt > schedule.maxAttempts)
-      return this.advance(schedule, row, runs, now(), false);
-    const heartbeat = setInterval(
-      () => void this.renew(row).catch((error) => this.logError(error)),
-      Math.max(10, Math.floor(this.options.claimTimeoutMs / 3)),
-    );
-    heartbeat.unref?.();
-    const slot = row.slot.toISOString();
-    try {
-      await this.runner(schedule, {
-        schedule: schedule.name,
-        slot,
-        trigger: row.trigger,
-        attempt,
-        runKey: `${schedule.name}:${slot}`,
-      });
-    } catch (error) {
-      clearInterval(heartbeat);
-      const message = error instanceof Error ? error.message : String(error);
-      runs.unshift(this.record(row, startedAt, "failed", message));
-      return this.retry(schedule, row, runs, now());
-    }
-    clearInterval(heartbeat);
-    runs.unshift(this.record(row, startedAt, "succeeded"));
-    return this.advance(schedule, row, runs, now(), true);
+      yield* run.pipe(
+        Effect.raceFirst(heartbeat),
+        Effect.matchEffect({
+          onFailure: (error) => {
+            const message =
+              error instanceof Error ? error.message : String(error);
+            runs.unshift(this.record(row, startedAt, "failed", message));
+            return attempt(() => this.retry(schedule, row, runs, now()));
+          },
+          onSuccess: () => {
+            runs.unshift(this.record(row, startedAt, "succeeded"));
+            return attempt(() =>
+              this.advance(schedule, row, runs, now(), true),
+            );
+          },
+        }),
+      );
+    });
   }
 
   private async renew(row: ScheduleRow): Promise<void> {
