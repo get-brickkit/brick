@@ -7,6 +7,7 @@ import {
   type StandardErrorCode,
   type ValidationIssue,
 } from "./errors";
+import { actionMeta } from "./action-meta";
 import { defaultLogger, type CallContext } from "./context";
 
 /** The HTTP methods an action can use. */
@@ -108,11 +109,22 @@ export interface AuthorizedActionConfig<
   ) => Effect.Effect<ResultOf<TOutput, A>, E, R>;
 }
 
+/** What a plugin adds to the checks of the actions it registers. */
+export interface PluginActionChecks {
+  /** Checked instead of `output` at run time, while `output` stays the published contract (OpenAPI, client types). */
+  readonly runtimeOutput?: AnySchema;
+  /** Runs before the input is decoded, in-process and over HTTP. The issues it returns reject the input with a 400. */
+  readonly checkInput?: (
+    input: unknown,
+  ) => ReadonlyArray<ValidationIssue> | undefined;
+}
+
 /** The declaration of any action, as the pipeline sees it. */
-export type AnyActionConfig = ActionConfigBase<any, any, any> & {
-  readonly authorize?: (params: any) => Effect.Effect<boolean, any, any>;
-  readonly execute: (params: any) => Effect.Effect<any, any, any>;
-};
+export type AnyActionConfig = ActionConfigBase<any, any, any> &
+  PluginActionChecks & {
+    readonly authorize?: (params: any) => Effect.Effect<boolean, any, any>;
+    readonly execute: (params: any) => Effect.Effect<any, any, any>;
+  };
 
 /** How the input of a call arrived: as a JSON body or as a query string. In-process calls have neither. */
 export type Wire = "json" | "query";
@@ -247,7 +259,8 @@ export interface Stage {
  * `authorize` and `output`.
  */
 export function stagesOf(config: AnyActionConfig): readonly Stage[] {
-  const { name, input, output, authorize, execute } = config;
+  const { name, input, authorize, execute, checkInput } = config;
+  const output = config.runtimeOutput ?? config.output;
   const decode = input && {
     value: Schema.decodeUnknownEffect(Schema.toType(input)),
     json: Schema.decodeUnknownEffect(Schema.toCodecJson(input)),
@@ -261,6 +274,19 @@ export function stagesOf(config: AnyActionConfig): readonly Stage[] {
   };
   const all = { errors: "all" } as const;
   return [
+    ...(checkInput
+      ? [
+          {
+            name: "checkInput",
+            run: (call, next) => {
+              const issues = checkInput(call.input);
+              return issues?.length
+                ? Effect.fail(invalid(name, "input", issues))
+                : next(call);
+            },
+          } satisfies Stage,
+        ]
+      : []),
     ...(decode
       ? [
           {
@@ -331,19 +357,22 @@ export function createAction(
   const stages = stagesOf(config);
   const error = errorHelpers(config.errors);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
-    Effect.flatMap(host.resolveContext(callContext), (ctx) =>
-      runStages(stages, { input, ctx, error, wire }),
-    ).pipe(
+    Effect.flatMap(host.resolveContext(callContext), (resolved) => {
+      const deps = actionMeta(action).deps?.values;
+      const ctx = deps ? { ...(resolved as object), deps } : resolved;
+      return runStages(stages, { input, ctx, error, wire });
+    }).pipe(
       normalizeFailures({
         logger: callContext?.logger ?? defaultLogger,
         requestId: callContext?.requestId,
       }),
     );
-  return {
+  const action = {
     name: config.name,
     serviceName: host.name,
     config,
     run: (input?: unknown, ctx?: CallContext) => execute({ input, ctx }),
     execute,
   } as AnyAction;
+  return action;
 }

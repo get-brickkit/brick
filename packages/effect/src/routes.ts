@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import type { AnyAction, HttpMethod } from "./action";
+import { actionMeta, type PluginRouteBinding } from "./action-meta";
 import { DuplicateNameError } from "./errors";
 import type { AnyService } from "./service";
 
@@ -31,6 +32,19 @@ export const routeKey = (method: string, path: string) =>
 export const inputSource = (method: HttpMethod): "query" | "body" =>
   method === "GET" || method === "DELETE" ? "query" : "body";
 
+/** Where a plugin route mounts: under the app prefix, its service, or its resource. */
+export function pluginRoutePath(
+  binding: PluginRouteBinding,
+  prefix: string,
+): string {
+  const root = prefix.replace(/\/$/, "");
+  const owner =
+    binding.scope === "app"
+      ? root
+      : `${root}/${kebabCase(binding.service)}${binding.scope === "resource" && binding.resource !== undefined ? `/${kebabCase(binding.resource)}` : ""}`;
+  return `${owner}${binding.path === "/" ? "" : binding.path}` || "/";
+}
+
 /** What the app records about one action route, as `@brickkit/core`'s `RouteIR`, for the CLI and the dashboard. */
 export interface RouteIR {
   readonly method: HttpMethod;
@@ -38,6 +52,8 @@ export interface RouteIR {
   readonly service: string;
   readonly action: string;
   readonly kind: "action";
+  /** The plugin that registered the action, if one did. */
+  readonly plugin?: string;
   readonly input: boolean;
   readonly output: boolean;
   readonly context: boolean;
@@ -49,6 +65,26 @@ export interface RouteBinding {
   readonly service: AnyService;
   readonly action: AnyAction;
 }
+
+const describe = (
+  service: AnyService,
+  action: AnyAction,
+  method: HttpMethod,
+  path: string,
+  plugin?: string,
+): RouteIR => ({
+  method,
+  path,
+  service: service.name,
+  action: action.name,
+  kind: "action",
+  ...(plugin && { plugin }),
+  input: Boolean(action.config.input),
+  output: Boolean(action.config.output),
+  context: service.hasContext,
+  authorize: typeof action.config.authorize === "function",
+  inputSource: inputSource(method),
+});
 
 /**
  * The routes of the services, in a canonical order, as `@brickkit/core` names
@@ -74,6 +110,18 @@ export function describeRoutes(
     const base = `${prefix.replace(/\/$/, "")}/${kebabCase(service.name)}`;
     const segments = new Set<string>();
     for (const action of service.listActions()) {
+      const bound = actionMeta(action).route;
+      if (bound) {
+        if (!bound.enabled) continue;
+        const full = pluginRoutePath(bound, prefix);
+        candidates.push([
+          routeKey(bound.method, full),
+          index,
+          { service, action },
+          describe(service, action, bound.method, full, bound.plugin),
+        ]);
+        continue;
+      }
       const { path, method = "POST" } = action.config;
       if (path === undefined) {
         const segment = kebabCase(action.name);
@@ -93,18 +141,7 @@ export function describeRoutes(
         routeKey(method, full),
         index,
         { service, action },
-        {
-          method,
-          path: full,
-          service: service.name,
-          action: action.name,
-          kind: "action",
-          input: Boolean(action.config.input),
-          output: Boolean(action.config.output),
-          context: service.hasContext,
-          authorize: typeof action.config.authorize === "function",
-          inputSource: inputSource(method),
-        },
+        describe(service, action, method, full),
       ]);
     }
   }

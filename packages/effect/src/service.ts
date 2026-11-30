@@ -11,6 +11,25 @@ import {
 import { baseContext, type BaseContext, type CallContext } from "./context";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { DuplicateNameError } from "./errors";
+import { installPlugin } from "./plugin";
+import type { ServicePlugin } from "./plugin-types";
+import {
+  defineResource,
+  type AnyResource,
+  type Resource,
+  type ResourceConfig,
+  type ResourceIdentity,
+  type ResourceTypeOptions,
+} from "./resource";
+import { setInternals } from "./service-internals";
+import {
+  bindTool,
+  defineTool,
+  isTool,
+  type AnyTool,
+  type Tool,
+  type ToolOptions,
+} from "./tool";
 
 type DbPart<TDb> = [TDb] extends [undefined] ? {} : { db: TDb };
 type DbRequirement<TDb> = [TDb] extends [undefined]
@@ -51,6 +70,8 @@ export interface Service<TName extends string, TCtx, TRequirement> {
   readonly database: DatabaseHandle<any, any> | undefined;
   /** Whether it has a `context` hook. */
   readonly hasContext: boolean;
+  /** Register an action made elsewhere, such as a tool, to serve it over HTTP too. */
+  action(action: AnyAction): this;
   /**
    * Declare an action on the service. Its `input` and `output` come from the
    * schemas, its error codes from `errors`, and `ctx` from the service.
@@ -78,8 +99,57 @@ export interface Service<TName extends string, TCtx, TRequirement> {
   ): Action<TInput, TOutput, TErrors, A, R | TRequirement>;
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
+  /**
+   * Declare a tool: an action that AI agents call through MCP. It is not an
+   * HTTP route unless `http` is set or the tool is registered with `action`.
+   */
+  tool<
+    TInput extends AnySchema | undefined = undefined,
+    TOutput extends AnySchema | undefined = undefined,
+    const TErrors extends ErrorDefinitions = {},
+    A = never,
+    E = never,
+    R = never,
+    RA = never,
+  >(
+    config: AuthorizedActionConfig<
+      TInput,
+      TOutput,
+      TErrors,
+      TCtx,
+      A,
+      E,
+      R,
+      RA
+    > &
+      ToolOptions,
+  ): Tool<TInput, TOutput, TErrors, A, R | RA | TRequirement>;
+  tool<
+    TInput extends AnySchema | undefined = undefined,
+    TOutput extends AnySchema | undefined = undefined,
+    const TErrors extends ErrorDefinitions = {},
+    A = never,
+    E = never,
+    R = never,
+  >(
+    config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R> & ToolOptions,
+  ): Tool<TInput, TOutput, TErrors, A, R | TRequirement>;
+  /** Register a tool made with `defineTool`. */
+  tool(tool: AnyTool): this;
+  getTool(name: string): AnyTool | undefined;
+  listTools(): AnyTool[];
+  /** Declare a resource: a table and its entity, which plugins extend with `use`. */
+  resource<TTable, const O extends ResourceTypeOptions>(
+    config: ResourceConfig<TTable> &
+      O &
+      Record<Exclude<keyof O, keyof ResourceConfig>, never>,
+  ): Resource<TTable, TCtx, ResourceIdentity<TTable, O>>;
+  getResource(name: string): AnyResource | undefined;
+  listResources(): AnyResource[];
+  /** Install a plugin. It returns the API the plugin contributed. */
+  use<A>(plugin: ServicePlugin<this, A>): A;
   /** Builds the `ctx` of a call: the request fields, `db`, what `context` adds, then `user`. A `ctx` this service built is returned as it is. */
-  resolveContext(call?: CallContext): Effect.Effect<unknown, unknown, any>;
+  resolveContext(call?: CallContext): Effect.Effect<TCtx, unknown, any>;
 }
 
 export type AnyService = Service<string, any, any>;
@@ -121,6 +191,8 @@ export function defineService<
   DbRequirement<TDb> | RC | RI
 > {
   const actions = new Map<string, AnyAction>();
+  const tools = new Map<string, AnyTool>();
+  const resources = new Map<string, AnyResource>();
   const resolved = new WeakSet<object>();
   const { database, context, identity } = options;
   const resolveContext = (call?: CallContext) =>
@@ -143,17 +215,75 @@ export function defineService<
     database,
     hasContext: context !== undefined,
     action(config: any) {
-      if (actions.has(config.name))
+      const existing = typeof config.run === "function";
+      const previous = actions.get(config.name);
+      if (previous && !(existing && previous === config))
         throw new DuplicateNameError(
           `Brick: duplicate action "${config.name}" in service "${name}"`,
         );
-      const action = createAction(service, config);
+      const action = existing ? config : createAction(service, config);
+      if (isTool(action)) bindTool(action, service);
       actions.set(config.name, action);
-      return action;
+      return existing ? service : action;
     },
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
+    tool(config: any) {
+      const existing = isTool(config);
+      const tool: AnyTool = existing ? config : defineTool(config);
+      const previous = tools.get(tool.name);
+      if (previous && previous !== tool)
+        throw new DuplicateNameError(
+          `Brick: duplicate tool "${tool.name}" in service "${name}"`,
+        );
+      bindTool(tool, service);
+      if (tool.config.http) service.action(tool);
+      tools.set(tool.name, tool);
+      return existing ? service : tool;
+    },
+    getTool: (toolName: string) => tools.get(toolName),
+    listTools: () => [...tools.values()],
+    resource(config: any) {
+      if (resources.has(config.name))
+        throw new DuplicateNameError(
+          `Brick: duplicate resource "${config.name}" in service "${name}"`,
+        );
+      const resource = defineResource(service as any, config);
+      resources.set(config.name, resource);
+      return resource;
+    },
+    getResource: (resourceName: string) => resources.get(resourceName),
+    listResources: () => [...resources.values()],
+    use: (plugin: ServicePlugin<any, any>) =>
+      installPlugin(service as any, undefined, plugin),
     resolveContext,
   };
+  setInternals(service, {
+    snapshot() {
+      const maps = [actions, tools, resources] as Map<unknown, unknown>[];
+      const saved = maps.map((map) => new Map(map));
+      const tables = database && new Set(Object.keys(database.tables));
+      const properties = new Map(
+        [...resources.values()].map((item) => [
+          item,
+          Object.getOwnPropertyDescriptors(item),
+        ]),
+      );
+      return () => {
+        maps.forEach((map, index) => {
+          map.clear();
+          for (const [key, value] of saved[index]!) map.set(key, value);
+        });
+        for (const key of Object.keys(database?.tables ?? {}))
+          if (!tables!.has(key))
+            delete (database!.tables as Record<string, unknown>)[key];
+        for (const [item, own] of properties) {
+          for (const key of Reflect.ownKeys(item))
+            if (!Object.hasOwn(own, key)) Reflect.deleteProperty(item, key);
+          Object.defineProperties(item, own);
+        }
+      };
+    },
+  });
   return service as any;
 }

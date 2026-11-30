@@ -2,12 +2,22 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
 import { createLogger, requestIds } from "./context";
-import { BrickError, STANDARD_ERRORS, toErrorResponse } from "./errors";
+import {
+  BrickError,
+  DuplicateNameError,
+  STANDARD_ERRORS,
+  toErrorResponse,
+} from "./errors";
 import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
+import { getPluginEndpoints, installedPlugins } from "./plugin";
+import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
+import type { PluginInstance } from "./define-plugin";
+import type { InstalledPlugin } from "./plugin-types";
 import {
   DEFAULT_PREFIX,
   describeRoutes,
   isObjectSchema,
+  routeKey,
   type RouteIR,
 } from "./routes";
 import type { AnyService } from "./service";
@@ -34,6 +44,12 @@ export interface BrickOptions {
   docs?: boolean;
   /** Log `METHOD /path → status (Nms)` per request (default true). */
   requestLogging?: boolean | RequestLoggingOptions;
+  /**
+   * App-wide plugins from `definePlugin`, in install order: their `app` part
+   * adds start/stop lifecycle and middleware. Plugins installed with
+   * `service.use()` or `resource.use()` run their `app` part too.
+   */
+  plugins?: readonly PluginInstance<any, any>[];
 }
 
 export interface ListeningServer {
@@ -53,14 +69,20 @@ export interface BrickApp {
     input: Request | string | URL,
     init?: RequestInit,
   ) => Promise<Response>;
-  /** Serve over HTTP with `Bun.serve`. */
+  /**
+   * Serve over HTTP with `Bun.serve`. Requests wait for the plugins to start;
+   * if one fails, the failure is logged and the server stops.
+   */
   listen(port: number): ListeningServer;
-  /** Stop the server, then release the layer and the databases. */
+  /** Start the plugins, in install order, once. A failed start stops those before it and rejects. */
+  start(): Promise<void>;
+  /** Stop the server, then the plugins in reverse order, then release the layer and the databases. */
   stop(): Promise<void>;
   readonly definition: {
     readonly services: readonly AnyService[];
     readonly prefix: string;
     readonly routes: readonly RouteIR[];
+    readonly plugins: readonly InstalledPlugin[];
   };
 }
 
@@ -93,6 +115,51 @@ const success = (result: unknown) =>
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The body of a plugin endpoint's request: JSON, else text. Read from a copy, so the handler's `request` stays unread. */
+const readBody = (web: Request) =>
+  web.method === "GET" || web.method === "HEAD"
+    ? Effect.succeed(undefined)
+    : Effect.gen(function* () {
+        const text = yield* Effect.promise(() => web.clone().text());
+        if (!text) return undefined;
+        if (!web.headers.get("content-type")?.includes("json")) return text;
+        try {
+          return JSON.parse(text) as unknown;
+        } catch {
+          return yield* invalid("endpoint", "input", [
+            { path: "", message: "Body is not valid JSON" },
+          ]);
+        }
+      });
+
+/** The response for what a plugin endpoint or middleware returned. */
+const answer = (
+  result: unknown,
+  set: {
+    status?: number | string | undefined;
+    headers: Record<string, string>;
+  },
+): Response =>
+  result instanceof Response
+    ? result
+    : new Response(
+        result === undefined
+          ? null
+          : typeof result === "string"
+            ? result
+            : JSON.stringify(result),
+        {
+          status: set.status === undefined ? 200 : Number(set.status),
+          headers: {
+            ...(result !== undefined &&
+              typeof result !== "string" && {
+                "content-type": "application/json",
+              }),
+            ...set.headers,
+          },
+        },
+      );
 
 /** The action's input from the query string, or from the JSON body, with the path parameters on top. */
 const readInput = (route: RouteIR, action: AnyAction) =>
@@ -145,6 +212,10 @@ export function brick(options: BrickOptions): BrickApp {
     requestLogging = true,
   } = options;
   const { routes, bindings } = describeRoutes(services, prefix);
+  const plugins = setupAppPlugins(
+    services.flatMap((service) => installedPlugins(service)),
+    options.plugins ?? [],
+  );
   const spec = docs
     ? JSON.stringify(
         generateOpenApiSpec({
@@ -240,6 +311,49 @@ export function brick(options: BrickOptions): BrickApp {
       ),
     );
   });
+  const taken = new Set(
+    routes.map((route) => routeKey(route.method, route.path)),
+  );
+  const endpointRoutes = services.flatMap((service) =>
+    getPluginEndpoints(service, prefix).map((endpoint) => {
+      const key = routeKey(endpoint.method, endpoint.path);
+      if (taken.has(key))
+        throw new DuplicateNameError(
+          `Brick: duplicate plugin route '${endpoint.method} ${endpoint.path}'`,
+        );
+      taken.add(key);
+      return HttpRouter.route(
+        endpoint.method,
+        endpoint.path as `/${string}`,
+        serve(({ traceId, requestId }, web) =>
+          Effect.gen(function* () {
+            const set: { status?: number; headers: Record<string, string> } = {
+              headers: {},
+            };
+            const params = Object.fromEntries(
+              Object.entries(yield* HttpRouter.params).filter(
+                ([, value]) => value !== undefined,
+              ),
+            ) as Record<string, string>;
+            const result = yield* endpoint
+              .handler(
+                {
+                  params,
+                  query: Object.fromEntries(new URL(web.url).searchParams),
+                  body: yield* readBody(web),
+                  headers: Object.fromEntries(web.headers),
+                  request: web,
+                  set,
+                },
+                { request: web, logger, traceId, requestId },
+              )
+              .pipe(Effect.provideContext(yield* runtime.contextEffect));
+            return HttpServerResponse.fromWeb(answer(result, set));
+          }),
+        ),
+      );
+    }),
+  );
   const get = (
     path: `/${string}`,
     response: () => HttpServerResponse.HttpServerResponse,
@@ -286,35 +400,85 @@ export function brick(options: BrickOptions): BrickApp {
   );
 
   const web = HttpRouter.toWebHandler(
-    HttpRouter.addAll([...builtIns, ...actionRoutes, notFound]),
+    HttpRouter.addAll([
+      ...builtIns,
+      ...actionRoutes,
+      ...endpointRoutes,
+      notFound,
+    ]),
     { disableLogger: true },
   );
-  const fetch: BrickApp["fetch"] = (input, init) =>
-    web.handler(
+  /** What a plugin's middleware answers with, or `undefined` to let the request through. */
+  const intercept = async (request: Request) => {
+    for (const handler of plugins.middleware) {
+      const set: { status?: number | string; headers: Record<string, string> } =
+        { headers: {} };
+      const answered = await runtime.runPromise(
+        handler({ request, set }).pipe(
+          Effect.map((result) =>
+            result === undefined ? undefined : answer(result, set),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              const envelope = toErrorResponse(cause, { logger });
+              return Response.json(envelope, { status: envelope.status });
+            }),
+          ),
+        ) as Effect.Effect<Response | undefined>,
+      );
+      if (answered) return answered;
+    }
+  };
+  const fetch: BrickApp["fetch"] = async (input, init) => {
+    const request =
       input instanceof Request && init === undefined
         ? input
-        : new Request(input, init),
+        : new Request(input, init);
+    return (
+      (plugins.middleware.length ? await intercept(request) : undefined) ??
+      web.handler(request)
     );
+  };
+  const plugged = pluginLifecycle(plugins.lifecycles, (effect) =>
+    runtime.runPromise(effect as Effect.Effect<void, unknown>),
+  );
   let server:
     | (ListeningServer & { stop(force?: boolean): unknown })
     | undefined;
   return {
     fetch,
     handle: fetch,
+    start: plugged.start,
     listen(port) {
-      server = Bun.serve({ port, fetch: (request) => fetch(request) });
+      const ready = plugins.lifecycles.length ? plugged.start() : undefined;
+      server = Bun.serve({
+        port,
+        fetch: async (request) => {
+          await ready;
+          return fetch(request);
+        },
+      });
+      ready?.catch((error) => {
+        console.error("[Brick] A plugin failed to start:", error);
+        void server?.stop(true);
+      });
       return server;
     },
     async stop() {
       await server?.stop(true);
       server = undefined;
-      await web.dispose();
-      await runtime.dispose();
+      try {
+        await plugged.stop();
+      } finally {
+        await web.dispose();
+        await runtime.dispose();
+      }
     },
     definition: Object.freeze({
       services: Object.freeze([...services]),
       prefix,
       routes: Object.freeze(routes),
+      plugins: Object.freeze(plugins.plugins),
     }),
   };
 }

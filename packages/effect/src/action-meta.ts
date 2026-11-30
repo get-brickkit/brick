@@ -1,0 +1,31 @@
+import type { HttpMethod } from "./action";
+
+/** Where a plugin mounted one of its actions. */
+export interface PluginRouteBinding {
+  /** The plugin's name (`@brickkit/crud`). Kept apart from the action's public name. */
+  plugin: string;
+  service: string;
+  resource?: string | undefined;
+  path: string;
+  method: HttpMethod;
+  scope: "app" | "service" | "resource";
+  enabled: boolean;
+  /** The action's path in the plugin's returned API, for the typed client. */
+  clientPath?: string[];
+}
+
+/** What Brick knows about an action besides its config. */
+export interface ActionMeta {
+  /** Set when a plugin registered the action. */
+  route?: PluginRouteBinding;
+  /** The deps of the plugin install that created the action, and when they were bound. */
+  deps?: { values: Readonly<Record<string, unknown>>; at: number };
+}
+
+/** The slot of an action's `ActionMeta`. Process-global, so a second copy of this package reads what the first wrote. */
+export const ACTION_META: unique symbol = Symbol.for("brickkit.action.meta");
+
+/** An action's metadata, created empty on first use. */
+export function actionMeta(action: object): ActionMeta {
+  return ((action as { [ACTION_META]?: ActionMeta })[ACTION_META] ??= {});
+}

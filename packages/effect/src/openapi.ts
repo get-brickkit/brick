@@ -112,6 +112,7 @@ export function generateOpenApiSpec({
         action.config.description ??
         `Execute action '${action.name}' on service '${route.service}'`,
       tags: [...new Set([route.service, ...(action.config.tags ?? [])])],
+      ...(route.plugin && { "x-brick-plugin": route.plugin }),
       responses,
     };
     const root = input && toJson(input);
