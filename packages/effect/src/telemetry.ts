@@ -365,6 +365,46 @@ export function traceRequest<A, E, R>(
 }
 
 /**
+ * Wrap a raw route handler so each of its requests gets a server span in
+ * Brick's span store (`spanStore`, which `brick dev` and the dashboard read).
+ * For routes you serve yourself around `app.fetch`: they are outside actions
+ * and endpoints, so `brick({ telemetry })` does not reach them. The span
+ * continues the caller's `traceparent`.
+ *
+ * @param route - The route as it should read in the trace, such as `/raw/:id`.
+ * @example
+ * Bun.serve({ routes: { "/hook": traceRoute("/hook", (request) => new Response("ok")) } });
+ */
+export function traceRoute(
+  route: string,
+  handler: (request: Request) => Response | Promise<Response>,
+): (request: Request) => Promise<Response> {
+  return async (request) => {
+    const exit = await Effect.runPromiseExit(
+      traceRequest(request, request.method, route, (span) =>
+        Effect.tryPromise({
+          try: async () => handler(request),
+          catch: (error) => error,
+        }).pipe(
+          Effect.tap((response) =>
+            Effect.sync(() =>
+              recordResponse(
+                span,
+                response,
+                request.headers.get("x-trace-id") ?? span.traceId,
+              ),
+            ),
+          ),
+        ),
+      ).pipe(Effect.provide(telemetryLayer)),
+    );
+    // The handler's own error, not Effect's wrapper of it.
+    if (Exit.isSuccess(exit)) return exit.value;
+    throw Cause.squash(exit.cause);
+  };
+}
+
+/**
  * Record how a request ended: its status and the trace id the caller can quote.
  * A server fault (5xx) also keeps its code, as the dashboard's errors view lists it.
  */

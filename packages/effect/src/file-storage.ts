@@ -7,6 +7,8 @@ import {
 import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { Effect } from "effect";
+import { actorOf } from "./actor";
+import { freezeAsBuiltDeps } from "./deps";
 import { SecretRef } from "./secrets";
 import { StorageError } from "./storage-errors";
 
@@ -35,11 +37,27 @@ export interface ScopedFiles {
   delete(id: string): Effect.Effect<void, StorageError>;
 }
 
-/** The handle of a file storage. Files are kept per tenant: name one with `in(tenant)`. */
-export interface FileStorage {
+/**
+ * The handle of a file storage. In a call, `ctx.deps.<name>` is scoped to the
+ * caller's tenant; outside one, name the tenant with `in(tenant)`.
+ */
+export interface FileStorage extends ScopedFiles {
   readonly kind: "file";
+  /** The files of one tenant, for server code outside a request: a listener, a schedule, a webhook. */
   in(tenant: string): ScopedFiles;
 }
+
+/** A file storage as a call sees it in `ctx.deps`: the caller's tenant only, with no `in`. */
+export interface CallFiles extends ScopedFiles {
+  readonly kind: "file";
+}
+
+/** Deps as a call sees them: each file storage scoped to the caller's tenant. */
+export type CallDeps<T> = { [K in keyof T]: CallDep<T[K]> };
+type CallDep<V> = V extends FileStorage ? CallFiles : V;
+
+export type RawDeps<T> = { [K in keyof T]: RawDep<T[K]> };
+type RawDep<V> = V extends CallFiles ? FileStorage : V;
 
 /** A driver for file storage, such as `s3()`. It sees full keys; the handle builds them. */
 export interface FileDriver {
@@ -48,6 +66,8 @@ export interface FileDriver {
   readonly prefix: string;
   /** The directory files are written under, in local mode. */
   readonly local?: string;
+  /** Throws when the driver cannot work as configured; `brick()` calls it at startup. */
+  check?(): void;
   write(key: string, file: Blob, contentType: string): Promise<void>;
   read(key: string): Promise<Blob | undefined>;
   remove(key: string): Promise<void>;
@@ -167,33 +187,139 @@ function scoped(driver: FileDriver, tenant: string): ScopedFiles {
   });
 }
 
-/** The drivers in local mode made so far: where `/_brick/files` serves from. */
-const localDrivers = new Set<FileDriver>();
+/** The driver behind each handle `fileStorage` made. Global, so a second copy of this package finds them. */
+const drivers: WeakMap<object, FileDriver> = ((globalThis as any)[
+  Symbol.for("brickkit.effect.storage.files")
+] ??= new WeakMap());
 
 export function fileStorage(driver: FileDriver): FileStorage {
-  return Object.freeze({
+  const outside = () =>
+    Effect.fail(
+      new StorageError({
+        message:
+          "File storage: there is no caller here to take the tenant from. In an action read ctx.deps.<name>; elsewhere name the tenant: files.in(tenantId)",
+      }),
+    );
+  const handle: FileStorage = Object.freeze({
     kind: "file",
     in: (tenant: string) => {
       tenantKey(tenant);
       return scoped(driver, tenant);
     },
+    put: outside,
+    url: outside,
+    get: outside,
+    delete: outside,
   });
+  drivers.set(handle, driver);
+  return handle;
+}
+
+const fileNames = new WeakMap<object, string[]>();
+
+/**
+ * `deps` for a call: each file storage in them scoped to the tenant of the
+ * call's user (the service's `identity`). A call with no tenant fails the
+ * file's methods with a `StorageError`. Without file storages, `deps` as it is.
+ */
+export function scopeFiles<T extends Readonly<Record<string, unknown>>>(
+  deps: T,
+  ctx: { user?: unknown },
+  service: string,
+): T {
+  let names = fileNames.get(deps);
+  if (!names)
+    fileNames.set(
+      deps,
+      (names = Object.keys(deps).filter((name) =>
+        drivers.has(deps[name] as object),
+      )),
+    );
+  if (!names.length) return deps;
+  const tenant = Effect.try({
+    try: () => {
+      const tenant = actorOf(service, ctx.user)?.tenant;
+      if (!tenant)
+        throw new Error(
+          "File storage: this call has no tenant. The service's identity must return { id, tenant } for callers that use files; outside a request use files.in(tenantId)",
+        );
+      return tenant;
+    },
+    catch: (error) =>
+      new StorageError({
+        message: error instanceof Error ? error.message : String(error),
+      }),
+  });
+  const copy: Record<string, unknown> = { ...deps };
+  for (const name of names) {
+    const handle = deps[name] as FileStorage;
+    const files: CallFiles = Object.freeze({
+      kind: "file",
+      put: (file: Blob, options?: { contentType?: string }) =>
+        Effect.flatMap(tenant, (id) => handle.in(id).put(file, options)),
+      url: (
+        id: string,
+        options?: { expiresInMs?: number; download?: string },
+      ) =>
+        Effect.flatMap(tenant, (tenantId) =>
+          handle.in(tenantId).url(id, options),
+        ),
+      get: (id: string) =>
+        Effect.flatMap(tenant, (tenantId) => handle.in(tenantId).get(id)),
+      delete: (id: string) =>
+        Effect.flatMap(tenant, (tenantId) => handle.in(tenantId).delete(id)),
+    });
+    copy[name] = files;
+  }
+  return freezeAsBuiltDeps(copy) as T;
+}
+
+/**
+ * Files are kept per tenant, so a service with file storage in its deps (or a
+ * plugin's) needs an `identity` to say whose they are.
+ *
+ * @throws When it has none.
+ */
+export function checkFileStorages(
+  service: { name: string; hasIdentity: boolean },
+  deps: readonly Readonly<Record<string, unknown>>[],
+): void {
+  if (service.hasIdentity) return;
+  for (const values of deps) {
+    const name = Object.keys(values).find((key) =>
+      drivers.has(values[key] as object),
+    );
+    if (name)
+      throw new Error(
+        `Service "${service.name}" has file storage "${name}" in its deps or a plugin's but no identity. Files are kept per tenant: add identity: (ctx) => Effect.succeed({ id, tenant }) to the service.`,
+      );
+  }
 }
 
 const warned = new WeakSet<FileDriver>();
 
-/** The directories the app serves signed links from. Warns once about each in production. */
-export function localFileDirs(): Set<string> {
+/**
+ * The directories the app serves signed links from: those of the file storages
+ * in the deps it was given, and no others. Checks each driver, and warns once
+ * about a local one in production.
+ */
+export function localFileDirs(
+  deps: readonly Readonly<Record<string, unknown>>[],
+): Set<string> {
   const dirs = new Set<string>();
-  for (const driver of localDrivers) {
-    dirs.add(driver.local!);
-    if (process.env.NODE_ENV === "production" && !warned.has(driver)) {
-      warned.add(driver);
-      console.warn(
-        `[Brick-TS] A file storage stores files in the local directory ${driver.local} while NODE_ENV is production. Set local only for development and tests.`,
-      );
+  for (const values of deps)
+    for (const value of Object.values(values)) {
+      const driver = drivers.get(value as object);
+      driver?.check?.();
+      if (!driver?.local) continue;
+      dirs.add(driver.local);
+      if (process.env.NODE_ENV === "production" && !warned.has(driver)) {
+        warned.add(driver);
+        console.warn(
+          `[Brick-TS] A file storage stores files in the local directory ${driver.local} while NODE_ENV is production. Set local only for development and tests.`,
+        );
+      }
     }
-  }
   return dirs;
 }
 
@@ -222,12 +348,15 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
   const bucket = () =>
     options.bucket || process.env.S3_BUCKET || process.env.AWS_BUCKET;
   // Without a bucket, Bun's client would take the key's first segment, the tenant, for one.
-  const open = () => {
-    if (client) return client;
+  const check = () => {
     if (!bucket())
       throw new Error(
         "s3(): no bucket. Pass bucket, set S3_BUCKET or AWS_BUCKET, or set local for a directory.",
       );
+  };
+  const open = () => {
+    if (client) return client;
+    check();
     const settings: Record<string, string> = { bucket: bucket()! };
     for (const name of [
       "accessKeyId",
@@ -268,6 +397,7 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
   return {
     kind: "file",
     prefix,
+    check,
     write: async (key, file, contentType) => {
       const client = open();
       await rethrowWithoutUrl("writing", () =>
@@ -393,7 +523,7 @@ const outsideDir = () =>
   );
 
 function localDriver(dir: string, prefix: string): FileDriver {
-  const driver: FileDriver = {
+  return {
     kind: "file",
     prefix,
     local: dir,
@@ -414,8 +544,6 @@ function localDriver(dir: string, prefix: string): FileDriver {
     sign: async (key, expiresInMs, contentDisposition) =>
       `${LOCAL_FILES_ROUTE}?token=${signFileLink({ dirDigest: sha256(dir), key, expiresAt: Date.now() + expiresInMs, disposition: contentDisposition })}`,
   };
-  localDrivers.add(driver);
-  return driver;
 }
 
 /** Answers `/_brick/files?token=…`: a signed link the local driver made, until it expires. */

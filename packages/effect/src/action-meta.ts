@@ -14,10 +14,22 @@ export interface PluginRouteBinding {
   clientPath?: string[];
 }
 
+/** How an action is protected: nothing checks the caller, `authorize` does, or it also limits the rows. */
+export type ActionAccessPolicy = "public" | "authorized" | "scoped";
+
+/** What `getActionAccess` says of an action. */
+export interface ActionAccessInfo {
+  hasAuthorize: boolean;
+  hasScope: boolean;
+  policy: ActionAccessPolicy;
+}
+
 /** What Brick knows about an action besides its config. */
 export interface ActionMeta {
   /** Set when a plugin registered the action. */
   route?: PluginRouteBinding;
+  /** How the action is protected, when a plugin checks access inside `execute`. */
+  access?: ActionAccessInfo;
   /** The deps of the plugin install that created the action, and when they were bound. */
   deps?: { values: Readonly<Record<string, unknown>>; at: number };
 }

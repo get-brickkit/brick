@@ -54,6 +54,21 @@ interface AddressSource {
 }
 const sources = new WeakMap<Request, AddressSource>();
 
+const CLIENT_REQUEST = Symbol.for("brickkit.effect.clientRequest");
+
+/**
+ * Lets a call to another service (`useService`) count against the client of the
+ * request that started it: `to` keeps the request apart from its own `request`.
+ */
+export function carryClientRequest(to: object, from: object | undefined): void {
+  const request =
+    (from as Record<symbol, Request | undefined> | undefined)?.[
+      CLIENT_REQUEST
+    ] ?? (from as { request?: Request } | undefined)?.request;
+  if (request && sources.has(request))
+    (to as Record<symbol, Request>)[CLIENT_REQUEST] = request;
+}
+
 /** Tells rate limits where `request` came from: the socket server that holds its peer, and the app's `clientIp`. */
 export function markAddressSource(
   request: Request,
@@ -72,7 +87,8 @@ export function markAddressSource(
  * @throws When `clientIp` returns anything but a non-empty string or `undefined`.
  */
 export function clientAddress(ctx: { request?: Request }): string | undefined {
-  const request = ctx.request;
+  const request =
+    (ctx as Record<symbol, Request | undefined>)[CLIENT_REQUEST] ?? ctx.request;
   const source = request && sources.get(request);
   if (!request || !source) return undefined;
   const peer = source.server?.()?.requestIP(request)?.address ?? undefined;

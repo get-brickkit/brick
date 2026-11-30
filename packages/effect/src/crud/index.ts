@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { getTableColumns, type Column, type Table } from "drizzle-orm";
+import { setActionAccess } from "../access";
 import type { AnySchema } from "../action";
 import { isAuditTable } from "../audit";
 import { getHostHooks } from "../plugin-hooks";
@@ -336,7 +337,7 @@ export function crud<
   for (const operation of enabled) {
     const bulk = operation in bulkOperations;
     const { method, path } = methods[operation];
-    api[operation] = service.action({
+    const action = service.action({
       name: `${name}.${operation}`,
       method,
       path: path === "/" ? base : `${base}${path}`,
@@ -375,6 +376,19 @@ export function crud<
           ? performBulk(operation as BulkOperation, input, ctx, error)
           : perform(operation as Operation, input, ctx, error),
     } as any);
+    // As core: a create never runs row-scoped (a non-empty create scope is refused), so it reports authorized rather than scoped.
+    const hasScope =
+      typeof access === "object" &&
+      typeof access.scope === "function" &&
+      operation !== "create" &&
+      operation !== "bulkCreate";
+    setActionAccess(action, {
+      hasAuthorize: access !== "public",
+      hasScope,
+      policy:
+        access === "public" ? "public" : hasScope ? "scoped" : "authorized",
+    });
+    api[operation] = action;
   }
   return api as any;
 }

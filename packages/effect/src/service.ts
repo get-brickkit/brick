@@ -10,6 +10,11 @@ import {
 } from "./action";
 import { baseContext, type BaseContext, type CallContext } from "./context";
 import type { DatabaseHandle, DatabaseService } from "./db";
+import { depsOverride, ownDeps, withOverride } from "./deps";
+import { scopeFiles, type CallDeps, type RawDeps } from "./file-storage";
+import { carryClientRequest } from "./rate-limit";
+import { getGlobalRegistry } from "./registry";
+import { bindAction, isStandalone } from "./standalone";
 import { DuplicateNameError } from "./errors";
 import { auditTableOf, bindAuditTarget, type AuditOptions } from "./audit";
 import type { RateLimits } from "./rate-limit";
@@ -36,7 +41,6 @@ import {
 } from "./resource";
 import { setInternals } from "./service-internals";
 import {
-  bindTool,
   defineTool,
   isTool,
   type AnyTool,
@@ -59,30 +63,42 @@ type UserOf<TExtra, TUser> = [TUser] extends [NoIdentity]
     : null
   : NonNullable<TUser> | null;
 
-/** The `ctx` of an action: the request fields, `db` when the service has a database, what `context` adds, and `user`. */
-export type ServiceContext<TDb, TExtra, TUser> = BaseContext &
+type DepsPart<D> = [keyof D] extends [never] ? {} : { deps: D };
+
+/** The `ctx` of an action: the request fields, `db` when the service has a database, `deps` when it declares some, what `context` adds, and `user`. */
+export type ServiceContext<TDb, TExtra, TUser, TDeps = {}> = BaseContext &
   DbPart<TDb> &
+  DepsPart<CallDeps<TDeps>> &
   Omit<TExtra, "user"> & { user: UserOf<TExtra, TUser> };
 
-export interface ServiceOptions<TDb, TExtra, RC, TUser, RI> {
+export interface ServiceOptions<TDb, TExtra, RC, TUser, RI, TDeps = {}> {
   /** From `defineDatabase`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any>;
+  /**
+   * The values the service's code uses, such as clients: `{ carrier: createCarrier() }`,
+   * as a plain object. Actions read them as `ctx.deps`, typed from this object.
+   * A `defineStorage({ driver: s3() })` file storage in it is scoped to the
+   * caller's tenant (the service needs an `identity` that returns one), and is
+   * the only file storage `/_brick/files` serves for the app. They are created
+   * when the module is imported, so a dep should connect on first use.
+   */
+  readonly deps?: TDeps;
   /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `defineStorage`. */
   readonly storage?: KeyValueStorage;
   /** Adds fields, such as the request's session, to the `ctx` of every action. It sees the request and `db`. */
   readonly context?: (
-    ctx: BaseContext & DbPart<TDb>,
+    ctx: BaseContext & DbPart<TDb> & DepsPart<RawDeps<TDeps>>,
   ) => Effect.Effect<TExtra, any, RC>;
   /** Who the caller is: the user, or `null`. It becomes `ctx.user`. It sees what `context` added. */
   readonly identity?: (
-    ctx: BaseContext & DbPart<TDb> & TExtra,
+    ctx: BaseContext & DbPart<TDb> & DepsPart<RawDeps<TDeps>> & TExtra,
   ) => Effect.Effect<TUser, any, RI>;
 }
 
 type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
 
 /** The options of an action that sit beside what `ActionConfig` declares. */
-interface ActionFeatures<TInput, TOutput, TCtx> {
+export interface ActionFeatures<TInput, TOutput, TCtx> {
   /** At most `max` calls per `windowMs`, per key, counted in the service's or the app's key-value storage. A call over it fails with `RATE_LIMITED` (429). */
   readonly rateLimit?: RateLimits<InputType<TInput>, TCtx>;
   /** Whether a call may see the output's `Sensitive` fields: `true`, or a check per field. */
@@ -97,9 +113,11 @@ interface ActionFeatures<TInput, TOutput, TCtx> {
 }
 
 /** A named group of actions that share a database, a context and an identity. */
-export interface Service<TName extends string, TCtx, TRequirement> {
+export interface Service<TName extends string, TCtx, TRequirement, TDeps = {}> {
   readonly name: TName;
   readonly database: DatabaseHandle<any, any> | undefined;
+  /** The values the service declared as `deps`, as they were: a file storage is not yet scoped to a tenant. `useDeps(service)` returns them. */
+  readonly deps: Readonly<RawDeps<TDeps>>;
   /** Its own key-value storage, if it has one; else the app's serves it. */
   readonly storage: KeyValueStorage | undefined;
   /** Whether it has a `context` hook. */
@@ -237,7 +255,7 @@ export interface Service<TName extends string, TCtx, TRequirement> {
   resolveContext(call?: CallContext): Effect.Effect<TCtx, unknown, any>;
 }
 
-export type AnyService = Service<string, any, any>;
+export type AnyService = Service<string, any, any, any>;
 
 /**
  * Declare a service. Its name is its segment of every action route
@@ -267,13 +285,15 @@ export function defineService<
   RC = never,
   TUser = NoIdentity,
   RI = never,
+  TDeps extends object = {},
 >(
   name: TName,
-  options: ServiceOptions<TDb, TExtra, RC, TUser, RI> = {},
+  options: ServiceOptions<TDb, TExtra, RC, TUser, RI, TDeps> = {},
 ): Service<
   TName,
-  ServiceContext<TDb, TExtra, TUser>,
-  DbRequirement<TDb> | RC | RI
+  ServiceContext<TDb, TExtra, TUser, TDeps>,
+  DbRequirement<TDb> | RC | RI,
+  TDeps
 > {
   const actions = new Map<string, AnyAction>();
   const sockets = new Map<string, RegisteredSocket>();
@@ -281,6 +301,8 @@ export function defineService<
   const resources = new Map<string, AnyResource>();
   const resolved = new WeakSet<object>();
   const { database, context, identity } = options;
+  const deps = ownDeps(name, options.deps);
+  const touch = () => getGlobalRegistry().touch();
   const auditTable = auditTableOf(database);
   if (auditTable && !identity)
     throw new Error(
@@ -291,13 +313,19 @@ export function defineService<
       ? Effect.succeed(call)
       : Effect.gen(function* () {
           const db = database && (yield* database.Database);
+          // Always this service's own deps, never the caller's; a test may replace some.
+          const own = withOverride(deps, depsOverride(call));
           const ctx: Record<string, any> = {
             ...baseContext(call),
             ...(database && { db }),
+            deps: own,
             user: call?.user ?? null,
           };
+          carryClientRequest(ctx, call);
           if (context) Object.assign(ctx, yield* context(ctx as any));
           if (identity) ctx.user = (yield* identity(ctx as any)) ?? null;
+          // The hooks saw the deps as declared; the action sees files scoped to the caller's tenant.
+          ctx.deps = scopeFiles(own, ctx, name);
           resolved.add(ctx);
           if (auditTable) bindAuditTarget(ctx, name, auditTable);
           return ctx;
@@ -312,11 +340,13 @@ export function defineService<
       );
     const action = create(service, config);
     actions.set(config.name, action);
+    touch();
     return action;
   };
   const service = {
     name,
     database,
+    deps,
     storage: options.storage,
     hasContext: context !== undefined,
     hasIdentity: identity !== undefined,
@@ -328,8 +358,10 @@ export function defineService<
           `Brick: duplicate action "${config.name}" in service "${name}"`,
         );
       const action = existing ? config : createAction(service, config);
-      if (isTool(action)) bindTool(action, service);
+      if (isStandalone(action))
+        bindAction(action, service, isTool(action) ? "Tool" : "Action");
       actions.set(config.name, action);
+      touch();
       return existing ? service : action;
     },
     webhook: (config: any) => register(config, createWebhook),
@@ -344,6 +376,7 @@ export function defineService<
         resolveContext({ request }),
       );
       sockets.set(config.name, socket);
+      touch();
       return socket.handle;
     },
     listSockets: () => [...sockets.values()],
@@ -355,9 +388,10 @@ export function defineService<
         throw new DuplicateNameError(
           `Brick: duplicate tool "${tool.name}" in service "${name}"`,
         );
-      bindTool(tool, service);
+      bindAction(tool, service, "Tool");
       if (tool.config.http) service.action(tool);
       tools.set(tool.name, tool);
+      touch();
       return existing ? service : tool;
     },
     getTool: (toolName: string) => tools.get(toolName),
@@ -369,6 +403,7 @@ export function defineService<
         );
       const resource = defineResource(service as any, config);
       resources.set(config.name, resource);
+      touch();
       return resource;
     },
     getResource: (resourceName: string) => resources.get(resourceName),
@@ -404,8 +439,10 @@ export function defineService<
             if (!Object.hasOwn(own, key)) Reflect.deleteProperty(item, key);
           Object.defineProperties(item, own);
         }
+        touch();
       };
     },
   });
+  getGlobalRegistry().register(service as any);
   return service as any;
 }

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import type { AnyAction, HttpMethod } from "./action";
 import { actionMeta, type PluginRouteBinding } from "./action-meta";
 import { DuplicateNameError } from "./errors";
+import { fileFields } from "./file-schema";
 import type { AnyService } from "./service";
 
 /** The route prefix of actions when the app sets none. */
@@ -60,12 +61,26 @@ export interface RouteIR {
   readonly context: boolean;
   readonly authorize: boolean;
   readonly inputSource: "query" | "body";
+  /** The most bytes of a body, for an action with file fields (by `Content-Length`): the files' sizes and room for the form's other fields. Absent when it is not bounded. */
+  readonly bodyLimit?: number;
 }
 
 export interface RouteBinding {
   readonly service: AnyService;
   readonly action: AnyAction;
 }
+
+/** Room for the form's other fields and the multipart framing around the files. */
+const FORM_FIELDS_AND_FRAMING_BYTES = 1024 * 1024;
+
+/** The most bytes a body may have, when the action takes files and every one has a size limit. */
+const bodyLimitOf = (action: AnyAction): number | undefined => {
+  const files = fileFields(action.config.input);
+  return files.length && files.every(({ maxBytes }) => maxBytes !== undefined)
+    ? files.reduce((sum, { maxBytes }) => sum + (maxBytes ?? 0), 0) +
+        FORM_FIELDS_AND_FRAMING_BYTES
+    : undefined;
+};
 
 const describe = (
   service: AnyService,
@@ -85,6 +100,7 @@ const describe = (
   context: service.hasContext,
   authorize: typeof action.config.authorize === "function",
   inputSource: inputSource(method),
+  ...(bodyLimitOf(action) !== undefined && { bodyLimit: bodyLimitOf(action)! }),
 });
 
 /**
@@ -108,7 +124,6 @@ export function describeRoutes(
         `Brick: duplicate service "${service.name}" in brick()`,
       );
     names.add(service.name);
-    const base = `${prefix.replace(/\/$/, "")}/${kebabCase(service.name)}`;
     const segments = new Set<string>();
     for (const action of service.listActions()) {
       const bound = actionMeta(action).route;
@@ -123,8 +138,7 @@ export function describeRoutes(
         ]);
         continue;
       }
-      const { path, method = "POST" } = action.config;
-      if (path === undefined) {
+      if (action.config.path === undefined) {
         const segment = kebabCase(action.name);
         if (segments.has(segment))
           throw new DuplicateNameError(
@@ -132,10 +146,7 @@ export function describeRoutes(
           );
         segments.add(segment);
       }
-      const full =
-        path === undefined
-          ? `${base}/${kebabCase(action.name)}`
-          : `${base}${path === "/" ? "" : path}`;
+      const { method, path: full } = ownRoute(action, service.name, prefix);
       if (!full.startsWith("/"))
         throw new Error(`Brick: invalid route '${method} ${full}'`);
       candidates.push([
@@ -176,6 +187,62 @@ export function describeRoutes(
     bindings.push(binding);
   }
   return { routes, bindings };
+}
+
+/** Where an action is served: its method and path. */
+export interface ActionRoute {
+  method: HttpMethod;
+  path: string;
+}
+
+/** The route of an action no plugin mounted: its own `method` and `path`, else `${prefix}/${service}/${action}`. */
+const ownRoute = (
+  action: AnyAction,
+  service: string,
+  prefix: string,
+): ActionRoute => {
+  const { path, method = "POST" } = action.config;
+  const base = `${prefix.replace(/\/$/, "")}/${kebabCase(service)}`;
+  return {
+    method,
+    path:
+      path === undefined
+        ? `${base}/${kebabCase(action.name)}`
+        : `${base}${path === "/" ? "" : path}`,
+  };
+};
+
+/**
+ * Where an action is served over HTTP: its method and its path
+ * (`${prefix}/${service}/${action}` in kebab-case, the action's own `path`
+ * under the service, or the route a plugin mounted it at).
+ *
+ * @param action - An action registered on a service.
+ * @param prefix - The app's route prefix (default `/api`).
+ * @returns `false` when a plugin switched the route off, otherwise the route.
+ */
+export function getActionRoute(
+  action: AnyAction,
+  prefix: string = DEFAULT_PREFIX,
+): ActionRoute | false {
+  const bound = actionMeta(action).route;
+  if (bound)
+    return bound.enabled
+      ? { method: bound.method, path: pluginRoutePath(bound, prefix) }
+      : false;
+  return ownRoute(action, action.serviceName, prefix);
+}
+
+/** The plugin and resource that own an action, for OpenAPI, introspection and the client contract. */
+export function actionOwners(action: AnyAction): {
+  plugin?: string;
+  resource?: string;
+} {
+  const route = actionMeta(action).route;
+  return {
+    ...(route && { plugin: route.plugin }),
+    ...(route?.resource && { resource: route.resource }),
+  };
 }
 
 /** Whether a schema describes an object, which an absent input then stands for as `{}`. */

@@ -2,6 +2,7 @@ export {
   type Action,
   type ActionConfig,
   type ActionConfigBase,
+  type ActionContext,
   type ActionParams,
   type AnyAction,
   type AnySchema,
@@ -43,6 +44,47 @@ export {
   toErrorResponse,
   toWireError,
 } from "./errors";
+export { defineAction } from "./standalone";
+export {
+  type ActionAccessInfo,
+  type ActionAccessPolicy,
+  getActionAccess,
+  setActionAccess,
+} from "./access";
+export { type ActionRoute, actionOwners, getActionRoute } from "./routes";
+export { isWebhook } from "./webhook";
+export {
+  type ProxyOptions,
+  type ServiceActions,
+  type ServiceClient,
+  type UntypedServiceClient,
+  useService,
+} from "./rpc";
+export { useDeps } from "./deps";
+export {
+  type ServiceRegistry,
+  getGlobalRegistry,
+  resetGlobalRegistry,
+} from "./registry";
+export type { CorsOptions, CorsOrigin } from "./cors";
+export {
+  type EndpointContext,
+  type EndpointDefinition,
+  type EndpointMethod,
+} from "./endpoints";
+export {
+  type ApiDocument,
+  type DocumentationOptions,
+  type OpenApiDocument,
+  type ReferenceDocument,
+  type ReferenceOptions,
+  scalarDocsHTML,
+} from "./docs";
+export {
+  type RequestLoggingOptions,
+  requestLoggingPlugin,
+} from "./request-logger";
+export { type FileOptions, UploadedFile, UploadedFiles } from "./file-schema";
 export { type Actor, actorOf } from "./actor";
 export {
   type AuditOptions,
@@ -105,7 +147,6 @@ export {
   type BrickApp,
   type BrickOptions,
   type ListeningServer,
-  type RequestLoggingOptions,
   brick,
 } from "./server";
 export { type EventRef, type EventRefs, defineEvents } from "./events/catalog";
@@ -283,6 +324,7 @@ export {
   recordWebhook,
   spanStore,
   telemetryLayer,
+  traceRoute,
   traceScheduleRun,
 } from "./telemetry";
 export { ATTR, GLOBAL_SYMBOL, SPAN } from "./telemetry-names";
@@ -316,8 +358,11 @@ export {
   storageKey,
 } from "./storage";
 export {
+  type CallDeps,
+  type CallFiles,
   type FileDriver,
   type FileStorage,
+  type RawDeps,
   type S3StorageOptions,
   type ScopedFiles,
   type StoredFile,

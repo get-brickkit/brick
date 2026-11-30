@@ -1,8 +1,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Cause, Effect, Exit, Result } from "effect";
 import { createLogger } from "./context";
+import { publicOrigin } from "./cors";
 import { BrickError, STANDARD_ERRORS, toWireError } from "./errors";
-import type { RouteIR } from "./routes";
 import type { AnyService } from "./service";
 import { SocketDenied, localBroker, socketPath } from "./socket";
 import {
@@ -77,16 +77,6 @@ const protocols = (request: Request) =>
     .map((protocol) => protocol.trim())
     .filter(Boolean);
 
-/** The origin a browser saw, so TLS-terminating proxies still pass the same-origin check. */
-function publicOrigin(request: Request): string {
-  // Browsers cannot set X-Forwarded-* on a WebSocket handshake, so a cross-site page cannot forge a match.
-  const forwarded = (name: string) =>
-    request.headers.get(name)?.split(",")[0]?.trim() || undefined;
-  const url = new URL(request.url);
-  const proto = forwarded("x-forwarded-proto");
-  return `${proto ? `${proto}:` : url.protocol}//${forwarded("x-forwarded-host") ?? url.host}`;
-}
-
 /** Moves a `brick.token.<token>` subprotocol into `Authorization: Bearer` for the context resolver. */
 function tokenRequest(request: Request): {
   token: boolean;
@@ -141,7 +131,7 @@ export interface SocketMount {
 export function mountSockets(options: {
   services: readonly AnyService[];
   prefix: string;
-  routes: readonly RouteIR[];
+  routes: readonly { method: string; path: string }[];
   run: SocketRunner;
   sockets?: SocketsOptions | undefined;
 }): SocketMount | undefined {

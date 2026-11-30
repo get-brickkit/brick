@@ -95,6 +95,11 @@ export interface WebhookConfig<
   ) => Effect.Effect<A, E, R>;
 }
 
+/** Whether an action was declared with `service.webhook`. */
+export function isWebhook(action: object): boolean {
+  return (action as { webhook?: unknown }).webhook !== undefined;
+}
+
 export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 export const DEFAULT_REPLAY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const IN_FLIGHT_CLAIM_MS = 5 * 60_000;
