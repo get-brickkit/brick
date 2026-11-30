@@ -59,7 +59,6 @@ import {
   UiScrollAreaThumb,
   UiScrollAreaViewport,
   UiSegmentedControl,
-  UiSegmentedControlIndicator,
   UiSegmentedControlItem,
   UiSelect,
   UiSelectContent,
@@ -205,7 +204,7 @@ export const Tooltip = <M>(
 // Dialog ---------------------------------------------------------------------
 export const Dialog = <M>(h: Html.H<M>) => UiDialog(h);
 export const DialogTrigger = <M>(h: Html.H<M>) => UiDialogTrigger(h);
-export const DialogClose = <M>(h: Html.H<M>) => UiDialogClose(h);
+export const DialogClose = UiDialogClose;
 export const DialogBackdrop = <M>(h: Html.H<M>) =>
   UiDialogBackdrop(h).class(
     "fixed inset-0 z-50 bg-black/40 transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
@@ -223,7 +222,7 @@ export const DialogDescription = <M>(h: Html.H<M>) =>
 // Drawer ---------------------------------------------------------------------
 export const Drawer = <M>(h: Html.H<M>) => UiDrawer(h);
 export const DrawerTrigger = <M>(h: Html.H<M>) => UiDrawerTrigger(h);
-export const DrawerClose = <M>(h: Html.H<M>) => UiDrawerClose(h);
+export const DrawerClose = UiDrawerClose;
 export const DrawerBackdrop = <M>(h: Html.H<M>) =>
   UiDrawerBackdrop(h).class("bg-background/60 backdrop-blur-sm");
 export const DrawerViewport = <M>(h: Html.H<M>) => UiDrawerViewport(h);

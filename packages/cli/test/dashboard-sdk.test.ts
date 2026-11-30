@@ -86,7 +86,9 @@ describe("base components on UI SDK's web components", () => {
         Locator.tag("ui-segmented-control"),
         "valuechange",
         { value: "24h" },
-      ).expect(Locator.tag("output")).toHaveText("24h|0|0");
+      )
+        .expect(Locator.tag("output"))
+        .toHaveText("24h|0|0");
       s.fireElement(
         UiSegmentedControl,
         Locator.tag("ui-segmented-control"),
@@ -143,9 +145,9 @@ describe("shared modules", () => {
   });
 
   it("leaves out the manifest, the stylesheet and the test helpers", () => {
-    expect(specifiers.filter((name) => name.startsWith("@ui-sdk/"))).not.toEqual(
-      [],
-    );
+    expect(
+      specifiers.filter((name) => name.startsWith("@ui-sdk/")),
+    ).not.toEqual([]);
     for (const name of [
       "@ui-sdk/web/package.json",
       "@ui-sdk/core/package.json",
