@@ -861,6 +861,8 @@ describe("brick({ events })", () => {
       dispatch: true,
       recorders: [service.name],
     });
+    // The CLI's worker and inspector ask the hub, as they ask core's.
+    expect(made.events!.describe()).toEqual(made.definition.events!);
     expect(await made.events!.drain()).toBe(0);
   });
 

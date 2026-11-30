@@ -45,6 +45,8 @@ Output (the CLI prints the absolute resolved path):
 Client contract written to /Users/project/src/client/contract.ts
 ```
 
+For an `@brickkit/effect` app, the types come from the JSON Schema of each Effect Schema, the form the data takes on the wire: a `Schema.Date` is a `string`, and a class is its encoded fields. A socket's output is also written out as plain JSON for the browser to check what the server sends, so a socket schema cannot refer to itself (`Schema.suspend`), and a Schema `filter` or transformation is not part of that check. The contract works with `@brickkit/core/client` as a core app's does.
+
 ### Generated Contract Structure
 
 The generated contract file contains TypeScript types and route metadata used by `createBrickClient` and [the TanStack Query client](/docs/tanstack-query):

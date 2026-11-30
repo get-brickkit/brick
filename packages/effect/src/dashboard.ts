@@ -84,16 +84,13 @@ export interface DashboardOptions {
    * and span attributes such as SQL text. Turn it on only for a dashboard
    * whose data you are willing to send there.
    *
-   * An Effect app serves no tools of its own there: `service.tool` has no
-   * `dashboard` option, and the app does not answer `DASHBOARD_MCP_ROUTE`.
+   * A tool marked `dashboard: true` is offered there too, through
+   * `DASHBOARD_MCP_ROUTE`.
    */
   mcp?: boolean;
 }
 
-/**
- * Where a classic Brick app answers MCP for the dashboard's `/mcp`. An Effect
- * app does not serve it.
- */
+/** Where the app answers MCP for the dashboard's `/mcp`, to a request the dashboard signed. */
 export const DASHBOARD_MCP_ROUTE = "/_brick/dashboard/mcp";
 
 /** The dashboard's own MCP tools. */

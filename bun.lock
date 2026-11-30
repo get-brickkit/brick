@@ -177,6 +177,7 @@
       },
       "devDependencies": {
         "@base-ui/react": "^1.9.0",
+        "@brickkit/effect": "workspace:*",
         "@brickkit/workflow-inspector": "workspace:*",
         "@fumadocs/base-ui": "16.19.3",
         "@mdx-js/mdx": "^3.1.1",

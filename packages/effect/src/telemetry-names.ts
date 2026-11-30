@@ -58,6 +58,12 @@ export const GLOBAL_SYMBOL = {
   eventsStarted: "brickkit.events.started",
   /** The key the dashboard signs `/app/*` identities with. */
   dashboardKey: "brickkit.dashboard.key",
-  /** The in-memory store of finished spans, which a dashboard reads. */
-  spans: "brickkit.telemetry.spans",
+  /** The in-memory store of finished spans. Under this package's own namespace: core has no such key. */
+  spans: "brickkit.effect.telemetry.spans",
+  /**
+   * A `Set` of functions that the CLI fills before the app loads: each gets the
+   * start and end records of every span, as `SpanStore.subscribe` does. Under
+   * this package's namespace, so a copy of core never reads it.
+   */
+  spanListeners: "brickkit.effect.telemetry.listeners",
 } as const;

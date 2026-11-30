@@ -51,7 +51,7 @@
     "registerReferenceRoute": "classic Elysia/AOT runtime internals",
     "relations": "drizzle helper: import it from drizzle-orm",
     "resolveWorkflowPaths": "classic Elysia/AOT runtime internals",
-    "serializeSocketSchema": "NOT PORTED YET",
+    "serializeSocketSchema": "Effect equivalent: app.clientContract(), which the CLI turns into the browser contract",
     "setActionAudit": "NOT PORTED YET",
     "settle": "classic Elysia/AOT runtime internals",
     "sql": "drizzle helper: import it from drizzle-orm",

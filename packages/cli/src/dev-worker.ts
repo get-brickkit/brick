@@ -1,4 +1,5 @@
-import { getGlobalRegistry, stopAllEvents } from "@brickkit/core";
+import { stopAllEvents } from "@brickkit/core";
+import { architectureOf } from "./app-guard";
 import { startInspector } from "./dev-inspector";
 import { startDevApplication } from "./dev-application";
 import type { WorkerErrorPhase } from "./dashboard-protocol";
@@ -94,7 +95,7 @@ try {
   if (telemetry) {
     void sendToSupervisor({
       type: "brick:architecture",
-      architecture: getGlobalRegistry().exportArchitecture(app.definition),
+      architecture: architectureOf(app),
     });
     void sendToSupervisor({
       type: "brick:documentation",

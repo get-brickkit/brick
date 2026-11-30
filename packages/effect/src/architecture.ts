@@ -4,6 +4,10 @@ import { getActionAccess } from "./access";
 import type { ActionAccessPolicy } from "./action-meta";
 import { actionOwners, getActionRoute, type RouteIR } from "./routes";
 import type { AnyService } from "./service";
+import type { SocketSchema } from "./socket-types";
+
+/** A socket of the app, as `definition.sockets` lists it: its schema, its service and its path. */
+export type AppSocket = SocketSchema & { service: string; path: string };
 
 export interface ActionSchema {
   name: string;
@@ -35,6 +39,8 @@ export interface ServiceSchema {
     engine: "sqlite" | "postgres";
     tables: string[];
   };
+  /** Present when the application lists its sockets. */
+  sockets?: AppSocket[];
   actions: ActionSchema[];
   /** The events the service declares, with their payload schemas; absent without a catalog or plugin events. */
   events?: { name: string; schema: unknown; plugin?: string }[];
@@ -55,6 +61,7 @@ export interface ArchitectureApplication {
   services: readonly AnyService[];
   /** The routes the app mounted. Without them, every action has its default route under `/api`. */
   routes?: readonly RouteIR[];
+  sockets?: readonly AppSocket[];
   events?: unknown;
   plugins?: readonly unknown[];
 }
@@ -109,6 +116,11 @@ export function exportArchitecture(
               })),
             }
           : {}),
+        ...(application.sockets && {
+          sockets: application.sockets.filter(
+            (socket) => socket.service === service.name,
+          ),
+        }),
         actions: service.listActions().map((action) => {
           const { config } = action;
           const route = routes.get(action.name);

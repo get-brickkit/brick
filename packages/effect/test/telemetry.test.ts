@@ -75,6 +75,24 @@ describe("telemetry spans", () => {
     expect(root.status).toBe("unset");
   });
 
+  it("hands every span to the listeners a CLI registers by name, under this package's namespace", async () => {
+    const key = Symbol.for(GLOBAL_SYMBOL.spanListeners);
+    expect(GLOBAL_SYMBOL.spanListeners).toStartWith("brickkit.effect.");
+    expect(GLOBAL_SYMBOL.spans).toStartWith("brickkit.effect.");
+    const heard: TelemetryRecord[] = [];
+    const listener = (records: TelemetryRecord[]) => heard.push(...records);
+    (globalThis as Record<symbol, unknown>)[key] = new Set([listener]);
+    try {
+      await postJson(buildApp(true), "/api/users/get-user", { id: "usr_42" });
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[key];
+    }
+    const names = (phase: "start" | "end") =>
+      heard.filter((record) => record.phase === phase).map((r) => r.name);
+    expect(names("start")).toContain("POST /api/users/get-user");
+    expect(names("end")).toContain("action users.getUser");
+  });
+
   it("marks server faults on the action and request spans with the code and exception", async () => {
     const app = buildApp(true);
     const response = await postJson(app, "/api/users/explode", {});
