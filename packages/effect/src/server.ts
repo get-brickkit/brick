@@ -11,6 +11,12 @@ import {
   type RouteIR,
 } from "./routes";
 import type { AnyService } from "./service";
+import {
+  createEvents,
+  type AppEvents,
+  type EventsDefinition,
+} from "./events/hub";
+import type { EventsOptions } from "./events/types";
 
 export interface RequestLoggingOptions {
   /** Where each line goes (default: the console). */
@@ -34,6 +40,12 @@ export interface BrickOptions {
   docs?: boolean;
   /** Log `METHOD /path → status (Nms)` per request (default true). */
   requestLogging?: boolean | RequestLoggingOptions;
+  /**
+   * Listeners, schedules and delivery. Events are recorded in the same
+   * transaction as the writes that cause them once a service's database holds
+   * an `outboxTable()`.
+   */
+  events?: EventsOptions;
 }
 
 export interface ListeningServer {
@@ -57,10 +69,13 @@ export interface BrickApp {
   listen(port: number): ListeningServer;
   /** Stop the server, then release the layer and the databases. */
   stop(): Promise<void>;
+  /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option. */
+  readonly events: AppEvents | undefined;
   readonly definition: {
     readonly services: readonly AnyService[];
     readonly prefix: string;
     readonly routes: readonly RouteIR[];
+    readonly events?: EventsDefinition;
   };
 }
 
@@ -163,11 +178,20 @@ export function brick(options: BrickOptions): BrickApp {
     ),
   );
   const layers = [...(options.layer ? [options.layer] : []), ...databases];
+  const base: Layer.Layer<never, any, never> = layers.length
+    ? Layer.mergeAll(...(layers as [Layer.Layer<never, any, never>]))
+    : Layer.empty;
+  const events = options.events && createEvents(options.events, services);
   const runtime = ManagedRuntime.make(
-    layers.length
-      ? Layer.mergeAll(...(layers as [Layer.Layer<never, any, never>]))
-      : Layer.empty,
+    events
+      ? (events.layer.pipe(Layer.provideMerge(base)) as unknown as Layer.Layer<
+          never,
+          any,
+          never
+        >)
+      : base,
   );
+  const appEvents = events?.bind(runtime);
 
   const log =
     requestLogging === false
@@ -303,18 +327,24 @@ export function brick(options: BrickOptions): BrickApp {
     handle: fetch,
     listen(port) {
       server = Bun.serve({ port, fetch: (request) => fetch(request) });
+      appEvents
+        ?.start()
+        .catch((error) => console.error("[Brick events]", error));
       return server;
     },
     async stop() {
       await server?.stop(true);
       server = undefined;
       await web.dispose();
+      await appEvents?.stop();
       await runtime.dispose();
     },
+    events: appEvents,
     definition: Object.freeze({
       services: Object.freeze([...services]),
       prefix,
       routes: Object.freeze(routes),
+      ...(events ? { events: events.describe() } : {}),
     }),
   };
 }
