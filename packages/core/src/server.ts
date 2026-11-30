@@ -66,7 +66,13 @@ import {
   localFilesRoute,
 } from "./file-storage";
 import { portOf } from "./service-port";
-import { appRuntime, bindRuntime, withRuntime, type AppLayer } from "./effect";
+import {
+  appRuntime,
+  bindRuntime,
+  unbindRuntime,
+  withRuntime,
+  type AppLayer,
+} from "./effect";
 import { bodyLimitParser, rawBodyParser } from "./compiler/runtime";
 import { markAddressSource, type ClientIp } from "./rate-limit";
 
@@ -620,6 +626,7 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
         try {
           await releaseStorages();
         } finally {
+          for (const service of services) unbindRuntime(service, effects);
           await effects?.dispose();
         }
       }
