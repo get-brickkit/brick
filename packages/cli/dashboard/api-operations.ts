@@ -115,7 +115,7 @@ export function groupOperations(document: Record<string, unknown>): ApiGroup[] {
 }
 
 /** A name for each document in the address bar; they must all differ. */
-export function documentSlugs(documents: ApiDocument[]): string[] {
+export function documentSlugs(documents: ReadonlyArray<ApiDocument>): string[] {
   const taken = new Set<string>();
   return documents.map((item, index) => {
     const base =
@@ -132,7 +132,7 @@ export function documentSlugs(documents: ApiDocument[]): string[] {
 
 /** The documents to list. Their servers point at the app being shown. */
 export function apiEntries(
-  documents: ApiDocument[],
+  documents: ReadonlyArray<ApiDocument>,
   appUrl: string | undefined,
 ): ApiEntry[] {
   const slugs = documentSlugs(documents);
