@@ -13,7 +13,7 @@ import { STANDARD_ERRORS } from "./protocol";
 import { validateWithSchema } from "./typebox";
 import { actionMeta } from "./action-meta";
 import { baseContext } from "./context";
-import { settle } from "./effect";
+import { settle, withRuntime } from "./effect";
 import { invalid, runStages, type Stages } from "./compiler/runtime";
 import { enforceRateLimits, rateLimitsOf } from "./rate-limit";
 import { auditStage, type AuditStage, type AuditTable } from "./audit";
@@ -213,10 +213,8 @@ export function defineAction(config: any): any {
       : { ...baseContext(params?.ctx ?? {}), ...params?.ctx };
     try {
       const audit = auditStageOf(meta.service);
-      return await runStages(
-        audit ? { ...stages, audit } : stages,
-        params?.input,
-        ctx,
+      return await withRuntime(meta.service, () =>
+        runStages(audit ? { ...stages, audit } : stages, params?.input, ctx),
       );
     } catch (err) {
       throw normalizeActionError(err, ctx);

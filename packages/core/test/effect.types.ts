@@ -67,10 +67,6 @@ defineListener({
   run: () => needsMailer,
 });
 
-import { Cause as RealCause, Effect as RealEffect } from "effect";
-import { useEffectRuntime } from "../src";
-useEffectRuntime({ Effect: RealEffect, Cause: RealCause });
-
 import { defineServicePlugin } from "../src";
 declare const needsMailerEffect: Effect.Effect<string, never, Mailer>;
 defineServicePlugin({

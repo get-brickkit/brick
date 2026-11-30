@@ -66,11 +66,17 @@ import {
   localFilesRoute,
 } from "./file-storage";
 import { portOf } from "./service-port";
+import { appRuntime, bindRuntime, withRuntime, type AppLayer } from "./effect";
 import { bodyLimitParser, rawBodyParser } from "./compiler/runtime";
 import { markAddressSource, type ClientIp } from "./rate-limit";
 
 export interface CreateServerOptions {
   port?: number;
+  /**
+   * The Effect layer that provides the services in `Register`, for every Effect
+   * a callback returns. Built on first use; released when the app stops.
+   */
+  layer?: AppLayer;
   /** Run the plugins' preparations (such as CRUD's prepared queries) at startup (default true). */
   compiler?: boolean;
   /** Ahead-of-time handlers already bound to the supplied services. */
@@ -207,6 +213,8 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   }
 
   const services = options.services ?? getGlobalRegistry().list();
+  const effects = appRuntime(options.layer);
+  for (const service of services) bindRuntime(service, effects);
   const plugins = setupAppPlugins(
     services.flatMap((service) => installedPlugins(service)),
     options.plugins ?? [],
@@ -222,7 +230,8 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
     markAddressSource(request, addressSource);
   });
   if (options.cors) app.onRequest(corsHook(options.cors));
-  for (const handler of plugins.middleware) app.onRequest(handler);
+  for (const handler of plugins.middleware)
+    app.onRequest((context) => withRuntime(effects, () => handler(context)));
 
   // Mounted and registered in one call, so actions and sockets can't shadow them.
   const registeredRoutes = new Map<string, boolean>();
@@ -278,9 +287,12 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
       }
     : options.events;
   const events = eventsOptions
-    ? new EventsHub(eventsOptions, appDeps(services), telemetry).attach(
-        services,
-      )
+    ? new EventsHub(
+        eventsOptions,
+        appDeps(services),
+        telemetry,
+        effects,
+      ).attach(services)
     : undefined;
   if (events?.workflows)
     app.all(WEBHOOK_ROUTE, ({ request }) => events.webhook(request));
@@ -570,7 +582,11 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   Object.defineProperty(brickApp, "definition", { value: definition });
   Object.defineProperty(brickApp, "events", { value: events });
   // Plugin lifecycle: start before serving, stop after the server stops.
-  const lifecycle = pluginLifecycle(plugins.lifecycles);
+  const plugged = pluginLifecycle(plugins.lifecycles);
+  const lifecycle = {
+    start: () => withRuntime(effects, plugged.start),
+    stop: () => withRuntime(effects, plugged.stop),
+  };
   const releaseStorages = useStorages([
     ...services.map((service) => portOf(service).deps),
     ...plugins.deps,
@@ -601,7 +617,11 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
       try {
         await lifecycle.stop();
       } finally {
-        await releaseStorages();
+        try {
+          await releaseStorages();
+        } finally {
+          await effects?.dispose();
+        }
       }
     }
   }) as typeof brickApp.stop;

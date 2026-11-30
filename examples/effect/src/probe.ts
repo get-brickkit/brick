@@ -14,6 +14,12 @@ export class Probe extends Context.Service<
   { readonly get: (url: string) => Effect.Effect<Answer, ProbeFailed> }
 >()("Probe") {}
 
+declare module "@brickkit/core" {
+  interface Register {
+    services: Probe;
+  }
+}
+
 const attempt = (url: string) =>
   Effect.tryPromise({
     try: async (signal) => {

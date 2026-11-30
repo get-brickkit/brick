@@ -6,9 +6,9 @@ import type {
   PluginRoutes,
   PluginHookArgs,
   Returns,
-  EffectOf,
   NotEffect,
 } from "@brickkit/core";
+import type { Effect } from "effect";
 import type { TSchema, TUnsafe, Static } from "@sinclair/typebox";
 import type { Table, SQL, Column, GetColumnData } from "drizzle-orm";
 
@@ -130,7 +130,7 @@ type FieldValue<T extends Table, F, K extends keyof F> = F[K] extends {
 }
   ? Static<S>
   : F[K] extends { scrub: (...args: any[]) => infer V }
-    ? V extends EffectOf<infer A>
+    ? V extends Effect.Effect<infer A, any, any>
       ? A
       : Awaited<V>
     : K extends keyof Row<T>

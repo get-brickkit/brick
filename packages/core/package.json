@@ -102,9 +102,6 @@
     },
     "drizzle-kit": {
       "optional": true
-    },
-    "effect": {
-      "optional": true
     }
   }
 }

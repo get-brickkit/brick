@@ -28,6 +28,7 @@ import {
 } from "../audit";
 import { withRedaction, type Sensitivity } from "../sensitive";
 import type { Coercion, RouteIR } from "./ir";
+import { withRuntime } from "../effect";
 
 /*
  * The action pipeline, as stages: request ids → read input → validate →
@@ -724,11 +725,15 @@ export function bindRoute(plan: CompiledRoutePlan): CompiledHandler {
       }
     };
     return stages.sensitive
-      ? (context) => withRedaction(() => brickAction(context))
-      : brickAction;
+      ? (context) =>
+          withRuntime(plan.service, () =>
+            withRedaction(() => brickAction(context)),
+          )
+      : (context) => withRuntime(plan.service, () => brickAction(context));
   }
   // Nothing to wait for before `execute`: the same stages, without `authorize`, `rateLimit` or `audit`, synchronously.
-  return function brickAction(context) {
+  return (context) => withRuntime(plan.service, () => syncAction(context));
+  function syncAction(context: any) {
     const ctx = requestContext(plan, context);
     try {
       const input = readInput(route, context);
@@ -742,7 +747,7 @@ export function bindRoute(plan: CompiledRoutePlan): CompiledHandler {
     } catch (err) {
       return mapError(err, context.set, ctx);
     }
-  };
+  }
 }
 
 /** What `bindCompiledApplication`'s handler factories receive. */

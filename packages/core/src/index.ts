@@ -95,9 +95,10 @@ export {
 export { deny } from "./compiler/runtime";
 export {
   settle,
-  useEffectRuntime,
-  type EffectOf,
+  type AppLayer,
+  type AppServices,
   type NotEffect,
+  type Register,
   type Returns,
 } from "./effect";
 

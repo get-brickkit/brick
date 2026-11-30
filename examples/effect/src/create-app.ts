@@ -35,9 +35,6 @@ export function createMonitorApp(options: MonitorAppOptions) {
   });
   const db = database.getDb();
   syncSchema(database.tables, db);
-  const probeLayer = options.probe ?? liveProbe;
-  const run = <A, E>(effect: Effect.Effect<A, E, Probe>) =>
-    Effect.provide(effect, probeLayer);
 
   const service = defineService(options.serviceName ?? "uptime", {
     database,
@@ -108,13 +105,11 @@ export function createMonitorApp(options: MonitorAppOptions) {
       error: t.Union([t.String(), t.Null()]),
     }),
     execute: ({ input, error }) =>
-      run(
-        Effect.gen(function* () {
-          const monitor = yield* load(input.id);
-          if (!monitor) return error.NOT_FOUND("No such monitor");
-          return yield* probe(monitor);
-        }),
-      ),
+      Effect.gen(function* () {
+        const monitor = yield* load(input.id);
+        if (!monitor) return error.NOT_FOUND("No such monitor");
+        return yield* probe(monitor);
+      }),
   });
 
   service.action({
@@ -148,17 +143,16 @@ export function createMonitorApp(options: MonitorAppOptions) {
 
   const app = brick({
     services: [service],
+    layer: options.probe ?? liveProbe,
     events: {
       schedules: [
         defineSchedule({
           name: "check-all",
           every: "1m",
           run: () =>
-            run(
-              Effect.promise(() => db.select().from(monitors)).pipe(
-                Effect.flatMap((all) =>
-                  Effect.forEach(all, probe, { concurrency: 4, discard: true }),
-                ),
+            Effect.promise(() => db.select().from(monitors)).pipe(
+              Effect.flatMap((all) =>
+                Effect.forEach(all, probe, { concurrency: 4, discard: true }),
               ),
             ),
         }),

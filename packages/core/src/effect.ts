@@ -1,18 +1,28 @@
-/** An Effect (effect@4) that succeeds with `A` and needs no services. */
-export type EffectOf<A> = {
-  readonly "~effect/Effect": {
-    readonly _A: (_: never) => A;
-    readonly _R: (_: never) => never;
-  };
-};
-
-/** What a callback may return: the value, a Promise of it, or an Effect (effect@4) that succeeds with it. */
-export type Returns<A> = A | Promise<A> | EffectOf<A>;
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Cause, Effect, Exit, ManagedRuntime, type Layer } from "effect";
 
 /**
- * Any value but an Effect that still needs services, for callbacks whose result
- * is open: `Returns<unknown>` would collapse to `unknown` and let such an Effect
- * through. A result typed `unknown` must be narrowed (or cast) first.
+ * Declare the services your app's `layer` provides, so a callback may return
+ * an Effect that needs them:
+ *
+ * declare module "@brickkit/core" { interface Register { services: Probe | Mailer } }
+ */
+// oxlint-disable-next-line no-empty-interface -- augmented by apps
+export interface Register {}
+
+/** The services every Effect a callback returns may need: those in `Register`. */
+export type AppServices = Register extends { services: infer S } ? S : never;
+
+/** What a callback may return: the value, a Promise of it, or an Effect that succeeds with it. */
+export type Returns<A> =
+  | A
+  | Promise<A>
+  | Effect.Effect<A, unknown, AppServices>;
+
+/**
+ * Any value but an Effect, for callbacks whose result is open: `Returns<unknown>`
+ * would collapse to `unknown` and let an Effect needing any service through. A
+ * result typed `unknown` must be narrowed (or cast) first.
  */
 export type NotEffect =
   | string
@@ -24,50 +34,49 @@ export type NotEffect =
   | undefined
   | (object & { readonly "~effect/Effect"?: never });
 
-const isEffect = (value: unknown): value is EffectOf<unknown> =>
-  typeof value === "object" && value !== null && "~effect/Effect" in value;
+/** The layer `brick({ layer })` takes: it must provide every service in `Register`. */
+export type AppLayer = Layer.Layer<AppServices, unknown, never>;
 
-// Typed by hand: a published .d.ts that imports "effect" fails to resolve in apps without it.
-type EffectRuntime = {
-  Effect: {
-    runPromiseExit(
-      effect: any,
-    ): Promise<
-      { _tag: "Success"; value: unknown } | { _tag: "Failure"; cause: any }
-    >;
-  };
-  Cause: { squash(cause: any): unknown };
-};
-let effectModule: Promise<EffectRuntime> | undefined;
+type Runtime = ManagedRuntime.ManagedRuntime<AppServices, unknown>;
+const running = new AsyncLocalStorage<Runtime>();
+const runtimes = new WeakMap<object, Runtime>();
 
-/**
- * Run Effects with this copy of `effect` instead of importing it at run time.
- * `brick build` calls it so the bundle carries the app's own copy.
- */
-export function useEffectRuntime(runtime: EffectRuntime): void {
-  effectModule = Promise.resolve(runtime);
+export function appRuntime(layer: AppLayer | undefined): Runtime | undefined {
+  return layer && ManagedRuntime.make(layer);
 }
-// A variable specifier keeps `brick build` from failing, or bundling effect, when an app does not use it.
-const SPECIFIER = "effect";
+
+export function bindRuntime(owner: object, runtime: Runtime | undefined): void {
+  if (runtime) runtimes.set(owner, runtime);
+}
+
+/** Run `fn` so the Effects its callbacks return get the runtime bound to `owner` (a service), or `runtime`. */
+export function withRuntime<T>(
+  owner: object | Runtime | undefined,
+  fn: () => T,
+): T {
+  const runtime =
+    owner && ManagedRuntime.isManagedRuntime(owner)
+      ? (owner as Runtime)
+      : owner && runtimes.get(owner);
+  return runtime ? running.run(runtime, fn) : fn();
+}
 
 /**
- * The value a callback returned, with an Effect run first: a value or Promise
- * comes back as it is, so a synchronous callback stays synchronous. A failed
- * Effect throws the original error, so it is mapped as a thrown one is.
+ * The value a callback returned, with an Effect run first, on the app's
+ * runtime: a value or Promise comes back as it is, so a synchronous callback
+ * stays synchronous. A failed Effect throws the original error, so it is
+ * mapped as a thrown one is.
  */
 export function settle<T>(value: Returns<T>): T | Promise<T> {
-  if (!isEffect(value)) return value as T | Promise<T>;
-  return (async () => {
-    const { Effect, Cause } = await (effectModule ??= import(SPECIFIER)).catch(
-      (cause) => {
-        throw new Error(
-          "A callback returned an Effect, but the `effect` package could not be loaded; install effect@4.",
-          { cause },
-        );
-      },
-    );
-    const exit = await Effect.runPromiseExit(value as any);
-    if (exit._tag === "Success") return exit.value as T;
+  if (!Effect.isEffect(value)) return value as T | Promise<T>;
+  const runtime = running.getStore();
+  const effect = value as Effect.Effect<T, unknown, never>;
+  return (
+    runtime
+      ? runtime.runPromiseExit<T, unknown>(effect)
+      : Effect.runPromiseExit(effect)
+  ).then((exit) => {
+    if (Exit.isSuccess(exit)) return exit.value as T;
     throw Cause.squash(exit.cause);
-  })();
+  });
 }
