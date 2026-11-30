@@ -6,32 +6,49 @@
  */
 import { Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Effect, Schema, Stream } from "effect";
+import { Clock, Duration, Effect, Schema, Stream } from "effect";
 import { DashboardProvider } from "../dashboard-provider";
-import { describeTrace, formatDuration, spanDepths } from "../format";
+import { describeTrace, formatDuration } from "../format";
 import { AppRoute } from "../routes";
+import { Waterfall } from "./waterfall";
 
 /** How long to wait for the app's trace before saying there is none. */
 const WAIT = "4 seconds";
 
 export const ApiTraceMessage = UiSchema.TaggedEnum({
   WaitedForTrace: {},
+  Ticked: { now: Schema.Number },
 });
 
 export const ApiTrace = Html.component({
   name: "ApiTrace",
   props: Schema.Struct({ traceId: Schema.String }),
-  model: Schema.Struct({ gaveUp: Schema.Boolean }),
+  model: Schema.Struct({ gaveUp: Schema.Boolean, now: Schema.Number }),
   message: ApiTraceMessage,
   reads: { dashboard: DashboardProvider },
   restore: false,
 }).make({
-  init: () => ({ gaveUp: false }),
+  init: () => ({ gaveUp: false, now: Date.now() }),
   update: ($, message) =>
     ApiTraceMessage.match(message, {
       WaitedForTrace: () => $.evolve({ gaveUp: true }),
+      // The clock only matters while a span is still running.
+      Ticked: ({ now }) =>
+        $.reads.dashboard.traces.some(
+          (item) =>
+            item.traceId === $.props.traceId && item.status === "running",
+        )
+          ? $.evolve({ now })
+          : $.model,
     }),
   subscriptions: ({ model }) => [
+    Subscription.make(
+      "now",
+      Stream.tick(Duration.seconds(1)).pipe(
+        Stream.mapEffect(() => Clock.currentTimeMillis),
+        Stream.map((now) => ApiTraceMessage.Ticked({ now })),
+      ),
+    ),
     !model.gaveUp &&
       Subscription.make(
         "wait-for-trace",
@@ -49,7 +66,6 @@ export const ApiTrace = Html.component({
     const code = failure?.code ?? exception?.code;
     const message = failure?.message ?? exception?.message ?? trace?.message;
     const stack = failure?.stack ?? exception?.stack;
-    const depths = trace ? spanDepths(trace.spans) : undefined;
 
     return h.div.class("border-t text-sm").children(
       h.div.class("flex items-center gap-2 px-4 py-2.5").children(
@@ -117,41 +133,18 @@ export const ApiTrace = Html.component({
                       : null,
                   )
               : null,
-            trace && depths && trace.spans.length > 0
+            trace && trace.spans.length > 0
               ? h.details.children(
                   h.summary
                     .class("cursor-pointer text-xs text-muted-foreground")
                     .children("Spans"),
-                  h.ul
-                    .class("mt-2 flex flex-col gap-1 font-mono text-xs")
-                    .children(
-                      trace.spans.map((span) =>
-                        h.li
-                          .key(span.spanId)
-                          .class("flex items-baseline gap-2")
-                          .style({
-                            paddingLeft: `${(depths.get(span.spanId) ?? 0) * 12}px`,
-                          })
-                          .children(
-                            h.span
-                              .class(
-                                "min-w-0 flex-1 truncate",
-                                span.status === "error"
-                                  ? "text-destructive"
-                                  : "",
-                              )
-                              .attr("title", span.name)
-                              .children(span.name),
-                            h.span
-                              .class("shrink-0 text-muted-foreground")
-                              .children(
-                                span.endMs === undefined
-                                  ? "running"
-                                  : formatDuration(span.endMs - span.startMs),
-                              ),
-                          ),
-                      ),
-                    ),
+                  // The same waterfall as the request drawer's, edge to edge.
+                  h.div.class("-mx-4 mt-2").children(
+                    Waterfall(h, {
+                      key: trace.traceId,
+                      props: { trace, now: model.now },
+                    }),
+                  ),
                 )
               : null,
           ),
