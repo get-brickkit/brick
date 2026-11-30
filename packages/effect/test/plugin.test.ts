@@ -223,6 +223,38 @@ describe("plugin installation", () => {
     expect(resource.use(label).labels).toBe("ok");
   });
 
+  it("rolls back a socket a failed plugin setup declared", () => {
+    const service = makeHost();
+    const broken = defineServicePlugin({
+      name: "broken-socket",
+      setup({ service }): void {
+        service.socket({
+          name: "live",
+          input: {},
+          output: {},
+          handlers: {},
+        });
+        throw new Error("setup failed");
+      },
+    });
+    expect(() => service.use(broken)).toThrow("setup failed");
+    expect(service.listSockets()).toEqual([]);
+  });
+
+  it("rejects a plugin route that collides with an action, as core does", () => {
+    const service = makeHost();
+    service.use(greeting());
+    service.action({
+      name: "other",
+      method: "GET",
+      path: "/hello",
+      execute: () => Effect.succeed("host"),
+    });
+    expect(() => brick({ services: [service] })).toThrow(
+      "duplicate plugin route",
+    );
+  });
+
   it("rejects cycles, contribution collisions, duplicate route names and unknown overrides", () => {
     const service = makeHost();
     const cyclic = defineServicePlugin({

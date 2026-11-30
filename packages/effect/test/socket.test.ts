@@ -9,8 +9,11 @@ import {
   BrickError,
   brick,
   defineService,
+  localBroker,
   runInTransaction,
   type Service,
+  type SocketBroker,
+  type SocketBrokerMessage,
 } from "../src";
 import { track } from "./helpers";
 import {
@@ -904,6 +907,65 @@ it("replays what a reconnecting client missed and reports gaps", async () => {
     socket.close();
     log.mockRestore();
   }
+});
+
+it("delivers an emit published while a joining client's history is read", async () => {
+  const service = defineService("chat");
+  const live = service.socket({
+    name: "live",
+    input: {},
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    replay: { keep: 10, maxAgeMs: 60_000 },
+    join: () => Effect.succeed(true),
+    handlers: {},
+  });
+  const inner = localBroker();
+  let emitOnce: (() => Promise<unknown>) | undefined;
+  const broker: SocketBroker = {
+    ...inner,
+    // Emits after the snapshot is taken, before the client is subscribed.
+    async history(topic, since, replay) {
+      const snapshot = await inner.history!(topic, since, replay);
+      await emitOnce?.();
+      emitOnce = undefined;
+      return snapshot;
+    },
+  };
+  const socket = createBrickClient({
+    baseUrl: start({ services: [service], sockets: { broker } }),
+    contract: chatContract<{}>("/v2/chat/live"),
+  }).chat.live.connect();
+  const received: string[] = [];
+  socket.on("message", (text) => received.push(text));
+  try {
+    await socket.ready;
+    emitOnce = () => run(live.emit("doc:1", "message", "late"));
+    await socket.join("doc:1");
+    await Bun.sleep(100);
+    expect(received).toEqual(["late"]);
+  } finally {
+    socket.close();
+  }
+});
+
+it("reports a gap to a client whose room expired and was then recreated", async () => {
+  const broker = localBroker();
+  const replay = { keep: 10, maxAgeMs: 20 };
+  const message = (n: number): SocketBrokerMessage => ({
+    type: "emit",
+    topic: "room",
+    frame: String(n),
+  });
+  broker.publish(message(1), replay);
+  const since = broker.head!("room") as string;
+  await Bun.sleep(40);
+  // The sweep empties and forgets the room; a later emit recreates it.
+  broker.history!("room", since, replay);
+  broker.publish(message(2), replay);
+  expect(
+    await broker.history!("room", `${since.split("-")[0]}-0`, replay),
+  ).toBeUndefined();
 });
 
 it("checks replay settings and broker support", () => {

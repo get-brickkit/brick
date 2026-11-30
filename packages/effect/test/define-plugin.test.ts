@@ -81,6 +81,16 @@ describe("satisfiesRange", () => {
     ["0.12.1", "^0.10.0 || ^0.12.0", true],
     ["5.0.0", "*", true],
     ["0.11.0-beta.2", "^0.11.0", true],
+    // A partial version stands for its whole minor or major.
+    ["0.12.5", ">0.12", false],
+    ["0.13.0", ">0.12", true],
+    ["0.12.5", "<=0.12", true],
+    ["0.13.0", "<=0.12", false],
+    ["1.5.0", ">1", false],
+    ["2.0.0", ">1", true],
+    ["1.5.0", "<=1", true],
+    ["0.12.5", ">0.12.4", true],
+    ["0.12.4", ">0.12.4", false],
   ])("%s in %s is %s", (version, range, expected) => {
     expect(satisfiesRange(version, range)).toBe(expected);
   });
@@ -484,6 +494,139 @@ describe("app part and lifecycle", () => {
       await app.stop();
     }
     expect(calls).toEqual(["started", "stopped"]);
+  });
+
+  const brokenPlugin = (calls: string[] = []) =>
+    definePlugin({
+      name: "@acme/broken",
+      app: ({ on }) => {
+        on("start", () => Effect.fail(new Error("no connection")));
+        on("stop", () => Effect.sync(() => void calls.push("stop")));
+      },
+    });
+
+  it("serve rejects, and serves nothing, when a plugin fails to start", async () => {
+    const app = brick({
+      services: [],
+      requestLogging: false,
+      plugins: [brokenPlugin()()],
+    });
+    try {
+      await expect(app.serve({ port: 0 })).rejects.toThrow("no connection");
+      expect(app.server).toBeUndefined();
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it("holds a socket upgrade until the plugins have started", async () => {
+    let started = false;
+    let seenAtUpgrade: boolean | undefined;
+    const slow = definePlugin({
+      name: "@acme/slow",
+      app: ({ on }) =>
+        on(
+          "start",
+          Effect.fn(function* () {
+            yield* Effect.sleep(100);
+            started = true;
+          }),
+        ),
+    });
+    const service = defineService("chat");
+    service.socket({
+      name: "live",
+      input: {},
+      output: {},
+      allowMissingOrigin: true,
+      handlers: {},
+      authorize: () =>
+        Effect.sync(() => {
+          seenAtUpgrade = started;
+          return true;
+        }),
+    });
+    const app = track(
+      brick({
+        services: [service],
+        docs: false,
+        requestLogging: false,
+        plugins: [slow()],
+      }),
+    );
+    const ws = new WebSocket(
+      `ws://localhost:${app.listen(0).port}/api/chat/live`,
+    );
+    await new Promise((resolve) => (ws.onopen = resolve));
+    ws.close();
+    expect(seenAtUpgrade).toBe(true);
+  });
+
+  it("releases the app's layer when a plugin fails to start in listen", async () => {
+    let released = false;
+    const layer = Layer.effectDiscard(
+      Effect.addFinalizer(() => Effect.sync(() => void (released = true))),
+    );
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    const app = brick({
+      services: [],
+      requestLogging: false,
+      layer,
+      plugins: [brokenPlugin()()],
+    });
+    try {
+      app.listen(0);
+      for (let wait = 0; wait < 100 && !logged.mock.calls.length; wait++)
+        await Bun.sleep(5);
+      await Bun.sleep(20);
+      expect(released).toBe(true);
+    } finally {
+      logged.mockRestore();
+      await app.stop();
+    }
+  });
+
+  it("stops the plugins even when a socket dispose fails", async () => {
+    const calls: string[] = [];
+    const service = defineService("chat");
+    service.socket({
+      name: "live",
+      input: {},
+      output: {},
+      allowMissingOrigin: true,
+      handlers: {},
+    });
+    const plugin = definePlugin({
+      name: "@acme/ok",
+      app: ({ on }) => {
+        on("start", () => Effect.void);
+        on("stop", () => Effect.sync(() => void calls.push("stop")));
+      },
+    });
+    const app = brick({
+      services: [service],
+      docs: false,
+      requestLogging: false,
+      plugins: [plugin()],
+      sockets: {
+        broker: {
+          publish() {},
+          subscribe: () => () => {},
+          close: () => Promise.reject(new Error("broker down")),
+        },
+      },
+    });
+    await app.start();
+    await expect(app.stop()).rejects.toThrow("broker down");
+    expect(calls).toEqual(["stop"]);
+  });
+
+  it("a second listen call stops the server the first opened", async () => {
+    const app = track(brick({ services: [], requestLogging: false }));
+    const first = app.listen(0);
+    app.listen(0);
+    await app.stop();
+    await expect(fetch(new URL("/_health", first.url))).rejects.toThrow();
   });
 });
 

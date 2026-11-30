@@ -165,6 +165,10 @@ export function describeRoutes(
         throw new DuplicateNameError(
           `Brick: '${route.service}.${route.action}' and '${other.service}.${other.action}' both claim '${key}', and a webhook cannot share its route`,
         );
+      if (route.plugin || other.plugin)
+        throw new DuplicateNameError(
+          `Brick: duplicate plugin route '${route.method} ${route.path}'`,
+        );
       continue;
     }
     taken.add(key);

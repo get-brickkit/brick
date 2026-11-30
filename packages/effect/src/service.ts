@@ -379,7 +379,10 @@ export function defineService<
   };
   setInternals(service, {
     snapshot() {
-      const maps = [actions, tools, resources] as Map<unknown, unknown>[];
+      const maps = [actions, sockets, tools, resources] as Map<
+        unknown,
+        unknown
+      >[];
       const saved = maps.map((map) => new Map(map));
       const tables = database && new Set(Object.keys(database.tables));
       const properties = new Map(

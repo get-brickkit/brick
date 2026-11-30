@@ -45,9 +45,15 @@ export const WRAP_RESULT = "x-brick-wrap-result";
 
 const jsonSchema = (schema: AnySchema): Json => {
   const { schema: root, definitions } = Schema.toJsonSchemaDocument(schema);
+  // An identified schema comes back as a bare `$ref`; MCP wants the object itself at the root.
+  const ref = (root as Json).$ref;
+  const base =
+    typeof ref === "string" && definitions[ref.split("/").pop()!]
+      ? { ...definitions[ref.split("/").pop()!] }
+      : (root as Json);
   return Object.keys(definitions).length
-    ? { ...root, $defs: definitions }
-    : (root as Json);
+    ? { ...base, $defs: definitions }
+    : base;
 };
 const wrapped = (schema: Json): Json =>
   schema.type === "object"

@@ -62,7 +62,7 @@ export function localBroker(): SocketBroker {
         message = { ...message, seq: `${epoch}-${n}` };
         const room = kept.get(message.topic) ?? {
           entries: [],
-          trimmed: 0,
+          trimmed: swept,
           maxAgeMs: replay.maxAgeMs,
         };
         kept.set(message.topic, room);
