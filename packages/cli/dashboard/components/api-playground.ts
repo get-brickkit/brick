@@ -1,10 +1,11 @@
 /*
  * Try it: the parameters and body of the open operation as fields, the code
- * samples for what they hold, and a Send button that goes through the
- * dashboard's `/api/proxy` (the app is another origin). The response shows
- * below, with the app's trace of the request when the response names one.
- * A new operation mounts a fresh one (the parent keys it), so each starts
- * from its own examples.
+ * samples for what they hold (in every language the reference offers), and a
+ * Send button that goes through the dashboard's `/api/proxy` (the app is
+ * another origin). The response shows below, with the app's trace of the
+ * request when the response names one. A new operation mounts a fresh one (the
+ * parent keys it); what was typed is kept per operation (`api-drafts.ts`), so
+ * it starts from the examples only the first time.
  */
 import { Command, Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
@@ -12,11 +13,17 @@ import { Effect, Schema } from "effect";
 import { DashboardApi, ProxyRequest, ProxyResponse } from "../api";
 import { Button, Input, Panel } from "../ui";
 import { statusColor } from "./api-detail";
+import { CODE_LANGUAGES, codeSample } from "./api-codegen";
+import {
+  loadDraft,
+  loadLanguage,
+  saveDraft,
+  saveLanguage,
+  SavedDraft,
+} from "./api-drafts";
 import {
   buildRequest,
-  curlSample,
   exampleText,
-  fetchSample,
   fieldKey,
   prettyBody,
   type RequestDraft,
@@ -30,6 +37,7 @@ export const ApiPlaygroundMessage = UiSchema.TaggedEnum({
   UpdatedParameter: { key: Schema.String, value: Schema.String },
   UpdatedContentType: { contentType: Schema.String },
   UpdatedBody: { body: Schema.String },
+  UpdatedLanguage: { language: Schema.String },
   ClickedSend: {},
   SucceededSendApiRequest: { response: ProxyResponse },
   FailedSendApiRequest: { reason: Schema.String },
@@ -58,7 +66,26 @@ export class SendApiRequest extends Command.Service<SendApiRequest>()(
   );
 }
 
+/** Keep what was typed for the operation. */
+export const SaveApiDraft = Command.make(
+  "SaveApiDraft",
+  { args: { operation: Schema.String, draft: SavedDraft } },
+  ({ operation, draft }) =>
+    Effect.sync(() => saveDraft(operation, draft)).pipe(
+      Effect.as(Component.noop),
+    ),
+);
+
+export const SaveApiLanguage = Command.make(
+  "SaveApiLanguage",
+  { args: { language: Schema.String } },
+  ({ language }) =>
+    Effect.sync(() => saveLanguage(language)).pipe(Effect.as(Component.noop)),
+);
+
 const ApiPlaygroundModel = Schema.Struct({
+  /** The sample's language, by `CODE_LANGUAGES` id. */
+  language: Schema.String,
   /** Which of the operation's servers to call. */
   server: Schema.Number,
   /** What was typed into each parameter, by `fieldKey`. */
@@ -93,37 +120,78 @@ const bodyOf = (operation: OperationDetail, contentType: string): string => {
 
 export const ApiPlaygroundNoDeps = Html.component({
   name: "ApiPlayground",
-  props: Schema.Struct({ operation: OperationDetailSchema }),
+  props: Schema.Struct({
+    operation: OperationDetailSchema,
+    /** Names the operation in saved inputs. */
+    storageKey: Schema.String,
+  }),
   model: ApiPlaygroundModel,
   message: ApiPlaygroundMessage,
   restore: false,
 }).make({
   init: ($) => {
     const operation = $.props.operation;
-    const contentType = operation.requestBody?.content[0]?.contentType ?? "";
+    const saved = loadDraft($.props.storageKey);
+    const first = operation.requestBody?.content[0]?.contentType ?? "";
+    const contentType =
+      saved !== undefined &&
+      operation.requestBody?.content.some(
+        (media) => media.contentType === saved.contentType,
+      )
+        ? saved.contentType
+        : first;
+    const language = loadLanguage();
     return {
-      server: 0,
+      language: CODE_LANGUAGES.some((item) => item.id === language)
+        ? language!
+        : CODE_LANGUAGES[0]!.id,
+      server:
+        saved !== undefined && operation.servers[saved.server] !== undefined
+          ? saved.server
+          : 0,
       values: Object.fromEntries(
         operation.parameters.map((parameter) => [
           fieldKey(parameter),
-          parameter.example,
+          saved?.values[fieldKey(parameter)] ?? parameter.example,
         ]),
       ),
       contentType,
-      body: bodyOf(operation, contentType),
+      body:
+        saved !== undefined && contentType === saved.contentType
+          ? saved.body
+          : bodyOf(operation, contentType),
       sending: false,
       response: null,
       error: null,
     };
   },
-  update: ($, message) =>
-    ApiPlaygroundMessage.match(message, {
-      UpdatedServer: ({ server }) => $.evolve({ server }),
+  update: ($, message) => {
+    // Every edit is kept for the operation.
+    const kept = (next: ApiPlaygroundModel) =>
+      $.set(next).run(
+        SaveApiDraft.make({
+          operation: $.props.storageKey,
+          draft: {
+            server: next.server,
+            values: next.values,
+            contentType: next.contentType,
+            body: next.body,
+          },
+        }),
+      );
+    return ApiPlaygroundMessage.match(message, {
+      UpdatedServer: ({ server }) => kept({ ...$.model, server }),
       UpdatedParameter: ({ key, value }) =>
-        $.evolve({ values: (values) => ({ ...values, [key]: value }) }),
+        kept({ ...$.model, values: { ...$.model.values, [key]: value } }),
       UpdatedContentType: ({ contentType }) =>
-        $.evolve({ contentType, body: bodyOf($.props.operation, contentType) }),
-      UpdatedBody: ({ body }) => $.evolve({ body }),
+        kept({
+          ...$.model,
+          contentType,
+          body: bodyOf($.props.operation, contentType),
+        }),
+      UpdatedBody: ({ body }) => kept({ ...$.model, body }),
+      UpdatedLanguage: ({ language }) =>
+        $.evolve({ language }).run(SaveApiLanguage.make({ language })),
       ClickedSend: () =>
         $.model.sending
           ? $.model
@@ -136,7 +204,8 @@ export const ApiPlaygroundNoDeps = Html.component({
         $.evolve({ sending: false, response, error: null }),
       FailedSendApiRequest: ({ reason }) =>
         $.evolve({ sending: false, response: null, error: reason }),
-    }),
+    });
+  },
   view: (h, model) => {
     const operation = h.props.operation;
     const request = buildRequest(draftOf(operation, model));
@@ -253,18 +322,29 @@ export const ApiPlaygroundNoDeps = Html.component({
             .attr("title", request.url)
             .children(`${request.method} ${request.url}`),
         ),
-        h.div
-          .class("flex flex-col gap-1")
-          .children(
-            h.div.class("text-xs text-muted-foreground").children("curl"),
-            CodeBlock(h, curlSample(request)),
+        h.div.class("flex flex-col gap-1").children(
+          h.label.class("flex items-center gap-2 text-xs").children(
+            h.span.class("text-muted-foreground").children("Example request"),
+            h.select
+              .class(
+                "ml-auto h-7 rounded-lg border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
+              )
+              .attr("aria-label", "Code language")
+              .value(model.language)
+              .on("change", ({ value }) =>
+                ApiPlaygroundMessage.UpdatedLanguage({ language: value }),
+              )
+              .children(
+                CODE_LANGUAGES.map((language) =>
+                  h.option
+                    .key(language.id)
+                    .attr("value", language.id)
+                    .children(language.label),
+                ),
+              ),
           ),
-        h.div
-          .class("flex flex-col gap-1")
-          .children(
-            h.div.class("text-xs text-muted-foreground").children("JavaScript"),
-            CodeBlock(h, fetchSample(request)),
-          ),
+          CodeBlock(h, codeSample(model.language, request)),
+        ),
       ),
       model.error === null
         ? null

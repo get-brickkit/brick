@@ -1,9 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   buildRequest,
-  curlSample,
   exampleText,
-  fetchSample,
   prettyBody,
   type RequestDraft,
 } from "../dashboard/components/api-samples";
@@ -51,52 +49,6 @@ describe("buildRequest", () => {
     expect(request.body).toBeUndefined();
     expect(request.headers["content-type"]).toBeUndefined();
     expect(request.cookie).toBeUndefined();
-  });
-});
-
-describe("samples", () => {
-  const request = buildRequest(draft);
-
-  it("writes curl with the quotes escaped", () => {
-    expect(curlSample(request)).toBe(
-      [
-        "curl -X POST 'http://localhost:3000/users/a%20b/notes?tag=x%26y'",
-        "  -H 'content-type: application/json'",
-        "  -H 'x-org: acme'",
-        "  -b 'session=s1'",
-        "  -d '{\"text\":\"it'\\''s\"}'",
-      ].join(" \\\n"),
-    );
-    expect(
-      curlSample(
-        buildRequest({ ...draft, method: "get", values: {}, body: "" }),
-      ),
-    ).toBe("curl 'http://localhost:3000/users/{id}/notes'");
-  });
-
-  it("writes fetch with a JSON body as JSON.stringify", () => {
-    const code = fetchSample(request);
-    expect(code).toContain(
-      'fetch("http://localhost:3000/users/a%20b/notes?tag=x%26y", {',
-    );
-    expect(code).toContain('method: "POST"');
-    expect(code).toContain('"content-type": "application/json"');
-    expect(code).toContain(
-      'body: JSON.stringify({\n    "text": "it\'s"\n  }),',
-    );
-    expect(code.endsWith("const data = await response.json();")).toBe(true);
-    expect(
-      fetchSample(
-        buildRequest({ ...draft, method: "get", values: {}, body: "" }),
-      ),
-    ).toBe(
-      'const response = await fetch("http://localhost:3000/users/{id}/notes");\nconst data = await response.json();',
-    );
-  });
-
-  it("sends a body that is not JSON as the text it is", () => {
-    const code = fetchSample(buildRequest({ ...draft, body: "{oops" }));
-    expect(code).toContain('body: "{oops",');
   });
 });
 

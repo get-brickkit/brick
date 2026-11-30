@@ -95,62 +95,6 @@ export function exampleText(contentType: string, example: unknown): string {
   return JSON.stringify(example, null, 2);
 }
 
-const quote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
-
-export function curlSample(request: BuiltRequest): string {
-  const first =
-    request.method === "GET"
-      ? `curl ${quote(request.url)}`
-      : request.method === "HEAD"
-        ? `curl -I ${quote(request.url)}`
-        : `curl -X ${request.method} ${quote(request.url)}`;
-  return [
-    first,
-    ...Object.entries(request.headers).map(
-      ([name, value]) => `-H ${quote(`${name}: ${value}`)}`,
-    ),
-    ...(request.cookie === undefined ? [] : [`-b ${quote(request.cookie)}`]),
-    ...(request.body === undefined ? [] : [`-d ${quote(request.body)}`]),
-  ].join(" \\\n  ");
-}
-
-/** A JSON body as `JSON.stringify({...})` when it parses, else the text as a string. */
-function bodySource(request: BuiltRequest): string | undefined {
-  if (request.body === undefined) return undefined;
-  if (request.headers["content-type"]?.includes("json"))
-    try {
-      const parsed: unknown = JSON.parse(request.body);
-      return `JSON.stringify(${JSON.stringify(parsed, null, 2).replace(/\n/g, "\n  ")})`;
-    } catch {
-      // Not JSON as typed: sent as the text it is.
-    }
-  return JSON.stringify(request.body);
-}
-
-export function fetchSample(request: BuiltRequest): string {
-  const headers = {
-    ...request.headers,
-    ...(request.cookie === undefined ? {} : { cookie: request.cookie }),
-  };
-  const body = bodySource(request);
-  const options = [
-    ...(request.method === "GET"
-      ? []
-      : [`  method: ${JSON.stringify(request.method)},`]),
-    ...(Object.keys(headers).length === 0
-      ? []
-      : [
-          `  headers: ${JSON.stringify(headers, null, 2).replace(/\n/g, "\n  ")},`,
-        ]),
-    ...(body === undefined ? [] : [`  body: ${body},`]),
-  ];
-  const call =
-    options.length === 0
-      ? `fetch(${JSON.stringify(request.url)})`
-      : `fetch(${JSON.stringify(request.url)}, {\n${options.join("\n")}\n})`;
-  return `const response = await ${call};\nconst data = await response.json();`;
-}
-
 /** A response body as it reads best: JSON indented, anything else as it came. */
 export function prettyBody(body: string): string {
   try {

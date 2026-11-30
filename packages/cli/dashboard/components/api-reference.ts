@@ -278,7 +278,10 @@ export const ApiReferenceNoDeps = ApiReferenceDef.make({
                           "min-w-0 xl:sticky xl:top-20 xl:max-h-[calc(100svh-6rem)] xl:overflow-y-auto",
                         )
                         .children(
-                          ApiPlayground(h, { key, props: { operation } }),
+                          ApiPlayground(h, {
+                            key,
+                            props: { operation, storageKey: key },
+                          }),
                         ),
                     ),
           }),
