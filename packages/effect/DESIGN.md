@@ -1,0 +1,49 @@
+# @brickkit/effect design
+
+Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` so the apps that use it (CRM, JAM, others) can migrate one at a time, and later the classic core can be retired.
+
+## Rules
+
+- **Runtime dependencies are `effect` and `drizzle-orm@1.0.0-rc.6` only.** Drivers (`@effect/sql-pg`, `@effect/sql-sqlite-bun`) are optional peers. There is no Elysia, TypeBox or `@brickkit/core` at run time. Tests may use `@brickkit/core/client` to prove wire compatibility.
+- **Same names as `@brickkit/core`, Effect inside.** Examples: `defineService`, `service.action`, `brick`, `defineListener`, `defineSchedule`, `crud`, `defineTool`, `service.webhook`, `service.socket`, `rateLimit`. Migrating means swapping TypeBox for Schema and `async` for `Effect.gen`.
+- **Callbacks return Effects.** `execute`, `authorize`, `context`, hooks, listener and schedule `run` all return Effects, and they may need the services the app's `layer` provides.
+- **Schemas are `effect/Schema`.** `input` and `output` are Schemas: input is decoded, and output is encoded and checked.
+- **Errors.**
+  - `error.CODE(message?, details?)` returns an Effect that fails with a `BrickError`, so you write `return yield* error.NOT_FOUND()`.
+  - The standard codes and their statuses are the same as core's `STANDARD_ERRORS`.
+  - An unknown failure or a defect is a 500 `INTERNAL_SERVER_ERROR`, with the cause logged and not returned.
+- **The wire is identical to core.**
+  - The same routes: `POST {prefix}/{service}/{action}` by default, `method` and `path` overrides, and `GET` input from the query string.
+  - The same success body, and the same error JSON (`WireError`: `name`, `code`, `message`, `status`, `details`, `errors`). Validation failures are `name: "ValidationError"`, 400, with `errors` items `{ path, message }`.
+  - The same `x-trace-id` and `x-request-id` echo.
+  - The same `/_health`, `/openapi.json`, `/docs` and `/_brick/services`.
+  - `@brickkit/core/client` must work against a `@brickkit/effect` app unchanged.
+- **HTTP.**
+  - Use `effect/http` (HttpRouter, HttpServerRequest, HttpServerResponse) and serve it through `HttpRouter.toWebHandler`, so `app.fetch(request)` is a plain fetch handler. `app.listen(port)` uses `Bun.serve`, and `app.stop()` disposes everything.
+  - No platform package.
+- **App.**
+  - `brick({ services, layer, prefix, title, version, docs, events, ... })` returns `{ fetch, handle, listen, stop, definition }`.
+  - `definition` matches core's `BrickApp.definition` shape, so the CLI and dashboard can read it.
+  - One `ManagedRuntime` per app is built from `layer`, and it is released on `stop`.
+- **Database.**
+  - Drizzle 1.0 rc Effect drivers: `drizzle-orm/effect-postgres` and `drizzle-orm/effect-sqlite-bun`.
+  - `defineDatabase` returns a Layer plus the tables. Queries are Effects.
+  - Framework tables (outbox, schedules, audit) use the same columns as core, so a migrating app keeps its data.
+- **Parity map.** Each `@brickkit/core` module gets an Effect counterpart, under the same file name where possible:
+  - action, service, server and endpoints;
+  - errors and protocol;
+  - openapi and docs;
+  - context, identity and access;
+  - db;
+  - crud (in `src/crud`);
+  - events (outbox, dispatcher, listeners, catalog, emit, transaction) and schedules (cron, scheduler);
+  - webhooks and verifiers;
+  - sockets;
+  - rate-limit;
+  - sensitive and audit;
+  - tools and MCP;
+  - telemetry, using Effect's tracer;
+  - workflows, using `effect/workflow`;
+  - plugins;
+  - testing.
+- **Tests.** Port the behaviour from the matching `packages/core/test/*.test.ts`: the same cases, written for this API.
