@@ -20,7 +20,7 @@ import {
   type ServicePluginContext,
 } from "./plugin-types";
 import { defineAction } from "./action";
-import { settle, type NotEffect, type Returns } from "./effect";
+import { settle, withRuntime, type NotEffect, type Returns } from "./effect";
 import { actionMeta, type PluginRouteBinding } from "./action-meta";
 import { kebabCase } from "./kebab";
 import { DEFAULT_PREFIX, pathParamNames, pluginRoutePath } from "./routes";
@@ -223,12 +223,14 @@ export function getPluginEndpoints(
       summary: binding.summary,
       description: binding.description,
       tags: binding.tags,
-      handler: async (context: Omit<PluginEndpointContext, "ctx">) =>
-        settle(
-          binding.handler({
-            ...context,
-            ctx: await service.resolveContext({ request: context.request }),
-          }),
+      handler: (context: Omit<PluginEndpointContext, "ctx">) =>
+        withRuntime(service, async () =>
+          settle(
+            binding.handler({
+              ...context,
+              ctx: await service.resolveContext({ request: context.request }),
+            }),
+          ),
         ),
     }));
 }

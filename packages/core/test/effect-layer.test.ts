@@ -5,6 +5,8 @@ import {
   defineDatabase,
   defineListener,
   defineService,
+  defineServicePlugin,
+  getPluginEndpoints,
   outboxTable,
   resetGlobalRegistry,
   syncSchema,
@@ -105,4 +107,55 @@ it("gives listeners the app's layer", async () => {
   );
   await app.events!.drain();
   expect(seen).toEqual(["hi cy"]);
+});
+
+it("gives the app's layer to a context hook and a plugin endpoint, called directly, and to a webhook", async () => {
+  const greeting = Effect.gen(function* () {
+    const { greet } = yield* Greeter;
+    return greet("you");
+  });
+  const service = defineService(`layer_${++serial}`, {
+    context: () => greeting.pipe(Effect.map((hello) => ({ hello }))),
+  });
+  const action = service.action({
+    name: "ctx",
+    execute: ({ ctx }) => ({ text: (ctx as { hello: string }).hello }),
+  });
+  service.webhook({
+    name: "hook",
+    replay: false,
+    verify: () => true,
+    input: t.Object({}),
+    execute: () => greeting.pipe(Effect.map((text) => ({ text }))),
+  });
+  service.use(
+    defineServicePlugin({
+      name: "greeting",
+      setup({ routes }) {
+        routes.endpoint({
+          name: "raw",
+          method: "GET",
+          path: "/raw",
+          handler: () => greeting,
+        });
+      },
+    }),
+  );
+  const app = track(
+    brick({
+      services: [service],
+      layer: greeterLayer("hey", []),
+      requestLogging: false,
+      docs: false,
+    }),
+  );
+  expect(await action.run({})).toEqual({ text: "hey you" });
+  const [endpoint] = getPluginEndpoints(service);
+  expect(
+    await endpoint!.handler({
+      request: new Request("http://localhost/"),
+    } as any),
+  ).toBe("hey you");
+  const hooked = await postJson(app, `/api/${service.name}/hook`, {});
+  expect(await hooked.json()).toEqual({ text: "hey you" });
 });

@@ -342,6 +342,9 @@ export class Scheduler {
           candidate.runId === null ? undefined : candidate.startedAt!,
         ).pipe(
           Effect.catch((error) => Effect.sync(() => this.logError(error))),
+          Effect.catchDefect((error) =>
+            Effect.sync(() => this.logError(error)),
+          ),
           Effect.ensuring(
             Effect.sync(() => this.inFlight.delete(schedule.name)),
           ),
@@ -351,14 +354,16 @@ export class Scheduler {
       }
       return started;
     }).pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => {
-          this.logError(error);
-          return 0;
-        }),
-      ),
+      Effect.catch(this.loggedAsNone),
+      Effect.catchDefect(this.loggedAsNone),
     );
   }
+
+  private readonly loggedAsNone = (error: unknown) =>
+    Effect.sync(() => {
+      this.logError(error);
+      return 0;
+    });
 
   private execute(
     schedule: Schedule,

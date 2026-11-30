@@ -1,4 +1,11 @@
-import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  setSystemTime,
+  spyOn,
+} from "bun:test";
 import {
   brick,
   defineDatabase,
@@ -586,5 +593,45 @@ describe("schedules", () => {
     const [a, b] = [make("a"), make("b")];
     await Promise.all([a.drain(), b.drain()]);
     expect(ran).toHaveLength(1);
+  });
+
+  it("keeps polling after a tick throws", async () => {
+    const ran: number[] = [];
+    const { db, table } = setup([]);
+    const schedule = defineSchedule({
+      name: "tick",
+      every: "1h",
+      run: () => {},
+    });
+    const scheduler = new Scheduler(
+      db,
+      table,
+      [schedule],
+      async () => void ran.push(1),
+      {
+        timer: true,
+        intervalMs: 10,
+        claimTimeoutMs: 60_000,
+      },
+    );
+    const byName = (scheduler as any).byName as Map<string, unknown>;
+    const get = byName.get.bind(byName);
+    let thrown = false;
+    byName.get = (name: string) => {
+      if (!thrown) {
+        thrown = true;
+        throw new Error("boom");
+      }
+      return get(name);
+    };
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      scheduler.start();
+      await waitFor(() => ran.length === 1);
+    } finally {
+      await scheduler.stop();
+      spy.mockRestore();
+    }
+    expect(thrown).toBe(true);
   });
 });

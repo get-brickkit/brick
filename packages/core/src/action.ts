@@ -204,7 +204,9 @@ export function defineAction(config: any): any {
   };
 
   const auditStageOf = memoizedPerAuditTable(actionFn);
-  const run = async (params: { input?: any; ctx?: any }) => {
+  const run = (params: { input?: any; ctx?: any }) =>
+    withRuntime(actionMeta(actionFn).service, () => runInRuntime(params));
+  const runInRuntime = async (params: { input?: any; ctx?: any }) => {
     const meta = actionMeta(actionFn);
     // The registered service resolves the context once per request, and
     // recognizes one it already resolved.
@@ -213,8 +215,10 @@ export function defineAction(config: any): any {
       : { ...baseContext(params?.ctx ?? {}), ...params?.ctx };
     try {
       const audit = auditStageOf(meta.service);
-      return await withRuntime(meta.service, () =>
-        runStages(audit ? { ...stages, audit } : stages, params?.input, ctx),
+      return await runStages(
+        audit ? { ...stages, audit } : stages,
+        params?.input,
+        ctx,
       );
     } catch (err) {
       throw normalizeActionError(err, ctx);

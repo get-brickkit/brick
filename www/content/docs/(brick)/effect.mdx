@@ -84,7 +84,7 @@ execute: ({ input }) =>
 
 The layer is built once, on first use, and released when the app stops, so a scoped resource such as a connection pool is closed with it. Each app has its own: two apps in one process, such as in tests, can give the same service different layers.
 
-An Effect that needs a service not in `Register` is a type error, and `brick({ layer })` is a type error when the layer does not provide every service in `Register`. Provide anything else yourself with `Effect.provide` before returning the Effect. Running an action with `action.run(...)` uses the layer of the app its service is in.
+An Effect that needs a service not in `Register` is a type error, and a `layer` that does not provide every service in `Register` is a type error. Leaving `layer` out is not: an Effect that needs a service then fails at run time with a 500. Provide anything else yourself with `Effect.provide` before returning the Effect. Running an action with `action.run(...)` uses the layer of the app its service is in.
 
 A CRUD `scrub` and a plugin endpoint `handler` take any result, so to catch an Effect they cannot run their return type excludes Effects. A result typed as `unknown` must be narrowed or cast before you return it.
 

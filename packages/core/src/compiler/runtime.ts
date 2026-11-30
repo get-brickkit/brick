@@ -659,7 +659,10 @@ function resolveServiceDeps(ctx: any, plan: CompiledRoutePlan) {
 
 /** The HTTP handler of one route: the pipeline's stages, synchronous when no stage needs to wait. */
 export function bindRoute(plan: CompiledRoutePlan): CompiledHandler {
-  if (plan.route.kind === "webhook") return bindWebhook(plan);
+  if (plan.route.kind === "webhook") {
+    const webhook = bindWebhook(plan);
+    return (context) => withRuntime(plan.service, () => webhook(context));
+  }
   const {
     route,
     execute,

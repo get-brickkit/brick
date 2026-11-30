@@ -209,12 +209,8 @@ export class Dispatcher {
       yield* tryRun(() => this.purgeDelivered());
       return rows.length;
     }).pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => {
-          this.logError(error);
-          return 0;
-        }),
-      ),
+      Effect.catch(this.loggedAsNone),
+      Effect.catchDefect(this.loggedAsNone),
     );
   }
 
@@ -336,6 +332,12 @@ export class Dispatcher {
       Effect.asVoid,
     );
   }
+
+  private readonly loggedAsNone = (error: unknown) =>
+    Effect.sync(() => {
+      this.logError(error);
+      return 0;
+    });
 
   private logError(error: unknown): void {
     console.error("[Brick-TS events]", error);
