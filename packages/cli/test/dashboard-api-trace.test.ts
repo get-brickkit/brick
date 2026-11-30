@@ -1,9 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
 import { Locator } from "@effect/ui/testing";
-import { Effect } from "effect";
+import { Html } from "@effect/ui/html";
+import { Effect, Schema } from "effect";
 import { ApiTrace } from "../dashboard/components/api-trace";
-import { Waterfall } from "../dashboard/components/waterfall";
+import {
+  Waterfall,
+  flattenItems,
+  waterfallItems,
+} from "../dashboard/components/waterfall";
 import { DashboardProvider } from "../dashboard/dashboard-provider";
 import { initialState } from "../dashboard/state";
 import type { TraceSummary } from "../src/dashboard-protocol";
@@ -89,15 +94,64 @@ describe("ApiTrace", () => {
 });
 
 describe("Waterfall", () => {
-  it("draws a row per span, nested, and opens a span's attributes on press", () =>
+  const UiWaterfall = Html.customElement({
+    tag: "ui-waterfall",
+    events: {
+      valuechange: Schema.Struct({ value: Schema.NullOr(Schema.String) }),
+    },
+  });
+
+  it("gives UI SDK's waterfall the spans nested by parent, in milliseconds from the start", () =>
     scene(Waterfall, { trace, now: 2000 }, (s) => {
       s.expect(Locator.text("Other")).toExist();
       s.expect(Locator.text("Action")).toExist();
-      const rows = s.all(HtmlLocator.role("button"));
+      const rows = s.all(Locator.tag("ui-waterfall-row"));
       expect(rows.length).toBe(2);
-      const action = HtmlLocator.role("button", { name: /action users/ });
-      s.click(action).expect(Locator.text("brick.action")).toExist();
-      // Pressing it again closes it.
-      s.click(action).expect(Locator.text("brick.action")).toBeAbsent();
+      const element = s.get(Locator.tag("ui-waterfall"));
+      expect(element.props.items).toEqual([
+        {
+          value: "a",
+          label: "POST /api/users/get-user",
+          start: 0,
+          duration: 10,
+          children: [
+            {
+              value: "b",
+              label: "action users.getUser",
+              start: 2,
+              duration: 4,
+            },
+          ],
+        },
+      ]);
+      expect(element.props.range).toEqual([0, 10]);
+      expect(element.props.expanded).toEqual(["a"]);
     }));
+
+  it("opens a span's attributes when the waterfall selects it, and closes them", () =>
+    scene(Waterfall, { trace, now: 2000 }, (s) => {
+      s.expect(Locator.text("brick.action")).toBeAbsent();
+      s.fireElement(UiWaterfall, Locator.tag("ui-waterfall"), "valuechange", {
+        value: "b",
+      })
+        .expect(Locator.text("brick.action"))
+        .toExist();
+      s.click(HtmlLocator.role("button", { name: "Hide details" }))
+        .expect(Locator.text("brick.action"))
+        .toBeAbsent();
+    }));
+
+  it("nests spans whose parent is missing as roots, and survives a cycle", () => {
+    const orphan = waterfallItems(
+      [
+        { ...trace.spans[1]!, parentSpanId: "gone" },
+        { ...trace.spans[0]!, spanId: "x", parentSpanId: "y" },
+        { ...trace.spans[0]!, spanId: "y", parentSpanId: "x" },
+      ],
+      1000,
+      2000,
+    );
+    expect(orphan.map((item) => item.value)).toEqual(["b"]);
+    expect(flattenItems(orphan).length).toBe(1);
+  });
 });
