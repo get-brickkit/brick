@@ -43,7 +43,46 @@ export {
   toErrorResponse,
   toWireError,
 } from "./errors";
+export { type Actor, actorOf } from "./actor";
+export {
+  type AuditOptions,
+  type AuditTable,
+  type PostgresAuditTable,
+  type SQLiteAuditTable,
+  auditTable,
+  isAuditTable,
+  recordAudit,
+} from "./audit";
+export {
+  type Counter,
+  type KeyValueStore,
+  type PutIfAbsentResult,
+  KeyValueStorage,
+  StorageUnavailableError,
+  memoryStorage,
+} from "./key-value";
 export { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
+export {
+  type ClientIp,
+  type RateLimit,
+  type RateLimits,
+  clientAddress,
+} from "./rate-limit";
+export { type Reveal, Sensitive, redact } from "./sensitive";
+export {
+  type HmacSignatureOptions,
+  type StandardWebhooksOptions,
+  type TwilioSignatureOptions,
+  type WebhookSecret,
+  hmacSignature,
+  standardWebhooks,
+  twilioSignature,
+} from "./webhook-verifiers";
+export {
+  type WebhookConfig,
+  type WebhookRequest,
+  type WebhookVerifier,
+} from "./webhook";
 export type { OpenApiOptions } from "./openapi";
 export { DEFAULT_PREFIX, kebabCase, type RouteIR } from "./routes";
 export {

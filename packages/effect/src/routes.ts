@@ -37,7 +37,8 @@ export interface RouteIR {
   readonly path: string;
   readonly service: string;
   readonly action: string;
-  readonly kind: "action";
+  /** A `webhook` has a verified raw body; see `service.webhook`. */
+  readonly kind: "action" | "webhook";
   readonly input: boolean;
   readonly output: boolean;
   readonly context: boolean;
@@ -98,7 +99,7 @@ export function describeRoutes(
           path: full,
           service: service.name,
           action: action.name,
-          kind: "action",
+          kind: action.webhook ? "webhook" : "action",
           input: Boolean(action.config.input),
           output: Boolean(action.config.output),
           context: service.hasContext,
@@ -119,7 +120,16 @@ export function describeRoutes(
   const routes: RouteIR[] = [];
   const bindings: RouteBinding[] = [];
   for (const [key, , binding, route] of candidates) {
-    if (taken.has(key)) continue;
+    if (taken.has(key)) {
+      const other = routes.find(
+        (claimed) => routeKey(claimed.method, claimed.path) === key,
+      )!;
+      if (route.kind === "webhook" || other.kind === "webhook")
+        throw new DuplicateNameError(
+          `Brick: '${route.service}.${route.action}' and '${other.service}.${other.action}' both claim '${key}', and a webhook cannot share its route`,
+        );
+      continue;
+    }
     taken.add(key);
     routes.push(route);
     bindings.push(binding);

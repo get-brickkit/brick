@@ -1,0 +1,298 @@
+import { inArray } from "drizzle-orm";
+import {
+  bigserial,
+  jsonb,
+  pgTable,
+  text as pgText,
+  timestamp,
+} from "drizzle-orm/pg-core";
+import {
+  integer as sqliteInteger,
+  sqliteTable,
+  text as sqliteText,
+} from "drizzle-orm/sqlite-core";
+import { Effect } from "effect";
+import type { Stage } from "./action";
+import { actorOf } from "./actor";
+import type { AnyDatabaseHandle } from "./db";
+
+const AUDIT = Symbol.for("brick.audit");
+
+function sqliteAudit(name: string) {
+  return sqliteTable(name, {
+    seq: sqliteInteger("seq").primaryKey({ autoIncrement: true }),
+    id: sqliteText("id").notNull().unique(),
+    at: sqliteInteger("at", { mode: "timestamp_ms" }).notNull(),
+    service: sqliteText("service").notNull(),
+    action: sqliteText("action").notNull(),
+    resource: sqliteText("resource"),
+    recordId: sqliteText("record_id"),
+    actorId: sqliteText("actor_id"),
+    actorLabel: sqliteText("actor_label"),
+    tenant: sqliteText("tenant"),
+    traceId: sqliteText("trace_id"),
+    requestId: sqliteText("request_id"),
+    meta: sqliteText("meta", { mode: "json" }),
+  });
+}
+
+function postgresAudit(name: string) {
+  return pgTable(name, {
+    seq: bigserial("seq", { mode: "number" }).primaryKey(),
+    id: pgText("id").notNull().unique(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    service: pgText("service").notNull(),
+    action: pgText("action").notNull(),
+    resource: pgText("resource"),
+    recordId: pgText("record_id"),
+    actorId: pgText("actor_id"),
+    actorLabel: pgText("actor_label"),
+    tenant: pgText("tenant"),
+    traceId: pgText("trace_id"),
+    requestId: pgText("request_id"),
+    meta: jsonb("meta"),
+  });
+}
+
+/** The audit table of a SQLite database. */
+export type SQLiteAuditTable = ReturnType<typeof sqliteAudit>;
+/** The audit table of a Postgres database. */
+export type PostgresAuditTable = ReturnType<typeof postgresAudit>;
+/** An audit table, made by `auditTable`. */
+export type AuditTable = SQLiteAuditTable | PostgresAuditTable;
+
+/**
+ * The audit table: one row per change, saying who made it, what ran and on
+ * which record. A service whose database holds it records every action that is
+ * not a `GET`. Brick only ever inserts into it. It has the columns of
+ * `@brickkit/core`'s, so a migrating app keeps its log.
+ *
+ * Brick does not create tables for you: put this in the database's tables and
+ * your migration tool (such as drizzle-kit) creates it. The service must
+ * declare an `identity`: that is where the actor comes from, its `id`, and
+ * optional `label` and `tenant`.
+ *
+ * @param engine - The database engine, `"sqlite"` or `"postgres"`.
+ * @param options - `name` to call the table something other than `brick_audit`.
+ * @example
+ * export const auditLog = auditTable("postgres");
+ * export const database = defineDatabase({ tables: { orders, auditLog }, postgres: url });
+ */
+export function auditTable(
+  engine: "sqlite",
+  options?: { name?: string },
+): SQLiteAuditTable;
+export function auditTable(
+  engine: "postgres",
+  options?: { name?: string },
+): PostgresAuditTable;
+export function auditTable(
+  engine: "sqlite" | "postgres",
+  options: { name?: string } = {},
+): AuditTable {
+  const name = options.name ?? "brick_audit";
+  const table = engine === "sqlite" ? sqliteAudit(name) : postgresAudit(name);
+  Object.defineProperty(table, AUDIT, { value: { engine } });
+  return table;
+}
+
+/** Whether a value is an audit table made by `auditTable`. */
+export function isAuditTable(value: unknown): value is AuditTable {
+  return typeof value === "object" && value !== null && AUDIT in value;
+}
+
+/** The audit table among the tables of a database. */
+export const auditTableOf = (
+  database: AnyDatabaseHandle | undefined,
+): AuditTable | undefined =>
+  database && Object.values(database.tables).find(isAuditTable);
+
+/** What an action says of its audit row. `false` leaves the action out. */
+export interface AuditOptions<TInput = any, TOutput = any> {
+  /** Which kind of record the action changes. */
+  readonly resource?: string;
+  /** Which record: its id, as a string or number; anything else is stored as JSON. */
+  readonly record?: (args: { input: TInput; result: TOutput }) => unknown;
+}
+
+interface Call {
+  /** The running recorded action; `undefined` where the action is not recorded. */
+  readonly action: string | undefined;
+  /** The ids of rows `recordAudit` wrote with a transaction of the caller's. */
+  readonly inTransaction: string[];
+}
+const calls = new WeakMap<object, Call>();
+const targets = new WeakMap<object, { service: string; table: AuditTable }>();
+
+/** Lets `recordAudit` find the service and the table of an action's `ctx`. */
+export function bindAuditTarget(
+  ctx: object,
+  service: string,
+  table: AuditTable,
+): void {
+  targets.set(ctx, { service, table });
+}
+
+const recordIdText = (id: unknown): string | null =>
+  id === undefined || id === null
+    ? null
+    : typeof id === "string"
+      ? id
+      : typeof id === "number" || typeof id === "bigint"
+        ? String(id)
+        : (JSON.stringify(id) ?? null);
+
+function auditRow(
+  ctx: { user?: unknown; traceId?: string; requestId?: string },
+  service: string,
+  entry: {
+    action: string;
+    resource?: string | undefined;
+    recordId?: unknown;
+    meta?: unknown;
+  },
+) {
+  const actor = actorOf(service, ctx.user);
+  return {
+    id: crypto.randomUUID(),
+    at: new Date(),
+    service,
+    action: entry.action,
+    resource: entry.resource ?? null,
+    recordId: recordIdText(entry.recordId),
+    actorId: actor?.id ?? null,
+    actorLabel: actor?.label ?? null,
+    tenant: actor?.tenant ?? null,
+    traceId: ctx.traceId ?? null,
+    requestId: ctx.requestId ?? null,
+    meta: entry.meta ?? null,
+  };
+}
+
+/**
+ * The stage of an action in a service whose database holds an audit table: it
+ * inserts the call's row after the call succeeded, and its output checked
+ * (it sits between `authorize` and the output check). A call that fails,
+ * is refused or is invalid leaves no row, and a row that cannot be written is
+ * logged without failing the call. A `GET` and `audit: false` are not recorded.
+ */
+export function auditStage(
+  config: {
+    name: string;
+    method?: string | undefined;
+    audit?: false | AuditOptions | undefined;
+  },
+  service: { name: string; database: AnyDatabaseHandle | undefined },
+): Stage | undefined {
+  const table = auditTableOf(service.database);
+  if (!table) return undefined;
+  const recorded =
+    config.audit !== false && (config.method ?? "POST") !== "GET";
+  const options = config.audit || undefined;
+  return {
+    name: "audit",
+    run: (call, next) =>
+      Effect.gen(function* () {
+        const { ctx } = call;
+        yield* Effect.sync(() => actorOf(service.name, ctx.user));
+        const outer = calls.get(ctx);
+        const mine: Call = {
+          action: recorded ? config.name : undefined,
+          inTransaction: [],
+        };
+        calls.set(ctx, mine);
+        const result = yield* next(call).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (outer) calls.set(ctx, outer);
+              else calls.delete(ctx);
+            }),
+          ),
+        );
+        if (!recorded) return result;
+        if (mine.inTransaction.length) {
+          const committed = yield* ctx.db
+            .select({ id: table.id })
+            .from(table)
+            .where(inArray(table.id, mine.inTransaction))
+            .pipe(Effect.orElseSucceed(() => []));
+          if (committed.length === mine.inTransaction.length) return result;
+        }
+        let row: ReturnType<typeof auditRow> | undefined;
+        yield* Effect.gen(function* () {
+          row = auditRow(ctx, service.name, {
+            action: config.name,
+            resource: options?.resource,
+          });
+          row.recordId = recordIdText(
+            options?.record?.({ input: call.input, result }),
+          );
+          yield* ctx.db.insert(table).values(row);
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() =>
+              ctx.logger?.error?.(
+                `audit: '${config.name}' ran but its audit row was not written`,
+                row,
+                cause,
+              ),
+            ),
+          ),
+        );
+        return result;
+      }),
+  };
+}
+
+/**
+ * Record a change of your own from an action: for what Brick cannot see, or to
+ * add `meta`. By default the row is inserted at once. Pass the `tx` of a
+ * transaction you have open to commit it with your writes instead: once `tx`
+ * commits it is the record of this call, and Brick does not add the automatic
+ * row (when `tx` rolls back, it does).
+ *
+ * Brick copies no input or output into the log: `meta` holds what you pass.
+ *
+ * @param ctx - The action context: it names the service and the actor.
+ * @param entry - `action` defaults to the running action's name, and is needed
+ * in an action that is not itself recorded (a `GET`, `audit: false`).
+ * `resource` and `recordId` say which record; `meta` is JSON of your choosing.
+ * @param options - `tx`: an open transaction on the service's database.
+ * @example
+ * yield* recordAudit(ctx, { resource: "order", recordId: input.orderId, meta: { reason: input.reason } });
+ */
+export const recordAudit = (
+  ctx: object,
+  entry: {
+    action?: string;
+    resource?: string;
+    recordId?: string | number;
+    meta?: unknown;
+  },
+  options: { tx?: any } = {},
+): Effect.Effect<void, unknown> =>
+  Effect.gen(function* () {
+    const target = targets.get(ctx);
+    if (!target)
+      return yield* Effect.die(
+        new Error(
+          "recordAudit needs the ctx of an action of a service whose database holds an audit table",
+        ),
+      );
+    const call = calls.get(ctx);
+    const action = entry.action ?? call?.action;
+    if (!action)
+      return yield* Effect.die(
+        new Error(
+          "recordAudit needs an action: it defaults to the running action only when that action is recorded",
+        ),
+      );
+    const row = auditRow(ctx, target.service, { ...entry, action });
+    const handle = options.tx ?? (ctx as { db: any }).db;
+    yield* handle.insert(target.table).values(row) as Effect.Effect<
+      unknown,
+      unknown
+    >;
+    if (options.tx !== undefined && call?.action)
+      call.inTransaction.push(row.id);
+  });

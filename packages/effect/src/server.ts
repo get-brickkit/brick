@@ -4,6 +4,7 @@ import { invalid, type AnyAction, type Wire } from "./action";
 import { createLogger, requestIds } from "./context";
 import { BrickError, STANDARD_ERRORS, toErrorResponse } from "./errors";
 import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
+import { markAddressSource, type ClientIp } from "./rate-limit";
 import {
   DEFAULT_PREFIX,
   describeRoutes,
@@ -34,6 +35,16 @@ export interface BrickOptions {
   docs?: boolean;
   /** Log `METHOD /path → status (Nms)` per request (default true). */
   requestLogging?: boolean | RequestLoggingOptions;
+  /**
+   * Where the client address of a request comes from, for `rateLimit` per
+   * `"ip"`: the socket peer (what `listen` knows) by default. Behind a proxy,
+   * read the header the proxy sets, and only after checking the request came
+   * from it. It must not be async.
+   *
+   * @example
+   * clientIp: ({ request, peer }) => request.headers.get("x-real-ip") ?? peer
+   */
+  clientIp?: ClientIp;
 }
 
 export interface ListeningServer {
@@ -87,9 +98,11 @@ const scalarDocsHTML = (specUrl: string, title: string) => `<!doctype html>
 const success = (result: unknown) =>
   result === undefined
     ? HttpServerResponse.empty({ status: 200 })
-    : typeof result === "string"
-      ? HttpServerResponse.text(result)
-      : HttpServerResponse.jsonUnsafe(result);
+    : result instanceof Response
+      ? HttpServerResponse.fromWeb(result)
+      : typeof result === "string"
+        ? HttpServerResponse.text(result)
+        : HttpServerResponse.jsonUnsafe(result);
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -204,8 +217,19 @@ export function brick(options: BrickOptions): BrickApp {
                 logger,
                 requestId: ids.requestId,
               });
+              const retry = (
+                envelope.details as { retryAfterSeconds?: unknown }
+              )?.retryAfterSeconds;
               return HttpServerResponse.jsonUnsafe(envelope, {
                 status: envelope.status,
+                ...(envelope.status === 429 &&
+                  Number.isFinite(retry) && {
+                    headers: {
+                      "retry-after": String(
+                        Math.max(1, Math.ceil(retry as number)),
+                      ),
+                    },
+                  }),
               });
             }),
           ),
@@ -226,16 +250,16 @@ export function brick(options: BrickOptions): BrickApp {
       route.path as `/${string}`,
       serve(({ traceId, requestId }, web) =>
         Effect.gen(function* () {
-          const input = yield* readInput(route, action);
+          const call = { request: web, logger, traceId, requestId };
+          const run = action.deliver
+            ? action.deliver(web, call)
+            : action.execute({
+                input: yield* readInput(route, action),
+                wire,
+                ctx: call,
+              });
           const context = yield* runtime.contextEffect;
-          const result = yield* action
-            .execute({
-              input,
-              wire,
-              ctx: { request: web, logger, traceId, requestId },
-            })
-            .pipe(Effect.provideContext(context));
-          return success(result);
+          return success(yield* run.pipe(Effect.provideContext(context)));
         }),
       ),
     );
@@ -289,14 +313,22 @@ export function brick(options: BrickOptions): BrickApp {
     HttpRouter.addAll([...builtIns, ...actionRoutes, notFound]),
     { disableLogger: true },
   );
-  const fetch: BrickApp["fetch"] = (input, init) =>
-    web.handler(
+  const fetch: BrickApp["fetch"] = (input, init) => {
+    const request =
       input instanceof Request && init === undefined
         ? input
-        : new Request(input, init),
-    );
+        : new Request(input, init);
+    markAddressSource(request, {
+      clientIp: options.clientIp,
+      server: () => server,
+    });
+    return web.handler(request);
+  };
   let server:
-    | (ListeningServer & { stop(force?: boolean): unknown })
+    | (ListeningServer & {
+        stop(force?: boolean): unknown;
+        requestIP(request: Request): { address: string } | null;
+      })
     | undefined;
   return {
     fetch,
