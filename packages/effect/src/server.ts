@@ -40,7 +40,6 @@ import {
 import {
   BrickError,
   DuplicateNameError,
-  STANDARD_ERRORS,
   ValidationError,
   toErrorResponse,
 } from "./errors";
@@ -599,8 +598,14 @@ export function brick(options: BrickOptions = {}): BrickApp {
   const base: Layer.Layer<never, any, never> = layers.length
     ? Layer.mergeAll(...(layers as [Layer.Layer<never, any, never>]))
     : Layer.empty;
+  const eventsOptions = plugins.listeners.length
+    ? {
+        ...options.events,
+        listeners: [...(options.events?.listeners ?? []), ...plugins.listeners],
+      }
+    : options.events;
   const events =
-    options.events && createEvents(options.events, services, telemetry);
+    eventsOptions && createEvents(eventsOptions, services, telemetry);
   const definition = Object.freeze({
     services: Object.freeze([...services]),
     prefix,
@@ -901,14 +906,25 @@ export function brick(options: BrickOptions = {}): BrickApp {
         ]
       : []),
   ];
+  // Core's Elysia answers an unmatched route with its own problem+json and no Brick headers.
   const notFound = HttpRouter.route(
     "*",
     "*",
-    serve(() =>
-      Effect.fail(
-        new BrickError({ code: "NOT_FOUND", ...STANDARD_ERRORS.NOT_FOUND }),
-      ),
-    ),
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      log?.(
+        `${request.method} ${new URL(request.url, "http://x").pathname} → 404 (0ms)`,
+      );
+      return HttpServerResponse.text(
+        JSON.stringify({
+          type: "not-found",
+          code: "not-found",
+          status: 404,
+          title: "Not Found",
+        }),
+        { status: 404, contentType: "application/problem+json" },
+      );
+    }),
   );
 
   // Endpoints added after startup need the router built again; the old one is kept until `stop`, for requests in flight.
@@ -1090,6 +1106,13 @@ export function brick(options: BrickOptions = {}): BrickApp {
       if (def.database && !databases.has(def.database.layer))
         throw new Error(
           `Brick: the endpoint '${def.method} ${def.path}' names a database the app does not hold: give it to a service, or pass the endpoint in brick({ endpoints }).`,
+        );
+      if (
+        def.method === "GET" &&
+        definition.sockets.some((socket) => socket.path === def.path)
+      )
+        throw new DuplicateNameError(
+          `Brick: route '${def.method} ${def.path}' conflicts with a socket`,
         );
       if (mountEndpoint(def)) {
         lateRoutes.push(endpointRoute(def));

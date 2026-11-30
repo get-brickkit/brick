@@ -253,10 +253,11 @@ export function actionOwners(action: AnyAction): {
   plugin?: string;
   resource?: string;
 } {
-  const route = actionMeta(action).route;
+  const { route, resourceAction } = actionMeta(action);
+  const resource = route?.resource ?? resourceAction?.resource;
   return {
     ...(route && { plugin: route.plugin }),
-    ...(route?.resource && { resource: route.resource }),
+    ...(resource && { resource }),
   };
 }
 

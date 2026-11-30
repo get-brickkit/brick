@@ -5,6 +5,8 @@ import type {
   PluginManifest,
 } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
+import { PLUGIN_DEPS } from "./deps";
+import type { EventListener } from "./events/types";
 
 export const INTERNALS = Symbol.for("brickkit.effect.plugin.internals");
 interface Installation {
@@ -111,6 +113,7 @@ export function setupAppPlugins(
 
   const lifecycles: PluginLifecycle[] = [];
   const middleware: Hook[] = [];
+  const listeners: EventListener[] = [];
   const listed: InstalledPlugin[] = [];
   for (const plugin of ordered) {
     const { manifest, options, deps, installs, dashboard } =
@@ -138,6 +141,12 @@ export function setupAppPlugins(
       middleware(handler) {
         middleware.push(handler);
       },
+      listeners(...items) {
+        // `useDeps()` in a plugin's listener, and its workflow, returns the plugin's deps.
+        listeners.push(
+          ...items.map((listener) => ({ ...listener, [PLUGIN_DEPS]: deps })),
+        );
+      },
     });
     const run = (hooks: Hook[]) =>
       Effect.forEach(hooks, (handler) => handler(lifecycle), {
@@ -148,6 +157,7 @@ export function setupAppPlugins(
   return {
     lifecycles,
     middleware,
+    listeners,
     plugins: listed,
     /** The deps of every plugin installed in the app, for the file storages among them. */
     deps: ordered.map((plugin) => internalsOf(plugin)!.deps),

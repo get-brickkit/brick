@@ -1,3 +1,4 @@
+import { Context, Effect } from "effect";
 import type { AnyService } from "./service";
 
 /** Deps Brick built: a `ctx.deps` it made is not a test's override of the real ones. Global, so a second copy of this package sees them. */
@@ -52,16 +53,97 @@ export const withOverride = (
   override: Record<string, unknown> | undefined,
 ) => (override ? freezeAsBuiltDeps({ ...deps, ...override }) : deps);
 
+/** Where a listener a plugin added keeps the plugin's deps, so `useDeps()` in it returns them. */
+export const PLUGIN_DEPS: unique symbol = Symbol.for(
+  "brickkit.effect.plugin.deps",
+) as never;
+
+/** The deps the running listener or schedule sees, which `useDeps()` reads. Nothing outside one. */
+export const AmbientDeps = Context.Reference<
+  Readonly<Record<string, unknown>> | undefined
+>("@brickkit/effect/AmbientDeps", { defaultValue: () => undefined });
+
+/** `effect` with `deps` as what `useDeps()` returns inside it. */
+export const withAmbientDeps = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  deps: Readonly<Record<string, unknown>>,
+) => Effect.provideService(effect, AmbientDeps, deps);
+
+/** The deps a plugin's listener runs with, set by the plugin install; `undefined` for the app's own. */
+export const listenerDeps = (listener: object) =>
+  (listener as { [PLUGIN_DEPS]?: Readonly<Record<string, unknown>> })[
+    PLUGIN_DEPS
+  ];
+
+function makeAmbiguous(
+  deps: Record<string, unknown>,
+  name: string,
+  firstService: string | undefined,
+  otherService: string,
+) {
+  Object.defineProperty(deps, name, {
+    enumerable: false,
+    get() {
+      throw new Error(
+        `useDeps().${name} is ambiguous: services "${firstService}" and "${otherService}" both declare dep "${name}" with different values. Call useDeps(service) with the service you mean.`,
+      );
+    },
+  });
+}
+
+/**
+ * The deps of all of an app's services by name, which its listeners and
+ * schedules see through `useDeps()`. A name two services give different
+ * values has no single answer, so reading it throws.
+ */
+export function appDeps(
+  services: readonly AnyService[],
+): Readonly<Record<string, unknown>> {
+  const deps: Record<string, unknown> = {};
+  const owner = new Map<string, string>();
+  for (const service of services)
+    for (const [name, value] of Object.entries(service.deps)) {
+      const seen = Object.getOwnPropertyDescriptor(deps, name);
+      if (!seen) {
+        owner.set(name, service.name);
+        deps[name] = value;
+      } else if ("value" in seen && seen.value !== value)
+        makeAmbiguous(deps, name, owner.get(name), service.name);
+    }
+  return freezeAsBuiltDeps(deps);
+}
+
 /**
  * The deps of a service, for code that has no `ctx`: a listener, a schedule or
  * a workflow step. Actions, tools and socket handlers read `ctx.deps` instead.
  * File storages come as they were declared, so name the tenant with `in(tenant)`.
  *
+ * `useDeps(service)` returns that service's deps, typed from it, anywhere.
+ * Without an argument it is an Effect that returns what the running listener
+ * or schedule sees: in one a plugin added, the deps of that install; in the
+ * app's own, the deps of all the app's services by name, for code that cannot
+ * import the service. A name two services give different values has no single
+ * answer, so reading it throws.
+ *
  * @param service - The service whose deps to return.
- * @returns The deps, typed from the service.
+ * @returns The deps, typed from the service. Without `service`, an Effect of
+ * them that dies outside a listener or schedule of a Brick app.
  * @example
  * const book = (orderId: string) => useDeps(orders).carrier.book(orderId);
+ * const bookHere = (orderId: string) =>
+ *   Effect.map(useDeps<{ carrier: Carrier }>(), (deps) => deps.carrier.book(orderId));
  */
-export function useDeps<S extends AnyService>(service: S): S["deps"] {
-  return service.deps;
+export function useDeps<S extends AnyService>(service: S): S["deps"];
+export function useDeps<T = Record<string, unknown>>(): Effect.Effect<T>;
+export function useDeps(service?: AnyService): unknown {
+  if (service) return service.deps;
+  return Effect.flatMap(Effect.service(AmbientDeps), (deps) =>
+    deps
+      ? Effect.succeed(deps)
+      : Effect.die(
+          new Error(
+            "useDeps() was called outside a Brick app: call it from a listener or a schedule (actions read ctx.deps), or pass the service: useDeps(service).",
+          ),
+        ),
+  );
 }

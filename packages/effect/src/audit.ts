@@ -198,20 +198,27 @@ export function auditStage(
     audit?: false | AuditOptions | undefined;
   },
   service: { name: string; database: AnyDatabaseHandle | undefined },
+  /** What `setActionAudit` said of the action, read per call since a plugin says it after the action is made. */
+  modeOf?: () => "inline" | "none" | undefined,
 ): Stage | undefined {
   const table = auditTableOf(service.database);
   if (!table) return undefined;
-  const recorded =
-    config.audit !== false && (config.method ?? "POST") !== "GET";
   const options = config.audit || undefined;
   return {
     name: "audit",
     run: (call, next) =>
       Effect.gen(function* () {
         const { ctx } = call;
+        const mode = modeOf?.();
+        const recorded =
+          config.audit !== false &&
+          mode !== "none" &&
+          (mode === "inline" || (config.method ?? "POST") !== "GET");
         yield* Effect.sync(() => actorOf(service.name, ctx.user));
         const outer = calls.get(ctx);
-        const inline = recorded && options !== undefined && INLINE in options;
+        const inline =
+          recorded &&
+          (mode === "inline" || (options !== undefined && INLINE in options));
         const mine: Call = {
           action: recorded ? config.name : undefined,
           inline,

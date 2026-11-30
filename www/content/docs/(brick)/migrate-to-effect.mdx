@@ -447,7 +447,7 @@ export const CarrierLive = Layer.succeed(Carrier, {
   </Tab>
 </Tabs>
 
-Where classic read `ctx.deps.carrier`, an action may keep reading it, or read `const carrier = yield* Carrier`. Listeners, schedules, webhooks and socket handlers read layer services the same way. `useDeps()` with no service, which found the deps of the running listener or schedule, does not exist: import the service and call `useDeps(service)`. A resource that needs closing, such as a connection pool, goes in the layer (build it with `Effect.acquireRelease`) and is released when the app stops. A service whose Effect needs something the layer does not provide is not a compile error in `brick`: the layer type is not checked against the actions. The call fails at run time with a 500, so give every service you use a layer, and test it.
+Where classic read `ctx.deps.carrier`, an action may keep reading it, or read `const carrier = yield* Carrier`. Listeners, schedules, webhooks and socket handlers read layer services the same way. `useDeps()` with no service finds the deps of the running listener or schedule, as in core, but it is an Effect: `const { carrier } = yield* useDeps<{ carrier: Carrier }>()`. In the app's own listeners and schedules it holds the deps of all the app's services by name, and reading a name two services give different values throws. In a listener a plugin added it holds that plugin's deps. Outside a listener or schedule it is a defect. `useDeps(service)` still returns one service's deps anywhere. A resource that needs closing, such as a connection pool, goes in the layer (build it with `Effect.acquireRelease`) and is released when the app stops. A service whose Effect needs something the layer does not provide is not a compile error in `brick`: the layer type is not checked against the actions. The call fails at run time with a 500, so give every service you use a layer, and test it.
 
 Plugins declare `deps` too. Those are a plugin's own placeholders, passed when it is installed, and its actions see them as `ctx.deps` in place of the service's.
 
@@ -676,22 +676,24 @@ export const checkout = ordersService.action({
   </Tab>
 </Tabs>
 
-The call above is a plain import of the action, so a rename is a compile error. `useService` finds the service by name in the global registry, and there is no generated contract to type it, so name the actions you call in its type argument:
+The call above is a plain import of the action, so a rename is a compile error. `useService` finds the service by name in the global registry. As in core, it is typed from the app's generated contract (`_brick/contract.ts`, which `brick dev` and `brick gen client` keep current), so you do not name the actions:
 
 ```ts title="src/actions/checkout.ts"
 import { useService } from "@brickkit/effect";
-import { billingService, type charge } from "../services/billing";
+import { billingService } from "../services/billing";
 
-const billing = useService<{ charge: typeof charge }>(billingService, {
-  from: "orders",
-});
+const billing = useService(billingService, { from: "orders" });
 
 // In an action: yield* billing.charge({ orderId, amountCents })
 ```
 
-`from` becomes `ctx.caller` in the target, and cannot be spoofed: a `caller` in the call's own context is ignored. The caller's `user`, trace ids and client address cross to the target, and nothing else of its `ctx`. The call shows as an `rpc` span inside a traced request. A service that is not registered, or an action it does not have, is a defect when the Effect runs. Without the type argument the client is untyped, and a resource's actions sit under its name, as in core.
+The contract holds the JSON shape of each action's input and output, so a `Date` is a string in it, and until it describes the service the client is untyped. To type the methods without the contract, name the actions in the type argument: `useService<{ charge: typeof charge }>(billingService)`.
+
+`from` becomes `ctx.caller` in the target, and cannot be spoofed: a `caller` in the call's own context is ignored. The caller's `user`, trace ids and client address cross to the target, and nothing else of its `ctx`. The call shows as an `rpc` span inside a traced request. A service that is not registered, or an action it does not have, is a defect when the Effect runs. A resource's actions sit under its name, as in core.
 
 ### CRUD
+
+CRUD reads on SQLite are prepared once and kept per database, as in core: a `list`, `get`, `find-one`, `count` or `exists` with the same shape (the same filters, sorts and selection) runs the kept statement with new values, so the SQL is not built again. A call with a `scope`, a write and a Postgres call build their statement each time.
 
 `crud` is a function of the service now, not a resource plugin. `crud(service, { name, table, ... })` registers the actions and returns them. `fields`, `access`, `operations`, `defaultLimit`, `maxLimit` and `maxBatchSize` have the same meaning, and so do the routes: `POST /api/orders/order/query`, `GET /api/orders/order/:id` and the rest. Callbacks return Effects: `authorize`, `scope`, `scrub`, `resolve` and the write hooks. A hook now also receives `resource`.
 
@@ -1005,10 +1007,10 @@ Pass listeners and schedules to `brick({ events: { listeners, schedules } })`, a
 
 ### Webhooks and verifiers
 
-`service.webhook` has the same options and the same steps: read the raw body up to `maxBodyBytes`, verify, decode, check for a repeat, then `execute`. The three verifiers (`hmacSignature`, `standardWebhooks`, `twilioSignature`) have the same options. Two things change:
+`service.webhook` has the same options and the same steps: read the raw body up to `maxBodyBytes`, verify, decode, check for a repeat, then `execute`. The three verifiers (`hmacSignature`, `standardWebhooks`, `twilioSignature`) have the same options. One thing changes:
 
 - **`eventId` returns an Effect.**
-- **A secret is a string or a `Redacted`, not a `SecretRef`.** Core read a `SecretRef` on every request. To keep that, wrap the verifier so it reads the secret when a delivery arrives, as below.
+- **A secret is a string, a `Redacted` or a `SecretRef`.** A `SecretRef` from `defineSecret` is read at each delivery, as in core, so a rotated secret takes effect without a restart. A list of them accepts any, to rotate.
 
 The repeat check needs a key-value storage, from the service or the app. See [Rate limits and storage](#rate-limits-and-storage).
 
@@ -1044,12 +1046,7 @@ export const github = integrations.webhook({
   <Tab value="After">
 
 ```ts title="src/webhooks/github.ts"
-import {
-  defineSecret,
-  defineService,
-  hmacSignature,
-  type WebhookVerifier,
-} from "@brickkit/effect";
+import { defineSecret, defineService, hmacSignature } from "@brickkit/effect";
 import { Effect, Schema } from "effect";
 import { cache } from "../storage";
 
@@ -1057,19 +1054,13 @@ const githubSecret = defineSecret("GITHUB_WEBHOOK_SECRET");
 
 export const integrations = defineService("integrations", { storage: cache });
 
-// Reads the secret per delivery, as core's SecretRef did.
-const verifyGithub: WebhookVerifier = (request) =>
-  Effect.suspend(() =>
-    hmacSignature({
-      secret: githubSecret.require(),
-      header: "x-hub-signature-256",
-      prefix: "sha256=",
-    })(request),
-  );
-
 export const github = integrations.webhook({
   name: "github",
-  verify: verifyGithub,
+  verify: hmacSignature({
+    secret: githubSecret,
+    header: "x-hub-signature-256",
+    prefix: "sha256=",
+  }),
   eventId: ({ headers }) =>
     Effect.succeed(headers.get("x-github-delivery") ?? undefined),
   input: Schema.Struct({ action: Schema.String }),
@@ -1440,7 +1431,7 @@ A tool marked `dashboard: true` is served to the dashboard's MCP (`/mcp` of `bri
 `definePlugin` has the same manifest (`name`, `brick`, `requires`, `options`, `secrets`, `deps`, `tables`, `events`, `dashboard`) and the same parts (`service`, `resource`, `app`). What changes:
 
 - **`options` is a Schema, and so is the payload of each of its `events`.** The events join the host service's catalog as `<service>.<plugin>.<event>`, and the setup receives them as `events`. `secrets` (from `defineSecret`) reach the setup and the lifecycle as `secrets`, and `dashboard` names a dashboard extension module, resolved next to the file that calls `definePlugin`, and listed in `app.definition.plugins`.
-- **Setup parts must be synchronous.** Lifecycle handlers (`on("start")`) and middleware return Effects.
+- **Setup parts must be synchronous.** Lifecycle handlers (`on("start")`) and middleware return Effects. The `app` part also has `listeners(...)`, as in core: they join the app's `events`, and `useDeps()` in them returns the plugin's deps, never the host's.
 - **`brick` is checked against `@brickkit/effect`'s version.**
 - **`requires: ["@brickkit/crud"]` has no meaning**, since `crud` is not a plugin. Drop it.
 - **Host hooks run through `crud`** (see [CRUD](#crud)).
@@ -1681,7 +1672,7 @@ console.log(`listening on ${server.url}`);
 process.on("SIGTERM", () => void app.stop().then(() => process.exit(0)));
 ```
 
-Run it with `bun run src/server.ts`, or with `brick start src/app.ts`. As in core, `services` is optional: without it `brick` serves every service `defineService` registered, from the global registry (`getGlobalRegistry()`, and `resetGlobalRegistry()` for tests that define the same names again). A service defined twice from one file replaces the first, and from another file throws. Importing an action's module is what registers it on its service, so import them all.
+Run it with `bun run src/server.ts`, or with `brick start src/app.ts`. As in core, `services` is optional: without it `brick` serves every service `defineService` registered, from the global registry (`getGlobalRegistry()`, and `resetGlobalRegistry()` for tests that define the same names again). A service, or an action, defined twice from one file replaces the first (a dev reload), and from another file throws, as in core. Importing an action's module is what registers it on its service, so import them all.
 
 `app.stop()` stops the server, then the plugins, the events and the layer, which closes the databases and storages.
 
@@ -1761,12 +1752,14 @@ filesService.action({
 </Tabs>
 
 - **`cors`.** `true` allows the app's own origin, a string, list or predicate names the allowed origins (compared exactly, `"*"` is refused), and `{ origin, credentials }` adds `Access-Control-Allow-Credentials`. Preflights are answered before routing, and the headers are on every response, errors and plugin middleware answers included.
-- **Raw endpoints.** `brick({ endpoints })` and `app.endpoint(def)` mount a plain route. The handler gets `params`, `query`, `body`, `headers`, `request`, `set`, `db` (the database of `service`, or of the first service with one; a `database` handle passed in `brick({ endpoints })` works too), `logger`, `traceId` and `requestId`. It runs with the services of your layer. A failure becomes the same error JSON as an action's, and a failure with a 4xx `status` field becomes `HTTP_ERROR` with that status. `app.listEndpoints()` lists them, plugins' first, and OpenAPI describes them. A built-in route wins a route over an endpoint, and an endpoint wins it over an action, as in core.
+- **Raw endpoints.** `brick({ endpoints })` and `app.endpoint(def)` mount a plain route. The handler gets `params`, `query`, `body`, `headers`, `request`, `set`, `db` (the database of `service`, or of the first service with one; a `database` handle passed in `brick({ endpoints })` works too), `logger`, `traceId` and `requestId`. It runs with the services of your layer. A failure becomes the same error JSON as an action's, and a failure with a 4xx `status` field becomes `HTTP_ERROR` with that status. `app.listEndpoints()` lists them, plugins' first, and OpenAPI describes them. A built-in route wins a route over an endpoint, and an endpoint wins it over an action, as in core. An endpoint on a socket's route is refused, also from `app.endpoint` after startup.
 - **Uploads.** `UploadedFile` and `UploadedFiles` are Schemas for the multipart fields core's `t.File` and `t.Files` are. The wire is core's: `maxSize` and `accept` are checked, the body is refused with `PAYLOAD_TOO_LARGE` (413) by `Content-Length` before it is read, other form fields are read like a query string (numbers, lists), OpenAPI says `multipart/form-data` with `format: binary`, and core's typed client sends `FormData` when the input holds a `File`. A tool cannot take a file. The file fields must be top-level fields of a `Schema.Struct`.
+- **Unknown routes.** A request no route matches gets the same 404 as in core: `application/problem+json` with `{ "type": "not-found", "code": "not-found", "status": 404, "title": "Not Found" }`, and none of Brick's trace headers.
+- **OpenAPI groups.** A resource's routes (CRUD, `resource.action`, `resource.command`) sit under a `service · resource` tag and carry `x-brick-resource`, as in core.
 - **Docs pages.** `/docs` (Scalar), `/swagger` and the document move with `docsPath`, `swaggerPath` and `openApiPath`. `reference: true` adds a Scalar page at `/reference`, or `reference: { path, title, specUrl, documents }` for a page of your own and extra documents for the dashboard's APIs view. `documentation` is kept in `app.definition` for the dashboard.
 - **Logging and tracing raw routes.** `requestLoggingPlugin(options)` wraps a fetch handler of your own to log it as `brick` does (`requestLogging: { enabled, logger }` for `brick` itself), and `traceRoute(route, handler)` records a span for it.
 
-`defineAction(config)` defines an action outside a service: it runs with a bare `ctx` until `service.action(action)` gives it the service's database, context, identity and deps, and it belongs to one service. `getActionRoute(action, prefix)`, `actionOwners(action)`, `getActionAccess(action)`, `setActionAccess(action, info)` and `isWebhook(action)` read and describe actions, as in core. An action's `emits` lists the events it records, for the architecture and the dashboard. It documents, and checks nothing.
+`defineAction(config)` defines an action outside a service: it runs with a bare `ctx` until `service.action(action)` gives it the service's database, context, identity and deps, and it belongs to one service. `getActionRoute(action, prefix)`, `actionOwners(action)`, `getActionAccess(action)`, `setActionAccess(action, info)`, `setActionAudit(action, "inline" | "none")` and `isWebhook(action)` read and describe actions, as in core. `setActionAudit` tells the audit log that a plugin's action records its own row in its own transaction (`"inline"`), or never writes (`"none"`); without it a call that is not a `GET` is recorded after it runs, and `audit: false` stays unrecorded either way. An action's `emits` lists the events it records, for the architecture and the dashboard. It documents, and checks nothing.
 
 ### Testing
 
@@ -1875,18 +1868,11 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **HTTP and app**
 
-- **`useService` is untyped unless you name the actions** in its type argument. `brick gen client` writes the contract for browser clients, and `useService` does not read it. A service with `deps` has no zero-argument `useDeps()` for listeners and schedules: call `useDeps(service)`.
 - **File fields** must be top-level fields of a `Schema.Struct`, optional or not: a form has no nesting.
-- **An unknown route** answers Brick's `NOT_FOUND` error JSON. Core answers Elysia's own `application/problem+json` 404 there.
-- **An action defined twice in one service throws**, also from the same file. Core replaces it, for a dev reload. A _service_ defined twice from the same file is replaced, as in core.
-- **`app.endpoint` after startup** is not checked against a socket's route, which `brick({ endpoints })` is.
 
 **Resources and CRUD**
 
 - **`resource.use(crud())` does not exist.** `crud` is a function of the service, and runs the plugin hooks of the resource named by its `name`.
-- **OpenAPI does not group a resource's routes** under `service · resource` tags, and does not mark them with `x-brick-resource`. The paths are the same.
-- **No `setActionAudit`.** A plugin cannot mark an action it owns as recorded inline or never recorded. Give the action an `audit` option.
-- **A plugin's `app` part has no `listeners(...)`**, since there is no `useDeps()` for the listener to read the plugin's deps with. Close over them instead.
 
 **Sockets, workflows and events**
 
@@ -1901,7 +1887,6 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Smaller differences**
 
-- **Webhook secrets** are strings or `Redacted`, not `SecretRef`s. Wrap the verifier to read a secret per delivery.
-- **No prepared-statement cache** for CRUD.
+- **CRUD's prepared statements** cover reads on SQLite. A write, a scoped read and Postgres build their statement each call, and the statements are not prepared at startup, since the database is only open inside the runtime.
 
 If you hit a gap that is not on this list, it is a bug in this page. Tell us.

@@ -15,8 +15,10 @@ import {
   defineService,
   hmacSignature,
   recordAudit,
+  setActionAudit,
   type AnyService,
 } from "../src";
+import { isInlineAudit } from "../src/audit";
 import { get, postJson, track } from "./helpers";
 
 const notes = sqliteTable("notes", {
@@ -371,6 +373,66 @@ describe("a plain action is recorded", () => {
     const made = withRename();
     await run(made, made.rename.run({ id: 1, body: "private-body" }, as("u1")));
     expect(JSON.stringify(made.rows())).not.toContain("private-body");
+  });
+});
+
+describe("setActionAudit", () => {
+  const touch = (made: ReturnType<typeof fixture>, method?: "GET") =>
+    made.service.action({
+      name: "touch",
+      ...(method && { method }),
+      execute: ({ ctx }) =>
+        Effect.gen(function* () {
+          yield* ctx.db.update(notes).set({ status: "touched" });
+          return "ok";
+        }),
+    });
+  const count = async (made: ReturnType<typeof fixture>, as?: string) => {
+    await run(
+      made,
+      made.service
+        .getAction("touch")!
+        .run(undefined, as ? ({ user: { id: as } } as any) : undefined),
+    );
+    return made.rows().length;
+  };
+
+  it('"none" leaves a write unrecorded, though it is not a GET', async () => {
+    const made = fixture();
+    const action = touch(made);
+    expect(await count(made, "u1")).toBe(1);
+    setActionAudit(action, "none");
+    expect(await count(made, "u1")).toBe(1);
+  });
+
+  it('"inline" records a GET, leaves the writing to the plugin, and adds no row of its own', async () => {
+    const made = fixture();
+    const action = made.service.action({
+      name: "touch",
+      method: "GET",
+      execute: ({ ctx }) => Effect.succeed(isInlineAudit(ctx)),
+    });
+    expect(
+      await run(made, action.run(undefined, { user: { id: "u1" } } as any)),
+    ).toBe(false);
+    setActionAudit(action, "inline");
+    expect(
+      await run(made, action.run(undefined, { user: { id: "u1" } } as any)),
+    ).toBe(true);
+    // The plugin writes the row in its own transaction: the stage adds none.
+    expect(made.rows()).toEqual([]);
+  });
+
+  it("does not record an action with audit: false", async () => {
+    const made = fixture();
+    const action = made.service.action({
+      name: "touch",
+      audit: false,
+      execute: () => Effect.succeed("ok"),
+    });
+    setActionAudit(action, "inline");
+    await run(made, action.run(undefined, { user: { id: "u1" } } as any));
+    expect(made.rows()).toEqual([]);
   });
 });
 

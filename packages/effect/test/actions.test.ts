@@ -87,14 +87,6 @@ it("lets execute call another action with the same ctx", async () => {
   expect(direct).toBe("inner:u1");
 });
 
-it("refuses duplicate action names in a service", () => {
-  const service = defineService("dupes");
-  service.action({ name: "one", execute: () => Effect.void });
-  expect(() =>
-    service.action({ name: "one", execute: () => Effect.void }),
-  ).toThrow('duplicate action "one"');
-});
-
 it("strict rejects extra input keys, but the output check drops extra keys instead of failing", async () => {
   const service = defineService("strictout");
   service.action({

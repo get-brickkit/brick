@@ -38,6 +38,7 @@ import type {
   Fields,
   Operation,
 } from "./types";
+import { statements } from "./statement";
 import { condition } from "./where";
 
 /** Each bulk operation runs its single-row operation once per item. */
@@ -91,6 +92,8 @@ export interface CrudModel {
   defaultLimit: number;
   /** The hooks plugins installed on the resource and the service, read at each call: a plugin may be installed after `crud`. */
   hostHooks: () => readonly { hooks: HostHooks; resource?: AnyResource }[];
+  /** The engine of the service's database: only SQLite's reads are prepared and kept. */
+  engine?: "sqlite" | "postgres" | undefined;
 }
 
 /** What a bulk call shares with each of its items: its transaction, and the recorder of its events. */
@@ -168,27 +171,53 @@ export function operations(model: CrudModel) {
     readable.filter((key) => !fields[key]!.scrub).map((key) => columns[key]),
   );
 
+  const statement = statements();
+  /**
+   * Whether a call's statement is prepared and kept per database, as in core:
+   * SQLite, a read, over the app's own database handle, and no scope (its SQL
+   * changes per call). A write builds its statement each time: it runs in a
+   * transaction, whose handle is new for every call.
+   */
+  const cacheable = (operation: Operation, scope: unknown, outer?: Outer) =>
+    ["list", "findOne", "get", "count", "exists"].includes(operation) &&
+    !scope &&
+    !outer &&
+    model.engine === "sqlite";
+
   /** A call's statement parts: the scope, the filters and, for one row, its id. */
-  const begin = (operation: Operation, input: any, scope: SQL | undefined) => {
+  const begin = (
+    operation: Operation,
+    input: any,
+    scope: SQL | undefined,
+    outer?: Outer,
+  ) => {
     // A create's input is the row, whose columns may be called `where` or `select`.
     const asked = operation === "create" ? {} : input;
     const derived: string[] = asked.include ?? [];
     const selected: string[] = [...(asked.select ?? readable), ...derived];
+    const query = statement(cacheable(operation, scope, outer), [
+      operation,
+      selected,
+      asked.orderBy,
+    ]);
     const where = and(
       scope,
-      asked.where ? condition(asked.where, columns) : undefined,
+      asked.where ? condition(asked.where, columns, query) : undefined,
       ["get", "update", "delete"].includes(operation)
         ? eq(
             idColumn,
-            // An id its column can't hold names no row.
-            columnValue(idColumn, input.id) ??
-              (() => {
-                throw reject("NOT_FOUND", "Resource not found");
-              })(),
+            query.bind(
+              // An id its column can't hold names no row.
+              columnValue(idColumn, input.id) ??
+                (() => {
+                  throw reject("NOT_FOUND", "Resource not found");
+                })(),
+              idColumn,
+            ),
           )
         : undefined,
     );
-    return { operation, input, scope, derived, selected, where };
+    return { operation, input, scope, derived, selected, query, where };
   };
   type Call = ReturnType<typeof begin> & {
     db: any;
@@ -198,10 +227,19 @@ export function operations(model: CrudModel) {
   };
 
   /** The select behind list, findOne and get, with its cursor and limits. */
-  const rowsQuery = ({ operation, input, where, selected, derived }: Call) => {
+  const rowsQuery = ({
+    operation,
+    input,
+    where,
+    selected,
+    derived,
+    query,
+  }: Call) => {
     // Keyset pagination: order by the sort fields plus the id, and start
     // after the row the cursor names.
     const paging = operation === "list" && input.cursor !== undefined;
+    // A paging read selects the sort values too, so it is another statement.
+    if (paging) query.shape.push("paging");
     const sorts: { field: string; direction: string }[] = input.orderBy ?? [];
     // Postgres timestamps keep microseconds, but a cursor holds a millisecond
     // Date: page on the millisecond so the cursor's tie still matches its row.
@@ -236,12 +274,15 @@ export function operations(model: CrudModel) {
     let after: SQL | undefined;
     if (paging && input.cursor !== null) {
       const values = decodeCursor(input.cursor, cursorSpec, keyset);
+      query.shape.push("after");
       // (a, b) after (x, y): a > x OR (a = x AND b > y), per direction.
       for (let index = keyset.length - 1; index >= 0; index--) {
         const { column, key, desc: down } = keyset[index]!;
-        const value = databaseValue(column, values[index]);
-        const past = down ? lt(key, value) : gt(key, value);
-        after = after ? or(past, and(eq(key, value), after)) : past;
+        // Encoded by the column, also when the key is a SQL expression on it.
+        const value = () =>
+          query.bind(databaseValue(column, values[index]), column);
+        const past = down ? lt(key, value()) : gt(key, value());
+        after = after ? or(past, and(eq(key, value()), after)) : past;
       }
     }
     const selectedProjection = Object.fromEntries(
@@ -268,24 +309,27 @@ export function operations(model: CrudModel) {
     const ordering = keyset.map((key) =>
       key.desc ? desc(key.key) : asc(key.key),
     );
+    const offset = input.offset ?? 0;
+    // One extra row tells whether there is a next page.
+    const boundLimit = query.bind(paging ? limit + 1 : limit);
+    const boundOffset = query.bind(offset);
     return {
       paging,
       limit,
-      offset: input.offset ?? 0,
+      offset,
       next: (last: Record<string, unknown>) =>
         encodeCursor(
           cursorSpec,
           keyset.map((_, index) => last[`__brickKey${index}`]),
         ),
-      // One extra row tells whether there is a next page.
       build: (db: any) =>
         db
           .select(projection)
           .from(resource.table)
           .where(after ? and(where, after) : where)
           .orderBy(...ordering)
-          .limit(paging ? limit + 1 : limit)
-          .offset(input.offset ?? 0),
+          .limit(boundLimit)
+          .offset(boundOffset),
     };
   };
 
@@ -318,12 +362,17 @@ export function operations(model: CrudModel) {
       }
       return result;
     });
-  const count = (call: Call): Effect.Effect<number, unknown, any> =>
+  const count = (
+    call: Call,
+    part: string,
+  ): Effect.Effect<number, unknown, any> =>
     Effect.map(
-      call.db
-        .select({ count: sql<number>`count(*)`.mapWith(Number) })
-        .from(resource.table)
-        .where(call.where) as Effect.Effect<{ count: number }[], unknown, any>,
+      call.query.run(call.db, part, () =>
+        call.db
+          .select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(resource.table)
+          .where(call.where),
+      ) as Effect.Effect<{ count: number }[], unknown, any>,
       (rows) => rows[0]!.count,
     );
 
@@ -331,7 +380,11 @@ export function operations(model: CrudModel) {
     Effect.gen(function* () {
       const { operation, input, db } = call;
       const rowsOf = yield* attempt(() => rowsQuery(call));
-      const fetched: Record<string, unknown>[] = yield* rowsOf.build(db);
+      const fetched: Record<string, unknown>[] = yield* call.query.run(
+        db,
+        "rows",
+        () => rowsOf.build(db),
+      );
       const more = rowsOf.paging && fetched.length > rowsOf.limit;
       const rows = yield* resolveRows(
         call,
@@ -352,7 +405,7 @@ export function operations(model: CrudModel) {
         const last = rows.at(-1);
         result.nextCursor = more && last ? rowsOf.next(last) : null;
       }
-      if (input.includeTotal) result.total = yield* count(call);
+      if (input.includeTotal) result.total = yield* count(call, "total");
       return result;
     });
 
@@ -585,7 +638,7 @@ export function operations(model: CrudModel) {
             ? yield* access.scope({ operation, ctx })
             : undefined;
       const call: Call = {
-        ...(yield* attempt(() => begin(operation, input, scope))),
+        ...(yield* attempt(() => begin(operation, input, scope, outer))),
         db,
         ctx,
         error,
@@ -597,13 +650,15 @@ export function operations(model: CrudModel) {
         case "get":
           return yield* read(call);
         case "count":
-          return { count: yield* count(call) };
+          return { count: yield* count(call, "count") };
         case "exists": {
-          const rows: unknown[] = yield* db
-            .select({ id: idColumn })
-            .from(resource.table)
-            .where(call.where)
-            .limit(1);
+          const rows: unknown[] = yield* call.query.run(db, "exists", () =>
+            db
+              .select({ id: idColumn })
+              .from(resource.table)
+              .where(call.where)
+              .limit(1),
+          );
           return { exists: rows.length > 0 };
         }
         case "delete":

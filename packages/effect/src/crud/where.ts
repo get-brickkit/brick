@@ -18,6 +18,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnySchema } from "../action";
+import type { Statement } from "./statement";
 import {
   ORDERED_TYPES,
   UNFILTERABLE_TYPES,
@@ -191,12 +192,26 @@ export function whereDepthExceeded(input: unknown): boolean {
   return false;
 }
 
-/** The SQL for a validated `where`, its values stored as their columns hold them. */
-export function condition(node: any, columns: Record<string, Column>): SQL {
-  if (node.and) return and(...node.and.map((n: any) => condition(n, columns)))!;
-  if (node.or) return or(...node.or.map((n: any) => condition(n, columns)))!;
+/** The SQL for a validated `where`, its values bound and its shape recorded on `query`. */
+export function condition(
+  node: any,
+  columns: Record<string, Column>,
+  query: Pick<Statement, "bind" | "shape">,
+): SQL {
+  if (node.and) {
+    query.shape.push("and", node.and.length);
+    return and(...node.and.map((n: any) => condition(n, columns, query)))!;
+  }
+  if (node.or) {
+    query.shape.push("or", node.or.length);
+    return or(...node.or.map((n: any) => condition(n, columns, query)))!;
+  }
   const column = columns[node.field]!;
+  query.shape.push(node.field, node.op);
   const op = operator(node.op);
   if (!op) return invalid("Unknown filter operator");
-  return op.build(column, node.value, (value) => databaseValue(column, value));
+  if (op.operand === "list") query.shape.push(node.value.length);
+  return op.build(column, node.value, (value) =>
+    query.bind(databaseValue(column, value), column),
+  );
 }

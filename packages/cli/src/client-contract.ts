@@ -176,7 +176,14 @@ export const contract: AppContract = JSON.parse(${JSON.stringify(JSON.stringify(
 declare module "@brickkit/core/client" {
   interface BrickServices extends AppContract {}
 }
-`;
+${
+  isEffectApp(app)
+    ? `declare module "@brickkit/effect" {
+  interface BrickServices extends AppContract {}
+}
+`
+    : ""
+}`;
 }
 
 function addServiceActions(
