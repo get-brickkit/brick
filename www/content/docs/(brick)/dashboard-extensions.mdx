@@ -143,14 +143,14 @@ A page with a `url` instead of a `component` is shown in a frame: `{ id: "admin"
 
 Slots are a fixed list, so the API stays the same when the dashboard's layout changes. Each slot's component is an Effect UI component whose props are the context: `route` (the parsed address), `theme` (`"light"` or `"dark"`, as shown), `production`, and `selectedRequestId` when a request is open. Declare them with the Schemas `SlotContext`, `SidebarSlotContext` and `DrawerTabContext`.
 
-| Slot                  | Where                                        | Props                                           |
-| --------------------- | -------------------------------------------- | ----------------------------------------------- |
-| `topbar.start`        | After the page title in the top bar          | `SlotContext`                                   |
-| `topbar.end`          | Before the status and buttons in the top bar | `SlotContext`                                   |
-| `sidebar.header`      | Below the logo in the sidebar                | `SidebarSlotContext`: adds `expanded`           |
-| `sidebar.footer`      | At the bottom of the sidebar                 | `SidebarSlotContext`: adds `expanded`           |
-| `overview.top`        | Below the Overview heading                   | `SlotContext`                                   |
-| `request.drawer.tabs` | Tabs beside Details in the request drawer    | `DrawerTabContext`: adds `request`, its spans   |
+| Slot                  | Where                                        | Props                                         |
+| --------------------- | -------------------------------------------- | --------------------------------------------- |
+| `topbar.start`        | After the page title in the top bar          | `SlotContext`                                 |
+| `topbar.end`          | Before the status and buttons in the top bar | `SlotContext`                                 |
+| `sidebar.header`      | Below the logo in the sidebar                | `SidebarSlotContext`: adds `expanded`         |
+| `sidebar.footer`      | At the bottom of the sidebar                 | `SidebarSlotContext`: adds `expanded`         |
+| `overview.top`        | Below the Overview heading                   | `SlotContext`                                 |
+| `request.drawer.tabs` | Tabs beside Details in the request drawer    | `DrawerTabContext`: adds `request`, its spans |
 
 `request.drawer.tabs` takes a list of tabs, not a component:
 
@@ -210,13 +210,13 @@ The dashboard server passes `/app/*` to your app, as it passes `/workflows` to t
 
 All the page's I/O goes through the `DashboardApi` service, and a call is an Effect. Fetch data with an Effect UI `Query`, which caches it per arguments and refetches on request, and change data with a `Command`:
 
-| Export                                       | Is                                                                                                                                                           |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Export                                       | Is                                                                                                                                                            |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `appFetch(path, init?)`                      | An Effect of the app's response. It fails with `ApiError` for a status outside 2xx. `init` takes `method`, `headers` and a text `body`. Needs `DashboardApi`. |
-| `appJson(path, schema, init?)`               | `appFetch`, with the JSON body decoded by an Effect Schema.                                                                                                  |
-| `DashboardApi`                               | The service they use. Capture it in a `Query.Service` or `Command.Service` layer.                                                                            |
-| `ApiError`                                   | The error of a failed call: `url`, `status`, `message`.                                                                                                      |
-| `createAppClient<AppContract>({ contract })` | Your app's typed client, calling it through `/app`. Other options as for `createBrickClient`, without `baseUrl`. Its calls are promises.                     |
+| `appJson(path, schema, init?)`               | `appFetch`, with the JSON body decoded by an Effect Schema.                                                                                                   |
+| `DashboardApi`                               | The service they use. Capture it in a `Query.Service` or `Command.Service` layer.                                                                             |
+| `ApiError`                                   | The error of a failed call: `url`, `status`, `message`.                                                                                                       |
+| `createAppClient<AppContract>({ contract })` | Your app's typed client, calling it through `/app`. Other options as for `createBrickClient`, without `baseUrl`. Its calls are promises.                      |
 
 ```ts
 import { ApiError, DashboardApi, appJson } from "@brickkit/cli/dashboard";
@@ -256,7 +256,9 @@ import { contract, type AppContract } from "../../_brick/contract";
 
 const api = createAppClient<AppContract>({ contract });
 
-const listOrders = Effect.tryPromise(() => api.orders.order.list({ limit: 20 }));
+const listOrders = Effect.tryPromise(() =>
+  api.orders.order.list({ limit: 20 }),
+);
 ```
 
 Inputs and results are typed from the contract `brick dev` generates (pass its `contract` value too: CRUD and other plugin routes need it), so a renamed action breaks the extension's build. Writes are plain calls: `await api.orders.order.ship({ id, trackingId })`.

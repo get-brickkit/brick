@@ -200,49 +200,47 @@ const DocsBrowserNoDeps = Html.component({
                   }),
             );
 
-    return h.div
-      .class("flex min-h-[calc(100svh-3.5rem)]")
-      .children(
-        model.wide
-          ? h.aside
-              .class(
-                "sticky top-14 flex h-[calc(100svh-3.5rem)] w-64 shrink-0 flex-col gap-3 overflow-y-auto border-r p-3",
-              )
-              .children(
-                h.div.class("px-1 pt-1 text-sm font-semibold").children(name),
-                sidebar,
-              )
-          : null,
-        h.div
-          .class("min-w-0 flex-1")
-          .children(
-            model.wide
-              ? null
-              : h.details
-                  .class("border-b p-3")
-                  .children(
-                    h.summary
-                      .class("cursor-pointer text-sm font-medium")
-                      .children(`${name}: pages and search`),
-                    h.div.class("mt-3 flex flex-col gap-3").children(sidebar),
-                  ),
-            h.div
-              .class("mx-auto max-w-3xl px-6 py-10 max-sm:px-4")
-              .children(body),
-          ),
-        h.aside
-          .class(
-            "sticky top-14 hidden h-[calc(100svh-3.5rem)] w-56 shrink-0 overflow-y-auto p-4 pt-10 xl:block",
-          )
-          .children(
-            page && page.error === undefined
-              ? DocsToc(h, {
-                  key: page.path,
-                  props: { slugs, headings: page.toc },
-                })
-              : null,
-          ),
-      );
+    return h.div.class("flex min-h-[calc(100svh-3.5rem)]").children(
+      model.wide
+        ? h.aside
+            .class(
+              "sticky top-14 flex h-[calc(100svh-3.5rem)] w-64 shrink-0 flex-col gap-3 overflow-y-auto border-r p-3",
+            )
+            .children(
+              h.div.class("px-1 pt-1 text-sm font-semibold").children(name),
+              sidebar,
+            )
+        : null,
+      h.div
+        .class("min-w-0 flex-1")
+        .children(
+          model.wide
+            ? null
+            : h.details
+                .class("border-b p-3")
+                .children(
+                  h.summary
+                    .class("cursor-pointer text-sm font-medium")
+                    .children(`${name}: pages and search`),
+                  h.div.class("mt-3 flex flex-col gap-3").children(sidebar),
+                ),
+          h.div
+            .class("mx-auto max-w-3xl px-6 py-10 max-sm:px-4")
+            .children(body),
+        ),
+      h.aside
+        .class(
+          "sticky top-14 hidden h-[calc(100svh-3.5rem)] w-56 shrink-0 overflow-y-auto p-4 pt-10 xl:block",
+        )
+        .children(
+          page && page.error === undefined
+            ? DocsToc(h, {
+                key: page.path,
+                props: { slugs, headings: page.toc },
+              })
+            : null,
+        ),
+    );
   },
 });
 
