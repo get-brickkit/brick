@@ -34,6 +34,15 @@ export interface EventDelivery<
 }
 
 /**
+ * What a workflow listener's `run` receives: the delivery, without `attempt`,
+ * because one delivery starts one run however many times it is tried.
+ */
+export type WorkflowEvent<TPayload = unknown> = Omit<
+  EventDelivery<TPayload>,
+  "attempt"
+>;
+
+/**
  * The CRUD events of a resource called `user`, by operation. Listeners of
  * `user.create`, `user.update` and `user.delete` receive these payloads.
  */
@@ -74,6 +83,13 @@ export interface EventListener<TPayload = any> {
   readonly run: (
     delivery: EventDelivery<TPayload>,
   ) => Effect.Effect<void, unknown, any>;
+  /**
+   * `run` is a durable workflow on the app's `WorkflowEngine`: it may use
+   * `Activity`, `DurableClock` and `DurableDeferred`, and a restart resumes it.
+   * The delivery counts as done once its run has started; the workflow retries
+   * its own steps from there.
+   */
+  readonly workflow?: boolean;
   /** The typed errors `run` can fail with; `retry` receives them as a `ListenerFailure`. */
   readonly errors?: ErrorDefinitions;
   /**

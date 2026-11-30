@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { crud, generateOpenApiSpec, getPluginActionRoute } from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
@@ -7,7 +7,6 @@ const notes = sqliteTable("rest_notes", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
 });
-void integer;
 
 const options = {
   name: "note",
@@ -18,7 +17,9 @@ const options = {
     title: { read: true, create: true, update: true },
   },
 } as const;
-const ddl = ["create table rest_notes (id text primary key, title text not null)"];
+const ddl = [
+  "create table rest_notes (id text primary key, title text not null)",
+];
 const fresh = () => sqliteFixture({ notes }, ddl);
 
 test("bulk operations are off unless enabled, and follow routes", async () => {

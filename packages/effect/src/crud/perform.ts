@@ -382,9 +382,9 @@ export function operations(model: CrudModel) {
       const hooked =
         writeHooks[operation].some((name) => current[name]) ||
         isInlineAudit(call.ctx);
-      return yield* (hooked
+      return yield* hooked
         ? runInTransaction(call.db, (tx) => fn(tx))
-        : fn(call.db));
+        : fn(call.db);
     });
   /** The audit row of a write, in the write's transaction, when the running action records itself inline. */
   const recordAudit = (
@@ -456,10 +456,14 @@ export function operations(model: CrudModel) {
 
   /** The row an update is about to change, locked where the database can, from inside the call's scope. */
   const lockedRow = (tx: any, where: SQL | undefined) => {
-    const select = tx.select(columns).from(resource.table).where(where).limit(1);
-    return (typeof select.for === "function"
-      ? select.for("update")
-      : select) as Effect.Effect<Record<string, unknown>[], unknown, any>;
+    const select = tx
+      .select(columns)
+      .from(resource.table)
+      .where(where)
+      .limit(1);
+    return (
+      typeof select.for === "function" ? select.for("update") : select
+    ) as Effect.Effect<Record<string, unknown>[], unknown, any>;
   };
 
   const write = (call: Call) =>
@@ -474,79 +478,79 @@ export function operations(model: CrudModel) {
       const rows: Record<string, unknown>[] = yield* transaction(
         call,
         (tx, record) =>
-        Effect.gen(function* () {
-          const data = { ...(operation === "create" ? input : input.data) };
-          const args = { ctx, error, tx, resource };
-          if (operation === "create")
-            yield* run("beforeCreate", { ...args, data });
-          else yield* run("beforeUpdate", { ...args, id: input.id, data });
-          // Hooks are trusted and may set internal columns, but must use real table keys.
-          for (const field of Object.keys(data))
-            if (!Object.hasOwn(columns, field))
-              return yield* Effect.die(
-                new Error(`Write hook supplied unknown field '${field}'`),
+          Effect.gen(function* () {
+            const data = { ...(operation === "create" ? input : input.data) };
+            const args = { ctx, error, tx, resource };
+            if (operation === "create")
+              yield* run("beforeCreate", { ...args, data });
+            else yield* run("beforeUpdate", { ...args, id: input.id, data });
+            // Hooks are trusted and may set internal columns, but must use real table keys.
+            for (const field of Object.keys(data))
+              if (!Object.hasOwn(columns, field))
+                return yield* Effect.die(
+                  new Error(`Write hook supplied unknown field '${field}'`),
+                );
+            if (operation === "update" && !Object.keys(data).length)
+              return yield* attempt(() =>
+                invalid("Update requires at least one field"),
               );
-          if (operation === "update" && !Object.keys(data).length)
-            return yield* attempt(() =>
-              invalid("Update requires at least one field"),
+            const stored = yield* attempt(() =>
+              Object.fromEntries(
+                Object.keys(data)
+                  .sort((a, b) => (a < b ? -1 : 1))
+                  .map((field) => [
+                    field,
+                    databaseValue(columns[field]!, data[field]),
+                  ]),
+              ),
             );
-          const stored = yield* attempt(() =>
-            Object.fromEntries(
-              Object.keys(data)
-                .sort((a, b) => (a < b ? -1 : 1))
-                .map((field) => [
-                  field,
-                  databaseValue(columns[field]!, data[field]),
-                ]),
-            ),
-          );
-          const before: Record<string, unknown> | undefined =
-            record && operation === "update"
-              ? (yield* lockedRow(tx, where))[0]
-              : undefined;
-          const written: Record<string, unknown>[] = yield* (
-            operation === "create"
-              ? tx.insert(resource.table).values(stored).returning(columns)
-              : tx
-                  .update(resource.table)
-                  .set(stored)
-                  .where(where)
-                  .returning(columns)
-          ).pipe(
-            Effect.catch((cause: unknown) =>
-              uniqueViolation(cause)
-                ? fail.CONFLICT("Resource already exists")
-                : Effect.fail(cause),
-            ),
-          );
-          if (!written[0]) return yield* fail.NOT_FOUND("Resource not found");
-          if (record)
-            yield* record(
-              crudEventName(resource.name, operation),
-              (operation === "create"
-                ? { id: eventId(written[0]), row: eventRow(written[0]) }
-                : {
-                    id: eventId(written[0]),
-                    before: eventRow(before ?? {}),
-                    after: eventRow(written[0]),
-                  }) satisfies CrudEventPayload,
+            const before: Record<string, unknown> | undefined =
+              record && operation === "update"
+                ? (yield* lockedRow(tx, where))[0]
+                : undefined;
+            const written: Record<string, unknown>[] = yield* (
+              operation === "create"
+                ? tx.insert(resource.table).values(stored).returning(columns)
+                : tx
+                    .update(resource.table)
+                    .set(stored)
+                    .where(where)
+                    .returning(columns)
+            ).pipe(
+              Effect.catch((cause: unknown) =>
+                uniqueViolation(cause)
+                  ? fail.CONFLICT("Resource already exists")
+                  : Effect.fail(cause),
+              ),
             );
-          if (operation === "create")
-            yield* run("afterCreate", { ...args, row: written[0] });
-          else
-            yield* run("afterUpdate", {
-              ...args,
-              id: input.id,
-              row: written[0],
-            });
-          yield* recordAudit(
-            call,
-            tx,
-            operation,
-            written[0][resource.idField],
-          );
-          return written;
-        }),
+            if (!written[0]) return yield* fail.NOT_FOUND("Resource not found");
+            if (record)
+              yield* record(
+                crudEventName(resource.name, operation),
+                (operation === "create"
+                  ? { id: eventId(written[0]), row: eventRow(written[0]) }
+                  : {
+                      id: eventId(written[0]),
+                      before: eventRow(before ?? {}),
+                      after: eventRow(written[0]),
+                    }) satisfies CrudEventPayload,
+              );
+            if (operation === "create")
+              yield* run("afterCreate", { ...args, row: written[0] });
+            else
+              yield* run("afterUpdate", {
+                ...args,
+                id: input.id,
+                row: written[0],
+              });
+            yield* recordAudit(
+              call,
+              tx,
+              operation,
+              written[0][resource.idField],
+            );
+            return written;
+          }),
       );
       yield* committed(call, { operation, row: rows[0]! });
       return yield* scrub(call, (yield* resolveRows(call, rows))[0]!);
@@ -646,9 +650,9 @@ export function operations(model: CrudModel) {
           ),
         );
       const hub = yield* recorderFor(ctx.db, single);
-      const results: unknown[] = yield* (hub
+      const results: unknown[] = yield* hub
         ? hub.transaction(ctx.db, eventContext(ctx), body)
-        : runInTransaction(ctx.db, (tx) => body(tx)));
+        : runInTransaction(ctx.db, (tx) => body(tx));
       return single === "delete"
         ? { count: results.length }
         : { items: results };

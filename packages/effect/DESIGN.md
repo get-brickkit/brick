@@ -35,10 +35,11 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
   - openapi and docs;
   - context, identity and access;
   - db;
-  - crud (in `src/crud`);
-  - events (outbox, dispatcher, listeners, catalog, emit, transaction) and schedules (cron, scheduler);
+  - crud (in `src/crud`), with its events, `routes` and inline audit;
+  - resources, with `action` and `command` (`src/resource.ts`);
+  - events (outbox, dispatcher, listeners, catalog, emit, transaction) and schedules (cron, scheduler); a listener or schedule with `workflow: true` runs on the `WorkflowEngine` of the app's layer;
   - webhooks and verifiers;
-  - sockets;
+  - sockets, with the local broker and `redisBroker` (Bun's built-in Redis client);
   - rate-limit;
   - sensitive and audit;
   - tools and MCP;

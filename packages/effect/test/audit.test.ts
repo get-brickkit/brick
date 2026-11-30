@@ -704,7 +704,10 @@ describe("crud writes record their row in their own transaction", () => {
     await run(made, made.api.create.run({ body: "a" }, as("u1")));
     await run(
       made,
-      made.api.bulkCreate.run({ items: [{ body: "b" }, { body: "c" }] }, as("u1")),
+      made.api.bulkCreate.run(
+        { items: [{ body: "b" }, { body: "c" }] },
+        as("u1"),
+      ),
     );
     await run(
       made,
@@ -750,9 +753,9 @@ describe("crud writes record their row in their own transaction", () => {
     await expect(
       run(made, made.api.create.run({ body: "a" }, as("u1"))),
     ).rejects.toThrow();
-    expect(
-      made.sqlite.query("select count(*) as n from notes").get(),
-    ).toEqual({ n: 1 });
+    expect(made.sqlite.query("select count(*) as n from notes").get()).toEqual({
+      n: 1,
+    });
   });
 
   it("keeps no row of a write that fails before it, or of a bulk write that fails on a later item", async () => {

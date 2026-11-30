@@ -346,7 +346,10 @@ export const recordInline = (
 ): Effect.Effect<void, unknown> =>
   Effect.suspend(() => {
     const { target } = calls.get(ctx)!;
-    return tx.insert(target.table).values(
-      auditRow(ctx, target.service, entry),
-    ) as Effect.Effect<unknown, unknown>;
+    return tx
+      .insert(target.table)
+      .values(auditRow(ctx, target.service, entry)) as Effect.Effect<
+      unknown,
+      unknown
+    >;
   }).pipe(Effect.asVoid);

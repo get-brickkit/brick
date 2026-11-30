@@ -301,9 +301,7 @@ export function claimSegment(
   if (claims.has(segment)) return;
   const taken = service.listActions().find((action) => {
     const info = actionMeta(action).resourceAction;
-    return (
-      info?.resource === resource.name && kebabCase(info.name) === segment
-    );
+    return info?.resource === resource.name && kebabCase(info.name) === segment;
   });
   if (taken)
     throw new DuplicateNameError(

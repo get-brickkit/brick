@@ -151,7 +151,8 @@ export function sensitivePointer(schema: Schema.Top): string | undefined {
 
 /** Whether any part of a schema is marked `Sensitive`. */
 export const hasSensitive = (schema: unknown): boolean =>
-  Schema.isSchema(schema) && sensitivePointer(schema as Schema.Top) !== undefined;
+  Schema.isSchema(schema) &&
+  sensitivePointer(schema as Schema.Top) !== undefined;
 
 const admits = (segment: Segment, key: string): boolean =>
   segment === null ||

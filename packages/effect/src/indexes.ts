@@ -11,7 +11,9 @@ interface IndexOptions {
 }
 
 const nameOf = (table: unknown) => {
-  const columns = getTableColumns(table as Parameters<typeof getTableColumns>[0]);
+  const columns = getTableColumns(
+    table as Parameters<typeof getTableColumns>[0],
+  );
   return (field: string): string | undefined => {
     const own = (columns as Record<string, { name?: string }>)[field];
     if (own) return own.name ?? field;
@@ -73,10 +75,13 @@ export const ensureResourceIndexes = (
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
     if (!db) return;
-    const postgres = typeof db.execute === "function" && typeof db.run !== "function";
+    const postgres =
+      typeof db.execute === "function" && typeof db.run !== "function";
     const statements = indexDdl(table, options);
     if (postgres && options.searchFields?.length) {
-      const tableName = getTableName(table as Parameters<typeof getTableName>[0]);
+      const tableName = getTableName(
+        table as Parameters<typeof getTableName>[0],
+      );
       const columnOf = nameOf(table);
       for (const field of options.searchFields) {
         const column = columnOf(field);

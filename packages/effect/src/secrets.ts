@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 const brickRoot = fileURLToPath(new URL("..", import.meta.url));
 
 /** The first `file:line` outside Brick on the current stack: where a name is being defined. */
-function definitionSite(): string | undefined {
+export function definitionSite(): string | undefined {
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = 50;
   const stack = new Error().stack;

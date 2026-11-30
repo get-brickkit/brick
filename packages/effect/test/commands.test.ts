@@ -100,7 +100,9 @@ function fixture(extra?: (order: any) => void) {
     access,
     load: { children: ["items"] },
     decide: (row: any, input: any) => ({
-      set: { total: row.items.reduce((sum: number, item: any) => sum + item.qty, 0) },
+      set: {
+        total: row.items.reduce((sum: number, item: any) => sum + item.qty, 0),
+      },
       children: {
         items: {
           insert: [{ code: input.add, qty: 5 }],
@@ -140,7 +142,18 @@ function fixture(extra?: (order: any) => void) {
   const q = (statement: string) => sqlite.query(statement).all() as any[];
   const status = (id: string) =>
     (q(`select status from orders where id = '${id}'`)[0] as any).status;
-  return { sqlite, q, status, service, order, ship, editItems, app, call, seen };
+  return {
+    sqlite,
+    q,
+    status,
+    service,
+    order,
+    ship,
+    editItems,
+    app,
+    call,
+    seen,
+  };
 }
 
 describe("commands", () => {
@@ -199,7 +212,9 @@ describe("commands", () => {
 
   it("a rejection writes nothing and records no event", async () => {
     const { q, status, call } = fixture();
-    const response = await call("/api/orders/order/o2/ship", { trackingId: "t" });
+    const response = await call("/api/orders/order/o2/ship", {
+      trackingId: "t",
+    });
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: "NOT_PAID" });
     expect(status("o2")).toBe("placed");
@@ -211,7 +226,9 @@ describe("commands", () => {
     sqlite.run("drop table brick_outbox");
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const response = await call("/api/orders/order/o1/ship", { trackingId: "t" });
+      const response = await call("/api/orders/order/o1/ship", {
+        trackingId: "t",
+      });
       expect(response.status).toBe(500);
     } finally {
       log.mockRestore();
@@ -223,7 +240,9 @@ describe("commands", () => {
     const { q, status, call } = fixture();
     const hidden = await call("/api/orders/order/o3/ship", { trackingId: "t" });
     expect(hidden.status).toBe(404);
-    const missing = await call("/api/orders/order/nope/ship", { trackingId: "t" });
+    const missing = await call("/api/orders/order/nope/ship", {
+      trackingId: "t",
+    });
     expect(missing.status).toBe(404);
     expect(status("o3")).toBe("paid");
     expect(q("select * from brick_outbox")).toEqual([]);
@@ -231,7 +250,9 @@ describe("commands", () => {
 
   it("loads child rows and applies inserts, updates and deletes to this parent only", async () => {
     const { q, call } = fixture();
-    const [a, b] = q("select id from order_items where order_id = 'o1' order by id");
+    const [a, b] = q(
+      "select id from order_items where order_id = 'o1' order by id",
+    );
     const other = q("select id from order_items where order_id = 'o3'")[0];
     // Updating or deleting another order's item changes nothing.
     const response = await call("/api/orders/order/o1/edit-items", {
@@ -312,9 +333,9 @@ describe("event catalog", () => {
         ).pipe(Effect.provide(database.layer)) as Effect.Effect<void>,
       );
     // Nothing runs the events layer here, so the app has no events: say so.
-    await expect(run(service.events.shipped, { id: "o1", trackingId: "x" })).rejects.toThrow(
-      "the app has no events",
-    );
+    await expect(
+      run(service.events.shipped, { id: "o1", trackingId: "x" }),
+    ).rejects.toThrow("the app has no events");
   });
 
   it("a command that emits an undeclared event or a bad payload writes nothing", async () => {
@@ -334,7 +355,9 @@ describe("event catalog", () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       for (const path of ["cancel", "ship-badly"])
-        expect((await call(`/api/orders/order/o1/${path}`, {})).status).toBe(500);
+        expect((await call(`/api/orders/order/o1/${path}`, {})).status).toBe(
+          500,
+        );
     } finally {
       log.mockRestore();
     }

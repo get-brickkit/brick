@@ -69,8 +69,8 @@ Work through the app in this order. Each step has a before and after below.
 5. Move each service's `deps` into Effect services, and give `brick({ layer })` the layer that builds them.
 6. Rewrite `context` and `identity` to return Effects. Note that `identity` now sets `ctx.user`.
 7. Rewrite each action: `async` becomes `Effect.gen`, `throw error.X()` becomes `return yield* error.X()`, and `await` of a query becomes `yield*`.
-8. Replace `resource(...).use(crud(...))` with `crud(service, { name, table, ... })`.
-9. Rewrite listeners, schedules and event emits. Emit the CRUD events yourself, because Effect's `crud` does not.
+8. Replace `resource(...).use(crud(...))` with `crud(service, { name, table, ... })`. Rewrite record actions and commands with `resource.action` and `resource.command`.
+9. Rewrite listeners, schedules and event emits.
 10. Rewrite webhooks, rate limits, audit and sensitive fields.
 11. Rewrite sockets, tools and plugins.
 12. Replace the CLI commands you used (`brick dev`, `brick db`, `brick gen client`) with a server file and `drizzle-kit`.
@@ -699,14 +699,77 @@ export const order = crud(ordersService, {
 
 In-process, the returned actions run as Effects: `yield* order.list.run({ limit: 10 })`. A hook that fails rolls the write back, and `afterCommit` failures are logged.
 
-The Effect `crud` is checked against core's by a parity test that sends the same requests to both and compares the responses. These parts of CRUD are not moved yet:
+The Effect `crud` is checked against core's by a parity test that sends the same requests to both and compares the responses. The rest of core's CRUD is here too:
 
-- **No CRUD events.** A write does not record `order.create`, `order.update` or `order.delete`. See [Events](#events-listeners-and-the-outbox) for a workaround.
-- **No `routes` option.** You cannot move a CRUD route or switch one off while keeping the action.
-- **No `events: false`**, since there are no events to turn off.
-- **Audit differs.** See [Audit](#sensitive-fields-and-audit).
+- **CRUD events.** A create, update or delete records `order.create`, `order.update` or `order.delete` in the write's own transaction, with the payloads core records (`{ id, row }`, and `{ id, before, after }` for an update, with the readable fields only). Nothing is recorded unless the database has an `outboxTable()` and a listener wants the event, and `events: false` switches it off for the resource. A bulk call records one event per item, in its one transaction. `crudEventName`, `crudEventSource` and `isCrudEvent` name them.
+- **`routes`.** Move a route or switch it off by operation name: `routes: { list: { path: "/search" }, bulkDelete: false }`, or `routes: false` for all. A switched-off route keeps its action, which you can still `run`. A route may also take `scope: "service"` or `"app"`. A key that names no operation is refused.
+- **Audit.** A write records its audit row inside the write's transaction, with its `recordId`: a create records the new row's id, and each item of a bulk call records its own row, named after the single operation (`order.create`).
+- **Sensitive fields.** A field whose schema holds a `Sensitive` value cannot have `read`, `filter` or `sort`, and a derived field cannot be `Sensitive`. The error names the field, the resource and the service. `hasSensitive(schema)` tells whether a schema holds one.
 - **`crud(service, { name, ... })` replaces `resource.use(crud())`.** `crud` uses the resource of that `name`, declaring it with `service.resource` if you have not. It runs the hooks that plugins installed on that resource and on the service, after its own `hooks`.
-- **No `resource.action` or `resource.command`.** See [the gaps](#not-at-parity-yet).
+
+### Resources, record actions and commands
+
+`service.resource({ name, table, id?, children? })` declares a resource as before, and `defineResource(service, config)` is what it calls. A resource now has `action` and `command` too, both registered as `<resource>.<name>`. An action mounts at `/api/<service>/<resource>/<name>`, and a record action at `/api/<service>/<resource>/:id/<name>`.
+
+A record action (`record: true`) puts `id` in its input, loads the row through its own `access` (`"public"`, or a `scope` that returns an Effect of a SQL condition), and answers 404 for a row that is missing or hidden. `crud`'s `access` never applies to it. Without `access`, `brick()` refuses the app. `loadRecord(resource, { id, ctx, access })` does the same load for your own code, and `idSchema(column)` is the schema of a resource's id.
+
+A command is a record action whose body is the pure function `decide(row, input, { error })`. Brick loads the row (and the child rows it asks for) in a transaction, runs `decide`, applies the `set`, `children` and `emit` it returns, records the events in the same transaction, writes the audit row, and commits. A rejection returned from `decide` (`error.NOT_PAID()`) writes nothing. `command.decide(row, input)` runs the rules alone, for a unit test.
+
+<Tabs items={["Before", "After"]}>
+  <Tab value="Before">
+
+```ts title="src/resources/order.ts"
+import { eq, t } from "@brickkit/core";
+import { orders } from "../schema";
+import { ordersService } from "../services/orders";
+
+const order = ordersService.resource({ name: "order", table: orders });
+
+export const ship = order.command("ship", {
+  input: t.Object({ trackingId: t.String() }),
+  errors: { NOT_PAID: { status: 409, message: "Only paid orders can ship" } },
+  access: { scope: ({ ctx }) => eq(orders.owner, ctx.user as string) },
+  decide: (row, input, { error }) =>
+    row.status !== "paid"
+      ? error.NOT_PAID()
+      : {
+          set: { status: "shipped" },
+          emit: { shipped: { id: row.id, trackingId: input.trackingId } },
+        },
+});
+```
+
+  </Tab>
+  <Tab value="After">
+
+```ts title="src/resources/order.ts"
+import { eq } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import { orders } from "../schema";
+import { ordersService } from "../services/orders";
+
+const order = ordersService.resource({ name: "order", table: orders });
+
+export const ship = order.command("ship", {
+  input: Schema.Struct({ trackingId: Schema.String }),
+  errors: { NOT_PAID: { status: 409, message: "Only paid orders can ship" } },
+  access: { scope: ({ ctx }) => Effect.succeed(eq(orders.owner, ctx.user.id)) },
+  decide: (row, input, { error }) =>
+    row.status !== "paid"
+      ? error.NOT_PAID()
+      : {
+          set: { status: "shipped" },
+          emit: { shipped: { id: row.id, trackingId: input.trackingId } },
+        },
+});
+```
+
+  </Tab>
+</Tabs>
+
+`decide` stays synchronous and returns the rejection, so it needs no Effect. `emit` takes the names of the service's event catalog (`defineService("orders", { events })`), and every payload is checked before anything is written. A resource's `children` (`{ items: { table, parent } }`), `load: { children: ["items"] }` and the `insert`, `update` and `delete` of a child table work as in core, and change only the rows of this parent. `output` cuts the reply down to its fields, and without it the reply is `{ id }`. A command over the audit table is refused.
+
+A resource action takes the same options as a service action (`input`, `output`, `errors`, `authorize`, `rateLimit`, `reveal`, `audit`, `method`, `path`), and `execute` receives the loaded `row` of a record action. The name of an action cannot be one of `crud`'s route segments (`count`, `find-one`, `query`, the bulk ones) or one of its action names, in either order of declaration.
 
 ### Events, listeners and the outbox
 
@@ -714,10 +777,10 @@ The outbox table and the way delivery works are the same: an event is recorded i
 
 What changes:
 
-- **The catalog.** `defineService(name, { events })` is gone. `defineEvents(service, schemas)` returns the typed event refs. Listeners and `emitEvent` take them.
+- **The catalog.** `defineService(name, { events })` takes a Schema per event, as it took a TypeBox schema, and `service.events.shipped` is the typed ref. With a catalog, the service records only the events declared in it, besides the CRUD events of its resources, and checks their payloads. `defineEvents(service, schemas)` still makes refs for events that no service owns. Listeners and `emitEvent` take both.
 - **Listeners return Effects** and may use the app's layer.
 - **`emitEvent` and `runInTransaction` are Effects.**
-- **No `workflow` listeners.** A listener has `run` only. Start an `effect/workflow` workflow from `run`, see [Workflows](#workflows).
+- **`workflow: true` listeners.** `run` can be a durable workflow on the app's `workflowEngine`. See [Workflows](#workflows).
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -804,30 +867,23 @@ export const refundOrder = ordersService.action({
 
 A service records events when its database holds an `outboxTable()`. Drive delivery by hand in a test with `app.events.drain()`, and read counts with `app.events.counts()`.
 
-**Workaround for CRUD events.** The generated `order.create` event is not recorded, so a listener on it never runs. Emit the event yourself from a hook, and choose the payload, so that a column with no `read` permission does not reach the outbox:
+**CRUD events.** A listener of `order.create`, `order.update` or `order.delete` runs for the writes `crud` makes, with the payload described under [CRUD](#crud) and `source` set to `<service>.<resource>`:
 
-```ts title="src/crud/order-events.ts"
-import { crud, emitEvent } from "@brickkit/effect";
+```ts title="src/events.ts"
+import { defineListener, type CrudEventPayload } from "@brickkit/effect";
 import { Effect } from "effect";
-import { orders } from "../schema";
-import { ordersService } from "../services/orders";
 
-export const orderWithEvents = crud(ordersService, {
-  name: "orderWithEvents",
-  table: orders,
-  access: "public",
-  fields: { id: { read: true }, status: { read: true } },
-  hooks: {
-    afterCreate: ({ row, ctx }) =>
-      emitEvent(ctx, "order.create", { id: row.id, row: { id: row.id } }),
-    afterUpdate: ({ id, ctx }) => emitEvent(ctx, "order.update", { id }),
-  },
+export const welcome = defineListener<CrudEventPayload<{ email: string }>>({
+  name: "welcome",
+  on: "customer.create",
+  run: ({ payload }) =>
+    Effect.log(`welcome ${"row" in payload ? payload.row.email : ""}`),
 });
 ```
 
 ### Schedules
 
-`defineSchedule` takes the same options: `name`, `cron` and `timeZone` or `every`, `catchUp`, `maxAttempts`, `backoff`, `jitter`, `enabled`. The state lives in the same `scheduleTable()`. `run` returns an Effect, and reaches the database with `database.Database`. There is no `workflow` schedule.
+`defineSchedule` takes the same options: `name`, `cron` and `timeZone` or `every`, `catchUp`, `maxAttempts`, `backoff`, `jitter`, `enabled`. The state lives in the same `scheduleTable()`. `run` returns an Effect, and reaches the database with `database.Database`. With `workflow: true`, `run` is a durable workflow: see [Workflows](#workflows).
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -1144,7 +1200,7 @@ export const cancelOrder = ordersService.action({
   </Tab>
 </Tabs>
 
-As in core, a CRUD write records a row with its `resource`, and `update` and `delete` with their `recordId`, and CRUD reads record nothing. Unlike core, the row is written after the call, not inside the write's transaction, and a `create` or bulk write has no `recordId`: record those from `hooks`, with `recordAudit(ctx, { resource, recordId }, { tx })`. Like core, `crud` refuses write operations on the audit table.
+As in core, a CRUD write records a row with its `resource` and its `recordId`, inside the write's own transaction, so the write and its row commit or roll back together. A create records the new row's id, and each item of a bulk write has its row. CRUD reads record nothing. A command records its row the same way. Like core, `crud` refuses write operations on the audit table.
 
 ### Sockets
 
@@ -1214,11 +1270,10 @@ export const announce = (text: string) =>
 
 `emit(rooms, event, payload, { after: tx })` still sends after a transaction commits, now with the `tx` of `runInTransaction`. Rooms, `join`, `maxRooms`, `replay`, `errors`, `allowedOrigins` and the `open` and `close` handlers are unchanged.
 
-To reach other processes, pass `sockets: { broker }` to `brick`. There is no Redis broker in `@brickkit/effect` yet. The `SocketBroker` interface is the same as core's, so a broker written for core fits, and so does core's own `redisBroker`, if you keep `@brickkit/core` installed for that one import:
+To reach other processes, pass `sockets: { broker }` to `brick`. `redisBroker({ url })` fans emits and kicks out through Redis pub/sub, one channel per room, with Bun's built-in Redis client and two connections (one to publish, one to subscribe). It reconnects with backoff, subscribes again to the rooms it holds, and keeps a Redis stream per room for `replay`. The `SocketBroker` interface is the same as core's, so a broker written for core fits too:
 
 ```ts title="src/sockets/broker.ts"
-import { redisBroker } from "@brickkit/core";
-import { brick } from "@brickkit/effect";
+import { brick, redisBroker } from "@brickkit/effect";
 import { chat } from "./chat";
 
 export default brick({
@@ -1307,11 +1362,10 @@ An `app` scope route is mounted under the prefix, so the endpoint is `POST /api/
 
 ### Plugins
 
-`definePlugin` has the same manifest (`name`, `brick`, `requires`, `options`, `deps`, `tables`) and the same parts (`service`, `resource`, `app`). What changes:
+`definePlugin` has the same manifest (`name`, `brick`, `requires`, `options`, `secrets`, `deps`, `tables`, `events`, `dashboard`) and the same parts (`service`, `resource`, `app`). What changes:
 
-- **`options` is a Schema.**
+- **`options` is a Schema, and so is the payload of each of its `events`.** The events join the host service's catalog as `<service>.<plugin>.<event>`, and the setup receives them as `events`. `secrets` (from `defineSecret`) reach the setup and the lifecycle as `secrets`, and `dashboard` names a dashboard extension module, resolved next to the file that calls `definePlugin`, and listed in `app.definition.plugins`.
 - **Setup parts must be synchronous.** Lifecycle handlers (`on("start")`) and middleware return Effects.
-- **No `events`, `secrets` or `dashboard` in the manifest.**
 - **`brick` is checked against `@brickkit/effect`'s version.**
 - **`requires: ["@brickkit/crud"]` has no meaning**, since `crud` is not a plugin. Drop it.
 - **Host hooks run through `crud`** (see [CRUD](#crud)).
@@ -1467,7 +1521,28 @@ export const fulfil = defineListener({
 
 The listener starts the run and returns. `idempotencyKey` makes a redelivered event start one run. An activity that finished does not run again after a restart.
 
-A `DurableClock.sleep` of 60 seconds or less runs in memory by default, so a restart sleeps it again from the start. Pass `inMemoryThreshold: 0` to make a short clock durable.
+**`workflow: true`.** For the common case, skip the definition: give the listener (or schedule) `workflow: true`, and its `run` is the workflow. Brick registers it on the app's `WorkflowEngine` (put `workflowEngine(database)` in `brick({ layer })`, as above) and starts one run for each delivery, named after the delivery id, so a delivery that is tried again starts no second run. The delivery counts as done once its run has started. `run` receives the delivery without `attempt`, may use `Activity`, `DurableClock` and `DurableDeferred`, and a restart resumes it where it stopped. The workflow retries its own steps, so a failure of `run` is logged and does not retry the delivery. A schedule with `workflow: true` does the same for each due time, named after its run key.
+
+```ts title="src/workflows/fulfil-order.ts"
+import { Activity, defineListener } from "@brickkit/effect";
+import { Effect, Schema } from "effect";
+
+export const fulfil = defineListener({
+  name: "fulfil-order",
+  on: "orders.placed",
+  workflow: true,
+  run: ({ payload }) =>
+    Activity.make({
+      name: "book-carrier",
+      success: Schema.String,
+      execute: Effect.succeed(`trk_${payload.id}`),
+    }).pipe(Effect.asVoid),
+});
+```
+
+Without a `WorkflowEngine` in the layer, the app's events fail to start and say so. There is no `events.world` and no bundle to build.
+
+A `DurableClock.sleep` of 60 seconds or less runs in memory, but its wake time is saved with the run, so after a restart it sleeps only what was left. A longer clock is saved by the engine as before.
 
 ### Running the app
 
@@ -1651,26 +1726,21 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Resources and CRUD**
 
-- **No `resource.action` and no `resource.command`**, so no record actions with `access`, no commands, and no `loadRecord`. Write these as service actions.
-- **No CRUD events.** A write records no `<resource>.create`, `.update` or `.delete` event, and the service event catalog has no equivalent of the check that only declared events are recorded.
-- **No CRUD route moves.** There is no `routes` option on `crud`.
-- **Audit and CRUD.** A CRUD write records its audit row after the call, not inside the write's transaction, and a `create` or bulk write has no `recordId`.
 - **`resource.use(crud())` does not exist.** `crud` is a function of the service, and runs the plugin hooks of the resource named by its `name`.
-- **Plugin manifests have no `events`, `secrets` or `dashboard`.**
+- **OpenAPI does not group a resource's routes** under `service · resource` tags, and does not mark them with `x-brick-resource`. The paths are the same.
+- **A plugin's `app` part has no `listeners(...)`**, since there is no `useDeps()` for the listener to read the plugin's deps with. Close over them instead.
 
 **Sockets, workflows and events**
 
-- **No Redis socket broker.** Use core's `redisBroker` (it fits the same interface), or write a `SocketBroker`.
-- **No `workflow` listeners or schedules, and no `world`.** Events and schedules run Effects. Start `effect/workflow` workflows from them.
-- **Short durable clocks restart.** `DurableClock.sleep` of 60 seconds or less runs in memory and starts again after a restart. Set `inMemoryThreshold: 0`.
-- **Workflows are not in the workflow inspector**, and `@brickkit/redis-world` and `@brickkit/bullmq-world` do not apply.
+- **Workflow listeners and schedules run on `workflowEngine`**, not on the Workflow SDK. There is no `world`, and `@brickkit/redis-world` and `@brickkit/bullmq-world` do not apply. A listener's `workflow` is `true`, not a `"use workflow"` function.
+- **Workflows are not in the workflow inspector.**
 
 **Database**
 
 - **PostgreSQL is untested.** The test suite runs on SQLite only. The Postgres paths (the outbox claim with `FOR UPDATE SKIP LOCKED`, the schedule clock, the audit and workflow tables, the `@effect/sql-pg` connection) have not been run by the package's tests. Try your own app against a staging database first.
 - **Connection options.** `defineDatabase` takes a URL or a file and nothing else (no `ssl`, no pool size, no `foreign_keys` pragma).
 - **Drizzle's driver quirks apply.** `drizzle-orm` documents columns its Effect drivers do not support, such as `macaddr` and `vector`, and a `timestamp` in `string` mode that loses microseconds.
-- **No `syncSchema`, `migrateDatabase`, `ensureResourceIndexes` or `ensureSQLiteFts`.**
+- **No `syncSchema`, `migrateDatabase` or `ensureSQLiteFts`.** `ensureResourceIndexes(db, table, options)` exists, and is an Effect.
 
 **Smaller differences**
 

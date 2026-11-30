@@ -3,15 +3,9 @@ import { getTableColumns, type Column, type Table } from "drizzle-orm";
 import type { AnySchema } from "../action";
 import { actionMeta, type PluginRouteBinding } from "../action-meta";
 import { inlineAuditOptions, isAuditTable } from "../audit";
-import { DuplicateNameError } from "../errors";
-import {
-  claimSegment,
-  copyControls,
-  validatePath,
-} from "../plugin";
+import { claimSegment, copyControls, validatePath } from "../plugin";
 import { getHostHooks } from "../plugin-hooks";
 import { hasSensitive } from "../sensitive";
-import { kebabCase } from "../routes";
 import type { Service } from "../service";
 import {
   SORTABLE_TYPES,
@@ -389,7 +383,9 @@ export function crud<
       output: outputs[operation],
       strict: true,
       // A query is not a change, so it leaves no audit row; a write names its resource and record.
-      audit: writes.has(operation) ? inlineAuditOptions({ resource: name }) : false,
+      audit: writes.has(operation)
+        ? inlineAuditOptions({ resource: name })
+        : false,
       // Rejects an over-nested `where` before decoding recurses into it.
       checkInput: (input: unknown) =>
         whereDepthExceeded(input)

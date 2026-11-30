@@ -147,12 +147,14 @@ export type {
   EventsOptions,
   ListenerFailure,
   RetryDecision,
+  WorkflowEvent,
 } from "./events/types";
 export type { CronExpression } from "./schedules/cron";
 export {
   type Schedule,
   type ScheduleConfig,
   type ScheduleRun,
+  type WorkflowScheduleRun,
   defineSchedule,
 } from "./schedules/schedule";
 export type { ScheduleState } from "./schedules/scheduler";

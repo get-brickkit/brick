@@ -124,8 +124,7 @@ const call = (
   path: string,
   user?: string,
   body?: unknown,
-) =>
-  json(app, method, path, body, user ? { "x-user": user } : {});
+) => json(app, method, path, body, user ? { "x-user": user } : {});
 
 test("service, CRUD and resource actions follow the owner tree in kebab-case", () => {
   const { service, app } = fixture();
@@ -149,9 +148,15 @@ test("service, CRUD and resource actions follow the owner tree in kebab-case", (
 
 test("a record action loads its row through its own access and answers 404 for hidden rows", async () => {
   const { app } = fixture();
-  const ok = await call(app, "POST", "/api/order-billing/order/1/archive", "ada", {
-    reason: "done",
-  });
+  const ok = await call(
+    app,
+    "POST",
+    "/api/order-billing/order/1/archive",
+    "ada",
+    {
+      reason: "done",
+    },
+  );
   expect(ok.status).toBe(200);
   // The row holds every column, including ones crud hides from reads.
   expect(await ok.json()).toEqual({ id: 1, reason: "done", secret: "s1" });
@@ -200,7 +205,13 @@ test("a record action loads its row through its own access and answers 404 for h
     { csv: "a\nb" },
   );
   expect(await imported.json()).toEqual({ imported: 2 });
-  const listed = await call(app, "POST", "/api/order-billing/order/query", "ada", {});
+  const listed = await call(
+    app,
+    "POST",
+    "/api/order-billing/order/query",
+    "ada",
+    {},
+  );
   expect((await listed.json()).items).toEqual([{ id: 1, status: "archived" }]);
 });
 
@@ -211,7 +222,9 @@ test("a record action runs in-process with the id in its input", async () => {
   });
   const run = (id: number, name: string) =>
     Effect.runPromise(
-      archive.run({ id, reason: "r" }, as(name)).pipe(Effect.provide(layer)) as Effect.Effect<unknown, never>,
+      archive
+        .run({ id, reason: "r" }, as(name))
+        .pipe(Effect.provide(layer)) as Effect.Effect<unknown, never>,
     );
   expect(await run(1, "ada")).toEqual({ id: 1, reason: "r", secret: "s1" });
   await expect(run(2, "ada")).rejects.toMatchObject({ code: "NOT_FOUND" });
@@ -225,9 +238,9 @@ test("a record action needs its own access, with or without crud", async () => {
     record: true,
     execute: ({ row }: any) => Effect.succeed(row),
   });
-  expect(() => brick({ services: [bare], layer: migrate, docs: false })).toThrow(
-    /needs `access`/,
-  );
+  expect(() =>
+    brick({ services: [bare], layer: migrate, docs: false }),
+  ).toThrow(/needs `access`/);
 
   const withCrud = defineService("withCrud", { database: handle });
   crud(withCrud, {
@@ -257,8 +270,12 @@ test("a record action needs its own access, with or without crud", async () => {
     execute: ({ row }: any) => Effect.succeed({ status: row.status }),
   });
   const app = track(brick({ services: [scoped], layer: migrate, docs: false }));
-  expect((await call(app, "GET", "/api/scoped/order/1/ship", "ada")).status).toBe(200);
-  expect((await call(app, "GET", "/api/scoped/order/1/ship", "bob")).status).toBe(404);
+  expect(
+    (await call(app, "GET", "/api/scoped/order/1/ship", "ada")).status,
+  ).toBe(200);
+  expect(
+    (await call(app, "GET", "/api/scoped/order/1/ship", "bob")).status,
+  ).toBe(404);
 });
 
 test("crud's access does not affect how a record action loads its row", async () => {
@@ -312,11 +329,17 @@ test("rejects a bad action name, access on a plain action, a path without :id, a
   expect(() => order.action({ name: "a.b", execute })).toThrow(
     "Invalid resource action name 'a.b'",
   );
-  expect(() => order.action({ name: "plain", access: "public", execute })).toThrow(
-    /Only record actions take `access`/,
-  );
   expect(() =>
-    order.action({ name: "wrongPath", record: true, path: "/x", access: "public", execute }),
+    order.action({ name: "plain", access: "public", execute }),
+  ).toThrow(/Only record actions take `access`/);
+  expect(() =>
+    order.action({
+      name: "wrongPath",
+      record: true,
+      path: "/x",
+      access: "public",
+      execute,
+    }),
   ).toThrow("needs ':id' in its path");
   expect(() =>
     order.action({
@@ -341,7 +364,9 @@ test("OpenAPI groups resource routes under their paths, and the architecture lis
   );
   const services = await (await call(app, "GET", "/_brick/services")).json();
   const [listed] = services.services;
-  const archive = listed.actions.find((action: any) => action.name === "order.archive");
+  const archive = listed.actions.find(
+    (action: any) => action.name === "order.archive",
+  );
   expect(archive).toMatchObject({
     method: "POST",
     path: "/api/order-billing/order/:id/archive",
@@ -361,7 +386,9 @@ test("a record action finds a row whose id column holds dates, and refuses a dat
     output: Schema.Struct({ name: Schema.String }),
     execute: ({ row }: any) => Effect.succeed({ name: row.name }),
   });
-  const app = track(brick({ services: [service], layer: migrate, docs: false }));
+  const app = track(
+    brick({ services: [service], layer: migrate, docs: false }),
+  );
   const at = new Date(1767225600000).toISOString();
   const response = await call(
     app,
@@ -381,13 +408,19 @@ test("loadRecord loads through access, and says so when there is none", async ()
   const order: any = service.resource({ name: "order", table: orders });
   const run = <A>(effect: Effect.Effect<A, unknown, any>) =>
     Effect.runPromise(
-      effect.pipe(Effect.provide(Layer.merge(handle.layer, migrate))) as Effect.Effect<A>,
+      effect.pipe(
+        Effect.provide(Layer.merge(handle.layer, migrate)),
+      ) as Effect.Effect<A>,
     );
   const through = (id: unknown, access: any, owner = "ada") =>
     run(
       Effect.gen(function* () {
         const db: any = yield* handle.Database;
-        return yield* loadRecord(order, { id, ctx: { db, user: owner }, access });
+        return yield* loadRecord(order, {
+          id,
+          ctx: { db, user: owner },
+          access,
+        });
       }),
     );
   expect(await through(1, "public")).toMatchObject({ owner: "ada" });

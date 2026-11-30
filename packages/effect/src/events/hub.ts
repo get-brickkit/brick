@@ -15,6 +15,11 @@ import {
 } from "./dispatcher";
 import { newEventId } from "./id";
 import { traceScheduleRun } from "../telemetry";
+import {
+  listenerWorkflow,
+  scheduleWorkflow,
+  type WorkflowStarter,
+} from "./workflow";
 import { validateListener } from "./listener";
 import {
   isOutboxTable,
@@ -110,14 +115,14 @@ export async function stopAllEvents(): Promise<void> {
  * definition, which is sent to the dev dashboard, so it holds no functions.
  */
 export interface EventsDefinition {
-  listeners: { name: string; on: string[]; kind: "handler" }[];
+  listeners: { name: string; on: string[]; kind: "handler" | "workflow" }[];
   dispatch: boolean;
   /** Names of the services whose writes record events. */
   recorders: string[];
   /** The app's schedules; absent when it has none. */
   schedules?: {
     name: string;
-    kind: "handler";
+    kind: "handler" | "workflow";
     cron?: string;
     timeZone?: string;
     every?: number;
@@ -263,6 +268,20 @@ export function createEvents(
       const scope = yield* Effect.scope;
       let context = yield* Effect.context<any>();
       const deliverables = new Map<string, Deliverable>();
+      // The durable runs of workflow listeners and schedules, on the app's workflow engine.
+      const starters = new Map<string, WorkflowStarter<any>>();
+      for (const listener of byName.values())
+        if (listener.workflow)
+          starters.set(
+            `listener:${listener.name}`,
+            yield* listenerWorkflow(listener, () => context),
+          );
+      for (const schedule of schedules)
+        if (schedule.workflow)
+          starters.set(
+            `schedule:${schedule.name}`,
+            yield* scheduleWorkflow(schedule, () => context),
+          );
       const deliverable = (name: string) => {
         const listener = byName.get(name);
         if (!listener) return undefined;
@@ -273,10 +292,13 @@ export function createEvents(
             ...(errors ? { errors } : {}),
             ...(retry ? { retry } : {}),
             ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-            run: (delivery) =>
-              Effect.suspend(() => run(delivery)).pipe(
-                Effect.provideContext(context),
-              ),
+            run: listener.workflow
+              ? ({ attempt: _attempt, ...event }) =>
+                  starters.get(`listener:${name}`)!.start(event)
+              : (delivery) =>
+                  Effect.suspend(() => run(delivery)).pipe(
+                    Effect.provideContext(context),
+                  ),
           };
           deliverables.set(name, found);
         }
@@ -312,9 +334,16 @@ export function createEvents(
           table: scheduleSource.table,
           schedules,
           runner: (schedule, run) => {
-            const ran = Effect.suspend(() => schedule.run(run)).pipe(
-              Effect.provideContext(context),
-            );
+            const ran = schedule.workflow
+              ? Effect.suspend(() => {
+                  const { attempt: _attempt, ...started } = run;
+                  return starters
+                    .get(`schedule:${schedule.name}`)!
+                    .start(started);
+                })
+              : Effect.suspend(() => schedule.run(run)).pipe(
+                  Effect.provideContext(context),
+                );
             return telemetry ? traceScheduleRun(run, ran) : ran;
           },
           options: {
@@ -466,7 +495,7 @@ export function createEvents(
     listeners: [...byName.values()].map((listener) => ({
       name: listener.name,
       on: [...listener.on],
-      kind: "handler" as const,
+      kind: listener.workflow ? ("workflow" as const) : ("handler" as const),
     })),
     dispatch: dispatch !== false,
     recorders: [...recorderNames],
@@ -474,7 +503,9 @@ export function createEvents(
       ? {
           schedules: schedules.map((schedule) => ({
             name: schedule.name,
-            kind: "handler" as const,
+            kind: schedule.workflow
+              ? ("workflow" as const)
+              : ("handler" as const),
             ...(schedule.cron
               ? { cron: schedule.cron.source, timeZone: schedule.timeZone }
               : { every: schedule.every }),

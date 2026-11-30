@@ -17,7 +17,12 @@ import {
   type HttpMethod,
 } from "./action";
 import { actionMeta } from "./action-meta";
-import { inlineAuditOptions, isAuditTable, isInlineAudit, recordInline } from "./audit";
+import {
+  inlineAuditOptions,
+  isAuditTable,
+  isInlineAudit,
+  recordInline,
+} from "./audit";
 import type { AuditOptions } from "./audit";
 import { encodePayload, type EventRef } from "./events/catalog";
 import { crudEventSource } from "./events/catalog";
@@ -84,9 +89,7 @@ type InsertOf<T> = T extends { $inferInsert: infer S } ? S : any;
 export type ResourceActionAccess<TCtx = any> =
   | "public"
   | {
-      scope: (args: {
-        ctx: TCtx;
-      }) => Effect.Effect<SQL | undefined, any, any>;
+      scope: (args: { ctx: TCtx }) => Effect.Effect<SQL | undefined, any, any>;
     };
 
 /** A record action's input: its own fields and the `id` from the path. */
@@ -182,7 +185,11 @@ export type CommandChildren<TOptions> = TOptions extends {
   : {};
 
 /** The row `decide` receives: the resource's row with the children it loads. */
-export type CommandRow<TTable, TOptions, TLoaded extends string> = RowOf<TTable> & {
+export type CommandRow<
+  TTable,
+  TOptions,
+  TLoaded extends string,
+> = RowOf<TTable> & {
   [K in TLoaded & keyof CommandChildren<TOptions>]: RowOf<
     CommandChildren<TOptions>[K]
   >[];
@@ -660,7 +667,8 @@ function defineCommand(
               .where(eq(child.parent, id));
 
           const decision = decide(row, input);
-          if (decision instanceof BrickError) return yield* Effect.fail(decision);
+          if (decision instanceof BrickError)
+            return yield* Effect.fail(decision);
           const { set, children, emit } = (decision ?? {}) as {
             set?: Record<string, unknown>;
             children?: Record<
@@ -678,7 +686,9 @@ function defineCommand(
           const emits: (readonly [string, unknown])[] = [];
           for (const [key, payload] of Object.entries(emit ?? {})) {
             if (payload === undefined) continue;
-            const ref = Object.hasOwn(declared, key) ? declared[key] : undefined;
+            const ref = Object.hasOwn(declared, key)
+              ? declared[key]
+              : undefined;
             if (!ref)
               return yield* Effect.die(
                 new Error(
@@ -695,7 +705,10 @@ function defineCommand(
             );
 
           if (set && Object.keys(set).length)
-            yield* tx.update(resource.table).set(set).where(eq(resource.id, id));
+            yield* tx
+              .update(resource.table)
+              .set(set)
+              .where(eq(resource.id, id));
           for (const [childName, changes] of Object.entries(children ?? {})) {
             if (!changes) continue;
             const child = childInfo(resource, childName, where);
@@ -753,7 +766,7 @@ function defineCommand(
             });
           return reply;
         });
-      return yield* (hub?.records(db)
+      return yield* hub?.records(db)
         ? hub.transaction(
             db,
             {
@@ -762,7 +775,7 @@ function defineCommand(
             },
             body,
           )
-        : runInTransaction(db, (tx) => body(tx)));
+        : runInTransaction(db, (tx) => body(tx));
     });
 
   const action = defineResourceAction(

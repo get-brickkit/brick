@@ -232,6 +232,19 @@ export function generateOpenApiSpec({
     (paths[toOpenApiPath(route.path)] ??= {})[method] = operation;
   }
 
+  // The declared events, by name, with their payload schemas.
+  const events = Object.fromEntries(
+    services.flatMap((service) =>
+      Object.values(service.events).map((ref) => [
+        ref.name,
+        {
+          service: service.name,
+          payload: toJson(ref.schema),
+          ...(ref.plugin ? { "x-brick-plugin": ref.plugin } : {}),
+        },
+      ]),
+    ),
+  );
   const spec = {
     openapi: "3.1.0",
     info: { title, version, description },
@@ -240,6 +253,7 @@ export function generateOpenApiSpec({
       name: service.name,
       description: `Actions exposed by '${service.name}' service`,
     })),
+    ...(Object.keys(events).length && { "x-brick-events": events }),
     components: {
       schemas,
       ...(authorizes && {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
@@ -105,9 +105,13 @@ function fixture(options: FixtureOptions = {}) {
     runtime.runPromise(effect as Effect.Effect<A, E, never>);
   const hub = events?.bind(runtime);
   const rows = (): Promise<any[]> =>
-    run(Effect.flatMap(database.Database, (db: any) => db.select().from(outbox)));
+    run(
+      Effect.flatMap(database.Database, (db: any) => db.select().from(outbox)),
+    );
   const people_ = (): Promise<any[]> =>
-    run(Effect.flatMap(database.Database, (db: any) => db.select().from(people)));
+    run(
+      Effect.flatMap(database.Database, (db: any) => db.select().from(people)),
+    );
   return { service, resource, run, hub, seen, rows, people: people_, database };
 }
 
@@ -168,9 +172,14 @@ describe("sensitive fields", () => {
     const { resource, run, hub, seen, rows } = fixture({
       crud: { fields: fields({ create: true, update: true }) },
     });
-    const created = await run(resource.create.run({ name: "Ada", secret: SECRET }));
+    const created = await run(
+      resource.create.run({ name: "Ada", secret: SECRET }),
+    );
     expect(created).toEqual({ id: 1, name: "Ada" });
-    expect(await run(resource.get.run({ id: 1 }))).toEqual({ id: 1, name: "Ada" });
+    expect(await run(resource.get.run({ id: 1 }))).toEqual({
+      id: 1,
+      name: "Ada",
+    });
     expect(JSON.stringify(await rows())).not.toContain(SECRET);
     await hub!.drain();
     expect(seen[0]!.payload).toEqual({ id: 1, row: { id: 1, name: "Ada" } });
@@ -182,7 +191,12 @@ describe("generated writes emit events", () => {
     const { resource, run, hub, seen, rows } = fixture();
     const created = await run(
       resource.create.run(
-        { name: "Ada", email: "ada@example.com", owner: "u1", secret: "hunter2" },
+        {
+          name: "Ada",
+          email: "ada@example.com",
+          owner: "u1",
+          secret: "hunter2",
+        },
         { traceId: "tr_create" },
       ),
     );
@@ -260,7 +274,9 @@ describe("generated writes emit events", () => {
     await hub!.drain();
     seen.length = 0;
 
-    expect(await run(resource.delete.run({ id: 1 }))).toEqual({ success: true });
+    expect(await run(resource.delete.run({ id: 1 }))).toEqual({
+      success: true,
+    });
     await hub!.drain();
 
     expect(seen).toHaveLength(1);
@@ -272,10 +288,21 @@ describe("generated writes emit events", () => {
   });
 
   it("records one event per item of a bulk write, in the bulk call's transaction", async () => {
-    const { resource, run, hub, seen, rows, people: all } = fixture({
-      crud: { operations: { bulkCreate: true, bulkUpdate: true, bulkDelete: true } },
+    const {
+      resource,
+      run,
+      hub,
+      seen,
+      rows,
+      people: all,
+    } = fixture({
+      crud: {
+        operations: { bulkCreate: true, bulkUpdate: true, bulkDelete: true },
+      },
     });
-    await run(resource.bulkCreate.run({ items: [{ name: "a" }, { name: "b" }] }));
+    await run(
+      resource.bulkCreate.run({ items: [{ name: "a" }, { name: "b" }] }),
+    );
     await run(
       resource.bulkUpdate.run({
         items: [{ id: 1, data: { name: "a2" } }],
@@ -290,7 +317,9 @@ describe("generated writes emit events", () => {
     ]);
     // A bulk call that fails on a later item keeps no event of the earlier ones.
     await expect(
-      run(resource.bulkCreate.run({ items: [{ name: "fresh" }, { name: "a2" }] })),
+      run(
+        resource.bulkCreate.run({ items: [{ name: "fresh" }, { name: "a2" }] }),
+      ),
     ).rejects.toMatchObject({ code: "CONFLICT" });
     expect(await rows()).toHaveLength(4);
     expect(await all()).toHaveLength(1);
@@ -308,7 +337,9 @@ describe("what does not emit", () => {
     await run(resource.list.run({}));
     await run(resource.findOne.run({}));
     await run(resource.count.run({}));
-    await run(resource.exists.run({ where: { field: "id", op: "eq", value: 1 } }));
+    await run(
+      resource.exists.run({ where: { field: "id", op: "eq", value: 1 } }),
+    );
     expect(await rows()).toHaveLength(before);
   });
 
@@ -317,7 +348,9 @@ describe("what does not emit", () => {
     await run(resource.create.run({ name: "Ada" }));
     expect(await rows()).toHaveLength(1);
 
-    await expect(run(resource.create.run({ name: "Ada" }))).rejects.toMatchObject({
+    await expect(
+      run(resource.create.run({ name: "Ada" })),
+    ).rejects.toMatchObject({
       code: "CONFLICT",
     });
     expect(await rows()).toHaveLength(1);
@@ -325,12 +358,22 @@ describe("what does not emit", () => {
   });
 
   it("a hook that refuses the write records no event", async () => {
-    const { resource, run, rows, people: all } = fixture({
+    const {
+      resource,
+      run,
+      rows,
+      people: all,
+    } = fixture({
       crud: {
         hooks: { beforeCreate: () => Effect.die(new Error("not today")) },
       },
     });
-    await expect(run(resource.create.run({ name: "Ada" }))).rejects.toThrow();
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(run(resource.create.run({ name: "Ada" }))).rejects.toThrow();
+    } finally {
+      log.mockRestore();
+    }
     expect(await all()).toHaveLength(0);
     expect(await rows()).toHaveLength(0);
   });
@@ -347,7 +390,12 @@ describe("what does not emit", () => {
   });
 
   it("nothing is recorded for an event no listener wants", async () => {
-    const { resource, run, rows, people: all } = fixture({ on: ["person.delete"] });
+    const {
+      resource,
+      run,
+      rows,
+      people: all,
+    } = fixture({ on: ["person.delete"] });
     await run(resource.create.run({ name: "Ada" }));
     await run(resource.update.run({ id: 1, data: { name: "Ada L" } }));
     expect(await all()).toHaveLength(1);
@@ -378,7 +426,9 @@ describe("an app without events", () => {
   });
 
   it("still writes when events are set but the database has no outbox table", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
     const { resource, run, people: all } = fixture({ outbox: false });
+    warn.mockRestore();
     await run(resource.create.run({ name: "Ada" }));
     await run(resource.update.run({ id: 1, data: { name: "Ada L" } }));
     expect(await all()).toHaveLength(1);
@@ -393,7 +443,9 @@ describe("with row scopes", () => {
           authorize: () => Effect.succeed(true),
           scope: ({ operation, ctx }: any) =>
             Effect.succeed(
-              operation === "create" ? undefined : eq(people.owner, ctx.user.id),
+              operation === "create"
+                ? undefined
+                : eq(people.owner, ctx.user.id),
             ),
         },
       },
@@ -425,7 +477,10 @@ describe("with row scopes", () => {
     await seed(made);
     await expect(
       made.run(
-        made.resource.update.run({ id: 1, data: { email: "hijacked" } }, as("u2")),
+        made.resource.update.run(
+          { id: 1, data: { email: "hijacked" } },
+          as("u2"),
+        ),
       ),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(
@@ -465,7 +520,9 @@ describe("sequences", () => {
     );
     expect(await all()).toHaveLength(25);
     expect(await rows()).toHaveLength(25);
-    expect(new Set((await rows()).map((row: any) => row.eventId)).size).toBe(25);
+    expect(new Set((await rows()).map((row: any) => row.eventId)).size).toBe(
+      25,
+    );
   });
 });
 
