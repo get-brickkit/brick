@@ -245,6 +245,39 @@ describe("commands", () => {
     expect(status("o1")).toBe("paid");
   });
 
+  it("answers with the row after a command changed its id", async () => {
+    const { status, call } = fixture((order) =>
+      order.command("rekey", {
+        access: "public",
+        output: Schema.Struct({ id: Schema.String, status: Schema.String }),
+        decide: () => ({ set: { id: "o9" } }),
+      }),
+    );
+    const response = await call("/api/orders/order/o1/rekey", {});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ id: "o9", status: "paid" });
+    expect(status("o9")).toBe("paid");
+  });
+
+  it("refuses to load a child named like a column of the resource", () => {
+    const boxes = sqliteTable("boxes", {
+      id: text("id").primaryKey(),
+      items: text("items").notNull(),
+    });
+    const box: any = defineService("boxes").resource({
+      name: "box",
+      table: boxes,
+      children: { items: { table: items, parent: items.orderId } },
+    });
+    expect(() =>
+      box.command("open", {
+        access: "public",
+        load: { children: ["items"] },
+        decide: () => ({}),
+      }),
+    ).toThrow("also a column of 'box'");
+  });
+
   it("loads the row through its access scope: a hidden row is 404", async () => {
     const { q, status, call } = fixture();
     const hidden = await call("/api/orders/order/o3/ship", { trackingId: "t" });

@@ -177,8 +177,10 @@ if (import.meta.main) {
     );
     await mkdir(outdir, { recursive: true });
     for (const name of OUTPUTS)
-      if (!(effect && name === "routes.js"))
-        await rename(join(staging, name), join(outdir, name));
+      if (effect && name === "routes.js")
+        // An earlier classic build may have left one.
+        await rm(join(outdir, name), { force: true });
+      else await rename(join(staging, name), join(outdir, name));
     // Only the bundle is ours: other files under .well-known stay.
     const bundle = join(outdir, WORKFLOW_BUNDLE.dir);
     await rm(bundle, { recursive: true, force: true });

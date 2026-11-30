@@ -410,9 +410,10 @@ export function defineService<
       const existing = typeof config.run === "function";
       const site = definitionSite();
       const action = existing ? config : createAction(service, config);
-      place(action, site);
+      // Bind first: an action another service holds must not leave its name claimed here.
       if (isStandalone(action))
         bindAction(action, service, isTool(action) ? "Tool" : "Action");
+      place(action, site);
       actions.set(config.name, action);
       touch();
       return existing ? service : action;

@@ -434,6 +434,9 @@ export interface ActionHost {
   ) => Effect.Effect<unknown, unknown, any>;
 }
 
+/** Drops a deferred action's cached stages, so the next call builds them again. */
+export const RESET_STAGES = Symbol.for("brickkit.effect.action.resetStages");
+
 /**
  * Makes the action. With `deferred`, its stages are built on the first call
  * instead of now, once a service has taken the action: those that depend on
@@ -477,5 +480,9 @@ export function createAction(
     run: (input?: unknown, ctx?: CallContext) => execute({ input, ctx }),
     execute,
   } as AnyAction;
+  // A deferred action that ran before a service took it built its stages without the service.
+  Object.defineProperty(action, RESET_STAGES, {
+    value: () => void (built = deferred ? undefined : built),
+  });
   return action;
 }

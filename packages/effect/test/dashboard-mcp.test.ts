@@ -184,4 +184,17 @@ describe("the app's MCP for the dashboard", () => {
       /'billing' and 'orders' both have a tool 'lookup'/,
     );
   });
+
+  it("refuses a late endpoint on the MCP route, which the app serves itself", async () => {
+    const app = setup();
+    expect(() =>
+      app.endpoint({
+        method: "POST",
+        path: DASHBOARD_MCP_ROUTE,
+        handler: () => Effect.succeed("mine"),
+      }),
+    ).toThrow(`'POST ${DASHBOARD_MCP_ROUTE}' is the dashboard's MCP endpoint`);
+    // The router still builds.
+    expect((await rpc(app, "tools/list", {}, reader)).status).toBe(200);
+  });
 });

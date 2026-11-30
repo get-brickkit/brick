@@ -457,6 +457,8 @@ describe("running an Effect app", () => {
   it("brick build bundles it, and the built server serves", async () => {
     const root = await project("effect-build");
     const outdir = join(root, "dist");
+    // Left by an earlier build of a classic app.
+    await Bun.write(join(outdir, "routes.js"), "export const stale = true;\n");
     const built = await runCli(["build", fixture, "--outdir", outdir], {
       cwd: root,
     });

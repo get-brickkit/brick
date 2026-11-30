@@ -181,8 +181,8 @@ export function workflowWorld(
 ): WorkflowWorld {
   const runOf = (key: string, value: string, prefix = "execution/") => {
     const rest = key.slice(prefix.length);
-    // A workflow's name has no slash, an execution id may.
-    const slash = rest.indexOf("/");
+    // An execution id is a hash, so it has no slash; a workflow's name may.
+    const slash = rest.lastIndexOf("/");
     return {
       name: rest.slice(0, slash),
       id: rest.slice(slash + 1),
@@ -285,8 +285,13 @@ export function workflowWorld(
   });
 
   const eventsOf = (runId: string, data: boolean) =>
+    Effect.flatMap(find(runId), (found) => eventsFrom(found, data));
+
+  const eventsFrom = (
+    { id: runId, name, row }: { id: string; name: string; row: Row },
+    data: boolean,
+  ) =>
     Effect.gen(function* () {
-      const { name, row } = yield* find(runId);
       const current = yield* toRun(name, runId, row, true);
       const events: Omit<WorldEvent, "eventId" | "runId">[] = [
         {
@@ -417,12 +422,12 @@ export function workflowWorld(
       listByCorrelationId: (options) =>
         run(
           Effect.gen(function* () {
-            const ids = options.runId
-              ? [options.runId]
-              : (yield* executions).map((item) => item.id);
+            const found = options.runId
+              ? [yield* find(options.runId)]
+              : yield* executions;
             const matching: WorldEvent[] = [];
-            for (const id of ids)
-              for (const event of yield* eventsOf(id, withData(options)))
+            for (const item of found)
+              for (const event of yield* eventsFrom(item, withData(options)))
                 if (event.correlationId === options.correlationId)
                   matching.push(event as WorldEvent);
             return paginate(matching, options);

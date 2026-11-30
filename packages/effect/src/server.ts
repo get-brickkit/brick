@@ -843,10 +843,12 @@ export function brick(options: BrickOptions = {}): BrickApp {
         );
       dashboardTools.set(tool.name, { tool, service: service.name });
     }
-  if (claimed.has(routeKey("POST", DASHBOARD_MCP_ROUTE)))
-    throw new DuplicateNameError(
+  const mcpKey = routeKey("POST", DASHBOARD_MCP_ROUTE);
+  const mcpRouteTaken = () =>
+    new DuplicateNameError(
       `Brick: 'POST ${DASHBOARD_MCP_ROUTE}' is the dashboard's MCP endpoint`,
     );
+  if (claimed.has(mcpKey)) throw mcpRouteTaken();
   const toolRegistry = createMcpRegistry({
     tools: [...dashboardTools.values()].map(({ tool }) => tool),
   });
@@ -1160,6 +1162,8 @@ export function brick(options: BrickOptions = {}): BrickApp {
       return documents;
     },
     endpoint(def) {
+      // Served by the app itself, and not in `claimed`: a second handler breaks the router.
+      if (routeKey(def.method, def.path) === mcpKey) throw mcpRouteTaken();
       if (def.database && !databases.has(def.database.layer))
         throw new Error(
           `Brick: the endpoint '${def.method} ${def.path}' names a database the app does not hold: give it to a service, or pass the endpoint in brick({ endpoints }).`,

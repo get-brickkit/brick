@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import {
   Activity,
   Workflow,
+  WorkflowEngine,
   brick,
   defineDatabase,
   workflowEngine,
@@ -174,6 +175,121 @@ describe("workflowWorld", () => {
       expect(await world.hooks.list()).toMatchObject({ data: [] });
       expect(await world.streams.list(good.runId)).toEqual([]);
     } finally {
+      await runtime.dispose();
+    }
+  });
+
+  /** One run of `workflow` (a single activity, `step`) per id, and the world over its state, with the rows it reads counted. */
+  async function seeded(workflow: typeof Order, ids: string[]) {
+    const database = defineDatabase({
+      tables: {},
+      sqlite: join(dir, `db-${++files}.sqlite`),
+    });
+    const engine = workflowEngine(database);
+    const runtime = ManagedRuntime.make(
+      Layer.mergeAll(
+        engine,
+        Layer.provide(
+          (workflow as any).toLayer((payload: { id: string }) =>
+            Activity.make({
+              name: "step",
+              success: Schema.String,
+              execute: Effect.succeed(payload.id),
+            }),
+          ) as Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>,
+          engine,
+        ),
+      ),
+    );
+    for (const id of ids)
+      await runtime.runPromise(workflow.execute({ id }) as Effect.Effect<any>);
+    const state = await runtime.runPromise(
+      Effect.gen(function* () {
+        return yield* WorkflowState;
+      }) as Effect.Effect<WorkflowState["Service"]>,
+    );
+    const read = { rows: 0 };
+    const counting: WorkflowState["Service"] = {
+      ...state,
+      list: (prefix) =>
+        Effect.tap(state.list(prefix), (rows) =>
+          Effect.sync(() => void (read.rows += rows.length)),
+        ),
+    };
+    return {
+      runtime,
+      read,
+      world: workflowWorld(counting, (effect) => runtime.runPromise(effect)),
+    };
+  }
+  const Step = Workflow.make("Order", {
+    payload: { id: Schema.String },
+    success: Schema.String,
+    idempotencyKey: ({ id }) => id,
+  }) as unknown as typeof Order;
+
+  it("reads the store in proportion to its runs when it lists events by correlation id", async () => {
+    const rowsRead = async (runs: number) => {
+      const { runtime, read, world } = await seeded(
+        Step,
+        Array.from({ length: runs }, (_, i) => `r${i}`),
+      );
+      try {
+        const found = await world.events.listByCorrelationId({
+          correlationId: "step:1",
+          pagination: { limit: 1000 },
+        });
+        expect(found.data).toHaveLength(3 * runs);
+        return read.rows;
+      } finally {
+        await runtime.dispose();
+      }
+    };
+    const small = await rowsRead(10);
+    const large = await rowsRead(40);
+    // Four times the runs: linear reads grow about fourfold, quadratic ones sixteenfold.
+    expect(large).toBeLessThan(small * 6);
+  });
+
+  it("shows a workflow whose name has a slash", async () => {
+    const Ship = Workflow.make("orders/ship", {
+      payload: { id: Schema.String },
+      success: Schema.String,
+      idempotencyKey: ({ id }) => id,
+    }) as unknown as typeof Order;
+    const { runtime, world } = await seeded(Ship, ["a"]);
+    try {
+      const listed = (await world.runs.list({ workflowName: "orders/ship" }))
+        .data;
+      expect(listed.map((run) => run.workflowName)).toEqual(["orders/ship"]);
+      const events = await world.events.list({ runId: listed[0]!.runId });
+      expect(events.data.map((event) => event.eventType)).toContain(
+        "step_completed",
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("keeps step times inside the run when the wall clock is ahead of the monotonic one", async () => {
+    const real = Date.now.bind(Date);
+    // A machine that slept: the wall clock moved on, performance.now() did not.
+    const clock = spyOn(Date, "now").mockImplementation(() => real() + 60_000);
+    const { runtime, world } = await seeded(Step, ["a"]);
+    try {
+      const [run] = (await world.runs.list()).data;
+      const events = await world.events.list({ runId: run!.runId });
+      expect(events.data.length).toBeGreaterThan(2);
+      for (const { createdAt } of events.data) {
+        expect(createdAt.getTime()).toBeGreaterThanOrEqual(
+          run!.startedAt!.getTime(),
+        );
+        expect(createdAt.getTime()).toBeLessThanOrEqual(
+          run!.completedAt!.getTime(),
+        );
+      }
+    } finally {
+      clock.mockRestore();
       await runtime.dispose();
     }
   });

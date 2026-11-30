@@ -211,6 +211,39 @@ describe("commands", () => {
     expect(statusOf(db, "o1")).toBe("paid");
   });
 
+  it("answers with the row after a command changed its id", async () => {
+    const { db, call } = fixture((order) =>
+      order.command("rekey", {
+        access: "public",
+        output: t.Object({ id: t.String(), status: t.String() }),
+        decide: () => ({ set: { id: "o9" } }),
+      }),
+    );
+    const response = await call("/api/orders/order/o1/rekey", {});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ id: "o9", status: "paid" });
+    expect(statusOf(db, "o9")).toBe("paid");
+  });
+
+  it("refuses to load a child named like a column of the resource", () => {
+    const boxes = sqliteTable("boxes", {
+      id: text("id").primaryKey(),
+      items: text("items").notNull(),
+    });
+    const box = defineService("boxes").resource({
+      name: "box",
+      table: boxes,
+      children: { items: { table: items, parent: items.orderId } },
+    });
+    expect(() =>
+      box.command("open", {
+        access: "public",
+        load: { children: ["items"] },
+        decide: () => ({}),
+      } as any),
+    ).toThrow("items");
+  });
+
   it("loads the row through its access scope: a hidden row is 404", async () => {
     const { db, call } = fixture();
     const hidden = await call("/api/orders/order/o3/ship", { trackingId: "t" });
@@ -268,6 +301,39 @@ describe("event catalog", () => {
       "orders.itemAdded",
     ]);
     expect(service.introspect().options.events).toBeUndefined();
+  });
+
+  it("emitEvent checks a declared event against its own service when services share a database", async () => {
+    const database = defineDatabase({ tables: { items, outbox } });
+    const db: any = database.getDb();
+    syncSchema([items, outbox], db);
+    const first = defineService("first", {
+      database,
+      events: { done: t.Object({ id: t.Number() }) },
+    });
+    const second = defineService("second", {
+      database,
+      events: { other: t.Object({ id: t.Number() }) },
+    });
+    track(
+      brick({
+        services: [first, second],
+        events: {
+          listeners: [
+            defineListener({ name: "l", on: first.events.done, run: () => {} }),
+          ],
+          dispatch: { timer: false },
+        },
+        requestLogging: false,
+        docs: false,
+      }),
+    );
+    await emitEvent({ db }, first.events.done, { id: 1 });
+    expect(outboxRows(db)).toHaveLength(1);
+    // A name its service does not declare is still refused.
+    await expect(emitEvent({ db }, "first.nope", {})).rejects.toThrow(
+      /not in the event catalog of service "first"/,
+    );
   });
 
   it("emitEvent checks the payload against the schema and the name against the catalog", async () => {
