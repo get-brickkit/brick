@@ -643,8 +643,11 @@ describe("schedules of an Effect app", () => {
     );
     await waitFor(() => up(port), 20_000, "brick dev");
     const dashboard = `http://127.0.0.1:${dashboardPort}`;
-    const list = async (): Promise<any[]> =>
-      (await fetch(`${dashboard}/api/schedules`)).json();
+    // Until the app's schedules are attached, the dashboard answers in plain text.
+    const list = async (): Promise<any[]> => {
+      const response = await fetch(`${dashboard}/api/schedules`);
+      return response.ok ? response.json() : [];
+    };
     await waitFor(async () => (await list()).length === 2);
     const started = await fetch(`${dashboard}/api/schedules/report`, {
       method: "POST",

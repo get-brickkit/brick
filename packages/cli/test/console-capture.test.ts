@@ -51,9 +51,12 @@ describe("captureConsole", () => {
         ["error", "failed: db down"],
         ["debug", "detail x"],
       ]);
-      // The calls themselves, so a failure shows what reached the terminal.
-      for (const spy of [log, warn, error, debug, info])
-        expect(spy.mock.calls).toEqual([]);
+      // Only this test's lines: other test files in the process may still print.
+      const printed = [log, warn, error, debug, info].flatMap((spy) =>
+        spy.mock.calls.map((call) => call.join(" ")),
+      );
+      for (const line of ["created", "noted", "slow", "failed:", "detail"])
+        expect(printed.filter((text) => text.startsWith(line))).toEqual([]);
     } finally {
       captureConsole()();
       for (const spy of [log, warn, error, debug, info]) spy.mockRestore();
