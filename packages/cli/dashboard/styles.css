@@ -4,6 +4,9 @@
  * 1px borders, square cards, 6px controls. Dense, with color kept for status.
  */
 
+/* UI SDK adds its few base rules in this layer; declared first, so ours win. */
+@layer ui-sdk;
+
 @import "tailwindcss";
 @import "tw-animate-css";
 /* Colors, type and radii: shared with the workflow inspector, which this dashboard frames. */
@@ -52,4 +55,87 @@
 /* Block-style bars: a solid fill sliced into rows. */
 @utility block-bars {
   mask: repeating-linear-gradient(to top, #000 0 5px, transparent 5px 6px);
+}
+
+/* Toasts (UI SDK's `ui-toast-region`): a stack at the bottom right, on the card color. */
+[data-slot="toast-region"] {
+  width: min(356px, calc(100vw - 2rem));
+  height: var(--toast-front-height);
+}
+
+[data-slot="toast-region"][data-expanded] {
+  height: calc(var(--toast-stack-height) + (var(--toast-count) - 1) * 12px);
+}
+
+[data-slot="toast"] {
+  --y: calc(var(--toast-index) * -12px);
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: calc(100 - var(--toast-index));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+  height: var(--toast-height);
+  translate: var(--toast-swipe-x, 0px)
+    calc(var(--y) + var(--toast-swipe-y, 0px));
+  scale: calc(1 - var(--toast-index) * 0.05);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  padding: 0.75rem 1rem;
+  color: var(--popover-foreground);
+  font-size: 0.875rem;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.12);
+  transition-property: translate, scale, opacity, height;
+  transition-duration: 300ms;
+  user-select: none;
+}
+
+[data-slot="toast"][data-type="error"] {
+  border-color: color-mix(in oklch, var(--destructive) 50%, var(--border));
+}
+
+[data-slot="toast-title"] {
+  font-weight: 500;
+}
+
+[data-slot="toast-description"] {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+[data-slot="toast"]:not([data-front], [data-expanded]) {
+  height: var(--toast-front-height);
+}
+
+[data-slot="toast"][data-expanded] {
+  --y: calc(-1 * (var(--toast-offset) + var(--toast-index) * 12px));
+  scale: 1;
+}
+
+[data-slot="toast"][data-starting-style] {
+  transition: none;
+}
+
+[data-slot="toast"][data-starting-style][data-front] {
+  --y: 100%;
+}
+
+[data-slot="toast"]:is(
+  [data-starting-style]:not([data-front]),
+  [data-ending-style]
+) {
+  opacity: 0;
+}
+
+[data-slot="toast"][data-swiping] {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="toast"] {
+    transition-property: opacity;
+  }
 }

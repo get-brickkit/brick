@@ -6,6 +6,7 @@ import { DashboardApi } from "./api";
 import { loadExtension, setLoadedExtension } from "./extension";
 import { AppRoute } from "./routes";
 import { Root } from "./root";
+import "./sdk-register";
 import "./styles.css";
 
 const element = document.getElementById("root");

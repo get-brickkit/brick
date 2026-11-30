@@ -5,59 +5,19 @@
  * after them (`Button(h, { variant: "outline" }).on("click", msg).children("Go")`).
  *
  * The class strings are the shadcn components' the dashboard has always used,
- * so the look is the same. `@brickkit/cli/dashboard` re-exports this file.
+ * so the look is the same. The interactive ones (`Button`, `Input`, `Select`,
+ * `Tabs`, `Popover`, ...) are in `sdk.ts`, built on UI SDK's web components, and
+ * re-exported here. `@brickkit/cli/dashboard` re-exports this file.
  */
 import type { Html } from "@effect/ui/html";
 import type { View } from "@effect/ui";
 import { icon, type IconNode } from "./icons";
+import { UiSeparator } from "./sdk";
 
 export { icon, type IconNode } from "./icons";
-
-const BUTTON_BASE =
-  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
-
-const BUTTON_VARIANTS = {
-  default: "bg-primary text-primary-foreground hover:bg-primary/80",
-  outline:
-    "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
-  secondary:
-    "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
-  ghost:
-    "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
-  destructive:
-    "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
-  link: "text-primary underline-offset-4 hover:underline",
-} as const;
-
-const BUTTON_SIZES = {
-  default: "h-8 gap-1.5 px-2.5",
-  xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs [&_svg:not([class*='size-'])]:size-3",
-  sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] [&_svg:not([class*='size-'])]:size-3.5",
-  lg: "h-9 gap-1.5 px-2.5",
-  icon: "size-8",
-  "icon-xs":
-    "size-6 rounded-[min(var(--radius-md),10px)] [&_svg:not([class*='size-'])]:size-3",
-  "icon-sm": "size-7 rounded-[min(var(--radius-md),12px)]",
-  "icon-lg": "size-9",
-} as const;
-
-export type ButtonVariant = keyof typeof BUTTON_VARIANTS;
-export type ButtonSize = keyof typeof BUTTON_SIZES;
-
-/** The class names of a button, for an `a` or any element that should look like one. */
-export const buttonClass = (
-  variant: ButtonVariant = "default",
-  size: ButtonSize = "default",
-): string => `${BUTTON_BASE} ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]}`;
-
-/** A `<button type="button">` in the design system. */
-export const Button = <M>(
-  h: Html.H<M>,
-  options: { variant?: ButtonVariant; size?: ButtonSize } = {},
-) =>
-  h.button
-    .attr("type", "button")
-    .class(buttonClass(options.variant, options.size));
+// The base components UI SDK's web components give (button, fields, select,
+// tabs, popups, ...), so `./ui` stays the one place the views import from.
+export * from "./sdk";
 
 const BADGE_BASE =
   "inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-4xl border border-transparent px-2 py-0.5 text-xs font-medium whitespace-nowrap [&>svg]:pointer-events-none [&>svg]:size-3!";
@@ -106,21 +66,17 @@ export const Kbd = <M>(h: Html.H<M>) =>
     "pointer-events-none inline-flex h-5 w-fit min-w-5 items-center justify-center gap-1 rounded-sm bg-muted px-1 font-sans text-xs font-medium text-muted-foreground select-none",
   );
 
+/** A `ui-separator`: the same 1px line, with the role and orientation UI SDK sets. */
 export const Separator = <M>(
   h: Html.H<M>,
   orientation: "horizontal" | "vertical" = "horizontal",
 ) =>
-  h.div
-    .attr("role", "separator")
+  UiSeparator(h)
+    .attr("orientation", orientation)
     .class(
-      "shrink-0 bg-border",
+      "block shrink-0 bg-border",
       orientation === "horizontal" ? "h-px w-full" : "w-px self-stretch",
     );
-
-export const Input = <M>(h: Html.H<M>) =>
-  h.input.class(
-    "h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 dark:bg-input/30",
-  );
 
 // Tables
 export const Table = <M>(h: Html.H<M>) =>

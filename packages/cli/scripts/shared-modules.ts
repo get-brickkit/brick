@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
@@ -30,6 +30,22 @@ function modulesIn(directory: string, prefix: string, deep: boolean): string[] {
     found.push(`${prefix}${match[1]}`);
   }
   return found;
+}
+
+/** A package's JavaScript entries by specifier, from its `exports` map: `@ui-sdk/web`, `@ui-sdk/web/dialog`. */
+function uiSdkEntries(name: string): string[] {
+  const manifest = JSON.parse(
+    readFileSync(require.resolve(`${name}/package.json`), "utf8"),
+  ) as { exports: Record<string, unknown> };
+  return Object.entries(manifest.exports)
+    .filter(
+      ([key, target]) =>
+        // Entries only: no manifest, stylesheet, or test helpers.
+        typeof target === "object" &&
+        key !== "./package.json" &&
+        key !== "./testing",
+    )
+    .map(([key]) => (key === "." ? name : `${name}/${key.slice(2)}`));
 }
 
 export interface SharedModule {
@@ -73,6 +89,12 @@ export function sharedModules(): SharedModule[] {
   const kitDist = dirname(require.resolve("@effect/ui-kit"));
   for (const name of modulesIn(kitDist, "", false))
     add(`@effect/ui-kit/${name}`);
+
+  // UI SDK's web components: each entry defines its elements when imported,
+  // and an element can only be defined once, so a second copy in an extension
+  // would throw. Every public entry is the page's own.
+  for (const name of ["@ui-sdk/web", "@ui-sdk/core"])
+    for (const specifier of uiSdkEntries(name)) add(specifier);
 
   const seen = new Set<string>();
   return modules.filter((module) => {
