@@ -312,7 +312,7 @@ export default brick({ dashboard: { port: ${dashboardPort} } });
         "--no-aot",
         // The entry resolves the extension folder at start-up.
         "--dashboard-extension",
-        join(root, "packages/cli/test/fixtures/dashboard-extension/index.tsx"),
+        join(root, "packages/cli/test/fixtures/dashboard-extension/index.ts"),
       ],
       { cwd: dir, stdout: "pipe", stderr: "pipe" },
     );

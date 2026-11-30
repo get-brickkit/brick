@@ -493,3 +493,40 @@ export function layoutGraph(graph: ServiceGraph): GraphLayout {
     height,
   };
 }
+
+/** The node and the nodes one call away from it, which stay lit while it is followed. */
+export function connectedNodes(
+  layout: Pick<GraphLayout, "edges">,
+  focus: string | null,
+): ReadonlySet<string> {
+  const connected = new Set<string>(focus === null ? [] : [focus]);
+  if (focus !== null)
+    for (const edge of layout.edges)
+      if (edge.from === focus || edge.to === focus) {
+        connected.add(edge.from);
+        connected.add(edge.to);
+      }
+  return connected;
+}
+
+/** Below this the node text is too small to read, so the canvas scrolls instead. */
+export const MIN_SCALE = 0.6;
+
+/** How much to shrink a canvas `width` wide so it fits `available` pixels. */
+export const fitScale = (width: number, available: number): number =>
+  width === 0 || available === 0
+    ? 1
+    : Math.min(1, Math.max(MIN_SCALE, available / width));
+
+/** A node in one line: what it is, what it holds, and what it has seen. */
+export function describeNode(node: GraphNode): string {
+  const parts = [node.label, node.detail];
+  if (node.kind === "socket") parts.push(node.caption);
+  if (node.calls > 0) {
+    parts.push(node.caption);
+    if (node.failures > 0) parts.push(`${node.failures} failed`);
+    if (node.avgMs !== undefined)
+      parts.push(`${formatDuration(node.avgMs)} average`);
+  }
+  return parts.join(" · ");
+}

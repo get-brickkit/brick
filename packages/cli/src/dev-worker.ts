@@ -1,39 +1,20 @@
-import { stopAllEvents } from "@brickkit/core";
+import { Cause, Effect } from "effect";
+import { stopAllEvents, type BrickApp } from "@brickkit/core";
 import { architectureOf } from "./app-guard";
-import { startInspector } from "./dev-inspector";
-import { startDevApplication } from "./dev-application";
+import { inspector } from "./dev-inspector";
+import { devApplication } from "./dev-application";
 import type { WorkerErrorPhase } from "./dashboard-protocol";
 import { sendToSupervisor, type WorkerOptions } from "./dev-protocol";
-import { installWorkerTelemetry, reportWorkerError } from "./dev-telemetry";
-
-let stopping = false;
-// A reload stops this process. Deliveries cut off would stay claimed, and wait
-// a minute (claimTimeoutMs) before the next process takes them. Stop every
-// started hub: an event emitted while the entry still loads starts one.
-const stop = () => {
-  if (stopping) return;
-  stopping = true;
-  void Promise.race([stopAllEvents(), Bun.sleep(3000)])
-    .catch((error: unknown) =>
-      console.error(
-        `[Brick-TS] Could not stop the events: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    )
-    .finally(() => process.exit(0));
-};
-process.on("SIGTERM", stop);
-if (process.connected && typeof process.send === "function") {
-  // The terminal also signals the supervisor, which sends SIGTERM and waits for us.
-  process.on("SIGINT", () => {});
-  process.on("disconnect", stop);
-} else {
-  process.on("SIGINT", stop);
-}
+import { reportWorkerError, workerTelemetry } from "./dev-telemetry";
+import { attempt, interruptOn, onProcess } from "./lifecycle";
 
 const options: WorkerOptions = JSON.parse(process.argv[2]!);
 const { telemetry } = options;
 let startupComplete = false;
 let reported = false;
+
+const message = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
 
 async function reportOnce(phase: WorkerErrorPhase, error: unknown) {
   if (!telemetry || reported) return;
@@ -47,27 +28,26 @@ async function exitAfterFailure(phase: WorkerErrorPhase, error: unknown) {
   process.exit(1);
 }
 
-if (telemetry) {
-  installWorkerTelemetry();
-  // Failures before the app is listening are startup failures, not crashes.
-  const phaseOf = (): WorkerErrorPhase =>
-    startupComplete ? "uncaught" : "startup";
-  process.on("uncaughtException", (error) => {
-    void exitAfterFailure(phaseOf(), error);
-  });
-  process.on("unhandledRejection", (reason) => {
-    void exitAfterFailure(
-      startupComplete ? "unhandled-rejection" : "startup",
-      reason,
-    );
-  });
-}
+// A reload stops this process. Deliveries cut off would stay claimed, and wait
+// a minute (claimTimeoutMs) before the next process takes them. Stop every
+// started hub: an event emitted while the entry still loads starts one.
+const stopEvents = Effect.addFinalizer(() =>
+  attempt(() => Promise.race([stopAllEvents(), Bun.sleep(3000)])).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() =>
+        console.error(
+          `[Brick-TS] Could not stop the events: ${message(Cause.squash(cause))}`,
+        ),
+      ),
+    ),
+  ),
+);
 
 // Scan local imports so dependencies outside the app directory are watched too.
-{
+const scanDependencies = Effect.gen(function* () {
   const files = new Set<string>();
-  try {
-    await Bun.build({
+  yield* attempt(() =>
+    Bun.build({
       entrypoints: [options.entry],
       target: "bun",
       packages: "external",
@@ -82,17 +62,19 @@ if (telemetry) {
           },
         },
       ],
-    });
-  } finally {
+    }),
+  ).pipe(
     // Awaited: a build error ends this process, and the list must arrive first.
-    await sendToSupervisor({ type: "brick:dependencies", files: [...files] });
-  }
-}
+    Effect.ensuring(
+      Effect.promise(() =>
+        sendToSupervisor({ type: "brick:dependencies", files: [...files] }),
+      ),
+    ),
+  );
+});
 
-try {
-  const app = await startDevApplication(options);
-  startupComplete = true;
-  if (telemetry) {
+const reportStarted = (app: BrickApp) =>
+  Effect.gen(function* () {
     void sendToSupervisor({
       type: "brick:architecture",
       architecture: architectureOf(app),
@@ -106,29 +88,76 @@ try {
         sendToSupervisor({ type: "brick:api-documents", documents }),
       (error: unknown) =>
         console.warn(
-          `[Brick-TS] Could not load the API documents: ${error instanceof Error ? error.message : String(error)}`,
+          `[Brick-TS] Could not load the API documents: ${message(error)}`,
         ),
     );
-    void startInspector(app).then(
-      (inspector) =>
-        inspector &&
-        sendToSupervisor({
-          type: "brick:inspector",
-          port: inspector.port,
-          workflows: inspector.workflows,
-          token: inspector.token,
-        }),
-      (error: unknown) =>
-        console.warn(
-          `[Brick-TS] Could not start the workflow inspector: ${error instanceof Error ? error.message : String(error)}`,
+    yield* Effect.forkScoped(
+      inspector(app).pipe(
+        Effect.flatMap((started) =>
+          started
+            ? Effect.promise(() =>
+                sendToSupervisor({
+                  type: "brick:inspector",
+                  port: started.port,
+                  workflows: started.workflows,
+                  token: started.token,
+                }),
+              )
+            : Effect.void,
         ),
+        Effect.catchCause((cause) =>
+          Effect.sync(() =>
+            console.warn(
+              `[Brick-TS] Could not start the workflow inspector: ${message(Cause.squash(cause))}`,
+            ),
+          ),
+        ),
+      ),
     );
     if (!app.definition.telemetry)
       console.warn(
         "[Brick-TS] The dashboard shows no requests: pass { telemetry: true } to brick() in your app entry.",
       );
+  });
+
+const program = Effect.gen(function* () {
+  const supervised = process.connected && typeof process.send === "function";
+  yield* interruptOn(["SIGTERM", supervised ? "disconnect" : "SIGINT"]);
+  // The terminal also signals the supervisor, which sends SIGTERM and waits for us.
+  if (supervised) yield* onProcess("SIGINT", () => {});
+  yield* stopEvents;
+
+  if (telemetry) {
+    yield* workerTelemetry;
+    // Failures before the app is listening are startup failures, not crashes.
+    yield* onProcess("uncaughtException", (error) => {
+      void exitAfterFailure(startupComplete ? "uncaught" : "startup", error);
+    });
+    yield* onProcess("unhandledRejection", (reason) => {
+      void exitAfterFailure(
+        startupComplete ? "unhandled-rejection" : "startup",
+        reason,
+      );
+    });
   }
-} catch (error) {
-  await reportOnce("startup", error);
-  throw error;
+
+  yield* scanDependencies;
+
+  const app = yield* devApplication(options).pipe(
+    // A throw from brick() is a defect, not a failure; report both.
+    Effect.tapCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.void
+        : attempt(() => reportOnce("startup", Cause.squash(cause))),
+    ),
+  );
+  startupComplete = true;
+  if (telemetry) yield* reportStarted(app);
+  yield* Effect.never;
+});
+
+const exit = await Effect.runPromiseExit(Effect.scoped(program));
+if (exit._tag === "Failure" && !Cause.hasInterrupts(exit.cause)) {
+  console.error(Cause.squash(exit.cause));
+  process.exit(1);
 }

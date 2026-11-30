@@ -301,36 +301,13 @@ export const SHELL = {
 
 /**
  * What the dashboard supplies to the project's docs components and dashboard
- * extension, so there is one copy of React and of the UI kit on the page: the
- * bundler leaves `specifier` external, the shell's import map points it at
- * `/assets/<file>`, and `file` hands over the page's `globalThis.__brickDashboard[global]`.
+ * extension, so there is one copy of Effect, Effect UI and the UI kit on the
+ * page: every public module of `effect`, `@effect/ui` and `@effect/ui-kit`,
+ * and `@brickkit/cli/dashboard`. The build lists them in
+ * `/assets/modules.json` (specifier to file); the bundler leaves each
+ * specifier external and the shell's import map points it at `/assets/<file>`.
  */
-export const SHARED_MODULES = [
-  { specifier: "react", file: "react.js", global: "React" },
-  {
-    specifier: "react/jsx-runtime",
-    file: "react-jsx-runtime.js",
-    global: "jsxRuntime",
-  },
-  {
-    specifier: "react/jsx-dev-runtime",
-    file: "react-jsx-runtime.js",
-    global: "jsxRuntime",
-  },
-  { specifier: "react-dom", file: "react-dom.js", global: "ReactDOM" },
-  {
-    specifier: "react-dom/client",
-    file: "react-dom-client.js",
-    global: "ReactDOMClient",
-  },
-  // The UI kit is a module of the dashboard's own build.
-  { specifier: "@brickkit/cli/dashboard", file: "kit.js" },
-] as const;
-
-export type SharedGlobal = Extract<
-  (typeof SHARED_MODULES)[number],
-  { global: string }
->["global"];
+export const SHARED_MODULES_FILE = "modules.json";
 
 /**
  * One of several dashboard extensions (the app's and its plugins'), as
@@ -596,7 +573,13 @@ export interface DocsPage {
   path: string;
   slugs: string[];
   toc: DocsHeading[];
-  /** MDX compiled to a function body; see `runMdx` in the dashboard. */
+  /**
+   * MDX compiled to a function body (`new Function(code)`). It takes the JSX
+   * runtime (`{ Fragment, jsx, jsxs }`) as its first argument and returns
+   * `{ default: Page }`; the dashboard's runtime builds an element tree that
+   * Effect UI draws (`runMdx` in `dashboard/docs-runtime.ts`). Attributes are
+   * HTML's (`class`) and style keys are CSS property names.
+   */
   code: string;
   /** Set instead of `code` when the page does not compile. */
   error?: string;

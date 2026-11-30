@@ -103,6 +103,13 @@ describe("documentSlugs", () => {
 });
 
 describe("apiEntries", () => {
+  it("hands back the same entries for the same documents, so the page can keep what it worked out", () => {
+    const documents = [{ title: "Own", document: own }];
+    expect(apiEntries(documents, "http://localhost:4000")).toBe(
+      apiEntries(documents, "http://localhost:4000"),
+    );
+  });
+
   it("points each document at the app being shown", () => {
     const [entry] = apiEntries(
       [{ title: "Pages API", document: own }],

@@ -1,7 +1,8 @@
 # Brick dev dashboard (UI)
 
-The React app that `brick dev` and the Vite plugin serve. The source lives here
-and builds into `../dashboard-dist`, which git ignores and the package ships.
+The [Effect UI](https://ui.effect.website) app that `brick dev` and the Vite
+plugin serve. The source lives here and builds into `../dashboard-dist`, which
+git ignores and the package ships.
 
 ```sh
 bun run --filter @brickkit/cli build   # bundles this app, then the CLI
@@ -10,51 +11,134 @@ bun run --filter @brickkit/cli build   # bundles this app, then the CLI
 The server reads `dashboard-dist` from disk on every request, so after a rebuild
 a browser reload shows the new UI without restarting `brick dev`.
 
+## Effect UI
+
+`@effect/ui` and `@effect/ui-kit` are not on npm. `packages/cli/package.json`
+pins one `pkg.pr.new` snapshot of `Effect-TS/ui` (the full commit SHA in the
+URL), as a **build-time devDependency**: the dashboard ships built, so apps
+never install it. They need `effect` ^4.1.6; the repo is on 4.1.7. To move to a
+newer snapshot, change both URLs together (they must be the same SHA), run
+`bun install`, and `bun run check`. The library's guide is
+`node_modules/@effect/ui/AGENTS.md`. This folder compiles with `strict` and
+`exactOptionalPropertyTypes`, which Effect UI requires.
+
+How the page is put together:
+
+- Every screen is a component (`Html.component({ props, model, message }).make({
+  init, update, view })`): a Model, Messages that say what happened, a pure
+  `update`, and a `view` of `h`. Side effects are Commands, Subscriptions and
+  Queries the runtime runs.
+- **Data layer.** The protocol is decoded with Effect Schema (`schema.ts`, one
+  Schema per interface of `../src/dashboard-protocol.ts`, checked against it at
+  compile time). `events.ts` turns `/api/events` into a `Stream` of decoded
+  events; `dashboard-provider.ts` owns the live state (`reduce` in `state.ts`)
+  and shares it with every component below it (`reads: { dashboard:
+  DashboardProvider }`). All other I/O is the `DashboardApi` service
+  (`api.ts`), so Queries (`queries/`) and Commands capture it and tests swap
+  it.
+- **Routing.** The address is the URL fragment (`#/requests/<traceId>`):
+  `routes.ts` is the route table, `main.ts` mounts it with
+  `BrowserRouter.layerHash`. Build links with `AppRoute.<Name>.href(...)`
+  inside `view`, never at module load (the router's base is set at mount).
+
 ## Layout
 
 - `../src/dashboard-protocol.ts`: what the server and this page agree on: the
   route table (`ROUTES`, which the server dispatches from and this page builds
-  URLs from), the CSRF header, server-sent event names, the shared-module table
-  and the data types. `../src/dashboard-query.ts`: the request log's rules
-  (outcome, filters, counts, volume, summary, CSV), which this page runs over
-  live requests and the server's SQL matches (a parity test in
-  `../test/dev-history.test.ts`). Neither imports server code.
-- `main.tsx`, `app.tsx`: entry and the app root (routing, shortcuts, theme).
-- `state.ts`: the event-stream reducer, hash routing (`#/requests/<traceId>`),
-  and the theme, clock, and sidebar hooks.
-- `format.ts`: pure helpers for formatting and span nesting. They have
-  unit tests in `../test/dashboard-format.test.ts`.
-- `graph.ts`: builds the service graph from the architecture and recent
-  traces, and lays it out in columns (`../test/dashboard-graph.test.ts`).
-- `filters.ts`: the request log's filters as the page holds them, and the
-  history query string (`../test/dashboard-filters.test.ts`).
-- `history.ts`: the hooks that read `/api/history/*` for the stored requests,
-  their counts, volume, and summary (`../test/dashboard-history.test.ts`).
-- `shell.tsx`: the sidebar and top bar. `BUILT_IN_NAV` is the dashboard's own
-  pages; `app.tsx` merges an extension's into it.
+  URLs from), the CSRF header, server-sent event names and the data types.
+  `../src/dashboard-query.ts`: the request log's rules (outcome, filters,
+  counts, volume, summary, CSV), which this page runs over live requests and the
+  server's SQL matches (a parity test in `../test/dev-history.test.ts`).
+  Neither imports server code.
+- `main.ts`, `root.ts`, `app.ts`: entry, the root (the live-state owner inside
+  the extensions' roots) and the shell: sidebar, top bar, theme, shortcuts, and
+  the page the route names.
+- `schema.ts`, `events.ts`, `api.ts`, `dashboard-provider.ts`, `state.ts`,
+  `routes.ts`: the data layer and routing above.
+- `queries/`: `Query.Service`s over `DashboardApi` (history, docs, OpenAPI,
+  schedules).
+- `views/`: Requests, Overview, APIs, Docs, Workflows (a frame around the
+  inspector the dev server proxies at `/workflows`), Logs, Errors, Reloads,
+  Schedules.
+- `components/`: parts of the views (`request-log`, `request-drawer`,
+  `waterfall`, `facet-panel`, `timeline-strip`, `time-range-picker`,
+  `service-graph`, `log-row`, the API reference's `api-*`, and `docs/`).
+- `ui.ts`, `icons.ts`: the design system's view helpers (`Badge`, `Panel`,
+  `Table`, `Metric`, ...) and `icon(h, lucideNode)`; `ui.ts` re-exports `sdk.ts`.
+- `sdk.ts`, `sdk-elements.ts`, `sdk-register.ts`: the base components on UI SDK's
+  web components (see Base components).
+- `markdown.ts`: OpenAPI descriptions as views (`marked` lexes, the tokens
+  become `h` elements; no HTML string is inserted).
+- `format.ts`, `graph.ts`, `filters.ts`, `history.ts`, `logs.ts`,
+  `time-range.ts`, `request-report.ts`, `schedules.ts`, `api-operations.ts`,
+  `docs-runtime.ts`, `docs-link.ts`, `docs-tree.ts`: pure modules with tests in
+  `../test/dashboard-*.test.ts`.
 - `kit.ts`: `@brickkit/cli/dashboard`, what a project's dashboard extension
-  imports (`defineDashboard`, the UI kit, the data hooks). It is a second
-  entry of the Vite build (`kit.js`), sharing chunks with `app.js`, and the
-  page's import map names it, with the React shims that
-  `scripts/build-dashboard.ts` writes over `globalThis.__brickDashboard`, set
-  in `main.tsx`; `SHARED_MODULES` lists them all. Its types are `dist/dashboard.d.ts`
-  (`tsdown.dashboard.config.ts`).
-- `extension-registry.ts`: the extension's types, `mergeExtensions` (the app's
-  and its plugins' as one), and `mergeNav`, which places
-  its pages (`#/x/<id>`) and links in the sidebar and refuses duplicate,
-  built-in or malformed ids (`../test/dashboard-extension.test.ts`).
-- `extension.tsx`: loading the extension (the shell's `brick-extension` meta
+  imports (`defineDashboard`, `DashboardProvider`, `DashboardApi`, `appFetch`,
+  `appJson`, `createAppClient`, the view helpers, `DocsComponent`). It is a
+  second entry of the Vite build (`kit.js`); its types are `dist/dashboard.d.ts`
+  (`tsdown.dashboard.config.ts`, with `effect` and `@effect/ui` left as imports).
+- `extension-registry.ts`: the extension's types and Schemas (`PageProps`,
+  `SlotContext`, ...), `mergeExtensions` and `mergeNav`, which place its pages
+  (`#/x/<id>`) and links in the sidebar and refuse duplicate, built-in or
+  malformed ids (`../test/dashboard-extension.test.ts`).
+- `extension.ts`: loading the extension (the shell's `brick-extension` meta
   names it; with plugins it lists parts, loaded apart and merged) before the
-  first render, the error boundary around every page,
-  slot, drawer tab and the root, `Slot`, and the data hooks (`useAppFetch`
-  over the server's `/app` proxy, `useRequests`, `useArchitecture`).
-- `views/`: Requests, Overview, APIs, Docs, Workflows (a frame around the inspector the dev server proxies at `/workflows`), Errors, Reloads, and an extension's page (`extension-page.tsx`).
-- `components/`: `Panel`, `Metric`, `TimelineStrip`, `FacetPanel`,
-  `RequestDrawer`, `Waterfall`, `ServiceGraphPanel`, `ApiReference`.
-- `components/docs/`: the Docs tab: `DocsTree`, `DocsSearch`, `DocsPageView` and
-  `Toc`, the MDX component set and runner (`mdx-components.tsx`), and the hooks
-  that read `/api/docs/*` (`use-docs.ts`).
-- `components/ui/`: shadcn components (style `base-nova`, built on Base UI).
+  first render, and mounting its components behind a failure fallback.
+
+## Shared modules
+
+An extension (and the docs components) imports `effect`, `@effect/ui`,
+`@effect/ui-kit`, `@ui-sdk/web` and `@ui-sdk/core` by name. The page must hand it
+the dashboard's own copy, or the two would not share services, the router or the
+live state, and a second copy of a UI SDK entry would define its custom elements
+again (`customElements.define` throws for a name that is taken). So the build
+makes every public module of those packages an entry of its own
+(`effect--_schema.js`, `ui-sdk--web--dialog.js`, `scripts/shared-modules.ts`) and
+lists them in `dashboard-dist/modules.json`; the shell's import map
+(`src/dev-dashboard-shell.ts`) points each specifier at its file, and the
+extension bundler (`bundleComponents`) leaves them external. For UI SDK that is
+every entry of its `exports` map except the manifest, the stylesheet and the test
+helpers (`test/dashboard-sdk.test.ts`).
+
+## Base components
+
+The base components are [UI SDK](https://ui-sdk.dev)'s web components
+(`@ui-sdk/web`, with `@ui-sdk/core`, both build-time devDependencies of
+`@brickkit/cli`: the dashboard ships built), used from Effect UI as custom
+elements.
+
+- `sdk-elements.ts`: each tag bound with `Html.customElement` (its properties and
+  events as Schemas), as functions of `h`: `UiSelect(h).prop("value", v).on(
+  "valuechange", ({ value }) => ...)`. It registers nothing, so a scene test can
+  import it. Every change event's `detail` has `value`, `reason`, `source` and
+  `event`; only `value` is declared. A property written from the view fires no
+  event (UI SDK's rule), so a Model that renders a value back never hears itself.
+- `sdk-register.ts`: imports the entries (`@ui-sdk/web/button`, ...) that define
+  the elements. `main.ts` imports it; the elements exist once per page.
+- `sdk.ts`: the styled parts and components: `Button` (`ui-button` around a
+  native `button`), `Input`, `Textarea`, `Select` (items as data), `Tabs` parts,
+  `Popover`, `Tooltip`, `Dialog`, `Drawer`, `Menu`, `Switch`, `Checkbox`,
+  `Toggle`/`ToggleGroup`, `SegmentedControl`, `ScrollArea`, `ToastRegion` and
+  `toast`. They keep the shadcn (`base-nova`) class strings, styled through the
+  elements' `data-*` state (`data-checked:`, `data-open:`, `data-selected:`;
+  a tab's state is on its button, as `aria-selected:`) and the dashboard's tokens; the optional
+  `@ui-sdk/core/web.css` is not used. `styles.css` declares `@layer ui-sdk;`
+  first, so the few rules UI SDK injects lose to ours, and holds the toast stack.
+  `@brickkit/cli/dashboard` re-exports it all for extensions.
+
+Where each is used: `Button` and `Input` everywhere; `Select` for Try it's server,
+content type and code language; `Tabs` for the docs tabs and the request drawer's
+tabs; `Popover` for the custom time range; `SegmentedControl` for the ranges and
+sort orders; `ToggleGroup` for the log levels; `Checkbox` for the filter panel;
+`Drawer` for the sidebar on a narrow screen; `Tooltip` for the icon buttons and
+the collapsed rail; `ScrollArea` for the API and docs sidebars and the request
+drawer; `toast` for Restart app; `ui-waterfall` for the trace waterfall
+(`components/waterfall.ts`: spans nested into UI SDK's items, the dashboard's
+bars and colors as the row's parts). Not used by a built-in screen, but exported
+for extensions: `Dialog`, `Menu`, `Switch`, `Textarea`'s siblings, `Toggle` alone.
+The request drawer itself stays an `aside`: it is a column of the layout at wide
+widths, not a modal sheet, so a `ui-drawer` would change what it is.
 
 ## Design system
 
@@ -99,7 +183,7 @@ site's `:root` and `.dark`.
   else carries them. `logs.ts` reads them out and holds the search: a small
   query language (`parseLogQuery`: words, `"phrases"`, `-negation`, and
   `level:`/`route:`/`action:`/`method:`/`trace:`) with match marking. The view
-  (`views/logs.tsx`) lists them newest first, 150 rows at a time, with level
+  (`views/logs.ts`) lists them newest first, 150 rows at a time, with level
   counts, a since selector, and a pause that freezes the list; the request
   drawer lists one request's. A span keeps 100 lines (OpenTelemetry's 128 events
   include exceptions) and counts the rest in `brick.logs.dropped`.
@@ -144,37 +228,45 @@ site's `:root` and `.dark`.
   value, a dense table in the middle, and the selected request in a drawer on
   the right (an overlay on narrow screens; Esc closes it). Live and stored
   requests share it; the time range chooses between them.
-- **API reference:** Fumadocs OpenAPI (`fumadocs-openapi`, with `@fumadocs/base-ui`
-  standing in for the `fumadocs-ui` it expects) renders the app's OpenAPI
-  documents from `/api/openapi`, entirely in the browser: its `OpenAPIPage` takes
-  a plain document as its `payload`. `api-operations.ts` lists the operations by
-  tag for a sidebar of our own (`components/api-reference.tsx`), and the open one
-  is in the address, `#/apis/<document>/<method>/<path>`. It loads on demand
-  (`React.lazy`), which is why the build splits chunks and styles; the server
-  serves plain file names, so chunks are not put in a folder. Code is
-  highlighted by `lib/shiki.ts`, a handful of languages, which `vite.config.ts`
-  puts in place of the Shiki bundle Fumadocs would load (every language and
-  theme). The view stays mounted once opened, with its scroll position kept.
-  Try in Playground goes through the server's `/api/proxy?url=…`, which forwards
-  only to the app, and each response is followed by the app's trace of it
-  (`components/api-trace.tsx`, matched by the response's `x-trace-id`).
+- **API reference:** our own renderer of the app's OpenAPI documents from
+  `/api/openapi` (Fumadocs OpenAPI is React-only). `api-operations.ts` lists the
+  operations by tag for the sidebar (`components/api-reference.ts`), and the open
+  one is in the address, `#/apis/<document>/<method>/<path>`. The detail shows
+  parameters, request and response schemas with `$ref`s resolved, and their
+  descriptions as markdown (`markdown.ts`) (`components/api-detail.ts`,
+  `api-schema.ts`). The view stays mounted once opened, with its scroll position
+  kept. Try it (`components/api-playground.ts`) sends through the server's
+  `/api/proxy?url=…`, which forwards only to the app. Its request is shown as code
+  in JavaScript, cURL, Python, Go, Java, C# and Rust (`api-codegen.ts`, ported from
+  the Fumadocs generators the reference used before), from the same
+  `buildRequest` the Send button runs (`api-samples.ts`). What was typed is kept per
+  operation, and the chosen language for all (`api-drafts.ts`): in localStorage
+  under the old `brick-dashboard-openapi-` prefix, with a memory copy for when
+  storage is refused, so it survives switching operations and reloads. Each
+  response is followed by the app's trace of it (`components/api-trace.ts`, matched
+  by the response's `x-trace-id`), with its spans as the same waterfall as the
+  request drawer's.
 - **Docs:** the app's `documentation` folder, from `src/dev-docs.ts`. The server
   builds the page tree with fumadocs-core, compiles each page's MDX to a function
-  body with Shiki highlighting, and watches the folder; the dashboard runs the
-  body with `new Function`, using `@fumadocs/base-ui`'s components mapped onto the
-  dashboard's tokens (`css/shadcn.css` in `styles.css`) plus the project's own. The
-  view loads on demand, like the API reference. Docs links are routes
-  (`#/docs/guide/setup#install`), so heading links scroll instead of navigating.
-  The project's components are bundled by the server (Bun.build under Bun, Vite
-  under Node) with React left external; the page shell's import map points
-  `react` at `dashboard-dist/react.js`, which `scripts/build-dashboard.ts` writes
-  to hand over the dashboard's own copy. The root `.gitignore` has `docs/`, so a
-  folder of this name needs an exception there.
+  body with Shiki highlighting, and watches the folder. The dashboard runs the
+  body with `new Function` against a tiny element-tree runtime
+  (`docs-runtime.ts`) and draws the tree with Effect UI view functions: HTML tags
+  by name, and components from a registry (`components/docs/docs-components.ts`:
+  Callout, Cards, Tabs, Steps, ... mapped onto the dashboard's tokens) plus the
+  project's own, `DocsComponent`s `(h, props, children, docs) => builder` bundled
+  by the server (Bun.build under Bun, Vite under Node) with Effect, Effect UI and
+  the kit left external. Docs links are routes; a heading's anchor travels as the
+  end of the last segment (`#/docs/guide/setup%23install`, `docs-link.ts`),
+  because the hash router drops a second `#`. The root `.gitignore` has `docs/`,
+  so a folder of this name needs an exception there.
 - **Extensions:** `src/dashboard-extension.ts` bundles a project's module
   (`bundleComponents`, the same as the docs components, with the import map's
   modules external) and compiles its Tailwind classes, utilities only, against
   `theme.css` (copied into `dashboard-dist`), with the project's `tailwindcss`.
-  The dashboard server keeps both in memory and serves them as
+  An extension is Effect UI components: pages, slots, the root (a component with
+  a `children` slot), drawer tabs. They read the live state with `reads: {
+  dashboard: DashboardProvider }` and call the app through `DashboardApi`. The
+  dashboard server keeps the bundle in memory and serves it as
   `/assets/extension.js` and `.css`; in dev it rebuilds as the module's folder
   changes and sends an `extension` event, and the page reloads when the
   revision differs from the one it was served. `dashboard.theme` becomes
@@ -185,17 +277,6 @@ site's `:root` and `.dark`.
   theme can set. The production dashboard shows only pages marked
   `production: true`.
 - **Controls:** outline buttons, compact segmented toggles, and a `kbd` hint on
-  the search button. Hover states stay quiet.
-
-## Adding shadcn components
-
-`bunx shadcn add` does not recognise this folder as a project, because there is
-no `package.json` beside `components.json`, and it tries to scaffold a Next app.
-Fetch the component from the registry instead:
-
-```sh
-curl https://ui.shadcn.com/r/styles/base-nova/<name>.json
-```
-
-Write each file's `content` to `components/ui/`, replace `from "cn"` with
-`from "@/lib/utils"`, and run `oxfmt` on it.
+  the search button. Hover states stay quiet. The class strings are shadcn's
+  (`base-nova`), kept in `sdk.ts`; behaviour (popovers, selects, tabs, toggle
+  groups, tooltips) comes from UI SDK's web components.

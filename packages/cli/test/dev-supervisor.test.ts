@@ -272,3 +272,39 @@ test("recovers when an external dependency has invalid syntax on initial startup
     await rm(external, { recursive: true, force: true });
   }
 }, 15000);
+
+test("a worker whose app throws while it starts reports a startup error", async () => {
+  const { directory, port } = await fixture();
+  const entry = join(directory, "main.ts");
+  // No default export, so the worker's own brick() runs and finds the secret missing.
+  await writeFile(
+    entry,
+    'import { defineSecret } from "@brickkit/core"; defineSecret("STARTUP_REPORT_SECRET");',
+  );
+  const messages: { type: string; phase?: string }[] = [];
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      resolve(import.meta.dir, "../src/dev-worker.ts"),
+      JSON.stringify({ entry, port, telemetry: true }),
+    ],
+    {
+      cwd: directory,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, STARTUP_REPORT_SECRET: undefined },
+      ipc: (message) => messages.push(message),
+    },
+  );
+  const logs = capture(child);
+  try {
+    expect(await child.exited).toBe(1);
+    await logs.finished;
+    expect(
+      messages.filter((m) => m.type === "brick:error").map((m) => m.phase),
+    ).toEqual(["startup"]);
+  } finally {
+    child.kill();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 15000);

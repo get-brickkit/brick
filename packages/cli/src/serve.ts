@@ -1,46 +1,72 @@
+import { Cause, Effect } from "effect";
 import type { BrickApp } from "@brickkit/core";
 import type { DashboardExtensionOptions } from "./dashboard-extension";
+import { attempt, detach, interruptOnSignal, launch } from "./lifecycle";
 import type { ProductionDashboard } from "./production-dashboard";
+
+export interface ServeOptions {
+  port: number;
+  dashboard?: DashboardExtensionOptions | false;
+}
 
 /**
  * Serve an app: the monitoring dashboard it asks for with `brick({ dashboard })`
  * (unless `dashboard` is false), then the app itself. What `brick dev`'s
- * worker, `brick start` and a built server run.
+ * worker, `brick start` and a built server run. The dashboard stops with the
+ * scope.
  */
+export const serve = (app: BrickApp, options: ServeOptions) =>
+  Effect.gen(function* () {
+    // Before listening, so the first request is already traced and its logs kept.
+    // Loaded only when asked for: a built server bundles this file, and resolves
+    // the dashboard from @brickkit/cli at run time (see build.ts). It crosses
+    // that boundary as a promise, since the two may not share a copy of effect.
+    const extension = options.dashboard || undefined;
+    const dashboard =
+      app.definition.dashboard && options.dashboard !== false
+        ? yield* Effect.acquireRelease(
+            attempt(async () =>
+              (await import("./production-dashboard")).startProductionDashboard(
+                app,
+                { appPort: options.port, dashboard: extension },
+              ),
+            ),
+            (started) => Effect.sync(() => started?.stop()),
+          )
+        : undefined;
+    yield* attempt(() => app.serve({ port: options.port }));
+    return dashboard;
+  });
+
+/** `serve` for a caller that stops the dashboard by hand. */
 export async function serveApp(
   app: BrickApp,
-  options: { port: number; dashboard?: DashboardExtensionOptions | false },
+  options: ServeOptions,
 ): Promise<ProductionDashboard | undefined> {
-  // Before listening, so the first request is already traced and its logs kept.
-  // Loaded only when asked for: a built server bundles this file, and resolves
-  // the dashboard from @brickkit/cli at run time (see build.ts).
-  const dashboard =
-    app.definition.dashboard && options.dashboard !== false
-      ? await (
-          await import("./production-dashboard")
-        ).startProductionDashboard(app, {
-          appPort: options.port,
-          dashboard: options.dashboard,
-        })
-      : undefined;
-  await app.serve({ port: options.port });
-  return dashboard;
+  return (await detach(serve(app, options))).value;
 }
+
+/** Shut the app down, finishing the deliveries in flight, when the scope closes. */
+export const shutdownOnRelease = (app: Pick<BrickApp, "shutdown">) =>
+  Effect.addFinalizer(() =>
+    Effect.promise(() => app.shutdown()).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => console.error(Cause.squash(cause))),
+      ),
+    ),
+  );
 
 /**
  * Shut the app down at SIGINT or SIGTERM, finishing the deliveries in flight,
  * then exit. A second signal exits at once, for a delivery that never finishes.
  */
 export function shutdownOnSignal(app: Pick<BrickApp, "shutdown">) {
-  let stopping = false;
-  const stop = (signal: NodeJS.Signals) => {
-    if (stopping) return process.exit(signal === "SIGINT" ? 130 : 143);
-    stopping = true;
-    void app.shutdown().finally(() => process.exit(0));
-  };
-  // `on`, not `once`: the workflow bundle loads signal-exit, which re-raises the
-  // signal itself when it finds no listener left, and `once` removes ours first.
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, stop);
+  void launch(
+    Effect.gen(function* () {
+      yield* interruptOnSignal();
+      yield* shutdownOnRelease(app);
+    }),
+  );
 }
 
 /** The startup lines: each service's routes as mounted, then where to reach the app. */
