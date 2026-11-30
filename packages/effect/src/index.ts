@@ -28,6 +28,7 @@ export {
 } from "./context";
 export {
   type AnyDatabaseHandle,
+  type DatabaseConnection,
   type DatabaseHandle,
   type DatabaseService,
   type PostgresDatabaseConfig,
@@ -360,10 +361,12 @@ export {
 } from "./dashboard-identity";
 export {
   type FinishedSpan,
+  type OtlpOptions,
   type SpanAttributes,
   type SpanEndRecord,
   type SpanEventRecord,
   type SpanStartRecord,
+  type TelemetryOptions,
   type TelemetryRecord,
   SpanStore,
   Telemetry,

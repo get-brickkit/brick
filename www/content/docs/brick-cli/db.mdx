@@ -21,7 +21,9 @@ With a [`brick.config.ts`](/docs/brick-cli/config), the entry comes from the con
 
 ## Effect apps
 
-`brick db generate` loads an [`@brickkit/effect`](/docs/migrate-to-effect) app too, and diffs the tables of each service's `defineDatabase` and of its resources. Its folder is named after the first service that uses the database, since an Effect `defineDatabase` takes no `name`. `brick db migrate` and `brick db push` stop with an error: the app's queries are Effects, so the CLI has no connection to open. Apply the migration folder with `drizzle-kit migrate`.
+`brick db generate`, `migrate` and `push` load an [`@brickkit/effect`](/docs/migrate-to-effect) app too, and work on the tables of each service's `defineDatabase` and of its resources, with the outbox and plugin tables among them. An Effect `defineDatabase` takes the same `name` as core's, which names the migrations folder; without one the folder is named after the first service that uses the database, and a handle that several services share needs a `name`.
+
+`migrate` and `push` do not run the app's own Effect connection. They open one of their own from what `defineDatabase` was given (the SQLite file or Postgres URL, with `foreignKeys`, `wal`, `ssl`, `max` and `prepare`), through the drivers the CLI holds, and write the same folder layout as for a core app. That folder is drizzle-kit 0.31's, with `meta/_journal.json`, which the package's `migrateDatabase` refuses (it reads drizzle 1.0's layout): to migrate from code at startup, use `brick db migrate`, or write the migrations with `drizzle-kit` 1.0 and call `migrateDatabase`. A `DATABASE_URL` read in the app's entry is read again when the CLI loads it, so set it for the command too.
 
 ## Migrations for production
 

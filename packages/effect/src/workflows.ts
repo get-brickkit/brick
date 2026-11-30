@@ -48,10 +48,35 @@ const encodeResult = (result: Workflow.Result<unknown, unknown>) =>
     Schema.encodeUnknownEffect(resultCodec)(jsonable(result)),
     (encoded) => JSON.stringify(encoded),
   ).pipe(Effect.orDie);
-const decodeResult = (text: string) =>
+export const decodeResult = (text: string) =>
   Schema.decodeUnknownEffect(resultCodec)(JSON.parse(text)).pipe(
     Effect.orDie,
   ) as Effect.Effect<Workflow.Result<unknown, unknown>>;
+
+/**
+ * The rows of the engine's state, which the dashboard reads for its Workflows
+ * view. `workflowEngine` provides it beside the engine; `brick()` reads it from
+ * the app's runtime. The keys are the engine's own, so it is read with
+ * `workflowWorld` only.
+ */
+export class WorkflowState extends Context.Service<
+  WorkflowState,
+  {
+    readonly get: (key: string) => Effect.Effect<string | undefined>;
+    readonly list: (
+      prefix: string,
+    ) => Effect.Effect<readonly { key: string; value: string }[]>;
+  }
+>()("@brickkit/effect/WorkflowState") {}
+
+/** The key prefixes of the state: `execution/<workflow>/<id>`, `activity/<id>/<name>/<attempt>` and its `activity-at/` time. */
+export const stateKeys = {
+  execution: (name: string, id: string) => `execution/${name}/${id}`,
+  activity: (id: string, name: string, attempt: number) =>
+    `activity/${id}/${name}/${attempt}`,
+  activityAt: (id: string, name: string, attempt: number) =>
+    `activity-at/${id}/${name}/${attempt}`,
+} as const;
 
 /** Rows of `key` and `value`: one kind of record per key prefix. */
 function makeStore(database: AnyDatabaseHandle, db: any) {
@@ -168,10 +193,8 @@ export function workflowEngine(
     yield* store.create();
     const scope = yield* Effect.scope;
 
-    const executionKey = (name: string, id: string) =>
-      `execution/${name}/${id}`;
-    const activityKey = (id: string, name: string, attempt: number) =>
-      `activity/${id}/${name}/${attempt}`;
+    const executionKey = stateKeys.execution;
+    const activityKey = stateKeys.activity;
     const deferredKey = (id: string, name: string) => `deferred/${id}/${name}`;
     const clockKey = (id: string, name: string) => `clock/${id}/${name}`;
     const sleepKey = (id: string, name: string, attempt: number) =>
@@ -239,6 +262,7 @@ export function workflowEngine(
                     ...JSON.parse(row),
                     done: true,
                     result: saved,
+                    completedAt: Date.now(),
                   }),
                 ),
               ),
@@ -381,7 +405,11 @@ export function workflowEngine(
           if ((yield* store.get(key)) === undefined)
             yield* store.set(
               key,
-              JSON.stringify({ payload: options.payload, done: false }),
+              JSON.stringify({
+                payload: options.payload,
+                done: false,
+                startedAt: Date.now(),
+              }),
             );
           state = {
             payload: options.payload,
@@ -506,7 +534,19 @@ export function workflowEngine(
             Effect.tap((result) =>
               result._tag === "Complete"
                 ? Effect.flatMap(encodeResult(result), (saved) =>
-                    store.set(key, saved),
+                    Effect.andThen(
+                      store.set(key, saved),
+                      // When it finished: the dashboard's Workflows view shows it.
+                      store.set(
+                        stateKeys.activityAt(
+                          instance.executionId,
+                          activity.name,
+                          attempt,
+                        ),
+                        // Fractional, so activities that end in one millisecond keep their order.
+                        String(performance.timeOrigin + performance.now()),
+                      ),
+                    ),
                   )
                 : Effect.void,
             ),
@@ -602,9 +642,11 @@ export function workflowEngine(
               );
           }),
       });
-    return engine;
+    return Context.make(WorkflowEngine.WorkflowEngine, engine).pipe(
+      Context.add(WorkflowState, { get: store.get, list: store.list }),
+    );
   });
-  return Layer.effect(WorkflowEngine.WorkflowEngine)(build).pipe(
+  return Layer.effectContext(build).pipe(
     Layer.provide(database.layer),
   ) as never;
 }

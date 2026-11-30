@@ -1,8 +1,20 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdir, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+// The browser client's own function, which core does not export.
+import { restoreSocketSchema } from "../../core/src/socket-schema";
 import { createBrickClient } from "@brickkit/core/client";
-import { brick as effectBrick, defineService } from "@brickkit/effect";
+import {
+  Activity,
+  Workflow,
+  brick as effectBrick,
+  defineDatabase,
+  defineService,
+  workflowEngine,
+} from "@brickkit/effect";
+import { Layer } from "effect";
+import { startInspector } from "../src/dev-inspector";
+import { INSPECTOR_TOKEN_HEADER } from "../src/dashboard-protocol";
 import { Effect, Schema } from "effect";
 import { Check } from "@sinclair/typebox/value";
 import { Kind } from "@sinclair/typebox";
@@ -134,6 +146,74 @@ export default brick({ services: [], requestLogging: false });
     expect(stdout).toContain("src/extra.ts:3:");
     expect(code).toBe(1);
   });
+
+  it("brick lint checks an Effect service's event catalog and tables", async () => {
+    const root = await project("effect-lint-rules");
+    const S = "src/services";
+    const files: Record<string, string> = {
+      "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/declared-events": "error" } } };\n`,
+      "src/app.ts": `import { brick } from "@brickkit/effect";
+import { orders } from "./services/orders/orders.service";
+import { billing } from "./services/billing/billing.service";
+
+export default brick({ services: [orders, billing], requestLogging: false });
+`,
+      [`${S}/orders/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/effect";
+import { ordersTable } from "./tables/orders.table";
+
+export const orders = defineService("orders", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { ordersTable } }),
+});
+`,
+      // Tables are core's here: lint compares them by identity, and drizzle 1.0 is not resolvable from this folder.
+      [`${S}/orders/tables/orders.table.ts`]: `import { sqliteTable, text } from "@brickkit/core";
+
+export const ordersTable = sqliteTable("orders", { id: text("id").primaryKey() });
+`,
+      [`${S}/orders/schema.ts`]: `export { ordersTable } from "./tables/orders.table";\n`,
+      [`${S}/billing/billing.service.ts`]: `import { Effect, Schema } from "effect";
+import { defineDatabase, defineService } from "@brickkit/effect";
+import { sqliteTable, text } from "@brickkit/core";
+
+const invoices = sqliteTable("invoices", { id: text("id").primaryKey() });
+export const billing = defineService("billing", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { invoices } }),
+  events: { charged: Schema.Struct({ id: Schema.String }) },
+});
+billing.resource({ name: "invoice", table: invoices });
+billing.action({
+  name: "charge",
+  emits: ["billing.charged", "billing.refunded"],
+  execute: () => Effect.void,
+});
+`,
+      [`${S}/billing/lib/report.ts`]: `import { ordersTable } from "../../orders/schema";\n\nexport const source = ordersTable;\n`,
+      [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/effect";
+
+export const ok = (ctx: any) => emitEvent(ctx, "billing.charged", { id: "1" });
+export const bad = (ctx: any) => emitEvent(ctx, "billing.refunded", {});
+export const crud = (ctx: any) => emitEvent(ctx, "invoice.create", {});
+export const notCrud = (ctx: any) => emitEvent(ctx, "invoice.archive", {});
+`,
+    };
+    for (const [file, source] of Object.entries(files))
+      await Bun.write(join(root, file), source);
+    const { code, stdout, stderr } = await runCli(["lint"], { cwd: root });
+    expect(stderr).toBe("");
+    const lines = stdout.split("\n");
+    const rule = (name: string) =>
+      lines.filter((line) => line.endsWith(`brick/${name}`));
+    const events = rule("declared-events");
+    expect(events).toHaveLength(3);
+    expect(events[0]).toContain(`"billing.refunded", which is not in`);
+    expect(events[1]).toStartWith(`${S}/billing/listeners/emit.ts:4:`);
+    expect(events[2]).toStartWith(`${S}/billing/listeners/emit.ts:6:`);
+    const tables = rule("no-cross-service-tables");
+    expect(tables).toHaveLength(1);
+    expect(tables[0]).toStartWith(`${S}/billing/lib/report.ts:1:1`);
+    expect(tables[0]).toContain('owned by "orders"');
+    expect(code).toBe(1);
+  }, 60_000);
 });
 
 describe("the client contract of an Effect app", () => {
@@ -185,7 +265,7 @@ describe("the client contract of an Effect app", () => {
     }
   });
 
-  it("writes the same contract twice, and refuses what JSON cannot say about a socket", () => {
+  it("writes the same contract twice, and a socket output may refer to itself", () => {
     const service = defineService("loop");
     const app = effectBrick({ services: [service], requestLogging: false });
     expect(generateClientContract(app)).toBe(generateClientContract(app));
@@ -211,7 +291,9 @@ describe("the client contract of an Effect app", () => {
       ],
       requestLogging: false,
     });
-    expect(() => generateClientContract(loop)).toThrow(/refer to themselves/);
+    const contract = generateClientContract(loop);
+    expect(contract).toBe(generateClientContract(loop));
+    expect(contract).toContain("$id");
   });
 });
 
@@ -271,6 +353,85 @@ describe("socket schemas from JSON Schema", () => {
       { ...good, at: undefined },
     ])
       expect(check(bad)).toBe(false);
+  });
+
+  it("checks a schema that refers to itself, as TypeBox's Recursive does", () => {
+    type Node = { value: string; next?: Node };
+    const Node: Schema.Codec<Node, Node> = Schema.Struct({
+      value: Schema.String,
+      next: Schema.optional(Schema.suspend(() => Node)),
+    });
+    const check = checker(
+      Schema.Struct({ head: Node, all: Schema.Array(Node) }),
+    );
+    expect(
+      check({
+        head: { value: "a", next: { value: "b", next: { value: "c" } } },
+        all: [{ value: "x" }],
+      }),
+    ).toBe(true);
+    for (const bad of [
+      {
+        head: { value: "a", next: { value: "b", next: { value: 3 } } },
+        all: [],
+      },
+      { head: { value: "a" }, all: [{ value: "x", next: { next: {} } }] },
+    ])
+      expect(check(bad)).toBe(false);
+
+    // The browser restores it with core's own function, which keeps the kinds.
+    type Tree = { children: readonly Tree[] };
+    const Tree: Schema.Codec<Tree, Tree> = Schema.Struct({
+      children: Schema.Array(Schema.suspend(() => Tree)),
+    });
+    const { schema: root, definitions } = Schema.toJsonSchemaDocument(
+      Tree as never,
+    );
+    const restored = restoreSocketSchema(
+      jsonToSocketSchema({ ...root, $defs: definitions }),
+    );
+    expect(
+      Check(restored, { children: [{ children: [{ children: [] }] }] }),
+    ).toBe(true);
+    expect(Check(restored, { children: [{ children: [{}] }] })).toBe(false);
+  });
+
+  it("keeps the checks JSON Schema holds, and drops a format the browser cannot check", () => {
+    const check = checker(
+      Schema.Struct({
+        id: Schema.String.check(Schema.isUUID()),
+        tags: Schema.Array(Schema.String).check(
+          Schema.isMinLength(1),
+          Schema.isUnique(),
+        ),
+        size: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 9 })),
+        extras: Schema.Record(Schema.String, Schema.String).check(
+          Schema.isMinProperties(1),
+        ),
+      }),
+    );
+    const good = {
+      id: "6f1d2a4e-3b1c-4d5e-8f90-a1b2c3d4e5f6",
+      tags: ["a", "b"],
+      size: 3,
+      extras: { a: "x" },
+    };
+    expect(check(good)).toBe(true);
+    for (const bad of [
+      { ...good, id: "nope" },
+      { ...good, tags: [] },
+      { ...good, tags: ["a", "a"] },
+      { ...good, size: 10 },
+      { ...good, extras: {} },
+    ])
+      expect(check(bad)).toBe(false);
+    // The format stays out, or TypeBox would fail every string for want of its checker.
+    const { schema: root, definitions } = Schema.toJsonSchemaDocument(
+      Schema.String.check(Schema.isUUID()) as never,
+    );
+    expect(
+      JSON.stringify(jsonToSocketSchema({ ...root, $defs: definitions })),
+    ).not.toContain('"format"');
   });
 
   it("writes a definition used twice out in place", () => {
@@ -497,36 +658,108 @@ describe("schedules of an Effect app", () => {
   }, 60_000);
 });
 
-describe("databases of an Effect app", () => {
-  it("brick db generate writes the migration, and migrate and push say they cannot yet", async () => {
-    // The tables are drizzle 1.0's, which only @brickkit/effect's folder holds.
-    const parent = resolve(import.meta.dir, "../../effect/.brick");
-    await mkdir(parent, { recursive: true });
-    const root = join(parent, `cli-db-${crypto.randomUUID().slice(0, 8)}`);
-    await mkdir(root);
-    roots.push(root);
-    const entry = join(root, "app.ts");
-    await Bun.write(
-      entry,
-      `import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { brick, defineDatabase, defineService } from "@brickkit/effect";
-const notes = sqliteTable("notes", { id: text("id").primaryKey(), body: text("body").notNull() });
-const database = defineDatabase({ tables: { notes }, sqlite: ":memory:" });
-export default brick({ services: [defineService("notes", { database })], requestLogging: false });
-`,
-    );
-    const out = join(root, "drizzle");
-    const generated = await runCli(["db", "generate", entry, "--out", out], {
-      cwd: root,
+describe("the workflow inspector for an Effect app", () => {
+  it("shows the runs of its workflow engine, and changes none", async () => {
+    const root = await project("effect-workflows");
+    const Order = Workflow.make("Order", {
+      payload: { id: Schema.String },
+      success: Schema.String,
+      idempotencyKey: ({ id }) => id,
     });
-    expect(generated.stderr).toBe("");
-    expect(generated.stdout).toContain("notes (sqlite): wrote");
-    const sql = await Bun.file(join(out, "notes", "0000_migration.sql")).text();
-    expect(sql).toContain("CREATE TABLE `notes`");
-    for (const command of ["migrate", "push"]) {
-      const refused = await runCli(["db", command, entry], { cwd: root });
-      expect(refused.code).toBe(1);
-      expect(refused.stderr).toContain("cannot reach an Effect app's database");
+    const database = defineDatabase({
+      tables: {},
+      sqlite: join(root, "workflows.sqlite"),
+    });
+    const engine = workflowEngine(database);
+    const orders = defineService("orders");
+    orders.action({
+      name: "place",
+      method: "POST",
+      input: Schema.Struct({ id: Schema.String }),
+      output: Schema.String,
+      authorize: () => Effect.succeed(true),
+      execute: ({ input }) => Order.execute({ id: input.id }) as never,
+    });
+    const app = effectBrick({
+      services: [orders],
+      requestLogging: false,
+      layer: Layer.mergeAll(
+        engine,
+        Layer.provide(
+          Order.toLayer(({ id }) =>
+            Activity.make({
+              name: "reserve",
+              success: Schema.String,
+              execute: Effect.succeed(`reserved ${id}`),
+            }).pipe(Effect.map((reserved) => `${reserved}, charged`)),
+          ),
+          engine,
+        ),
+      ),
+    });
+    const inspector = await startInspector(app);
+    try {
+      expect(inspector?.workflows).toBe(true);
+      const placed = await app.fetch(
+        new Request("http://localhost/api/orders/place", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id: "o1" }),
+        }),
+      );
+      expect(placed.status).toBe(200);
+
+      const base = `http://127.0.0.1:${inspector!.port}/workflows/api/rpc`;
+      const headers = {
+        [INSPECTOR_TOKEN_HEADER]: inspector!.token,
+        "content-type": "application/json",
+        accept: "application/json",
+      };
+      const rpc = async (method: string, params: object = {}, extra = {}) => {
+        const response = await fetch(base, {
+          method: "POST",
+          headers: { ...headers, ...extra },
+          body: JSON.stringify({ method, params }),
+        });
+        return {
+          status: response.status,
+          body: (await response.json()) as any,
+        };
+      };
+      const runs = await rpc("fetchRuns");
+      expect(runs.body.data.data).toMatchObject([
+        { workflowName: "Order", status: "completed" },
+      ]);
+      const { runId } = runs.body.data.data[0];
+      const run = await rpc("fetchRun", { runId });
+      expect(run.body.data).toMatchObject({
+        status: "completed",
+        input: { id: "o1" },
+        output: "reserved o1, charged",
+      });
+      const events = await rpc("fetchEvents", { runId, sortOrder: "asc" });
+      expect(
+        events.body.data.data.map((event: any) => event.eventType),
+      ).toEqual([
+        "run_created",
+        "run_started",
+        "step_created",
+        "step_started",
+        "step_completed",
+        "run_completed",
+      ]);
+      const step = await rpc("fetchStep", { runId, stepId: "reserve:1" });
+      expect(step.body.data).toMatchObject({
+        stepName: "reserve",
+        output: "reserved o1",
+      });
+      // Read-only, with the reason named.
+      const cancel = await rpc("cancelRun", { runId });
+      expect(cancel.status).toBe(403);
+      expect(JSON.stringify(cancel.body)).toContain("not changed");
+    } finally {
+      inspector?.stop();
+      await app.stop();
     }
-  }, 60_000);
+  }, 30_000);
 });

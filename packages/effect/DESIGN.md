@@ -26,7 +26,7 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
   - A service's `deps` are plain values on `ctx.deps`. A file storage in them is scoped to the caller's tenant (`identity` returns it), and is the only file storage `/_brick/files` serves.
   - File fields are Schemas (`UploadedFile`, `UploadedFiles`), read from `multipart/form-data` by the server.
   - `definition` matches core's `BrickApp.definition` shape, so the CLI and dashboard can read it.
-  - The CLI holds no copy of `effect`, so it knows an Effect app by `architecture()` and `clientContract()` (JSON Schemas of what travels), and reads `events`, `serve`, `shutdown` and `referenceDocuments` as it does core's. Its tracer hears the spans through a `Set` of listeners under `brickkit.effect.telemetry.listeners`.
+  - The CLI holds no copy of `effect`, so it knows an Effect app by `architecture()` and `clientContract()` (JSON Schemas of what travels), and reads `events`, `serve`, `shutdown` and `referenceDocuments` as it does core's. `brick db migrate` and `push` open their own connection from the handle's `name` and `connection` (not enumerable, since the URL may hold a password). The dashboard's Workflows view reads `app.workflowWorld()`, which presents the `workflowEngine`'s state rows as the part of a Workflow SDK world the inspector calls. Its tracer hears the spans through a `Set` of listeners under `brickkit.effect.telemetry.listeners`.
   - One `ManagedRuntime` per app is built from `layer`, and it is released on `stop`.
 - **Database.**
   - Drizzle 1.0 rc Effect drivers: `drizzle-orm/effect-postgres` and `drizzle-orm/effect-sqlite-bun`.
@@ -47,7 +47,7 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
   - rate-limit;
   - sensitive and audit;
   - tools and MCP;
-  - telemetry, using Effect's tracer;
+  - telemetry, using Effect's tracer; `telemetry: { otlp }` also exports each span over OTLP/HTTP (`effect/observability`), under the ids Brick's store holds;
   - workflows, using `effect/workflow`;
   - plugins;
   - testing.
