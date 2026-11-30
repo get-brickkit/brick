@@ -134,17 +134,20 @@ export function themeCss(theme: DashboardTheme | undefined): string {
 /**
  * The modules the page hands to the project's own code, by specifier, with
  * the file in the dashboard build that serves each (`modules.json`, written by
- * `scripts/build-dashboard.ts`). Empty when the dashboard is not built.
+ * `scripts/build-dashboard.ts`). Empty when the dashboard is not built; a build
+ * without its `modules.json` is a broken one, and says so.
  */
-export function sharedModules(): Record<string, string> {
-  const directory = assetsDirectory();
+export function sharedModules(
+  directory = assetsDirectory(),
+): Record<string, string> {
   if (!directory) return {};
+  const file = join(directory, SHARED_MODULES_FILE);
   try {
-    return JSON.parse(
-      readFileSync(join(directory, SHARED_MODULES_FILE), "utf8"),
-    ) as Record<string, string>;
-  } catch {
-    return {};
+    return JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
+  } catch (error) {
+    throw new Error(
+      `Brick: the dashboard build has no usable ${file} (${error instanceof Error ? error.message : String(error)}). Reinstall @brickkit/cli, or rebuild it in the repo.`,
+    );
   }
 }
 

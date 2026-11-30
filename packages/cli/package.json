@@ -129,15 +129,27 @@
     "workflow": "5.5.0"
   },
   "peerDependencies": {
+    "@effect/ui": "*",
     "@mdx-js/mdx": "^3.0.0",
+    "@ui-sdk/web": "0.1.0-beta.20",
     "fumadocs-core": "^16.0.0",
+    "lucide": "^1.84.0",
     "vite": "^8.0.0",
     "tailwindcss": "^4.0.0",
     "eslint": ">=9.0.0",
     "oxlint": ">=1.88.0"
   },
   "peerDependenciesMeta": {
+    "@effect/ui": {
+      "optional": true
+    },
     "@mdx-js/mdx": {
+      "optional": true
+    },
+    "@ui-sdk/web": {
+      "optional": true
+    },
+    "lucide": {
       "optional": true
     },
     "fumadocs-core": {

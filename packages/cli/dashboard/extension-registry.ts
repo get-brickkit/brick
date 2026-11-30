@@ -7,7 +7,8 @@ import {
   type TraceSummary,
 } from "../src/dashboard-protocol";
 import type { IconNode } from "./icons";
-import type { View } from "./routes";
+import { splitAnchor } from "./docs-link";
+import { pathOf, viewOf, type AppRoute, type View } from "./routes";
 
 /*
  * A project's dashboard extension: what `defineDashboard` takes, and how its
@@ -30,6 +31,22 @@ export interface ContextRoute {
   path: string[];
   /** The `#heading` after a docs page's path. */
   anchor?: string;
+}
+
+/** The route an extension sees: a docs page's `#heading` is its `anchor`, not part of the path. */
+export function contextRoute(route: AppRoute): ContextRoute {
+  const view = viewOf(route);
+  const path = pathOf(route);
+  const docs = view === "docs" ? splitAnchor(path) : undefined;
+  return {
+    view,
+    path: docs ? docs.slugs : path,
+    ...(docs?.anchor ? { anchor: docs.anchor } : {}),
+    ...(route._tag === "Request" ? { traceId: route.params.traceId } : {}),
+    ...(route._tag === "Extension" || route._tag === "ExtensionPath"
+      ? { page: route.params.page }
+      : {}),
+  };
 }
 
 /** What every slot, page and drawer tab receives, as its props. */

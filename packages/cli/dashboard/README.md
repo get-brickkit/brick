@@ -94,7 +94,7 @@ the dashboard's own copy, or the two would not share services, the router or the
 live state, and a second copy of a UI SDK entry would define its custom elements
 again (`customElements.define` throws for a name that is taken). So the build
 makes every public module of those packages an entry of its own
-(`effect--Schema.js`, `ui-sdk--web--dialog.js`, `scripts/shared-modules.ts`) and
+(`effect--_schema.js`, `ui-sdk--web--dialog.js`, `scripts/shared-modules.ts`) and
 lists them in `dashboard-dist/modules.json`; the shell's import map
 (`src/dev-dashboard-shell.ts`) points each specifier at its file, and the
 extension bundler (`bundleComponents`) leaves them external. For UI SDK that is

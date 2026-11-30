@@ -27,6 +27,7 @@ import { AppRoute } from "../dashboard/routes";
 import { buildApplication } from "../src/build";
 import {
   buildDashboardExtension,
+  sharedModules,
   THEME_TOKENS,
   themeCss,
 } from "../src/dashboard-extension";
@@ -288,7 +289,7 @@ describe("the dashboard server with an extension", () => {
     try {
       const page = await (await fetch(`${base}/`)).text();
       expect(page).toContain('"@brickkit/cli/dashboard":"/assets/kit.js"');
-      expect(page).toContain('"effect/Schema":"/assets/effect--Schema.js"');
+      expect(page).toContain('"effect/Schema":"/assets/effect--_schema.js"');
       expect(page).toContain('"@effect/ui/html":"/assets/effect--ui--html.js"');
       expect(page).not.toContain('"react"');
       expect(page).toContain(
@@ -766,6 +767,22 @@ describe("plugin dashboard extensions", () => {
       expect((await fetch(`${base}/app/`)).status).toBe(404);
     } finally {
       dashboard.stop();
+    }
+  });
+});
+
+describe("sharedModules", () => {
+  it("names a dashboard build that has app.js but no usable modules.json", () => {
+    const directory = mkdtempSync(join(tmpdir(), "brick-assets-"));
+    try {
+      writeFileSync(join(directory, "app.js"), "");
+      expect(() => sharedModules(directory)).toThrow("modules.json");
+      writeFileSync(join(directory, "modules.json"), "{ not json");
+      expect(() => sharedModules(directory)).toThrow("modules.json");
+      writeFileSync(join(directory, "modules.json"), '{"effect":"effect.js"}');
+      expect(sharedModules(directory)).toEqual({ effect: "effect.js" });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 });

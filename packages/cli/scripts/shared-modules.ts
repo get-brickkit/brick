@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
  * The modules the dashboard hands to a project's own code (its extension and
  * docs components) so there is one copy of Effect and Effect UI on the page:
  * every public module of `effect`, `@effect/ui` and `@effect/ui-kit`. The
- * build writes each as an entry (`effect--Schema.js`) and lists them in
+ * build writes each as an entry (`effect--_schema.js`) and lists them in
  * `dashboard-dist/modules.json`, which the shell's import map and the
  * extension bundler read.
  */
@@ -53,14 +53,19 @@ export interface SharedModule {
   specifier: string;
   /** The module's file in the package. */
   path: string;
-  /** The file the dashboard build writes: `effect--Schema.js`. */
+  /** The file the dashboard build writes: `effect--_schema.js`. */
   file: string;
 }
 
 const entry = (specifier: string, path: string): SharedModule => ({
   specifier,
   path,
-  file: `${specifier.replace(/^@/, "").replaceAll("/", "--")}.js`,
+  // An uppercase letter becomes `_` and its lowercase, so `effect/Schema` and
+  // `effect/schema` stay two files on a case-insensitive filesystem.
+  file: `${specifier
+    .replace(/^@/, "")
+    .replaceAll("/", "--")
+    .replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)}.js`,
 });
 
 export function sharedModules(): SharedModule[] {
