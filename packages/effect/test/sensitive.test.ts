@@ -4,6 +4,7 @@ import { Effect, Schema } from "effect";
 import {
   brick,
   defineService,
+  defineServicePlugin,
   generateOpenApiSpec,
   redact,
   Sensitive,
@@ -402,4 +403,121 @@ it("leaves an action without sensitive fields alone", async () => {
     execute: () => Effect.succeed({ id: "x" }),
   });
   expect(await Effect.runPromise(action.run())).toEqual({ id: "x" });
+});
+
+it("tells an array item that cannot be removed apart from a record value, which can", () => {
+  const service = defineService("records");
+  expect(() =>
+    service.action({
+      name: "items",
+      output: Schema.Array(Sensitive(Schema.String)),
+      execute: () => Effect.succeed([] as readonly string[]),
+    }),
+  ).toThrow(/an array item cannot be absent/);
+  const values = service.action({
+    name: "values",
+    output: Schema.Record(Schema.String, Sensitive(Schema.String)),
+    execute: () => Effect.succeed({ a: TOKEN } as Record<string, string>),
+  });
+  return expect(Effect.runPromise(values.run())).resolves.toEqual({});
+});
+
+it("follows a Sensitive field into a Schema.Class, for its output and its input", async () => {
+  class Creds extends Schema.Class<Creds>("Creds")({
+    id: Schema.String,
+    token: Schema.optionalKey(Sensitive(Schema.String)),
+  }) {}
+  class Login extends Schema.Class<Login>("Login")({
+    user: Schema.String,
+    password: Sensitive(Schema.String),
+  }) {}
+  const service = defineService("classes");
+  const read = service.action({
+    name: "read",
+    output: Creds,
+    execute: () => Effect.succeed(new Creds({ id: "a", token: TOKEN })),
+  });
+  service.action({
+    name: "login",
+    input: Login,
+    execute: ({ input, ctx, error }) =>
+      Effect.gen(function* () {
+        ctx.logger.info(`login with ${input.password}`);
+        return yield* error.INTERNAL_SERVER_ERROR(`bad ${input.password}`);
+      }),
+  });
+  const app = track(
+    brick({ services: [service], requestLogging: false, docs: false }),
+  );
+  const response = await postJson(app, "/api/classes/read");
+  expect(await response.json()).toEqual({ id: "a" });
+  expect(JSON.stringify(await Effect.runPromise(read.run()))).not.toContain(
+    TOKEN,
+  );
+  const failed = await lines(async () => {
+    const login = await postJson(app, "/api/classes/login", {
+      user: "a",
+      password: "hunter2-hunter2",
+    });
+    expect(await login.text()).not.toContain("hunter2");
+  });
+  expect(failed).not.toContain("hunter2");
+});
+
+it("asks for each row's reveal at once, not one round trip after another", async () => {
+  let live = 0;
+  let most = 0;
+  const service = defineService("rows");
+  const action = service.action({
+    name: "list",
+    output: Schema.Array(
+      Schema.Struct({
+        id: Schema.Number,
+        secret: Schema.optionalKey(Sensitive(Schema.String)),
+      }),
+    ),
+    reveal: ({ field }) =>
+      Effect.gen(function* () {
+        live++;
+        most = Math.max(most, live);
+        yield* Effect.sleep("10 millis");
+        live--;
+        return field !== "/2/secret";
+      }),
+    execute: () =>
+      Effect.succeed(
+        [0, 1, 2, 3].map((id) => ({ id, secret: `secret-${id}` })),
+      ),
+  });
+  expect(await Effect.runPromise(action.run())).toEqual([
+    { id: 0, secret: "secret-0" },
+    { id: 1, secret: "secret-1" },
+    { id: 2 },
+    { id: 3, secret: "secret-3" },
+  ]);
+  expect(most).toBeGreaterThan(1);
+});
+
+it("removes a field marked only in a plugin action's runtime output", async () => {
+  const service = defineService("plugged");
+  const api = service.use(
+    defineServicePlugin({
+      name: "runtime",
+      setup: ({ routes }) => ({
+        go: routes.action({
+          name: "go",
+          method: "POST",
+          path: "/go",
+          output: Schema.Struct({ id: Schema.String }),
+          runtimeOutput: Schema.Struct({
+            id: Schema.String,
+            secret: Schema.optionalKey(Sensitive(Schema.String)),
+          }),
+          execute: () =>
+            Effect.succeed({ id: "a", secret: TOKEN } as { id: string }),
+        }),
+      }),
+    }),
+  );
+  expect(await Effect.runPromise(api.go.run())).toEqual({ id: "a" });
 });

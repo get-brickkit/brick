@@ -13,6 +13,8 @@ import {
 } from "drizzle-orm";
 import { deny, errorHelpers } from "../action";
 import { BrickError } from "../errors";
+import { HOOK_NAMES, type HostHooks } from "../plugin-hooks";
+import type { AnyResource } from "../resource";
 import {
   columnValue,
   databaseValue,
@@ -77,6 +79,8 @@ export interface CrudModel {
   columns: Record<string, Column>;
   readable: string[];
   defaultLimit: number;
+  /** The hooks plugins installed on the resource and the service, read at each call: a plugin may be installed after `crud`. */
+  hostHooks: () => readonly { hooks: HostHooks; resource?: AnyResource }[];
 }
 
 /** What a bulk call shares with each of its items: its transaction. */
@@ -89,7 +93,31 @@ const attempt = <A>(build: () => A) =>
   Effect.try({ try: build, catch: (error) => error });
 
 export function operations(model: CrudModel) {
-  const { access, hooks, resource, fields, columns, readable } = model;
+  const { access, resource, fields, columns, readable } = model;
+  /** The `crud` hooks, then those of plugins on the resource, then on the service. */
+  const hooksOf = (): CrudHooks<any> => {
+    const hosted = model.hostHooks();
+    if (!hosted.length) return model.hooks;
+    const merged: Record<string, (args: unknown) => Effect.Effect<unknown>> =
+      {};
+    for (const name of HOOK_NAMES) {
+      const chain = [
+        model.hooks[name as keyof CrudHooks],
+        ...hosted.flatMap(({ hooks, resource: host }) =>
+          (hooks[name] ?? []).map(
+            (hook) => (args: any) =>
+              hook(host ? { ...args, resource: host } : args),
+          ),
+        ),
+      ].filter((hook) => hook !== undefined) as ((
+        args: unknown,
+      ) => Effect.Effect<unknown>)[];
+      if (chain.length)
+        merged[name] = (args) =>
+          Effect.forEach(chain, (hook) => hook(args), { discard: true });
+    }
+    return merged as CrudHooks<any>;
+  };
   const idColumn = resource.id;
   const cursorColumns = new Set(
     readable.filter((key) => !fields[key]!.scrub).map((key) => columns[key]),
@@ -287,9 +315,9 @@ export function operations(model: CrudModel) {
     name: K,
     args: Parameters<NonNullable<CrudHooks[K]>>[0],
   ): Effect.Effect<void, unknown, any> =>
-    ((hooks[name] as ((args: unknown) => Effect.Effect<void>) | undefined)?.(
-      args,
-    ) ?? Effect.void) as Effect.Effect<void, unknown, any>;
+    ((
+      hooksOf()[name] as ((args: unknown) => Effect.Effect<void>) | undefined
+    )?.(args) ?? Effect.void) as Effect.Effect<void, unknown, any>;
 
   /** Runs a write in the bulk call's transaction, or in one opened for its hooks. */
   const transaction = <A>(
@@ -297,8 +325,9 @@ export function operations(model: CrudModel) {
     fn: (tx: any) => Effect.Effect<A, unknown, any>,
   ): Effect.Effect<A, unknown, any> => {
     if (call.outer) return fn(call.outer.tx);
+    const current = hooksOf();
     const hooked = writeHooks[call.operation as keyof typeof writeHooks].some(
-      (name) => hooks[name],
+      (name) => current[name],
     );
     return hooked ? call.db.transaction(fn) : fn(call.db);
   };
@@ -310,7 +339,7 @@ export function operations(model: CrudModel) {
       | { operation: "create" | "update"; row: Record<string, unknown> }
       | { operation: "delete" },
   ): Effect.Effect<void, never, any> => {
-    const { afterCommit } = hooks;
+    const { afterCommit } = hooksOf();
     if (!afterCommit) return Effect.void;
     const hook = afterCommit({
       ...args,

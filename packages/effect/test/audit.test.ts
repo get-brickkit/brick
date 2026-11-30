@@ -10,6 +10,7 @@ import { Effect, Schema } from "effect";
 import {
   auditTable,
   brick,
+  crud,
   defineDatabase,
   defineService,
   hmacSignature,
@@ -603,3 +604,115 @@ describe("webhooks", () => {
 });
 
 void get;
+
+describe("crud and the audit log", () => {
+  const crudFixture = () => {
+    const file = join(mkdtempSync(join(tmpdir(), "crud-audit-")), "db.sqlite");
+    const sqlite = new Database(file);
+    sqlite.run(NOTES_DDL);
+    sqlite.run(AUDIT_DDL);
+    const database = defineDatabase({
+      tables: { notes, auditLog },
+      sqlite: file,
+    });
+    const service = defineService("crudnotes", {
+      database,
+      identity: () => Effect.succeed({ id: "u1" }),
+    });
+    return { sqlite, service };
+  };
+
+  it("refuses writes over the audit table, as core does, but allows reading it", () => {
+    const { service } = crudFixture();
+    const options = {
+      name: "entry",
+      table: auditLog,
+      access: "public",
+      fields: { seq: { read: true }, action: { read: true } },
+    } as const;
+    expect(() => crud(service, options)).toThrow(/over the audit table/);
+    expect(() =>
+      crud(service, { ...options, operations: { bulkDelete: true } }),
+    ).toThrow(/over the audit table/);
+    const reads = crud(service, {
+      ...options,
+      operations: { create: false, update: false, delete: false },
+    });
+    expect(Object.keys(reads).sort()).toEqual([
+      "count",
+      "exists",
+      "findOne",
+      "get",
+      "list",
+    ]);
+  });
+
+  it("records a write with its resource and record, and a read not at all", async () => {
+    const { sqlite, service } = crudFixture();
+    crud(service, {
+      name: "note",
+      table: notes,
+      access: "public",
+      fields: {
+        id: { read: true, filter: ["eq"] },
+        body: { read: true, create: true, update: true },
+      },
+    });
+    const app = serve(service);
+    const base = "/api/crudnotes/note";
+    const audited = () =>
+      sqlite.query("select action, resource, record_id from brick_audit").all();
+    for (const path of ["query", "count", "exists", "find-one"])
+      expect((await postJson(app, `${base}/${path}`)).status).toBe(200);
+    expect(audited()).toEqual([]);
+    expect((await postJson(app, base, { body: "x" })).status).toBe(200);
+    const patch = await app.handle(
+      new Request(`http://localhost${base}/1`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ data: { body: "y" } }),
+      }),
+    );
+    expect(patch.status).toBe(200);
+    expect(audited()).toEqual([
+      { action: "note.create", resource: "note", record_id: null },
+      { action: "note.update", resource: "note", record_id: "1" },
+    ]);
+  });
+});
+
+describe("the committed-row check", () => {
+  it("adds no second row when the check itself fails", async () => {
+    const made = fixture();
+    const act = made.service.action({
+      name: "refund",
+      execute: ({ ctx }) =>
+        Effect.gen(function* () {
+          yield* ctx.db.transaction((tx) =>
+            recordAudit(ctx, { recordId: 1 }, { tx }),
+          );
+          // From here on, reads of the audit table fail.
+          const real = ctx.db;
+          (ctx as any).db = new Proxy(real, {
+            get: (target, key) =>
+              key === "select"
+                ? () => ({
+                    from: () => ({
+                      where: () => Effect.fail("transient read failure"),
+                    }),
+                  })
+                : Reflect.get(target, key),
+          });
+          return "ok";
+        }),
+    });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await run(made, act.run(undefined, as("u1")));
+      expect(made.rows()).toHaveLength(1);
+      expect(log).toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+});

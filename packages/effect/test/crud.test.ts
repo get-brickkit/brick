@@ -2,7 +2,13 @@ import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
-import { crud, type CrudAccess, type CrudHooks } from "../src";
+import {
+  crud,
+  definePlugin,
+  Sensitive,
+  type CrudAccess,
+  type CrudHooks,
+} from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const records = sqliteTable("records", {
@@ -569,4 +575,91 @@ test("create takes columns named like query options as row data", async () => {
   expect(
     await base.run(r.create.run({ where: "home", select: "all" })),
   ).toEqual({ id: 1, where: "home", select: "all" });
+});
+
+test("runs the hooks of plugins on the resource and the service after crud's own, in the write's transaction", async () => {
+  const fx = sqliteFixture({ records }, [recordsDdl]);
+  const seen: string[] = [];
+  const hook = (label: string) => () =>
+    Effect.sync(() => void seen.push(label));
+  const resource = fx.service.resource({ name: "record", table: records });
+  resource.use(
+    definePlugin({
+      name: "@acme/on-resource",
+      resource: ({ hooks }) => {
+        hooks.beforeCreate(hook("resource:before"));
+        hooks.afterCreate(hook("resource:after"));
+        hooks.afterCommit(hook("resource:commit"));
+        return {};
+      },
+    })(),
+  );
+  fx.service.use(
+    definePlugin({
+      name: "@acme/on-service",
+      service: ({ hooks }) => {
+        hooks.afterCreate(hook("service:after"));
+        hooks.afterCommit(hook("service:commit"));
+        hooks.beforeDelete(() => Effect.fail("no deleting"));
+        return {};
+      },
+    })(),
+  );
+  const api = crud(fx.service, {
+    name: "record",
+    table: records,
+    access: "public",
+    fields: { id: { read: true }, name: { read: true, create: true } },
+    hooks: {
+      beforeCreate: hook("crud:before"),
+      afterCreate: hook("crud:after"),
+    },
+  });
+  const created = await fx.run(api.create.run({ name: "Alice" }));
+  expect(seen).toEqual([
+    "crud:before",
+    "resource:before",
+    "crud:after",
+    "resource:after",
+    "service:after",
+    "resource:commit",
+    "service:commit",
+  ]);
+  // A plugin hook that fails rolls the write back.
+  await fx.fails(api.delete.run({ id: created.id }));
+  expect(
+    (await fx.run(api.list.run({}))).items.map((row: any) => row.name),
+  ).toEqual(["Alice"]);
+});
+
+test("refuses filters and sorting on a Sensitive field, which would tell its value by guessing", () => {
+  const { service } = sqliteFixture({ records }, [recordsDdl]);
+  for (const policy of [{ filter: ["eq"] }, { sort: true }] as const)
+    expect(() =>
+      crud(service, {
+        name: "record",
+        table: records,
+        access: "public",
+        fields: {
+          id: { read: true },
+          private: {
+            create: true,
+            schema: Sensitive(Schema.String),
+            ...policy,
+          },
+        },
+      } as any),
+    ).toThrow(/'private' on 'record' is Sensitive and cannot have/);
+  // Writing it is fine.
+  expect(() =>
+    crud(service, {
+      name: "record",
+      table: records,
+      access: "public",
+      fields: {
+        id: { read: true },
+        private: { create: true, schema: Sensitive(Schema.String) },
+      },
+    }),
+  ).not.toThrow();
 });

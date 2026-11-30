@@ -215,8 +215,20 @@ export function auditStage(
             .select({ id: table.id })
             .from(table)
             .where(inArray(table.id, mine.inTransaction))
-            .pipe(Effect.orElseSucceed(() => []));
-          if (committed.length === mine.inTransaction.length) return result;
+            .pipe(
+              Effect.catch((error) =>
+                Effect.sync(() => {
+                  ctx.logger?.error?.(
+                    `audit: could not tell whether the audit rows of '${config.name}' committed, so none is added`,
+                    error,
+                  );
+                  return undefined;
+                }),
+              ),
+            );
+          // A read that failed says nothing: adding a row now could record the call twice.
+          if (!committed || committed.length === mine.inTransaction.length)
+            return result;
         }
         let row: ReturnType<typeof auditRow> | undefined;
         yield* Effect.gen(function* () {

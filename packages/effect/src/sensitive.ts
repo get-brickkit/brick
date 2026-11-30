@@ -39,7 +39,7 @@ const pointer = (segments: Segment[]) =>
   segments.map((key) => `/${typeof key === "string" ? key : "*"}`).join("") ||
   "/";
 
-const holdsMark = (
+export const holdsMark = (
   ast: SchemaAST.AST,
   seen = new Set<SchemaAST.AST>(),
 ): boolean => {
@@ -58,7 +58,9 @@ const holdsMark = (
           ? ast.types
           : ast._tag === "Suspend"
             ? [ast.thunk()]
-            : [];
+            : ast._tag === "Declaration"
+              ? ast.typeParameters
+              : [];
   return children.some((child) => holdsMark(child, seen));
 };
 
@@ -78,6 +80,12 @@ function collect(
   }
   if (ast._tag === "Union") {
     for (const branch of ast.types) collect(branch, segments, optional, walk);
+    return;
+  }
+  // A class: its instance holds the fields of the struct it wraps.
+  if (ast._tag === "Declaration") {
+    for (const part of ast.typeParameters)
+      collect(part, segments, optional, walk);
     return;
   }
   if (ast._tag === "Objects") {
@@ -221,7 +229,7 @@ function checkOutput(
     const at = pointer(path.segments);
     if (!path.optional)
       throw new Error(
-        `${owner}: sensitive output field '${at}' is removed unless \`reveal\` allows it, so the schema must let it be absent: make it optional in every union branch, not an array item or a record value (or set \`reveal: true\`)`,
+        `${owner}: sensitive output field '${at}' is removed unless \`reveal\` allows it, so the schema must let it be absent: make it optional in every union branch; an array item cannot be absent (or set \`reveal: true\`)`,
       );
     const exact = JSON.stringify(path.segments);
     const hit = output.publics.find(
@@ -246,6 +254,8 @@ const MAX_WALKED_ENTRIES = 100;
 const REDACTED = "[REDACTED]";
 const WITHHELD = "[REDACTED: too many sensitive values in this call]";
 const LEAF_DEPTH = 5;
+/** How many `reveal` checks of one call run at once: a list of rows is not one round trip each. */
+const REVEAL_CONCURRENCY = 10;
 
 /** The secrets of one call, which its logs and errors have replaced with `[REDACTED]`. */
 export interface Redactions {
@@ -546,17 +556,20 @@ export function sensitiveStage(
         if (reveal === true) return result;
         let revealed = result;
         for (const { segments } of paths) {
-          const hidden = new Set<string>();
-          for (const [, , field] of found(result, segments))
-            if (
-              typeof reveal !== "function" ||
-              (yield* reveal({
-                field,
-                input: call.input,
-                ctx: call.ctx,
-              }).pipe(Effect.catchCause(() => Effect.succeed(false)))) !== true
-            )
-              hidden.add(field);
+          const fields = [...found(result, segments)].map(
+            ([, , field]) => field,
+          );
+          const allowed = yield* Effect.forEach(
+            fields,
+            (field) =>
+              typeof reveal === "function"
+                ? reveal({ field, input: call.input, ctx: call.ctx }).pipe(
+                    Effect.catchCause(() => Effect.succeed(false)),
+                  )
+                : Effect.succeed(false),
+            { concurrency: REVEAL_CONCURRENCY },
+          );
+          const hidden = new Set(fields.filter((_, i) => allowed[i] !== true));
           if (hidden.size) revealed = omit(revealed, segments, hidden);
         }
         return revealed;

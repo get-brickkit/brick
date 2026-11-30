@@ -178,6 +178,8 @@ export function whereDepthExceeded(input: unknown): boolean {
   while (stack.length > 0) {
     const { node, depth } = stack.pop()!;
     if (depth > MAX_WHERE_DEPTH) return true;
+    // The decoder rejects anything that is not a filter object.
+    if (!node || typeof node !== "object") continue;
     const record = node as Record<string, unknown>;
     for (const key of ["and", "or"] as const) {
       const children = record[key];
