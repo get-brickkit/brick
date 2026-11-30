@@ -112,7 +112,12 @@ export interface TraceBreakdown {
   fetches: SpanTotals;
   /** The first exception recorded on a span, with where it came from. */
   exception:
-    | { message?: string | undefined; stack?: string | undefined; code?: string | undefined; span: string }
+    | {
+        message?: string | undefined;
+        stack?: string | undefined;
+        code?: string | undefined;
+        span: string;
+      }
     | undefined;
 }
 

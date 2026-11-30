@@ -12,7 +12,11 @@ import {
   type DevTelemetryEvent,
   type ExtensionBuild,
 } from "../src/dashboard-protocol";
-import { DashboardSnapshotCodec, DevTelemetryEventCodec, ExtensionBuildCodec } from "./schema";
+import {
+  DashboardSnapshotCodec,
+  DevTelemetryEventCodec,
+  ExtensionBuildCodec,
+} from "./schema";
 
 /** What the stream reports, in order of arrival. */
 export type DashboardEvent =
@@ -20,7 +24,11 @@ export type DashboardEvent =
   | { readonly _tag: "Telemetry"; readonly event: DevTelemetryEvent }
   | { readonly _tag: "Extension"; readonly build: ExtensionBuild | null }
   | { readonly _tag: "Connection"; readonly connected: boolean }
-  | { readonly _tag: "Malformed"; readonly name: string; readonly reason: string };
+  | {
+      readonly _tag: "Malformed";
+      readonly name: string;
+      readonly reason: string;
+    };
 
 const decodeSnapshot = Schema.decodeUnknownEffect(
   Schema.fromJsonString(DashboardSnapshotCodec),
@@ -44,7 +52,10 @@ export const decodeEvent = (
   });
   if (name === "snapshot")
     return decodeSnapshot(data).pipe(
-      Effect.map((snapshot): DashboardEvent => ({ _tag: "Snapshot", snapshot })),
+      Effect.map((snapshot): DashboardEvent => ({
+        _tag: "Snapshot",
+        snapshot,
+      })),
       Effect.catch((error) => Effect.succeed(malformed(error))),
     );
   if (name === "extension")
@@ -59,7 +70,10 @@ export const decodeEvent = (
 };
 
 interface Source {
-  addEventListener(name: string, listener: (event: MessageEvent<string>) => void): void;
+  addEventListener(
+    name: string,
+    listener: (event: MessageEvent<string>) => void,
+  ): void;
   onopen: ((event: Event) => void) | null;
   onerror: ((event: Event) => void) | null;
   close(): void;

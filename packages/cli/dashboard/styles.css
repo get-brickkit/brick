@@ -8,6 +8,8 @@
 @import "tw-animate-css";
 /* Colors, type and radii: shared with the workflow inspector, which this dashboard frames. */
 @import "./theme.css";
+/* The Docs tab's prose and highlighted code. */
+@import "./docs.css";
 
 @font-face {
   font-family: "Geist";

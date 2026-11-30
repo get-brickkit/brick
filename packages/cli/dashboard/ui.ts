@@ -126,8 +126,11 @@ export const Input = <M>(h: Html.H<M>) =>
 export const Table = <M>(h: Html.H<M>) =>
   h.div
     .class("relative w-full overflow-x-auto")
-    .forward((root) => h.table.class("w-full caption-bottom text-sm").children(root));
-export const TableHeader = <M>(h: Html.H<M>) => h.thead.class("[&_tr]:border-b");
+    .forward((root) =>
+      h.table.class("w-full caption-bottom text-sm").children(root),
+    );
+export const TableHeader = <M>(h: Html.H<M>) =>
+  h.thead.class("[&_tr]:border-b");
 export const TableBody = <M>(h: Html.H<M>) =>
   h.tbody.class("[&_tr:last-child]:border-0");
 export const TableRow = <M>(h: Html.H<M>) =>
@@ -140,7 +143,7 @@ export const TableCell = <M>(h: Html.H<M>) =>
   h.td.class("p-2 align-middle whitespace-nowrap");
 
 // Page furniture
-export const PageHeader = <M, A extends View.Input<M, unknown>>(
+export const PageHeader = <M, A extends View.Input<M, unknown> = never>(
   h: Html.H<M>,
   options: { title: string; description?: string; actions?: A },
 ) =>
@@ -151,7 +154,9 @@ export const PageHeader = <M, A extends View.Input<M, unknown>>(
         h.h1.class("text-2xl leading-8 font-semibold").children(options.title),
         options.description === undefined
           ? null
-          : h.p.class("text-xs text-muted-foreground").children(options.description),
+          : h.p
+              .class("text-xs text-muted-foreground")
+              .children(options.description),
       ),
       options.actions ?? null,
     );
@@ -161,7 +166,10 @@ export const Empty = <M>(h: Html.H<M>, title: string, hint?: string) =>
     .class(
       "grid place-items-center gap-1 px-4 py-12 text-center text-sm text-muted-foreground",
     )
-    .children(h.div(title), hint === undefined ? null : h.div.class("text-xs").children(hint));
+    .children(
+      h.div(title),
+      hint === undefined ? null : h.div.class("text-xs").children(hint),
+    );
 
 /** Miniature stacked-block bar chart, with the newest column emphasized. */
 export const SparkBars = <M>(h: Html.H<M>, values: ReadonlyArray<number>) => {
@@ -171,7 +179,8 @@ export const SparkBars = <M>(h: Html.H<M>, values: ReadonlyArray<number>) => {
     .class("flex h-18 shrink-0 items-end gap-1")
     .children(
       values.map((value, index) => {
-        const blocks = max === 0 ? 1 : Math.max(1, Math.round((value / max) * 9));
+        const blocks =
+          max === 0 ? 1 : Math.max(1, Math.round((value / max) * 9));
         const last = index === values.length - 1;
         return h.span
           .key(String(index))
@@ -180,7 +189,10 @@ export const SparkBars = <M>(h: Html.H<M>, values: ReadonlyArray<number>) => {
             Array.from({ length: blocks }, (_, block) =>
               h.span
                 .key(String(block))
-                .class("h-1.5 w-1.25", last ? "bg-foreground" : "bg-foreground/22"),
+                .class(
+                  "h-1.5 w-1.25",
+                  last ? "bg-foreground" : "bg-foreground/22",
+                ),
             ),
           );
       }),
@@ -199,21 +211,33 @@ export const Metric = <M>(
   },
 ) =>
   Panel(h).children(
-    h.div.class("flex justify-between gap-2 p-4").children(
-      h.div.class("min-w-0").children(
+    h.div
+      .class("flex justify-between gap-2 p-4")
+      .children(
         h.div
-          .class("flex items-center gap-1.5 text-xs tracking-wide text-muted-foreground")
+          .class("min-w-0")
           .children(
-            options.icon === undefined ? null : icon(h, options.icon, "size-3"),
-            options.label,
+            h.div
+              .class(
+                "flex items-center gap-1.5 text-xs tracking-wide text-muted-foreground",
+              )
+              .children(
+                options.icon === undefined
+                  ? null
+                  : icon(h, options.icon, "size-3"),
+                options.label,
+              ),
+            h.div
+              .class("mt-1 text-2xl font-medium tracking-tight tabular-nums")
+              .children(
+                options.value === undefined ? "—" : String(options.value),
+              ),
+            h.div
+              .class(
+                "mt-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground",
+              )
+              .children(options.note ?? ""),
           ),
-        h.div
-          .class("mt-1 text-2xl font-medium tracking-tight tabular-nums")
-          .children(options.value === undefined ? "—" : String(options.value)),
-        h.div
-          .class("mt-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground")
-          .children(options.note ?? ""),
+        options.spark === undefined ? null : SparkBars(h, options.spark),
       ),
-      options.spark === undefined ? null : SparkBars(h, options.spark),
-    ),
   );

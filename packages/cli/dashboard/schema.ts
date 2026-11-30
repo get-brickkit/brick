@@ -183,7 +183,10 @@ export const DevTelemetryEvent = Schema.Union([
     type: Schema.Literal("docs"),
     docs: Schema.NullOr(DocsSnapshot),
   }),
-  Schema.Struct({ type: Schema.Literal("inspector"), inspector: Schema.Boolean }),
+  Schema.Struct({
+    type: Schema.Literal("inspector"),
+    inspector: Schema.Boolean,
+  }),
 ]);
 
 // ---------------------------------------------------------------------------
@@ -266,7 +269,10 @@ export const DocsNode: Schema.Codec<DocsNodeType> = Schema.Union([
     children: Schema.Array(Schema.suspend(() => DocsNode)),
     defaultOpen: optional(Schema.Boolean),
   }),
-  Schema.Struct({ type: Schema.Literal("separator"), name: optional(Schema.String) }),
+  Schema.Struct({
+    type: Schema.Literal("separator"),
+    name: optional(Schema.String),
+  }),
 ]);
 
 export const DocsTree = Schema.Struct({
@@ -296,11 +302,12 @@ export const DocsSearchHit = Schema.Struct({
 // ---------------------------------------------------------------------------
 // The protocol's own types
 
-type DeepMutable<T> = T extends ReadonlyArray<infer U>
-  ? DeepMutable<U>[]
-  : T extends object
-    ? { -readonly [K in keyof T]: DeepMutable<T[K]> }
-    : T;
+type DeepMutable<T> =
+  T extends ReadonlyArray<infer U>
+    ? DeepMutable<U>[]
+    : T extends object
+      ? { -readonly [K in keyof T]: DeepMutable<T[K]> }
+      : T;
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
 
 /**
@@ -312,21 +319,30 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
 const typed =
   <P>() =>
   <S extends Schema.Constraint>(
-    schema: S & (Same<DeepMutable<S["Type"]>, P> extends true ? unknown : never),
+    schema: S &
+      (Same<DeepMutable<S["Type"]>, P> extends true ? unknown : never),
   ): Schema.Codec<P> =>
     schema as unknown as Schema.Codec<P>;
 
 export const TraceSummaryCodec = typed<Protocol.TraceSummary>()(TraceSummary);
-export const FailureSummaryCodec = typed<Protocol.FailureSummary>()(FailureSummary);
-export const ReloadSummaryCodec = typed<Protocol.ReloadSummary>()(ReloadSummary);
+export const FailureSummaryCodec =
+  typed<Protocol.FailureSummary>()(FailureSummary);
+export const ReloadSummaryCodec =
+  typed<Protocol.ReloadSummary>()(ReloadSummary);
 export const ApiSnapshotCodec = typed<Protocol.ApiSnapshot>()(ApiSnapshot);
-export const ExtensionBuildCodec = typed<Protocol.ExtensionBuild>()(ExtensionBuild);
-export const DashboardSnapshotCodec = typed<Protocol.DashboardSnapshot>()(DashboardSnapshot);
-export const DevTelemetryEventCodec = typed<Protocol.DevTelemetryEvent>()(DevTelemetryEvent);
+export const ExtensionBuildCodec =
+  typed<Protocol.ExtensionBuild>()(ExtensionBuild);
+export const DashboardSnapshotCodec =
+  typed<Protocol.DashboardSnapshot>()(DashboardSnapshot);
+export const DevTelemetryEventCodec =
+  typed<Protocol.DevTelemetryEvent>()(DevTelemetryEvent);
 export const HistoryTraceCodec = typed<Protocol.HistoryTrace>()(HistoryTrace);
-export const HistorySummaryCodec = typed<Protocol.HistorySummary>()(HistorySummary);
-export const HistoryFacetsCodec = typed<Protocol.HistoryFacets>()(HistoryFacets);
+export const HistorySummaryCodec =
+  typed<Protocol.HistorySummary>()(HistorySummary);
+export const HistoryFacetsCodec =
+  typed<Protocol.HistoryFacets>()(HistoryFacets);
 export const VolumeBucketCodec = typed<Protocol.VolumeBucket>()(VolumeBucket);
 export const HistoryInfoCodec = typed<Protocol.HistoryInfo>()(HistoryInfo);
 export const DocsInfoCodec = typed<Protocol.DocsInfo>()(DocsInfo);
-export const DocsSearchHitCodec = typed<Protocol.DocsSearchHit>()(DocsSearchHit);
+export const DocsSearchHitCodec =
+  typed<Protocol.DocsSearchHit>()(DocsSearchHit);

@@ -25,8 +25,8 @@ export const icon = <M>(h: Html.H<M>, node: IconNode, className = "") =>
     .children(
       node.map(([tag, attributes], index) =>
         // The tag and attribute names come from icon data, which the types cannot know.
-        (h as unknown as Record<string, Html.H<M>["path"]>)[tag]!
-          .key(String(index))
+        (h as unknown as Record<string, Html.H<M>["path"]>)
+          [tag]!.key(String(index))
           .attrs(
             Object.fromEntries(
               Object.entries(attributes)

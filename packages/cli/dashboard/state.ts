@@ -8,19 +8,22 @@ import {
 export interface DashboardState extends DashboardSnapshot {
   connected: boolean;
   loaded: boolean;
+  /** Whether the workflow inspector has run since the page loaded; it stops while the app restarts. */
+  inspectorSeen: boolean;
 }
 
 /**
  * The state as a Schema, for component props and models. The data was decoded
  * on arrival (`schema.ts`), so this only recognizes it.
  */
-export const DashboardStateSchema: Schema.Codec<DashboardState> = Schema.declare(
-  (value: unknown): value is DashboardState =>
-    typeof value === "object" &&
-    value !== null &&
-    "traces" in value &&
-    "mode" in value,
-);
+export const DashboardStateSchema: Schema.Codec<DashboardState> =
+  Schema.declare(
+    (value: unknown): value is DashboardState =>
+      typeof value === "object" &&
+      value !== null &&
+      "traces" in value &&
+      "mode" in value,
+  );
 
 export type Action =
   | { type: "snapshot"; snapshot: DashboardSnapshot }
@@ -42,12 +45,18 @@ export const initialState: DashboardState = {
   extension: null,
   connected: false,
   loaded: false,
+  inspectorSeen: false,
 };
 
 export function reduce(state: DashboardState, action: Action): DashboardState {
   switch (action.type) {
     case "snapshot":
-      return { ...state, ...action.snapshot, loaded: true };
+      return {
+        ...state,
+        ...action.snapshot,
+        loaded: true,
+        inspectorSeen: state.inspectorSeen || action.snapshot.inspector,
+      };
     case "trace": {
       const index = state.traces.findIndex(
         (trace) => trace.traceId === action.trace.traceId,
@@ -85,7 +94,11 @@ export function reduce(state: DashboardState, action: Action): DashboardState {
     case "docs":
       return { ...state, docs: action.docs };
     case "inspector":
-      return { ...state, inspector: action.inspector };
+      return {
+        ...state,
+        inspector: action.inspector,
+        inspectorSeen: state.inspectorSeen || action.inspector,
+      };
     case "connection":
       return { ...state, connected: action.connected };
   }

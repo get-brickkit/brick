@@ -71,7 +71,8 @@ export function sharedModules(): SharedModule[] {
 
   add("@effect/ui-kit");
   const kitDist = dirname(require.resolve("@effect/ui-kit"));
-  for (const name of modulesIn(kitDist, "", false)) add(`@effect/ui-kit/${name}`);
+  for (const name of modulesIn(kitDist, "", false))
+    add(`@effect/ui-kit/${name}`);
 
   const seen = new Set<string>();
   return modules.filter((module) => {

@@ -188,6 +188,8 @@ const ShellModel = Schema.Struct({
   /** The newest failure the Errors view has shown. */
   seenFailure: Schema.Number,
   apisOpened: Schema.Boolean,
+  /** The operation the address last named: the APIs link and other views name none, and the one that was open stays. */
+  apisPath: Schema.Array(Schema.String),
   workflowsOpened: Schema.Boolean,
 });
 
@@ -216,6 +218,7 @@ const ShellDef = Html.component({
     overlay: false,
     seenFailure: 0,
     apisOpened: viewOf($.props.route) === "apis",
+    apisPath: viewOf($.props.route) === "apis" ? pathOf($.props.route) : [],
     workflowsOpened: viewOf($.props.route) === "workflows",
   }),
   update: ($, message) => {
@@ -236,6 +239,10 @@ const ShellDef = Html.component({
         $.evolve({
           route,
           apisOpened: (opened) => opened || viewOf(route) === "apis",
+          apisPath: (kept) =>
+            viewOf(route) === "apis" && pathOf(route).length > 0
+              ? pathOf(route)
+              : kept,
           workflowsOpened: (opened) => opened || viewOf(route) === "workflows",
           seenFailure: (seen) =>
             viewOf(route) === "errors"
@@ -380,7 +387,8 @@ const ShellDef = Html.component({
               ),
             Slot(h, "sidebar.header", { ...context, expanded }),
             visibleNav.map((item, index, all) => {
-              const showCount = item.view === "errors" && state.failures.length > 0;
+              const showCount =
+                item.view === "errors" && state.failures.length > 0;
               // An extension's section starts with its heading.
               const heading =
                 item.section !== undefined &&
@@ -397,7 +405,10 @@ const ShellDef = Html.component({
                 .attr("href", item.href)
                 .attr("aria-label", item.label)
                 .attr("title", expanded ? "" : item.label)
-                .attr("aria-current", item.key === current?.key ? "page" : "false")
+                .attr(
+                  "aria-current",
+                  item.key === current?.key ? "page" : "false",
+                )
                 .on("click", ShellMessage.ClickedSidebarLink())
                 .class(
                   "relative flex h-8 items-center gap-2 rounded-lg text-sm font-medium whitespace-nowrap text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=page]:bg-muted aria-[current=page]:text-foreground aria-[current=page]:[&_svg]:text-ring [&_svg]:size-4 [&_svg]:shrink-0",
@@ -409,9 +420,10 @@ const ShellDef = Html.component({
                     ? h.span.class("flex-1 truncate").children(item.label)
                     : null,
                   expanded && showCount
-                    ? Badge(h, hasNewErrors ? "destructive" : "outline").children(
-                        String(state.failures.length),
-                      )
+                    ? Badge(
+                        h,
+                        hasNewErrors ? "destructive" : "outline",
+                      ).children(String(state.failures.length))
                     : null,
                   !expanded && item.view === "errors" && hasNewErrors
                     ? h.span.class(
@@ -447,71 +459,77 @@ const ShellDef = Html.component({
         "sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b bg-background/95 px-6 backdrop-blur-sm max-sm:px-4",
       )
       .children(
-        h.div
-          .class("flex items-center gap-2")
-          .children(
-            Button(h, { variant: "ghost", size: "icon" })
-              .attr("aria-label", "Toggle sidebar")
-              .attr("title", "Toggle sidebar (⌘B)")
-              .attr("aria-expanded", sidebarVisible && expanded ? "true" : "false")
-              .on("click", ShellMessage.ClickedSidebar())
-              .children(icon(h, PanelLeft)),
-            Separator(h, "vertical").class("mr-1 h-4 self-center"),
-            h.div
-              .class(
-                "flex items-center gap-2 font-medium [&_svg]:size-3.5 [&_svg]:text-muted-foreground",
-              )
-              .children(
-                current?.icon ? icon(h, current.icon) : null,
-                h.span(current?.label ?? ""),
+        h.div.class("flex items-center gap-2").children(
+          Button(h, { variant: "ghost", size: "icon" })
+            .attr("aria-label", "Toggle sidebar")
+            .attr("title", "Toggle sidebar (⌘B)")
+            .attr(
+              "aria-expanded",
+              sidebarVisible && expanded ? "true" : "false",
+            )
+            .on("click", ShellMessage.ClickedSidebar())
+            .children(icon(h, PanelLeft)),
+          Separator(h, "vertical").class("mr-1 h-4 self-center"),
+          h.div
+            .class(
+              "flex items-center gap-2 font-medium [&_svg]:size-3.5 [&_svg]:text-muted-foreground",
+            )
+            .children(
+              current?.icon ? icon(h, current.icon) : null,
+              h.span(current?.label ?? ""),
+            ),
+          Slot(h, "topbar.start", context),
+        ),
+        h.div.class("flex items-center gap-2").children(
+          Slot(h, "topbar.end", context),
+          production ? Badge(h, "outline").children("Production") : null,
+          h.span
+            .attr("role", "status")
+            .class(
+              "mr-1 inline-flex items-center gap-1.5 text-xs text-muted-foreground",
+            )
+            .children(
+              h.i.class(
+                "size-1.5 rounded-full",
+                state.connected
+                  ? "animate-pulse bg-positive"
+                  : "bg-destructive",
               ),
-            Slot(h, "topbar.start", context),
-          ),
-        h.div
-          .class("flex items-center gap-2")
-          .children(
-            Slot(h, "topbar.end", context),
-            production ? Badge(h, "outline").children("Production") : null,
-            h.span
-              .attr("role", "status")
-              .class("mr-1 inline-flex items-center gap-1.5 text-xs text-muted-foreground")
-              .children(
-                h.i.class(
-                  "size-1.5 rounded-full",
-                  state.connected ? "animate-pulse bg-positive" : "bg-destructive",
-                ),
-                h.span
-                  .class("max-sm:hidden")
-                  .children(state.connected ? "Live" : "Reconnecting"),
-              ),
-            Button(h, { variant: "outline" })
-              .class("gap-3 pr-1 pl-2")
-              .attr("aria-label", "Search requests")
-              .on("click", ShellMessage.ClickedSearch())
-              .children(icon(h, Search), Kbd(h).class("max-sm:hidden").children("/")),
-            Button(h, { variant: "outline", size: "icon" })
-              .class("relative")
-              .attr("aria-label", "Open errors")
-              .on("click", ShellMessage.ClickedErrors())
-              .children(
-                icon(h, Bell),
-                hasNewErrors
-                  ? h.span.class(
-                      "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-destructive",
-                    )
-                  : null,
-              ),
-            Button(h, { variant: "outline", size: "icon" })
-              .attr("aria-label", `Theme: ${model.theme}`)
-              .attr("title", `Theme: ${model.theme}`)
-              .on("click", ShellMessage.ClickedTheme())
-              .children(icon(h, themeIcon)),
-            state.canRestart
-              ? Button(h, { variant: "outline" })
-                  .on("click", ShellMessage.ClickedRestart())
-                  .children(icon(h, RotateCw), "Restart app")
-              : null,
-          ),
+              h.span
+                .class("max-sm:hidden")
+                .children(state.connected ? "Live" : "Reconnecting"),
+            ),
+          Button(h, { variant: "outline" })
+            .class("gap-3 pr-1 pl-2")
+            .attr("aria-label", "Search requests")
+            .on("click", ShellMessage.ClickedSearch())
+            .children(
+              icon(h, Search),
+              Kbd(h).class("max-sm:hidden").children("/"),
+            ),
+          Button(h, { variant: "outline", size: "icon" })
+            .class("relative")
+            .attr("aria-label", "Open errors")
+            .on("click", ShellMessage.ClickedErrors())
+            .children(
+              icon(h, Bell),
+              hasNewErrors
+                ? h.span.class(
+                    "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-destructive",
+                  )
+                : null,
+            ),
+          Button(h, { variant: "outline", size: "icon" })
+            .attr("aria-label", `Theme: ${model.theme}`)
+            .attr("title", `Theme: ${model.theme}`)
+            .on("click", ShellMessage.ClickedTheme())
+            .children(icon(h, themeIcon)),
+          state.canRestart
+            ? Button(h, { variant: "outline" })
+                .on("click", ShellMessage.ClickedRestart())
+                .children(icon(h, RotateCw), "Restart app")
+            : null,
+        ),
       );
 
     // The page the route names.
@@ -520,7 +538,10 @@ const ShellDef = Html.component({
         ? current?.page
         : undefined;
     const fills =
-      view === "apis" || view === "docs" || view === "workflows" || extensionPage?.url;
+      view === "apis" ||
+      view === "docs" ||
+      view === "workflows" ||
+      extensionPage?.url;
     const traceId = route._tag === "Request" ? route.params.traceId : undefined;
     const main = h.main
       .class("flex flex-col gap-4", fills ? "p-0" : "p-6 max-sm:p-4")
@@ -550,20 +571,26 @@ const ShellDef = Html.component({
         view === "requests" && shown("requests")
           ? RequestsView(h, {
               key: "requests",
-              props: traceId === undefined ? {} : { traceId },
+              props: {
+                theme: context.theme,
+                ...(traceId === undefined ? {} : { traceId }),
+              },
             })
           : null,
         view === "overview"
-          ? OverviewView(h, { key: "overview", props: {} })
+          ? OverviewView(h, { key: "overview", props: { context } })
           : null,
         model.apisOpened && shown("apis")
           ? ApisView(h, {
               key: "apis",
-              props: { path: view === "apis" ? pathOf(route) : [], hidden: view !== "apis" },
+              props: { path: model.apisPath, hidden: view !== "apis" },
             })
           : null,
         model.workflowsOpened && shown("workflows")
-          ? WorkflowsView(h, { key: "workflows", props: { hidden: view !== "workflows" } })
+          ? WorkflowsView(h, {
+              key: "workflows",
+              props: { hidden: view !== "workflows" },
+            })
           : null,
         view === "schedules" && shown("schedules")
           ? SchedulesView(h, { key: "schedules", props: {} })
@@ -576,7 +603,9 @@ const ShellDef = Html.component({
           : null,
         view === "logs" ? LogsView(h, { key: "logs", props: {} }) : null,
         view === "errors" ? ErrorsView(h, { key: "errors", props: {} }) : null,
-        view === "reloads" ? ReloadsView(h, { key: "reloads", props: {} }) : null,
+        view === "reloads"
+          ? ReloadsView(h, { key: "reloads", props: {} })
+          : null,
       );
 
     const content = h.div
@@ -594,7 +623,6 @@ const ShellDef = Html.component({
     return content;
   },
 });
-
 
 /** The shell with the command it runs provided. */
 export const Shell = ShellDef.pipe(Component.provide(RestartApp.layer));
