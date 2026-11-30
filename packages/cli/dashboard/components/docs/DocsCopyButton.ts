@@ -35,7 +35,7 @@ const writeClipboard = async (text: string): Promise<void> => {
   }
 };
 
-const CopyText = Command.make(
+export const CopyText = Command.make(
   "CopyText",
   { args: { text: Schema.String } },
   ({ text }) =>
@@ -47,7 +47,8 @@ const CopyText = Command.make(
     ),
 );
 
-const WaitToReset = Command.make("WaitToReset", {}, () =>
+// A later copy restarts the wait, so an earlier timer cannot cut its tick short.
+export const WaitToReset = Command.make("WaitToReset", { mode: "switch" }, () =>
   Effect.sleep(COPIED_FOR).pipe(
     Effect.as(DocsCopyButtonMessage.CompletedWaitToReset()),
   ),

@@ -46,6 +46,7 @@ import {
   WindowSchema,
   historyArgs,
   rangeMs,
+  rangesWithin,
   storeChoice,
   storedChoice,
   windowOf,
@@ -78,7 +79,6 @@ import { TimeRangePicker } from "./time-range-picker";
 
 const LIVE_WINDOW_MS = 15 * 60_000;
 const LIVE_BUCKETS = 60;
-const DAY = 86_400_000;
 
 const SORTS = [
   { value: "recent", label: "Newest" },
@@ -290,9 +290,10 @@ export const RequestLogNoDeps = RequestLogDef.make({
   init: ($) => {
     const now = Date.now();
     return {
+      // Only a range the toolbar offers: a longer saved one would be in force but not shown.
       choice: storedChoice<RangeChoice>(
         RANGE_STORAGE_KEY,
-        RANGE_CHOICES,
+        ["live", ...rangesWithin($.props.historyDays).map((r) => r.value)],
         "live",
       ),
       custom: null,
@@ -320,7 +321,9 @@ export const RequestLogNoDeps = RequestLogDef.make({
       BrushedTimeline: ({ from, to }) => $.evolve({ custom: { from, to } }),
       AppliedCustomRange: ({ from, to }) => $.evolve({ custom: { from, to } }),
       ClearedCustomRange: () => $.evolve({ custom: null, anchor: $.model.now }),
-      RequestedFacetFilters: ({ filters }) => $.evolve({ filters }),
+      // The panel gets the search text with the facets, and Clear all sends it back empty.
+      RequestedFacetFilters: ({ filters }) =>
+        $.evolve({ filters, typed: filters.query }),
       ClickedClearFilters: () =>
         $.evolve({ filters: NO_FILTERS_OF($.model.filters.sort), typed: "" }),
       ClickedRefresh: () => $.evolve(ask($.model.now)),
@@ -459,9 +462,10 @@ export const RequestLogNoDeps = RequestLogDef.make({
                 label: "Live",
                 dot: model.choice === "live" && !model.custom ? "live" : "idle",
               },
-              ...RANGES.filter((item) => item.ms <= historyDays * DAY + 1).map(
-                (item) => ({ value: item.value, label: item.label }),
-              ),
+              ...rangesWithin(historyDays).map((item) => ({
+                value: item.value,
+                label: item.label,
+              })),
             ],
             onPick: (value) => {
               const choice = RANGE_CHOICES.find((item) => item === value);
@@ -662,7 +666,7 @@ export const RequestLogNoDeps = RequestLogDef.make({
                 key: "facets",
                 props: {
                   ...(facets ? { facets } : {}),
-                  filters: model.filters,
+                  filters: { ...model.filters, query: model.typed },
                 },
                 onEmit: {
                   RequestedFilters: ({ filters }) =>

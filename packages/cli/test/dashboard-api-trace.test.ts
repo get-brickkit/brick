@@ -141,7 +141,7 @@ describe("Waterfall", () => {
         .toBeAbsent();
     }));
 
-  it("nests spans whose parent is missing as roots, and survives a cycle", () => {
+  it("nests spans whose parent is missing as roots, and keeps the spans of a cycle", () => {
     const orphan = waterfallItems(
       [
         { ...trace.spans[1]!, parentSpanId: "gone" },
@@ -151,7 +151,20 @@ describe("Waterfall", () => {
       1000,
       2000,
     );
-    expect(orphan.map((item) => item.value)).toEqual(["b"]);
-    expect(flattenItems(orphan).length).toBe(1);
+    expect(orphan.map((item) => item.value)).toEqual(["b", "x"]);
+    expect(flattenItems(orphan).map((item) => item.value)).toEqual([
+      "b",
+      "x",
+      "y",
+    ]);
+  });
+
+  it("keeps a span that is its own parent", () => {
+    const items = waterfallItems(
+      [{ ...trace.spans[0]!, spanId: "s", parentSpanId: "s" }],
+      1000,
+      2000,
+    );
+    expect(items.map((item) => item.value)).toEqual(["s"]);
   });
 });

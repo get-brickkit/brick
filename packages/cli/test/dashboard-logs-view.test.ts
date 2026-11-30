@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Component } from "@effect/ui";
+import { Effect } from "effect";
 import { Story } from "@effect/ui/testing";
 import {
   CopyLine,
@@ -144,5 +145,54 @@ describe("LogRow", () => {
     start()
       .send(LogRowMessage.ClickedOnlyRequest())
       .emitted(LogRowEvents.RequestedRequestFilter({ traceId: entry.traceId }));
+  });
+
+  it("restarts the tick's timer on a later copy, so the earlier one cannot cut it short", () => {
+    const s = start()
+      .send(LogRowMessage.ClickedCopy())
+      .resolve(CopyLine, LogRowMessage.CompletedCopyLine())
+      .keepPending(WaitBeforeResettingCopied)
+      .send(LogRowMessage.ClickedCopy())
+      .resolve(CopyLine, LogRowMessage.CompletedCopyLine());
+    expect(
+      s.pending.filter((p) => p.command.name === "WaitBeforeResettingCopied"),
+    ).toHaveLength(1);
+  });
+});
+
+describe("CopyLine", () => {
+  const withClipboard = async (clipboard: unknown) => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      value: { clipboard },
+      configurable: true,
+    });
+    try {
+      return await Effect.runPromise(
+        CopyLine.make({ text: "hi" }).effect as never,
+      );
+    } finally {
+      if (original) Object.defineProperty(globalThis, "navigator", original);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  };
+
+  it("reports a copy once the clipboard took the text", async () => {
+    expect(await withClipboard({ writeText: async () => {} })).toEqual(
+      LogRowMessage.CompletedCopyLine(),
+    );
+  });
+
+  it("does not report a copy the clipboard refused", async () => {
+    const refused = await withClipboard({
+      writeText: () => Promise.reject(new Error("denied")),
+    });
+    expect(refused).not.toEqual(LogRowMessage.CompletedCopyLine());
+  });
+
+  it("does not report a copy when there is no clipboard", async () => {
+    expect(await withClipboard(undefined)).not.toEqual(
+      LogRowMessage.CompletedCopyLine(),
+    );
   });
 });

@@ -42,12 +42,13 @@ export function formatClock(ms: number): string {
 }
 
 /** Month and day with the time, for requests that are days or weeks old. */
-export function formatDateTime(ms: number): string {
+export function formatDateTime(ms: number, withSeconds = false): string {
   return new Date(ms).toLocaleString([], {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    ...(withSeconds ? { second: "2-digit" as const } : {}),
     hour12: false,
   });
 }

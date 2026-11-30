@@ -2,7 +2,8 @@
  * The running app as a left-to-right graph: clients, sockets, their services,
  * calls between services, and databases. Calls and health come from the recent
  * requests (`buildServiceGraph`), so the graph fills in as traffic arrives.
- * Hovering or focusing a node follows its calls; clicking keeps it lit. A graph
+ * Hovering or focusing a node follows its calls; clicking keeps it lit. Hovering
+ * an edge says what it carries in the footer. A graph
  * wider than its panel shrinks to fit, down to a size the text stays readable at.
  */
 import { Mount, UiSchema } from "@effect/ui";
@@ -17,10 +18,12 @@ import {
   NODE_HEIGHT,
   NODE_WIDTH,
   type EdgeKind,
+  type GraphEdge,
   type GraphKind,
   type GraphLayout,
   type Health,
 } from "../graph";
+import { formatDuration } from "../format";
 import { DashboardProvider } from "../dashboard-provider";
 import type {
   ArchitectureSnapshot,
@@ -77,6 +80,18 @@ const HEALTH_LABEL: Record<Health, string> = {
   idle: "Idle",
 };
 const HEALTHS = Object.keys(HEALTH_LABEL) as Health[];
+/** What an edge carries: its kind, how many calls, and their average time. */
+const describeEdge = (edge: GraphEdge): string =>
+  `${EDGE_LABEL[edge.kind]}: ${
+    edge.calls === 0
+      ? "not seen yet"
+      : `${edge.calls} call${edge.calls === 1 ? "" : "s"}${
+          edge.avgMs === undefined
+            ? ""
+            : `, ${formatDuration(edge.avgMs)} average`
+        }`
+  }`;
+
 const EDGE_KINDS = Object.keys(EDGE_LABEL) as EdgeKind[];
 
 /** The layout of the last graph asked for: a hover re-renders without building it again. */
@@ -101,7 +116,7 @@ const layoutOf = (
 };
 
 /** The width the canvas has to draw in, now and whenever it changes. */
-const ObserveCanvasWidth = Mount.makeStream(
+export const ObserveCanvasWidth = Mount.makeStream(
   "ObserveCanvasWidth",
   {},
   (node: HTMLElement) =>
@@ -129,6 +144,8 @@ const ObserveCanvasWidth = Mount.makeStream(
 export const ServiceGraphPanelMessage = UiSchema.TaggedEnum({
   PointerEnteredNode: { id: Schema.String },
   PointerLeftNode: {},
+  PointerEnteredEdge: { id: Schema.String },
+  PointerLeftEdge: {},
   FocusedNode: { id: Schema.String },
   BlurredNode: {},
   ClickedNode: { id: Schema.String },
@@ -140,6 +157,8 @@ export const ServiceGraphPanel = Html.component({
   props: Schema.Struct({}),
   model: Schema.Struct({
     hovered: Schema.NullOr(Schema.String),
+    /** The edge under the pointer, which the footer describes. */
+    hoveredEdge: Schema.NullOr(Schema.String),
     selected: Schema.NullOr(Schema.String),
     /** Pixels the canvas has to draw in; zero until measured. */
     available: Schema.Number,
@@ -149,11 +168,18 @@ export const ServiceGraphPanel = Html.component({
   // A hover and a measurement belong to the page that is gone.
   restore: false,
 }).make({
-  init: () => ({ hovered: null, selected: null, available: 0 }),
+  init: () => ({
+    hovered: null,
+    hoveredEdge: null,
+    selected: null,
+    available: 0,
+  }),
   update: ($, message) =>
     ServiceGraphPanelMessage.match(message, {
       PointerEnteredNode: ({ id }) => $.evolve({ hovered: id }),
       PointerLeftNode: () => $.evolve({ hovered: null }),
+      PointerEnteredEdge: ({ id }) => $.evolve({ hoveredEdge: id }),
+      PointerLeftEdge: () => $.evolve({ hoveredEdge: null }),
       FocusedNode: ({ id }) => $.evolve({ hovered: id }),
       BlurredNode: () => $.evolve({ hovered: null }),
       ClickedNode: ({ id }) =>
@@ -166,6 +192,9 @@ export const ServiceGraphPanel = Html.component({
     const scale = fitScale(layout.width, model.available);
     const focus = model.hovered ?? model.selected;
     const focused = layout.nodes.find((node) => node.id === focus);
+    const hoveredEdge = layout.edges.find(
+      (edge) => edge.id === model.hoveredEdge,
+    );
     const connected = connectedNodes(layout, focus);
 
     return Panel(h).children(
@@ -291,12 +320,32 @@ export const ServiceGraphPanel = Html.component({
                                   ),
                               ),
                             ),
-                            layout.edges.map((edge) => {
+                            layout.edges.flatMap((edge) => {
                               const active =
                                 focus === null
                                   ? true
                                   : edge.from === focus || edge.to === focus;
-                              return h.path
+                              // Wider than the line it follows, so it is easy to point at.
+                              const hit = h.path
+                                .key(`${edge.id}:hit`)
+                                .attrs({
+                                  d: edge.path,
+                                  fill: "none",
+                                  stroke: "transparent",
+                                  "stroke-width": "12",
+                                  "data-edge": edge.id,
+                                })
+                                .on(
+                                  "pointerenter",
+                                  ServiceGraphPanelMessage.PointerEnteredEdge({
+                                    id: edge.id,
+                                  }),
+                                )
+                                .on(
+                                  "pointerleave",
+                                  ServiceGraphPanelMessage.PointerLeftEdge(),
+                                );
+                              const line = h.path
                                 .key(edge.id)
                                 .attrs({
                                   d: edge.path,
@@ -321,6 +370,7 @@ export const ServiceGraphPanel = Html.component({
                                       : "opacity-80"
                                     : "opacity-10",
                                 );
+                              return [line, hit];
                             }),
                           ),
                         layout.nodes.map((node) =>
@@ -412,9 +462,11 @@ export const ServiceGraphPanel = Html.component({
               .key("footer")
               .class("border-t px-4 py-2 text-xs text-muted-foreground")
               .children(
-                focused
-                  ? describeNode(focused)
-                  : "Hover a node to follow its calls. Click one to keep it highlighted.",
+                hoveredEdge
+                  ? describeEdge(hoveredEdge)
+                  : focused
+                    ? describeNode(focused)
+                    : "Hover a node to follow its calls. Click one to keep it highlighted.",
               ),
           ],
     );
