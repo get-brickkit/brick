@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Result } from "effect";
+import { Cause, Effect, Exit, Option, Result } from "effect";
 import {
   type Column,
   type SQL,
@@ -12,6 +12,12 @@ import {
   sql,
 } from "drizzle-orm";
 import { deny, errorHelpers } from "../action";
+import { isInlineAudit, recordInline } from "../audit";
+import { crudEventName, crudEventSource } from "../events/catalog";
+import type { EventChecker } from "../events/catalog";
+import { Events, type EventRecorder } from "../events/hub";
+import { runInTransaction } from "../events/transaction";
+import type { CrudEventPayload } from "../events/types";
 import { BrickError } from "../errors";
 import { HOOK_NAMES, type HostHooks } from "../plugin-hooks";
 import type { AnyResource } from "../resource";
@@ -72,6 +78,10 @@ function uniqueViolation(error: unknown, depth = 0): boolean {
 }
 
 export interface CrudModel {
+  /** The service, whose event catalog checks the events a write records. */
+  service: EventChecker;
+  /** Whether writes record `<resource>.create|update|delete` events (default true). */
+  events: boolean;
   access: "public" | CrudAccess<any, any>;
   hooks: CrudHooks<any>;
   resource: CrudResource;
@@ -83,9 +93,10 @@ export interface CrudModel {
   hostHooks: () => readonly { hooks: HostHooks; resource?: AnyResource }[];
 }
 
-/** What a bulk call shares with each of its items: its transaction. */
+/** What a bulk call shares with each of its items: its transaction, and the recorder of its events. */
 interface Outer {
   tx: any;
+  record?: EventRecorder | undefined;
 }
 
 const fail = errorHelpers();
@@ -131,6 +142,28 @@ export function operations(model: CrudModel) {
     return merged as CrudHooks<any>;
   };
   const idColumn = resource.id;
+  const eventRow = (row: Record<string, unknown>) =>
+    Object.fromEntries(readable.map((field) => [field, jsonValue(row[field])]));
+  const eventId = (row: Record<string, unknown>) =>
+    jsonValue(row[resource.idField]);
+  /** The events hub when this write is to record an event: events on, an outbox on the database, and a listener that wants it. */
+  const recorderFor = (
+    db: unknown,
+    operation: "create" | "update" | "delete",
+  ) =>
+    Effect.map(Effect.serviceOption(Events), (hub) =>
+      model.events &&
+      Option.isSome(hub) &&
+      hub.value.records(db) &&
+      hub.value.wants(crudEventName(resource.name, operation))
+        ? hub.value
+        : undefined,
+    );
+  const eventContext = (ctx: any) => ({
+    traceId: ctx.traceId as string | undefined,
+    source: crudEventSource(model.service.name, resource.name),
+    service: model.service,
+  });
   const cursorColumns = new Set(
     readable.filter((key) => !fields[key]!.scrub).map((key) => columns[key]),
   );
@@ -331,18 +364,42 @@ export function operations(model: CrudModel) {
       hooksOf()[name] as ((args: unknown) => Effect.Effect<void>) | undefined
     )?.(args) ?? Effect.void) as Effect.Effect<void, unknown, any>;
 
-  /** Runs a write in the bulk call's transaction, or in one opened for its hooks. */
+  /**
+   * Runs a write in the bulk call's transaction, in the event recorder's, or
+   * in one opened for its hooks or its audit row.
+   */
   const transaction = <A>(
     call: Call,
-    fn: (tx: any) => Effect.Effect<A, unknown, any>,
-  ): Effect.Effect<A, unknown, any> => {
-    if (call.outer) return fn(call.outer.tx);
-    const current = hooksOf();
-    const hooked = writeHooks[call.operation as keyof typeof writeHooks].some(
-      (name) => current[name],
-    );
-    return hooked ? call.db.transaction(fn) : fn(call.db);
-  };
+    fn: (tx: any, record?: EventRecorder) => Effect.Effect<A, unknown, any>,
+  ): Effect.Effect<A, unknown, any> =>
+    Effect.gen(function* () {
+      if (call.outer) return yield* fn(call.outer.tx, call.outer.record);
+      const operation = call.operation as keyof typeof writeHooks;
+      const hub = yield* recorderFor(call.db, operation);
+      if (hub)
+        return yield* hub.transaction(call.db, eventContext(call.ctx), fn);
+      const current = hooksOf();
+      const hooked =
+        writeHooks[operation].some((name) => current[name]) ||
+        isInlineAudit(call.ctx);
+      return yield* (hooked
+        ? runInTransaction(call.db, (tx) => fn(tx))
+        : fn(call.db));
+    });
+  /** The audit row of a write, in the write's transaction, when the running action records itself inline. */
+  const recordAudit = (
+    call: Call,
+    tx: any,
+    operation: "create" | "update" | "delete",
+    id: unknown,
+  ): Effect.Effect<void, unknown> =>
+    isInlineAudit(call.ctx)
+      ? recordInline(call.ctx, tx, {
+          action: `${resource.name}.${operation}`,
+          resource: resource.name,
+          recordId: id,
+        })
+      : Effect.void;
 
   /** Runs `afterCommit` once the write is committed: after the outermost transaction's commit, if one is open. */
   const committed = (
@@ -375,21 +432,35 @@ export function operations(model: CrudModel) {
   const remove = (call: Call) =>
     Effect.gen(function* () {
       const { input, ctx, error, where } = call;
-      yield* transaction(call, (tx) =>
+      yield* transaction(call, (tx, record) =>
         Effect.gen(function* () {
           const args = { id: input.id, ctx, error, tx, resource };
           yield* run("beforeDelete", args);
-          const rows: unknown[] = yield* tx
+          const rows: Record<string, unknown>[] = yield* tx
             .delete(resource.table)
             .where(where)
-            .returning({ id: idColumn });
+            .returning(record ? columns : { id: idColumn });
           if (!rows.length) return yield* fail.NOT_FOUND("Resource not found");
+          if (record)
+            yield* record(crudEventName(resource.name, "delete"), {
+              id: eventId(rows[0]!),
+              row: eventRow(rows[0]!),
+            } satisfies CrudEventPayload);
           yield* run("afterDelete", args);
+          yield* recordAudit(call, tx, "delete", input.id);
         }),
       );
       yield* committed(call, { operation: "delete" });
       return { success: true };
     });
+
+  /** The row an update is about to change, locked where the database can, from inside the call's scope. */
+  const lockedRow = (tx: any, where: SQL | undefined) => {
+    const select = tx.select(columns).from(resource.table).where(where).limit(1);
+    return (typeof select.for === "function"
+      ? select.for("update")
+      : select) as Effect.Effect<Record<string, unknown>[], unknown, any>;
+  };
 
   const write = (call: Call) =>
     Effect.gen(function* () {
@@ -400,7 +471,9 @@ export function operations(model: CrudModel) {
         return yield* fail.FORBIDDEN(
           "Row-scoped creation requires an explicit create policy",
         );
-      const rows: Record<string, unknown>[] = yield* transaction(call, (tx) =>
+      const rows: Record<string, unknown>[] = yield* transaction(
+        call,
+        (tx, record) =>
         Effect.gen(function* () {
           const data = { ...(operation === "create" ? input : input.data) };
           const args = { ctx, error, tx, resource };
@@ -427,6 +500,10 @@ export function operations(model: CrudModel) {
                 ]),
             ),
           );
+          const before: Record<string, unknown> | undefined =
+            record && operation === "update"
+              ? (yield* lockedRow(tx, where))[0]
+              : undefined;
           const written: Record<string, unknown>[] = yield* (
             operation === "create"
               ? tx.insert(resource.table).values(stored).returning(columns)
@@ -443,6 +520,17 @@ export function operations(model: CrudModel) {
             ),
           );
           if (!written[0]) return yield* fail.NOT_FOUND("Resource not found");
+          if (record)
+            yield* record(
+              crudEventName(resource.name, operation),
+              (operation === "create"
+                ? { id: eventId(written[0]), row: eventRow(written[0]) }
+                : {
+                    id: eventId(written[0]),
+                    before: eventRow(before ?? {}),
+                    after: eventRow(written[0]),
+                  }) satisfies CrudEventPayload,
+            );
           if (operation === "create")
             yield* run("afterCreate", { ...args, row: written[0] });
           else
@@ -451,6 +539,12 @@ export function operations(model: CrudModel) {
               id: input.id,
               row: written[0],
             });
+          yield* recordAudit(
+            call,
+            tx,
+            operation,
+            written[0][resource.idField],
+          );
           return written;
         }),
       );
@@ -532,9 +626,9 @@ export function operations(model: CrudModel) {
         return yield* Effect.die(
           new Error("CRUD requires a configured database"),
         );
-      const results: unknown[] = yield* ctx.db.transaction((tx: any) =>
+      const body = (tx: any, record?: EventRecorder) =>
         Effect.forEach(items, (item, index) =>
-          perform(single, item, ctx, error, { tx }).pipe(
+          perform(single, item, ctx, error, { tx, record }).pipe(
             Effect.mapError((cause) =>
               cause instanceof BrickError
                 ? new BrickError({
@@ -550,8 +644,11 @@ export function operations(model: CrudModel) {
                 : cause,
             ),
           ),
-        ),
-      );
+        );
+      const hub = yield* recorderFor(ctx.db, single);
+      const results: unknown[] = yield* (hub
+        ? hub.transaction(ctx.db, eventContext(ctx), body)
+        : runInTransaction(ctx.db, (tx) => body(tx)));
       return single === "delete"
         ? { count: results.length }
         : { items: results };

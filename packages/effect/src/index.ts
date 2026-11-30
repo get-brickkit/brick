@@ -60,7 +60,7 @@ export {
   type RateLimits,
   clientAddress,
 } from "./rate-limit";
-export { type Reveal, Sensitive, redact } from "./sensitive";
+export { type Reveal, Sensitive, hasSensitive, redact } from "./sensitive";
 export {
   type HmacSignatureOptions,
   type StandardWebhooksOptions,
@@ -100,6 +100,7 @@ export {
   type SocketSchemas,
 } from "./socket-types";
 export { SocketDenied, localBroker } from "./socket";
+export { redisBroker, type RedisBrokerOptions } from "./socket-redis";
 export type { SocketsOptions } from "./socket-server";
 export {
   type BrickApp,
@@ -108,7 +109,15 @@ export {
   type RequestLoggingOptions,
   brick,
 } from "./server";
-export { type EventRef, type EventRefs, defineEvents } from "./events/catalog";
+export {
+  type CrudEventOperation,
+  type EventRef,
+  type EventRefs,
+  crudEventName,
+  crudEventSource,
+  defineEvents,
+  isCrudEvent,
+} from "./events/catalog";
 export { emitEvent } from "./events/emit";
 export {
   type AppEvents,
@@ -130,6 +139,7 @@ export {
 } from "./events/outbox";
 export { onTransactionCommit, runInTransaction } from "./events/transaction";
 export type {
+  CrudEventPayload,
   DispatchOptions,
   EventDelivery,
   EventEnvelope,
@@ -189,11 +199,26 @@ export {
 } from "./mcp";
 export {
   type AnyResource,
+  type ChildChanges,
+  type Command,
+  type CommandChildren,
+  type CommandConfig,
+  type CommandDecision,
+  type CommandErrors,
+  type CommandRow,
   type Resource,
+  type ResourceActionAccess,
+  type ResourceActionConfig,
+  type ResourceActionInput,
+  type ResourceChild,
   type ResourceConfig,
   type ResourceIdentity,
   type ResourceTypeOptions,
+  defineResource,
+  idSchema,
+  loadRecord,
 } from "./resource";
+export { ensureResourceIndexes } from "./indexes";
 export {
   type PluginEndpoint,
   defineResourcePlugin,

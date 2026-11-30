@@ -9,6 +9,7 @@ import type {
 } from "drizzle-orm";
 import type { AnyAction, AnySchema, ErrorHelpers } from "../action";
 import type { CallContext } from "../context";
+import type { PluginRoutes } from "../plugin-types";
 import type { BrickError, ValidationError } from "../errors";
 import type { OPERATORS } from "./where";
 
@@ -317,6 +318,19 @@ export interface CrudOptions<
   /** Deny by default: `"public"`, or an `authorize` that allows. */
   access: "public" | A;
   hooks?: H;
+  /**
+   * Move or switch off routes, by operation name: `{ list: { path: "/search" },
+   * delete: false }`. `false` switches them all off. A route that is off still
+   * has its action, callable in-process. A route may also change `scope`:
+   * `"service"` mounts it under the service, `"app"` under the app prefix.
+   */
+  routes?: PluginRoutes;
+  /**
+   * Whether a create, update or delete records a `<name>.create`, `.update` or
+   * `.delete` event in the same transaction, when the database has an outbox
+   * table and a listener wants it. Default true.
+   */
+  events?: boolean;
 }
 
 /** The services a callback needs. A callback that was not given reads as `any` (the constraint), which needs none. */

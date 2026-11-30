@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import {
   Activity,
+  DurableClock,
   DurableDeferred,
   Workflow,
   WorkflowEngine,
@@ -272,6 +273,54 @@ describe("workflowEngine", () => {
       _tag: "Complete",
       exit: { _tag: "Success", value: "approved" },
     });
+  });
+
+  it("resumes a short durable clock with the time that was left after a restart", async () => {
+    const { file } = newDatabase();
+    const Cooldown = Workflow.make("Cooldown", {
+      payload: { id: Schema.String },
+      success: Schema.String,
+      idempotencyKey: ({ id }) => id,
+    });
+    // Under the 60 s default threshold, so this sleeps in memory.
+    const handler = () =>
+      DurableClock.sleep({ name: "cool", duration: "1500 millis" }).pipe(
+        Effect.as("cooled"),
+      );
+    const executionId = await Effect.runPromise(
+      Cooldown.executionId({ id: "c1" }),
+    );
+    const first = ManagedRuntime.make(
+      process_(newDatabase(file).database, Cooldown.toLayer(handler)),
+    );
+    await first.runPromise(Cooldown.execute({ id: "c1" }, { discard: true }));
+    await Bun.sleep(900);
+    await first.dispose();
+
+    const second = ManagedRuntime.make(
+      process_(newDatabase(file).database, Cooldown.toLayer(handler)),
+    );
+    const started = Date.now();
+    try {
+      const result = await second.runPromise(
+        Effect.gen(function* () {
+          for (let i = 0; i < 300; i++) {
+            const polled = yield* Cooldown.poll(executionId);
+            if (Option.isSome(polled)) return polled.value;
+            yield* Effect.sleep(10);
+          }
+          return undefined;
+        }),
+      );
+      expect(result).toMatchObject({
+        _tag: "Complete",
+        exit: { _tag: "Success", value: "cooled" },
+      });
+      // About 600 ms were left; the full 1500 ms would show a restart that began again.
+      expect(Date.now() - started).toBeLessThan(1200);
+    } finally {
+      await second.dispose();
+    }
   });
 
   it("creates its table in the app's database", async () => {

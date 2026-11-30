@@ -34,6 +34,14 @@ export interface EventDelivery<
 }
 
 /**
+ * The CRUD events of a resource called `user`, by operation. Listeners of
+ * `user.create`, `user.update` and `user.delete` receive these payloads.
+ */
+export type CrudEventPayload<TRow = Record<string, unknown>> =
+  | { id: unknown; row: TRow }
+  | { id: unknown; before: TRow; after: TRow };
+
+/**
  * What `retry` receives: one member per error the listener declares, or the
  * fallback for anything else it failed with.
  */

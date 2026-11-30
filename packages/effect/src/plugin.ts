@@ -19,7 +19,12 @@ import {
   type ServicePluginContext,
 } from "./plugin-types";
 import type { AnyResource, Resource } from "./resource";
-import { DEFAULT_PREFIX, pathParamNames, pluginRoutePath } from "./routes";
+import {
+  DEFAULT_PREFIX,
+  kebabCase,
+  pathParamNames,
+  pluginRoutePath,
+} from "./routes";
 import type { AnyService } from "./service";
 import { internalsOf } from "./service-internals";
 
@@ -107,7 +112,7 @@ export function validateName(name: string) {
       "Plugin and route names must be nonempty and have no surrounding whitespace",
     );
 }
-function validatePath(path: string) {
+export function validatePath(path: string) {
   if (
     !path.startsWith("/") ||
     path.includes("?") ||
@@ -117,7 +122,7 @@ function validatePath(path: string) {
   )
     throw new Error(`Invalid plugin route path '${path}'`);
 }
-function copyControls<S extends PluginRouteScope>(
+export function copyControls<S extends PluginRouteScope>(
   controls: PluginRoutes<S> | undefined,
 ): PluginRoutes<S> | undefined {
   if (controls === undefined || controls === false) return controls;
@@ -269,6 +274,44 @@ const declares = (input: unknown, name: string) => {
   );
 };
 
+/** The plugin that claimed `segment` under `resource`, if one did. */
+export function segmentClaimant(
+  service: AnyService,
+  resource: object,
+  segment: string,
+): string | undefined {
+  return states.get(service)?.claims.get(resource)?.get(segment);
+}
+
+/**
+ * Reserve a URL segment under `resource` for `plugin`, as a plugin's
+ * `routes.claim` does, for code that is not installed as a plugin (`crud`).
+ *
+ * @throws When a resource action already has that segment.
+ */
+export function claimSegment(
+  service: AnyService,
+  resource: AnyResource,
+  segment: string,
+  plugin: string,
+): void {
+  const state = stateOf(service);
+  const claims = state.claims.get(resource) ?? new Map<string, string>();
+  state.claims.set(resource, claims);
+  if (claims.has(segment)) return;
+  const taken = service.listActions().find((action) => {
+    const info = actionMeta(action).resourceAction;
+    return (
+      info?.resource === resource.name && kebabCase(info.name) === segment
+    );
+  });
+  if (taken)
+    throw new DuplicateNameError(
+      `Brick: duplicate name "${taken.name}" in service "${service.name}": "${segment}" is a ${plugin} route`,
+    );
+  claims.set(segment, plugin);
+}
+
 /** Descriptor identity is scoped to the service or resource installation host. */
 export function installPlugin(
   service: AnyService,
@@ -306,7 +349,7 @@ export function installPlugin(
     if (!resource) throw new Error("Only resource plugins claim URL segments");
     const claims = state.claims.get(resource) ?? new Map<string, string>();
     state.claims.set(resource, claims);
-    if (!claims.has(segment)) claims.set(segment, descriptor.name);
+    claimSegment(service, resource, segment, descriptor.name);
   };
   const bindingFor = (config: {
     name: string;

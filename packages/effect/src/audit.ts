@@ -115,9 +115,24 @@ export interface AuditOptions<TInput = any, TOutput = any> {
   readonly record?: (args: { input: TInput; result: TOutput }) => unknown;
 }
 
+/**
+ * Marks the `audit` option of an action that writes its own row, in its own
+ * transaction, through `recordInline`: what CRUD and commands do. The stage
+ * then adds no row of its own.
+ */
+const INLINE = Symbol.for("brickkit.effect.audit.inline");
+
+/** The `audit` option of an action that records itself inline, for `resource`. */
+export const inlineAuditOptions = (options: AuditOptions): AuditOptions =>
+  Object.assign({ ...options }, { [INLINE]: true });
+
 interface Call {
   /** The running recorded action; `undefined` where the action is not recorded. */
   readonly action: string | undefined;
+  /** The action records itself in its own transaction, so the stage writes no row. */
+  readonly inline: boolean;
+  /** Where the row goes: the service and its audit table. */
+  readonly target: { service: string; table: AuditTable };
   /** The ids of rows `recordAudit` wrote with a transaction of the caller's. */
   readonly inTransaction: string[];
 }
@@ -196,8 +211,11 @@ export function auditStage(
         const { ctx } = call;
         yield* Effect.sync(() => actorOf(service.name, ctx.user));
         const outer = calls.get(ctx);
+        const inline = recorded && options !== undefined && INLINE in options;
         const mine: Call = {
           action: recorded ? config.name : undefined,
+          inline,
+          target: { service: service.name, table },
           inTransaction: [],
         };
         calls.set(ctx, mine);
@@ -209,7 +227,7 @@ export function auditStage(
             }),
           ),
         );
-        if (!recorded) return result;
+        if (!recorded || inline) return result;
         if (mine.inTransaction.length) {
           const committed = yield* ctx.db
             .select({ id: table.id })
@@ -308,3 +326,27 @@ export const recordAudit = (
     if (options.tx !== undefined && call?.action)
       call.inTransaction.push(row.id);
   });
+
+/**
+ * Whether the action running with `ctx` records itself inline: its writes then
+ * call `recordInline` in their transaction.
+ */
+export const isInlineAudit = (ctx: object): boolean =>
+  calls.get(ctx)?.inline === true;
+
+/**
+ * Write the audit row of a write in the transaction `tx` of the write, so the
+ * row commits or rolls back with it. The action is `entry.action`, as the
+ * single operation's name (`person.create`, also inside a bulk call).
+ */
+export const recordInline = (
+  ctx: object,
+  tx: any,
+  entry: { action: string; resource?: string; recordId?: unknown },
+): Effect.Effect<void, unknown> =>
+  Effect.suspend(() => {
+    const { target } = calls.get(ctx)!;
+    return tx.insert(target.table).values(
+      auditRow(ctx, target.service, entry),
+    ) as Effect.Effect<unknown, unknown>;
+  }).pipe(Effect.asVoid);

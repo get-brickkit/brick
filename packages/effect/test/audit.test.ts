@@ -681,6 +681,112 @@ describe("crud and the audit log", () => {
   });
 });
 
+describe("crud writes record their row in their own transaction", () => {
+  const withCrud = () => {
+    const made = fixture();
+    const api: any = crud(made.service, {
+      name: "note",
+      table: notes,
+      access: "public",
+      fields: {
+        id: { read: true },
+        body: { read: true, create: true, update: true },
+      },
+      operations: { bulkCreate: true, bulkUpdate: true, bulkDelete: true },
+    });
+    return { ...made, api };
+  };
+  const rowsOf = (made: ReturnType<typeof fixture>) =>
+    made.rows().map((row) => `${row.action}:${row.record_id}`);
+
+  it("records a create with the id of the new row, and each item of a bulk write with its own", async () => {
+    const made = withCrud();
+    await run(made, made.api.create.run({ body: "a" }, as("u1")));
+    await run(
+      made,
+      made.api.bulkCreate.run({ items: [{ body: "b" }, { body: "c" }] }, as("u1")),
+    );
+    await run(
+      made,
+      made.api.bulkUpdate.run(
+        { items: [{ id: 2, data: { body: "b2" } }] },
+        as("u1"),
+      ),
+    );
+    await run(made, made.api.bulkDelete.run({ ids: [2, 3] }, as("u1")));
+    expect(rowsOf(made)).toEqual([
+      "note.create:2",
+      "note.create:3",
+      "note.create:4",
+      "note.update:2",
+      "note.delete:2",
+      "note.delete:3",
+    ]);
+    expect(made.rows()[0]).toMatchObject({
+      service: "notes",
+      resource: "note",
+      actor_id: "u1",
+      tenant: "acme",
+      meta: null,
+    });
+  });
+
+  it("records one row per record of a bulk call made over HTTP", async () => {
+    const made = withCrud();
+    const app = serve(made.service);
+    const response = await postJson(
+      app,
+      "/api/notes/note/bulk-create",
+      { items: [{ body: "a" }, { body: "b" }] },
+      { "x-session": "u1" },
+    );
+    expect(response.status).toBe(200);
+    expect(rowsOf(made)).toEqual(["note.create:2", "note.create:3"]);
+  });
+
+  it("keeps neither the write nor its row when the audit insert fails", async () => {
+    const made = withCrud();
+    made.sqlite.run("drop table brick_audit");
+    await expect(
+      run(made, made.api.create.run({ body: "a" }, as("u1"))),
+    ).rejects.toThrow();
+    expect(
+      made.sqlite.query("select count(*) as n from notes").get(),
+    ).toEqual({ n: 1 });
+  });
+
+  it("keeps no row of a write that fails before it, or of a bulk write that fails on a later item", async () => {
+    const made = withCrud();
+    await expect(
+      run(made, made.api.update.run({ id: 99, data: { body: "x" } }, as("u1"))),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      run(
+        made,
+        made.api.bulkUpdate.run(
+          {
+            items: [
+              { id: 1, data: { body: "changed" } },
+              { id: 99, data: { body: "x" } },
+            ],
+          },
+          as("u1"),
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(made.rows()).toEqual([]);
+    expect(
+      made.sqlite.query("select body from notes where id = 1").get(),
+    ).toEqual({ body: "old" });
+  });
+
+  it("copies no row data into the log", async () => {
+    const made = withCrud();
+    await run(made, made.api.create.run({ body: "Visible" }, as("u1")));
+    expect(JSON.stringify(made.rows())).not.toContain("Visible");
+  });
+});
+
 describe("the committed-row check", () => {
   it("adds no second row when the check itself fails", async () => {
     const made = fixture();

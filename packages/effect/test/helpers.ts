@@ -34,3 +34,30 @@ export const get = (
   path: string,
   headers: Record<string, string> = {},
 ) => app.handle(new Request(`http://localhost${path}`, { headers }));
+
+/** The URL in `env`, or undefined (with a note) when unset; CI must provide it. */
+export function requireService(
+  env: "TEST_DATABASE_URL" | "REDIS_URL",
+  suite: string,
+): string | undefined {
+  const url = process.env[env];
+  if (url) return url;
+  const reason = `${suite}: skipped, ${env} is not set`;
+  if (process.env.CI) throw new Error(`${reason} (CI must provide it)`);
+  console.warn(`[skip] ${reason}`);
+  return undefined;
+}
+
+/** Whether a Redis server answers at `url` within half a second. */
+export async function redisReachable(url: string): Promise<boolean> {
+  const probe = new Bun.RedisClient(url, {
+    autoReconnect: false,
+    connectionTimeout: 500,
+  });
+  const ok = await probe.connect().then(
+    () => true,
+    () => false,
+  );
+  probe.close();
+  return ok;
+}

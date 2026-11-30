@@ -2,6 +2,7 @@ import { Cause, Context, Effect, Exit, Layer, Semaphore } from "effect";
 import type { ManagedRuntime } from "effect";
 import type { AnyDatabaseHandle } from "../db";
 import { DuplicateNameError } from "../errors";
+import { checkEvent, type EventChecker } from "./catalog";
 import { makeScheduler, type Scheduler } from "../schedules/scheduler";
 import type { ScheduleState } from "../schedules/scheduler";
 import { isScheduleTable, type ScheduleTable } from "../schedules/table";
@@ -30,16 +31,24 @@ export function matchesEvent(pattern: string, name: string): boolean {
   return pattern === name;
 }
 
-/** Records an event inside the transaction it was given. The event is committed with the write, or not at all. */
+/**
+ * Records an event inside the transaction it was given. The event is committed
+ * with the write, or not at all. A service with an event catalog records only
+ * events from it, and checks their payloads; `encoded` says the payload is JSON
+ * already.
+ */
 export type EventRecorder = (
   name: string,
   payload: unknown,
+  options?: { readonly encoded?: boolean },
 ) => Effect.Effect<void>;
 
 /** Who and what an event is recorded for. */
 export interface EventContext {
   readonly traceId?: string | undefined;
   readonly source?: string | undefined;
+  /** The service whose catalog checks the event. Defaults to the one that owns the database. */
+  readonly service?: EventChecker | undefined;
 }
 
 /**
@@ -210,7 +219,9 @@ export function createEvents(
   ];
   const recording = handles.flatMap((handle) => {
     const table = tablesOf(handle, isOutboxTable);
-    return table ? [{ handle, table }] : [];
+    // As in core, the last service over a database checks what is emitted with it.
+    const owner = services.findLast((s) => s.database === handle)!;
+    return table ? [{ handle, table, owner }] : [];
   });
   const recorderNames = services
     .filter((s) => s.database && tablesOf(s.database, isOutboxTable))
@@ -274,12 +285,13 @@ export function createEvents(
 
       const recorders = new Map<
         unknown,
-        { table: OutboxTable; dispatcher: Dispatcher }
+        { table: OutboxTable; dispatcher: Dispatcher; owner: EventChecker }
       >();
-      for (const { handle, table } of recording) {
+      for (const { handle, table, owner } of recording) {
         const db = yield* (handle as any).Database;
         recorders.set(db, {
           table,
+          owner,
           dispatcher: makeDispatcher({
             db,
             table,
@@ -334,6 +346,18 @@ export function createEvents(
       });
 
       const insert = (
+        recorder: { table: OutboxTable; owner: EventChecker },
+        tx: any,
+        context: EventContext,
+        name: string,
+        payload: unknown,
+        encoded = false,
+      ): Effect.Effect<boolean> =>
+        Effect.flatMap(
+          checkEvent(context.service ?? recorder.owner, name, payload, encoded),
+          (json) => write(recorder, tx, context, name, json),
+        );
+      const write = (
         recorder: { table: OutboxTable },
         tx: any,
         context: EventContext,
@@ -369,9 +393,16 @@ export function createEvents(
             if (!recorder) return Effect.die(new Error(NO_OUTBOX));
             const notify = Effect.andThen(start, recorder.dispatcher.notify);
             return runInTransaction(db, (tx) =>
-              fn(tx, (name, payload) =>
+              fn(tx, (name, payload, options) =>
                 Effect.flatMap(
-                  insert(recorder, tx, eventContext, name, payload),
+                  insert(
+                    recorder,
+                    tx,
+                    eventContext,
+                    name,
+                    payload,
+                    options?.encoded,
+                  ),
                   (recorded) =>
                     recorded ? onTransactionCommitOnce(notify) : Effect.void,
                 ),

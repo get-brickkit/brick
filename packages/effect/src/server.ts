@@ -28,6 +28,7 @@ import {
 import { AppStorage, type KeyValueStorage } from "./storage";
 import { markAddressSource, type ClientIp } from "./rate-limit";
 import { getPluginEndpoints, installedPlugins } from "./plugin";
+import { checkRecordAccess } from "./resource";
 import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
@@ -299,6 +300,7 @@ export function brick(options: BrickOptions): BrickApp {
   // The dashboard shows what is traced, so having one means tracing.
   const telemetry = options.telemetry === true || dashboard !== undefined;
   if (telemetry) instrumentFetch();
+  for (const service of services) checkRecordAccess(service);
   const { routes, bindings } = describeRoutes(services, prefix);
   const plugins = setupAppPlugins(
     services.flatMap((service) => installedPlugins(service)),

@@ -124,6 +124,22 @@ export function describeRoutes(
         continue;
       }
       const { path, method = "POST" } = action.config;
+      const owned = actionMeta(action).resourceAction;
+      if (owned) {
+        // A resource action mounts under its resource: `/:id/<name>` for a record action.
+        const under = `${base}/${kebabCase(owned.resource)}`;
+        const full =
+          path === undefined
+            ? `${under}${owned.record ? "/:id" : ""}/${kebabCase(owned.name)}`
+            : `${under}${path === "/" ? "" : path}`;
+        candidates.push([
+          routeKey(method, full),
+          index,
+          { service, action },
+          describe(service, action, method, full),
+        ]);
+        continue;
+      }
       if (path === undefined) {
         const segment = kebabCase(action.name);
         if (segments.has(segment))

@@ -11,6 +11,8 @@ export interface EventRef<TPayload = unknown> {
   readonly name: string;
   readonly service: string;
   readonly schema: AnySchema;
+  /** The plugin that declared it, for events a `definePlugin` adds. */
+  readonly plugin?: string;
   /** Type-level only: the payload this event carries. */
   readonly __payload?: TPayload;
 }
@@ -89,3 +91,83 @@ export const encodePayload = (ref: EventRef, payload: unknown) =>
 /** The payload of a delivery, decoded with the event's schema. */
 export const decodePayload = (ref: EventRef, payload: unknown) =>
   Schema.decodeUnknownEffect(Schema.toCodecJson(ref.schema))(payload);
+
+/** The writes a resource's CRUD events report. Payloads are `CrudEventPayload`. */
+export const CRUD_EVENT_OPERATIONS = ["create", "update", "delete"] as const;
+export type CrudEventOperation = (typeof CRUD_EVENT_OPERATIONS)[number];
+
+/** The event a CRUD write records: `<resource>.<operation>`. */
+export const crudEventName = (
+  resource: string,
+  operation: CrudEventOperation,
+): string => `${resource}.${operation}`;
+
+/** The `source` of a resource's events: `<service>.<resource>`. */
+export const crudEventSource = (service: string, resource: string): string =>
+  `${service}.${resource}`;
+
+/** Whether `name` is the CRUD event of one of `resources`. */
+export function isCrudEvent(
+  name: string,
+  resources: readonly string[],
+): boolean {
+  const dot = name.indexOf(".");
+  return (
+    dot > 0 &&
+    (CRUD_EVENT_OPERATIONS as readonly string[]).includes(
+      name.slice(dot + 1),
+    ) &&
+    resources.includes(name.slice(0, dot))
+  );
+}
+
+/** What a service with a catalog checks before recording an event. */
+export interface EventChecker {
+  readonly name: string;
+  readonly events: Readonly<Record<string, EventRef>>;
+  /** Whether the service declared a catalog at all. */
+  readonly hasCatalog: boolean;
+  listResources(): readonly { name: string }[];
+}
+
+/**
+ * Check an event against the catalog of the service recording it. Without a
+ * catalog any name goes. With one, the name must be `<service>.<event>` from it
+ * (a payload not yet encoded is checked against its schema, and returned as
+ * JSON) or a CRUD event of one of the service's resources
+ * (`<resource>.create|update|delete`).
+ *
+ * @param encoded - The payload is JSON already, from `encodePayload`.
+ * @returns The payload to record.
+ * @throws (as a defect) When the name is not declared or the payload does not match.
+ */
+export function checkEvent(
+  service: EventChecker,
+  name: string,
+  payload: unknown,
+  encoded = false,
+): Effect.Effect<unknown> {
+  const prefix = `${service.name}.`;
+  const ref = name.startsWith(prefix)
+    ? service.events[name.slice(prefix.length)]
+    : undefined;
+  if (ref)
+    return encoded ? Effect.succeed(payload) : encodePayload(ref, payload);
+  if (
+    !service.hasCatalog ||
+    isCrudEvent(
+      name,
+      service.listResources().map((resource) => resource.name),
+    )
+  )
+    return Effect.succeed(payload);
+  return Effect.die(
+    new Error(
+      `Event "${name}" is not in the event catalog of service "${service.name}" (declared: ${
+        Object.values(service.events)
+          .map((declared) => declared.name)
+          .join(", ") || "none"
+      })`,
+    ),
+  );
+}

@@ -3,6 +3,7 @@ import { pgTable, text as pgText } from "drizzle-orm/pg-core";
 import { sqliteTable, text as sqliteText } from "drizzle-orm/sqlite-core";
 import {
   Cause,
+  Clock,
   Context,
   Deferred,
   Duration,
@@ -173,6 +174,33 @@ export function workflowEngine(
       `activity/${id}/${name}/${attempt}`;
     const deferredKey = (id: string, name: string) => `deferred/${id}/${name}`;
     const clockKey = (id: string, name: string) => `clock/${id}/${name}`;
+    const sleepKey = (id: string, name: string, attempt: number) =>
+      `sleep/${id}/${name}/${attempt}`;
+
+    /**
+     * `DurableClock.sleep` of at most 60 seconds is an in-memory sleep inside an
+     * activity named `DurableClock/<name>`. Its wake time is saved on the first
+     * attempt, so a replay after a restart sleeps only what was left.
+     */
+    const resumableSleep = (key: string) =>
+      Effect.updateService(Clock.Clock, (clock) =>
+        Object.create(clock, {
+          sleep: {
+            value: (duration: Duration.Duration) =>
+              Effect.gen(function* () {
+                const saved = yield* store.get(key);
+                const wakeAt =
+                  saved === undefined
+                    ? Date.now() + Duration.toMillis(duration)
+                    : Number(saved);
+                if (saved === undefined) yield* store.set(key, String(wakeAt));
+                return yield* clock.sleep(
+                  Duration.millis(Math.max(0, wakeAt - Date.now())),
+                );
+              }),
+          },
+        }),
+      );
 
     const workflows = new Map<
       string,
@@ -465,6 +493,11 @@ export function workflowEngine(
           activityInstance.interrupted = instance.interrupted;
           const tracked = state;
           return yield* activity.executeEncoded.pipe(
+            activity.name.startsWith("DurableClock/")
+              ? resumableSleep(
+                  sleepKey(instance.executionId, activity.name, attempt),
+                )
+              : (effect) => effect,
             Workflow.intoResult,
             Effect.provideService(
               WorkflowEngine.WorkflowInstance,
