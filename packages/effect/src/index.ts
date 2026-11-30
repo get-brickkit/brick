@@ -29,8 +29,25 @@ export {
   type AnyDatabaseHandle,
   type DatabaseHandle,
   type DatabaseService,
+  type PostgresDatabaseConfig,
+  type PostgresOptions,
+  type SQLiteDatabaseConfig,
+  type SQLiteOptions,
+  createPostgresDatabase,
+  createSQLiteDatabase,
   defineDatabase,
+  isDatabaseHandle,
 } from "./db";
+export {
+  buildFtsMatchQuery,
+  ensureResourceIndexes,
+  ensureSQLiteFts,
+  generateSQLiteIndexDdl,
+  generateSQLiteTableDdl,
+  migrateDatabase,
+  syncSchema,
+} from "./db-schema";
+export { columnValue } from "./crud/codec";
 export {
   type ErrorEnvelope,
   type StandardErrorCode,

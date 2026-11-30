@@ -1,0 +1,488 @@
+import { Effect } from "effect";
+import {
+  getTableColumns,
+  getTableName,
+  is,
+  sql,
+  SQL,
+  type Table,
+} from "drizzle-orm";
+import {
+  getTableConfig,
+  isPgEnum,
+  PgDialect,
+  PgTable,
+} from "drizzle-orm/pg-core";
+import { SQLiteTable } from "drizzle-orm/sqlite-core";
+import type { SqlError } from "effect/sql/SqlError";
+import type { AnyDatabaseHandle, DatabaseHandle, DatabaseService } from "./db";
+import { isDatabaseHandle } from "./db";
+
+const warn = (message: string) =>
+  Effect.sync(() => console.warn(`[Brick DB] ${message}`));
+const reason = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+/** Runs one raw statement on a drizzle database, whatever its engine. */
+const run = (db: any, statement: string): Effect.Effect<unknown, SqlError> =>
+  typeof db.execute === "function"
+    ? db.execute(sql.raw(statement))
+    : db.run(sql.raw(statement));
+
+/**
+ * Apply the migrations in a folder that have not run yet, in order, and record
+ * them in the database's `__drizzle_migrations` table. The folder is the one
+ * `drizzle-kit generate` writes for drizzle 1.0: a folder per migration, each
+ * holding a `migration.sql`. A folder with a `meta/_journal.json` was written by
+ * an older drizzle-kit and is refused: run `drizzle-kit up` on it first.
+ *
+ * @param database - A handle from `defineDatabase`.
+ * @param migrationsFolder - The folder of migrations.
+ * @example
+ * yield* migrateDatabase(database, "./drizzle/pages");
+ */
+export const migrateDatabase = (
+  database: AnyDatabaseHandle,
+  migrationsFolder: string,
+) =>
+  Effect.gen(function* () {
+    const db = yield* database.Database;
+    const { migrate } =
+      database.engine === "postgres"
+        ? yield* Effect.promise(
+            () => import("drizzle-orm/effect-postgres/migrator"),
+          )
+        : yield* Effect.promise(
+            () => import("drizzle-orm/effect-sqlite-bun/migrator"),
+          );
+    // `migrate` throws on a folder it cannot read, before it returns an Effect.
+    yield* Effect.flatten(
+      Effect.try({
+        try: () => migrate(db as never, { migrationsFolder }),
+        catch: (cause) => cause as Error,
+      }),
+    );
+  }) as Effect.Effect<void, unknown, DatabaseService<unknown>>;
+
+/**
+ * Generates an idempotent SQLite CREATE TABLE IF NOT EXISTS definition
+ * directly from a Drizzle table schema.
+ */
+export function generateSQLiteTableDdl(table: any): string {
+  const tableName = getTableName(table);
+  const columns = getTableColumns(table);
+  const colDefs: string[] = [];
+
+  for (const [, col] of Object.entries(columns) as [string, any][]) {
+    let def = `"${col.name}" ${col.getSQLType().toUpperCase()}`;
+    if (col.primary) def += " PRIMARY KEY";
+    if (col.notNull) def += " NOT NULL";
+    if (col.isUnique) def += " UNIQUE";
+    if (col.hasDefault) {
+      if (typeof col.default === "string") {
+        def += ` DEFAULT '${col.default.replace(/'/g, "''")}'`;
+      } else if (typeof col.default === "boolean") {
+        def += ` DEFAULT ${col.default ? 1 : 0}`;
+      } else if (typeof col.default === "number") {
+        def += ` DEFAULT ${col.default}`;
+      } else if (col.default !== undefined) {
+        def += ` DEFAULT ${col.default}`;
+      }
+    }
+    colDefs.push(def);
+  }
+
+  return `CREATE TABLE IF NOT EXISTS "${tableName}" (\n  ${colDefs.join(",\n  ")}\n);`;
+}
+
+/** The database name of the column a table field is known by, or `undefined` when it has none. */
+function columnNameOf(table: any, field: string): string | undefined {
+  const columns = getTableColumns(table) as Record<string, any>;
+  if (columns[field]) return columns[field].name ?? field;
+  for (const col of Object.values(columns)) {
+    if (col.name === field) return col.name;
+  }
+  return undefined;
+}
+
+/**
+ * Generates idempotent secondary index DDL for a Drizzle table.
+ * Covers owner scoping, sort columns, and exact-match filters.
+ * UNIQUE columns already carry an implicit index, so they are skipped here.
+ * FTS and trigram indexes are handled separately by the search layer.
+ */
+export function generateSQLiteIndexDdl(
+  table: any,
+  opts: { ownerField?: string; sortFields?: string[] } = {},
+): string[] {
+  const tableName = getTableName(table);
+  const stmts: string[] = [];
+  const seen = new Set<string>();
+  const push = (name: string, cols: string[]) => {
+    const clean = cols.filter(Boolean);
+    if (clean.length === 0) return;
+    const key = `${name}(${clean.join(",")})`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const colList = clean.map((c) => `"${c}"`).join(", ");
+    stmts.push(
+      `CREATE INDEX IF NOT EXISTS "${name}" ON "${tableName}" (${colList});`,
+    );
+  };
+
+  // Owner scope index: WHERE user_id = ? (+ sort composite below).
+  let ownerCol: string | undefined;
+  if (opts.ownerField) {
+    const oc = columnNameOf(table, opts.ownerField);
+    if (oc) {
+      ownerCol = oc;
+      push(`idx_${tableName}_${oc}`, [oc]);
+    }
+  }
+
+  // Sort column indexes (updated_at / created_at drive default ORDER BY).
+  const sortCols: string[] = [];
+  for (const f of opts.sortFields ?? ["updated_at", "created_at"]) {
+    const c = columnNameOf(table, f);
+    if (c) {
+      sortCols.push(c);
+      push(`idx_${tableName}_${c}`, [c]);
+    }
+  }
+
+  // Composite owner+sort: the hot path for scoped sorted lists.
+  if (ownerCol && sortCols.length > 0) {
+    push(`idx_${tableName}_${ownerCol}_${sortCols[0]}`, [
+      ownerCol,
+      sortCols[0]!,
+    ]);
+  }
+
+  return stmts;
+}
+
+/**
+ * Ensures secondary indexes exist for a resource table.
+ * SQLite: B-tree indexes for owner scope + sort + composite hot path.
+ * Postgres: the same B-trees plus pg_trgm GIN indexes for substring search,
+ * created one after another (each GIN index needs the extension).
+ * Best-effort: a failed statement warns and the rest still run (a read-only
+ * replica, or no right to create pg_trgm); queries still work, only slower.
+ *
+ * @param db - A drizzle database, such as `ctx.db`.
+ * @param table - The resource's table.
+ * @param opts - The `ownerField`, `sortFields` and (Postgres) `searchFields` of the resource.
+ */
+export function ensureResourceIndexes(
+  db: any,
+  table: any,
+  opts: {
+    ownerField?: string;
+    sortFields?: string[];
+    searchFields?: string[];
+  } = {},
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    if (!db) return;
+    const isPostgres = is(table, PgTable);
+    const stmts = generateSQLiteIndexDdl(table, opts);
+    if (isPostgres && opts.searchFields && opts.searchFields.length > 0) {
+      const tableName = getTableName(table);
+      for (const f of opts.searchFields) {
+        const c = columnNameOf(table, f);
+        if (c) {
+          stmts.push(
+            `CREATE INDEX IF NOT EXISTS "idx_${tableName}_${c}_trgm" ON "${tableName}" USING gin ("${c}" gin_trgm_ops);`,
+          );
+        }
+      }
+    }
+    if (stmts.length === 0) return;
+    if (isPostgres) stmts.unshift(`CREATE EXTENSION IF NOT EXISTS pg_trgm;`);
+    for (const stmt of stmts)
+      yield* run(db, stmt).pipe(
+        Effect.catchCause((cause) =>
+          warn(`Skipped an index: ${stmt} (${reason(cause)})`),
+        ),
+      );
+  });
+}
+
+/*
+ * SQLite FTS5 search layer for resource list (?search=).
+ * B-tree indexes cannot serve LIKE '%term%' (a leading wildcard forces a full
+ * scan). FTS5 gives indexed substring and prefix search on title-scale text.
+ * Postgres uses ilike + pg_trgm GIN indexes instead (see ensureResourceIndexes).
+ */
+
+const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+/**
+ * Creates the FTS5 sidecar table + sync triggers + backfills existing rows.
+ * Idempotent; safe to call on every resource registration.
+ * No-op on Postgres (relies on pg_trgm instead) and when searchCols is empty.
+ * Best-effort: a failure warns, and search without FTS still works.
+ *
+ * @param db - A drizzle SQLite database, such as `ctx.db`.
+ * @param table - The resource's table.
+ * @param searchCols - The fields to search.
+ */
+export function ensureSQLiteFts(
+  db: any,
+  table: any,
+  searchCols: string[],
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    if (!db || searchCols.length === 0 || !is(table, SQLiteTable)) return;
+    const tableName = getTableName(table);
+    const columns = getTableColumns(table) as Record<string, any>;
+    // Resolve to DB column names, drop unknowns.
+    const dbCols = searchCols
+      .map((field) => columnNameOf(table, field))
+      .filter((c): c is string => !!c);
+    if (dbCols.length === 0) return;
+    const idCol =
+      columnNameOf(table, "id") ??
+      Object.values(columns).find((c) => c.primary)?.name ??
+      "id";
+    const fts = `${tableName}_fts`;
+    const ftsCols = [`"id" UNINDEXED`, ...dbCols.map(quoteIdent)].join(", ");
+    const colList = dbCols.map(quoteIdent).join(", ");
+    const newVals = dbCols.map((c) => `new.${quoteIdent(c)}`).join(", ");
+    const insert = `INSERT INTO ${quoteIdent(fts)}("id", ${colList}) VALUES (new.${quoteIdent(idCol)}, ${newVals});`;
+    const removeOld = `DELETE FROM ${quoteIdent(fts)} WHERE "id" = old.${quoteIdent(idCol)};`;
+    yield* Effect.forEach(
+      [
+        `CREATE VIRTUAL TABLE IF NOT EXISTS ${quoteIdent(fts)} USING fts5(${ftsCols}, tokenize='porter');`,
+        `CREATE TRIGGER IF NOT EXISTS ${quoteIdent(`${fts}_ai`)} AFTER INSERT ON ${quoteIdent(tableName)} BEGIN ${insert} END;`,
+        `CREATE TRIGGER IF NOT EXISTS ${quoteIdent(`${fts}_ad`)} AFTER DELETE ON ${quoteIdent(tableName)} BEGIN ${removeOld} END;`,
+        `CREATE TRIGGER IF NOT EXISTS ${quoteIdent(`${fts}_au`)} AFTER UPDATE ON ${quoteIdent(tableName)} BEGIN ${removeOld} ${insert} END;`,
+        // Backfill rows predating the FTS table (dedupe via NOT IN).
+        `INSERT INTO ${quoteIdent(fts)}("id", ${colList}) SELECT ${quoteIdent(idCol)}, ${colList} FROM ${quoteIdent(tableName)} WHERE ${quoteIdent(idCol)} NOT IN (SELECT "id" FROM ${quoteIdent(fts)});`,
+      ],
+      (statement) => run(db, statement),
+      { discard: true },
+    ).pipe(
+      Effect.catchCause((cause) =>
+        warn(`Skipped full-text search for ${tableName}: ${reason(cause)}`),
+      ),
+    );
+  });
+}
+
+/**
+ * Builds an FTS5 MATCH condition for a resource search term.
+ * Returns null when the term has no usable tokens; the caller falls back to LIKE.
+ */
+export function buildFtsMatchQuery(search: string): string | null {
+  const terms = search
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 10);
+  const escaped = terms
+    .map((term) => term.replace(/"/g, "").trim())
+    .filter(Boolean)
+    .map((clean) => `"${clean}"*`);
+  return escaped.length === 0 ? null : escaped.join(" AND ");
+}
+
+const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
+const qualified = (schema: string | undefined, name: string) =>
+  schema && schema !== "public"
+    ? `${quote(schema)}.${quote(name)}`
+    : quote(name);
+const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
+
+const dialect = new PgDialect();
+/** An SQL fragment as text, its parameters written in. */
+function render(fragment: SQL): string {
+  const { sql: text, params } = dialect.sqlToQuery(fragment);
+  return text.replace(/\$(\d+)/g, (_, n) => {
+    const value = params[Number(n) - 1];
+    return typeof value === "number" || typeof value === "boolean"
+      ? String(value)
+      : literal(String(value));
+  });
+}
+
+/** The SQL type of a Postgres column: enums by their qualified name, arrays with their brackets. */
+function pgType(col: any): string {
+  const base = isPgEnum(col.enum)
+    ? qualified(col.enum.schema, col.enum.enumName)
+    : col.getSQLType();
+  return base + "[]".repeat(col.dimensions ?? 0);
+}
+
+/** A column's default as SQL, or `undefined` when it has none to write (a `$defaultFn` runs in the app). */
+function pgDefault(col: any): string | undefined {
+  const value = col.default;
+  if (value === undefined) return undefined;
+  if (is(value, SQL)) return render(value);
+  if (typeof value === "number" || typeof value === "boolean")
+    return String(value);
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "string") return literal(value);
+  if (value instanceof Date) return literal(value.toISOString());
+  if (Array.isArray(value) && col.dimensions)
+    return value.length === 0
+      ? `'{}'`
+      : `ARRAY[${value.map((item) => (typeof item === "string" ? literal(item) : String(item))).join(", ")}]::${pgType(col)}`;
+  return `${literal(JSON.stringify(value))}::${col.getSQLType()}`;
+}
+
+function pgColumnDdl(col: any): string {
+  let def = `${quote(col.name)} ${pgType(col)}`;
+  if (col.generated) {
+    const as =
+      typeof col.generated.as === "function"
+        ? col.generated.as()
+        : col.generated.as;
+    def += ` GENERATED ALWAYS AS (${is(as, SQL) ? render(as) : String(as)}) STORED`;
+  } else if (col.generatedIdentity) {
+    def += ` GENERATED ${col.generatedIdentity.type === "always" ? "ALWAYS" : "BY DEFAULT"} AS IDENTITY`;
+  } else {
+    const fallback = pgDefault(col);
+    if (fallback !== undefined) def += ` DEFAULT ${fallback}`;
+  }
+  if (col.notNull) def += " NOT NULL";
+  if (col.isUnique)
+    def += ` UNIQUE${col.uniqueType === "not distinct" ? " NULLS NOT DISTINCT" : ""}`;
+  return def;
+}
+
+/** The statements that make a Postgres table: its enums and schema come before, its foreign keys and indexes after. */
+function pgTableDdl(table: PgTable) {
+  const config = getTableConfig(table);
+  const columns = config.columns as any[];
+  const target = qualified(config.schema, config.name);
+  const parts = columns.map(pgColumnDdl);
+  const primary = columns.filter((col) => col.primary);
+  if (primary.length)
+    parts.push(`PRIMARY KEY (${primary.map((c) => quote(c.name)).join(", ")})`);
+  for (const key of config.primaryKeys)
+    parts.push(
+      `CONSTRAINT ${quote(key.getName())} PRIMARY KEY (${key.columns.map((c: any) => quote(c.name)).join(", ")})`,
+    );
+  for (const unique of config.uniqueConstraints)
+    parts.push(
+      `CONSTRAINT ${quote(unique.getName() ?? "")} UNIQUE${unique.nullsNotDistinct ? " NULLS NOT DISTINCT" : ""} (${unique.columns.map((c: any) => quote(c.name)).join(", ")})`,
+    );
+  const create = `CREATE TABLE ${target} (\n  ${parts.join(",\n  ")}\n)`;
+  const foreignKeys = config.foreignKeys.map((key) => {
+    const { columns: from, foreignColumns: to, foreignTable } = key.reference();
+    const foreign = getTableConfig(foreignTable as PgTable);
+    const action = (verb: string, value: string | undefined) =>
+      value && value !== "no action"
+        ? ` ON ${verb} ${value.toUpperCase()}`
+        : "";
+    return `ALTER TABLE ${target} ADD CONSTRAINT ${quote(key.getName())} FOREIGN KEY (${from.map((c) => quote(c.name)).join(", ")}) REFERENCES ${qualified(foreign.schema, foreign.name)} (${to.map((c) => quote(c.name)).join(", ")})${action("DELETE", key.onDelete)}${action("UPDATE", key.onUpdate)}`;
+  });
+  const indexes = config.indexes.map(({ config: index }) => {
+    const on = index.columns
+      .map((col) =>
+        is(col, SQL) ? `(${render(col)})` : quote((col as any).name),
+      )
+      .join(", ");
+    return `CREATE ${index.unique ? "UNIQUE " : ""}INDEX IF NOT EXISTS ${quote(index.name ?? "")} ON ${index.only ? "ONLY " : ""}${target} USING ${index.method ?? "btree"} (${on})${index.where ? ` WHERE ${render(index.where)}` : ""}`;
+  });
+  return { create, foreignKeys, indexes };
+}
+
+const createMissingPostgresTables = (db: any, tables: PgTable[]) =>
+  Effect.gen(function* () {
+    const names = (result: { rows: { name: string }[] }) =>
+      new Set(result.rows.map((row) => row.name));
+    const present = names(
+      yield* db.execute(
+        sql`select table_schema || '.' || table_name as name from information_schema.tables`,
+      ),
+    );
+    const missing = tables.filter((table) => {
+      const { schema = "public", name } = getTableConfig(table);
+      return !present.has(`${schema}.${name}`);
+    });
+    if (missing.length === 0) return;
+    const enums = new Map<string, any>();
+    const schemas = new Set<string>();
+    for (const table of missing) {
+      const { schema, columns } = getTableConfig(table);
+      if (schema && schema !== "public") schemas.add(schema);
+      for (const col of columns as any[])
+        if (isPgEnum(col.enum))
+          enums.set(qualified(col.enum.schema, col.enum.enumName), col.enum);
+    }
+    const existing = names(
+      yield* db.execute(
+        sql`select n.nspname || '.' || t.typname as name from pg_type t join pg_namespace n on n.oid = t.typnamespace where t.typtype = 'e'`,
+      ),
+    );
+    const statements = [...schemas].map(
+      (schema) => `CREATE SCHEMA IF NOT EXISTS ${quote(schema)}`,
+    );
+    for (const [name, pgEnum] of enums)
+      if (!existing.has(`${pgEnum.schema ?? "public"}.${pgEnum.enumName}`))
+        statements.push(
+          `CREATE TYPE ${name} AS ENUM (${pgEnum.enumValues.map(literal).join(", ")})`,
+        );
+    const made = missing.map(pgTableDdl);
+    statements.push(
+      ...made.map((table) => table.create),
+      ...made.flatMap((table) => table.foreignKeys),
+      ...made.flatMap((table) => table.indexes),
+    );
+    // One transaction: a failed statement leaves nothing half-made.
+    yield* db.transaction((tx: any) =>
+      Effect.forEach(statements, (statement) => run(tx, statement), {
+        discard: true,
+      }),
+    );
+  });
+
+/**
+ * Create the declared tables that do not exist yet. A development and test
+ * helper: never called by services or server startup, and never changes a table
+ * that exists. Use drizzle-kit migrations (`migrateDatabase`) for production
+ * schema changes.
+ *
+ * SQLite: `CREATE TABLE IF NOT EXISTS` per table, from its columns.
+ * Postgres: the missing tables, their enums, schemas, foreign keys and indexes,
+ * created in one transaction.
+ *
+ * @param source - A handle from `defineDatabase` (its tables, on the `Database` service it provides), or the tables as an array or record, with `db`.
+ * @param db - The drizzle database, when `source` is tables.
+ * @example
+ * yield* syncSchema(database);
+ */
+export function syncSchema<TDb>(
+  source: DatabaseHandle<TDb, any>,
+): Effect.Effect<void, unknown, DatabaseService<TDb>>;
+export function syncSchema(
+  source: readonly Table[] | Record<string, unknown>,
+  db: unknown,
+): Effect.Effect<void, unknown>;
+export function syncSchema(
+  source: AnyDatabaseHandle | readonly Table[] | Record<string, unknown>,
+  db?: unknown,
+): Effect.Effect<void, unknown, any> {
+  return Effect.gen(function* () {
+    const handle = isDatabaseHandle(source) ? source : undefined;
+    const target: any = handle ? yield* handle.Database : db;
+    const tables = (
+      Array.isArray(source)
+        ? source
+        : Object.values(handle ? handle.tables : (source as object))
+    ) as Table[];
+    if (!target || tables.length === 0) return;
+    if (is(tables[0], PgTable)) {
+      yield* createMissingPostgresTables(target, tables as PgTable[]);
+      return;
+    }
+    for (const table of tables)
+      yield* run(target, generateSQLiteTableDdl(table)).pipe(
+        Effect.catchCause((cause) =>
+          warn(`Failed to create table: ${reason(cause)}`),
+        ),
+      );
+  });
+}

@@ -1,0 +1,442 @@
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sql } from "drizzle-orm";
+import {
+  bigserial,
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgSchema,
+  pgTable,
+  primaryKey,
+  serial,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+import { Effect, ManagedRuntime } from "effect";
+import {
+  auditTable,
+  createPostgresDatabase,
+  defineDatabase,
+  ensureResourceIndexes,
+  migrateDatabase,
+  outboxTable,
+  scheduleTable,
+  syncSchema,
+  type AnyDatabaseHandle,
+} from "../src";
+import {
+  cleanupAfterAll,
+  requireDatabase,
+  unique as suffixOf,
+  useDatabase,
+} from "./postgres";
+
+const url = requireDatabase("database.postgres");
+const suite = url ? describe : describe.skip;
+useDatabase();
+
+/** Runs `use` against a handle's database, and closes the connection after. */
+async function using(
+  database: AnyDatabaseHandle,
+  use: (db: any) => Effect.Effect<any, any, any>,
+): Promise<any> {
+  const runtime = ManagedRuntime.make(database.layer);
+  try {
+    return await runtime.runPromise(
+      Effect.flatMap(database.Database, use) as Effect.Effect<any, any, never>,
+    );
+  } finally {
+    await runtime.dispose();
+  }
+}
+
+suite("defineDatabase on Postgres", () => {
+  it("connects, and runs queries as Effects", async () => {
+    const database = defineDatabase({ postgres: url!, tables: {} });
+    const rows = await using(database, (db) =>
+      db.execute(sql`select 1 as one`),
+    );
+    expect(rows.rows).toEqual([{ one: 1 }]);
+  });
+
+  it("takes the pool's size, so no more connections than `max` run at once", async () => {
+    const pids = async (max?: number) => {
+      const database = defineDatabase({
+        postgres: url!,
+        tables: {},
+        ...(max && { max }),
+      });
+      const seen = await using(database, (db) =>
+        Effect.forEach(
+          Array.from({ length: 8 }, (_, index) => index),
+          () => db.execute(sql`select pg_sleep(0.1), pg_backend_pid() as pid`),
+          { concurrency: "unbounded" },
+        ),
+      );
+      return new Set((seen as any[]).map((result) => result.rows[0].pid)).size;
+    };
+    expect(await pids(2)).toBeLessThanOrEqual(2);
+    expect(await pids()).toBeGreaterThan(2);
+  });
+
+  it("takes `prepare: false`, `min` and `idleTimeout`", async () => {
+    const database = defineDatabase({
+      postgres: url!,
+      tables: {},
+      prepare: false,
+      min: 1,
+      max: 2,
+      idleTimeout: "5 seconds",
+    });
+    expect(
+      (await using(database, (db) => db.execute(sql`select 2 as two`))).rows,
+    ).toEqual([{ two: 2 }]);
+  });
+
+  it("takes `ssl`: `false` connects, and `true` fails with a typed error when the server's certificate cannot be trusted", async () => {
+    const plain = defineDatabase({ postgres: url!, tables: {}, ssl: false });
+    expect(
+      (await using(plain, (db) => db.execute(sql`select 3 as three`))).rows,
+    ).toEqual([{ three: 3 }]);
+    const strict = defineDatabase({ postgres: url!, tables: {}, ssl: true });
+    const exit = await Effect.runPromiseExit(
+      Effect.scoped(
+        Effect.flatMap(strict.Database, (db: any) => db.execute(sql`select 1`)),
+      ).pipe(Effect.provide(strict.layer)) as Effect.Effect<unknown>,
+    );
+    expect(exit._tag).toBe("Failure");
+  });
+
+  it("opens a database on its own, until the scope closes", async () => {
+    const items = pgTable(`opened_${suffixOf()}`, {
+      id: text("id").primaryKey(),
+    });
+    cleanupAfterAll(
+      `drop table if exists "${(items as any)[Symbol.for("drizzle:Name")]}"`,
+    );
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const db: any = yield* createPostgresDatabase({
+          url: url!,
+          tables: { items },
+        });
+        yield* syncSchema([items], db);
+        yield* db.insert(items).values({ id: "a" });
+        return yield* db.query.items.findMany();
+      }),
+    );
+    expect(await Effect.runPromise(program as Effect.Effect<any>)).toEqual([
+      { id: "a" },
+    ]);
+  });
+});
+
+suite("syncSchema on Postgres", () => {
+  const name = suffixOf();
+  const mood = pgEnum(`mood_${name}`, ["calm", "busy"]);
+  const authors = pgTable(`authors_${name}`, {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+  });
+  const posts = pgTable(`posts_${name}`, {
+    id: serial("id").primaryKey(),
+    authorId: integer("author_id").references(() => authors.id),
+    mood: mood("mood").notNull().default("calm"),
+  });
+  const outbox = outboxTable("postgres", { name: `outbox_${name}` });
+  const database = defineDatabase({
+    postgres: url!,
+    tables: { authors, posts, outbox },
+    max: 2,
+  });
+  cleanupAfterAll(
+    `drop table if exists "posts_${name}", "authors_${name}", "outbox_${name}"`,
+    `drop type if exists "mood_${name}"`,
+  );
+
+  it("creates the missing tables, enums and foreign keys, and keeps existing ones", async () => {
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        yield* db.execute(
+          sql.raw(
+            `create table "authors_${name}" (id serial primary key, name text not null, legacy text)`,
+          ),
+        );
+        yield* db.execute(
+          sql.raw(
+            `insert into "authors_${name}" (name, legacy) values ('Ada', 'kept')`,
+          ),
+        );
+        yield* syncSchema(database);
+        yield* db.insert(posts).values({ authorId: 1 });
+        expect(yield* db.select().from(posts)).toEqual([
+          { id: 1, authorId: 1, mood: "calm" },
+        ]);
+        // The existing table was not altered: its extra column and row remain.
+        const {
+          rows: [author],
+        } = yield* db.execute(sql.raw(`select legacy from "authors_${name}"`));
+        expect(author.legacy).toBe("kept");
+        // foreign_key_violation
+        const refused = yield* Effect.flip(
+          db.insert(posts).values({ authorId: 99 }),
+        );
+        const { reason } = (refused as any).cause.reasons[0].error;
+        expect([reason._tag, reason.cause.code]).toEqual([
+          "ConstraintError",
+          "23503",
+        ]);
+        expect(yield* db.select().from(outbox)).toEqual([]);
+        // Idempotent.
+        yield* syncSchema(database);
+      }),
+    );
+  });
+
+  it("reuses an enum that exists while only missing tables use it", async () => {
+    const tone = pgEnum(`tone_${name}`, ["warm", "cold"]);
+    const notes = pgTable(`notes_${name}`, {
+      id: serial("id").primaryKey(),
+      tone: tone("tone").notNull(),
+    });
+    cleanupAfterAll(
+      `drop table if exists "notes_${name}"`,
+      `drop type if exists "tone_${name}"`,
+    );
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        yield* db.execute(
+          sql.raw(`create type "tone_${name}" as enum ('warm', 'cold')`),
+        );
+        yield* syncSchema([notes], db);
+        yield* syncSchema([notes], db);
+        yield* db.insert(notes).values({ tone: "cold" });
+        expect(yield* db.select().from(notes)).toEqual([
+          { id: 1, tone: "cold" },
+        ]);
+      }),
+    );
+  });
+
+  it("creates a table's own Postgres schema, and reuses one that exists", async () => {
+    const namespace = pgSchema(`ns_${name}`);
+    const first = namespace.table("first", { id: text("id").primaryKey() });
+    const second = namespace.table("second", { id: text("id").primaryKey() });
+    const inside = namespace.enum("kind", ["a", "b"]);
+    const third = namespace.table("third", {
+      id: text("id").primaryKey(),
+      kind: inside("kind"),
+    });
+    cleanupAfterAll(`drop schema if exists "ns_${name}" cascade`);
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        yield* syncSchema([first], db);
+        // The schema exists now, without the second table.
+        yield* syncSchema([second, third], db);
+        yield* db.insert(second).values({ id: "x" });
+        yield* db.insert(third).values({ id: "y", kind: "b" });
+        expect(yield* db.select().from(second)).toEqual([{ id: "x" }]);
+        expect(yield* db.select().from(third)).toEqual([
+          { id: "y", kind: "b" },
+        ]);
+      }),
+    );
+  });
+
+  it("writes defaults, arrays, identity, generated columns, keys, indexes and referential actions", async () => {
+    const parents = pgTable(`parents_${name}`, {
+      id: text("id").primaryKey(),
+    });
+    const kids = pgTable(
+      `kids_${name}`,
+      {
+        id: integer("id").generatedAlwaysAsIdentity(),
+        seq: bigserial("seq", { mode: "number" }),
+        parentId: text("parent_id")
+          .notNull()
+          .references(() => parents.id, { onDelete: "cascade" }),
+        label: text("label").notNull().default("it's"),
+        email: text("email").unique(),
+        tags: text("tags").array().notNull().default(["a", "b"]),
+        none: text("none").array().default([]),
+        settings: jsonb("settings").default({ theme: "dark" }),
+        at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+        done: boolean("done").default(false),
+        upper: text("upper").generatedAlwaysAs(sql`upper(label)`),
+        rank: integer("rank").default(sql`40 + 2`),
+      },
+      (table) => [
+        primaryKey({ columns: [table.id, table.seq] }),
+        unique(`kids_pair_${name}`).on(table.parentId, table.label),
+        index(`kids_label_${name}`).on(table.label),
+        uniqueIndex(`kids_open_${name}`)
+          .on(table.email)
+          .where(sql`${table.done} = false`),
+        index(`kids_tags_${name}`).using("gin", table.tags),
+      ],
+    );
+    cleanupAfterAll(`drop table if exists "kids_${name}", "parents_${name}"`);
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        yield* syncSchema([kids, parents], db);
+        yield* db.insert(parents).values({ id: "p" });
+        yield* db.insert(kids).values({ parentId: "p", email: "a@x" });
+        const [row] = yield* db.select().from(kids);
+        expect(row).toMatchObject({
+          id: 1,
+          parentId: "p",
+          label: "it's",
+          tags: ["a", "b"],
+          none: [],
+          settings: { theme: "dark" },
+          done: false,
+          upper: "IT'S",
+          rank: 42,
+        });
+        expect(row.at).toBeInstanceOf(Date);
+        // unique column, composite unique, and the partial unique index
+        expect(
+          yield* Effect.result(
+            db.insert(kids).values({ parentId: "p", email: "a@x", label: "z" }),
+          ),
+        ).toMatchObject({ _tag: "Failure" });
+        expect(
+          yield* Effect.result(db.insert(kids).values({ parentId: "p" })),
+        ).toMatchObject({ _tag: "Failure" });
+        // ON DELETE CASCADE
+        yield* db.execute(sql.raw(`delete from "parents_${name}"`));
+        expect(yield* db.select().from(kids)).toEqual([]);
+        const indexes = yield* db.execute(
+          sql.raw(
+            `select indexname from pg_indexes where tablename = 'kids_${name}' order by indexname`,
+          ),
+        );
+        expect(indexes.rows.map((row: any) => row.indexname)).toEqual(
+          expect.arrayContaining([
+            `kids_label_${name}`,
+            `kids_open_${name}`,
+            `kids_tags_${name}`,
+          ]),
+        );
+      }),
+    );
+  });
+
+  it("makes every framework table, so a migrating app and its tests start the same way", async () => {
+    const log = auditTable("postgres", { name: `audit_${name}` });
+    const schedules = scheduleTable("postgres", { name: `schedules_${name}` });
+    cleanupAfterAll(
+      `drop table if exists "audit_${name}", "schedules_${name}"`,
+    );
+    const framework = defineDatabase({
+      postgres: url!,
+      tables: { log, schedules },
+    });
+    await using(framework, (db) =>
+      Effect.gen(function* () {
+        yield* syncSchema(framework);
+        expect(yield* db.select().from(log)).toEqual([]);
+        expect(yield* db.select().from(schedules)).toEqual([]);
+      }),
+    );
+  });
+
+  it("makes nothing for a failed statement: the tables are created together or not at all", async () => {
+    const good = pgTable(`atomic_good_${name}`, {
+      id: text("id").primaryKey(),
+    });
+    const bad = pgTable(`atomic_bad_${name}`, {
+      id: text("id").primaryKey(),
+      other: text("other").references((): any => missing.id),
+    });
+    const missing = pgTable(`atomic_missing_${name}`, {
+      id: text("id").primaryKey(),
+    });
+    cleanupAfterAll(
+      `drop table if exists "atomic_good_${name}", "atomic_bad_${name}"`,
+    );
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        // The foreign key's table does not exist, so the last statement fails.
+        const failed = yield* Effect.result(syncSchema([good, bad], db));
+        expect(failed._tag).toBe("Failure");
+        const found = yield* db.execute(
+          sql.raw(
+            `select table_name from information_schema.tables where table_name like 'atomic_%_${name}'`,
+          ),
+        );
+        expect(found.rows).toEqual([]);
+      }),
+    );
+  });
+});
+
+suite("migrateDatabase on Postgres", () => {
+  it("applies the migrations that have not run, in order, once", async () => {
+    const name = `pages_${suffixOf()}`;
+    const dir = mkdtempSync(join(tmpdir(), "brick-migrations-"));
+    try {
+      for (const [tag, text] of Object.entries({
+        [`20260101000000_create_${name}`]: `CREATE TABLE "${name}" ("id" text PRIMARY KEY);`,
+        [`20260102000000_title_${name}`]: `ALTER TABLE "${name}" ADD COLUMN "title" text;\n--> statement-breakpoint\nINSERT INTO "${name}" ("id", "title") VALUES ('a', 'First');`,
+      })) {
+        mkdirSync(join(dir, tag), { recursive: true });
+        writeFileSync(join(dir, tag, "migration.sql"), text);
+      }
+      cleanupAfterAll(
+        `drop table if exists "${name}"`,
+        `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
+      );
+      const database = defineDatabase({ postgres: url!, tables: {} });
+      await using(database, (db) =>
+        Effect.gen(function* () {
+          yield* migrateDatabase(database, dir);
+          yield* migrateDatabase(database, dir);
+          expect(
+            (yield* db.execute(sql.raw(`select * from "${name}"`))).rows,
+          ).toEqual([{ id: "a", title: "First" }]);
+        }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+suite("ensureResourceIndexes on Postgres", () => {
+  it("creates the B-tree and trigram indexes, and runs again without harm", async () => {
+    const name = `pages_${suffixOf()}`;
+    const pages = pgTable(name, {
+      id: text("id").primaryKey(),
+      title: text("title"),
+      createdAt: timestamp("created_at"),
+    });
+    cleanupAfterAll(`drop table if exists "${name}"`);
+    const database = defineDatabase({ postgres: url!, tables: { pages } });
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        yield* syncSchema([pages], db);
+        const opts = { sortFields: ["createdAt"], searchFields: ["title"] };
+        yield* ensureResourceIndexes(db, pages, opts);
+        yield* ensureResourceIndexes(db, pages, opts);
+        const found = yield* db.execute(
+          sql.raw(
+            `select indexname from pg_indexes where tablename = '${name}' order by indexname`,
+          ),
+        );
+        expect(found.rows.map((row: any) => row.indexname)).toEqual([
+          `idx_${name}_created_at`,
+          `idx_${name}_title_trgm`,
+          `${name}_pkey`,
+        ]);
+      }),
+    );
+  });
+});

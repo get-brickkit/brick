@@ -1,0 +1,501 @@
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  pgTable,
+  text as pgText,
+  timestamp,
+} from "drizzle-orm/pg-core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect } from "effect";
+import {
+  type AnyDatabaseHandle,
+  buildFtsMatchQuery,
+  columnValue,
+  createPostgresDatabase,
+  createSQLiteDatabase,
+  defineDatabase,
+  ensureResourceIndexes,
+  ensureSQLiteFts,
+  generateSQLiteIndexDdl,
+  generateSQLiteTableDdl,
+  isDatabaseHandle,
+  migrateDatabase,
+  outboxTable,
+  syncSchema,
+} from "../src";
+
+const dir = mkdtempSync(join(tmpdir(), "brick-database-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const items = sqliteTable("items", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+  quantity: integer("quantity").notNull().default(0),
+  category: text("category").notNull().default("misc"),
+  createdAt: integer("created_at"),
+  ownerId: text("owner_id"),
+});
+
+/** Runs `effect` on a fresh database handle's layer. */
+const on = <A, E>(
+  database: AnyDatabaseHandle,
+  effect: Effect.Effect<A, E, any>,
+) =>
+  Effect.runPromise(
+    effect.pipe(Effect.provide(database.layer)) as Effect.Effect<A, E>,
+  );
+
+describe("defineDatabase options", () => {
+  it("is a handle, and nothing else is", () => {
+    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    expect(isDatabaseHandle(database)).toBe(true);
+    expect(database.kind).toBe("brick-database");
+    expect(isDatabaseHandle(null)).toBe(false);
+    expect(isDatabaseHandle({ tables: {}, engine: "sqlite" })).toBe(false);
+    expect(isDatabaseHandle("brick-database")).toBe(false);
+  });
+
+  it("enforces foreign keys unless told not to", async () => {
+    const tables = {};
+    const schema = (database: AnyDatabaseHandle) =>
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* db.run(sql`create table parent (id integer primary key)`);
+        yield* db.run(
+          sql`create table child (parent_id integer references parent (id))`,
+        );
+        const [{ foreign_keys }] = yield* db.all(sql`pragma foreign_keys`);
+        const insert = yield* Effect.result(
+          db.run(sql`insert into child (parent_id) values (99)`),
+        );
+        return { foreign_keys, inserted: insert._tag === "Success" };
+      });
+    const enforced = defineDatabase({ tables, sqlite: ":memory:" });
+    expect(await on(enforced, schema(enforced))).toEqual({
+      foreign_keys: 1,
+      inserted: false,
+    });
+    const lax = defineDatabase({
+      tables,
+      sqlite: ":memory:",
+      foreignKeys: false,
+    });
+    expect(await on(lax, schema(lax))).toEqual({
+      foreign_keys: 0,
+      inserted: true,
+    });
+  });
+
+  it("makes the folders of the SQLite file, and uses the write-ahead log unless told not to", async () => {
+    const file = join(dir, "made", "deeper", "app.db");
+    expect(existsSync(join(dir, "made"))).toBe(false);
+    const journal = (database: AnyDatabaseHandle) =>
+      on(
+        database,
+        Effect.gen(function* () {
+          const db: any = yield* database.Database;
+          const [{ journal_mode }] = yield* db.all(sql`pragma journal_mode`);
+          return journal_mode;
+        }),
+      );
+    expect(await journal(defineDatabase({ tables: {}, sqlite: file }))).toBe(
+      "wal",
+    );
+    expect(existsSync(file)).toBe(true);
+    expect(
+      await journal(
+        defineDatabase({
+          tables: {},
+          sqlite: join(dir, "plain", "app.db"),
+          wal: false,
+        }),
+      ),
+    ).toBe("delete");
+  });
+
+  it("fails with a typed error when the file's folder cannot be made", async () => {
+    const blocker = join(dir, "blocker");
+    writeFileSync(blocker, "a file, not a folder");
+    const database = defineDatabase({
+      tables: {},
+      sqlite: join(blocker, "inside", "app.db"),
+    });
+    const exit = await Effect.runPromiseExit(
+      Effect.scoped(Effect.flatMap(database.Database, () => Effect.void)).pipe(
+        Effect.provide(database.layer),
+      ),
+    );
+    expect(exit._tag).toBe("Failure");
+    expect(JSON.stringify(exit)).toContain("could not create the folder");
+  });
+
+  it("opens a database on its own, until the scope closes", async () => {
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const db: any = yield* createSQLiteDatabase({ tables: { items } });
+        yield* syncSchema([items], db);
+        yield* db.insert(items).values({ id: "a", title: "A" });
+        expect(yield* db.query.items.findMany()).toHaveLength(1);
+        return db;
+      }),
+    );
+    const db: any = await Effect.runPromise(program as Effect.Effect<any>);
+    const after = await Effect.runPromise(
+      Effect.result(db.select().from(items)),
+    );
+    expect(after._tag).toBe("Failure");
+  });
+
+  it("types the connection options of Postgres, and connects lazily", () => {
+    // Nothing connects until the layer is built, so a URL nobody answers is fine.
+    const database = defineDatabase({
+      tables: {},
+      postgres: "postgres://nobody@localhost:1/none",
+      ssl: { rejectUnauthorized: false },
+      max: 3,
+      min: 1,
+      idleTimeout: "10 seconds",
+      prepare: false,
+    });
+    expect(database.engine).toBe("postgres");
+    expect(typeof createPostgresDatabase).toBe("function");
+  });
+});
+
+describe("syncSchema on SQLite", () => {
+  it("creates the missing tables from a handle, a record or a list, and keeps existing ones", async () => {
+    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* syncSchema(database);
+        yield* db.insert(items).values({ id: "a", title: "A" });
+        yield* syncSchema(database);
+        yield* syncSchema({ items }, db);
+        yield* syncSchema([items], db);
+        const rows = yield* db.select().from(items);
+        expect(rows).toEqual([
+          {
+            id: "a",
+            title: "A",
+            quantity: 0,
+            category: "misc",
+            createdAt: null,
+            ownerId: null,
+          },
+        ]);
+      }),
+    );
+  });
+
+  it("makes the framework tables, and does nothing without tables", async () => {
+    const outbox = outboxTable("sqlite");
+    const database = defineDatabase({ tables: { outbox }, sqlite: ":memory:" });
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* syncSchema(database);
+        yield* syncSchema([], db);
+        expect(yield* db.select().from(outbox)).toEqual([]);
+      }),
+    );
+  });
+
+  it("warns, and goes on, when a table cannot be made", async () => {
+    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await on(
+        database,
+        Effect.gen(function* () {
+          const db: any = yield* database.Database;
+          const broken = sqliteTable("broken", { id: text("id").primaryKey() });
+          Object.defineProperty(broken, Symbol.for("drizzle:Name"), {
+            value: 'bad"name',
+          });
+          yield* syncSchema([broken, items], db);
+          // The second table was still made.
+          yield* db.insert(items).values({ id: "x", title: "X" });
+        }),
+      );
+      expect(String(warn.mock.calls[0]?.[0])).toContain(
+        "Failed to create table",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("DDL generators", () => {
+  it("writes an idempotent CREATE TABLE from the columns", () => {
+    expect(generateSQLiteTableDdl(items)).toBe(
+      `CREATE TABLE IF NOT EXISTS "items" (
+  "id" TEXT PRIMARY KEY NOT NULL,
+  "title" TEXT NOT NULL,
+  "quantity" INTEGER NOT NULL DEFAULT 0,
+  "category" TEXT NOT NULL DEFAULT 'misc',
+  "created_at" INTEGER,
+  "owner_id" TEXT
+);`,
+    );
+    const flags = sqliteTable("flags", {
+      on: integer("on", { mode: "boolean" }).default(true),
+      note: text("note").default("it's").unique(),
+    });
+    expect(generateSQLiteTableDdl(flags)).toContain(`"on" INTEGER DEFAULT 1`);
+    expect(generateSQLiteTableDdl(flags)).toContain(
+      `"note" TEXT UNIQUE DEFAULT 'it''s'`,
+    );
+  });
+
+  it("writes the owner, sort and composite indexes, skipping what the table lacks", () => {
+    expect(
+      generateSQLiteIndexDdl(items, {
+        ownerField: "ownerId",
+        sortFields: ["createdAt", "missing"],
+      }),
+    ).toEqual([
+      `CREATE INDEX IF NOT EXISTS "idx_items_owner_id" ON "items" ("owner_id");`,
+      `CREATE INDEX IF NOT EXISTS "idx_items_created_at" ON "items" ("created_at");`,
+      `CREATE INDEX IF NOT EXISTS "idx_items_owner_id_created_at" ON "items" ("owner_id", "created_at");`,
+    ]);
+    expect(generateSQLiteIndexDdl(items)).toEqual([
+      `CREATE INDEX IF NOT EXISTS "idx_items_created_at" ON "items" ("created_at");`,
+    ]);
+  });
+});
+
+describe("ensureResourceIndexes", () => {
+  it("creates the indexes of a SQLite table, and runs again without harm", async () => {
+    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* syncSchema(database);
+        const opts = { ownerField: "ownerId", sortFields: ["createdAt"] };
+        yield* ensureResourceIndexes(db, items, opts);
+        yield* ensureResourceIndexes(db, items, opts);
+        const found = yield* db.all(
+          sql`select name from sqlite_master where type = 'index' and name like 'idx_items_%' order by name`,
+        );
+        expect(found.map((row: any) => row.name)).toEqual([
+          "idx_items_created_at",
+          "idx_items_owner_id",
+          "idx_items_owner_id_created_at",
+        ]);
+      }),
+    );
+  });
+
+  it("creates Postgres indexes one after another, the extension first, and warns on a failure", async () => {
+    const pages = pgTable("pages", {
+      id: pgText("id").primaryKey(),
+      title: pgText("title"),
+      createdAt: pgText("created_at"),
+    });
+    const ran: string[] = [];
+    let running = 0;
+    const db = {
+      execute: (query: any) =>
+        Effect.promise(async () => {
+          expect(++running).toBe(1);
+          await Bun.sleep(1);
+          running--;
+          const text = query.queryChunks
+            .map((chunk: any) => chunk.value)
+            .join("");
+          if (text.includes("created_at")) throw new Error("read-only");
+          ran.push(text);
+        }),
+    };
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await Effect.runPromise(
+        ensureResourceIndexes(db, pages, {
+          sortFields: ["createdAt"],
+          searchFields: ["title"],
+        }),
+      );
+      expect(ran[0]).toBe("CREATE EXTENSION IF NOT EXISTS pg_trgm;");
+      expect(ran.at(-1)).toContain("gin_trgm_ops");
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("full-text search", () => {
+  it("builds a MATCH query of prefix terms, or none", () => {
+    expect(buildFtsMatchQuery("red  chair")).toBe('"red"* AND "chair"*');
+    expect(buildFtsMatchQuery('say "hi"')).toBe('"say"* AND "hi"*');
+    expect(buildFtsMatchQuery(' "" ')).toBeNull();
+    expect(buildFtsMatchQuery("")).toBeNull();
+    expect(
+      buildFtsMatchQuery(Array(15).fill("a").join(" "))!.split(" AND "),
+    ).toHaveLength(10);
+  });
+
+  it("indexes the rows that exist and the ones written later, in step with the table", async () => {
+    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* syncSchema(database);
+        yield* db
+          .insert(items)
+          .values({ id: "1", title: "Mechanical Keyboard" });
+        yield* ensureSQLiteFts(db, items, ["title", "category"]);
+        yield* ensureSQLiteFts(db, items, ["title", "category"]);
+        yield* db.insert(items).values({ id: "2", title: "Ergonomic Chairs" });
+        const search = (term: string) =>
+          db
+            .all(
+              sql`select id from items_fts where items_fts match ${buildFtsMatchQuery(term)} order by id`,
+            )
+            .pipe(Effect.map((rows: any[]) => rows.map((row) => row.id)));
+        expect(yield* search("keyb")).toEqual(["1"]);
+        // The porter tokenizer finds "Chairs" by "chair".
+        expect(yield* search("chair")).toEqual(["2"]);
+        yield* db
+          .update(items)
+          .set({ title: "Standing Desk" })
+          .where(sql`id = '1'`);
+        expect(yield* search("keyb")).toEqual([]);
+        expect(yield* search("desk")).toEqual(["1"]);
+        yield* db.delete(items).where(sql`id = '2'`);
+        expect(yield* search("chair")).toEqual([]);
+      }),
+    );
+  });
+
+  it("does nothing for no columns, columns the table lacks, or a Postgres table", async () => {
+    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* syncSchema(database);
+        yield* ensureSQLiteFts(db, items, []);
+        yield* ensureSQLiteFts(db, items, ["nope"]);
+        yield* ensureSQLiteFts(
+          db,
+          pgTable("pg_things", { id: pgText("id").primaryKey() }),
+          ["id"],
+        );
+        const tables = yield* db.all(
+          sql`select name from sqlite_master where name like '%_fts%'`,
+        );
+        expect(tables).toEqual([]);
+      }),
+    );
+  });
+
+  it("warns when full-text search can't be set up, instead of failing silently", async () => {
+    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await on(
+        database,
+        Effect.gen(function* () {
+          const db: any = yield* database.Database;
+          // The table was never created, so its triggers can't be.
+          yield* ensureSQLiteFts(db, items, ["title"]);
+        }),
+      );
+      expect(String(warn.mock.calls[0]?.[0])).toContain(
+        "Skipped full-text search for items",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("migrateDatabase", () => {
+  /** A drizzle 1.0 migrations folder: one folder per migration, each with a migration.sql. */
+  const folder = (name: string, migrations: Record<string, string>) => {
+    const path = join(dir, name);
+    for (const [tag, text] of Object.entries(migrations)) {
+      mkdirSync(join(path, tag), { recursive: true });
+      writeFileSync(join(path, tag, "migration.sql"), text);
+    }
+    return path;
+  };
+
+  it("applies the migrations that have not run, in order, once", async () => {
+    const migrations = folder("migrations", {
+      "20260101000000_pages": 'CREATE TABLE "pages" ("id" text PRIMARY KEY);',
+      "20260102000000_title": [
+        'ALTER TABLE "pages" ADD COLUMN "title" text;',
+        'INSERT INTO "pages" ("id", "title") VALUES (\'a\', \'First\');',
+      ].join("\n--> statement-breakpoint\n"),
+    });
+    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* migrateDatabase(database, migrations);
+        yield* migrateDatabase(database, migrations);
+        expect(yield* db.all(sql`select * from pages`)).toEqual([
+          { id: "a", title: "First" },
+        ]);
+        const applied = yield* db.all(
+          sql`select count(*) as n from __drizzle_migrations`,
+        );
+        expect(applied[0].n).toBe(2);
+      }),
+    );
+  });
+
+  it("refuses a folder an older drizzle-kit wrote", async () => {
+    const path = join(dir, "old");
+    mkdirSync(join(path, "meta"), { recursive: true });
+    writeFileSync(join(path, "meta", "_journal.json"), "{}");
+    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
+    const failure = await on(
+      database,
+      Effect.flip(migrateDatabase(database, path)),
+    );
+    expect(String(failure)).toContain("drizzle-kit");
+  });
+});
+
+describe("columnValue", () => {
+  const events = pgTable("column_values", {
+    at: timestamp("at"),
+    big: bigint("big", { mode: "bigint" }),
+    name: pgText("name"),
+  });
+  const columns = (events as any)[Symbol.for("drizzle:Columns")];
+
+  it("turns an ISO string into a Date and an integer string into a BigInt", () => {
+    expect(columnValue(columns.at, "2026-01-02T03:04:05.000Z")).toEqual(
+      new Date("2026-01-02T03:04:05.000Z"),
+    );
+    expect(columnValue(columns.big, "-12")).toBe(-12n);
+    expect(columnValue(columns.name, "text")).toBe("text");
+    expect(columnValue(columns.name, 5)).toBe(5);
+  });
+
+  it("is undefined for a string the column cannot hold", () => {
+    expect(columnValue(columns.at, "not a date")).toBeUndefined();
+    expect(columnValue(columns.big, "1.5")).toBeUndefined();
+  });
+});
