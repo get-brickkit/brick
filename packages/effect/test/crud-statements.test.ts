@@ -156,6 +156,26 @@ test("a call with a scope builds its statement every time, since the scope is pa
   expect(prepared()).toBe(0);
 });
 
+test("a scoped list pages by a date column: the cursor is encoded by it too", async () => {
+  const { call } = await setup({
+    authorize: () => Effect.succeed(true),
+    scope: () => Effect.succeed(eq(events.owner, "ada")),
+  });
+  const seen: number[] = [];
+  let cursor: string | null = null;
+  do {
+    const { status, body }: any = await call("POST", "/query", {
+      limit: 1,
+      cursor,
+      orderBy: [{ field: "at", direction: "desc" }],
+    });
+    expect(status).toBe(200);
+    seen.push(...body.items.map((row: any) => row.id));
+    cursor = body.nextCursor;
+  } while (cursor);
+  expect(seen).toEqual([5, 3, 1]);
+});
+
 test("a write is not kept: it runs in a transaction of its own", async () => {
   const { call, prepared } = await setup();
   await call("DELETE", "/6");

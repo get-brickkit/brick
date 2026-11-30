@@ -16,7 +16,8 @@ import {
   ensureSQLiteFts,
   syncSchema,
 } from "../src";
-import { pgTable, text as pgText } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { pgEnum, pgTable, text as pgText } from "drizzle-orm/pg-core";
 
 const itemsTable = sqliteTable("items", {
   id: text("id").primaryKey(),
@@ -65,6 +66,40 @@ describe("@brickkit/core Database & Drizzle Integration", () => {
     expect(items[0].id).toBe("item_1");
     expect(items[0].title).toBe("Mechanical Keyboard");
     expect(items[0].quantity).toBe(15);
+  });
+
+  it("creates SQLite tables whose defaults are SQL, dates or JSON", async () => {
+    const stamped = sqliteTable("stamped", {
+      id: text("id").primaryKey(),
+      at: integer("at")
+        .notNull()
+        .default(sql`(unixepoch())`),
+      since: integer("since", { mode: "timestamp" }).default(new Date(1000)),
+      meta: text("meta", { mode: "json" }).default({ a: 1 }),
+    });
+    const db = createSQLiteDatabase();
+    syncSchema([stamped], db);
+    await db.insert(stamped).values({ id: "a" });
+    const [row] = await db.select().from(stamped);
+    expect(row.at).toBeGreaterThan(0);
+    expect(row.since).toEqual(new Date(1000));
+    expect(row.meta).toEqual({ a: 1 });
+  });
+
+  it("skips enums in a schema record on SQLite and Postgres", async () => {
+    const mood = pgEnum("mood", ["a", "b"]);
+    const things = pgTable("things", { id: pgText("id").primaryKey() });
+    const executed: string[] = [];
+    const exec = async (q: any) => {
+      executed.push(String(q.queryChunks?.[0]?.value ?? ""));
+      return [];
+    };
+    const pg: any = {
+      execute: exec,
+      transaction: (f: any) => f({ execute: exec }),
+    };
+    await syncSchema({ mood, things }, pg);
+    expect(executed.some((s) => s.includes("CREATE TABLE"))).toBe(true);
   });
 
   it("should automatically initialize service.db and populate ctx.db in actions", async () => {

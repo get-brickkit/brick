@@ -316,6 +316,18 @@ const formObject = (form: FormData) =>
     }),
   );
 
+/** The body's bytes, or `undefined` once it passes `limit`: a chunked body has no Content-Length to check. */
+const readBounded = async (body: ReadableStream<Uint8Array>, limit: number) => {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > limit) return undefined;
+    chunks.push(chunk);
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+};
+
 /**
  * The action's input and how it arrived: the query string, a multipart form, or
  * the JSON body, with the path parameters on top.
@@ -324,15 +336,17 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
   Effect.gen(function* () {
     const { input } = action.config;
     // A body over what the action's files can fill is refused before it is read.
-    if (
-      route.bodyLimit !== undefined &&
-      Number(web.headers.get("content-length")) > route.bodyLimit
-    )
-      return yield* new BrickError({
+    const tooLarge = () =>
+      new BrickError({
         code: "PAYLOAD_TOO_LARGE",
         message: `Request body exceeds ${route.bodyLimit} bytes`,
         status: 413,
       });
+    if (
+      route.bodyLimit !== undefined &&
+      Number(web.headers.get("content-length")) > route.bodyLimit
+    )
+      return yield* tooLarge();
     if (!input) return { input: undefined, wire: "json" as Wire };
     const params = Object.fromEntries(
       Object.entries(yield* HttpRouter.params).filter(
@@ -344,9 +358,22 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
         input: { ...(yield* HttpServerRequest.ParsedSearchParams), ...params },
         wire: "query" as Wire,
       };
+    // A body with no Content-Length is counted as it is read.
+    const bounded =
+      route.bodyLimit !== undefined && web.body
+        ? yield* Effect.promise(() => readBounded(web.body!, route.bodyLimit!))
+        : undefined;
+    if (route.bodyLimit !== undefined && web.body && !bounded)
+      return yield* tooLarge();
     if (web.headers.get("content-type")?.startsWith("multipart/form-data")) {
       const form = yield* Effect.tryPromise({
-        try: () => web.formData(),
+        try: () =>
+          (bounded
+            ? new Response(bounded, {
+                headers: { "content-type": web.headers.get("content-type")! },
+              })
+            : web
+          ).formData(),
         catch: () =>
           invalid(action.name, "input", [
             { path: "", message: "Body is not valid multipart/form-data" },
@@ -358,7 +385,9 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
       };
     }
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const text = yield* request.text;
+    const text = bounded
+      ? new TextDecoder().decode(bounded)
+      : yield* request.text;
     let body: unknown;
     if (text)
       try {
@@ -501,6 +530,8 @@ export function brick(options: BrickOptions = {}): BrickApp {
   if (localDirs.size) builtIn(LOCAL_FILES_ROUTE);
 
   const endpointDefs: EndpointDefinition[] = [];
+  /** The endpoints a route serves: a refused one is not described in OpenAPI. */
+  const served = new Set<EndpointDefinition>();
   let endpointRevision = 0;
   const logger = createLogger();
   const pluginEndpoint = (endpoint: PluginEndpoint): EndpointDefinition => ({
@@ -522,6 +553,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     const mounted = claim(def.method, def.path, plugin);
     endpointDefs.push(def);
+    if (mounted) served.add(def);
     endpointRevision++;
     return mounted;
   };
@@ -574,7 +606,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
     });
     const paths: Record<string, any> = { ...spec.paths };
     for (const [path, operations] of Object.entries(
-      endpointPaths(endpointDefs),
+      endpointPaths(endpointDefs.filter((def) => served.has(def))),
     ))
       paths[path] = { ...paths[path], ...operations };
     return { ...spec, paths };

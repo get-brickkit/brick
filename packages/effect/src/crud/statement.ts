@@ -48,7 +48,7 @@ export function statements() {
     return {
       shape,
       bind(value, column) {
-        if (!cacheable) return value;
+        if (!cacheable) return column ? new Param(value, column) : value;
         const name = `p${parameter++}`;
         params[name] = value;
         const placeholder = sql.placeholder(name);

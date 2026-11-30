@@ -322,6 +322,24 @@ describe("app.endpoint()", () => {
     expect(app.openApiDocument().paths["/p/{slug}"]).toBeDefined();
   });
 
+  it("describes in OpenAPI only the endpoint a route serves", async () => {
+    const app = track(brick({ services: [], requestLogging: false }));
+    app.endpoint({
+      method: "GET",
+      path: "/dup",
+      summary: "served",
+      handler: () => Effect.succeed("first"),
+    });
+    app.endpoint({
+      method: "GET",
+      path: "/dup",
+      summary: "refused",
+      handler: () => Effect.succeed("second"),
+    });
+    expect(await (await get(app, "/dup")).text()).toBe("first");
+    expect(app.openApiDocument().paths["/dup"]?.get?.summary).toBe("served");
+  });
+
   it("traces an endpoint when telemetry is on", async () => {
     const app = track(
       brick({ services: [], requestLogging: false, telemetry: true }),

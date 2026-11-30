@@ -114,6 +114,24 @@ it("refuses a body over the limit before reading it", async () => {
   ).toBe(16 + 16 * 4 + 1024 * 1024);
 });
 
+it("holds the limit for a chunked body that declares no length", async () => {
+  const app = filesApp();
+  const form = new FormData();
+  form.append("file", new File(["x".repeat(2 * 1024 * 1024)], "big.txt"));
+  form.append("copies", "1");
+  const encoded = new Response(form);
+  const request = new Request("http://localhost/api/files/upload", {
+    method: "POST",
+    headers: { "content-type": encoded.headers.get("content-type")! },
+    body: encoded.body,
+    duplex: "half",
+  } as RequestInit);
+  expect(request.headers.has("content-length")).toBe(false);
+  const response = await app.handle(request);
+  expect(response.status).toBe(413);
+  expect((await response.json()).code).toBe("PAYLOAD_TOO_LARGE");
+});
+
 it("refuses a body that is not a multipart form", async () => {
   const app = filesApp();
   const response = await app.handle(
@@ -224,6 +242,26 @@ it("describes file fields as binary multipart in OpenAPI", () => {
     maxItems: 4,
   });
   expect(properties.copies).toBeDefined();
+});
+
+it("takes a tuple field: it is no file, in routes and in OpenAPI", async () => {
+  const service = defineService("tuples");
+  service.action({
+    name: "pin",
+    input: Schema.Struct({ at: Schema.Tuple([Schema.Number, Schema.Number]) }),
+    output: Schema.Struct({ sum: Schema.Number }),
+    execute: ({ input }) => Effect.succeed({ sum: input.at[0] + input.at[1] }),
+  });
+  const app = track(brick({ services: [service], requestLogging: false }));
+  const response = await app.handle(
+    new Request("http://localhost/api/tuples/pin", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ at: [1, 2] }),
+    }),
+  );
+  expect(await response.json()).toEqual({ sum: 3 });
+  expect((app.openApiDocument() as any).paths["/api/tuples/pin"]).toBeDefined();
 });
 
 it("keeps file input out of MCP: a tool cannot take files", () => {

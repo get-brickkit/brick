@@ -1,6 +1,14 @@
 import type { Service } from "../types";
 import type { DatabaseHandle } from "./define";
-import { getTableColumns, getTableName, sql, type Table } from "drizzle-orm";
+import {
+  getTableColumns,
+  getTableName,
+  is,
+  SQL,
+  sql,
+  Table,
+} from "drizzle-orm";
+import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import { getTableConfig, isPgEnum, pgSchema } from "drizzle-orm/pg-core";
 import { migrate as migratePostgres } from "drizzle-orm/postgres-js/migrator";
 import { migrate as migrateSQLite } from "drizzle-orm/bun-sqlite/migrator";
@@ -65,6 +73,8 @@ export function attachDatabase<TDb>(
   return database.getDb();
 }
 
+const sqliteDialect = new SQLiteSyncDialect();
+
 /**
  * Generates an idempotent SQLite CREATE TABLE IF NOT EXISTS definition
  * directly from a Drizzle table schema.
@@ -86,8 +96,15 @@ export function generateSQLiteTableDdl(table: any): string {
         def += ` DEFAULT ${col.default ? 1 : 0}`;
       } else if (typeof col.default === "number") {
         def += ` DEFAULT ${col.default}`;
+      } else if (is(col.default, SQL)) {
+        def += ` DEFAULT (${sqliteDialect.sqlToQuery(col.default).sql})`;
       } else if (col.default !== undefined) {
-        def += ` DEFAULT ${col.default}`;
+        // Dates, JSON and the like: the stored value, as the column would write it.
+        const stored = col.mapToDriverValue(col.default);
+        def +=
+          typeof stored === "number" || typeof stored === "bigint"
+            ? ` DEFAULT ${stored}`
+            : ` DEFAULT '${String(stored).replace(/'/g, "''")}'`;
       }
     }
     colDefs.push(def);
@@ -412,6 +429,8 @@ export function syncSchema(
   } else if (tablesOrService && typeof tablesOrService === "object") {
     tables = Object.values(tablesOrService);
   }
+  // A schema record can hold enums and relations next to the tables.
+  tables = tables.filter((value) => is(value, Table));
 
   if (!db || tables.length === 0) return;
 

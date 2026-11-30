@@ -72,9 +72,26 @@ export function jsonToSocketSchema(root: unknown): unknown {
         [KIND]: "Union",
       };
     const variants = schema.anyOf ?? schema.oneOf;
-    if (variants) return { anyOf: variants.map(convert), [KIND]: "Union" };
-    if (schema.allOf)
-      return { allOf: schema.allOf.map(convert), [KIND]: "Intersect" };
+    if (variants || schema.allOf) {
+      const { anyOf: _any, oneOf: _one, allOf: _all, ...own } = schema;
+      // A member that names no type checks the node's own: `{ minLength: 2 }` beside `type: "string"`.
+      const typed = (member: unknown) =>
+        convert(
+          typeof own.type === "string" &&
+            member &&
+            typeof member === "object" &&
+            !("type" in member)
+            ? { type: own.type, ...member }
+            : member,
+        );
+      const combined = variants
+        ? { anyOf: variants.map(convert), [KIND]: "Union" }
+        : { allOf: schema.allOf.map(typed), [KIND]: "Intersect" };
+      // The node's own type and checks hold beside its alternatives.
+      return own.type === undefined
+        ? combined
+        : { allOf: [convert(own), combined], [KIND]: "Intersect" };
+    }
     if (Array.isArray(schema.type))
       return {
         anyOf: schema.type.map((type: string) => convert({ ...schema, type })),

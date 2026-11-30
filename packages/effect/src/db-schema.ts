@@ -5,7 +5,7 @@ import {
   is,
   sql,
   SQL,
-  type Table,
+  Table,
 } from "drizzle-orm";
 import {
   getTableConfig,
@@ -13,7 +13,7 @@ import {
   PgDialect,
   PgTable,
 } from "drizzle-orm/pg-core";
-import { SQLiteTable } from "drizzle-orm/sqlite-core";
+import { SQLiteDialect, SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AnyDatabaseHandle, DatabaseHandle, DatabaseService } from "./db";
 import { isDatabaseHandle } from "./db";
@@ -64,6 +64,8 @@ export const migrateDatabase = (
     );
   }) as Effect.Effect<void, unknown, DatabaseService<unknown>>;
 
+const sqliteDialect = new SQLiteDialect();
+
 /**
  * Generates an idempotent SQLite CREATE TABLE IF NOT EXISTS definition
  * directly from a Drizzle table schema.
@@ -85,8 +87,15 @@ export function generateSQLiteTableDdl(table: any): string {
         def += ` DEFAULT ${col.default ? 1 : 0}`;
       } else if (typeof col.default === "number") {
         def += ` DEFAULT ${col.default}`;
+      } else if (is(col.default, SQL)) {
+        def += ` DEFAULT (${sqliteDialect.sqlToQuery(col.default).sql})`;
       } else if (col.default !== undefined) {
-        def += ` DEFAULT ${col.default}`;
+        // Dates, JSON and the like: the stored value, as the column would write it.
+        const stored = col.mapToDriverValue(col.default);
+        def +=
+          typeof stored === "number" || typeof stored === "bigint"
+            ? ` DEFAULT ${stored}`
+            : ` DEFAULT '${String(stored).replace(/'/g, "''")}'`;
       }
     }
     colDefs.push(def);
@@ -468,11 +477,12 @@ export function syncSchema(
   return Effect.gen(function* () {
     const handle = isDatabaseHandle(source) ? source : undefined;
     const target: any = handle ? yield* handle.Database : db;
+    // A schema record can hold enums and relations next to the tables.
     const tables = (
       Array.isArray(source)
         ? source
         : Object.values(handle ? handle.tables : (source as object))
-    ) as Table[];
+    ).filter((value) => is(value, Table)) as Table[];
     if (!target || tables.length === 0) return;
     if (is(tables[0], PgTable)) {
       yield* createMissingPostgresTables(target, tables as PgTable[]);
