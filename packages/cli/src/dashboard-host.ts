@@ -1,3 +1,4 @@
+import { Cause, Effect, Exit, Scope } from "effect";
 import {
   ConfigError,
   DEFAULT_DASHBOARD_PORT,
@@ -11,6 +12,7 @@ import {
 } from "./dev-dashboard";
 import { openHistory } from "./dev-history";
 import { DevTelemetryStore } from "./dev-telemetry-store";
+import { attempt, detach } from "./lifecycle";
 
 export interface DashboardHost extends DevDashboard {
   /** Where the host records what the app reports. */
@@ -19,64 +21,85 @@ export interface DashboardHost extends DevDashboard {
   readonly docs?: DocsHost;
 }
 
+export type DashboardHostOptions = Omit<
+  DevDashboardOptions,
+  "store" | "history" | "docs" | "port"
+> & {
+  /** Default 9400. */
+  port?: number;
+  /** The project folder; history is kept in `.brick/` inside it. */
+  directory: string;
+  /** Days of requests to keep on disk; zero for none. Default 90. */
+  historyDays?: number;
+  warn: (message: string) => void;
+  /** Serve the app's developer documentation (the Docs tab). */
+  docs?: boolean;
+};
+
 /**
  * Open the dashboard with its history, store and docs, for `brick dev`, the
- * Vite plugin and the production dashboard alike. When it cannot start, what
- * it opened is closed, `warn` says why, and the host runs on without it. A
- * configuration mistake (a bad theme, a public host without auth) throws.
+ * Vite plugin and the production dashboard alike, until the scope closes or
+ * `stop` is called. When it cannot start, what it opened is closed, `warn`
+ * says why, and the host runs on without it. A configuration mistake (a bad
+ * theme, a public host without auth) fails.
  */
-export async function openDashboard(
-  options: Omit<DevDashboardOptions, "store" | "history" | "docs" | "port"> & {
-    /** Default 9400. */
-    port?: number;
-    /** The project folder; history is kept in `.brick/` inside it. */
-    directory: string;
-    /** Days of requests to keep on disk; zero for none. Default 90. */
-    historyDays?: number;
-    warn: (message: string) => void;
-    /** Serve the app's developer documentation (the Docs tab). */
-    docs?: boolean;
-  },
-): Promise<DashboardHost | undefined> {
-  const {
-    port = DEFAULT_DASHBOARD_PORT,
-    directory,
-    historyDays = DEFAULT_HISTORY_DAYS,
-    warn,
-    docs: withDocs,
-    ...rest
-  } = options;
-  const history = await openHistory({ directory, days: historyDays, warn });
-  const store = new DevTelemetryStore({ history });
-  const docs = withDocs
-    ? new DocsHost((docs) => store.setDocs(docs), warn)
-    : undefined;
-  let server: DevDashboard;
-  try {
-    server = await startDevDashboard({
-      ...rest,
-      port,
+export const dashboardHost = (options: DashboardHostOptions) =>
+  Effect.gen(function* () {
+    const {
+      port = DEFAULT_DASHBOARD_PORT,
+      directory,
+      historyDays = DEFAULT_HISTORY_DAYS,
+      warn,
+      docs: withDocs,
+      ...rest
+    } = options;
+    const own = yield* Scope.fork(yield* Scope.Scope);
+    const close = () => void Effect.runFork(Scope.close(own, Exit.void));
+    const history = yield* Effect.acquireRelease(
+      attempt(() => openHistory({ directory, days: historyDays, warn })),
+      (history) => Effect.sync(() => history?.close()),
+    ).pipe(Scope.provide(own));
+    const store = new DevTelemetryStore({ history });
+    const docs = withDocs
+      ? yield* Effect.acquireRelease(
+          Effect.sync(() => new DocsHost((docs) => store.setDocs(docs), warn)),
+          (docs) => Effect.sync(() => docs.close()),
+        ).pipe(Scope.provide(own))
+      : undefined;
+    const started = yield* Effect.acquireRelease(
+      attempt(() =>
+        startDevDashboard({
+          ...rest,
+          port,
+          store,
+          history,
+          docs: docs && (() => docs.current),
+        }),
+      ),
+      (server) => Effect.sync(() => server.stop()),
+    ).pipe(Scope.provide(own), Effect.exit);
+    if (Exit.isFailure(started)) {
+      yield* Scope.close(own, Exit.void);
+      const error = Cause.squash(started.cause);
+      if (error instanceof ConfigError) return yield* Effect.fail(error);
+      const reason = error instanceof Error ? error.message : String(error);
+      warn(`[Brick-TS] ${reason} Continuing without the dashboard.`);
+      return undefined;
+    }
+    const server = started.value;
+    const host: DashboardHost = {
+      port: server.port,
       store,
-      history,
-      docs: docs && (() => docs.current),
-    });
-  } catch (error) {
-    docs?.close();
-    history?.close();
-    if (error instanceof ConfigError) throw error;
-    const reason = error instanceof Error ? error.message : String(error);
-    warn(`[Brick-TS] ${reason} Continuing without the dashboard.`);
-    return undefined;
-  }
-  return {
-    port: server.port,
-    store,
-    docs,
-    setPluginExtensions: (plugins) => server.setPluginExtensions(plugins),
-    stop() {
-      server.stop();
-      docs?.close();
-      history?.close();
-    },
-  };
+      docs,
+      setPluginExtensions: (plugins) => server.setPluginExtensions(plugins),
+      stop: close,
+    };
+    return host;
+  });
+
+/** `dashboardHost` for a caller that stops it by hand: the Vite plugin. */
+export async function openDashboard(
+  options: DashboardHostOptions,
+): Promise<DashboardHost | undefined> {
+  return (await detach(dashboardHost(options))).value;
 }
