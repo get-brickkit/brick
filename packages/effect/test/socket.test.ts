@@ -26,6 +26,7 @@ import {
   upgradeStatus,
   waitFor,
 } from "./socket-helpers";
+import { replayScenario } from "./socket-replay";
 
 class Prefix extends Context.Service<Prefix, string>()("test/Prefix") {
   static layer = Layer.succeed(Prefix)("layer:");
@@ -846,68 +847,8 @@ it("stops on policy closes and when reconnect is off", async () => {
   expect(once.status).toBe("closed");
 });
 
-it("replays what a reconnecting client missed and reports gaps", async () => {
-  const service = defineService("chat");
-  const live = service.socket({
-    name: "live",
-    input: { crash: Schema.Null },
-    output: { message: Schema.String },
-    allowMissingOrigin: true,
-    replay: { keep: 3, maxAgeMs: 60_000 },
-    rooms: () => Effect.succeed(["user:me"]),
-    join: () => Effect.succeed(true),
-    handlers: { crash: () => Effect.die(new Error("crash")) },
-  });
-  const socket = createBrickClient({
-    baseUrl: start({ services: [service], prefix: "/api" }),
-    contract: chatContract<{ crash: null }>("/api/chat/live"),
-  }).chat.live.connect({ reconnect: { minDelayMs: 5, maxDelayMs: 20 } });
-  const received: string[] = [];
-  const gaps: string[] = [];
-  socket.on("message", (text) => received.push(text));
-  socket.onGap((room) => gaps.push(room));
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const id = crypto.randomUUID();
-    const [one, two] = [`doc:${id}-1`, `doc:${id}-2`];
-    await socket.ready;
-    await socket.join(one);
-    await socket.join(two);
-    await run(live.emit(one, "message", "a1"));
-    await run(live.emit(two, "message", "b1"));
-    await run(live.emit("user:me", "message", "u1"));
-    await waitFor(() => received.length === 3);
-    socket.onStatus((status) => {
-      if (status !== "reconnecting") return;
-      // Missed while away: the first room fits in the kept history; the second overflows it.
-      void run(
-        Effect.gen(function* () {
-          yield* live.emit(one, "message", "a2");
-          yield* live.emit(one, "message", "a3");
-          for (const n of [2, 3, 4, 5])
-            yield* live.emit(two, "message", `b${n}`);
-        }),
-      );
-    });
-    const reconnected = new Promise<void>((resolve) =>
-      socket.onReconnect(resolve),
-    );
-    socket.send("crash", null);
-    await reconnected;
-    const gapped = [two, "user:me"].toSorted();
-    await waitFor(() => received.length === 5 && gaps.length === gapped.length);
-    await run(live.emit(two, "message", "b6"));
-    await run(live.emit(one, "message", "a4"));
-    await waitFor(() => received.length === 7);
-    // Nothing else may arrive: give a stray replay time to show up.
-    await Bun.sleep(50);
-    expect(received).toEqual(["a1", "b1", "u1", "a2", "a3", "b6", "a4"]);
-    expect(gaps.toSorted()).toEqual(gapped);
-  } finally {
-    socket.close();
-    log.mockRestore();
-  }
-});
+it("replays what a reconnecting client missed and reports gaps", () =>
+  replayScenario());
 
 it("delivers an emit published while a joining client's history is read", async () => {
   const service = defineService("chat");

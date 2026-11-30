@@ -685,7 +685,9 @@ test("refuses filters and sorting on a Sensitive field, which would tell its val
           },
         },
       } as any),
-    ).toThrow(/'private' on 'record' is Sensitive and cannot have/);
+    ).toThrow(
+      /'private' on 'record' in service 'crud_\d+' is Sensitive and cannot have/,
+    );
   // Writing it is fine.
   expect(() =>
     crud(service, {

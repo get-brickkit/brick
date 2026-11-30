@@ -36,6 +36,8 @@ export interface ServiceSchema {
     tables: string[];
   };
   actions: ActionSchema[];
+  /** The events the service declares, with their payload schemas; absent without a catalog or plugin events. */
+  events?: { name: string; schema: unknown; plugin?: string }[];
 }
 
 /** The shape of the app that `/_brick/services` serves, and the CLI's dashboard and client contract read. */
@@ -98,6 +100,15 @@ export function exportArchitecture(
             tables: Object.keys(service.database.tables),
           },
         }),
+        ...(service.hasCatalog || Object.keys(service.events).length
+          ? {
+              events: Object.values(service.events).map((ref) => ({
+                name: ref.name,
+                schema: jsonSchema(ref.schema),
+                ...(ref.plugin ? { plugin: ref.plugin } : {}),
+              })),
+            }
+          : {}),
         actions: service.listActions().map((action) => {
           const { config } = action;
           const route = routes.get(action.name);

@@ -53,6 +53,7 @@ import {
   type PluginEndpoint,
 } from "./plugin";
 import { pluginDepsOf, pluginLifecycle, setupAppPlugins } from "./plugin-app";
+import { checkRecordAccess } from "./resource";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
 import {
@@ -411,6 +412,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
   if (telemetry) instrumentFetch();
   const cors = options.cors ? corsHook(options.cors) : undefined;
   const documentation = normalizeDocumentation(options.documentation);
+  for (const service of services) checkRecordAccess(service);
   const described = describeRoutes(services, prefix);
   const plugins = setupAppPlugins(
     services.flatMap((service) => installedPlugins(service)),

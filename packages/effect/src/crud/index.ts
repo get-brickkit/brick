@@ -2,10 +2,11 @@ import { Effect, Schema } from "effect";
 import { getTableColumns, type Column, type Table } from "drizzle-orm";
 import { setActionAccess } from "../access";
 import type { AnySchema } from "../action";
-import { isAuditTable } from "../audit";
+import { actionMeta, type PluginRouteBinding } from "../action-meta";
+import { inlineAuditOptions, isAuditTable } from "../audit";
+import { claimSegment, copyControls, validatePath } from "../plugin";
 import { getHostHooks } from "../plugin-hooks";
-import { holdsMark } from "../sensitive";
-import { kebabCase } from "../routes";
+import { hasSensitive } from "../sensitive";
 import type { Service } from "../service";
 import {
   SORTABLE_TYPES,
@@ -52,6 +53,8 @@ const methods: Record<
   bulkUpdate: { method: "POST", path: "/bulk-update" },
   bulkDelete: { method: "POST", path: "/bulk-delete" },
 };
+
+const CRUD_PLUGIN = "@brickkit/crud";
 
 const writes = new Set<Operation | BulkOperation>([
   "create",
@@ -167,17 +170,29 @@ export function crud<
     checkJsonSchema(schemas[key]);
     if (column === idColumn && policy.update)
       throw new Error("CRUD primary key cannot be updated");
-    // A filter or a sort on a hidden value tells it by guessing, whatever the output removes.
-    if (
-      (policy.filter?.length || policy.sort) &&
-      holdsMark(Schema.toType(schemas[key]!).ast)
-    )
-      throw new Error(
-        `CRUD field '${key}' on '${name}' is Sensitive and cannot have \`${policy.filter?.length ? "filter" : "sort"}\`; drop it`,
-      );
     checkFilters(key, column, policy.filter ?? []);
     if (policy.sort && !SORTABLE_TYPES.has(kindOf(column)))
       throw new Error(`Sorting is unsupported for '${key}'`);
+  }
+  // A Sensitive value never reaches a reader, so it cannot be read; and a filter
+  // or a sort on it would tell it by guessing, whatever the output removes.
+  for (const [key, policy] of Object.entries(fields)) {
+    if (!hasSensitive(schemas[key])) continue;
+    if (policy.resolve)
+      throw new Error(
+        `Derived CRUD field '${key}' on '${name}' in service '${service.name}' cannot be Sensitive: a derived field is always read`,
+      );
+    const option = policy.read
+      ? "read: true"
+      : policy.filter?.length
+        ? "filter"
+        : policy.sort
+          ? "sort"
+          : undefined;
+    if (option)
+      throw new Error(
+        `CRUD field '${key}' on '${name}' in service '${service.name}' is Sensitive and cannot have \`${option}\`; drop it`,
+      );
   }
   const defaultLimit = options.defaultLimit ?? 20;
   const maxLimit = options.maxLimit ?? 100;
@@ -305,6 +320,8 @@ export function crud<
     service.getResource(name) ??
     service.resource({ name, table, id: idColumn } as any);
   const { perform, performBulk, authorize } = operations({
+    service,
+    events: options.events !== false,
     access,
     hooks: options.hooks ?? {},
     resource: { name, table, id: idColumn, idField },
@@ -318,8 +335,13 @@ export function crud<
         return hooks ? [{ hooks, resource: resource as any }] : [];
       }),
   });
-  const base = `/${kebabCase(name)}`;
+  const controls = copyControls(options.routes);
+  // Every operation's segment, switched off or not, so turning one on cannot clash with a resource action.
+  for (const { path } of Object.values(methods))
+    if (/^\/[a-z-]+$/.test(path))
+      claimSegment(service, resource, path.slice(1), CRUD_PLUGIN);
   const api: Record<string, unknown> = {};
+  const named = new Set<string>();
   const switches: Partial<Record<Operation | BulkOperation, boolean>> =
     options.operations || {};
   const enabled = (
@@ -337,22 +359,33 @@ export function crud<
   for (const operation of enabled) {
     const bulk = operation in bulkOperations;
     const { method, path } = methods[operation];
+    named.add(operation);
+    const control = controls === false ? false : controls?.[operation];
+    const mounted = (control && control.path) || path;
+    validatePath(mounted);
+    const scope = (control && control.scope) || "resource";
+    const segment = mounted.split("/")[1];
+    if (scope === "resource" && segment && !segment.startsWith(":"))
+      claimSegment(service, resource, segment, CRUD_PLUGIN);
+    const binding: PluginRouteBinding = {
+      plugin: CRUD_PLUGIN,
+      service: service.name,
+      resource: name,
+      path: mounted,
+      method,
+      scope,
+      enabled: control !== false,
+      clientPath: [service.name, name, operation],
+    };
     const action = service.action({
       name: `${name}.${operation}`,
       method,
-      path: path === "/" ? base : `${base}${path}`,
       input: inputs[operation],
       output: outputs[operation],
       strict: true,
       // A query is not a change, so it leaves no audit row; a write names its resource and record.
       audit: writes.has(operation)
-        ? {
-            resource: name,
-            ...(!bulk && {
-              // A create's id is the new row's, as core records it.
-              record: ({ input, result }: any) => input.id ?? result?.[idField],
-            }),
-          }
+        ? inlineAuditOptions({ resource: name })
         : false,
       // Rejects an over-nested `where` before decoding recurses into it.
       checkInput: (input: unknown) =>
@@ -376,6 +409,7 @@ export function crud<
           ? performBulk(operation as BulkOperation, input, ctx, error)
           : perform(operation as Operation, input, ctx, error),
     } as any);
+    actionMeta(action).route = binding;
     // As core: a create never runs row-scoped (a non-empty create scope is refused), so it reports authorized rather than scoped.
     const hasScope =
       typeof access === "object" &&
@@ -390,5 +424,11 @@ export function crud<
     });
     api[operation] = action;
   }
+  if (controls)
+    for (const key of Object.keys(controls))
+      if (!named.has(key))
+        throw new Error(
+          `Plugin '${CRUD_PLUGIN}' has an override for an unknown route`,
+        );
   return api as any;
 }

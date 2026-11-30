@@ -24,8 +24,22 @@ export interface ActionAccessInfo {
   policy: ActionAccessPolicy;
 }
 
+/** What a resource knows of an action it owns (`resource.action`, `resource.command`). */
+export interface ResourceActionInfo {
+  /** The resource's name. */
+  readonly resource: string;
+  /** The name the action was declared with, without the resource: `ship`. */
+  readonly name: string;
+  /** Whether it works on one record (`/:id/<name>`). */
+  readonly record: boolean;
+  /** Which rows a record action may load, when its resource has no `crud`. */
+  readonly access?: unknown;
+}
+
 /** What Brick knows about an action besides its config. */
 export interface ActionMeta {
+  /** Set when a resource declared the action with `resource.action` or `resource.command`. */
+  resourceAction?: ResourceActionInfo;
   /** Set when a plugin registered the action. */
   route?: PluginRouteBinding;
   /** How the action is protected, when a plugin checks access inside `execute`. */

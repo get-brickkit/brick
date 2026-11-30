@@ -17,6 +17,7 @@ import { getGlobalRegistry } from "./registry";
 import { bindAction, isStandalone } from "./standalone";
 import { DuplicateNameError } from "./errors";
 import { auditTableOf, bindAuditTarget, type AuditOptions } from "./audit";
+import { defineEvents, type EventRef, type EventRefs } from "./events/catalog";
 import type { RateLimits } from "./rate-limit";
 import type { Reveal } from "./sensitive";
 import { createWebhook, type WebhookConfig } from "./webhook";
@@ -71,7 +72,15 @@ export type ServiceContext<TDb, TExtra, TUser, TDeps = {}> = BaseContext &
   DepsPart<CallDeps<TDeps>> &
   Omit<TExtra, "user"> & { user: UserOf<TExtra, TUser> };
 
-export interface ServiceOptions<TDb, TExtra, RC, TUser, RI, TDeps = {}> {
+export interface ServiceOptions<
+  TDb,
+  TExtra,
+  RC,
+  TUser,
+  RI,
+  TDeps = {},
+  TEvents = {},
+> {
   /** From `defineDatabase`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any>;
   /**
@@ -93,6 +102,12 @@ export interface ServiceOptions<TDb, TExtra, RC, TUser, RI, TDeps = {}> {
   readonly identity?: (
     ctx: BaseContext & DbPart<TDb> & DepsPart<RawDeps<TDeps>> & TExtra,
   ) => Effect.Effect<TUser, any, RI>;
+  /**
+   * The service's event catalog: a payload schema per event name. Each becomes
+   * `service.events.<name>`, recorded as `<service>.<name>`. With a catalog, the
+   * service records only these events (and the CRUD events of its resources).
+   */
+  readonly events?: TEvents;
 }
 
 type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
@@ -113,8 +128,18 @@ export interface ActionFeatures<TInput, TOutput, TCtx> {
 }
 
 /** A named group of actions that share a database, a context and an identity. */
-export interface Service<TName extends string, TCtx, TRequirement, TDeps = {}> {
+export interface Service<
+  TName extends string,
+  TCtx,
+  TRequirement,
+  TDeps = {},
+  TEvents extends Record<string, AnySchema> = any,
+> {
   readonly name: TName;
+  /** The declared events: `service.events.<name>`, for `defineListener({ on })` and `emitEvent`. */
+  readonly events: EventRefs<TEvents>;
+  /** Whether it declared an event catalog, so it records only events from it. */
+  readonly hasCatalog: boolean;
   readonly database: DatabaseHandle<any, any> | undefined;
   /** The values the service declared as `deps`, as they were: a file storage is not yet scoped to a tenant. `useDeps(service)` returns them. */
   readonly deps: Readonly<RawDeps<TDeps>>;
@@ -246,7 +271,13 @@ export interface Service<TName extends string, TCtx, TRequirement, TDeps = {}> {
     config: ResourceConfig<TTable> &
       O &
       Record<Exclude<keyof O, keyof ResourceConfig>, never>,
-  ): Resource<TTable, TCtx, ResourceIdentity<TTable, O>>;
+  ): Resource<
+    TTable,
+    TCtx,
+    ResourceIdentity<TTable, O>,
+    EventRefs<TEvents>,
+    TRequirement
+  >;
   getResource(name: string): AnyResource | undefined;
   listResources(): AnyResource[];
   /** Install a plugin. It returns the API the plugin contributed. */
@@ -286,14 +317,16 @@ export function defineService<
   TUser = NoIdentity,
   RI = never,
   TDeps extends object = {},
+  const TEvents extends Record<string, AnySchema> = {},
 >(
   name: TName,
-  options: ServiceOptions<TDb, TExtra, RC, TUser, RI, TDeps> = {},
+  options: ServiceOptions<TDb, TExtra, RC, TUser, RI, TDeps, TEvents> = {},
 ): Service<
   TName,
   ServiceContext<TDb, TExtra, TUser, TDeps>,
   DbRequirement<TDb> | RC | RI,
-  TDeps
+  TDeps,
+  TEvents
 > {
   const actions = new Map<string, AnyAction>();
   const sockets = new Map<string, RegisteredSocket>();
@@ -303,6 +336,10 @@ export function defineService<
   const { database, context, identity } = options;
   const deps = ownDeps(name, options.deps);
   const touch = () => getGlobalRegistry().touch();
+  let events: Readonly<Record<string, EventRef>> = defineEvents(
+    name,
+    options.events ?? {},
+  );
   const auditTable = auditTableOf(database);
   if (auditTable && !identity)
     throw new Error(
@@ -350,6 +387,10 @@ export function defineService<
     storage: options.storage,
     hasContext: context !== undefined,
     hasIdentity: identity !== undefined,
+    get events() {
+      return events;
+    },
+    hasCatalog: options.events !== undefined,
     action(config: any) {
       const existing = typeof config.run === "function";
       const previous = actions.get(config.name);
@@ -413,7 +454,11 @@ export function defineService<
     resolveContext,
   };
   setInternals(service, {
+    addEvents(refs) {
+      events = Object.freeze({ ...events, ...refs });
+    },
     snapshot() {
+      const savedEvents = events;
       const maps = [actions, sockets, tools, resources] as Map<
         unknown,
         unknown
@@ -427,6 +472,7 @@ export function defineService<
         ]),
       );
       return () => {
+        events = savedEvents;
         maps.forEach((map, index) => {
           map.clear();
           for (const [key, value] of saved[index]!) map.set(key, value);

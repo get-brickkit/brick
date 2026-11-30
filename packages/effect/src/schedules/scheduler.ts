@@ -37,7 +37,7 @@ const ABANDONED = "The process running it stopped before it finished";
 /** A schedule as `schedules.list()` reports it. */
 export interface ScheduleState {
   name: string;
-  kind: "handler";
+  kind: "handler" | "workflow";
   cron?: string;
   timeZone?: string;
   /** The interval, in milliseconds. */
@@ -514,7 +514,7 @@ export function makeScheduler(config: {
         const row = stored.get(schedule.name);
         return {
           name: schedule.name,
-          kind: "handler",
+          kind: schedule.workflow ? "workflow" : "handler",
           ...(schedule.cron
             ? { cron: schedule.cron.source, timeZone: schedule.timeZone }
             : { every: schedule.every }),

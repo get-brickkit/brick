@@ -182,4 +182,6 @@ export interface InstalledPlugin {
   readonly scope: "app" | "service" | "resource";
   readonly service?: string;
   readonly resource?: string;
+  /** The plugin's dashboard extension, an absolute path. */
+  readonly dashboard?: string;
 }

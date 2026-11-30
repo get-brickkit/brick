@@ -7,6 +7,9 @@ import {
   type CronExpression,
 } from "./cron";
 
+/** What a workflow schedule's `run` receives: the run, without `attempt` (a run starts one workflow however often it is tried). */
+export type WorkflowScheduleRun = Omit<ScheduleRun, "attempt">;
+
 /** What a schedule's `run` receives: which run this is. */
 export interface ScheduleRun {
   /** The schedule's name. */
@@ -65,12 +68,27 @@ export type ScheduleConfig = When & {
   jitter?: string | number;
   /** `false` keeps the schedule from running on its own; `trigger` still runs it. Default `true`. */
   enabled?: boolean;
-  /**
-   * Runs in the process that claims the due time, with the services of the
-   * app's layer. Failing retries it.
-   */
-  run: (run: ScheduleRun) => Effect.Effect<void, unknown, any>;
-};
+} & (
+    | {
+        /**
+         * Runs in the process that claims the due time, with the services of the
+         * app's layer. Failing retries it.
+         */
+        run: (run: ScheduleRun) => Effect.Effect<void, unknown, any>;
+        workflow?: false;
+      }
+    | {
+        /**
+         * `run` is a durable workflow on the app's `WorkflowEngine`, started for
+         * each due time and named after its run key, so a run that is tried again
+         * starts no second workflow. The run counts as done once the workflow
+         * started; the workflow retries its own steps, and a failure of `run` is
+         * logged and does not retry the due time.
+         */
+        workflow: true;
+        run: (run: WorkflowScheduleRun) => Effect.Effect<void, unknown, any>;
+      }
+  );
 
 /** A schedule, made by `defineSchedule`. */
 export interface Schedule {
@@ -84,7 +102,9 @@ export interface Schedule {
   readonly backoffMs: number;
   readonly jitterMs: number;
   readonly enabled: boolean;
-  readonly run: ScheduleConfig["run"];
+  readonly run: (run: ScheduleRun) => Effect.Effect<void, unknown, any>;
+  /** `run` is a durable workflow: see `ScheduleConfig`. */
+  readonly workflow: boolean;
   /** What decides the due times, as stored with them: a change makes the next one be worked out again. */
   readonly spec: string;
 }
@@ -145,6 +165,8 @@ export function defineSchedule(config: ScheduleConfig): Schedule {
   if ((config.cron === undefined) === (config.every === undefined))
     fail("give it a cron expression or an interval (every), not both");
   if (typeof config.run !== "function") fail("run must be a function");
+  if (config.workflow !== undefined && typeof config.workflow !== "boolean")
+    fail("workflow must be true or false");
   const maxAttempts = config.maxAttempts ?? 3;
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1)
     fail("maxAttempts must be a positive integer");
@@ -173,7 +195,8 @@ export function defineSchedule(config: ScheduleConfig): Schedule {
     backoffMs: optionalDuration(config.backoff, 60_000),
     jitterMs: optionalDuration(config.jitter, 0),
     enabled: config.enabled ?? true,
-    run: config.run,
+    run: config.run as Schedule["run"],
+    workflow: config.workflow === true,
   });
 }
 

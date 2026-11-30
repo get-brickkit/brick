@@ -13,10 +13,12 @@ interface Installation {
   resource?: string;
 }
 export interface Internals {
-  manifest: PluginManifest<any, any, any, any, any>;
+  manifest: PluginManifest<any, any, any, any, any, any, any>;
   options: Record<string, unknown>;
   deps: Readonly<Record<string, unknown>>;
   install: PluginInstallOptions;
+  /** The absolute path of the plugin's dashboard extension. */
+  dashboard?: string;
   installs: Installation[];
   /** When it was first installed, to run `app` parts in install order. */
   order?: number;
@@ -70,7 +72,7 @@ export function setupAppPlugins(
         "brick({ plugins }) takes instances from definePlugin(), such as audit()",
       );
     const { manifest } = internals;
-    if (!manifest.app || manifest.tables)
+    if (!manifest.app || manifest.tables || manifest.events)
       throw new Error(
         `${manifest.name} cannot be installed on the app; ${
           manifest.resource ? "use resource.use()" : "use service.use()"
@@ -111,17 +113,19 @@ export function setupAppPlugins(
   const middleware: Hook[] = [];
   const listed: InstalledPlugin[] = [];
   for (const plugin of ordered) {
-    const { manifest, options, deps, installs } = internalsOf(plugin)!;
+    const { manifest, options, deps, installs, dashboard } =
+      internalsOf(plugin)!;
     for (const install of installs)
       listed.push(
         Object.freeze({
           name: manifest.name,
           ...(manifest.brick ? { brick: manifest.brick } : {}),
           ...install,
+          ...(dashboard ? { dashboard } : {}),
         }),
       );
     if (!manifest.app) continue;
-    const lifecycle = { options, deps };
+    const lifecycle = { options, secrets: manifest.secrets ?? {}, deps };
     // A plugin's start and stop pair up, so stop runs only after its start did.
     const own = { start: [] as Hook[], stop: [] as Hook[] };
     manifest.app({

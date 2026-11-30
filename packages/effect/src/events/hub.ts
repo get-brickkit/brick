@@ -2,6 +2,7 @@ import { Cause, Context, Effect, Exit, Layer, Semaphore } from "effect";
 import type { ManagedRuntime } from "effect";
 import type { AnyDatabaseHandle } from "../db";
 import { DuplicateNameError } from "../errors";
+import { checkEvent, type EventChecker } from "./catalog";
 import { makeScheduler, type Scheduler } from "../schedules/scheduler";
 import type { ScheduleState } from "../schedules/scheduler";
 import { isScheduleTable, type ScheduleTable } from "../schedules/table";
@@ -14,6 +15,11 @@ import {
 } from "./dispatcher";
 import { newEventId } from "./id";
 import { traceScheduleRun } from "../telemetry";
+import {
+  listenerWorkflow,
+  scheduleWorkflow,
+  type WorkflowStarter,
+} from "./workflow";
 import { validateListener } from "./listener";
 import {
   isOutboxTable,
@@ -30,16 +36,24 @@ export function matchesEvent(pattern: string, name: string): boolean {
   return pattern === name;
 }
 
-/** Records an event inside the transaction it was given. The event is committed with the write, or not at all. */
+/**
+ * Records an event inside the transaction it was given. The event is committed
+ * with the write, or not at all. A service with an event catalog records only
+ * events from it, and checks their payloads; `encoded` says the payload is JSON
+ * already.
+ */
 export type EventRecorder = (
   name: string,
   payload: unknown,
+  options?: { readonly encoded?: boolean },
 ) => Effect.Effect<void>;
 
 /** Who and what an event is recorded for. */
 export interface EventContext {
   readonly traceId?: string | undefined;
   readonly source?: string | undefined;
+  /** The service whose catalog checks the event. Defaults to the one that owns the database. */
+  readonly service?: EventChecker | undefined;
 }
 
 /**
@@ -101,14 +115,14 @@ export async function stopAllEvents(): Promise<void> {
  * definition, which is sent to the dev dashboard, so it holds no functions.
  */
 export interface EventsDefinition {
-  listeners: { name: string; on: string[]; kind: "handler" }[];
+  listeners: { name: string; on: string[]; kind: "handler" | "workflow" }[];
   dispatch: boolean;
   /** Names of the services whose writes record events. */
   recorders: string[];
   /** The app's schedules; absent when it has none. */
   schedules?: {
     name: string;
-    kind: "handler";
+    kind: "handler" | "workflow";
     cron?: string;
     timeZone?: string;
     every?: number;
@@ -210,7 +224,9 @@ export function createEvents(
   ];
   const recording = handles.flatMap((handle) => {
     const table = tablesOf(handle, isOutboxTable);
-    return table ? [{ handle, table }] : [];
+    // As in core, the last service over a database checks what is emitted with it.
+    const owner = services.findLast((s) => s.database === handle)!;
+    return table ? [{ handle, table, owner }] : [];
   });
   const recorderNames = services
     .filter((s) => s.database && tablesOf(s.database, isOutboxTable))
@@ -252,6 +268,20 @@ export function createEvents(
       const scope = yield* Effect.scope;
       let context = yield* Effect.context<any>();
       const deliverables = new Map<string, Deliverable>();
+      // The durable runs of workflow listeners and schedules, on the app's workflow engine.
+      const starters = new Map<string, WorkflowStarter<any>>();
+      for (const listener of byName.values())
+        if (listener.workflow)
+          starters.set(
+            `listener:${listener.name}`,
+            yield* listenerWorkflow(listener, () => context),
+          );
+      for (const schedule of schedules)
+        if (schedule.workflow)
+          starters.set(
+            `schedule:${schedule.name}`,
+            yield* scheduleWorkflow(schedule, () => context),
+          );
       const deliverable = (name: string) => {
         const listener = byName.get(name);
         if (!listener) return undefined;
@@ -262,10 +292,13 @@ export function createEvents(
             ...(errors ? { errors } : {}),
             ...(retry ? { retry } : {}),
             ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-            run: (delivery) =>
-              Effect.suspend(() => run(delivery)).pipe(
-                Effect.provideContext(context),
-              ),
+            run: listener.workflow
+              ? ({ attempt: _attempt, ...event }) =>
+                  starters.get(`listener:${name}`)!.start(event)
+              : (delivery) =>
+                  Effect.suspend(() => run(delivery)).pipe(
+                    Effect.provideContext(context),
+                  ),
           };
           deliverables.set(name, found);
         }
@@ -274,12 +307,13 @@ export function createEvents(
 
       const recorders = new Map<
         unknown,
-        { table: OutboxTable; dispatcher: Dispatcher }
+        { table: OutboxTable; dispatcher: Dispatcher; owner: EventChecker }
       >();
-      for (const { handle, table } of recording) {
+      for (const { handle, table, owner } of recording) {
         const db = yield* (handle as any).Database;
         recorders.set(db, {
           table,
+          owner,
           dispatcher: makeDispatcher({
             db,
             table,
@@ -300,9 +334,16 @@ export function createEvents(
           table: scheduleSource.table,
           schedules,
           runner: (schedule, run) => {
-            const ran = Effect.suspend(() => schedule.run(run)).pipe(
-              Effect.provideContext(context),
-            );
+            const ran = schedule.workflow
+              ? Effect.suspend(() => {
+                  const { attempt: _attempt, ...started } = run;
+                  return starters
+                    .get(`schedule:${schedule.name}`)!
+                    .start(started);
+                })
+              : Effect.suspend(() => schedule.run(run)).pipe(
+                  Effect.provideContext(context),
+                );
             return telemetry ? traceScheduleRun(run, ran) : ran;
           },
           options: {
@@ -334,6 +375,18 @@ export function createEvents(
       });
 
       const insert = (
+        recorder: { table: OutboxTable; owner: EventChecker },
+        tx: any,
+        context: EventContext,
+        name: string,
+        payload: unknown,
+        encoded = false,
+      ): Effect.Effect<boolean> =>
+        Effect.flatMap(
+          checkEvent(context.service ?? recorder.owner, name, payload, encoded),
+          (json) => write(recorder, tx, context, name, json),
+        );
+      const write = (
         recorder: { table: OutboxTable },
         tx: any,
         context: EventContext,
@@ -369,9 +422,16 @@ export function createEvents(
             if (!recorder) return Effect.die(new Error(NO_OUTBOX));
             const notify = Effect.andThen(start, recorder.dispatcher.notify);
             return runInTransaction(db, (tx) =>
-              fn(tx, (name, payload) =>
+              fn(tx, (name, payload, options) =>
                 Effect.flatMap(
-                  insert(recorder, tx, eventContext, name, payload),
+                  insert(
+                    recorder,
+                    tx,
+                    eventContext,
+                    name,
+                    payload,
+                    options?.encoded,
+                  ),
                   (recorded) =>
                     recorded ? onTransactionCommitOnce(notify) : Effect.void,
                 ),
@@ -435,7 +495,7 @@ export function createEvents(
     listeners: [...byName.values()].map((listener) => ({
       name: listener.name,
       on: [...listener.on],
-      kind: "handler" as const,
+      kind: listener.workflow ? ("workflow" as const) : ("handler" as const),
     })),
     dispatch: dispatch !== false,
     recorders: [...recorderNames],
@@ -443,7 +503,9 @@ export function createEvents(
       ? {
           schedules: schedules.map((schedule) => ({
             name: schedule.name,
-            kind: "handler" as const,
+            kind: schedule.workflow
+              ? ("workflow" as const)
+              : ("handler" as const),
             ...(schedule.cron
               ? { cron: schedule.cron.source, timeZone: schedule.timeZone }
               : { every: schedule.every }),

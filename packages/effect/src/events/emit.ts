@@ -66,7 +66,8 @@ export function emitEvent(
     yield* hub.transaction(
       ctx.db,
       { traceId: ctx.traceId, source: options.source },
-      (_tx, record) => record(name, json),
+      (_tx, record) =>
+        record(name, json, { encoded: typeof event !== "string" }),
     );
   }).pipe(Effect.catch((error) => Effect.die(error)));
 }

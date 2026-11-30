@@ -138,7 +138,10 @@ export function describeRoutes(
         ]);
         continue;
       }
-      if (action.config.path === undefined) {
+      if (
+        action.config.path === undefined &&
+        !actionMeta(action).resourceAction
+      ) {
         const segment = kebabCase(action.name);
         if (segments.has(segment))
           throw new DuplicateNameError(
@@ -203,6 +206,18 @@ const ownRoute = (
 ): ActionRoute => {
   const { path, method = "POST" } = action.config;
   const base = `${prefix.replace(/\/$/, "")}/${kebabCase(service)}`;
+  const owned = actionMeta(action).resourceAction;
+  if (owned) {
+    // A resource action mounts under its resource: `/:id/<name>` for a record action.
+    const under = `${base}/${kebabCase(owned.resource)}`;
+    return {
+      method,
+      path:
+        path === undefined
+          ? `${under}${owned.record ? "/:id" : ""}/${kebabCase(owned.name)}`
+          : `${under}${path === "/" ? "" : path}`,
+    };
+  }
   return {
     method,
     path:
