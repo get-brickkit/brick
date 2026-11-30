@@ -21,6 +21,7 @@ import {
   defineStorage,
   resetSecrets,
   s3,
+  useDeps,
   type FileStorage,
 } from "../src";
 import { localFilesRoute, signFileLink } from "../src/file-storage";
@@ -40,11 +41,15 @@ const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const failure = (effect: Effect.Effect<unknown, StorageError>) =>
   Effect.runPromise(Effect.flip(effect)).then((error) => error.message);
 
-/** A CRM whose actions keep the caller's files under the organisation in the `x-org` header. */
+/** A CRM whose actions keep the caller's files, in the files dep, under the organisation in the `x-org` header. */
 function crm(files: FileStorage) {
   const service = defineService("crm", {
-    context: ({ request }) =>
-      Effect.succeed({ org: request.headers.get("x-org") ?? "acme" }),
+    deps: { files },
+    identity: ({ request }) =>
+      Effect.succeed({
+        id: "user",
+        tenant: request.headers.get("x-org") ?? "acme",
+      }),
   });
   service.action({
     name: "attach",
@@ -52,7 +57,7 @@ function crm(files: FileStorage) {
     output: Schema.Struct({ id: Schema.String, contentType: Schema.String }),
     execute: ({ input, ctx }) =>
       Effect.map(
-        files.in(ctx.org).put(new Blob([input.text]), {
+        ctx.deps.files.put(new Blob([input.text]), {
           contentType: "application/pdf",
         }),
         ({ id, contentType }) => ({ id, contentType }),
@@ -64,7 +69,7 @@ function crm(files: FileStorage) {
     output: Schema.Struct({ url: Schema.String }),
     execute: ({ input, ctx }) =>
       Effect.map(
-        files.in(ctx.org).url(input.id, { download: "report é.pdf" }),
+        ctx.deps.files.url(input.id, { download: "report é.pdf" }),
         (url) => ({ url }),
       ),
   });
@@ -74,14 +79,14 @@ function crm(files: FileStorage) {
     output: Schema.Struct({ text: Schema.NullOr(Schema.String) }),
     execute: ({ input, ctx }) =>
       Effect.gen(function* () {
-        const file = yield* files.in(ctx.org).get(input.id);
+        const file = yield* ctx.deps.files.get(input.id);
         return { text: file ? yield* Effect.promise(() => file.text()) : null };
       }),
   });
   service.action({
     name: "remove",
     input: Schema.Struct({ id: Schema.String }),
-    execute: ({ input, ctx }) => files.in(ctx.org).delete(input.id),
+    execute: ({ input, ctx }) => ctx.deps.files.delete(input.id),
   });
   return service;
 }
@@ -238,6 +243,105 @@ describe("file storage", () => {
           .put("text" as never),
       ),
     ).toContain("needs a Blob");
+  });
+});
+
+describe("file storage in a service's deps", () => {
+  /** A service whose callers' tenant is the `x-org` header, when they send one. */
+  const tenants = () =>
+    defineService("tenants", {
+      deps: { files: localFiles() },
+      identity: ({ request }) => {
+        const tenant = request.headers.get("x-org");
+        return Effect.succeed({ id: "user", ...(tenant && { tenant }) });
+      },
+    });
+  const from = (org?: string) => ({
+    request: new Request("http://localhost", {
+      headers: org ? { "x-org": org } : {},
+    }),
+  });
+
+  it("scopes ctx.deps to the caller's tenant, and leaves `in` to code outside a call", async () => {
+    const service = tenants();
+    const seen = service.action({
+      name: "seen",
+      output: Schema.Struct({ kind: Schema.String, hasIn: Schema.Boolean }),
+      execute: ({ ctx }) =>
+        Effect.succeed({
+          kind: ctx.deps.files.kind,
+          hasIn: "in" in ctx.deps.files,
+        }),
+    });
+    expect(await run(seen.run(undefined, from("acme")))).toEqual({
+      kind: "file",
+      hasIn: false,
+    });
+    const { id } = await run(
+      useDeps(service)
+        .files.in("acme")
+        .put(new Blob(["x"])),
+    );
+    const read = service.action({
+      name: "read",
+      input: Schema.Struct({ id: Schema.String }),
+      output: Schema.NullOr(Schema.String),
+      execute: ({ input, ctx }) =>
+        Effect.flatMap(ctx.deps.files.get(input.id), (file) =>
+          file ? Effect.promise(() => file.text()) : Effect.succeed(null),
+        ),
+    });
+    expect(await run(read.run({ id }, from("acme")))).toBe("x");
+    expect(await run(read.run({ id }, from("globex")))).toBeNull();
+  });
+
+  it("fails a file call that has no tenant", async () => {
+    const service = tenants();
+    const put = service.action({
+      name: "put",
+      output: Schema.String,
+      execute: ({ ctx }) =>
+        ctx.deps.files.put(new Blob(["x"])).pipe(
+          Effect.match({
+            onFailure: (error) => error.message,
+            onSuccess: () => "stored",
+          }),
+        ),
+    });
+    expect(await run(put.run(undefined, from()))).toContain(
+      "this call has no tenant",
+    );
+  });
+
+  it("refuses an app whose service has file storage but no identity", () => {
+    const service = defineService("anonymous", {
+      deps: { files: localFiles() },
+    });
+    expect(() => brick({ services: [service] })).toThrow(
+      'Service "anonymous" has file storage "files" in its deps or a plugin\'s but no identity',
+    );
+  });
+
+  it("serves /_brick/files only for the storages of its own services", async () => {
+    const mine = track(
+      brick({ services: [crm(localFiles())], requestLogging: false }),
+    );
+    const theirs = track(
+      brick({ services: [defineService("plain")], requestLogging: false }),
+    );
+    const { id } = (await (
+      await json(mine, "/api/crm/attach", { text: "mine" })
+    ).json()) as { id: string };
+    const link = (
+      (await (await json(mine, "/api/crm/link", { id })).json()) as any
+    ).url as string;
+    expect((await open(mine, link)).status).toBe(200);
+    // An app with no file storage of its own has no such route, and one with another storage does not know this one's folder.
+    expect((await open(theirs, link)).status).toBe(404);
+    const other = track(
+      brick({ services: [crm(localFiles())], requestLogging: false }),
+    );
+    expect((await open(other, link)).status).toBe(403);
   });
 });
 

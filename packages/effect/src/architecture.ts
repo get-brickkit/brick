@@ -1,6 +1,8 @@
 import { Schema } from "effect";
 import type { AnySchema, ErrorDefinition, HttpMethod } from "./action";
-import type { RouteIR } from "./routes";
+import { getActionAccess } from "./access";
+import type { ActionAccessPolicy } from "./action-meta";
+import { actionOwners, getActionRoute, type RouteIR } from "./routes";
 import type { AnyService } from "./service";
 
 export interface ActionSchema {
@@ -13,8 +15,14 @@ export interface ActionSchema {
   inputSchema?: unknown;
   outputSchema?: unknown;
   hasAuthorize: boolean;
-  accessPolicy: "public" | "authorized";
+  hasScope: boolean;
+  accessPolicy: ActionAccessPolicy;
+  /** The plugin that registered the action, and its resource. */
+  plugin?: string;
+  resource?: string;
   errors?: Readonly<Record<string, ErrorDefinition>>;
+  /** The events the action says it emits (documentation only). */
+  emits?: readonly string[];
   tags?: readonly string[];
 }
 
@@ -43,7 +51,8 @@ export interface ArchitectureSchema {
 /** What `app.definition` holds of the app: the part the architecture is built from. */
 export interface ArchitectureApplication {
   services: readonly AnyService[];
-  routes: readonly RouteIR[];
+  /** The routes the app mounted. Without them, every action has its default route under `/api`. */
+  routes?: readonly RouteIR[];
   events?: unknown;
   plugins?: readonly unknown[];
 }
@@ -71,8 +80,13 @@ export function exportArchitecture(
     services: application.services.map((service) => {
       const routes = new Map(
         application.routes
-          .filter((route) => route.service === service.name)
-          .map((route) => [route.action, route]),
+          ? application.routes
+              .filter((route) => route.service === service.name)
+              .map((route) => [route.action, route])
+          : service.listActions().flatMap((action) => {
+              const route = getActionRoute(action);
+              return route ? [[action.name, route] as const] : [];
+            }),
       );
       return {
         name: service.name,
@@ -87,6 +101,7 @@ export function exportArchitecture(
         actions: service.listActions().map((action) => {
           const { config } = action;
           const route = routes.get(action.name);
+          const access = getActionAccess(action);
           return {
             name: action.name,
             serviceName: service.name,
@@ -94,10 +109,12 @@ export function exportArchitecture(
             description: config.description,
             ...(config.input && { inputSchema: jsonSchema(config.input) }),
             ...(config.output && { outputSchema: jsonSchema(config.output) }),
-            hasAuthorize: typeof config.authorize === "function",
-            accessPolicy:
-              typeof config.authorize === "function" ? "authorized" : "public",
+            hasAuthorize: access.hasAuthorize,
+            hasScope: access.hasScope,
+            accessPolicy: access.policy,
+            ...actionOwners(action),
             errors: config.errors,
+            emits: config.emits,
             tags: config.tags,
           } satisfies ActionSchema;
         }),

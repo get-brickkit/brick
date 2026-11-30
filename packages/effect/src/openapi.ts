@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import type { ErrorDefinition } from "./action";
+import { fileFields } from "./file-schema";
 import { describeRoutes, pathParamNames, toOpenApiPath } from "./routes";
 import type { AnyService } from "./service";
 
@@ -188,6 +189,26 @@ export function generateOpenApiSpec({
     const { properties, required } = root
       ? propertiesOf(root)
       : { properties: {}, required: [] };
+    // A file is not JSON: the document says binary, and the body is a multipart form.
+    const files = input ? fileFields(input) : [];
+    for (const { key, many, description } of files) {
+      const file = {
+        type: "string",
+        format: "binary",
+        ...(description && { description }),
+      };
+      const field =
+        properties[key]?.anyOf?.find((item: Json) => item.type === "array") ??
+        properties[key];
+      properties[key] = many
+        ? {
+            type: "array",
+            items: file,
+            ...(field?.minItems !== undefined && { minItems: field.minItems }),
+            ...(field?.maxItems !== undefined && { maxItems: field.maxItems }),
+          }
+        : file;
+    }
     const parameters: Json[] = [...new Set(pathParams)].map((name) => ({
       name,
       in: "path",
@@ -220,7 +241,9 @@ export function generateOpenApiSpec({
       operation.requestBody = {
         required: true,
         content: {
-          "application/json": { schema: body },
+          [files.length ? "multipart/form-data" : "application/json"]: {
+            schema: body,
+          },
           ...(webhook && {
             "application/x-www-form-urlencoded": { schema: body },
           }),

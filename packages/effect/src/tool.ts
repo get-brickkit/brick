@@ -1,16 +1,14 @@
-import { Effect } from "effect";
 import {
-  createAction,
   type Action,
   type ActionConfig,
-  type ActionHost,
-  type AnyAction,
+  type ActionContext,
   type AnySchema,
   type AuthorizedActionConfig,
   type ErrorDefinitions,
 } from "./action";
-import { baseContext, type BaseContext } from "./context";
+import { fileFields } from "./file-schema";
 import { isObjectSchema } from "./routes";
+import { standaloneAction } from "./standalone";
 
 /** What a tool tells MCP clients about itself. */
 export interface ToolAnnotations {
@@ -31,7 +29,7 @@ export interface ToolOptions {
 }
 
 /** The `ctx` of a tool defined outside a service, until a service takes it. */
-export type ToolContext = BaseContext & { user: any; [key: string]: any };
+export type ToolContext = ActionContext;
 
 /** A tool: an action that AI agents can call through MCP. */
 export type Tool<
@@ -47,9 +45,6 @@ export type Tool<
 
 /** Any tool, whatever its schemas. */
 export type AnyTool = Tool<any, any, any, any, any>;
-
-const SERVICE = Symbol.for("brickkit.effect.tool.service");
-type Bound = { service?: ActionHost };
 
 /**
  * Define a tool: an action that AI agents can call through MCP. It takes the
@@ -94,31 +89,12 @@ export function defineTool<
 export function defineTool(config: any): AnyTool {
   if (config.input && !isObjectSchema(config.input))
     throw new Error(`Tool '${config.name}' input must be an object schema`);
-  const bound: Bound = {};
-  const host: ActionHost = {
-    get name() {
-      return bound.service?.name ?? "";
-    },
-    get hasIdentity() {
-      return bound.service?.hasIdentity ?? false;
-    },
-    get storage() {
-      return bound.service?.storage;
-    },
-    get database() {
-      return bound.service?.database;
-    },
-    resolveContext: (call) =>
-      bound.service
-        ? bound.service.resolveContext(call)
-        : Effect.succeed({ ...baseContext(call), user: call?.user ?? null }),
-  };
-  const tool = createAction(host, config);
-  Object.defineProperties(tool, {
-    kind: { value: "tool" },
-    serviceName: { get: () => host.name, enumerable: true },
-    [SERVICE]: { value: bound },
-  });
+  if (config.input && fileFields(config.input).length)
+    throw new Error(
+      `Tool '${config.name}' input has file fields; MCP carries JSON only, so take uploads in an action`,
+    );
+  const tool = standaloneAction(config);
+  Object.defineProperty(tool, "kind", { value: "tool" });
   return tool as AnyTool;
 }
 
@@ -133,14 +109,4 @@ export function isTool(value: unknown): value is AnyTool {
     value !== null &&
     (value as { kind?: unknown }).kind === "tool"
   );
-}
-
-/** Gives a tool the service it runs under. */
-export function bindTool(tool: AnyAction, service: ActionHost): void {
-  const bound = (tool as unknown as Record<symbol, Bound>)[SERVICE]!;
-  if (bound.service && bound.service !== service)
-    throw new Error(
-      `Tool '${tool.name}' is already registered on service '${bound.service.name}'`,
-    );
-  bound.service = service;
 }

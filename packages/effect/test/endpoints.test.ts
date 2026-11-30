@@ -1,0 +1,350 @@
+import { describe, expect, it, spyOn } from "bun:test";
+import { Effect, Layer, Context } from "effect";
+import { sql } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import {
+  BrickError,
+  brick,
+  defineDatabase,
+  defineService,
+  type EndpointDefinition,
+} from "../src";
+import { get, postJson, track } from "./helpers";
+
+class Greeter extends Context.Service<Greeter, { hello(): string }>()(
+  "test/Greeter",
+) {}
+
+describe("app.endpoint()", () => {
+  it("serves a raw HTML endpoint with status and headers", async () => {
+    const app = track(brick({ services: [], requestLogging: false }));
+    app.endpoint({
+      method: "GET",
+      path: "/p/:slug",
+      summary: "Public page viewer",
+      handler: ({ params, set }) =>
+        Effect.sync(() => {
+          set.headers["content-type"] = "text/html; charset=utf-8";
+          if (params.slug !== "hello") {
+            set.status = 404;
+            return "<h1>404</h1>";
+          }
+          return "<h1>hello</h1>";
+        }),
+    });
+
+    const ok = await get(app, "/p/hello");
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toContain("text/html");
+    expect(await ok.text()).toBe("<h1>hello</h1>");
+    expect(ok.headers.get("x-trace-id")).toMatch(/.+/);
+    expect(ok.headers.get("x-request-id")).toMatch(/.+/);
+
+    expect((await get(app, "/p/nope")).status).toBe(404);
+  });
+
+  it("gives the handler the request: query, body, headers and the logger", async () => {
+    const app = track(brick({ services: [], requestLogging: false }));
+    app.endpoint({
+      method: "POST",
+      path: "/echo",
+      handler: ({
+        query,
+        body,
+        headers,
+        request,
+        logger,
+        traceId,
+        requestId,
+      }) =>
+        Effect.succeed({
+          query,
+          body,
+          tag: headers["x-tag"],
+          method: request.method,
+          hasLogger: typeof logger.info === "function",
+          sameIds: traceId === "tr_1" && requestId === "req_1",
+        }),
+    });
+    const response = await app.handle(
+      new Request("http://localhost/echo?a=1", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-tag": "t",
+          "x-trace-id": "tr_1",
+          "x-request-id": "req_1",
+        },
+        body: JSON.stringify({ n: 2 }),
+      }),
+    );
+    expect(await response.json()).toEqual({
+      query: { a: "1" },
+      body: { n: 2 },
+      tag: "t",
+      method: "POST",
+      hasLogger: true,
+      sameIds: true,
+    });
+    expect(response.headers.get("x-trace-id")).toBe("tr_1");
+  });
+
+  it("runs the handler with the services of the app's layer", async () => {
+    const app = track(
+      brick({
+        services: [],
+        requestLogging: false,
+        layer: Layer.succeed(Greeter)({ hello: () => "hi" }),
+        endpoints: [
+          {
+            method: "GET",
+            path: "/greet",
+            handler: () =>
+              Greeter.use((greeter) => Effect.succeed(greeter.hello())),
+          },
+        ],
+      }),
+    );
+    expect(await (await get(app, "/greet")).text()).toBe("hi");
+  });
+
+  it("injects the database of the service, named or first", async () => {
+    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
+    const svc = defineService("ep_svc", { database });
+    const app = track(
+      brick({ services: [svc, defineService("plain")], requestLogging: false }),
+    );
+    const probe: EndpointDefinition["handler"] = ({ db }) =>
+      Effect.succeed({ hasDb: Boolean(db) });
+    app.endpoint({ method: "GET", path: "/db-check", handler: probe });
+    app.endpoint({
+      method: "GET",
+      path: "/db-named",
+      service: "ep_svc",
+      handler: probe,
+    });
+    app.endpoint({
+      method: "GET",
+      path: "/db-missing",
+      service: "plain",
+      handler: probe,
+    });
+    app.endpoint({
+      method: "GET",
+      path: "/db-unknown",
+      service: "nope",
+      handler: probe,
+    });
+    expect(await (await get(app, "/db-check")).json()).toEqual({ hasDb: true });
+    expect(await (await get(app, "/db-named")).json()).toEqual({ hasDb: true });
+    expect(await (await get(app, "/db-missing")).json()).toEqual({
+      hasDb: false,
+    });
+    expect(await (await get(app, "/db-unknown")).json()).toEqual({
+      hasDb: false,
+    });
+  });
+
+  it("takes a database handle that no service holds, when it is given at startup", async () => {
+    const table = sqliteTable("endpoint_rows", { id: text("id").primaryKey() });
+    const database = defineDatabase({ tables: { table }, sqlite: ":memory:" });
+    const app = track(
+      brick({
+        services: [],
+        requestLogging: false,
+        endpoints: [
+          {
+            method: "GET",
+            path: "/database",
+            database,
+            handler: ({ db }) =>
+              Effect.map(
+                db.all(sql`select 1 as one`),
+                (rows: unknown[]) => rows.length,
+              ),
+          },
+        ],
+      }),
+    );
+    expect(await (await get(app, "/database")).text()).toBe("1");
+    expect(() =>
+      app.endpoint({
+        method: "GET",
+        path: "/late",
+        database: defineDatabase({ tables: {}, sqlite: ":memory:" }),
+        handler: () => Effect.succeed("x"),
+      }),
+    ).toThrow("names a database the app does not hold");
+  });
+
+  it("mounts endpoints from options, lists them, and keeps both of a double registration", async () => {
+    const def: EndpointDefinition = {
+      method: "GET",
+      path: "/once",
+      handler: () => Effect.succeed("once"),
+    };
+    const app = track(
+      brick({
+        services: [],
+        requestLogging: false,
+        endpoints: [
+          {
+            method: "GET",
+            path: "/ready",
+            handler: () => Effect.succeed("ok"),
+          },
+        ],
+      }),
+    );
+    expect(app.listEndpoints()).toHaveLength(1);
+    expect(await (await get(app, "/ready")).text()).toBe("ok");
+    app.endpoint(def);
+    app.endpoint(def);
+    expect(app.listEndpoints()).toHaveLength(3);
+    expect(await (await get(app, "/once")).text()).toBe("once");
+  });
+
+  it("answers a route added after the first request", async () => {
+    const app = track(brick({ services: [], requestLogging: false }));
+    expect((await get(app, "/later")).status).toBe(404);
+    app.endpoint({
+      method: "GET",
+      path: "/later",
+      handler: () => Effect.succeed({ now: true }),
+    });
+    expect(await (await get(app, "/later")).json()).toEqual({ now: true });
+  });
+
+  it("lets a built-in route win a route, and an endpoint win it from an action", async () => {
+    const service = defineService("records");
+    service.action({
+      name: "raw",
+      method: "GET",
+      path: "/raw",
+      execute: () => Effect.succeed("action"),
+    });
+    const app = track(
+      brick({
+        services: [service],
+        prefix: "/v2",
+        requestLogging: false,
+        endpoints: [
+          {
+            method: "GET",
+            path: "/v2/records/raw",
+            handler: () => Effect.succeed("endpoint"),
+          },
+          {
+            method: "GET",
+            path: "/_health",
+            handler: () => Effect.succeed("mine"),
+          },
+        ],
+      }),
+    );
+    expect(await (await get(app, "/v2/records/raw")).text()).toBe("endpoint");
+    expect((await (await get(app, "/_health")).json()).status).toBe("ok");
+    // The shadowed action is not one of the app's routes.
+    expect(app.definition.routes).toEqual([]);
+  });
+
+  it("maps handler failures to the error JSON of actions", async () => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    const app = track(brick({ services: [], requestLogging: false }));
+    app.endpoint({
+      method: "GET",
+      path: "/fail-known",
+      handler: () =>
+        Effect.fail(
+          new BrickError({ code: "GONE", message: "nope", status: 410 }),
+        ),
+    });
+    app.endpoint({
+      method: "GET",
+      path: "/fail-status",
+      handler: () => Effect.fail({ status: 403, message: "stop" }),
+    });
+    app.endpoint({
+      method: "GET",
+      path: "/fail-unknown",
+      handler: () => Effect.die(new Error("kaput")),
+    });
+    expect((await get(app, "/fail-known")).status).toBe(410);
+    const status = await get(app, "/fail-status");
+    expect(status.status).toBe(403);
+    expect(await status.json()).toMatchObject({
+      code: "HTTP_ERROR",
+      message: "stop",
+      status: 403,
+    });
+    const unknown = await get(app, "/fail-unknown");
+    expect(unknown.status).toBe(500);
+    expect(await unknown.json()).toMatchObject({
+      name: "InternalServerError",
+      code: "INTERNAL_SERVER_ERROR",
+      status: 500,
+      requestId: expect.any(String),
+    });
+    error.mockRestore();
+  });
+
+  it("lists raw endpoints in the OpenAPI document with {param} paths", async () => {
+    const app = track(
+      brick({
+        services: [],
+        requestLogging: false,
+        endpoints: [
+          {
+            method: "GET",
+            path: "/p/:slug",
+            summary: "Public page viewer",
+            description: "Raw HTML page viewer",
+            handler: () => Effect.succeed("html"),
+          },
+        ],
+      }),
+    );
+    app.endpoint({
+      method: "POST",
+      path: "/later",
+      tags: ["misc"],
+      handler: () => Effect.succeed("x"),
+    });
+    const spec = await (await get(app, "/openapi.json")).json();
+    const operation = spec.paths["/p/{slug}"]?.get;
+    expect(operation?.summary).toBe("Public page viewer");
+    expect(operation?.parameters).toEqual([
+      { in: "path", name: "slug", required: true, schema: { type: "string" } },
+    ]);
+    // The document is rebuilt when an endpoint is added.
+    expect(spec.paths["/later"].post.tags).toEqual(["misc"]);
+    expect(app.openApiDocument().paths["/p/{slug}"]).toBeDefined();
+  });
+
+  it("traces an endpoint when telemetry is on", async () => {
+    const app = track(
+      brick({ services: [], requestLogging: false, telemetry: true }),
+    );
+    app.endpoint({
+      method: "GET",
+      path: "/traced",
+      handler: () => Effect.succeed("ok"),
+    });
+    const response = await get(app, "/traced");
+    expect(response.headers.get("traceparent")).toMatch(/^00-/);
+  });
+
+  it("a POST body of text is passed as text", async () => {
+    const app = track(brick({ services: [], requestLogging: false }));
+    app.endpoint({
+      method: "POST",
+      path: "/text",
+      handler: ({ body }) => Effect.succeed(String(body).toUpperCase()),
+    });
+    const response = await app.handle(
+      new Request("http://localhost/text", { method: "POST", body: "abc" }),
+    );
+    expect(await response.text()).toBe("ABC");
+    expect((await postJson(app, "/text", { a: 1 })).status).toBe(200);
+  });
+});

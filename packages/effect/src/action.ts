@@ -8,10 +8,12 @@ import {
   type ValidationIssue,
 } from "./errors";
 import { actionMeta } from "./action-meta";
-import { defaultLogger, type CallContext } from "./context";
+import { defaultLogger, type BaseContext, type CallContext } from "./context";
 import type { DatabaseHandle } from "./db";
 import type { KeyValueStorage } from "./storage";
 import { auditStage, type AuditOptions } from "./audit";
+import { formDecoder } from "./file-schema";
+import { scopeFiles } from "./file-storage";
 import { rateLimitStage, type RateLimits } from "./rate-limit";
 import { sensitiveStage, type Reveal } from "./sensitive";
 import { traceAction } from "./telemetry";
@@ -55,6 +57,9 @@ export interface ActionParams<TInput, TCtx, TErrors extends ErrorDefinitions> {
   readonly error: ErrorHelpers<TErrors>;
 }
 
+/** The `ctx` of an action defined outside a service (`defineAction`, `defineTool`), until a service takes it. */
+export type ActionContext = BaseContext & { user: any; [key: string]: any };
+
 /** The declaration of an action, but for what it does with the call. */
 export interface ActionConfigBase<
   TInput extends AnySchema | undefined,
@@ -68,6 +73,8 @@ export interface ActionConfigBase<
   /** Relative to the service's route: `/documents/:name`. Path parameters are strings: decode them with `Schema.NumberFromString` and the like. */
   readonly path?: string;
   readonly tags?: readonly string[];
+  /** The events the action emits, for the architecture and the dashboard. It documents; it does not check what `execute` records. */
+  readonly emits?: readonly string[];
   /** Decoded from the call: the JSON body, the query string, or the value `run` is given. */
   readonly input?: TInput;
   /** The result is checked against it, and encoded for the response. */
@@ -146,8 +153,8 @@ export type AnyActionConfig = ActionConfigBase<any, any, any> &
     readonly audit?: false | AuditOptions | undefined;
   };
 
-/** How the input of a call arrived: as a JSON body or as a query string. In-process calls have neither. */
-export type Wire = "json" | "query";
+/** How the input of a call arrived: as a JSON body, as a query string, or as a multipart form. In-process calls have none. */
+export type Wire = "json" | "query" | "form";
 
 /** What `action.execute` takes: the input, and the context the caller carries. */
 export interface ExecuteParams<TInput> {
@@ -309,6 +316,7 @@ export function stagesOf(
     query: Schema.decodeUnknownEffect(
       Schema.toCodecArrayFromSingle(Schema.toCodecStringTree(input)),
     ),
+    form: formDecoder(input),
   };
   const check = output && {
     value: Schema.decodeUnknownEffect(Schema.toType(output)),
@@ -420,16 +428,29 @@ export interface ActionHost {
   ) => Effect.Effect<unknown, unknown, any>;
 }
 
+/**
+ * Makes the action. With `deferred`, its stages are built on the first call
+ * instead of now, once a service has taken the action: those that depend on
+ * the service (rate limits, audit) then see it.
+ */
 export function createAction(
   host: ActionHost,
   config: AnyActionConfig,
+  deferred = false,
 ): AnyAction {
-  const stages = stagesOf(config, host);
+  let built = deferred ? undefined : stagesOf(config, host);
   const error = errorHelpers(config.errors);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
     Effect.flatMap(host.resolveContext(callContext), (resolved) => {
-      const deps = actionMeta(action).deps?.values;
-      const ctx = deps ? { ...(resolved as object), deps } : resolved;
+      const stages = (built ??= stagesOf(config, host));
+      const plugin = actionMeta(action).deps?.values;
+      // A plugin's action runs with the plugin's deps, its file storages scoped to the caller's tenant.
+      const ctx = plugin
+        ? {
+            ...(resolved as object),
+            deps: scopeFiles(plugin, resolved as { user?: unknown }, host.name),
+          }
+        : resolved;
       return traceAction(
         host.name,
         config.name,

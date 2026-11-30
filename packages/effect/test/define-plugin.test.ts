@@ -696,7 +696,9 @@ describe("plugin deps", () => {
     service.action({
       name: "own",
       execute: ({ ctx }) =>
-        Effect.succeed({ hasDeps: "deps" in (ctx as object) }),
+        Effect.succeed({
+          deps: Object.keys((ctx as unknown as { deps: object }).deps),
+        }),
     });
     const passed = mailer("plugin");
     service.use(notify({}, { deps: { mailer: passed } }));
@@ -708,13 +710,13 @@ describe("plugin deps", () => {
       sent: "plugin:a",
       keys: ["mailer"],
     });
-    expect(await post(app, "/api/mail/own")).toEqual({ hasDeps: false });
+    expect(await post(app, "/api/mail/own")).toEqual({ deps: [] });
     // A direct call too.
     expect(
       await run(service.getAction("notifySend")!.run({ to: "b" })),
     ).toEqual({ sent: "plugin:b", keys: ["mailer"] });
     expect(await run(service.getAction("relay")!.run())).toEqual({
-      hasDeps: false,
+      deps: [],
     });
     await app.start();
     expect(seen.app).toBe(passed);

@@ -18,7 +18,7 @@ The wire does not change, so clients do not notice the move:
 - **Routes.** `POST {prefix}/{service}/{action}` by default, with the same `method` and `path` overrides, and `GET` input read from the query string.
 - **Bodies and errors.** The same success bodies and the same error JSON (`name`, `code`, `message`, `status`, `details`, `errors`). A failed input check is a `ValidationError` with status 400 and `errors` items of `{ path, message }`.
 - **Ids.** The same `x-trace-id` and `x-request-id` headers, echoed on every response, and the same `tr_` and `req_` ids when the caller sends none. Event ids, delivery ids (`<event id>:<listener>`) and schedule run keys (`<schedule>:<slot>`) have the same form.
-- **Built-in routes.** `/_health`, `/openapi.json`, `/docs` and `/_brick/services`.
+- **Built-in routes.** `/_health`, `/openapi.json`, `/docs`, `/swagger` and `/_brick/services`, with the same `openApiPath`, `docsPath`, `swaggerPath` and `reference` options.
 - **The client.** `@brickkit/core/client` and your existing frontends keep working against an Effect app. Frontends keep `@brickkit/core` as a dependency for that import. The Effect package has no client of its own.
 - **Framework tables.** The outbox, schedule and audit tables have the same columns, so `outboxTable`, `scheduleTable` and `auditTable` read the rows your classic app wrote. You do not migrate data, and you can move back.
 
@@ -66,7 +66,7 @@ Work through the app in this order. Each step has a before and after below.
 2. Upgrade Drizzle: tables, relations and your migration folder.
 3. Rewrite schemas from `t.*` to `Schema.*`.
 4. Replace `defineDatabase` options (`sqlite` or `postgres` instead of `engine` and `filename` or `url`). `syncSchema` and `migrateDatabase` stay, as Effects.
-5. Move each service's `deps` into Effect services, and give `brick({ layer })` the layer that builds them.
+5. Keep each service's `deps` for plain values, or move them into Effect services and give `brick({ layer })` the layer that builds them.
 6. Rewrite `context` and `identity` to return Effects. Note that `identity` now sets `ctx.user`.
 7. Rewrite each action: `async` becomes `Effect.gen`, `throw error.X()` becomes `return yield* error.X()`, and `await` of a query becomes `yield*`.
 8. Replace `resource(...).use(crud(...))` with `crud(service, { name, table, ... })`.
@@ -107,7 +107,7 @@ TypeBox's `t` becomes `effect/Schema`. A schema is not a JSON Schema object any 
 | `t.String({ description })`                 | `Schema.String.annotate({ description })`                    |
 | `t.Sensitive(t.String())`                   | `Sensitive(Schema.String)`, imported from `@brickkit/effect` |
 | `Static<typeof A>`                          | `typeof A.Type`                                              |
-| `t.File()`, `t.Files()`                     | Not supported yet                                            |
+| `t.File()`, `t.Files()`                     | `UploadedFile()`, `UploadedFiles()`, from `@brickkit/effect` |
 
 A struct drops keys it does not declare. Set `strict: true` on an action to reject them instead. `Schema.optional` accepts a missing key and `undefined`. Use `Schema.optionalKey` when only a missing key is allowed.
 
@@ -407,11 +407,13 @@ export const ordersService = defineService("orders", {
   </Tab>
 </Tabs>
 
-The service has no `deps` and no `events` option any more. They move to the layer and to `defineEvents`, below. `ctx.db` is the Drizzle Effect database, `ctx.logger`, `ctx.traceId` and `ctx.requestId` are unchanged. `ctx.services` and `ctx.metadata` do not exist.
+The service has no `events` option any more: events move to `defineEvents`, below. `deps` stays on the service, next to a layer for what needs one (the next section). `ctx.db` is the Drizzle Effect database, `ctx.logger`, `ctx.traceId`, `ctx.requestId` and `ctx.caller` are unchanged. `ctx.services` and `ctx.metadata` do not exist.
 
-### App-wide services: the layer replaces deps
+### Dependencies: deps and the layer
 
-`deps` is gone from `defineService` and from `brick`. A dependency is now an Effect service, and `brick({ layer })` builds all of them once, on first use, and releases them when the app stops. Every callback that returns an Effect may use them with `yield*`, and the type of the action records which services it needs.
+Both ways are open. A service keeps `deps` for plain values, as in core: `defineService("orders", { deps: { carrier: createCarrier() } })` and `ctx.deps.carrier`, typed from the object. Brick refuses a `deps` that is not a plain object or holds `undefined`, hands each service its own `deps` in a call to another service, and lets a unit test replace some of them with `action.execute({ input, ctx: { deps: { carrier: fake } } })`. `useDeps(service)` returns them to code that has no `ctx`. `brick({ deps })` stays removed: put each value in the service that uses it.
+
+A dependency that needs an Effect, a lifecycle or a type error of its own is an Effect service instead, and `brick({ layer })` builds all of them once, on first use, and releases them when the app stops. Every callback that returns an Effect may use them with `yield*`, and the type of the action records which services it needs.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -445,9 +447,9 @@ export const CarrierLive = Layer.succeed(Carrier, {
   </Tab>
 </Tabs>
 
-Where classic read `ctx.deps.carrier`, an action reads `const carrier = yield* Carrier`. Listeners, schedules, webhooks and socket handlers read services the same way, so `useDeps(service)` has no counterpart. A resource that needs closing, such as a connection pool, goes in the layer (build it with `Effect.acquireRelease`) and is released when the app stops. A service whose Effect needs something the layer does not provide is not a compile error in `brick`: the layer type is not checked against the actions. The call fails at run time with a 500, so give every service you use a layer, and test it.
+Where classic read `ctx.deps.carrier`, an action may keep reading it, or read `const carrier = yield* Carrier`. Listeners, schedules, webhooks and socket handlers read layer services the same way. `useDeps()` with no service, which found the deps of the running listener or schedule, does not exist: import the service and call `useDeps(service)`. A resource that needs closing, such as a connection pool, goes in the layer (build it with `Effect.acquireRelease`) and is released when the app stops. A service whose Effect needs something the layer does not provide is not a compile error in `brick`: the layer type is not checked against the actions. The call fails at run time with a 500, so give every service you use a layer, and test it.
 
-Plugins still declare `deps`. That is a different thing: a plugin's own placeholders, passed when it is installed.
+Plugins declare `deps` too. Those are a plugin's own placeholders, passed when it is installed, and its actions see them as `ctx.deps` in place of the service's.
 
 ### Actions
 
@@ -527,8 +529,9 @@ What else changes on an action:
 - **`action.run` returns an Effect**, not a Promise. `await shipOrder.run({ id })` becomes `yield* shipOrder.run({ id })` in an Effect, or `Effect.runPromise(...)` at the edge. The Effect needs the services the action uses, so provide the layer: `shipOrder.run({ id }).pipe(Effect.provide(CarrierLive))`. `action.execute` is an Effect too.
 - **The input is decoded, the output is encoded.** The `output` schema checks what the Effect returns and encodes it for the wire. An output that does not match is a 500 `ValidationError`, as before.
 - **Path parameters** reach `input` as strings. Decode a number with `Schema.NumberFromString`.
-- **`emits` is gone.** The option only fed introspection.
-- **File uploads are not supported.** There is no `t.File()` counterpart yet.
+- **`emits` stays.** It is a list of event names for the architecture and the dashboard, and checks nothing.
+- **File uploads** use `UploadedFile()` and `UploadedFiles()` in place of `t.File()` and `t.Files()`. See [HTTP: CORS, raw endpoints, uploads and docs pages](#http-cors-raw-endpoints-uploads-and-docs-pages).
+- **`defineAction`** defines an action outside a service, as in core. Register it with `service.action(action)`.
 
 ### Errors
 
@@ -587,7 +590,7 @@ export const refuse = Effect.fail(
 
 ### Calling another service
 
-Core's `useService(service, { from })` called another service in-process through a generated contract. In Effect, call the action itself and pass `ctx` along. The other service resolves its own `context` and `identity` from that `ctx`, so each service keeps its own database and context, and the call runs through the target's validation, rate limit and `authorize`.
+Core's `useService(service, { from })` called another service in-process through a generated contract. Effect has the same function, and it returns Effects. Or call the action itself and pass `ctx` along. Either way the other service resolves its own `context`, `identity` and `deps` from that `ctx`, so each service keeps its own database and context, and the call runs through the target's validation, rate limit and `authorize`.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -673,7 +676,20 @@ export const checkout = ordersService.action({
   </Tab>
 </Tabs>
 
-The call is a plain import of the action, so a rename is a compile error. There is no `rpc` span for it yet, and no `ctx.caller`.
+The call above is a plain import of the action, so a rename is a compile error. `useService` finds the service by name in the global registry, and there is no generated contract to type it, so name the actions you call in its type argument:
+
+```ts title="src/actions/checkout.ts"
+import { useService } from "@brickkit/effect";
+import { billingService, type charge } from "../services/billing";
+
+const billing = useService<{ charge: typeof charge }>(billingService, {
+  from: "orders",
+});
+
+// In an action: yield* billing.charge({ orderId, amountCents })
+```
+
+`from` becomes `ctx.caller` in the target, and cannot be spoofed: a `caller` in the call's own context is ignored. The caller's `user`, trace ids and client address cross to the target, and nothing else of its `ctx`. The call shows as an `rpc` span inside a traced request. A service that is not registered, or an action it does not have, is a defect when the Effect runs. Without the type argument the client is untyped, and a resource's actions sit under its name, as in core.
 
 ### CRUD
 
@@ -1084,7 +1100,7 @@ export const login = auth.action({
   </Tab>
 </Tabs>
 
-Storage methods (`get`, `put`, `putIfAbsent`, `increment`, `delete`) return Effects. `defineStorage({ driver: memory() })` is for tests and development, and `redis()` for production. File storage (`defineStorage({ driver: s3(...) })`) is a plain value: `files.in(tenant).put(blob)` returns an Effect, and it is not a service `dep` any more. Import it where you use it.
+Storage methods (`get`, `put`, `putIfAbsent`, `increment`, `delete`) return Effects. `defineStorage({ driver: memory() })` is for tests and development, and `redis()` for production. File storage (`defineStorage({ driver: s3(...) })`) stays a service `dep`, as in core: `defineService("crm", { deps: { files }, identity })` and `yield* ctx.deps.files.put(blob)` return Effects, scoped to the tenant that `identity` returns (`{ id, tenant }`). A service with file storage and no `identity` is refused when the app is built, and a call whose user has no `tenant` fails the file methods with a `StorageError`. Outside a call, name the tenant: `useDeps(crm).files.in(tenantId)`. `/_brick/files` serves only the local-mode storages in the deps of the app's own services and plugins.
 
 For an app-wide storage, pass it to `brick({ storage })`, as the app file below does.
 
@@ -1590,13 +1606,96 @@ console.log(`listening on ${server.url}`);
 process.on("SIGTERM", () => void app.stop().then(() => process.exit(0)));
 ```
 
-Run it with `bun run src/server.ts`. Unlike core, `brick` does not read services from a global registry: list every service in `services`. Importing an action's module is what registers it on its service, so import them all.
+Run it with `bun run src/server.ts`. As in core, `services` is optional: without it `brick` serves every service `defineService` registered, from the global registry (`getGlobalRegistry()`, and `resetGlobalRegistry()` for tests that define the same names again). A service defined twice from one file replaces the first, and from another file throws. Importing an action's module is what registers it on its service, so import them all.
 
 `app.stop()` stops the server, then the plugins, the events and the layer, which closes the databases and storages.
 
+### HTTP: CORS, raw endpoints, uploads and docs pages
+
+`brick` takes the same HTTP options as core, and the wire is the same (`wire.test.ts` runs both side by side). The differences are in the callbacks: an endpoint's `handler` returns an Effect, and a file field is an Effect Schema.
+
+<Tabs items={["Before", "After"]}>
+  <Tab value="Before">
+
+```ts title="src/app.ts"
+import { brick, t } from "@brickkit/core";
+
+export default brick({
+  services: [filesService],
+  cors: { origin: ["https://app.example.com"], credentials: true },
+  reference: true,
+  openApiPath: "/spec.json",
+  endpoints: [
+    {
+      method: "GET",
+      path: "/p/:slug",
+      handler: ({ params, set, db }) => {
+        set.headers["content-type"] = "text/html; charset=utf-8";
+        return `<h1>${params.slug}</h1>`;
+      },
+    },
+  ],
+});
+
+filesService.action({
+  name: "upload",
+  input: t.Object({
+    file: t.File({ maxSize: 5_000_000, accept: ["image/*"] }),
+    albums: t.Optional(t.Files({ maxItems: 4 })),
+  }),
+  execute: async ({ input }) => input.file.name,
+});
+```
+
+  </Tab>
+  <Tab value="After">
+
+```ts title="src/app.ts"
+import { UploadedFile, UploadedFiles, brick } from "@brickkit/effect";
+import { Effect, Schema } from "effect";
+
+export default brick({
+  services: [filesService],
+  cors: { origin: ["https://app.example.com"], credentials: true },
+  reference: true,
+  openApiPath: "/spec.json",
+  endpoints: [
+    {
+      method: "GET",
+      path: "/p/:slug",
+      handler: ({ params, set, db }) =>
+        Effect.sync(() => {
+          set.headers["content-type"] = "text/html; charset=utf-8";
+          return `<h1>${params.slug}</h1>`;
+        }),
+    },
+  ],
+});
+
+filesService.action({
+  name: "upload",
+  input: Schema.Struct({
+    file: UploadedFile({ maxSize: 5_000_000, accept: ["image/*"] }),
+    albums: Schema.optional(UploadedFiles({ maxItems: 4 })),
+  }),
+  execute: ({ input }) => Effect.succeed(input.file.name),
+});
+```
+
+  </Tab>
+</Tabs>
+
+- **`cors`.** `true` allows the app's own origin, a string, list or predicate names the allowed origins (compared exactly, `"*"` is refused), and `{ origin, credentials }` adds `Access-Control-Allow-Credentials`. Preflights are answered before routing, and the headers are on every response, errors and plugin middleware answers included.
+- **Raw endpoints.** `brick({ endpoints })` and `app.endpoint(def)` mount a plain route. The handler gets `params`, `query`, `body`, `headers`, `request`, `set`, `db` (the database of `service`, or of the first service with one; a `database` handle passed in `brick({ endpoints })` works too), `logger`, `traceId` and `requestId`. It runs with the services of your layer. A failure becomes the same error JSON as an action's, and a failure with a 4xx `status` field becomes `HTTP_ERROR` with that status. `app.listEndpoints()` lists them, plugins' first, and OpenAPI describes them. A built-in route wins a route over an endpoint, and an endpoint wins it over an action, as in core.
+- **Uploads.** `UploadedFile` and `UploadedFiles` are Schemas for the multipart fields core's `t.File` and `t.Files` are. The wire is core's: `maxSize` and `accept` are checked, the body is refused with `PAYLOAD_TOO_LARGE` (413) by `Content-Length` before it is read, other form fields are read like a query string (numbers, lists), OpenAPI says `multipart/form-data` with `format: binary`, and core's typed client sends `FormData` when the input holds a `File`. A tool cannot take a file. The file fields must be top-level fields of a `Schema.Struct`.
+- **Docs pages.** `/docs` (Scalar), `/swagger` and the document move with `docsPath`, `swaggerPath` and `openApiPath`. `reference: true` adds a Scalar page at `/reference`, or `reference: { path, title, specUrl, documents }` for a page of your own and extra documents for the dashboard's APIs view. `documentation` is kept in `app.definition` for the dashboard.
+- **Logging and tracing raw routes.** `requestLoggingPlugin(options)` wraps a fetch handler of your own to log it as `brick` does (`requestLogging: { enabled, logger }` for `brick` itself), and `traceRoute(route, handler)` records a span for it.
+
+`defineAction(config)` defines an action outside a service: it runs with a bare `ctx` until `service.action(action)` gives it the service's database, context, identity and deps, and it belongs to one service. `getActionRoute(action, prefix)`, `actionOwners(action)`, `getActionAccess(action)`, `setActionAccess(action, info)` and `isWebhook(action)` read and describe actions, as in core. An action's `emits` lists the events it records, for the architecture and the dashboard. It documents, and checks nothing.
+
 ### Testing
 
-`createTestApp` comes from `@brickkit/effect/testing`. It takes `services`, `layer` and `prefix`, and returns `{ app, fetch, cleanup }`. There is no `client` and no function form: `createTestApp(() => ...)` cleaned a global registry, which does not exist now. Build the services at module level, and give each test its own layer with fakes.
+`createTestApp` comes from `@brickkit/effect/testing`. It takes `services`, `layer` and `prefix`, and returns `{ app, fetch, cleanup }`. There is no `client` and no function form: `createTestApp(() => ...)` cleaned the registry for you, and now you call `resetGlobalRegistry()` yourself, in `beforeEach`, when tests define the same service names again. Give each test its own layer with fakes.
 
 Call an action in-process with `Effect.runPromise(action.run(input).pipe(Effect.provide(layer)))`. Your tests can keep `createBrickClient` from `@brickkit/core/client` and pass it the test app's `fetch`.
 
@@ -1699,12 +1798,11 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **HTTP and app**
 
-- **No `cors` option.** Wrap `app.fetch` in your own handler, or answer in a plugin's `middleware`.
-- **No raw endpoints (`app.endpoint`, `endpoints`).** Use a plugin endpoint, as for MCP above, or route in your own `fetch` wrapper.
-- **No file uploads.** There is no `t.File()` counterpart, so a `multipart/form-data` input is not read.
-- **Fewer built-in routes.** No Swagger UI at `/swagger`, no `reference` or `documentation` options, and `openApiPath` and `docsPath` are fixed to `/openapi.json` and `/docs`.
-- **No global service registry**, so `services` is required.
-- **No `useService` or `useDeps`**, and no `ctx.caller`. Import and run the action, and read services from the layer.
+- **`useService` is untyped unless you name the actions** in its type argument, because there is no generated contract. A service with `deps` has no zero-argument `useDeps()` for listeners and schedules: call `useDeps(service)`.
+- **File fields** must be top-level fields of a `Schema.Struct`, optional or not: a form has no nesting.
+- **An unknown route** answers Brick's `NOT_FOUND` error JSON. Core answers Elysia's own `application/problem+json` 404 there.
+- **An action defined twice in one service throws**, also from the same file. Core replaces it, for a dev reload. A _service_ defined twice from the same file is replaced, as in core.
+- **`app.endpoint` after startup** is not checked against a socket's route, which `brick({ endpoints })` is.
 
 **Resources and CRUD**
 
@@ -1732,7 +1830,6 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 **Smaller differences**
 
 - **Webhook secrets** are strings or `Redacted`, not `SecretRef`s. Wrap the verifier to read a secret per delivery.
-- **No `emits`** on an action.
 - **No prepared-statement cache** for CRUD.
 
 If you hit a gap that is not on this list, it is a bug in this page. Tell us.

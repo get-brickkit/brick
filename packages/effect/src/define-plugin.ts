@@ -3,6 +3,7 @@ import { getTableName, type Table } from "drizzle-orm";
 import type { AnySchema } from "./action";
 import { actionMeta } from "./action-meta";
 import type { BaseContext } from "./context";
+import { freezeAsBuiltDeps } from "./deps";
 import { INTERNALS, type Internals } from "./plugin-app";
 import {
   addHostHooks,
@@ -469,7 +470,7 @@ function checkDeps(
     throw new Error(
       `${plugin} needs ${missing.map((key) => `deps.${key}`).join(", ")}; pass it when installing: ${camelName}(options, { deps: { ${missing.join(", ")} } })`,
     );
-  return Object.freeze(
+  return freezeAsBuiltDeps(
     Object.fromEntries(declared.map((key) => [key, provided[key]])),
   );
 }

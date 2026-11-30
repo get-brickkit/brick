@@ -22,7 +22,9 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
   - Use `effect/http` (HttpRouter, HttpServerRequest, HttpServerResponse) and serve it through `HttpRouter.toWebHandler`, so `app.fetch(request)` is a plain fetch handler. `app.listen(port)` uses `Bun.serve`, and `app.stop()` disposes everything.
   - No platform package.
 - **App.**
-  - `brick({ services, layer, prefix, title, version, docs, events, ... })` returns `{ fetch, handle, listen, stop, definition }`.
+  - `brick({ services, layer, prefix, title, version, docs, cors, endpoints, events, ... })` returns `{ fetch, handle, listen, stop, endpoint, listEndpoints, definition }`. Without `services` it serves the global registry, which `defineService` fills.
+  - A service's `deps` are plain values on `ctx.deps`. A file storage in them is scoped to the caller's tenant (`identity` returns it), and is the only file storage `/_brick/files` serves.
+  - File fields are Schemas (`UploadedFile`, `UploadedFiles`), read from `multipart/form-data` by the server.
   - `definition` matches core's `BrickApp.definition` shape, so the CLI and dashboard can read it.
   - One `ManagedRuntime` per app is built from `layer`, and it is released on `stop`.
 - **Database.**

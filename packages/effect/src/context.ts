@@ -37,12 +37,20 @@ export interface BaseContext {
   logger: Logger;
   traceId: string;
   requestId: string;
+  /** The name of the service that called this one through `useService(service, { from })`. It cannot be spoofed: a caller given by the call's own context is ignored. */
+  caller?: string;
   /** Set when the request came through the dashboard's `/app/*` proxy, signed by the dashboard: `user` is who `dashboard.auth.authorize` let in. */
   dashboard?: DashboardIdentity;
 }
 
-/** What a caller of `action.run` may carry into the call's `ctx`. */
-export type CallContext = Partial<BaseContext> & { user?: unknown };
+/**
+ * What a caller of `action.run` may carry into the call's `ctx`. `deps` replaces
+ * some of the service's own for this call, such as a fake in a test.
+ */
+export type CallContext = Partial<BaseContext> & {
+  user?: unknown;
+  deps?: Readonly<Record<string, unknown>>;
+};
 
 const DEFAULT_REQUEST = new Request("http://localhost");
 /** What `ctx.logger` is when the caller gives none. */
@@ -75,6 +83,7 @@ export function baseContext(fields: CallContext = {}): BaseContext {
     logger: fields.logger ?? defaultLogger,
     traceId: fields.traceId ?? newId("tr"),
     requestId: fields.requestId ?? newId("req"),
+    ...(fields.caller !== undefined && { caller: fields.caller }),
     ...(dashboard && { dashboard }),
   };
 }

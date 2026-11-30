@@ -34,6 +34,11 @@ const internalsOf = (value: unknown): Internals | undefined =>
     ? ((value as unknown as Record<symbol, Internals>)[INTERNALS] ?? undefined)
     : undefined;
 
+/** The deps a plugin was installed with. */
+export const pluginDepsOf = (
+  value: unknown,
+): Readonly<Record<string, unknown>> => internalsOf(value)?.deps ?? {};
+
 type Hook = (context: any) => Effect.Effect<unknown, unknown, any>;
 
 /** What a plugin's app part contributes to a running app. */
@@ -136,7 +141,13 @@ export function setupAppPlugins(
       });
     lifecycles.push({ start: run(own.start), stop: run(own.stop) });
   }
-  return { lifecycles, middleware, plugins: listed };
+  return {
+    lifecycles,
+    middleware,
+    plugins: listed,
+    /** The deps of every plugin installed in the app, for the file storages among them. */
+    deps: ordered.map((plugin) => internalsOf(plugin)!.deps),
+  };
 }
 
 /**
