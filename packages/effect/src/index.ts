@@ -60,3 +60,46 @@ export {
   type RequestLoggingOptions,
   brick,
 } from "./server";
+export { type EventRef, type EventRefs, defineEvents } from "./events/catalog";
+export { emitEvent } from "./events/emit";
+export {
+  type AppEvents,
+  type EventContext,
+  type EventRecorder,
+  type EventsDefinition,
+  type EventsHub,
+  type ScheduleControl,
+  Events,
+  stopAllEvents,
+} from "./events/hub";
+export type { OutboxCounts } from "./events/dispatcher";
+export { defineListener } from "./events/listener";
+export {
+  type OutboxRow,
+  type OutboxStatus,
+  type OutboxTable,
+  outboxTable,
+} from "./events/outbox";
+export { onTransactionCommit, runInTransaction } from "./events/transaction";
+export type {
+  DispatchOptions,
+  EventDelivery,
+  EventEnvelope,
+  EventListener,
+  EventsOptions,
+  ListenerFailure,
+  RetryDecision,
+} from "./events/types";
+export type { CronExpression } from "./schedules/cron";
+export {
+  type Schedule,
+  type ScheduleConfig,
+  type ScheduleRun,
+  defineSchedule,
+} from "./schedules/schedule";
+export type { ScheduleState } from "./schedules/scheduler";
+export {
+  type ScheduleRunRecord,
+  type ScheduleTable,
+  scheduleTable,
+} from "./schedules/table";

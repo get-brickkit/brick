@@ -1,0 +1,1173 @@
+import { describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import {
+  brick,
+  defineDatabase,
+  defineEvents,
+  defineListener,
+  defineService,
+  DuplicateNameError,
+  emitEvent,
+  Events,
+  onTransactionCommit,
+  outboxTable,
+  runInTransaction,
+  stopAllEvents,
+  type AnyDatabaseHandle,
+  type ErrorDefinitions,
+  type EventDelivery,
+  type EventsOptions,
+} from "../src";
+import { createEvents } from "../src/events/hub";
+import { disposeAfter, OUTBOX_DDL, sync, waitFor } from "./events-helpers";
+import { track } from "./helpers";
+
+const items = sqliteTable("items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  label: text("label").notNull(),
+});
+const outbox = outboxTable("sqlite");
+
+let serial = 0;
+
+const migrate = (database: AnyDatabaseHandle): Layer.Layer<never, any, never> =>
+  Layer.effectDiscard(
+    Effect.flatMap(database.Database, (db: any) =>
+      Effect.andThen(
+        db.run(
+          sql`create table if not exists items (id integer primary key autoincrement, label text not null)`,
+        ),
+        db.run(OUTBOX_DDL),
+      ),
+    ),
+  ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
+
+interface ListenerConfig {
+  name: string;
+  on: string | string[];
+  run: (delivery: EventDelivery) => Effect.Effect<void, unknown, any>;
+  maxAttempts?: number;
+  errors?: ErrorDefinitions;
+  retry?: (error: any) => "retry" | "dead";
+}
+
+/** An app's events over a database of their own, built the way `brick` builds them. */
+async function setup(
+  listeners: ListenerConfig[],
+  dispatch: object | false = {},
+  sqlite: string = ":memory:",
+) {
+  const database = defineDatabase({ tables: { items, outbox }, sqlite });
+  const service = defineService(`events_test_${++serial}`, { database });
+  const options: EventsOptions = {
+    listeners: listeners.map((config) => defineListener(config as any)),
+    dispatch: dispatch && { timer: false, maxBackoffMs: 5, ...dispatch },
+  };
+  const events = createEvents(options, [service]);
+  const runtime = disposeAfter(
+    ManagedRuntime.make(
+      events.layer.pipe(
+        Layer.provideMerge(Layer.merge(database.layer, migrate(database))),
+      ),
+    ),
+  );
+  const db = await runtime.runPromise(database.Database);
+  const hub = events.bind(runtime);
+  const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
+    runtime.runPromise(effect as Effect.Effect<A, E, never>);
+  const rows = (): Promise<any[]> => run(db.select().from(outbox));
+  const record = (
+    name = "item.create",
+    payload: unknown = { id: 1 },
+    context: { traceId?: string; source?: string } = {
+      traceId: "tr_9",
+      source: "s.i",
+    },
+  ) =>
+    run(
+      Events.use((events) =>
+        events.transaction(db, context, (_tx, rec) => rec(name, payload)),
+      ),
+    );
+  return { database, service, db, events, hub, runtime, run, rows, record };
+}
+
+/** Delivers until `done` holds: retries wait out their (short) backoff. */
+const settle = (
+  hub: { drain(): Promise<number> },
+  done: () => boolean | Promise<boolean>,
+) => waitFor(async () => (await hub.drain(), done()));
+
+const noop = () => Effect.void;
+
+describe("defineListener", () => {
+  const run = noop;
+  it("refuses a bad name, no event, and a bad attempt count", () => {
+    expect(() => defineListener({ name: "", on: "a", run })).toThrow(
+      "needs a name",
+    );
+    expect(() => defineListener({ name: "a:b", on: "a", run })).toThrow(
+      "must not contain ':'",
+    );
+    expect(() => defineListener({ name: "a", on: [], run })).toThrow(
+      "listens for nothing",
+    );
+    expect(() =>
+      defineListener({ name: "a", on: "a", run, maxAttempts: 0 }),
+    ).toThrow("maxAttempts");
+  });
+
+  it("accepts one name or a list", () => {
+    expect(defineListener({ name: "a", on: "x", run }).on).toEqual(["x"]);
+    expect(defineListener({ name: "a", on: ["x", "y.*"], run }).on).toEqual([
+      "x",
+      "y.*",
+    ]);
+  });
+
+  it("types the payload of a declared event, and decodes it", async () => {
+    const orders = defineEvents("orders", {
+      shipped: Schema.Struct({
+        id: Schema.String,
+        at: Schema.DateFromString,
+      }),
+    });
+    const heard: unknown[] = [];
+    const listener = defineListener({
+      name: "notify",
+      on: orders.shipped,
+      run: ({ payload }) => {
+        const typed: { id: string; at: Date } = payload;
+        return sync(() => heard.push(typed));
+      },
+    });
+    expect(listener.on).toEqual(["orders.shipped"]);
+    await Effect.runPromise(
+      listener.run({
+        id: "e",
+        name: "orders.shipped",
+        payload: { id: "o1", at: "2026-01-01T00:00:00.000Z" } as any,
+        occurredAt: new Date().toISOString(),
+        listener: "notify",
+        deliveryId: "e:notify",
+        attempt: 1,
+      }) as Effect.Effect<void>,
+    );
+    expect(heard).toEqual([{ id: "o1", at: new Date("2026-01-01T00:00:00Z") }]);
+  });
+});
+
+describe("EventsHub", () => {
+  it("refuses duplicate listener names", () => {
+    const listener = defineListener({ name: "same", on: "x", run: noop });
+    const create = () =>
+      brick({
+        services: [],
+        events: { listeners: [listener, listener] },
+        requestLogging: false,
+      });
+    expect(create).toThrow("Duplicate event listener 'same'");
+    expect(create).toThrow(DuplicateNameError);
+  });
+
+  it("warns when events are set but no database has an outbox", () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const plain = defineService(`events_test_${++serial}`, {
+      database: defineDatabase({ tables: { items }, sqlite: ":memory:" }),
+    });
+    createEvents(
+      { listeners: [defineListener({ name: "a", on: "x", run: noop })] },
+      [plain],
+    );
+    expect(warn.mock.calls[0]?.[0]).toContain(
+      "no service database has an outbox table",
+    );
+    warn.mockRestore();
+  });
+
+  it("describes itself as plain data that survives structured clone", async () => {
+    const { events, service } = await setup([
+      { name: "a", on: ["x", "y.*"], run: noop },
+    ]);
+    const described = events.describe();
+    expect(() => structuredClone(described)).not.toThrow();
+    expect(described).toEqual({
+      listeners: [{ name: "a", on: ["x", "y.*"], kind: "handler" }],
+      dispatch: true,
+      recorders: [service.name],
+    });
+  });
+});
+
+describe("recording events", () => {
+  it("commits the events with the write, one row per listener", async () => {
+    const { db, run, rows } = await setup([
+      { name: "mail", on: "item.create", run: noop },
+      { name: "audit", on: "item.*", run: noop },
+      { name: "all", on: "*", run: noop },
+      { name: "other", on: "order.create", run: noop },
+    ]);
+    await run(
+      Events.use((events) =>
+        events.transaction(
+          db,
+          { traceId: "tr_1", source: "svc.item" },
+          (tx, record) =>
+            Effect.gen(function* () {
+              yield* tx.insert(items).values({ label: "a" });
+              yield* record("item.create", { id: 1, row: { label: "a" } });
+            }),
+        ),
+      ),
+    );
+
+    expect(await run(db.select().from(items))).toHaveLength(1);
+    const recorded = await rows();
+    expect(recorded.map((row) => row.listener).sort()).toEqual([
+      "all",
+      "audit",
+      "mail",
+    ]);
+    const [first] = recorded;
+    expect(first).toMatchObject({
+      name: "item.create",
+      payload: { id: 1, row: { label: "a" } },
+      traceId: "tr_1",
+      source: "svc.item",
+      status: "pending",
+      attempts: 0,
+    });
+    expect(new Set(recorded.map((row) => row.eventId)).size).toBe(1);
+    expect(recorded.map((row) => row.id).sort()).toEqual([
+      `${first.eventId}:all`,
+      `${first.eventId}:audit`,
+      `${first.eventId}:mail`,
+    ]);
+  });
+
+  it("records nothing, and undoes the write, when the transaction fails", async () => {
+    const { db, run, rows } = await setup([
+      { name: "mail", on: "item.create", run: noop },
+    ]);
+    await expect(
+      run(
+        Events.use((events) =>
+          events.transaction(db, {}, (tx, record) =>
+            Effect.gen(function* () {
+              yield* tx.insert(items).values({ label: "a" });
+              yield* record("item.create", { id: 1 });
+              return yield* Effect.fail(new Error("boom"));
+            }),
+          ),
+        ),
+      ),
+    ).rejects.toThrow("boom");
+    expect(await run(db.select().from(items))).toHaveLength(0);
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it("records nothing for an event nobody listens for", async () => {
+    const { run, record, rows } = await setup([
+      { name: "mail", on: "item.create", run: noop },
+    ]);
+    expect(
+      await run(
+        Events.use((events) => Effect.succeed(events.wants("item.create"))),
+      ),
+    ).toBe(true);
+    expect(
+      await run(
+        Events.use((events) => Effect.succeed(events.wants("item.delete"))),
+      ),
+    ).toBe(false);
+    await record("item.delete", { id: 1 });
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it("lets transactions on one SQLite database take turns", async () => {
+    const { db, run, rows } = await setup([
+      { name: "mail", on: "item.create", run: noop },
+    ]);
+    await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        run(
+          Events.use((events) =>
+            events.transaction(db, {}, (tx, record) =>
+              Effect.gen(function* () {
+                yield* tx.insert(items).values({ label: `item ${index}` });
+                yield* Effect.sleep(1);
+                yield* record("item.create", { index });
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(await run(db.select().from(items))).toHaveLength(20);
+    expect(new Set((await rows()).map((row) => row.eventId)).size).toBe(20);
+  });
+});
+
+describe("delivering events", () => {
+  it("runs the listener with the delivery, then marks the row delivered", async () => {
+    const seen: EventDelivery[] = [];
+    const ctx = await setup([
+      { name: "mail", on: "item.create", run: (d) => sync(() => seen.push(d)) },
+    ]);
+    await ctx.record();
+    expect(await ctx.hub.drain()).toBe(1);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      name: "item.create",
+      payload: { id: 1 },
+      traceId: "tr_9",
+      source: "s.i",
+      listener: "mail",
+      attempt: 1,
+    });
+    expect(seen[0]!.deliveryId).toBe(`${seen[0]!.id}:mail`);
+    expect(Number.isNaN(Date.parse(seen[0]!.occurredAt))).toBe(false);
+    expect(await ctx.hub.counts()).toEqual({
+      pending: 0,
+      claimed: 0,
+      delivered: 1,
+      dead: 0,
+    });
+  });
+
+  it("gives a listener the services of the app's layer", async () => {
+    const seen: string[] = [];
+    const Greeter = Context.Service<{ hello: string }, { hello: string }>(
+      "test/Greeter",
+    );
+    const database = defineDatabase({
+      tables: { items, outbox },
+      sqlite: ":memory:",
+    });
+    const service = defineService(`events_test_${++serial}`, { database });
+    service.action({
+      name: "emit",
+      execute: ({ ctx }) => emitEvent(ctx, "x", {}),
+    });
+    const app = track(
+      brick({
+        services: [service],
+        layer: Layer.merge(
+          migrate(database),
+          Layer.succeed(Greeter, { hello: "hi" }),
+        ) as Layer.Layer<never, any, never>,
+        events: {
+          listeners: [
+            defineListener({
+              name: "greet",
+              on: "x",
+              run: () =>
+                Greeter.use(({ hello }) => sync(() => seen.push(hello))),
+            }),
+          ],
+          dispatch: { timer: false },
+        },
+        requestLogging: false,
+        docs: false,
+      }),
+    );
+    const response = await app.handle(
+      new Request("http://localhost/api/" + service.name + "/emit", {
+        method: "POST",
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await app.events!.drain()).toBe(1);
+    expect(seen).toEqual(["hi"]);
+  });
+
+  it("delivers each listener of an event independently", async () => {
+    const calls: string[] = [];
+    const ctx = await setup([
+      {
+        name: "good",
+        on: "item.create",
+        run: () => sync(() => calls.push("good")),
+      },
+      {
+        name: "bad",
+        on: "item.create",
+        run: () => Effect.fail(new Error("nope")),
+        maxAttempts: 2,
+      },
+    ]);
+    await ctx.record();
+    await ctx.hub.drain();
+    expect(calls).toEqual(["good"]);
+    await settle(ctx.hub, async () => (await ctx.hub.counts()).dead === 1);
+    expect(calls).toEqual(["good"]);
+    expect(await ctx.hub.counts()).toEqual({
+      pending: 0,
+      claimed: 0,
+      delivered: 1,
+      dead: 1,
+    });
+  });
+
+  it("counts a listener that dies as a failed delivery", async () => {
+    const ctx = await setup([
+      {
+        name: "crash",
+        on: "item.create",
+        run: () =>
+          Effect.sync(() => {
+            throw new Error("thrown");
+          }),
+        maxAttempts: 1,
+      },
+    ]);
+    await ctx.record();
+    await ctx.hub.drain();
+    expect(await ctx.rows()).toMatchObject([
+      { status: "dead", lastError: "thrown" },
+    ]);
+  });
+
+  it("retries a failing listener later, with the attempt counted", async () => {
+    const attempts: number[] = [];
+    const ctx = await setup([
+      {
+        name: "flaky",
+        on: "item.create",
+        run: (d) => {
+          attempts.push(d.attempt);
+          return d.attempt < 3
+            ? Effect.fail(new Error(`fail ${d.attempt}`))
+            : Effect.void;
+        },
+      },
+    ]);
+    await ctx.record();
+    await ctx.hub.drain();
+    expect(attempts).toEqual([1]);
+    expect(await ctx.hub.counts()).toEqual({
+      pending: 1,
+      claimed: 0,
+      delivered: 0,
+      dead: 0,
+    });
+    expect((await ctx.rows())[0].lastError).toBe("fail 1");
+    await settle(ctx.hub, () => attempts.length === 3);
+    expect(attempts).toEqual([1, 2, 3]);
+    expect(await ctx.hub.counts()).toEqual({
+      pending: 0,
+      claimed: 0,
+      delivered: 1,
+      dead: 0,
+    });
+  });
+
+  it("waits longer after each failure, up to maxBackoffMs", async () => {
+    const ctx = await setup(
+      [
+        {
+          name: "down",
+          on: "item.create",
+          run: () => Effect.fail(new Error("down")),
+        },
+      ],
+      { maxBackoffMs: 60_000 },
+    );
+    await ctx.record();
+    const delays: number[] = [];
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await ctx.run(ctx.db.update(outbox).set({ availableAt: new Date() }));
+      await ctx.hub.drain();
+      delays.push((await ctx.rows())[0].availableAt.getTime() - Date.now());
+    }
+    expect((await ctx.rows())[0].attempts).toBe(2);
+    expect(delays[0]).toBeGreaterThan(500);
+    expect(delays[1]).toBeGreaterThan(delays[0]!);
+    expect(delays[1]).toBeLessThanOrEqual(60_000);
+  });
+
+  it("parks a delivery as dead when its attempts run out, and retries it on request", async () => {
+    let fail = true;
+    const ctx = await setup(
+      [
+        {
+          name: "stubborn",
+          on: "item.create",
+          maxAttempts: 2,
+          run: () => (fail ? Effect.fail(new Error("still no")) : Effect.void),
+        },
+      ],
+      { maxBackoffMs: 1 },
+    );
+    await ctx.record();
+    await settle(ctx.hub, async () => (await ctx.hub.counts()).dead === 1);
+    expect(await ctx.hub.counts()).toEqual({
+      pending: 0,
+      claimed: 0,
+      delivered: 0,
+      dead: 1,
+    });
+    expect((await ctx.rows())[0]).toMatchObject({
+      status: "dead",
+      attempts: 2,
+      lastError: "still no",
+    });
+
+    fail = false;
+    expect(await ctx.hub.retryDead()).toBe(1);
+    await ctx.hub.drain();
+    expect(await ctx.hub.counts()).toEqual({
+      pending: 0,
+      claimed: 0,
+      delivered: 1,
+      dead: 0,
+    });
+    expect((await ctx.rows())[0].attempts).toBe(1);
+  });
+
+  it("parks a delivery whose listener is no longer registered", async () => {
+    const file = join(
+      mkdtempSync(join(tmpdir(), "brick-events-")),
+      "db.sqlite",
+    );
+    const ctx = await setup(
+      [{ name: "gone", on: "item.create", run: noop }],
+      {},
+      file,
+    );
+    await ctx.record();
+    const other = await setup([], { timer: false }, file);
+    await other.hub.drain();
+    expect((await ctx.rows())[0]).toMatchObject({ status: "dead" });
+    expect((await ctx.rows())[0].lastError).toContain(
+      "No listener named 'gone'",
+    );
+  });
+
+  it("takes over a claim that was never finished", async () => {
+    const calls: string[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: () => sync(() => calls.push("ran")),
+        },
+      ],
+      { claimTimeoutMs: 20 },
+    );
+    await ctx.record();
+    await ctx.run(
+      ctx.db
+        .update(outbox)
+        .set({ status: "claimed", claimedAt: new Date(Date.now() - 1000) }),
+    );
+    await ctx.hub.drain();
+    expect(calls).toEqual(["ran"]);
+    expect(await ctx.hub.counts()).toEqual({
+      pending: 0,
+      claimed: 0,
+      delivered: 1,
+      dead: 0,
+    });
+  });
+
+  it("does not take a claim that is still fresh", async () => {
+    const calls: string[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: () => sync(() => calls.push("ran")),
+        },
+      ],
+      { claimTimeoutMs: 60_000 },
+    );
+    await ctx.record();
+    await ctx.run(
+      ctx.db.update(outbox).set({ status: "claimed", claimedAt: new Date() }),
+    );
+    await ctx.hub.drain();
+    expect(calls).toEqual([]);
+  });
+
+  it("keeps no delivered rows when retention is zero", async () => {
+    const ctx = await setup([{ name: "mail", on: "item.create", run: noop }], {
+      retainDeliveredMs: 0,
+    });
+    await ctx.record();
+    await ctx.hub.drain();
+    expect(await ctx.rows()).toHaveLength(0);
+  });
+
+  it("delivers on its own after a commit once started", async () => {
+    const seen: string[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: (d) => sync(() => seen.push(d.name)),
+        },
+      ],
+      { timer: true, intervalMs: 5_000 },
+    );
+    await ctx.hub.start();
+    await ctx.record();
+    await waitFor(() => seen.length > 0);
+    expect(seen).toEqual(["item.create"]);
+  });
+
+  it("ignores a start while a stop waits for a delivery", async () => {
+    const seen: unknown[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: ({ payload }) => {
+            seen.push(payload);
+            return seen.length === 1 ? Effect.promise(() => gate) : Effect.void;
+          },
+        },
+      ],
+      { timer: true, intervalMs: 5 },
+    );
+    await ctx.hub.start();
+    await ctx.record("item.create", { id: 1 });
+    await waitFor(() => seen.length > 0);
+
+    const stopping = ctx.hub.stop();
+    // The startup of a process that is being stopped still starts the hub, and a
+    // commit does too. Neither may claim what the process will drop on exit.
+    await Bun.sleep(5);
+    void ctx.hub.start();
+    await ctx.record("item.create", { id: 2 });
+    // Nothing to wait for: the second event must stay undelivered.
+    await Bun.sleep(50);
+    release();
+    await stopping;
+
+    expect(seen).toEqual([{ id: 1 }]);
+    expect((await ctx.rows()).map((row) => row.status)).toEqual([
+      "delivered",
+      "pending",
+    ]);
+  });
+
+  it("only records when this process does not dispatch", async () => {
+    const seen: string[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: () => sync(() => seen.push("x")),
+        },
+      ],
+      false,
+    );
+    await ctx.hub.start();
+    await ctx.record("item.create", {});
+    // Nothing to wait for: no delivery may happen.
+    await Bun.sleep(30);
+    expect((await ctx.rows())[0].status).toBe("pending");
+    expect(seen).toEqual([]);
+  });
+
+  // Shared by name, so the CLI's copy of the package sees the app's hubs.
+  const started = (globalThis as Record<symbol, unknown>)[
+    Symbol.for("brickkit.events.started")
+  ] as Set<unknown>;
+
+  it("keeps the hubs that are started, in a set every copy of the package shares", async () => {
+    const before = started.size;
+    const ctx = await setup([{ name: "mail", on: "item.create", run: noop }]);
+    expect(started.size).toBe(before);
+    await ctx.hub.start();
+    expect(started.size).toBe(before + 1);
+    await ctx.hub.stop();
+    expect(started.size).toBe(before);
+    await ctx.hub.start();
+    expect(started.size).toBe(before + 1);
+
+    const recordOnly = await setup(
+      [{ name: "mail", on: "item.create", run: noop }],
+      false,
+    );
+    await recordOnly.hub.start();
+    expect(started.size).toBe(before + 1);
+  });
+
+  it("stops every started hub once its deliveries finish", async () => {
+    const seen: string[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: () =>
+            Effect.gen(function* () {
+              seen.push("started");
+              yield* Effect.promise(() => gate);
+              seen.push("finished");
+            }),
+        },
+      ],
+      { timer: true, intervalMs: 5 },
+    );
+    // The commit starts the hub, as an event emitted while an entry loads does.
+    await ctx.record();
+    await waitFor(() => seen.length > 0);
+
+    const stopping = stopAllEvents();
+    const finished = stopping.then(() => true);
+    // Nothing to wait for: the stop must still be waiting on the delivery.
+    await Bun.sleep(30);
+    expect(await Promise.race([finished, Promise.resolve(false)])).toBe(false);
+    release();
+    await stopping;
+    expect(seen).toEqual(["started", "finished"]);
+    expect((await ctx.rows())[0].status).toBe("delivered");
+  });
+
+  it("waits for every hub when one of them fails to stop, then reports the failure", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let running = false;
+    const slow = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: () =>
+            Effect.gen(function* () {
+              running = true;
+              yield* Effect.promise(() => gate);
+            }),
+        },
+      ],
+      { timer: true, intervalMs: 5 },
+    );
+    await slow.record();
+    await waitFor(() => running);
+    const failure = new Error("close failed");
+    const broken = { stop: () => Promise.reject(failure) };
+    started.add(broken);
+    let settled = false;
+    const stopping = stopAllEvents().then(
+      () => new Error("stopAllEvents did not fail"),
+      (error: unknown) => error,
+    );
+    void stopping.then(() => (settled = true));
+    try {
+      // Nothing to wait for: the failing hub is done, the slow one is still delivering.
+      await Bun.sleep(30);
+      expect(settled).toBe(false);
+    } finally {
+      release();
+      await stopping;
+      started.delete(broken);
+    }
+    expect(await stopping).toBe(failure);
+    expect((await slow.rows())[0].status).toBe("delivered");
+  });
+
+  it("starts again once its stop is done", async () => {
+    const seen: unknown[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: ({ payload }) => sync(() => seen.push(payload)),
+        },
+      ],
+      { timer: true, intervalMs: 5 },
+    );
+    await ctx.hub.start();
+    await Promise.all([ctx.hub.stop(), ctx.hub.stop()]);
+
+    await ctx.hub.start();
+    await ctx.record("item.create", { id: 1 });
+    await waitFor(() => seen.length > 0);
+    expect(seen).toEqual([{ id: 1 }]);
+  });
+
+  it("does not hold the process open while it polls", async () => {
+    const proc = Bun.spawn(
+      [
+        "bun",
+        "-e",
+        `import { Effect, Layer, ManagedRuntime } from "effect";
+         import { defineDatabase, defineService, outboxTable } from "./src";
+         import { createEvents } from "./src/events/hub";
+         import { sqliteTable, integer } from "drizzle-orm/sqlite-core";
+         const outbox = outboxTable("sqlite");
+         const items = sqliteTable("items", { id: integer("id").primaryKey() });
+         const database = defineDatabase({ tables: { items, outbox }, sqlite: ":memory:" });
+         const service = defineService("s", { database });
+         const events = createEvents({ listeners: [], dispatch: { intervalMs: 10 } }, [service]);
+         const runtime = ManagedRuntime.make(events.layer.pipe(Layer.provideMerge(database.layer)));
+         await events.bind(runtime).start();
+         console.log("started");`,
+      ],
+      { cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe" },
+    );
+    const exited = await Promise.race([
+      proc.exited,
+      Bun.sleep(5_000).then(() => "timeout" as const),
+    ]);
+    if (exited === "timeout") proc.kill();
+    expect(exited).toBe(0);
+  });
+});
+
+describe("brick({ events })", () => {
+  it("puts the events on the app and their description in the definition", async () => {
+    const database = defineDatabase({
+      tables: { items, outbox },
+      sqlite: ":memory:",
+    });
+    const service = defineService(`events_test_${++serial}`, { database });
+    const made = track(
+      brick({
+        services: [service],
+        layer: migrate(database),
+        events: {
+          listeners: [defineListener({ name: "a", on: "x.*", run: noop })],
+          dispatch: { timer: false },
+        },
+        requestLogging: false,
+      }),
+    );
+    expect(made.definition.events).toEqual({
+      listeners: [{ name: "a", on: ["x.*"], kind: "handler" }],
+      dispatch: true,
+      recorders: [service.name],
+    });
+    expect(await made.events!.drain()).toBe(0);
+  });
+
+  it("changes nothing when events are not set", () => {
+    const service = defineService(`events_test_${++serial}`, {
+      database: defineDatabase({
+        tables: { items, outbox },
+        sqlite: ":memory:",
+      }),
+    });
+    const app = track(
+      brick({ services: [service], requestLogging: false, docs: false }),
+    );
+    expect(app.events).toBeUndefined();
+    expect(app.definition.events).toBeUndefined();
+  });
+
+  it("does not open the database to stop an app that never used it", async () => {
+    const database = defineDatabase({
+      tables: { items, outbox },
+      sqlite: ":memory:",
+    });
+    const service = defineService(`events_test_${++serial}`, { database });
+    const app = brick({
+      services: [service],
+      events: { dispatch: { timer: false } },
+      requestLogging: false,
+    });
+    await app.stop();
+  });
+});
+
+describe("emitEvent", () => {
+  async function emitting(listener: (delivery: EventDelivery) => void) {
+    const made = await setup([
+      {
+        name: "heard",
+        on: "item.refunded",
+        run: (d) => sync(() => listener(d)),
+      },
+    ]);
+    const action = made.service.action({
+      name: "refund",
+      execute: ({ ctx }) =>
+        Effect.map(
+          emitEvent(ctx, "item.refunded", { id: 7 }, { source: "tests" }),
+          () => "ok",
+        ),
+    });
+    return { ...made, action };
+  }
+
+  it("records an event of your own, delivered with the payload and the trace", async () => {
+    const heard: EventDelivery[] = [];
+    const { action, hub, rows, run } = await emitting((d) => heard.push(d));
+
+    await run(action.run(undefined, { traceId: "tr_custom" }));
+    expect(await rows()).toHaveLength(1);
+    await hub.drain();
+
+    expect(heard).toHaveLength(1);
+    expect(heard[0]).toMatchObject({
+      name: "item.refunded",
+      payload: { id: 7 },
+      traceId: "tr_custom",
+      source: "tests",
+      listener: "heard",
+    });
+  });
+
+  it("checks the payload of a declared event against its schema", async () => {
+    const orders = defineEvents("orders", {
+      shipped: Schema.Struct({ id: Schema.String }),
+    });
+    const { service, db, run, rows } = await setup([
+      { name: "heard", on: "orders.shipped", run: noop },
+    ]);
+    await expect(
+      run(emitEvent({ db }, orders.shipped, { id: 1 as unknown as string })),
+    ).rejects.toThrow(
+      'Event "orders.shipped" payload does not match its schema',
+    );
+    const fine = service.action({
+      name: "fine",
+      execute: ({ ctx }) => emitEvent(ctx, orders.shipped, { id: "o1" }),
+    });
+    await run(fine.run());
+    expect(await rows()).toMatchObject([
+      { name: "orders.shipped", payload: { id: "o1" } },
+    ]);
+  });
+
+  it("records nothing when no listener wants the event", async () => {
+    const { service, rows, run } = await setup([
+      { name: "other", on: "x.y", run: noop },
+    ]);
+    const action = service.action({
+      name: "quiet",
+      execute: ({ ctx }) => emitEvent(ctx, "item.refunded", {}),
+    });
+    await run(action.run());
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it("commits with a transaction you hold, or not at all", async () => {
+    const { db, hub, run, rows } = await setup([
+      { name: "heard", on: "item.refunded", run: noop },
+    ]);
+    const ctx = { db, traceId: "tr_tx" };
+
+    await expect(
+      run(
+        runInTransaction(db, (tx) =>
+          Effect.gen(function* () {
+            yield* tx.insert(items).values({ label: "gone" });
+            yield* emitEvent(ctx, "item.refunded", { id: 1 });
+            return yield* Effect.fail(new Error("rolled back"));
+          }),
+        ),
+      ),
+    ).rejects.toThrow("rolled back");
+    expect(await rows()).toHaveLength(0);
+    expect(await run(db.select().from(items))).toHaveLength(0);
+
+    await run(
+      runInTransaction(db, (tx) =>
+        Effect.gen(function* () {
+          yield* tx.insert(items).values({ label: "kept" });
+          yield* emitEvent(ctx, "item.refunded", { id: 2 });
+        }),
+      ),
+    );
+    expect(await rows()).toHaveLength(1);
+    expect(await hub.drain()).toBe(1);
+  });
+
+  it("joins a transaction already open on the same handle", async () => {
+    const { db, run } = await setup([]);
+    const labels = async () =>
+      (await run(db.select().from(items))).map((r: any) => r.label);
+    const committed: string[] = [];
+    await run(
+      runInTransaction(db, (tx) =>
+        Effect.gen(function* () {
+          yield* tx.insert(items).values({ label: "outer" });
+          yield* runInTransaction(tx, (inner) =>
+            Effect.gen(function* () {
+              yield* inner.insert(items).values({ label: "inner" });
+              yield* onTransactionCommit(sync(() => committed.push("inner")));
+            }),
+          );
+          const failure = yield* Effect.flip(
+            runInTransaction(tx, (inner) =>
+              Effect.gen(function* () {
+                yield* inner.insert(items).values({ label: "undone" });
+                yield* onTransactionCommit(
+                  sync(() => committed.push("undone")),
+                );
+                return yield* Effect.fail(new Error("nested failure"));
+              }),
+            ),
+          );
+          expect((failure as Error).message).toBe("nested failure");
+          expect(committed).toEqual([]);
+        }),
+      ),
+    );
+    expect(await labels()).toEqual(["outer", "inner"]);
+    expect(committed).toEqual(["inner"]);
+
+    await expect(
+      run(
+        runInTransaction(db, (tx) =>
+          Effect.gen(function* () {
+            yield* runInTransaction(tx, (inner) =>
+              Effect.gen(function* () {
+                yield* inner.insert(items).values({ label: "gone" });
+                yield* onTransactionCommit(sync(() => committed.push("gone")));
+              }),
+            );
+            return yield* Effect.fail(new Error("outer failure"));
+          }),
+        ),
+      ),
+    ).rejects.toThrow("outer failure");
+    expect(await labels()).toEqual(["outer", "inner"]);
+    expect(committed).toEqual(["inner"]);
+    await run(onTransactionCommit(sync(() => committed.push("now"))));
+    expect(committed).toEqual(["inner", "now"]);
+  });
+
+  it("still makes separate callers take turns", async () => {
+    const { db, run } = await setup([]);
+    const order: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const first = run(
+      runInTransaction(db, () =>
+        Effect.gen(function* () {
+          order.push("first");
+          yield* Effect.promise(() => held);
+          order.push("first done");
+        }),
+      ),
+    );
+    const second = run(
+      runInTransaction(db, () => sync(() => order.push("second"))),
+    );
+    // Nothing to wait for: the second caller must not start yet.
+    await Bun.sleep(20);
+    expect(order).toEqual(["first"]);
+    release();
+    await Promise.all([first, second]);
+    expect(order).toEqual(["first", "first done", "second"]);
+  });
+
+  it("explains a context whose database has no outbox", async () => {
+    const { run } = await setup([]);
+    await expect(
+      run(emitEvent({ db: {} }, "item.refunded", {})),
+    ).rejects.toThrow("outbox table");
+    await expect(
+      Effect.runPromise(emitEvent({}, "item.refunded", {})),
+    ).rejects.toThrow("Cannot emit");
+  });
+});
+
+describe("typed listener errors", () => {
+  const errors = {
+    CARD_DECLINED: { status: 402, message: "Card declined" },
+  } satisfies ErrorDefinitions;
+
+  async function runWith(
+    run: (d: EventDelivery, helpers: any) => Effect.Effect<void, unknown>,
+    retry: (error: any) => "retry" | "dead",
+    maxAttempts = 3,
+  ) {
+    const seen: unknown[] = [];
+    const ctx = await setup([]);
+    const listener = defineListener({
+      name: "charge",
+      on: "item.create",
+      errors,
+      retry: (error: any) => (seen.push(error), retry(error)),
+      run: run as any,
+      maxAttempts,
+    });
+    const events = createEvents(
+      { listeners: [listener], dispatch: { timer: false, maxBackoffMs: 5 } },
+      [ctx.service],
+    );
+    const runtime = disposeAfter(
+      ManagedRuntime.make(
+        events.layer.pipe(
+          Layer.provideMerge(
+            Layer.merge(ctx.database.layer, migrate(ctx.database)),
+          ),
+        ),
+      ),
+    );
+    const hub = events.bind(runtime);
+    const db = await runtime.runPromise(ctx.database.Database);
+    await runtime.runPromise(
+      Events.use((events) =>
+        events.transaction(db, {}, (_tx, rec) => rec("item.create", { id: 1 })),
+      ),
+    );
+    await hub.drain();
+    return { hub, seen };
+  }
+
+  it("parks at once when retry says dead for a declared code", async () => {
+    const { hub, seen } = await runWith(
+      (_d, { error }) => error.CARD_DECLINED(undefined, { reason: "x" }),
+      (error) => (error.code === "CARD_DECLINED" ? "dead" : "retry"),
+    );
+    expect(seen).toEqual([
+      {
+        code: "CARD_DECLINED",
+        message: "Card declined",
+        details: { reason: "x" },
+      },
+    ]);
+    expect((await hub.counts()).dead).toBe(1);
+  });
+
+  it("retries as before when retry says retry, and for undeclared failures", async () => {
+    const { hub, seen } = await runWith(
+      () => Effect.fail(new Error("boom")),
+      () => "retry",
+    );
+    expect(seen[0]).toMatchObject({ code: "UNKNOWN", message: "boom" });
+    expect((await hub.counts()).pending).toBe(1);
+  });
+
+  it("retries, and logs, when retry itself throws", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { hub } = await runWith(
+        () => Effect.fail(new Error("boom")),
+        () => {
+          throw new Error("bad policy");
+        },
+      );
+      expect((await hub.counts()).pending).toBe(1);
+      const logged = log.mock.calls.find((call) =>
+        String(call[0]).includes("its retry() threw"),
+      );
+      expect(logged?.[1]).toMatchObject({ message: "bad policy" });
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
