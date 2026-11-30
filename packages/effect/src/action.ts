@@ -8,6 +8,10 @@ import {
   type ValidationIssue,
 } from "./errors";
 import { defaultLogger, type CallContext } from "./context";
+import type { DatabaseHandle } from "./db";
+import { auditStage, type AuditOptions } from "./audit";
+import { rateLimitStage, type RateLimits } from "./rate-limit";
+import { sensitiveStage, type Reveal } from "./sensitive";
 
 /** The HTTP methods an action can use. */
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -118,6 +122,12 @@ export interface AuthorizedActionConfig<
 export type AnyActionConfig = ActionConfigBase<any, any, any> & {
   readonly authorize?: (params: any) => Effect.Effect<boolean, any, any>;
   readonly execute: (params: any) => Effect.Effect<any, any, any>;
+  /** At most `max` calls per `windowMs`, per key. */
+  readonly rateLimit?: RateLimits | undefined;
+  /** Whether a call may see the output's `Sensitive` fields. */
+  readonly reveal?: Reveal<any> | undefined;
+  /** What the audit row says, or `false` for none. */
+  readonly audit?: false | AuditOptions | undefined;
 };
 
 /** How the input of a call arrived: as a JSON body or as a query string. In-process calls have neither. */
@@ -146,7 +156,7 @@ export interface Action<
   readonly name: string;
   readonly serviceName: string;
   readonly config: ActionConfigBase<TInput, TOutput, TErrors> &
-    Pick<AnyActionConfig, "authorize" | "execute">;
+    Pick<AnyActionConfig, "authorize" | "execute" | "rateLimit">;
   /**
    * Run the whole call in-process, as over HTTP: resolve the context, check the
    * input, authorize, execute, check the output. Fails with a `BrickError` or a
@@ -158,6 +168,16 @@ export interface Action<
   execute(
     params: ExecuteParams<TInput>,
   ): Effect.Effect<ResultOf<TOutput, A>, BrickError | ValidationError, R>;
+  /** Set on a webhook, for the server and OpenAPI. */
+  readonly webhook?: {
+    readonly maxBodyBytes: number;
+    readonly replay: false | { readonly ttlMs: number };
+  };
+  /** Set on a webhook: answers a delivery, given the request. The result may be a `Response`. */
+  readonly deliver?: (
+    request: Request,
+    ctx: CallContext,
+  ) => Effect.Effect<unknown, BrickError | ValidationError, R>;
 }
 
 /** Any action, whatever its schemas. */
@@ -232,6 +252,8 @@ export interface Call {
   readonly ctx: any;
   readonly error: ErrorHelpers<ErrorDefinitions>;
   readonly wire?: Wire | undefined;
+  /** The id of the delivery, in a webhook that remembers the events it has handled. */
+  readonly eventId?: string | undefined;
 }
 
 /** Continues a call with the next stage. */
@@ -247,14 +269,23 @@ export interface Stage {
 }
 
 /**
- * The stages of an action, outermost first: `input` → `authorize` → `output` →
- * `execute`. This is where the order of a call is decided. A later module adds
- * its stage here: rate limits between `input` and `authorize`, an audit between
- * `authorize` and `output`.
+ * The stages of an action, outermost first: `input` → `sensitive` →
+ * `rateLimit` → `authorize` → `audit` → `output` → `execute`. This is where
+ * the order of a call is decided, as in core. A stage a call has no use for
+ * is left out.
  */
-export function stagesOf(config: AnyActionConfig): readonly Stage[] {
+export function stagesOf(
+  config: AnyActionConfig,
+  host: ActionHost,
+): readonly Stage[] {
   const { name, input, output, authorize, execute, strict, checkInput } =
     config;
+  const sensitive = sensitiveStage(
+    config,
+    `Service '${host.name}' action '${name}'`,
+  );
+  const rateLimit = rateLimitStage(config, host);
+  const audit = auditStage(config, host);
   const decode = input && {
     value: Schema.decodeUnknownEffect(Schema.toType(input)),
     json: Schema.decodeUnknownEffect(Schema.toCodecJson(input)),
@@ -289,6 +320,8 @@ export function stagesOf(config: AnyActionConfig): readonly Stage[] {
           } satisfies Stage,
         ]
       : []),
+    ...(sensitive ? [sensitive] : []),
+    ...(rateLimit ? [rateLimit] : []),
     ...(authorize
       ? [
           {
@@ -302,6 +335,7 @@ export function stagesOf(config: AnyActionConfig): readonly Stage[] {
           } satisfies Stage,
         ]
       : []),
+    ...(audit ? [audit] : []),
     ...(check
       ? [
           {
@@ -333,6 +367,8 @@ export const runStages = (stages: readonly Stage[], call: Call) =>
 /** What an action needs of the service it was declared on. */
 export interface ActionHost {
   readonly name: string;
+  readonly hasIdentity: boolean;
+  readonly database: DatabaseHandle<any, any> | undefined;
   readonly resolveContext: (
     call?: CallContext,
   ) => Effect.Effect<unknown, unknown, any>;
@@ -342,7 +378,7 @@ export function createAction(
   host: ActionHost,
   config: AnyActionConfig,
 ): AnyAction {
-  const stages = stagesOf(config);
+  const stages = stagesOf(config, host);
   const error = errorHelpers(config.errors);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
     Effect.flatMap(host.resolveContext(callContext), (ctx) =>

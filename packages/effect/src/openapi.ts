@@ -97,6 +97,40 @@ export function generateOpenApiSpec({
       addError("UNAUTHORIZED", 401, "Authentication required");
       addError("FORBIDDEN", 403, "Access denied");
     }
+    const { webhook } = action;
+    if (webhook) {
+      addError("UNAUTHORIZED", 401, "Webhook verification failed");
+      addError(
+        "PAYLOAD_TOO_LARGE",
+        413,
+        `Body over ${webhook.maxBodyBytes} bytes`,
+      );
+      if (webhook.replay) {
+        addError(
+          "CONFLICT",
+          409,
+          "Another delivery of this event is being handled; retry later",
+        );
+        addError(
+          "SERVICE_UNAVAILABLE",
+          503,
+          "Webhook storage is unavailable; retry later",
+        );
+      }
+    }
+    if (action.config.rateLimit) {
+      addError(
+        "RATE_LIMITED",
+        429,
+        "Too many calls; retry after Retry-After seconds",
+      );
+      responses["429"].headers = {
+        "Retry-After": {
+          description: "Seconds until the window resets",
+          schema: { type: "integer", minimum: 1 },
+        },
+      };
+    }
     for (const [code, definition] of Object.entries(errors ?? {}) as [
       string,
       ErrorDefinition,
@@ -112,6 +146,7 @@ export function generateOpenApiSpec({
         action.config.description ??
         `Execute action '${action.name}' on service '${route.service}'`,
       tags: [...new Set([route.service, ...(action.config.tags ?? [])])],
+      ...(webhook && { "x-brick-webhook": true }),
       responses,
     };
     const root = input && toJson(input);
@@ -149,7 +184,12 @@ export function generateOpenApiSpec({
         : root;
       operation.requestBody = {
         required: true,
-        content: { "application/json": { schema: body } },
+        content: {
+          "application/json": { schema: body },
+          ...(webhook && {
+            "application/x-www-form-urlencoded": { schema: body },
+          }),
+        },
       };
     }
     if (parameters.length) operation.parameters = parameters;

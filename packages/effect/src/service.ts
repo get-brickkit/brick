@@ -11,6 +11,14 @@ import {
 import { baseContext, type BaseContext, type CallContext } from "./context";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { DuplicateNameError } from "./errors";
+import { auditTableOf, bindAuditTarget, type AuditOptions } from "./audit";
+import type { RateLimits } from "./rate-limit";
+import type { Reveal } from "./sensitive";
+import {
+  createWebhook,
+  type ReplayRequirement,
+  type WebhookConfig,
+} from "./webhook";
 
 type DbPart<TDb> = [TDb] extends [undefined] ? {} : { db: TDb };
 type DbRequirement<TDb> = [TDb] extends [undefined]
@@ -45,12 +53,31 @@ export interface ServiceOptions<TDb, TExtra, RC, TUser, RI> {
   ) => Effect.Effect<TUser, any, RI>;
 }
 
+type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
+
+/** The options of an action that sit beside what `ActionConfig` declares. */
+interface ActionFeatures<TInput, TOutput, TCtx> {
+  /** At most `max` calls per `windowMs`, per key, counted in the app's `KeyValueStorage`, which its layer must provide. A call over it fails with `RATE_LIMITED` (429). */
+  readonly rateLimit?: RateLimits<InputType<TInput>, TCtx>;
+  /** Whether a call may see the output's `Sensitive` fields: `true`, or a check per field. */
+  readonly reveal?: Reveal<InputType<TInput>, TCtx>;
+  /** What the audit row says of the call, or `false` for no row. */
+  readonly audit?:
+    | false
+    | AuditOptions<
+        InputType<TInput>,
+        TOutput extends AnySchema ? TOutput["Type"] : any
+      >;
+}
+
 /** A named group of actions that share a database, a context and an identity. */
 export interface Service<TName extends string, TCtx, TRequirement> {
   readonly name: TName;
   readonly database: DatabaseHandle<any, any> | undefined;
   /** Whether it has a `context` hook. */
   readonly hasContext: boolean;
+  /** Whether it has an `identity` hook. */
+  readonly hasIdentity: boolean;
   /**
    * Declare an action on the service. Its `input` and `output` come from the
    * schemas, its error codes from `errors`, and `ctx` from the service.
@@ -64,7 +91,17 @@ export interface Service<TName extends string, TCtx, TRequirement> {
     R = never,
     RA = never,
   >(
-    config: AuthorizedActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, RA>,
+    config: AuthorizedActionConfig<
+      TInput,
+      TOutput,
+      TErrors,
+      TCtx,
+      A,
+      E,
+      R,
+      RA
+    > &
+      ActionFeatures<TInput, TOutput, TCtx>,
   ): Action<TInput, TOutput, TErrors, A, R | RA | TRequirement>;
   action<
     TInput extends AnySchema | undefined = undefined,
@@ -74,8 +111,41 @@ export interface Service<TName extends string, TCtx, TRequirement> {
     E = never,
     R = never,
   >(
-    config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R>,
+    config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R> &
+      ActionFeatures<TInput, TOutput, TCtx>,
   ): Action<TInput, TOutput, TErrors, A, R | TRequirement>;
+  /**
+   * Declare a webhook: a route a provider calls. `verify` checks the raw body
+   * first and nothing else runs until it accepts; then the payload is checked
+   * against `input`, a delivery already handled is answered `{ duplicate: true }`,
+   * and `execute` runs. Unless `replay` is `false`, the app's `KeyValueStorage`
+   * remembers the event ids.
+   *
+   * @example
+   * export const push = hooks.webhook({
+   *   name: "push",
+   *   verify: hmacSignature({ secret, header: "x-hub-signature-256", prefix: "sha256=" }),
+   *   eventId: ({ headers }) => Effect.succeed(headers.get("x-delivery") ?? undefined),
+   *   input: Schema.Struct({ action: Schema.String }),
+   *   execute: ({ input }) => Effect.log(input.action),
+   * });
+   */
+  webhook<
+    TInput extends AnySchema,
+    const TErrors extends ErrorDefinitions = {},
+    A = never,
+    E = never,
+    R = never,
+    TReplay extends false | { readonly ttlMs?: number } | undefined = undefined,
+  >(
+    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, TReplay>,
+  ): Action<
+    TInput,
+    undefined,
+    TErrors,
+    A,
+    R | TRequirement | ReplayRequirement<TReplay>
+  >;
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
   /** Builds the `ctx` of a call: the request fields, `db`, what `context` adds, then `user`. A `ctx` this service built is returned as it is. */
@@ -123,6 +193,11 @@ export function defineService<
   const actions = new Map<string, AnyAction>();
   const resolved = new WeakSet<object>();
   const { database, context, identity } = options;
+  const auditTable = auditTableOf(database);
+  if (auditTable && !identity)
+    throw new Error(
+      `Service "${name}": its database holds an audit table, but the service declares no identity, so the log would not say who. Add identity: ({ request }) => Effect.succeed(user && { id: user.id }) to defineService("${name}", { ... }).`,
+    );
   const resolveContext = (call?: CallContext) =>
     call && resolved.has(call)
       ? Effect.succeed(call)
@@ -136,21 +211,28 @@ export function defineService<
           if (context) Object.assign(ctx, yield* context(ctx as any));
           if (identity) ctx.user = (yield* identity(ctx as any)) ?? null;
           resolved.add(ctx);
+          if (auditTable) bindAuditTarget(ctx, name, auditTable);
           return ctx;
         });
+  const register = (
+    config: { name: string },
+    create: (host: any, config: any) => AnyAction,
+  ) => {
+    if (actions.has(config.name))
+      throw new DuplicateNameError(
+        `Brick: duplicate action "${config.name}" in service "${name}"`,
+      );
+    const action = create(service, config);
+    actions.set(config.name, action);
+    return action;
+  };
   const service = {
     name,
     database,
     hasContext: context !== undefined,
-    action(config: any) {
-      if (actions.has(config.name))
-        throw new DuplicateNameError(
-          `Brick: duplicate action "${config.name}" in service "${name}"`,
-        );
-      const action = createAction(service, config);
-      actions.set(config.name, action);
-      return action;
-    },
+    hasIdentity: identity !== undefined,
+    action: (config: any) => register(config, createAction),
+    webhook: (config: any) => register(config, createWebhook),
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
     resolveContext,

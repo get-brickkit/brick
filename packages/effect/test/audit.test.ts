@@ -1,0 +1,605 @@
+import { Database } from "bun:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHmac } from "node:crypto";
+import { describe, expect, it, spyOn } from "bun:test";
+import { eq } from "drizzle-orm";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Schema } from "effect";
+import {
+  auditTable,
+  brick,
+  defineDatabase,
+  defineService,
+  hmacSignature,
+  recordAudit,
+  type AnyService,
+} from "../src";
+import { get, postJson, track } from "./helpers";
+
+const notes = sqliteTable("notes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  body: text("body").notNull(),
+  status: text("status").notNull().default("open"),
+});
+const auditLog = auditTable("sqlite");
+
+const AUDIT_DDL = `create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)`;
+const NOTES_DDL = `create table notes (id integer primary key autoincrement, body text not null, status text not null default 'open')`;
+
+type Session = { id: string; label: string; tenant: string };
+
+function fixture(options: { table?: boolean; identity?: boolean } = {}) {
+  const { table = true, identity = true } = options;
+  const file = join(mkdtempSync(join(tmpdir(), "audit-")), "db.sqlite");
+  const sqlite = new Database(file);
+  sqlite.run(NOTES_DDL);
+  if (table) sqlite.run(AUDIT_DDL);
+  const database = defineDatabase({
+    tables: table ? { notes, auditLog } : { notes },
+    sqlite: file,
+  });
+  const service = defineService("notes", {
+    database,
+    ...(identity && {
+      identity: ({ request }: { request: Request }) => {
+        const id = request.headers.get("x-session");
+        return Effect.succeed(
+          id
+            ? ({ id, label: `${id}@example.com`, tenant: "acme" } as Session)
+            : null,
+        );
+      },
+    }),
+  });
+  const rows = (): any[] =>
+    new Database(file)
+      .query("select * from brick_audit order by seq")
+      .all()
+      .map((row: any) => ({
+        ...row,
+        meta: row.meta === null ? null : JSON.parse(row.meta),
+      }));
+  const status = () =>
+    (
+      sqlite.query("select status from notes").get() as
+        | { status: string }
+        | undefined
+    )?.status;
+  sqlite.run("insert into notes (body) values ('old')");
+  return { database, service, rows, status, sqlite };
+}
+
+const as = (session?: string) => ({
+  request: new Request("http://localhost", {
+    headers: session ? { "x-session": session } : {},
+  }),
+});
+const serve = (...services: AnyService[]) =>
+  track(brick({ services, requestLogging: false, docs: false }));
+const run = <A, E>(
+  made: ReturnType<typeof fixture>,
+  effect: Effect.Effect<A, E, any>,
+) =>
+  Effect.runPromise(
+    effect.pipe(Effect.provide(made.database.layer)) as Effect.Effect<A, E>,
+  );
+
+function withRename(options: Parameters<typeof fixture>[0] = {}) {
+  const made = fixture(options);
+  const rename = made.service.action({
+    name: "rename",
+    input: Schema.Struct({ id: Schema.Number, body: Schema.String }),
+    output: Schema.Struct({ id: Schema.Number, body: Schema.String }),
+    audit: { resource: "note", record: ({ input }) => input.id },
+    execute: ({ input, ctx }) =>
+      Effect.gen(function* () {
+        yield* ctx.db
+          .update(notes)
+          .set({ body: input.body })
+          .where(eq(notes.id, input.id));
+        return { id: input.id, body: input.body };
+      }),
+  });
+  return { ...made, rename };
+}
+
+describe("a plain action is recorded", () => {
+  it("over HTTP: who, what, which record, and the ids to find the request", async () => {
+    const { service, rows } = withRename();
+    const response = await postJson(
+      serve(service),
+      "/api/notes/rename",
+      { id: 1, body: "new" },
+      { "x-session": "u1", "x-trace-id": "tr_abc", "x-request-id": "req_abc" },
+    );
+    expect(response.status).toBe(200);
+    expect(rows()).toEqual([
+      {
+        seq: 1,
+        id: expect.any(String),
+        at: expect.any(Number),
+        service: "notes",
+        action: "rename",
+        resource: "note",
+        record_id: "1",
+        actor_id: "u1",
+        actor_label: "u1@example.com",
+        tenant: "acme",
+        trace_id: "tr_abc",
+        request_id: "req_abc",
+        meta: null,
+      },
+    ]);
+  });
+
+  it("in process, as over HTTP", async () => {
+    const made = withRename();
+    await run(made, made.rename.run({ id: 1, body: "x" }, as("u2")));
+    expect(made.rows()).toEqual([
+      expect.objectContaining({
+        action: "rename",
+        record_id: "1",
+        actor_id: "u2",
+      }),
+    ]);
+  });
+
+  it("has no resource or record unless the action says, and stores a record id that is not a string or number as JSON", async () => {
+    const made = fixture();
+    const ping = made.service.action({
+      name: "ping",
+      execute: () => Effect.succeed("pong"),
+    });
+    const keyed = made.service.action({
+      name: "keyed",
+      audit: { record: () => ({ a: 1 }) },
+      execute: () => Effect.succeed("ok"),
+    });
+    await run(made, ping.run(undefined, as("u1")));
+    await run(made, keyed.run(undefined, as("u1")));
+    expect(made.rows().map((row) => [row.resource, row.record_id])).toEqual([
+      [null, null],
+      [null, '{"a":1}'],
+    ]);
+  });
+
+  it("is not recorded when the action reads: GET, or audit: false", async () => {
+    const made = fixture();
+    const read = made.service.action({
+      name: "read",
+      method: "GET",
+      execute: () => Effect.succeed("r"),
+    });
+    const quiet = made.service.action({
+      name: "quiet",
+      audit: false,
+      execute: () => Effect.succeed("q"),
+    });
+    await run(made, read.run(undefined, as("u1")));
+    await run(made, quiet.run(undefined, as("u1")));
+    expect(made.rows()).toEqual([]);
+  });
+
+  it("records every method but GET", async () => {
+    const made = fixture();
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"] as const)
+      made.service.action({
+        name: method.toLowerCase(),
+        method,
+        execute: () => Effect.succeed(method),
+      });
+    const app = serve(made.service);
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"])
+      await app.handle(
+        new Request(`http://localhost/api/notes/${method.toLowerCase()}`, {
+          method,
+          headers: { "x-session": "u1" },
+        }),
+      );
+    expect(made.rows().map((row) => row.action)).toEqual([
+      "post",
+      "put",
+      "patch",
+      "delete",
+    ]);
+  });
+
+  it("records nothing for an action that fails, is refused or is invalid", async () => {
+    const made = fixture();
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      made.service.action({
+        name: "boom",
+        execute: () => Effect.die(new Error("boom")),
+      });
+      made.service.action({
+        name: "refused",
+        authorize: () => Effect.succeed(false),
+        execute: () => Effect.succeed(1),
+      });
+      made.service.action({
+        name: "invalid",
+        input: Schema.Struct({ n: Schema.Number }),
+        execute: () => Effect.succeed(1),
+      });
+      made.service.action({
+        name: "badOutput",
+        output: Schema.Struct({ n: Schema.Number }),
+        execute: () => Effect.succeed({ n: "x" as unknown as number }),
+      });
+      const app = serve(made.service);
+      const headers = { "x-session": "u1" };
+      expect((await postJson(app, "/api/notes/boom", {}, headers)).status).toBe(
+        500,
+      );
+      expect(
+        (await postJson(app, "/api/notes/refused", {}, headers)).status,
+      ).toBe(403);
+      expect(
+        (await postJson(app, "/api/notes/invalid", { n: "x" }, headers)).status,
+      ).toBe(400);
+      expect(
+        (await postJson(app, "/api/notes/bad-output", {}, headers)).status,
+      ).toBe(500);
+      expect(made.rows()).toEqual([]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("keeps the result and logs the complete row when the audit insert fails", async () => {
+    const made = fixture();
+    made.sqlite.run("drop table brick_audit");
+    const action = made.service.action({
+      name: "act",
+      input: Schema.Struct({ secret: Schema.String }),
+      output: Schema.Struct({ ok: Schema.Boolean }),
+      audit: { resource: "note", record: () => 7 },
+      execute: () => Effect.succeed({ ok: true }),
+    });
+    const errors: unknown[][] = [];
+    const logger = {
+      info() {},
+      warn() {},
+      debug() {},
+      error: (...args: unknown[]) => errors.push(args),
+    };
+    const result = await run(
+      made,
+      action.run({ secret: "do-not-log" }, { ...as("u1"), logger }),
+    );
+    expect(result).toEqual({ ok: true });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]![0]).toBe(
+      "audit: 'act' ran but its audit row was not written",
+    );
+    expect(errors[0]![1]).toMatchObject({
+      action: "act",
+      resource: "note",
+      recordId: "7",
+      actorId: "u1",
+    });
+    expect(JSON.stringify(errors[0]![1])).not.toContain("do-not-log");
+  });
+
+  it("logs the rest of the row, and keeps the result, when the record function throws", async () => {
+    const made = fixture();
+    const action = made.service.action({
+      name: "act",
+      audit: {
+        record: () => {
+          throw new Error("record failed");
+        },
+      },
+      execute: () => Effect.succeed("done"),
+    });
+    const errors: unknown[][] = [];
+    const logger = {
+      info() {},
+      warn() {},
+      debug() {},
+      error: (...args: unknown[]) => errors.push(args),
+    };
+    expect(
+      await run(made, action.run(undefined, { ...as("u1"), logger })),
+    ).toBe("done");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]![1]).toMatchObject({ action: "act", actorId: "u1" });
+    expect(made.rows()).toEqual([]);
+  });
+
+  it("records anonymous calls with null actor, label and tenant", async () => {
+    const made = fixture();
+    const act = made.service.action({
+      name: "act",
+      execute: () => Effect.succeed(1),
+    });
+    await run(made, act.run(undefined, as()));
+    expect(made.rows()).toEqual([
+      expect.objectContaining({
+        actor_id: null,
+        actor_label: null,
+        tenant: null,
+      }),
+    ]);
+  });
+
+  it("fails the call, before it runs, when identity is not an actor", async () => {
+    const made = fixture();
+    let ran = false;
+    const bad = defineService("bad", {
+      database: made.database,
+      identity: () => Effect.succeed({ id: 7 } as never),
+    });
+    const act = bad.action({
+      name: "act",
+      execute: () =>
+        Effect.sync(() => {
+          ran = true;
+        }),
+    });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failure = await run(made, Effect.flip(act.run()));
+      expect(failure).toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+      expect(ran).toBe(false);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("gives each nested call its own row, with one trace id", async () => {
+    const made = fixture();
+    const inner = made.service.action({
+      name: "inner",
+      execute: () => Effect.succeed("in"),
+    });
+    const outer = made.service.action({
+      name: "outer",
+      execute: ({ ctx }) => inner.run(undefined, ctx),
+    });
+    await run(made, outer.run(undefined, as("u1")));
+    const rows = made.rows();
+    expect(rows.map((row) => row.action)).toEqual(["inner", "outer"]);
+    expect(new Set(rows.map((row) => row.trace_id)).size).toBe(1);
+  });
+
+  it("copies no input or output into the row", async () => {
+    const made = withRename();
+    await run(made, made.rename.run({ id: 1, body: "private-body" }, as("u1")));
+    expect(JSON.stringify(made.rows())).not.toContain("private-body");
+  });
+});
+
+describe("recordAudit", () => {
+  const refund = (made: ReturnType<typeof fixture>, withTx = true) =>
+    made.service.action({
+      name: "refund",
+      input: Schema.Struct({ id: Schema.Number }),
+      execute: ({ input, ctx }) =>
+        ctx.db.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx
+              .update(notes)
+              .set({ status: "refunded" })
+              .where(eq(notes.id, input.id));
+            yield* recordAudit(
+              ctx,
+              {
+                resource: "note",
+                recordId: input.id,
+                meta: { reason: "late" },
+              },
+              withTx ? { tx } : undefined,
+            );
+            return "ok";
+          }),
+        ),
+    });
+
+  it("with tx is the call's record, and the automatic row is not written", async () => {
+    const made = fixture();
+    await run(made, refund(made).run({ id: 1 }, as("u1")));
+    expect(made.rows()).toEqual([
+      expect.objectContaining({
+        action: "refund",
+        resource: "note",
+        record_id: "1",
+        actor_id: "u1",
+        meta: { reason: "late" },
+      }),
+    ]);
+    expect(made.status()).toBe("refunded");
+  });
+
+  it("with tx rolls back with the transaction, and leaves the automatic row to Brick", async () => {
+    const made = fixture();
+    const act = made.service.action({
+      name: "refund",
+      execute: ({ ctx }) =>
+        Effect.gen(function* () {
+          yield* ctx.db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* recordAudit(
+                  ctx,
+                  { recordId: 1, meta: { forged: true } },
+                  { tx },
+                );
+                return yield* Effect.fail("rolled back");
+              }),
+            )
+            .pipe(Effect.ignore);
+          return "done";
+        }),
+    });
+    await run(made, act.run(undefined, as("u1")));
+    expect(made.rows()).toEqual([
+      expect.objectContaining({ action: "refund", meta: null, actor_id: "u1" }),
+    ]);
+  });
+
+  it("without tx writes at once, and the automatic row is written too", async () => {
+    const made = fixture();
+    await run(made, refund(made, false).run({ id: 1 }, as("u1")));
+    expect(made.rows().map((row) => row.meta)).toEqual([
+      { reason: "late" },
+      null,
+    ]);
+  });
+
+  it("needs an action name where no recorded action is running, and a service with an audit table", async () => {
+    const made = fixture();
+    const read = made.service.action({
+      name: "read",
+      method: "GET",
+      execute: ({ ctx }) =>
+        recordAudit(ctx, { recordId: 1 }).pipe(Effect.as("x")),
+    });
+    const named = made.service.action({
+      name: "named",
+      method: "GET",
+      execute: ({ ctx }) =>
+        recordAudit(ctx, { action: "export", recordId: 1 }).pipe(
+          Effect.as("x"),
+        ),
+    });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(
+        await run(made, Effect.flip(read.run(undefined, as("u1")))),
+      ).toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+      await run(made, named.run(undefined, as("u1")));
+    } finally {
+      log.mockRestore();
+    }
+    expect(made.rows().map((row) => row.action)).toEqual(["export"]);
+
+    const plain = fixture({ table: false, identity: false });
+    const act = plain.service.action({
+      name: "act",
+      execute: ({ ctx }) =>
+        recordAudit(ctx, { action: "x" }).pipe(Effect.as(1)),
+    });
+    const log2 = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await run(plain, Effect.flip(act.run()))).toMatchObject({
+        code: "INTERNAL_SERVER_ERROR",
+      });
+    } finally {
+      log2.mockRestore();
+    }
+  });
+
+  it("cannot take the outer action's name in a nested action that is not recorded", async () => {
+    const made = fixture();
+    const inner = made.service.action({
+      name: "inner",
+      method: "GET",
+      execute: ({ ctx }) =>
+        recordAudit(ctx, { recordId: 1 }).pipe(Effect.as("x")),
+    });
+    const outer = made.service.action({
+      name: "outer",
+      execute: ({ ctx }) =>
+        Effect.flip(inner.run(undefined, ctx)).pipe(Effect.as("ok")),
+    });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await run(made, outer.run(undefined, as("u1")));
+    } finally {
+      log.mockRestore();
+    }
+    expect(made.rows().map((row) => row.action)).toEqual(["outer"]);
+  });
+});
+
+describe("when a service records, and what it costs", () => {
+  it("fails at build, naming the service, when it has an audit table and no identity", () => {
+    expect(() => fixture({ identity: false })).toThrow(
+      'Service "notes": its database holds an audit table, but the service declares no identity',
+    );
+  });
+
+  it("records nothing, and needs no identity, in a service without the table", async () => {
+    const made = fixture({ table: false, identity: false });
+    const act = made.service.action({
+      name: "act",
+      execute: () => Effect.succeed("ok"),
+    });
+    expect(await run(made, act.run())).toBe("ok");
+  });
+
+  it("has the columns of core's table", () => {
+    expect(Object.keys(auditLog).sort()).toEqual(
+      [
+        "seq",
+        "id",
+        "at",
+        "service",
+        "action",
+        "resource",
+        "recordId",
+        "actorId",
+        "actorLabel",
+        "tenant",
+        "traceId",
+        "requestId",
+        "meta",
+      ].sort(),
+    );
+  });
+});
+
+describe("webhooks", () => {
+  it("records a handled delivery, and no row for a refused or failed one", async () => {
+    const made = fixture();
+    const hooks = defineService("hooks", {
+      database: made.database,
+      identity: () => Effect.succeed(null),
+    });
+    let fail = false;
+    hooks.webhook({
+      name: "billing",
+      verify: hmacSignature({ secret: "test-only", header: "x-signature" }),
+      replay: false,
+      input: Schema.Struct({ id: Schema.String }),
+      audit: { resource: "invoice", record: ({ input }) => input.id },
+      execute: () =>
+        fail ? Effect.die(new Error("handler failed")) : Effect.void,
+    });
+    const app = serve(hooks);
+    const deliver = (body: string, signature: string) =>
+      app.handle(
+        new Request("http://localhost/api/hooks/billing", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-signature": signature,
+          },
+          body,
+        }),
+      );
+    const sign = (body: string) =>
+      createHmac("sha256", "test-only").update(body).digest("hex");
+    const body = JSON.stringify({ id: "in_1" });
+    expect((await deliver(body, sign(body))).status).toBe(200);
+    expect((await deliver(body, "forged")).status).toBe(401);
+    fail = true;
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await deliver(body, sign(body))).status).toBe(500);
+    } finally {
+      error.mockRestore();
+    }
+    expect(
+      made
+        .rows()
+        .map((row) => [row.action, row.resource, row.record_id, row.actor_id]),
+    ).toEqual([["billing", "invoice", "in_1", null]]);
+  });
+});
+
+void get;
