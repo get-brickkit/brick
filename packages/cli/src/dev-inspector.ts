@@ -3,7 +3,9 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BrickApp, ScheduleControl } from "@brickkit/core";
+import { Effect } from "effect";
 import type { CreateFetchHandler } from "../../workflow-inspector/server/handler";
+import { attempt, detach } from "./lifecycle";
 import { isEffectApp } from "./app-guard";
 import {
   INSPECTOR_READ_ONLY_HEADER,
@@ -108,6 +110,59 @@ export async function startInspector(
   app: BrickApp,
   directory = INSPECTOR_DIRECTORY,
 ): Promise<Inspector | undefined> {
+  return (await detach(inspector(app, directory))).value;
+}
+
+/** `startInspector`, serving until the scope closes. */
+export const inspector = (app: BrickApp, directory = INSPECTOR_DIRECTORY) =>
+  Effect.gen(function* () {
+    const prepared = yield* attempt(() => prepareInspector(app, directory));
+    if (!prepared) return undefined;
+    const { effect, schedules, workflows, names } = prepared;
+    const token = randomBytes(16).toString("hex");
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          // The UI streams a run's output and holds the connection open.
+          idleTimeout: 0,
+          fetch: (request) => {
+            if (request.headers.get(INSPECTOR_TOKEN_HEADER) !== token)
+              return new Response("Forbidden", { status: 403 });
+            const { pathname } = new URL(request.url);
+            const readOnly = request.headers.has(INSPECTOR_READ_ONLY_HEADER);
+            if (schedules && pathname.startsWith(ROUTES.schedules.path))
+              return schedulesRoute(
+                schedules,
+                names,
+                request,
+                pathname,
+                readOnly,
+              );
+            if (!workflows) return new Response("Not found", { status: 404 });
+            return (
+              browserAsset(request, workflows.client) ??
+              workflows.page(request, {
+                readOnly: readOnly || effect,
+                refusal: effect ? EFFECT_READ_ONLY : READ_ONLY,
+              })
+            );
+          },
+        }),
+      ),
+      (server) => Effect.sync(() => void server.stop(true)),
+    );
+    const started: Inspector = {
+      port: server.port!,
+      workflows: Boolean(workflows),
+      token,
+      stop: () => void server.stop(true),
+    };
+    return started;
+  });
+
+async function prepareInspector(app: BrickApp, directory: string) {
   // An Effect app's runs are read from its engine's state; core's from its world.
   const effect = isEffectApp(app);
   const world = effect
@@ -128,35 +183,7 @@ export async function startInspector(
       ? app.events!.describe().schedules?.map((schedule) => schedule.name)
       : [],
   );
-  const token = randomBytes(16).toString("hex");
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    // The UI streams a run's output and holds the connection open.
-    idleTimeout: 0,
-    fetch: (request) => {
-      if (request.headers.get(INSPECTOR_TOKEN_HEADER) !== token)
-        return new Response("Forbidden", { status: 403 });
-      const { pathname } = new URL(request.url);
-      const readOnly = request.headers.has(INSPECTOR_READ_ONLY_HEADER);
-      if (schedules && pathname.startsWith(ROUTES.schedules.path))
-        return schedulesRoute(schedules, names, request, pathname, readOnly);
-      if (!workflows) return new Response("Not found", { status: 404 });
-      return (
-        browserAsset(request, workflows.client) ??
-        workflows.page(request, {
-          readOnly: readOnly || effect,
-          refusal: effect ? EFFECT_READ_ONLY : READ_ONLY,
-        })
-      );
-    },
-  });
-  return {
-    port: server.port!,
-    workflows: Boolean(workflows),
-    token,
-    stop: () => void server.stop(true),
-  };
+  return { effect, schedules, workflows, names };
 }
 
 async function workflowsPage(world: object, directory: string) {

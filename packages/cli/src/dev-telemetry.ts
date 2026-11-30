@@ -16,6 +16,7 @@ import {
   type SpanProcessor,
 } from "@opentelemetry/sdk-trace";
 import { GLOBAL_SYMBOL } from "@brickkit/core";
+import { Effect } from "effect";
 import type {
   SerializedError,
   TelemetryRecord,
@@ -77,6 +78,36 @@ export function installTracing(
   return registered;
 }
 
+/** Undo `installTracing`: logs print again, and the next one can register its provider. */
+function uninstallTracing(): void {
+  const globals = globalThis as Record<symbol, unknown>;
+  globals[LOG_CAPTURE] = undefined;
+  const restore = (console as unknown as Record<symbol, unknown>)[
+    CONSOLE_CAPTURED
+  ];
+  if (typeof restore === "function") restore();
+  const listeners = globals[EFFECT_SPAN_LISTENERS] as
+    | Set<(records: TelemetryRecord[]) => void>
+    | undefined;
+  if (effectListener) listeners?.delete(effectListener);
+  effectListener = undefined;
+  trace.disable();
+  context.disable();
+  propagation.disable();
+}
+
+/**
+ * `installTracing` for as long as the scope is open: the spans go to
+ * `onRecords`, and the log capture, the console and the tracer provider are
+ * put back when it closes. Yields false when another tracer provider was
+ * there first.
+ */
+export const tracing = (onRecords: (records: TelemetryRecord[]) => void) =>
+  Effect.acquireRelease(
+    Effect.sync(() => installTracing(onRecords)),
+    (registered) => (registered ? Effect.sync(uninstallTracing) : Effect.void),
+  );
+
 /** The listener the last `installTracing` gave @brickkit/effect, replaced by the next. */
 let effectListener: ((records: TelemetryRecord[]) => void) | undefined;
 
@@ -133,15 +164,13 @@ export function captureConsole(): Restore {
 }
 
 /**
- * Install tracing in the dev worker, so spans from apps built with
+ * Tracing in the dev worker, so spans from apps built with
  * `brick({ telemetry: true })` reach the supervisor and join callers' traces.
- * Call before the app entry is imported.
+ * Acquire it before the app entry is imported.
  */
-export function installWorkerTelemetry(): void {
-  installTracing((records) => {
-    void sendToSupervisor({ type: "brick:telemetry", records });
-  });
-}
+export const workerTelemetry = tracing((records) => {
+  void sendToSupervisor({ type: "brick:telemetry", records });
+});
 
 export function reportWorkerError(
   phase: WorkerErrorPhase,
