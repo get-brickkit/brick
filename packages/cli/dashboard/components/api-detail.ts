@@ -5,6 +5,7 @@
  */
 import type { Html } from "@effect/ui/html";
 import type { ApiMethod } from "../api-operations";
+import { Markdown } from "../markdown";
 import { Badge, Empty } from "../ui";
 import { exampleText } from "./api-samples";
 import {
@@ -99,9 +100,9 @@ export const SchemaRows = <M>(h: Html.H<M>, root: SchemaNode) =>
             ),
           node.description === undefined
             ? null
-            : h.p
-                .class("text-xs whitespace-pre-wrap text-muted-foreground")
-                .children(node.description),
+            : h.div
+                .class("text-xs text-muted-foreground")
+                .children(Markdown(h, node.description)),
           facts(node).length === 0
             ? null
             : h.p
@@ -138,9 +139,9 @@ export const OperationHeader = <M>(h: Html.H<M>, operation: OperationDetail) =>
       operation.description === undefined ||
         operation.description === operation.title
         ? null
-        : h.p
-            .class("text-sm whitespace-pre-wrap text-muted-foreground")
-            .children(operation.description),
+        : h.div
+            .class("text-sm text-muted-foreground")
+            .children(Markdown(h, operation.description)),
     );
 
 const LOCATION_LABEL = {
@@ -182,7 +183,7 @@ const ParameterRow = <M>(h: Html.H<M>, parameter: ParamInfo) =>
         .children(
           parameter.description === undefined
             ? null
-            : h.p.class("whitespace-pre-wrap").children(parameter.description),
+            : Markdown(h, parameter.description),
           facts(parameter.schema).length === 0
             ? null
             : h.p
@@ -247,12 +248,13 @@ export const RequestBodySection = <M>(
   body === undefined
     ? null
     : Section(h, "Request body").children(
-        h.p
-          .class("text-xs text-muted-foreground")
+        h.div
+          .class("flex flex-col gap-1 text-xs text-muted-foreground")
           .children(
-            [body.required ? "Required" : "Optional", body.description]
-              .filter(Boolean)
-              .join(" · "),
+            body.required ? "Required" : "Optional",
+            body.description === undefined
+              ? null
+              : Markdown(h, body.description),
           ),
         body.content.map((media) => Media(h, media)),
       );
@@ -282,9 +284,9 @@ const ResponseBlock = <M>(h: Html.H<M>, response: ResponseInfo) =>
             .children(response.status),
           response.description === undefined
             ? null
-            : h.span
-                .class("text-sm text-muted-foreground")
-                .children(response.description),
+            : h.div
+                .class("min-w-0 text-sm text-muted-foreground")
+                .children(Markdown(h, response.description)),
         ),
       response.content.map((media) => Media(h, media)),
     );
