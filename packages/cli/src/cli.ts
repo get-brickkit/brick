@@ -5,6 +5,7 @@ import {
   Layer,
   Option,
   Path,
+  Scope,
   Stdio,
   Terminal,
 } from "effect";
@@ -18,7 +19,8 @@ import {
   GlobalFlag,
 } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
-import { startDevServer, startProdServer, startWorker } from "./runner";
+import { attempt } from "./lifecycle";
+import { devServer, prodServer, worker as workerProgram } from "./runner";
 import { buildApplication } from "./build";
 import { writeClientContract } from "./client-contract-file";
 import { loadBrickApp } from "./app-entry";
@@ -75,10 +77,6 @@ const APP_ENTRY_HELP =
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
-
-/** A promise as a failure the CLI reports, whatever it was thrown as. */
-const attempt = <A>(run: () => Promise<A>) =>
-  Effect.tryPromise({ try: run, catch: (error) => error });
 
 const value = (name: string, metavar: string, description: string) =>
   Flag.String(name).pipe(
@@ -306,25 +304,29 @@ const dev = Command.make(
       try: () => resolveDevDashboard(config.dev?.dashboard, flags),
       catch: (error) => error,
     });
-    yield* attempt(() =>
-      startDevServer({
-        entry,
-        port: resolvePort(Option.getOrUndefined(opts.port), config.dev?.port),
-        clientOutput:
-          Option.getOrUndefined(opts.client) ??
-          fromRoot(project, config.client?.output),
-        frontend: Option.getOrUndefined(opts.frontend) ?? config.dev?.frontend,
-        // The dashboard reads the app's requests, so it needs an entry.
-        dashboard:
-          entry && dashboard
-            ? {
-                ...dashboard,
-                ...configDashboard(project, flags.dashboardExtension),
-              }
-            : false,
-        manifest: project.file ? project : undefined,
-      }),
-    );
+    const port = yield* Effect.try({
+      try: () =>
+        resolvePort(Option.getOrUndefined(opts.port), config.dev?.port),
+      catch: (error) => error,
+    });
+    yield* devServer({
+      entry,
+      port,
+      clientOutput:
+        Option.getOrUndefined(opts.client) ??
+        fromRoot(project, config.client?.output),
+      frontend: Option.getOrUndefined(opts.frontend) ?? config.dev?.frontend,
+      // The dashboard reads the app's requests, so it needs an entry.
+      dashboard:
+        entry && dashboard
+          ? {
+              ...dashboard,
+              ...configDashboard(project, flags.dashboardExtension),
+            }
+          : false,
+      manifest: project.file ? project : undefined,
+    });
+    yield* Effect.never;
   }),
 ).pipe(
   Command.withDescription("Start development server with live reload"),
@@ -345,16 +347,19 @@ const start = Command.make(
   Effect.fn(function* (opts) {
     const entry = yield* positional(["brick", "start"], opts.entry);
     const project = yield* projectOf;
-    yield* attempt(() =>
-      startProdServer({
-        entry: entryOf(entry, project),
-        port: resolvePort(Option.getOrUndefined(opts.port)),
-        dashboard: configDashboard(
-          project,
-          Option.getOrUndefined(opts.dashboardExtension),
-        ),
-      }),
-    );
+    const port = yield* Effect.try({
+      try: () => resolvePort(Option.getOrUndefined(opts.port)),
+      catch: (error) => error,
+    });
+    yield* prodServer({
+      entry: entryOf(entry, project),
+      port,
+      dashboard: configDashboard(
+        project,
+        Option.getOrUndefined(opts.dashboardExtension),
+      ),
+    });
+    yield* Effect.never;
   }),
 ).pipe(
   Command.withDescription("Start production server"),
@@ -369,7 +374,8 @@ const worker = Command.make(
     const entryArg = yield* positional(path, opts.entry);
     const project = yield* projectOf;
     const entry = yield* requireEntry(path, entryArg, project);
-    yield* attempt(() => startWorker({ entry }));
+    yield* workerProgram({ entry });
+    yield* Effect.never;
   }),
 ).pipe(
   Command.withDescription(
@@ -690,7 +696,9 @@ const info = Command.make(
   layout({ args: "[entry]", options: false }),
 );
 
-let execute: (args: readonly string[]) => Effect.Effect<void, unknown>;
+let execute: (
+  args: readonly string[],
+) => Effect.Effect<void, unknown, Scope.Scope>;
 
 /** The command line has printed its own failure already. */
 export class Printed {
