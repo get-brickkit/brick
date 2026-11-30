@@ -316,7 +316,7 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
 }
 
 const perProcessLinkKey: Buffer = ((globalThis as any)[
-  Symbol.for("brickkit.storage.files.linkKey")
+  Symbol.for("brickkit.effect.storage.files.linkKey")
 ] ??= randomBytes(32));
 const mac = (payload: string) =>
   createHmac("sha256", perProcessLinkKey).update(payload).digest();

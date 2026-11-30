@@ -2,7 +2,7 @@ import type { Effect } from "effect";
 import type { AnyResource } from "./resource";
 
 /** Where `hooks.*` stores a plugin's hooks on its host; `crud` runs them. */
-export const HOST_HOOKS = Symbol.for("brickkit.plugin.hooks");
+export const HOST_HOOKS = Symbol.for("brickkit.effect.plugin.hooks");
 
 interface HookBase<C> {
   ctx: C;

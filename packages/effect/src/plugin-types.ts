@@ -148,13 +148,15 @@ export type ResourcePluginAPI<P, T, C, R = unknown> = P extends {
       : never;
 
 /** Which host a plugin descriptor installs on. Process-global, so descriptors survive a second copy of this package. */
-export const PLUGIN_KIND: unique symbol = Symbol.for("brickkit.plugin.kind");
+export const PLUGIN_KIND: unique symbol = Symbol.for(
+  "brickkit.effect.plugin.kind",
+);
 /**
  * The setup context's slot where a `definePlugin` setup hands over what to do
  * once its install succeeds; a failed install drops it.
  */
 export const PLUGIN_COMMIT: unique symbol = Symbol.for(
-  "brickkit.plugin.commit",
+  "brickkit.effect.plugin.commit",
 );
 export interface ServicePlugin<S extends AnyService, A> {
   readonly [PLUGIN_KIND]: "service" | "plugin";

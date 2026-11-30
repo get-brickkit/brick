@@ -23,7 +23,9 @@ export interface ActionMeta {
 }
 
 /** The slot of an action's `ActionMeta`. Process-global, so a second copy of this package reads what the first wrote. */
-export const ACTION_META: unique symbol = Symbol.for("brickkit.action.meta");
+export const ACTION_META: unique symbol = Symbol.for(
+  "brickkit.effect.action.meta",
+);
 
 /** An action's metadata, created empty on first use. */
 export function actionMeta(action: object): ActionMeta {

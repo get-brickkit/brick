@@ -15,7 +15,7 @@ import {
   timestamp as pgTimestamp,
 } from "drizzle-orm/pg-core";
 
-const OWNER = Symbol.for("brickkit.plugin.owner");
+const OWNER = Symbol.for("brickkit.effect.plugin.owner");
 export function setPluginOwner(table: object, plugin: string): void {
   Object.defineProperty(table, OWNER, { value: plugin });
 }

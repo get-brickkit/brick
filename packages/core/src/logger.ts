@@ -104,8 +104,15 @@ function recordActive(level: Level, args: unknown[]): boolean {
 
 // The dev server's console capture calls this by name, for the same reason
 // `CAPTURE` is a shared symbol: it may hold a different copy of this package.
-(globalThis as Record<symbol, unknown>)[Symbol.for(GLOBAL_SYMBOL.logsRecord)] =
-  recordActive;
+// Another package (@brickkit/effect) may have set one first, so both record.
+const LOGS_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
+const recordBefore = (globalThis as Record<symbol, unknown>)[LOGS_RECORD] as
+  | ((level: Level, args: unknown[]) => boolean)
+  | undefined;
+(globalThis as Record<symbol, unknown>)[LOGS_RECORD] = (
+  level: Level,
+  args: unknown[],
+) => recordActive(level, args) || recordBefore?.(level, args) === true;
 
 /**
  * A logger for actions, tools, and endpoints. While a dashboard is on, a line

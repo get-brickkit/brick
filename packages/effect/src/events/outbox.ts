@@ -16,7 +16,7 @@ import {
 import { deliveryId } from "./id";
 import type { EventDelivery, EventEnvelope } from "./types";
 
-const OUTBOX = Symbol.for("brick.outbox");
+const OUTBOX = Symbol.for("brickkit.effect.outbox");
 
 export const OUTBOX_STATUSES = [
   "pending",

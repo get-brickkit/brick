@@ -6,7 +6,7 @@ import type {
 } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
 
-export const INTERNALS = Symbol.for("brickkit.plugin.internals");
+export const INTERNALS = Symbol.for("brickkit.effect.plugin.internals");
 interface Installation {
   scope: "app" | "service" | "resource";
   service?: string;

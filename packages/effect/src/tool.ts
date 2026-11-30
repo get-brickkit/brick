@@ -48,7 +48,7 @@ export type Tool<
 /** Any tool, whatever its schemas. */
 export type AnyTool = Tool<any, any, any, any, any>;
 
-const SERVICE = Symbol.for("brickkit.tool.service");
+const SERVICE = Symbol.for("brickkit.effect.tool.service");
 type Bound = { service?: ActionHost };
 
 /**

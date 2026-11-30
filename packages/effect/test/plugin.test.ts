@@ -17,7 +17,7 @@ import { get, postJson, track } from "./helpers";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
-const ACTION_META = Symbol.for("brickkit.action.meta");
+const ACTION_META = Symbol.for("brickkit.effect.action.meta");
 
 const pages = sqliteTable("plugin_pages", {
   id: text("id").primaryKey(),

@@ -11,7 +11,7 @@ import {
   text as sqliteText,
 } from "drizzle-orm/sqlite-core";
 
-const SCHEDULES = Symbol.for("brick.schedules");
+const SCHEDULES = Symbol.for("brickkit.effect.schedules");
 
 /** One finished run of a schedule, as the schedule table keeps it. */
 export interface ScheduleRunRecord {

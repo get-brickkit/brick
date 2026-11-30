@@ -23,7 +23,7 @@ const SQL_SPAN = "brick.sql";
 const SQL_TEXT = "db.query.text";
 const SQL_SYSTEM = "db.system.name";
 const SQL_METHOD = "effect.sql.method";
-const FETCH_INSTRUMENTED = Symbol.for("brickkit.telemetry.fetch");
+const FETCH_INSTRUMENTED = Symbol.for("brickkit.effect.telemetry.fetch");
 
 export type SpanAttributes = Record<string, unknown>;
 
@@ -553,6 +553,12 @@ export function recordLog(level: string, args: unknown[]): boolean {
   return true;
 }
 
-// The CLI's console capture calls this by name: it may hold a different copy of this package.
-(globalThis as Record<symbol, unknown>)[Symbol.for(GLOBAL_SYMBOL.logsRecord)] =
-  (level: string, args: unknown[]) => recordLog(level, args);
+// The CLI's console capture calls this by name; @brickkit/core may have set one first, so both record.
+const LOGS_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
+const recordBefore = (globalThis as Record<symbol, unknown>)[LOGS_RECORD] as
+  | ((level: string, args: unknown[]) => boolean)
+  | undefined;
+(globalThis as Record<symbol, unknown>)[LOGS_RECORD] = (
+  level: string,
+  args: unknown[],
+) => recordLog(level, args) || recordBefore?.(level, args) === true;

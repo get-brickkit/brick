@@ -16,7 +16,7 @@ import type { Stage } from "./action";
 import { actorOf } from "./actor";
 import type { AnyDatabaseHandle } from "./db";
 
-const AUDIT = Symbol.for("brick.audit");
+const AUDIT = Symbol.for("brickkit.effect.audit");
 
 function sqliteAudit(name: string) {
   return sqliteTable(name, {
