@@ -225,12 +225,20 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
           .onConflictDoNothing()
           .returning({ key: table.key }),
       ).pipe(Effect.map((rows) => rows.length > 0)),
-    /** Take a run no process holds. `false` when it is finished or another process holds it. */
+    /**
+     * Take a run no process holds. `false` when it is finished or another process holds it.
+     * A row a process of an older version wrote has no `status` or `run_id` yet: they are set here, or the renewal and the retention would pass it by.
+     */
     claim: (key: string, owner: string, now: number, until: number) =>
       dead<unknown[]>(
         db
           .update(table)
-          .set({ owner, leaseUntil: until })
+          .set({
+            owner,
+            leaseUntil: until,
+            status: "running",
+            runId: runIdOf(key) ?? "",
+          })
           .where(and(eq(table.key, key), unfinished, free(now)))
           .returning({ key: table.key }),
       ).pipe(Effect.map((rows) => rows.length > 0)),

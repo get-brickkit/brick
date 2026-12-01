@@ -544,6 +544,46 @@ export function workflowEngineSuite(
       expect(taken).toHaveLength(0);
     });
 
+    it("keeps running a run it took from a process of an older version, which wrote it without a status", async () => {
+      const order = make();
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      let started = 0;
+      let interrupted = 0;
+      const handler = () =>
+        Activity.make({
+          name: "work",
+          execute: Effect.suspend(() => {
+            started++;
+            return Effect.never.pipe(
+              Effect.onInterrupt(() => Effect.sync(() => void interrupted++)),
+            );
+          }),
+        });
+      const runtime = process_(fast, order.toLayer(handler as any));
+      await runtime.runPromise(Effect.void);
+      // What a process of the older version leaves: a run with no status, run or owner.
+      const executionId = await idOf(order, "n1");
+      await env.rows(
+        `insert into brick_workflow_state (key, value) values ('execution/${order._tag}/${executionId}', '${JSON.stringify({ payload: { id: "n1" }, done: false })}') returning key`,
+      );
+      await runtime.runPromise(order.execute({ id: "n1" }, { discard: true }));
+      // Several renewals later it is still this process's, and running.
+      await runtime.runPromise(Effect.sleep(600));
+      const taken = warn.mock.calls.filter(([message]) =>
+        String(message).includes("taken by another process"),
+      );
+      warn.mockRestore();
+      expect(taken).toHaveLength(0);
+      expect(started).toBe(1);
+      expect(interrupted).toBe(0);
+      expect((await runRows(order, executionId))[0]).toMatchObject({
+        status: "running",
+        owner: expect.any(String),
+      });
+      expect(await stateRows(executionId)).toHaveLength(1);
+      await runtime.dispose();
+    });
+
     it("upgrades a table an older version made: adds the columns, fills them in, and replays what was running", async () => {
       const order = make();
       const key = (id: string) => `execution/${order._tag}/${id}`;
