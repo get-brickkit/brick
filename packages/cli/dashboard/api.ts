@@ -15,6 +15,7 @@ import {
   CSRF_HEADER,
   CSRF_VALUE,
   DOCS_PATHS,
+  HISTORY_MAX_LIMIT,
   HISTORY_PAGE_SIZE,
   ROUTES,
   docsPageUrl,
@@ -24,9 +25,9 @@ import {
   instanceUrl,
   type DocsInfo,
   type DocsSearchHit,
-  type HistoryEndpoint,
   type HistoryInfo,
   type HistoryResponses,
+  type HistoryTrace,
   type TraceSummary,
 } from "../src/dashboard-protocol";
 import {
@@ -42,6 +43,7 @@ import {
 } from "./schema";
 import {
   chosen,
+  exportUrl,
   mergeFacets,
   mergeSummary,
   mergeTraces,
@@ -239,15 +241,14 @@ export class DashboardApi extends Context.Service<
        * Ask every chosen instance at once; one that fails is left out (and
        * named in `down`) unless none answers, which fails as one would alone.
        */
-      const fanOut = <K extends keyof HistoryResponses>(
+      const fanOut = <A>(
         names: readonly string[],
-        endpoint: K,
-        params: URLSearchParams,
-      ): Effect.Effect<Answer<HistoryResponses[K]>[], ApiError> =>
+        ask: (instance: string) => Effect.Effect<A, ApiError>,
+      ): Effect.Effect<Answer<A>[], ApiError> =>
         Effect.forEach(
           names,
           (instance) =>
-            oneHistory(peerOf(instance), endpoint, params).pipe(
+            ask(instance).pipe(
               Effect.result,
               Effect.map((result) => ({ instance, result })),
             ),
@@ -272,6 +273,35 @@ export class DashboardApi extends Context.Service<
           }),
         );
 
+      const asking =
+        <K extends keyof HistoryResponses>(
+          endpoint: K,
+          params: URLSearchParams,
+        ) =>
+        (instance: string) =>
+          oneHistory(peerOf(instance), endpoint, params);
+
+      /** An instance's first `need` rows, a page at a time: each answer holds at most `HISTORY_MAX_LIMIT`. */
+      const firstRows =
+        (query: URLSearchParams, need: number) => (instance: string) =>
+          Effect.gen(function* () {
+            const traces: HistoryTrace[] = [];
+            let total = 0;
+            while (traces.length < need) {
+              const chunk = new URLSearchParams(query);
+              chunk.set("offset", String(traces.length));
+              chunk.set(
+                "limit",
+                String(Math.min(HISTORY_MAX_LIMIT, need - traces.length)),
+              );
+              const page = yield* oneHistory(peerOf(instance), "traces", chunk);
+              total = page.total;
+              traces.push(...page.traces);
+              if (page.traces.length === 0 || traces.length >= total) break;
+            }
+            return { total, traces };
+          });
+
       const history = <K extends keyof HistoryResponses>(
         endpoint: K,
         params: URLSearchParams,
@@ -290,9 +320,10 @@ export class DashboardApi extends Context.Service<
             const limit =
               Number(query.get("limit") ?? HISTORY_PAGE_SIZE) ||
               HISTORY_PAGE_SIZE;
-            query.set("offset", "0");
-            query.set("limit", String(offset + limit));
-            const answers = yield* fanOut(asked, "traces", query);
+            const answers = yield* fanOut(
+              asked,
+              firstRows(query, offset + limit),
+            );
             return mergeTraces(
               answers,
               query.get("sort") === "slowest" ? "slowest" : "recent",
@@ -302,7 +333,7 @@ export class DashboardApi extends Context.Service<
           }
           if (endpoint === "facets") {
             // Every instance, so each one's count shows beside it.
-            const answers = yield* fanOut(all, "facets", query);
+            const answers = yield* fanOut(all, asking("facets", query));
             return mergeFacets(
               answers,
               selected,
@@ -311,10 +342,10 @@ export class DashboardApi extends Context.Service<
           }
           if (endpoint === "summary")
             return mergeSummary(
-              yield* fanOut(asked, "summary", query),
+              yield* fanOut(asked, asking("summary", query)),
             ) as HistoryResponses[K];
           return mergeVolume(
-            yield* fanOut(asked, "volume", query),
+            yield* fanOut(asked, asking("volume", query)),
           ) as HistoryResponses[K];
         });
 
@@ -347,14 +378,7 @@ export class DashboardApi extends Context.Service<
               );
             }),
           ),
-        // One instance chosen: its export; otherwise this instance's.
-        historyExportUrl: (params) => {
-          const selected = params.getAll("instance");
-          return instanceUrl(
-            selected.length === 1 ? peerOf(selected[0]!) : undefined,
-            historyUrl("export" satisfies HistoryEndpoint, params),
-          );
-        },
+        historyExportUrl: (params) => exportUrl(params, known?.peers ?? []),
         docsInfo: json(DOCS_PATHS.info, DocsInfoCodec),
         docsSearch: (query) =>
           json(docsSearchUrl(query), Schema.Array(DocsSearchHitCodec)),

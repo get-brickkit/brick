@@ -3,6 +3,7 @@ import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { DashboardApi, type DashboardApiShape } from "../dashboard/api";
 import {
+  exportUrl,
   mergeFacets,
   mergeSummary,
   mergeTraces,
@@ -502,6 +503,45 @@ describe("DashboardApi over several instances", () => {
     );
   });
 
+  it("reads a deep page in chunks, as each answer holds at most 500 rows", async () => {
+    // Each instance has 700 rows, newest first, and caps an answer at 500 as the server does.
+    const rowsOf = (prefix: string, start: number) =>
+      Array.from({ length: 700 }, (_, index) =>
+        row(`${prefix}${index}`, start - index * 2),
+      );
+    const stored: Record<string, HistoryTrace[]> = {
+      us: rowsOf("u", 10_000),
+      india: rowsOf("i", 9_999),
+    };
+    const page = await run(
+      (url) => {
+        if (url.pathname === "/api/state") return state();
+        if (url.pathname.startsWith("/api/peers/eu/"))
+          return new Response("down", { status: 502 });
+        const rows =
+          stored[
+            url.pathname.startsWith("/api/peers/india/") ? "india" : "us"
+          ]!;
+        const offset = Number(url.searchParams.get("offset"));
+        const limit = Math.min(Number(url.searchParams.get("limit")), 500);
+        return Response.json({
+          total: rows.length,
+          traces: rows.slice(offset, offset + limit),
+        });
+      },
+      (api) =>
+        api.history(
+          "traces",
+          new URLSearchParams("from=0&to=99999&limit=100&offset=1100"),
+        ),
+    );
+    // Rows 1100-1199 of the 1400 interleaved ones: u550, i550, u551, ...; past what one answer of each holds.
+    expect(page.total).toBe(1400);
+    expect(page.traces).toHaveLength(100);
+    expect(page.traces[0]!.traceId).toBe("u550");
+    expect(page.traces[99]!.traceId).toBe("i599");
+  });
+
   it("asks only the chosen instance, and finds a stored request on the peer that has it", async () => {
     const asked: string[] = [];
     const respond = (url: URL) => {
@@ -528,5 +568,23 @@ describe("DashboardApi over several instances", () => {
     ]);
     const found = await run(respond, (api) => api.historyTrace("t1"));
     expect(found).toMatchObject({ traceId: "t1", instance: "india" });
+  });
+});
+
+describe("the export address", () => {
+  it("is the chosen peer's when one is chosen, and this instance's otherwise", () => {
+    const params = (query: string) => new URLSearchParams(query);
+    expect(exportUrl(params("from=1&instance=india"), ["india"])).toBe(
+      "/api/peers/india/api/history/export?from=1&instance=india",
+    );
+    expect(exportUrl(params("from=1"), ["india"])).toBe(
+      "/api/history/export?from=1",
+    );
+    expect(exportUrl(params("instance=us&instance=india"), ["india"])).toBe(
+      "/api/history/export?instance=us&instance=india",
+    );
+    expect(exportUrl(params("instance=us"), ["india"])).toBe(
+      "/api/history/export?instance=us",
+    );
   });
 });

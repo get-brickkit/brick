@@ -10,7 +10,24 @@ import type {
   HistorySummary,
   VolumeBucket,
 } from "../src/dashboard-protocol";
+import { historyUrl, instanceUrl } from "../src/dashboard-protocol";
 import { compareRows, MAX_FACET_VALUES } from "../src/dashboard-query";
+
+/**
+ * Where the CSV export of a query is: the chosen peer's own when the filter
+ * picks exactly one, this instance's otherwise (its history has only its rows).
+ */
+export function exportUrl(
+  params: URLSearchParams,
+  peers: readonly string[],
+): string {
+  const [only, ...rest] = params.getAll("instance");
+  const peer =
+    only !== undefined && rest.length === 0 && peers.includes(only)
+      ? only
+      : undefined;
+  return instanceUrl(peer, historyUrl("export", params));
+}
 
 /** What one instance answered; `value` is absent when it could not be reached. */
 export interface Answer<T> {

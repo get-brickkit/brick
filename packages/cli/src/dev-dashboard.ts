@@ -838,13 +838,15 @@ export async function relayToPeer(
       signal: abort.signal,
     });
   } catch {
+    clearTimeout(timer);
     send(response, 502, `Could not reach ${peer.name}.`);
     return;
-  } finally {
-    // Only until it answers: the events stream stays open after that.
-    clearTimeout(timer);
   }
+  const events = path === ROUTES.events.path;
+  // The events stream stays open: its timer covers only the wait for an answer.
+  if (events) clearTimeout(timer);
   if (!upstream.ok || !upstream.body) {
+    clearTimeout(timer);
     await upstream.body?.cancel();
     send(response, 502, `${peer.name} answered ${upstream.status}.`);
     return;
@@ -853,11 +855,14 @@ export async function relayToPeer(
     "content-type":
       upstream.headers.get("content-type") ?? "application/octet-stream",
     "cache-control": "no-store",
+    ...(events ? { "x-accel-buffering": "no" } : {}),
   });
   try {
     await pipeline(Readable.fromWeb(upstream.body as never), response);
   } catch {
     response.destroy();
+  } finally {
+    clearTimeout(timer);
   }
 }
 

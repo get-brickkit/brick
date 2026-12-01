@@ -350,6 +350,7 @@ export { isBrickApp, requireBrickApp } from "./app-entry";
 export {
   type DashboardAuth,
   type DashboardOptions,
+  type DashboardPeer,
   DASHBOARD_MCP_ROUTE,
   DASHBOARD_MCP_TOOLS,
   normalizeDashboard,

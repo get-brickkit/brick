@@ -69,7 +69,8 @@ import {
   toRow,
   tracesToCsv,
 } from "../../src/dashboard-query";
-import { historyUrl, type TraceSummary } from "../../src/dashboard-protocol";
+import type { TraceSummary } from "../../src/dashboard-protocol";
+import { exportUrl } from "../peers";
 import { FacetPanel } from "./facet-panel";
 import { RequestDrawer } from "./request-drawer";
 import { routeLabel } from "./route-label";
@@ -526,7 +527,10 @@ export const RequestLogNoDeps = RequestLogDef.make({
             .children(icon(h, Download), "Export")
         : h.a
             .attr("download", "")
-            .attr("href", historyUrl("export", historyParams(frame, applied)))
+            .attr(
+              "href",
+              exportUrl(historyParams(frame, applied), state.peers ?? []),
+            )
             .class(buttonClass("outline"))
             .children(icon(h, Download), "Export"),
     );

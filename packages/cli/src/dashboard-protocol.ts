@@ -535,6 +535,9 @@ export type Outcome = "ok" | "client" | "server";
 /** Rows in one page of `/api/history/traces`, unless the query asks for another number. */
 export const HISTORY_PAGE_SIZE = 100;
 
+/** The most rows one `/api/history/traces` answer holds, whatever the query asks. */
+export const HISTORY_MAX_LIMIT = 500;
+
 export interface VolumeBucket {
   start: number;
   ok: number;

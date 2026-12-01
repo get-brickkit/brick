@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ATTR,
+  HISTORY_MAX_LIMIT,
   HISTORY_PAGE_SIZE,
   SPAN,
   type FacetValue,
@@ -37,7 +38,6 @@ const MAX_TRACES = 100_000;
 const FLUSH_MS = 250;
 const PRUNE_MS = 30 * 60_000;
 const VOLUME_BUCKETS = 48;
-const MAX_LIMIT = 500;
 const MAX_EXPORT_ROWS = 100_000;
 /** A log search reads the spans of this many requests, the newest of its window. */
 export const MAX_SCANNED_REQUESTS = 20_000;
@@ -397,7 +397,7 @@ export class DevHistory {
     );
     const limit = Math.min(
       Math.max(query.limit ?? HISTORY_PAGE_SIZE, 1),
-      MAX_LIMIT,
+      HISTORY_MAX_LIMIT,
     );
     const offset = Math.max(query.offset ?? 0, 0);
     const rows = this.#database
