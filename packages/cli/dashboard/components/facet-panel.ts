@@ -35,6 +35,7 @@ const FacetName = Schema.Literals([
   "services",
   "methods",
   "endpoints",
+  "instances",
 ]);
 type FacetName = typeof FacetName.Type;
 
@@ -208,6 +209,7 @@ export const FacetPanel = FacetPanelDef.make({
           methods: [],
           services: [],
           endpoints: [],
+          instances: [],
           sort: filters.sort,
         }),
     });
@@ -318,6 +320,10 @@ export const FacetPanel = FacetPanelDef.make({
           }).key(item.value),
         ),
       }),
+      // Only on a page that merges several instances.
+      (facets?.instance?.length ?? 0) > 1 || filters.instances.length > 0
+        ? facetSection("Instance", "instances", facets?.instance, false)
+        : null,
       facetSection("Service", "services", facets?.service, false),
       facetSection("Method", "methods", facets?.method, true),
       facetSection("Route", "endpoints", facets?.endpoint, true),
