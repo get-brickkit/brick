@@ -429,10 +429,13 @@ export function workflowEngine(
                   }),
                 ),
                 Effect.andThen(Deferred.succeed(state.done, void 0)),
-                // Its row has the result (or `unsaved` will write it): a later start, poll or wait reads that, as for a run another process ran.
+                // Its row has the result: a later start, poll or wait reads that, as for a run another process ran. A run whose end is not saved yet stays until `saveUnsaved` writes it.
                 Effect.andThen(
                   Effect.sync(() => {
-                    if (executions.get(instance.executionId) === state)
+                    if (
+                      !unsaved.has(instance.executionId) &&
+                      executions.get(instance.executionId) === state
+                    )
                       executions.delete(instance.executionId);
                   }),
                 ),
@@ -642,8 +645,11 @@ export function workflowEngine(
     const saveUnsaved = Effect.gen(function* () {
       for (const [executionId, write] of unsaved) {
         const exit = yield* Effect.exit(write);
-        if (Exit.isSuccess(exit)) unsaved.delete(executionId);
-        else if (Cause.hasInterruptsOnly(exit.cause))
+        if (Exit.isSuccess(exit)) {
+          unsaved.delete(executionId);
+          if (executions.get(executionId)?.finished)
+            executions.delete(executionId);
+        } else if (Cause.hasInterruptsOnly(exit.cause))
           return yield* Effect.failCause(exit.cause);
       }
     });

@@ -365,6 +365,16 @@ describe("workflowEngine", () => {
       expect(
         await run(`select status, owner from brick_workflow_state`),
       ).toMatchObject([{ status: "running", owner: expect.any(String) }]);
+      // Until the end is saved, this process still answers for the run it finished.
+      expect(
+        Option.isSome(
+          await runtime.runPromise(
+            Effect.flatMap(Order.executionId({ id: "w1" }), (id) =>
+              Order.poll(id),
+            ),
+          ),
+        ),
+      ).toBe(true);
 
       await run(`drop trigger refuse_done`);
       await waitFor(
