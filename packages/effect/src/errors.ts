@@ -19,6 +19,8 @@ export class BrickError extends Data.TaggedError("BrickError")<{
   readonly message: string;
   readonly status: number;
   readonly details?: unknown;
+  /** The error this one stands for, kept for the log: core's error with its own `cause`. */
+  readonly cause?: unknown;
 }> {}
 
 /** One reason an input or output failed its schema: a JSON pointer to the field, and a message that never carries the rejected value. */
@@ -32,6 +34,8 @@ export class ValidationError extends Data.TaggedError("ValidationError")<{
   readonly message: string;
   readonly status: number;
   readonly errors: ReadonlyArray<ValidationIssue>;
+  /** The error this one stands for, kept for the log. */
+  readonly cause?: unknown;
 }> {
   readonly code = "VALIDATION_FAILED";
 }
@@ -114,7 +118,7 @@ export function asFailure(value: unknown): Failure | undefined {
   >;
   if (typeof message !== "string" || !isHttpStatus(status)) return undefined;
   if (inheritsFrom(value, "ActionExecutionError") && typeof code === "string")
-    return new BrickError({ code, message, status, details });
+    return new BrickError({ code, message, status, details, cause: value });
   if (
     inheritsFrom(value, "ValidationError") &&
     code === "VALIDATION_FAILED" &&
@@ -122,6 +126,7 @@ export function asFailure(value: unknown): Failure | undefined {
     errors.every(isIssue)
   )
     return new ValidationError({
+      cause: value,
       message,
       status,
       errors: errors.map(({ path, message, type }) => ({
@@ -150,6 +155,9 @@ export function failureOfCause(
   return undefined;
 }
 
+/** The 500s `toFailure` built: named `InternalServerError` as core names its own, and already logged as unexpected. */
+const built = new WeakSet<Failure>();
+
 /** A failure as JSON. A failed output check (status 500) leaves out its `errors`, which describe internals. */
 export function toWireError(error: Failure): WireError {
   if (error instanceof ValidationError)
@@ -161,10 +169,7 @@ export function toWireError(error: Failure): WireError {
       ...(error.status < 500 && { errors: [...error.errors] }),
     };
   return {
-    name:
-      error.code === "INTERNAL_SERVER_ERROR"
-        ? "InternalServerError"
-        : "ActionExecutionError",
+    name: built.has(error) ? "InternalServerError" : "ActionExecutionError",
     code: error.code,
     message: error.message,
     status: error.status,
@@ -184,10 +189,12 @@ export function toFailure(
   const known = failureOfCause(cause);
   if (known) return known;
   logger.error("Unexpected action error", { requestId }, Cause.pretty(cause));
-  return new BrickError({
+  const failure = new BrickError({
     ...STANDARD_ERRORS.INTERNAL_SERVER_ERROR,
     code: "INTERNAL_SERVER_ERROR",
   });
+  built.add(failure);
+  return failure;
 }
 
 /** Turns whatever fails in `self` into a declared failure, except interruption. */
@@ -209,12 +216,14 @@ export function toErrorResponse(
   cause: Cause.Cause<unknown>,
   context: FailureContext,
 ): ErrorEnvelope {
-  const failure = toFailure(cause, context);
-  if (failure.status >= 500 && failure.code !== "INTERNAL_SERVER_ERROR")
+  const known = failureOfCause(cause);
+  // A recognised 5xx is logged here, as core does, unless `toFailure` built it and logged it already.
+  if (known && known.status >= 500 && !built.has(known))
     context.logger.error(
       "Server action error",
       { requestId: context.requestId },
       Cause.pretty(cause),
     );
+  const failure = known ?? toFailure(cause, context);
   return { ...toWireError(failure), requestId: context.requestId ?? "" };
 }

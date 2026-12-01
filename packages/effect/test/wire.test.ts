@@ -1,4 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
+import { inspect } from "node:util";
 import {
   ActionExecutionError,
   ValidationError as CoreValidationError,
@@ -631,6 +632,14 @@ describe("errors an action throws, against core", () => {
       ),
     "library-404": () => library(404),
     "library-500": () => library(500),
+    "internal-with-cause": () =>
+      new ActionExecutionError(
+        "INTERNAL_SERVER_ERROR",
+        "db failed",
+        500,
+        undefined,
+        { cause: new Error("ROOT CAUSE") },
+      ),
     plain: () => new Error("private"),
     string: () => "private",
     lookalike: () => ({
@@ -638,7 +647,7 @@ describe("errors an action throws, against core", () => {
       message: "Looks like one",
       status: 404,
     }),
-    "status-only": () => Object.assign(new Error("x"), { code: "NOT_FOUND" }),
+    "code-only": () => Object.assign(new Error("x"), { code: "NOT_FOUND" }),
   };
   const forms = {
     sync: (make: () => unknown) =>
@@ -718,6 +727,48 @@ describe("errors an action throws, against core", () => {
     }
   });
 
+  it("logs a core error with status 500 or more once, with its cause, as core does, and nothing below 500", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { classic, effect } = both();
+      const logged = async (app: Parameters<typeof post>[0], name: string) => {
+        log.mockClear();
+        await post(app, name);
+        return log.mock.calls.map((args) =>
+          args.map((arg) => inspect(arg)).join(" "),
+        );
+      };
+      for (const kind of [
+        "internal-with-cause",
+        "upstream",
+        "validation-500",
+        "plain",
+        "not-found",
+        "validation",
+      ]) {
+        const expected = await logged(classic, `${kind}-throw`);
+        for (const form of Object.keys(forms)) {
+          const got = await logged(effect, `${kind}-${form}`);
+          expect([kind, form, got.length]).toEqual([
+            kind,
+            form,
+            expected.length,
+          ]);
+          expect([kind, form, got.join().includes("ROOT CAUSE")]).toEqual([
+            kind,
+            form,
+            expected.join().includes("ROOT CAUSE"),
+          ]);
+        }
+      }
+      const [line] = await logged(effect, "internal-with-cause-die");
+      expect(line).toContain("Server action error");
+      expect(line).toContain("ROOT CAUSE");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("keeps core's code, status, message and details, and hides everything core hides", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -742,7 +793,7 @@ describe("errors an action throws, against core", () => {
         "plain",
         "string",
         "lookalike",
-        "status-only",
+        "code-only",
       ]) {
         const answered = await seen(await post(effect, `${kind}-sync`));
         expect([kind, answered.status]).toEqual([kind, 500]);
