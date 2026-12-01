@@ -152,6 +152,27 @@ describe("workflow listeners", () => {
     );
   });
 
+  it("reports the missing workflow engine when the app starts, also with dispatch: false", async () => {
+    const { hub } = process_(
+      newFile(),
+      {
+        listeners: [
+          defineListener({
+            name: "fulfil",
+            on: "item.create",
+            workflow: true,
+            run: () => Effect.void,
+          }),
+        ],
+        dispatch: false,
+      },
+      { engine: false },
+    );
+    await expect(hub.counts()).rejects.toThrow(
+      "Event listener 'fulfil' runs a workflow, so the app's layer needs a workflow engine",
+    );
+  });
+
   it("starts one run per delivery, with the delivery and no attempt, and counts the delivery done", async () => {
     const seen: any[] = [];
     const { hub, record, rows } = process_(newFile(), {

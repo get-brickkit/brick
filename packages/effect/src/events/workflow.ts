@@ -29,6 +29,20 @@ export interface WorkflowStarter<A> {
   readonly start: (input: A) => Effect.Effect<void, unknown>;
 }
 
+/** Dies when the app has no `WorkflowEngine` for the listener or schedule `kind`/`name`, which runs a workflow. */
+export const requireEngine = (
+  kind: "Listener" | "Schedule",
+  name: string,
+  context: Context.Context<any>,
+) =>
+  Context.getOption(context, WorkflowEngine.WorkflowEngine)._tag === "None"
+    ? Effect.die(
+        new Error(
+          `${kind === "Listener" ? "Event listener" : "Schedule"} '${name}' runs a workflow, so the app's layer needs a workflow engine: add workflowEngine(database) to \`brick({ layer })\`.`,
+        ),
+      )
+    : Effect.void;
+
 /**
  * Registers `run` as a durable workflow on the app's `WorkflowEngine`, for the
  * listener or schedule `kind`/`name`. The run is named after `key`, so a delivery
@@ -48,13 +62,7 @@ function register<A extends object>(
   context: () => Context.Context<any>,
 ): Effect.Effect<WorkflowStarter<A>, never, any> {
   return Effect.gen(function* () {
-    const engine = Context.getOption(context(), WorkflowEngine.WorkflowEngine);
-    if (engine._tag === "None")
-      return yield* Effect.die(
-        new Error(
-          `${kind === "Listener" ? "Event listener" : "Schedule"} '${name}' runs a workflow, so the app's layer needs a workflow engine: add workflowEngine(database) to \`brick({ layer })\`.`,
-        ),
-      );
+    yield* requireEngine(kind, name, context());
     const workflow = Workflow.make(`Brick${kind}/${name}`, {
       payload: fields,
       idempotencyKey: key as never,

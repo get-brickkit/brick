@@ -17,6 +17,7 @@ import { newEventId } from "./id";
 import { traceScheduleRun } from "../telemetry";
 import {
   listenerWorkflow,
+  requireEngine,
   scheduleWorkflow,
   type WorkflowStarter,
 } from "./workflow";
@@ -283,7 +284,8 @@ export function createEvents(
       const deliverables = new Map<string, Deliverable>();
       // The durable runs of workflow listeners and schedules, on the app's workflow
       // engine. Registering one takes the runs that no process holds, so a process
-      // that only records events (`dispatch: false`) does not, unless it drains by hand.
+      // that only records events (`dispatch: false`) does not, unless it drains by hand;
+      // it still checks that the engine is there, so a missing one is reported at start.
       const starters = new Map<string, WorkflowStarter<any>>();
       const registering = Semaphore.makeUnsafe(1);
       const starter = (key: string): Effect.Effect<WorkflowStarter<any>> =>
@@ -307,12 +309,16 @@ export function createEvents(
             );
           }),
         );
-      if (dispatch !== false) {
-        for (const listener of byName.values())
-          if (listener.workflow) yield* starter(`listener:${listener.name}`);
-        for (const schedule of schedules)
-          if (schedule.workflow) yield* starter(`schedule:${schedule.name}`);
-      }
+      for (const listener of byName.values())
+        if (listener.workflow)
+          yield* dispatch !== false
+            ? starter(`listener:${listener.name}`)
+            : requireEngine("Listener", listener.name, context);
+      for (const schedule of schedules)
+        if (schedule.workflow)
+          yield* dispatch !== false
+            ? starter(`schedule:${schedule.name}`)
+            : requireEngine("Schedule", schedule.name, context);
       const deliverable = (name: string) => {
         const listener = byName.get(name);
         if (!listener) return undefined;
