@@ -99,6 +99,15 @@ const isIssue = (item: unknown): item is ValidationIssue & { type?: number } =>
   typeof (item as ValidationIssue).path === "string" &&
   typeof (item as ValidationIssue).message === "string";
 
+/** The `name` of the core error a failure stands for, as core answers the error's `name`. */
+const names = new WeakMap<Failure, string>();
+
+function named<F extends Failure>(failure: F, core: object): F {
+  const { name } = core as { name?: unknown };
+  if (typeof name === "string") names.set(failure, name);
+  return failure;
+}
+
 /**
  * The failure `value` stands for, or `undefined`. Besides this package's own
  * errors it takes an error of `@brickkit/core`, which core answers with its code,
@@ -118,23 +127,29 @@ export function asFailure(value: unknown): Failure | undefined {
   >;
   if (typeof message !== "string" || !isHttpStatus(status)) return undefined;
   if (inheritsFrom(value, "ActionExecutionError") && typeof code === "string")
-    return new BrickError({ code, message, status, details, cause: value });
+    return named(
+      new BrickError({ code, message, status, details, cause: value }),
+      value,
+    );
   if (
     inheritsFrom(value, "ValidationError") &&
     code === "VALIDATION_FAILED" &&
     Array.isArray(errors) &&
     errors.every(isIssue)
   )
-    return new ValidationError({
-      cause: value,
-      message,
-      status,
-      errors: errors.map(({ path, message, type }) => ({
-        path,
+    return named(
+      new ValidationError({
+        cause: value,
         message,
-        ...(typeof type === "number" && { type }),
-      })),
-    });
+        status,
+        errors: errors.map(({ path, message, type }) => ({
+          path,
+          message,
+          ...(typeof type === "number" && { type }),
+        })),
+      }),
+      value,
+    );
   return undefined;
 }
 
@@ -176,6 +191,8 @@ export function redactedCopy(
     message,
     details,
   });
+  const name = names.get(failure);
+  if (name !== undefined) names.set(copy, name);
   if (built.has(failure)) built.add(copy);
   if (logged.has(failure)) logged.add(copy);
   return copy;
@@ -196,14 +213,16 @@ function logServerFailure(
 export function toWireError(error: Failure): WireError {
   if (error instanceof ValidationError)
     return {
-      name: "ValidationError",
+      name: names.get(error) ?? "ValidationError",
       code: error.code,
       message: error.message,
       status: error.status,
       ...(error.status < 500 && { errors: [...error.errors] }),
     };
   return {
-    name: built.has(error) ? "InternalServerError" : "ActionExecutionError",
+    name:
+      names.get(error) ??
+      (built.has(error) ? "InternalServerError" : "ActionExecutionError"),
     code: error.code,
     message: error.message,
     status: error.status,

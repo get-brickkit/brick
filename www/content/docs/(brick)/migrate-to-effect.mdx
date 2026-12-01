@@ -2001,7 +2001,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Smaller differences**
 
-- **A core error is answered by its code, status, message and details, not by its class name.** The `name` in the JSON is `ActionExecutionError`, or `InternalServerError` when the code is `INTERNAL_SERVER_ERROR`. Core uses the error's own `name`, so a subclass that renames itself, or a thrown `INTERNAL_SERVER_ERROR` of core's, answers a different `name` here. The client reads `code`, not `name`. A status outside 400 to 599 is not an error status, and is answered as a 500.
+- **A core error is answered by its code, status, message and details, and its own `name`**, as in core, so a subclass that renames itself answers its name here too. The client reads `code`, not `name`. A status outside 400 to 599 is not an error status, and is answered as a 500.
 - **CRUD's prepared statements** cover reads on SQLite. A write, a scoped read and Postgres build their statement each call, and the statements are not prepared at startup, since the database is only open inside the runtime.
 
 If you hit a gap that is not on this list, it is a bug in this page. Tell us.

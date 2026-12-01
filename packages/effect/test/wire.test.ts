@@ -620,6 +620,25 @@ describe("errors an action throws, against core", () => {
         "Locked",
         423,
       ),
+    // Core answers the error's own `name`.
+    "renamed-4xx": () =>
+      Object.assign(new ActionExecutionError("TEAPOT", "Short", 418), {
+        name: "TeapotError",
+      }),
+    "renamed-internal": () =>
+      Object.assign(
+        new ActionExecutionError("INTERNAL_SERVER_ERROR", "boom", 500),
+        { name: "InternalServerError" },
+      ),
+    "renamed-validation": () =>
+      Object.assign(
+        new CoreValidationError(
+          "Bad output",
+          [{ path: "/a", message: "x" }],
+          500,
+        ),
+        { name: "OutputError" },
+      ),
     validation: () =>
       new CoreValidationError("Bad input", [
         { path: "/a", message: "required", type: 45 },
