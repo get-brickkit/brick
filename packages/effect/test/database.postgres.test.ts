@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -465,6 +466,99 @@ suite("migrateDatabase on Postgres", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+suite("migrateDatabase on Postgres, without breakpoints", () => {
+  /** Writes one migration per entry into a folder, and runs `use` on a database that migrates it. */
+  async function migrating(
+    name: string,
+    files: Record<string, string>,
+    use: (
+      db: any,
+      migrate: () => Effect.Effect<void, unknown, any>,
+    ) => Effect.Effect<any, any, any>,
+  ) {
+    const dir = mkdtempSync(join(tmpdir(), "brick-migrations-"));
+    try {
+      for (const [tag, text] of Object.entries(files)) {
+        mkdirSync(join(dir, tag), { recursive: true });
+        writeFileSync(join(dir, tag, "migration.sql"), text);
+      }
+      cleanupAfterAll(
+        `drop table if exists "${name}", "${name}_b" cascade`,
+        `drop function if exists "${name}_f"()`,
+        `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
+      );
+      const database = defineDatabase({ postgres: url!, tables: {} });
+      return await using(database, (db) =>
+        use(db, () => migrateDatabase(database, dir)),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("runs a hand-written migration of several statements, and records the file's hash", async () => {
+    const name = `multi_${suffixOf()}`;
+    const text = `-- a baseline
+CREATE TABLE "${name}" ("id" text PRIMARY KEY, "note" text DEFAULT 'a;b');
+CREATE TABLE "${name}_b" ("id" text PRIMARY KEY);
+CREATE FUNCTION "${name}_f"() RETURNS int LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN 7; END $$;
+INSERT INTO "${name}" ("id") VALUES ('x');
+`;
+    await migrating(name, { [`20260101000000_${name}`]: text }, (db, migrate) =>
+      Effect.gen(function* () {
+        yield* migrate();
+        const seen = yield* db.execute(
+          sql.raw(
+            `select (select count(*) from "${name}_b")::int as b, (select "note" from "${name}") as note, "${name}_f"() as f,
+                (select hash from drizzle."__drizzle_migrations" where name like '%${name}') as hash`,
+          ),
+        );
+        expect(seen.rows[0]).toEqual({
+          b: 0,
+          note: "a;b",
+          f: 7,
+          hash: createHash("sha256").update(text).digest("hex"),
+        });
+      }),
+    );
+  });
+
+  it("keeps a migration atomic, and runs a statement that holds the wrapper's own words", async () => {
+    const name = `atomic_${suffixOf()}`;
+    const failed = await migrating(
+      name,
+      {
+        [`20260101000000_${name}`]: `CREATE TABLE "${name}" ("id" text);
+INSERT INTO "${name}" VALUES ('$brick_migration$');
+INSERT INTO "${name}_missing" VALUES ('x');`,
+      },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          const exit = yield* Effect.exit(migrate());
+          const table = yield* db.execute(
+            sql.raw(`select to_regclass('"${name}"') as t`),
+          );
+          return { failed: Exit.isFailure(exit), table: table.rows[0].t };
+        }),
+    );
+    expect(failed).toEqual({ failed: true, table: null });
+    const text = `CREATE TABLE "${name}" ("id" text);
+INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
+    const rows = await migrating(
+      name,
+      { [`20260101000000_${name}`]: text },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          yield* migrate();
+          return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
+        }),
+    );
+    expect(rows).toEqual([
+      { id: "$brick_migration$ and $brick_migration_do$" },
+    ]);
   });
 });
 

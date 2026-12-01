@@ -331,9 +331,11 @@ export const Migrated = Layer.effectDiscard(
 ).pipe(Layer.provide(database.layer));
 ```
 
-Put `Migrated` in `brick({ layer })`. On Postgres import `migrate` from `drizzle-orm/effect-postgres/migrator`.
+Put `Migrated` in `brick({ layer })`. On Postgres import `migrate` from `drizzle-orm/effect-postgres/migrator`, but read the note below on migrations that have no `--> statement-breakpoint`: that migrator fails on them, and `migrateDatabase` does not.
 
 `migrateDatabase(database, folder)` is that layer in one call, for either engine: it picks the migrator from the handle's engine. It takes the folder `drizzle-kit` 1.0 writes (one folder per migration, each with a `migration.sql`) and refuses one with a `meta/_journal.json`, which an older drizzle-kit wrote: run `drizzle-kit up` on it first. The `__drizzle_migrations` table is the one Drizzle 1.0 keeps.
+
+**A migration with several statements and no `--> statement-breakpoint`** works on Postgres. Core runs each statement it splits out at a breakpoint over postgres-js's simple query protocol, which takes any number of commands, so a hand-written baseline file ran as one piece. Drizzle's Effect driver speaks only the extended protocol, which sends one prepared statement and answers a second command with "cannot insert multiple commands into a prepared statement". Drizzle's own Effect migrator (the `migrate` of `drizzle-orm/effect-postgres/migrator`) therefore fails on such a file. `migrateDatabase` reads the same files and records the same hash (it is the file's, so a file that already ran keeps its row), but sends a statement that has a `;` before its end through a `DO` block's `EXECUTE`, which takes several commands. The migration still runs in the one transaction, and one failing command rolls all of it back. Nothing to change in the file. A command that cannot run inside a function, such as `CREATE INDEX CONCURRENTLY`, cannot run in a migration's transaction either. SQLite migrations are unchanged.
 
 ```ts title="src/migrate.ts"
 import { migrateDatabase } from "@brickkit/effect";

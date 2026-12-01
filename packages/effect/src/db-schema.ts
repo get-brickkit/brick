@@ -30,11 +30,32 @@ const run = (db: any, statement: string): Effect.Effect<unknown, SqlError> =>
     : db.run(sql.raw(statement));
 
 /**
+ * Postgres's extended protocol, which drizzle's Effect driver speaks, refuses
+ * several commands in one statement. A statement with a `;` before its end goes
+ * through `EXECUTE`, which takes them; any other is sent as written, so what
+ * drizzle-kit writes (one command between breakpoints) is untouched.
+ * shortcut: a `;` in a string or comment also wraps a single command, which
+ * `EXECUTE` runs the same; upgrade if a command ever differs inside `EXECUTE`.
+ */
+const runnable = (statement: string) => {
+  if (!/;\s*[^\s;]/.test(statement)) return statement;
+  let tag = "brick_migration";
+  while (statement.includes(tag)) tag += "_";
+  return `do $${tag}_do$ begin execute $${tag}$${statement}$${tag}$; end $${tag}_do$`;
+};
+
+/**
  * Apply the migrations in a folder that have not run yet, in order, and record
  * them in the database's `__drizzle_migrations` table. The folder is the one
  * `drizzle-kit generate` writes for drizzle 1.0: a folder per migration, each
  * holding a `migration.sql`. A folder with a `meta/_journal.json` was written by
  * an older drizzle-kit and is refused: run `drizzle-kit up` on it first.
+ *
+ * On Postgres a migration may hold several statements with no
+ * `--> statement-breakpoint` between them, as a hand-written one often does.
+ * Drizzle's own Effect migrator fails on such a file with "cannot insert
+ * multiple commands into a prepared statement". Its recorded hash is the
+ * file's, as ever.
  *
  * @param database - A handle from `defineDatabase`.
  * @param migrationsFolder - The folder of migrations.
@@ -47,18 +68,32 @@ export const migrateDatabase = (
 ) =>
   Effect.gen(function* () {
     const db = yield* database.Database;
-    const { migrate } =
+    const migrating =
       database.engine === "postgres"
-        ? yield* Effect.promise(
-            () => import("drizzle-orm/effect-postgres/migrator"),
-          )
-        : yield* Effect.promise(
-            () => import("drizzle-orm/effect-sqlite-bun/migrator"),
-          );
+        ? yield* Effect.promise(async () => {
+            const [{ readMigrationFiles }, { migrate }] = await Promise.all([
+              import("drizzle-orm/migrator"),
+              import("drizzle-orm/pg-core/effect/session"),
+            ]);
+            return () =>
+              migrate(
+                readMigrationFiles({ migrationsFolder }).map((migration) => ({
+                  ...migration,
+                  sql: migration.sql.map(runnable),
+                })),
+                (db as any).session,
+                { migrationsFolder },
+              );
+          })
+        : yield* Effect.promise(async () => {
+            const { migrate } =
+              await import("drizzle-orm/effect-sqlite-bun/migrator");
+            return () => migrate(db as never, { migrationsFolder });
+          });
     // `migrate` throws on a folder it cannot read, before it returns an Effect.
     yield* Effect.flatten(
       Effect.try({
-        try: () => migrate(db as never, { migrationsFolder }),
+        try: migrating,
         catch: (cause) => cause as Error,
       }),
     );
