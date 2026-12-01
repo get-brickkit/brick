@@ -482,6 +482,7 @@ export function workflowEngine(
               }),
               owner,
               now + leaseMs,
+              options.parent?.executionId,
             )) || (yield* store.claim(key, owner, now, now + leaseMs));
           if (!mine) {
             // Finished, or run by another process (or by this one, a moment ago).

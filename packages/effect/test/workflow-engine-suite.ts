@@ -544,6 +544,66 @@ export function workflowEngineSuite(
       expect(taken).toHaveLength(0);
     });
 
+    it("keeps a finished child run while its parent has not finished, so the parent's replay does not run the child again", async () => {
+      const child = make();
+      const parent = make();
+      const Gate = DurableDeferred.make("Gate", { success: Schema.String });
+      let worked = 0;
+      const childHandler = () =>
+        Activity.make({
+          name: "work",
+          execute: Effect.sync(() => void worked++),
+        }).pipe(Effect.as("child"));
+      const parentHandler = (payload: { id: string }) =>
+        Effect.gen(function* () {
+          const made = yield* child.execute({ id: payload.id });
+          return `${made} ${yield* DurableDeferred.await(Gate)}`;
+        });
+      const layers: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[] =
+        [
+          child.toLayer(childHandler as any),
+          parent.toLayer(parentHandler as any),
+        ];
+      const first = process_(slow, ...layers);
+      await first.runPromise(parent.execute({ id: "k1" }, { discard: true }));
+      const childId = await idOf(child, "k1");
+      const parentId = await idOf(parent, "k1");
+      await waitFor(
+        async () => (await runRows(child, childId))[0]?.status === "done",
+      );
+      await first.runPromise(Effect.sleep(50));
+      await first.dispose();
+      await env.rows(
+        `update brick_workflow_state set finished_at = ${Date.now() - 8 * DAY} where key = 'execution/${child._tag}/${childId}' returning key`,
+      );
+
+      // A process whose retention sweep runs now: the child is past it, but its parent is not done.
+      const second = process_({ leaseMs: 600_000 }, ...layers);
+      await second.runPromise(Effect.sleep(300));
+      expect((await stateRows(childId)).length).toBeGreaterThan(0);
+      await second.runPromise(
+        DurableDeferred.succeed(Gate, {
+          token: DurableDeferred.tokenFromExecutionId(Gate, {
+            workflow: parent,
+            executionId: parentId,
+          }),
+          value: "open",
+        }),
+      );
+      await waitFor(
+        async () => (await runRows(parent, parentId))[0]?.status === "done",
+      );
+      expect(worked).toBe(1);
+      expect(
+        await second.runPromise(
+          Effect.map(parent.poll(parentId), (polled) =>
+            Option.map(polled, (result: any) => result.exit.value),
+          ),
+        ),
+      ).toEqual(Option.some("child open"));
+      await second.dispose();
+    });
+
     it("keeps running a run it took from a process of an older version, which wrote it without a status", async () => {
       const order = make();
       const warn = spyOn(console, "warn").mockImplementation(() => {});

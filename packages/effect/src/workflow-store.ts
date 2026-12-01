@@ -24,6 +24,7 @@ export const WORKFLOW_TABLE = "brick_workflow_state";
 /** The columns the engine added to `key` and `value`, with their SQL types. All are NULL on rows an older version wrote. */
 const ADDED_COLUMNS = {
   run_id: "text",
+  parent_id: "text",
   status: "text",
   owner: "text",
   lease_until: "bigint",
@@ -75,6 +76,7 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
         key: pgText("key").primaryKey(),
         value: pgText("value").notNull(),
         runId: pgText("run_id"),
+        parentId: pgText("parent_id"),
         status: pgText("status"),
         owner: pgText("owner"),
         leaseUntil: bigint("lease_until", { mode: "number" }),
@@ -84,6 +86,7 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
         key: sqliteText("key").primaryKey(),
         value: sqliteText("value").notNull(),
         runId: sqliteText("run_id"),
+        parentId: sqliteText("parent_id"),
         status: sqliteText("status"),
         owner: sqliteText("owner"),
         leaseUntil: integer("lease_until"),
@@ -209,8 +212,14 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
       ).pipe(
         Effect.map((rows) => rows.filter((r) => r.key.startsWith(prefix))),
       ),
-    /** Insert a run held by `owner` until `until`. `false` when the run already has a row. */
-    begin: (key: string, value: string, owner: string, until: number) =>
+    /** Insert a run held by `owner` until `until`, started by the run `parentId`, if any. `false` when the run already has a row. */
+    begin: (
+      key: string,
+      value: string,
+      owner: string,
+      until: number,
+      parentId?: string,
+    ) =>
       dead<unknown[]>(
         db
           .insert(table)
@@ -218,6 +227,7 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
             key,
             value,
             runId: runIdOf(key) ?? "",
+            parentId,
             status: "running",
             owner,
             leaseUntil: until,
@@ -281,13 +291,23 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
           .from(table)
           .where(and(eq(table.status, "running"), free(now))),
       ),
-    /** The ids of up to `limit` runs that ended with `status` before `before`. */
+    /**
+     * The ids of up to `limit` runs that ended with `status` before `before`,
+     * and whose parent run, if any, is not running: the parent's replay reads
+     * what its children ended with.
+     */
     endedBefore: (status: RunStatus, before: number, limit: number) =>
       dead<{ runId: string }[]>(
         db
           .select({ runId: table.runId })
           .from(table)
-          .where(and(eq(table.status, status), lt(table.finishedAt, before)))
+          .where(
+            and(
+              eq(table.status, status),
+              lt(table.finishedAt, before),
+              sql`not exists (select 1 from ${sql.raw(WORKFLOW_TABLE)} parent where parent.run_id = ${table.parentId} and parent.status = 'running')`,
+            ),
+          )
           .limit(limit),
       ).pipe(Effect.map((rows) => rows.map((row) => row.runId))),
     /** Delete every row of these runs. */
