@@ -389,7 +389,13 @@ function dateFromJson(value: string): Date {
     Number(second),
     Number(fraction.slice(0, 3).padEnd(3, "0")),
   );
-  return new Date(date.getTime() - (sign === "+" ? offset : -offset));
+  const time = date.getTime() - (sign === "+" ? offset : -offset);
+  // The driver drops microseconds toward 2000-01-01 (PostgreSQL's epoch), so before it they round up.
+  return new Date(
+    /[1-9]/.test(fraction.slice(3)) && time < Date.UTC(2000, 0, 1)
+      ? time + 1
+      : time,
+  );
 }
 
 /**

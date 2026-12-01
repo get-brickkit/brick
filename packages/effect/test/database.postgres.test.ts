@@ -816,6 +816,10 @@ suite("timestamps and raw results on Postgres", () => {
             // JSON writes these in the session's zone, which may have an offset in seconds, and in forms `Date` cannot parse.
             { ownerId: 1, at: "0044-03-15 12:00:00+00 BC" },
             { ownerId: 1, at: "12345-01-01 00:00:00.5+00" },
+            // The driver drops microseconds toward 2000-01-01, so before it they round up.
+            { ownerId: 1, at: "1999-12-31 23:59:59.9995+00" },
+            { ownerId: 1, at: "1969-06-01 00:00:00.0005+00" },
+            { ownerId: 1, at: "1999-06-01 00:00:00.123456+00" },
           ]);
           const direct = yield* db
             .select({ at: events.at })
