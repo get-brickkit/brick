@@ -345,7 +345,11 @@ export function stagesOf(
           ? reject(error)
           : run(all).pipe(
               Effect.matchEffect({
-                onFailure: () => reject(error, { extras: "ignoreNested" }),
+                onFailure: (plain: Schema.SchemaError) =>
+                  // No extra key at the root: the plain decode's failures are the whole story, and include checks the strict decode never reached.
+                  issuesOf(error, call.input, { extras: "rootOnly" }).length
+                    ? reject(error, { extras: "ignoreNested" })
+                    : reject(plain),
                 onSuccess: (value) =>
                   issuesOf(error, call.input, { extras: "rootOnly" }).length
                     ? reject(error, { extras: "rootOnly" })

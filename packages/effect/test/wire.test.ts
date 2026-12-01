@@ -1736,6 +1736,32 @@ describe("an extra key in a strict input, against core", () => {
     expect(effect).toEqual(classic);
   });
 
+  it("still reports a check on a nested object that an extra key kept from running", async () => {
+    const schemas = {
+      core: coreType.Object(
+        { n: coreType.Object({ a: coreType.Number(), b: coreType.Number() }) },
+        closed,
+      ),
+      effect: struct({
+        n: struct({ a: Schema.Number, b: Schema.Number }).check(
+          Schema.makeFilter(({ a, b }: { a: number; b: number }) =>
+            a < b ? undefined : "a must be below b",
+          ),
+        ),
+      }),
+    };
+    const [, effect] = await ask(
+      { n: { a: 2, b: 1, extra: 1 } },
+      true,
+      undefined,
+      schemas,
+    );
+    expect(effect.status).toBe(400);
+    expect(effect.body.errors).toEqual([
+      { path: "/n", message: "a must be below b" },
+    ]);
+  });
+
   it("reports only the root's extra keys when nested ones are there too", async () => {
     const [classic, effect] = await ask(
       { ...ok, n: { b: "y", extra: 1 }, z: 1 },
