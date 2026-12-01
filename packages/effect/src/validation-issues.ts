@@ -3,10 +3,11 @@ import type { ValidationIssue } from "./errors";
 
 type Issue = SchemaIssue.Issue;
 type Ast = SchemaAST.AST;
+/** `ignoreNested`: extra keys below the root are no issue. `rootOnly`: report the root's extra keys and nothing else. */
+export type ExtraKeys = "ignoreNested" | "rootOnly";
 type Sink = {
   input: unknown;
-  rootExtraOnly?: boolean;
-  onlyRootExtra?: boolean;
+  extras?: ExtraKeys;
   items: Array<{ path: ReadonlyArray<PropertyKey>; message: string }>;
 };
 
@@ -104,7 +105,6 @@ const isMissing = (issue: Issue) =>
 const isExtra = (issue: Issue) =>
   issue._tag === "Pointer" && issue.issue._tag === "UnexpectedKey";
 
-/** A failure made of nothing but extra keys: the plain decode accepts that value. */
 const onlyExtraKeys = (issue: Issue): boolean => {
   switch (issue._tag) {
     case "UnexpectedKey":
@@ -237,8 +237,7 @@ function collect(
           collect(child, path, ast, override, out);
         return;
       }
-      // `onlyRootExtra`: the root's extra keys alone, whatever else the strict decode tripped on below it.
-      if (out.onlyRootExtra) {
+      if (out.extras === "rootOnly") {
         if (path.length === 0)
           for (const child of issue.issues.filter(isExtra))
             collect(child, path, issue.ast, override, out);
@@ -249,8 +248,7 @@ function collect(
       const extra = issue.issues.filter((child) => isExtra(child));
       for (const child of missing)
         collect(child, path, issue.ast, override, out, "required");
-      // `rootExtraOnly`: core closes only the root object, so an extra key deeper down is not an issue.
-      if (!out.rootExtraOnly || path.length === 0)
+      if (out.extras !== "ignoreNested" || path.length === 0)
         for (const child of extra)
           collect(child, path, issue.ast, override, out);
       for (const child of issue.issues)
@@ -266,8 +264,8 @@ function collect(
       return;
     }
     case "AnyOf": {
-      // A member that fails only on extra keys decodes plainly, so the union is not what failed.
-      if (out.rootExtraOnly && issue.issues.some(onlyExtraKeys)) return;
+      const failedOnlyOnExtraKeys = issue.issues.some(onlyExtraKeys);
+      if (out.extras === "ignoreNested" && failedOnlyOnExtraKeys) return;
       if (override !== undefined) return add(override);
       if (typeof issue.ast.annotations?.message === "string")
         return add(stockMessage(issue));
@@ -351,10 +349,7 @@ const pointer = (path: ReadonlyArray<unknown>) =>
 export function issuesOf(
   error: Schema.SchemaError,
   input?: unknown,
-  options?: {
-    readonly rootExtraOnly?: boolean;
-    readonly onlyRootExtra?: boolean;
-  },
+  options?: { readonly extras?: ExtraKeys },
 ): ValidationIssue[] {
   const out: Sink = { input, items: [], ...options };
   collect(error.issue, [], undefined, undefined, out);

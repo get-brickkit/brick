@@ -323,10 +323,11 @@ export function stagesOf(
     ...(strict && { onExcessProperty: "error" }),
   } as const;
   // Parse options reach every depth, so `true` decodes strictly, then forgives the nested extras it finds.
-  const rootOnly = strict === true;
+  const strictRoot = strict === true;
   const decodeInput = (call: Call) => {
     const run = (options: typeof strictInput | typeof all) =>
       decode![
+        // No body is no value, as in core: decode it as one, not as JSON.
         call.input === undefined
           ? call.wire
             ? "absent"
@@ -340,15 +341,14 @@ export function stagesOf(
       Effect.fail(invalid(name, "input", issuesOf(error, call.input, options)));
     return run(strictInput).pipe(
       Effect.catch((error: Schema.SchemaError) =>
-        !rootOnly
+        !strictRoot
           ? reject(error)
-          : // The strict decode also trips on extra keys deeper down, in a union too, so ask the plain decode what else is wrong.
-            run(all).pipe(
+          : run(all).pipe(
               Effect.matchEffect({
-                onFailure: () => reject(error, { rootExtraOnly: true }),
+                onFailure: () => reject(error, { extras: "ignoreNested" }),
                 onSuccess: (value) =>
-                  issuesOf(error, call.input, { onlyRootExtra: true }).length
-                    ? reject(error, { onlyRootExtra: true })
+                  issuesOf(error, call.input, { extras: "rootOnly" }).length
+                    ? reject(error, { extras: "rootOnly" })
                     : Effect.succeed(value),
               }),
             ),
@@ -391,7 +391,6 @@ export function stagesOf(
           {
             name: "input",
             run: (call, next) =>
-              // No body is no value, as in core: decode it as one, not as JSON.
               decodeInput(call).pipe(
                 Effect.flatMap((decoded) => next({ ...call, input: decoded })),
               ),

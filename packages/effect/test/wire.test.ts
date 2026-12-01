@@ -1589,7 +1589,6 @@ describe("validation failures, against core", () => {
   });
 });
 
-// Core closes an object only where its schema says `additionalProperties: false`; `strict` on effect is the root of that.
 describe("an extra key in a strict input, against core", () => {
   const struct = Schema.Struct;
   const closed = { additionalProperties: false };
