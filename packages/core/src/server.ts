@@ -61,6 +61,14 @@ import { SOCKET_BUFFER_BYTES, SOCKET_MAX_BYTES } from "./protocol";
 import { DEFAULT_PREFIX, routeKey } from "./routes";
 import type { SocketBroker } from "./socket-types";
 import { corsHook, type CorsOptions } from "./cors";
+import {
+  failureOf,
+  keepTraceIds,
+  noteFailure,
+  withHeaders,
+  type OnError,
+  type OnResponse,
+} from "./response-hooks";
 import { useStorages } from "./storage";
 import {
   checkFileStorages,
@@ -72,9 +80,11 @@ import { portOf } from "./service-port";
 import {
   appRuntime,
   bindRuntime,
+  settle,
   unbindRuntime,
   withRuntime,
   type AppLayer,
+  type Returns,
 } from "./effect";
 import { bodyLimitParser, invalid, rawBodyParser } from "./compiler/runtime";
 import { toErrorResponse } from "./error-response";
@@ -166,6 +176,27 @@ export interface CreateServerOptions {
    */
   cors?: false | CorsOptions;
   /**
+   * Runs on every response the app sends, last, after the CORS headers: its
+   * own routes, `/_health`, docs, errors, preflights and what plugin middleware
+   * answers. Change `headers` to add, replace or remove a header (security
+   * headers, say). A failure in it is logged and the response goes out as it was.
+   *
+   * @example
+   * onResponse: ({ headers }) => headers.set("x-frame-options", "DENY")
+   */
+  onResponse?: OnResponse;
+  /**
+   * Runs when a request ends in a 5xx Brick built from a thrown error, to
+   * report it. The response keeps its hidden message; return a `Response` to
+   * send that one instead (it keeps `x-trace-id` and `x-request-id` unless it
+   * sets them). A failure in it is logged and the response goes out as it was.
+   * A 5xx a handler returned itself has no error and does not run it.
+   *
+   * @example
+   * onError: ({ error }) => report(error)
+   */
+  onError?: OnError;
+  /**
    * Where the client address is, for `rateLimit: { per: "ip" }`. By default it
    * is the socket peer; behind a proxy, read the header your proxy sets. Brick
    * never reads `X-Forwarded-For` or any other header itself.
@@ -250,6 +281,8 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   if (options.cors) app.onRequest(corsHook(options.cors));
   // A body that is not JSON fails in Elysia before any handler runs: answer it as the same ValidationError a webhook gives, with the trace headers, not Elysia's problem+json.
   app.onError(({ error, request, route, path, headers, set }: any) => {
+    const status = (error as { status?: unknown } | null)?.status;
+    noteFailure(request, error, typeof status === "number" ? status : 500);
     if (
       !(error instanceof ParseError) ||
       !request.headers.get("content-type")?.toLowerCase().includes("json")
@@ -269,6 +302,39 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   });
   for (const handler of plugins.middleware)
     app.onRequest((context) => withRuntime(effects, () => handler(context)));
+  if (options.onError || options.onResponse) {
+    const { onError, onResponse } = options;
+    /** Run an app hook: its result, or `undefined` after logging a failure of it, which is never the request's. */
+    const runHook = async <A>(name: string, call: () => Returns<A>) => {
+      try {
+        return { value: await withRuntime(effects, () => settle(call())) };
+      } catch (error) {
+        console.error(`[Brick-TS] The ${name} hook failed:`, error);
+      }
+    };
+    // The outermost handler, so it sees every response: errors, preflights and what middleware answered.
+    app.wrap((fetch) => async (request, ...rest) => {
+      let response = await fetch(request, ...rest);
+      // A socket upgrade has no response.
+      if (!(response instanceof Response)) return response;
+      const failure = onError && response.status >= 500 && failureOf(request);
+      if (failure) {
+        const replaced = response;
+        const replacement = await runHook("onError", () =>
+          onError({ error: failure.error, request, response: replaced }),
+        );
+        if (replacement?.value instanceof Response)
+          response = keepTraceIds(replacement.value, replaced);
+      }
+      if (!onResponse) return response;
+      const headers = new Headers(response.headers);
+      const done = await runHook("onResponse", () =>
+        onResponse({ request, status: response.status, headers }),
+      );
+      // A hook that failed may have left `headers` half changed.
+      return done ? withHeaders(response, headers) : response;
+    });
+  }
 
   // Mounted and registered in one call, so actions and sockets can't shadow them.
   const registeredRoutes = new Map<string, boolean>();

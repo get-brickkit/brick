@@ -89,6 +89,12 @@ export {
   resetGlobalRegistry,
 } from "./registry";
 export type { CorsOptions, CorsOrigin } from "./cors";
+export type {
+  ErrorHookContext,
+  OnError,
+  OnResponse,
+  ResponseHookContext,
+} from "./response-hooks";
 export {
   type EndpointContext,
   type EndpointDefinition,

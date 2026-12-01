@@ -7,6 +7,7 @@ import type { ApiDocument, DocumentationOptions } from "./docs";
 import type { DashboardOptions } from "./dashboard";
 import type { EventsDefinition, EventsHub } from "./events/hub";
 import { toErrorResponse } from "./error-response";
+import { noteFailure } from "./response-hooks";
 import { pathParamNames, toOpenApiPath } from "./routes";
 import { createLogger } from "./logger";
 import { requestIds } from "./context";
@@ -131,6 +132,7 @@ export function createEndpointHandler(
         requestId,
       });
       set.status = response.status;
+      noteFailure(request, err, response.status);
       return response;
     }
   };

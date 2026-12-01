@@ -17,6 +17,12 @@ import {
 import { describeClientContract, type ClientContractSource } from "./contract";
 import { createLogger, requestIds } from "./context";
 import { corsHook, type CorsOptions } from "./cors";
+import {
+  keepTraceIds,
+  withHeaders,
+  type OnError,
+  type OnResponse,
+} from "./response-hooks";
 import { dashboardMcpCaller, markDashboardArrival } from "./dashboard-identity";
 import {
   DASHBOARD_MCP_ROUTE,
@@ -48,6 +54,7 @@ import {
 import {
   BrickError,
   DuplicateNameError,
+  ValidationError,
   asFailure,
   toErrorResponse,
 } from "./errors";
@@ -145,6 +152,28 @@ export interface BrickOptions {
    * Other origins get no `Access-Control-Allow-Origin`. Preflights are answered.
    */
   cors?: false | CorsOptions;
+  /**
+   * Runs on every response the app sends, last, after the CORS headers: its
+   * own routes, `/_health`, docs, errors, preflights and what plugin middleware
+   * answers. Change `headers` to add, replace or remove a header (security
+   * headers, say). A failure in it is logged and the response goes out as it was.
+   *
+   * @example
+   * onResponse: ({ headers }) => Effect.sync(() => headers.set("x-frame-options", "DENY"))
+   */
+  onResponse?: OnResponse;
+  /**
+   * Runs when a request ends in a 5xx Brick built from a defect or a failure,
+   * to report it. The response keeps its hidden message; succeed with a
+   * `Response` to send that one instead (it keeps `x-trace-id` and
+   * `x-request-id` unless it sets them). A failure in it is logged and the
+   * response goes out as it was. A 5xx a handler returned itself has no error
+   * and does not run it.
+   *
+   * @example
+   * onError: ({ error }) => Effect.sync(() => report(error))
+   */
+  onError?: OnError;
   /** Log `METHOD /path → status (Nms)` per request (default true). */
   requestLogging?: boolean | RequestLoggingOptions;
   /**
@@ -723,6 +752,24 @@ export function brick(options: BrickOptions = {}): BrickApp {
   const appEvents = events?.bind(runtime);
 
   const log = loggerOf(requestLogging);
+  // The error behind each 5xx answer, for `onError`.
+  const failures = new WeakMap<Request, unknown>();
+  const noteFailure = (
+    request: Request,
+    cause: Cause.Cause<unknown>,
+    envelope: { status: number },
+  ) => {
+    if (envelope.status < 500) return;
+    const error = Cause.squash(cause);
+    // A failure keeps the error it stands for as `cause`.
+    failures.set(
+      request,
+      (error instanceof BrickError || error instanceof ValidationError) &&
+        error.cause !== undefined
+        ? error.cause
+        : error,
+    );
+  };
 
   /**
    * The route's response, with the trace ids echoed and the request logged.
@@ -760,6 +807,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
                     requestId: ids.requestId,
                   });
                   failure = envelope;
+                  noteFailure(web, cause, envelope);
                   const retry = (
                     envelope.details as { retryAfterSeconds?: unknown }
                   )?.retryAfterSeconds;
@@ -1049,8 +1097,11 @@ export function brick(options: BrickOptions = {}): BrickApp {
     }
     return web;
   };
-  /** What a plugin's middleware answers with, or `undefined` to let the request through. */
-  const intercept = async (request: Request) => {
+  /** What a plugin's middleware answers with, or `undefined` to let the request through. `carried` collects the headers each one set, for the response either way. */
+  const intercept = async (
+    request: Request,
+    carried: Record<string, string>,
+  ) => {
     for (const handler of plugins.middleware) {
       const set: { status?: number | string; headers: Record<string, string> } =
         { headers: {} };
@@ -1062,13 +1113,55 @@ export function brick(options: BrickOptions = {}): BrickApp {
           Effect.catchCause((cause) =>
             Effect.sync(() => {
               const envelope = toErrorResponse(cause, { logger });
+              noteFailure(request, cause, envelope);
               return Response.json(envelope, { status: envelope.status });
             }),
           ),
         ) as Effect.Effect<Response | undefined>,
       );
+      Object.assign(carried, set.headers);
       if (answered) return answered;
     }
+  };
+  /** Run an app hook: its result, or `undefined` after logging a failure of it, which is never the request's. */
+  const runHook = async <A>(
+    name: string,
+    effect: Effect.Effect<A, unknown, any>,
+  ): Promise<{ value: A } | undefined> => {
+    try {
+      return await runtime.runPromise(
+        effect.pipe(
+          Effect.map((value) => ({ value })),
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              logger.error(`The ${name} hook failed`, {}, Cause.pretty(cause));
+              return undefined;
+            }),
+          ),
+        ) as Effect.Effect<{ value: A } | undefined>,
+      );
+    } catch (error) {
+      logger.error(`The ${name} hook failed`, {}, error);
+    }
+  };
+  /** `onError`, then `onResponse`, on what the app is about to send. */
+  const hooked = async (request: Request, response: Response) => {
+    if (options.onError && response.status >= 500 && failures.has(request)) {
+      const replacement = await runHook(
+        "onError",
+        options.onError({ error: failures.get(request), request, response }),
+      );
+      if (replacement?.value instanceof Response)
+        response = keepTraceIds(replacement.value, response);
+    }
+    if (!options.onResponse) return response;
+    const headers = new Headers(response.headers);
+    const done = await runHook(
+      "onResponse",
+      options.onResponse({ request, status: response.status, headers }),
+    );
+    // A hook that failed may have left `headers` half changed.
+    return done ? withHeaders(response, headers) : response;
   };
   const fetch: BrickApp["fetch"] = async (input, init) => {
     const request =
@@ -1081,19 +1174,23 @@ export function brick(options: BrickOptions = {}): BrickApp {
     });
     // CORS first, so a preflight is answered and its headers reach what plugins' middleware answers too.
     const policy = cors?.(request);
-    if (policy?.preflight) return policy.preflight;
-    const response =
-      (plugins.middleware.length ? await intercept(request) : undefined) ??
-      (await router().handler(request));
-    if (!policy || !Object.keys(policy.headers).length) return response;
-    const headers = new Headers(response.headers);
-    for (const [name, value] of Object.entries(policy.headers))
-      headers.set(name, value);
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
+    if (policy?.preflight) return hooked(request, policy.preflight);
+    const carried: Record<string, string> = {};
+    let response =
+      (plugins.middleware.length
+        ? await intercept(request, carried)
+        : undefined) ?? (await router().handler(request));
+    const corsHeaders = policy?.headers ?? {};
+    if (Object.keys(carried).length || Object.keys(corsHeaders).length) {
+      const headers = new Headers(response.headers);
+      // Headers a middleware set, under the response's own, as in core; CORS over both.
+      for (const [name, value] of Object.entries(carried))
+        if (!headers.has(name)) headers.set(name, value);
+      for (const [name, value] of Object.entries(corsHeaders))
+        headers.set(name, value);
+      response = withHeaders(response, headers);
+    }
+    return hooked(request, response);
   };
   // The layer is the app's only source of services, as for actions.
   const run = (effect: Effect.Effect<any, any, any>) =>
