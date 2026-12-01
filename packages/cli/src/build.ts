@@ -1,15 +1,13 @@
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import {
-  compileBrickApplication,
-  WORKFLOW_BUNDLE,
-  type BrickIR,
-} from "@brickkit/core";
+import type { BrickIR } from "@brickkit/core";
 import type { BunPlugin } from "bun";
 import { emitCompiledApplication } from "./compiler";
 import { brickAot } from "./compiler/aot";
 import { loadBrickApp } from "./app-entry";
 import { isEffectApp } from "./app-guard";
+import { loadCore } from "./core";
+import { WORKFLOW_BUNDLE } from "./protocol";
 import { ownModule } from "./own-module";
 import { DEFAULT_OUTDIR, resolvePort } from "./config";
 import { shipWorkflows, workflowTransformPlugin } from "./workflows";
@@ -89,7 +87,7 @@ export async function buildApplication(options: BuildApplicationOptions) {
           diagnostics: [],
         },
       }
-    : compileBrickApplication({
+    : loadCore().compileBrickApplication({
         services: [...app.definition.services],
         prefix: app.definition.prefix,
       });

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
-import { isCrudEvent } from "@brickkit/core";
 import type { BrickApp, DatabaseHandle } from "@brickkit/core";
+import { isCrudEvent } from "./protocol";
 import { loadBrickApp } from "./app-entry";
 import type { LoadedConfig } from "./config";
 import { APP_RULES, type Severity } from "./lint/presets";

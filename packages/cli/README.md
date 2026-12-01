@@ -10,6 +10,10 @@ You need Bun 1.2 or later.
 bun add @brickkit/cli @brickkit/core
 ```
 
+An app on `@brickkit/effect` needs no `@brickkit/core`: the CLI loads it only
+for a core app, so a tree with drizzle-orm 1.0 and no core runs `brick dev`,
+`start` and `build`.
+
 ```ts
 import { brick } from "@brickkit/core";
 

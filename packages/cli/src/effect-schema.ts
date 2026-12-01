@@ -1,4 +1,24 @@
-import { serializeSocketSchema, t } from "@brickkit/core";
+/** `serializeSocketSchema(t.Json())` of `@brickkit/core`: any JSON value, under `$id`. test/protocol.test.ts holds it to core's. */
+const jsonValue = ($id: string) => ({
+  $id,
+  anyOf: [
+    { type: "null", __brick_kind: "Null" },
+    { type: "boolean", __brick_kind: "Boolean" },
+    { type: "number", __brick_kind: "Number" },
+    { type: "string", __brick_kind: "String" },
+    {
+      type: "array",
+      items: { $ref: $id, __brick_kind: "This" },
+      __brick_kind: "Array",
+    },
+    {
+      type: "object",
+      patternProperties: { "^(.*)$": { $ref: $id, __brick_kind: "This" } },
+      __brick_kind: "Record",
+    },
+  ],
+  __brick_kind: "Union",
+});
 
 type Json = Record<string, any>;
 
@@ -37,7 +57,8 @@ export function jsonToSocketSchema(root: unknown): unknown {
   const defs: Json = (root as Json | undefined)?.$defs ?? {};
   const resolving: string[] = [];
   const recursive = new Set<string>();
-  const any = () => serializeSocketSchema(t.Json());
+  let anyCount = 0;
+  const any = () => jsonValue(`Json${anyCount++}`);
   const convert = (node: unknown): Json => {
     if (node === undefined || node === true) return any() as Json;
     if (node === false) return { not: {}, [KIND]: "Never" };

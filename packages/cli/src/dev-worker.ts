@@ -1,7 +1,8 @@
 import { Cause, Effect } from "effect";
-import { stopAllEvents, type BrickApp } from "@brickkit/core";
+import type { BrickApp } from "@brickkit/core";
 import { architectureOf } from "./app-guard";
 import { inspector } from "./dev-inspector";
+import { stopAllEvents } from "./protocol";
 import { devApplication } from "./dev-application";
 import type { WorkerErrorPhase } from "./dashboard-protocol";
 import { sendToSupervisor, type WorkerOptions } from "./dev-protocol";

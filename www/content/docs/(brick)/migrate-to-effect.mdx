@@ -47,7 +47,7 @@ Remove what Effect replaces:
 bun remove @brickkit/core @brickkit/crud elysia @sinclair/typebox
 ```
 
-Remove `postgres` too if you only used it for Brick's driver. Keep `@brickkit/cli`: it runs an Effect app as it runs a core one (see [Running the app](#running-the-app)). Frontends keep `@brickkit/core` for `@brickkit/core/client`.
+Remove `postgres` too if you only used it for Brick's driver. Keep `@brickkit/cli`: it runs an Effect app as it runs a core one (see [Running the app](#running-the-app)), and it loads `@brickkit/core` only for a core app, so an app on drizzle-orm 1.0 and no core runs `brick dev`, `start`, `build` and the rest. `@brickkit/core` is an optional peer of the CLI. Frontends keep `@brickkit/core` for `@brickkit/core/client`.
 
 ### Drizzle 0.45 to 1.0
 
@@ -2020,6 +2020,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Tooling**
 
+- **`brick db` loads `@brickkit/core` and drizzle-orm 0.45.** Every other command runs an Effect app without core, but `generate`, `migrate` and `push` open the database through core's drivers and write drizzle-kit 0.31's migration folder, so in a tree with drizzle-orm 1.0 and no 0.45 they stop with a message that core could not be loaded. Run them where core and drizzle-orm 0.45 are installed.
 - **`brick db` writes drizzle-kit 0.31's migration folder**, with `meta/_journal.json`, as for core. The package's own `migrateDatabase` reads drizzle 1.0's layout and refuses that folder, so a layer that migrates at startup needs a folder from drizzle-kit 1.0, and `brick db migrate` needs the CLI's.
 - **The dashboard's Workflows view is read-only.** It lists runs, shows one with its steps (activity attempts) and events, and follows it. Cancelling, replaying and waking a run are refused, and it shows no hooks, streams or `DurableDeferred`s and `DurableClock`s as waits. Times are when an execution started and ended and when each activity attempt finished; an attempt's start is the end of the one before it. It reads every `execution/` row of the state table on each call, which retention keeps to a few days of runs, and is slow for a table with many thousands of them.
 - **`declared-events` scans string event names only.** `emitEvent(ctx, "name", ...)` and an action's `emits` are checked against the catalog. An event passed as a reference cannot be undeclared, so it is not scanned.

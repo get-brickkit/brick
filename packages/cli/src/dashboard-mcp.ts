@@ -1,15 +1,15 @@
+import type {
+  DashboardIdentity,
+  DashboardMcpCaller,
+  McpRegistry,
+  McpToolDefinition,
+} from "@brickkit/core";
+import { createMcpHandler, UnknownToolError, WRAP_RESULT } from "./mcp-handler";
 import {
-  createMcpHandler,
   DASHBOARD_IDENTITY_HEADER,
   DASHBOARD_MCP_ROUTE,
   signDashboardMcp,
-  UnknownToolError,
-  WRAP_RESULT,
-  type DashboardIdentity,
-  type DashboardMcpCaller,
-  type McpRegistry,
-  type McpToolDefinition,
-} from "@brickkit/core";
+} from "./protocol";
 import cliPkg from "../package.json";
 import {
   ATTR,

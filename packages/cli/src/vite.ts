@@ -10,7 +10,7 @@ import {
   type ResolvedConfig,
   type EnvironmentModuleNode,
 } from "vite";
-import { dashboardKey, GLOBAL_SYMBOL } from "@brickkit/core";
+import { dashboardKey, GLOBAL_SYMBOL } from "./protocol";
 import { requireBrickApp } from "./app-guard";
 import { startViteDashboard, type ViteDashboard } from "./dev-vite-dashboard";
 import type {

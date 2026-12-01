@@ -14,12 +14,8 @@ import { decodeHistoryQuery, type HistoryQuery } from "./dashboard-query";
 import type { DevTelemetryStore } from "./dev-telemetry-store";
 import { dashboardShell } from "./dev-dashboard-shell";
 import { createDashboardMcp } from "./dashboard-mcp";
-import {
-  DASHBOARD_IDENTITY_HEADER,
-  signDashboardIdentity,
-  type DashboardAuth,
-  type DashboardIdentity,
-} from "@brickkit/core";
+import type { DashboardAuth, DashboardIdentity } from "@brickkit/core";
+import { DASHBOARD_IDENTITY_HEADER, signDashboardIdentity } from "./protocol";
 import {
   createAccess,
   isInternalAppPath,

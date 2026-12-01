@@ -93,7 +93,6 @@
     "format:check": "oxfmt --check ."
   },
   "dependencies": {
-    "@brickkit/core": "^0.16.0-beta.9",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "^3.1.1",
     "@opentelemetry/core": "^3.1.1",
@@ -104,6 +103,7 @@
     "elysia": "2.0.0-rc.1"
   },
   "devDependencies": {
+    "@brickkit/core": "workspace:*",
     "@brickkit/effect": "workspace:*",
     "@brickkit/workflow-inspector": "workspace:*",
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c",
@@ -137,7 +137,8 @@
     "vite": "^8.0.0",
     "tailwindcss": "^4.0.0",
     "eslint": ">=9.0.0",
-    "oxlint": ">=1.88.0"
+    "oxlint": ">=1.88.0",
+    "@brickkit/core": "^0.16.0-beta.9"
   },
   "peerDependenciesMeta": {
     "@effect/ui": {
@@ -165,6 +166,9 @@
       "optional": true
     },
     "oxlint": {
+      "optional": true
+    },
+    "@brickkit/core": {
       "optional": true
     }
   }

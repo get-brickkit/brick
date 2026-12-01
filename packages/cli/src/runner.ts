@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { Cause, Effect, Exit, FiberSet, Scope } from "effect";
-import { brick, dashboardKey, DASHBOARD_KEY_ENV } from "@brickkit/core";
+import { loadCore } from "./core";
+import { dashboardKey, DASHBOARD_KEY_ENV } from "./protocol";
 import { importEntry } from "./app-entry";
 import { isBrickApp } from "./app-guard";
 import { TEMPORARY_FILE_PREFIX } from "./client-contract-file";
@@ -83,7 +84,7 @@ export const prodServer = (options: {
       try: () => resolvePort(options.port),
       catch: (error) => error,
     });
-    const app = isBrickApp(exported) ? exported : brick();
+    const app = isBrickApp(exported) ? exported : loadCore().brick();
     yield* attempt(() => buildAppWorkflows(app));
     const dashboard = yield* serve(app, { port, dashboard: options.dashboard });
     yield* shutdownOnRelease(app);
