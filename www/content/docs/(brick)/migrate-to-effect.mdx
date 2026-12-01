@@ -1850,6 +1850,8 @@ import { brick, t } from "@brickkit/core";
 export default brick({
   services: [filesService],
   cors: { origin: ["https://app.example.com"], credentials: true },
+  onResponse: ({ headers }) => headers.set("x-frame-options", "DENY"),
+  onError: ({ error }) => reportToSentry(error),
   reference: true,
   openApiPath: "/spec.json",
   endpoints: [
@@ -1884,6 +1886,9 @@ import { Effect, Schema } from "effect";
 export default brick({
   services: [filesService],
   cors: { origin: ["https://app.example.com"], credentials: true },
+  onResponse: ({ headers }) =>
+    Effect.sync(() => headers.set("x-frame-options", "DENY")),
+  onError: ({ error }) => Effect.sync(() => reportToSentry(error)),
   reference: true,
   openApiPath: "/spec.json",
   endpoints: [
@@ -1913,6 +1918,7 @@ filesService.action({
 </Tabs>
 
 - **`cors`.** `true` allows the app's own origin, a string, list or predicate names the allowed origins (compared exactly, `"*"` is refused), and `{ origin, credentials }` adds `Access-Control-Allow-Credentials`. Preflights are answered before routing, and the headers are on every response, errors and plugin middleware answers included.
+- **`onResponse` and `onError`.** The same two options as core, with Effects as callbacks. `onResponse({ request, status, headers })` runs last on every response (routes, built-ins, docs, errors, preflights and middleware answers) and changes `headers`: set security headers there, in place of `onRequest` and `onAfterHandle` hooks. `onError({ error, request, response })` runs for a 5xx built from a defect or a declared 5xx failure, to report it, and may succeed with a `Response` to replace the answer (it keeps `x-trace-id` and `x-request-id`). A failure in either is logged and the response is sent as it was. Headers a plugin's `middleware` sets in `set.headers` while letting a request through now reach the response, as in core.
 - **Raw endpoints.** `brick({ endpoints })` and `app.endpoint(def)` mount a plain route. The handler gets `params`, `query`, `body`, `headers`, `request`, `set`, `db` (the database of `service`, or of the first service with one; a `database` handle passed in `brick({ endpoints })` works too), `logger`, `traceId` and `requestId`. It runs with the services of your layer. A failure becomes the same error JSON as an action's, and a failure with a 4xx `status` field becomes `HTTP_ERROR` with that status. `app.listEndpoints()` lists them, plugins' first, and OpenAPI describes them. A built-in route wins a route over an endpoint, and an endpoint wins it over an action, as in core. An endpoint on a socket's route is refused, also from `app.endpoint` after startup.
 - **Uploads.** `UploadedFile` and `UploadedFiles` are Schemas for the multipart fields core's `t.File` and `t.Files` are. The wire is core's: `maxSize` and `accept` are checked, the body is refused with `PAYLOAD_TOO_LARGE` (413) by `Content-Length` before it is read, other form fields are read like a query string (numbers, lists), OpenAPI says `multipart/form-data` with `format: binary`, and core's typed client sends `FormData` when the input holds a `File`. A tool cannot take a file. The file fields must be top-level fields of a `Schema.Struct`.
 - **Unknown routes.** A request no route matches gets the same 404 as in core: `application/problem+json` with `{ "type": "not-found", "code": "not-found", "status": 404, "title": "Not Found" }`, and none of Brick's trace headers.
