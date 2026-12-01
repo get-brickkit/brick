@@ -336,7 +336,7 @@ The dashboard runs inside the app's process. It stays up through errors in the a
 
 #### Schedules and Workflows in production
 
-The Schedules and Workflows tabs are off in production, because they do more than monitor: **Run now** starts a schedule, and the workflow inspector can cancel or replay a run and resume a hook. Turn them on with `inspector`:
+The Schedules and Workflows tabs do more than monitor: **Run now** starts a schedule, and the workflow inspector can cancel or replay a run and resume a hook. `inspector` turns them on or off. By default they are on in a process that dispatches events and off in one that only records them (`events: { dispatch: false }`), since another process runs its schedules and workflows:
 
 ```ts
 dashboard: {
@@ -353,11 +353,13 @@ dashboard: {
 },
 ```
 
-Each tab appears when the app has something for it: Schedules for an app with schedules, Workflows for one with workflow listeners. An app with neither starts as usual and says so once at startup.
+Each tab appears when the app has something for it: Schedules for an app with schedules, Workflows for one with workflow listeners. An app with neither starts as usual, and says so once at startup when `inspector` was set.
+
+In a process that does not dispatch, such as an API node beside a worker, or one on a read-only database replica, `inspector: true` shows both tabs read-only, to everyone, with a note that another process runs them. Only a process that dispatches can change them: the dashboard of a `brick start` process that dispatches, not a `brick worker`, which serves no dashboard.
 
 Who may do what:
 
-- **Look**: anyone the dashboard lets in. That includes each run's input and output, so turn `inspector` on only where everyone who can sign in, or who holds a token, may read those. A hook's token goes only to a signed-in user: with it, anyone can resume the hook from outside the dashboard. A token your own workflow puts into a run's or a step's input or output, such as a webhook URL passed to a step, is part of that data and is shown with it.
+- **Look**: anyone the dashboard lets in. That includes each run's input and output, so leave `inspector` on only where everyone who can sign in, or who holds a token, may read those. A hook's token goes only to a signed-in user: with it, anyone can resume the hook from outside the dashboard. A token your own workflow puts into a run's or a step's input or output, such as a webhook URL passed to a step, is part of that data and is shown with it.
 - **Change** (run a schedule; cancel, replay or wake a run; resume a hook): only a signed-in user, one that `authorize` returned as `{ user }`. A token, an `authorize` that returns `true`, and a loopback dashboard with no `auth` can look and no more: a change is answered 403, with a message that says why. The request must also come from the dashboard's own page, so a page on another site cannot make a change for someone who is signed in. So `authorize` decides who may change things: return `{ user }` for those people, and `true` for the ones who should only look.
 
 The inspector's UI ships inside `@brickkit/cli`, the package a built server already loads the dashboard from, so there is nothing else to install. The app serves the inspector and the schedules on a loopback port with a random token that only the dashboard holds, and the dashboard passes requests on, so nothing else can reach them. The Workflows tab is the one page the dashboard frames: its responses allow framing by the dashboard itself, and WebAssembly (which decodes payloads a world compressed). Every other response keeps `X-Frame-Options: DENY`.

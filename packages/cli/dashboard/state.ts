@@ -16,6 +16,12 @@ export interface DashboardState extends DashboardSnapshot {
   peersUp: Record<string, boolean>;
 }
 
+/** Why a process that only records events shows its schedules and runs read-only; `null` when it dispatches. */
+export const runsElsewhere = (state: DashboardState): string | null =>
+  state.architecture?.schema.events?.dispatch === false
+    ? "This process only records events: another process runs these schedules and workflows, and only a process that dispatches can change them."
+    : null;
+
 /**
  * The state as a Schema, for component props and models. The data was decoded
  * on arrival (`schema.ts`), so this only recognizes it.

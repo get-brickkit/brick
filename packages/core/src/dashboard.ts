@@ -65,10 +65,16 @@ export interface DashboardOptions {
   /**
    * Show the Schedules and Workflows views, which `brick dev` always has: each
    * schedule's next run and last runs, and the workflow inspector with every
-   * run's steps. Default false, because they do more than monitor: a signed-in
-   * user (one `auth.authorize` returned as `{ user }`) can run a schedule now,
-   * cancel or replay a run, and resume a hook. Anyone else the dashboard lets
-   * in (by token, or by `authorize` returning `true`) can only look.
+   * run's steps. A signed-in user (one `auth.authorize` returned as
+   * `{ user }`) can also run a schedule now, cancel or replay a run, and
+   * resume a hook; anyone else the dashboard lets in (by token, or by
+   * `authorize` returning `true`) can only look.
+   *
+   * Default: on when this process dispatches events (`events.dispatch` is not
+   * false), off when it only records them, since another process runs its
+   * schedules and workflows. Set `true` on such a process to see them anyway:
+   * they are read-only there, for everyone, with a note that another process
+   * runs them.
    */
   inspector?: boolean;
   /**

@@ -10,7 +10,7 @@ import {
 } from "drizzle-orm";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import { getTableConfig, isPgEnum, pgSchema } from "drizzle-orm/pg-core";
-import { migrate as migratePostgres } from "drizzle-orm/postgres-js/migrator";
+import { readMigrationFiles } from "drizzle-orm/migrator";
 import { migrate as migrateSQLite } from "drizzle-orm/bun-sqlite/migrator";
 
 export * from "./sqlite";
@@ -60,7 +60,16 @@ export async function migrateDatabase(
 ): Promise<void> {
   const db = database.getDb() as any;
   if (database.engine === "postgres")
-    await migratePostgres(db, { migrationsFolder });
+    // One transaction runs every pending migration; `set local` lifts the app's
+    // `statementTimeout` for it alone.
+    await db.dialect.migrate(
+      readMigrationFiles({ migrationsFolder }).map((migration) => ({
+        ...migration,
+        sql: ["set local statement_timeout = 0", ...migration.sql],
+      })),
+      db.session,
+      { migrationsFolder },
+    );
   else migrateSQLite(db, { migrationsFolder });
 }
 
