@@ -813,6 +813,9 @@ suite("timestamps and raw results on Postgres", () => {
             { ownerId: 1, at: "2026-12-01 10:11:13+00" },
             { ownerId: 1, at: "2026-12-01 10:11:14.999999+00" },
             { ownerId: 1, at: null },
+            // JSON writes these in the session's zone, which may have an offset in seconds, and in forms `Date` cannot parse.
+            { ownerId: 1, at: "0044-03-15 12:00:00+00 BC" },
+            { ownerId: 1, at: "12345-01-01 00:00:00.5+00" },
           ]);
           const direct = yield* db
             .select({ at: events.at })
@@ -824,7 +827,7 @@ suite("timestamps and raw results on Postgres", () => {
           return { direct, nested };
         }) as Effect.Effect<any, any, any>,
       );
-      expect(direct.map((row: any) => row.at)).toEqual([
+      expect(direct.map((row: any) => row.at).slice(0, 4)).toEqual([
         "2026-12-01 10:11:12.123+00",
         "2026-12-01 10:11:13+00",
         "2026-12-01 10:11:14.999+00",

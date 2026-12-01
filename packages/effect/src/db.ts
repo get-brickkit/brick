@@ -364,6 +364,34 @@ function readTimestamptz(value: Date): string {
   return utcText(value);
 }
 
+const jsonTimestamp =
+  /^(\d{4,})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?([+-])(\d\d)(?::(\d\d))?(?::(\d\d))?( BC)?$/;
+
+/** A timestamp as PostgreSQL writes it in JSON, which `Date` cannot parse for a BC year, a five-digit year or an offset in seconds. */
+function dateFromJson(value: string): Date {
+  const parts = jsonTimestamp.exec(value);
+  if (!parts) return new Date(Number.NaN);
+  const [, year, month, day, hour, minute, second, fraction = "", sign] = parts;
+  const offset =
+    (Number(parts[9]) * 3600 +
+      Number(parts[10] ?? 0) * 60 +
+      Number(parts[11] ?? 0)) *
+    1000;
+  const date = new Date(0);
+  date.setUTCFullYear(
+    parts[12] ? 1 - Number(year) : Number(year),
+    Number(month) - 1,
+    Number(day),
+  );
+  date.setUTCHours(
+    Number(hour),
+    Number(minute),
+    Number(second),
+    Number(fraction.slice(0, 3).padEnd(3, "0")),
+  );
+  return new Date(date.getTime() - (sign === "+" ? offset : -offset));
+}
+
 /**
  * A `timestamp with time zone` column read as text. Drizzle's own
  * `timestamp(name, { mode: "string", withTimezone: true })` throws a defect on
@@ -398,5 +426,5 @@ export const timestamptzText = customType<{
   toDriver: (value) => value,
   fromDriver: readTimestamptz,
   // Relational queries (`with`) read through JSON, where it is `2026-12-01T10:11:12.123456+00:00`.
-  fromJson: (value) => readTimestamptz(new Date(value)),
+  fromJson: (value) => readTimestamptz(dateFromJson(value)),
 });
