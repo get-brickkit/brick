@@ -271,6 +271,8 @@ export function toFailure(
   const failure = new BrickError({
     ...STANDARD_ERRORS.INTERNAL_SERVER_ERROR,
     code: "INTERNAL_SERVER_ERROR",
+    // For `brick({ onError })`; the answer never carries it.
+    cause: Cause.squash(cause),
   });
   built.add(failure);
   logged.add(failure);

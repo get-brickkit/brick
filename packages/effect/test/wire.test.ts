@@ -1924,3 +1924,145 @@ describe("createTestApp().fetch, against core", () => {
     }
   });
 });
+
+describe("onResponse and onError, against core", () => {
+  const ORIGIN = "https://app.example.com";
+
+  /** The same app on both: what an action, a failure and a plugin's middleware do, with both hooks set. */
+  function hooked() {
+    resetGlobalRegistry();
+    resetEffectRegistry();
+    const reported: { classic: string[]; effect: string[] } = {
+      classic: [],
+      effect: [],
+    };
+    const report = (side: "classic" | "effect", request: Request, error: any) =>
+      reported[side].push(
+        `${new URL(request.url).pathname} ${error instanceof Error ? error.message : String(error)}`,
+      );
+    const hooks = (side: "classic" | "effect") => ({
+      requestLogging: false as const,
+      cors: { origin: [ORIGIN] },
+      onResponse: ({
+        headers,
+        status,
+      }: {
+        headers: Headers;
+        status: number;
+      }) => {
+        headers.set("x-frame-options", "DENY");
+        headers.append("vary", "Cookie");
+        if (status >= 500) headers.set("cache-control", "no-store");
+      },
+      onError: ({ error, request }: { error: unknown; request: Request }) =>
+        void report(side, request, error),
+    });
+    const classicService = coreService("hooks");
+    classicService.action({
+      name: "ok",
+      execute: () => ({ ok: true }),
+    });
+    classicService.action({
+      name: "boom",
+      execute: () => {
+        throw new Error("secret");
+      },
+    });
+    classicService.action({
+      name: "val",
+      input: coreType.Object({ a: coreType.String() }),
+      execute: () => ({}),
+    });
+    const service = defineService("hooks");
+    service.action({ name: "ok", execute: () => Effect.succeed({ ok: true }) });
+    service.action({
+      name: "boom",
+      execute: () => Effect.die(new Error("secret")),
+    });
+    service.action({
+      name: "val",
+      input: Schema.Struct({ a: Schema.String }),
+      execute: () => Effect.succeed({}),
+    });
+    const classic = coreBrick({
+      ...hooks("classic"),
+      services: [classicService],
+    });
+    const effect = track(
+      brick({
+        ...hooks("effect"),
+        onError: ({ error, request }) =>
+          Effect.sync(() => void report("effect", request, error)),
+        onResponse: (context) =>
+          Effect.sync(() => hooks("effect").onResponse(context)),
+        services: [service],
+      }),
+    );
+    return { classic, effect, reported };
+  }
+
+  /** Every header but the ones that differ per request, and the content type without its charset. */
+  const headersOf = (response: Response) =>
+    [...response.headers]
+      .map(([name, value]) => [
+        name,
+        name === "content-type" ? value.split(";")[0]! : value,
+      ])
+      .filter(
+        ([name]) =>
+          ![
+            "x-trace-id",
+            "x-request-id",
+            "traceparent",
+            "content-length",
+          ].includes(name),
+      )
+      .sort(([a], [b]) => a.localeCompare(b));
+
+  it("sets the same headers on every kind of response, and reports the same failures", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { classic, effect, reported } = hooked();
+      const requests: [string, string, RequestInit?][] = [
+        ["action", "POST /api/hooks/ok"],
+        ["invalid", "POST /api/hooks/val", { body: "{}" }],
+        ["failed", "POST /api/hooks/boom"],
+        ["not found", "GET /nope"],
+        ["health", "GET /_health"],
+        ["openapi", "GET /openapi.json"],
+        ["docs", "GET /docs"],
+        [
+          "preflight",
+          "OPTIONS /api/hooks/ok",
+          {
+            headers: {
+              origin: ORIGIN,
+              "access-control-request-method": "POST",
+            },
+          },
+        ],
+        ["cors", "POST /api/hooks/ok", { headers: { origin: ORIGIN } }],
+      ];
+      for (const [name, route, init] of requests) {
+        const [method, path] = route.split(" ") as [string, string];
+        const request = () =>
+          new Request(`http://localhost${path}`, {
+            method,
+            ...init,
+            headers: { "content-type": "application/json", ...init?.headers },
+          });
+        const [fromEffect, fromClassic] = [
+          await effect.handle(request()),
+          await classic.handle(request()),
+        ];
+        expect(headersOf(fromEffect), name).toEqual(headersOf(fromClassic));
+        expect(fromEffect.headers.get("x-frame-options"), name).toBe("DENY");
+        expect(fromEffect.status, name).toBe(fromClassic.status);
+      }
+      expect(reported.effect).toEqual(["/api/hooks/boom secret"]);
+      expect(reported.classic).toEqual(reported.effect);
+    } finally {
+      log.mockRestore();
+    }
+  });
+});

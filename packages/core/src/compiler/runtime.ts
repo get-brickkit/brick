@@ -8,6 +8,7 @@ import {
 } from "../types";
 import { Value } from "@sinclair/typebox/value";
 import { toErrorResponse } from "../error-response";
+import { noteFailure } from "../response-hooks";
 import { recordWebhook } from "../telemetry";
 import {
   serviceStorage,
@@ -341,11 +342,12 @@ export async function runStages(
 
 function mapError(
   err: unknown,
-  set: any,
+  { set, request }: any,
   options: { logger: Logger; requestId: string },
 ) {
   const response = toErrorResponse(err, options);
   set.status = response.status;
+  noteFailure(request, err, response.status);
   const retry = (
     response.details as { retryAfterSeconds?: unknown } | undefined
   )?.retryAfterSeconds;
@@ -479,7 +481,7 @@ function bindWebhook(plan: CompiledRoutePlan): CompiledHandler {
       await settleClaim(delivery, result);
       return result === undefined ? { ok: true } : result;
     } catch (err) {
-      return mapError(err, context.set, delivery.ctx);
+      return mapError(err, context, delivery.ctx);
     } finally {
       recordWebhook(name, delivery.eventId, delivery.outcome);
     }
@@ -732,7 +734,7 @@ export function bindRoute(plan: CompiledRoutePlan): CompiledHandler {
         }
         return await runStages(stages, input, ctx);
       } catch (err) {
-        return mapError(err, context.set, ctx);
+        return mapError(err, context, ctx);
       }
     };
     return stages.sensitive
@@ -753,10 +755,10 @@ export function bindRoute(plan: CompiledRoutePlan): CompiledHandler {
       if (isThenable(result))
         return Promise.resolve(result)
           .then(stages.checkOutput)
-          .catch((err) => mapError(err, context.set, ctx));
+          .catch((err) => mapError(err, context, ctx));
       return stages.checkOutput(result);
     } catch (err) {
-      return mapError(err, context.set, ctx);
+      return mapError(err, context, ctx);
     }
   }
 }
