@@ -12,8 +12,8 @@ export interface TestApp<TContract> {
   app: BrickApp;
   /** Typed client whose requests go straight to `app.handle`, without a port. */
   client: BrickClient<TContract>;
-  /** `fetch` against the app: `await fetch("/api/orders/ship", { method: "POST" })`. */
-  fetch(path: string | URL, init?: RequestInit): Promise<Response>;
+  /** `fetch` against the app: `await fetch("/api/orders/ship", { method: "POST" })`, or a `Request` as the first argument. */
+  fetch(path: string | URL | Request, init?: RequestInit): Promise<Response>;
   /** Stops the app if it was listening, stops its events hub, and empties the global registry. */
   cleanup(): Promise<void>;
 }
@@ -43,8 +43,12 @@ export function createTestApp<
   }
   const { contract, ...appOptions } = options;
   const app = brick({ requestLogging: false, ...appOptions });
-  const fetch = (path: string | URL, init?: RequestInit) =>
-    app.handle(new Request(new URL(path, "http://localhost"), init));
+  const fetch = (path: string | URL | Request, init?: RequestInit) =>
+    app.handle(
+      path instanceof Request
+        ? new Request(path, init)
+        : new Request(new URL(path, "http://localhost"), init),
+    );
   return {
     app,
     client: createBrickClient<TContract>({

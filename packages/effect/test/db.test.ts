@@ -106,14 +106,14 @@ it("shares one connection per app, closed when it stops", async () => {
   track(app);
   expect(app.definition.routes).toHaveLength(3);
   await fetch("/api/notes/probe", { method: "POST", body: "{}" });
-  await fetch("/api/notes/add", {
-    method: "POST",
-    body: JSON.stringify({ body: "a" }),
-  });
-  const second = await fetch("/api/notes/add", {
-    method: "POST",
-    body: JSON.stringify({ body: "b" }),
-  });
+  const post = (body: string) =>
+    fetch("/api/notes/add", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+  await post("a");
+  const second = await post("b");
   expect(await second.json()).toEqual({ id: 2, body: "b" });
   const query = () =>
     Effect.runPromise(Effect.result(connection!.run(sql`select 1`)));

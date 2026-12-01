@@ -5,7 +5,9 @@ import {
   resetGlobalRegistry,
   t,
   brick,
+  ValidationError,
 } from "@brickkit/core";
+import { createBrickClient } from "@brickkit/core/client";
 
 describe("server", () => {
   beforeEach(() => {
@@ -108,5 +110,98 @@ describe("server", () => {
     const listData = await listRes.json();
     expect(listData.deals.length).toBe(1);
     expect(listData.deals[0].title).toBe("Enterprise License");
+  });
+});
+
+describe("a body that is not JSON", () => {
+  beforeEach(resetGlobalRegistry);
+
+  const app = () => {
+    const orders = defineService("orders");
+    const ship = orders.action({
+      name: "ship",
+      input: t.Object({ id: t.String() }),
+      execute: () => "shipped",
+    });
+    return {
+      ship,
+      app: brick({
+        services: [orders],
+        requestLogging: false,
+        endpoints: [{ method: "POST", path: "/raw/:id", handler: () => "ok" }],
+      }),
+    };
+  };
+  const send = (path: string, headers: Record<string, string> = {}) =>
+    app().app.handle(
+      new Request(`http://localhost${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: "{not json",
+      }),
+    );
+
+  it("fails an action as a 400 ValidationError with the trace headers, not Elysia's problem+json", async () => {
+    const response = await send("/api/orders/ship", {
+      "x-trace-id": "tr_mine",
+      "x-request-id": "req_mine",
+    });
+    expect(response.status).toBe(400);
+    expect(response.headers.get("content-type")).toStartWith(
+      "application/json",
+    );
+    expect([
+      response.headers.get("x-trace-id"),
+      response.headers.get("x-request-id"),
+    ]).toEqual(["tr_mine", "req_mine"]);
+    expect(await response.json()).toEqual({
+      name: "ValidationError",
+      code: "VALIDATION_FAILED",
+      message: "Validation failed for action 'ship' input",
+      status: 400,
+      errors: [{ path: "", message: "Body is not valid JSON" }],
+      requestId: "req_mine",
+    });
+  });
+
+  it("fails a raw endpoint the same way, and mints ids when the caller sent none", async () => {
+    const response = await send("/raw/7");
+    expect(response.status).toBe(400);
+    expect(response.headers.get("x-trace-id")).toStartWith("tr_");
+    expect(await response.json()).toMatchObject({
+      name: "ValidationError",
+      message: "Validation failed for action 'endpoint' input",
+      errors: [{ path: "", message: "Body is not valid JSON" }],
+    });
+  });
+
+  it("matches the JSON content type in any case", async () => {
+    const response = await send("/api/orders/ship", {
+      "content-type": "Application/JSON",
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      name: "ValidationError",
+      errors: [{ path: "", message: "Body is not valid JSON" }],
+    });
+  });
+
+  it("reaches the typed client as a ValidationError", async () => {
+    const { app: server, ship } = app();
+    const client = createBrickClient<any>({
+      baseUrl: "http://localhost",
+      contract: { orders: { ship } },
+      fetch: ((url: string, init: RequestInit) =>
+        server.handle(
+          new Request(url, { ...init, body: "{not json" }),
+        )) as unknown as typeof fetch,
+    });
+    const error = await client.orders
+      .ship({ id: "o1" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ValidationError);
+    expect((error as ValidationError).errors).toEqual([
+      { path: "", message: "Body is not valid JSON" },
+    ]);
   });
 });

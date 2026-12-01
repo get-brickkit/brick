@@ -44,12 +44,12 @@ Request logging is off unless you set `requestLogging`.
 
 ## What it returns
 
-| Field       | Description                                                                                                                               |
-| :---------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
-| `app`       | The `BrickApp`, for `app.definition` or `app.handle`.                                                                                     |
-| `client`    | A [`createBrickClient`](/docs/typed-client) client typed by `contract`. Declared errors reject with `ActionExecutionError`, as over HTTP. |
-| `fetch`     | `fetch(path, init)` against the app, for raw requests: `await fetch("/api/orders/ship", { method: "POST", body })`.                       |
-| `cleanup()` | Stops the app if a test called `app.listen()`, and empties the global registry.                                                           |
+| Field       | Description                                                                                                                                                      |
+| :---------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app`       | The `BrickApp`, for `app.definition` or `app.handle`.                                                                                                            |
+| `client`    | A [`createBrickClient`](/docs/typed-client) client typed by `contract`. Declared errors reject with `ActionExecutionError`, as over HTTP.                        |
+| `fetch`     | `fetch(path, init)` against the app, for raw requests: `await fetch("/api/orders/ship", { method: "POST", body })`. A `Request` works as the first argument too. |
+| `cleanup()` | Stops the app if a test called `app.listen()`, and empties the global registry.                                                                                  |
 
 ## Fakes for deps
 

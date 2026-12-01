@@ -1,6 +1,6 @@
 import { ATTR, SPAN } from "./telemetry-names";
 import type { HttpMethod } from "./http";
-import { Elysia } from "elysia";
+import { Elysia, ParseError } from "elysia";
 import { websocket } from "elysia/websocket";
 import {
   compileBrickApplication,
@@ -76,7 +76,9 @@ import {
   withRuntime,
   type AppLayer,
 } from "./effect";
-import { bodyLimitParser, rawBodyParser } from "./compiler/runtime";
+import { bodyLimitParser, invalid, rawBodyParser } from "./compiler/runtime";
+import { toErrorResponse } from "./error-response";
+import { requestIds } from "./context";
 import { markAddressSource, type ClientIp } from "./rate-limit";
 
 export interface CreateServerOptions {
@@ -246,6 +248,25 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
     markAddressSource(request, addressSource);
   });
   if (options.cors) app.onRequest(corsHook(options.cors));
+  // A body that is not JSON fails in Elysia before any handler runs: answer it as the same ValidationError a webhook gives, with the trace headers, not Elysia's problem+json.
+  app.onError(({ error, request, route, path, headers, set }: any) => {
+    if (
+      !(error instanceof ParseError) ||
+      !request.headers.get("content-type")?.toLowerCase().includes("json")
+    )
+      return;
+    const action = mountedRoutes.find(
+      (ir) => ir.method === request.method && ir.path === (route ?? path),
+    )?.action;
+    const response = toErrorResponse(
+      invalid(action ?? "endpoint", "input", [
+        { path: "", message: "Body is not valid JSON" },
+      ]),
+      { logger: console, requestId: requestIds(headers, set).requestId },
+    );
+    set.status = response.status;
+    return response;
+  });
   for (const handler of plugins.middleware)
     app.onRequest((context) => withRuntime(effects, () => handler(context)));
 
