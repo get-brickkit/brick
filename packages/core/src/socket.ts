@@ -1,6 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Elysia } from "elysia";
-import { websocket } from "elysia/websocket";
 import { createLogger } from "./logger";
 import { kebabCase } from "./kebab";
 import { joinRoute, ownerPath } from "./routes";
@@ -344,7 +343,7 @@ export function defineServiceSocket<
 export function socketPath(
   prefix: string,
   service: string,
-  socket: RegisteredSocket,
+  socket: { schema: { name: string; path?: string } },
 ): string {
   return joinRoute(
     ownerPath(prefix, service),
@@ -415,13 +414,6 @@ export function mountSockets(
     await broker.close?.();
   });
   if (!sockets.length) return;
-  app.use(
-    websocket({
-      maxPayloadLength: SOCKET_MAX_BYTES,
-      backpressureLimit: SOCKET_BUFFER_BYTES,
-      closeOnBackpressureLimit: true,
-    }),
-  );
   for (const { service, path, definition } of sockets) {
     const logger = createLogger(
       `[Brick socket ${service}.${definition.schema.name}]`,

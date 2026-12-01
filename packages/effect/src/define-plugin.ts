@@ -481,6 +481,7 @@ export function definePlugin<
       const before = new Set<unknown>([
         ...service.listActions(),
         ...service.listTools(),
+        ...service.listRawSockets(),
       ]);
       const started = bindings;
       const api = part({
@@ -497,6 +498,8 @@ export function definePlugin<
       // Every action the setup added (its own, its resources', crud's) runs with the plugin's deps.
       for (const action of [...service.listActions(), ...service.listTools()])
         if (!before.has(action)) bindPluginDeps(name, action, deps, started);
+      for (const socket of service.listRawSockets())
+        if (!before.has(socket)) socket.deps ??= deps;
 
       context[PLUGIN_COMMIT]?.(() => {
         for (const table of Object.values(tables))

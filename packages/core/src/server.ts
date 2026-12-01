@@ -1,6 +1,7 @@
 import { ATTR, SPAN } from "./telemetry-names";
 import type { HttpMethod } from "./http";
 import { Elysia } from "elysia";
+import { websocket } from "elysia/websocket";
 import {
   compileBrickApplication,
   type CompiledApplication,
@@ -55,6 +56,8 @@ import { appDeps } from "./deps";
 import { WEBHOOK_ROUTE } from "./events/workflows";
 import type { EventsOptions } from "./events/types";
 import { localBroker, mountSockets, socketPath } from "./socket";
+import { mountRawSockets } from "./raw-socket";
+import { SOCKET_BUFFER_BYTES, SOCKET_MAX_BYTES } from "./protocol";
 import { DEFAULT_PREFIX, routeKey } from "./routes";
 import type { SocketBroker } from "./socket-types";
 import { corsHook, type CorsOptions } from "./cors";
@@ -140,6 +143,13 @@ export interface CreateServerOptions {
    * client can resume on any of them (default: random per process).
    */
   sockets?: { broker?: SocketBroker; secret?: string };
+  /**
+   * How long `app.drain()` waits for open raw sockets to close, before it
+   * closes them with 1001 (default 30 000). `stop()` and `shutdown()` drain
+   * first. Brick `brick.v1` sockets are not drained: they close when the
+   * server stops.
+   */
+  drainTimeoutMs?: number;
   /**
    * App-wide plugins from `definePlugin`, in install order: their `app` part
    * adds start/stop lifecycle, middleware and listeners. Plugins installed with
@@ -414,8 +424,15 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
       definition,
     })),
   );
+  const rawSockets = services.flatMap((service) =>
+    service.listRawSockets().map((definition) => ({
+      service: service.name,
+      path: socketPath(prefix, service.name, definition),
+      definition,
+    })),
+  );
   const socketRoutes = new Set<string>();
-  for (const socket of sockets) {
+  for (const socket of [...sockets, ...rawSockets]) {
     const key = routeKey("GET", socket.path);
     if (registeredRoutes.has(key) || socketRoutes.has(key))
       throw new DuplicateNameError(
@@ -565,12 +582,28 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
     if (mounted) mountedRoutes.push(route.ir);
   }
 
+  // Bun has one WebSocket config per server; routes with a lower limit enforce it themselves.
+  if (sockets.length || rawSockets.length)
+    app.use(
+      websocket({
+        maxPayloadLength: Math.max(
+          SOCKET_MAX_BYTES,
+          ...rawSockets.map(({ definition }) => definition.maxPayloadBytes),
+        ),
+        backpressureLimit: SOCKET_BUFFER_BYTES,
+        closeOnBackpressureLimit: true,
+      }),
+    );
   mountSockets(
     app,
     sockets,
     options.sockets?.broker ?? localBroker(),
     options.sockets?.secret,
   );
+  const raw = mountRawSockets(app, rawSockets, {
+    telemetry,
+    drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
+  });
   const definition = Object.freeze({
     services: Object.freeze([...services]),
     prefix,
@@ -590,6 +623,8 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   });
   Object.defineProperty(brickApp, "definition", { value: definition });
   Object.defineProperty(brickApp, "events", { value: events });
+  Object.defineProperty(brickApp, "drain", { value: raw.drain });
+  Object.defineProperty(brickApp, "rawSockets", { value: raw.stats });
   // Plugin lifecycle: start before serving, stop after the server stops.
   const plugged = pluginLifecycle(plugins.lifecycles);
   const lifecycle = {
@@ -625,6 +660,8 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   }) as typeof brickApp.listen;
   brickApp.stop = (async (closeActiveConnections?: boolean) => {
     try {
+      // Before Elysia's stop, which terminates every open socket.
+      if (closeActiveConnections !== true) await raw.drain();
       await stop(closeActiveConnections);
     } finally {
       try {
@@ -649,6 +686,7 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   });
   Object.defineProperty(brickApp, "shutdown", {
     value: async (closeActiveConnections?: boolean) => {
+      if (closeActiveConnections !== true) await raw.drain();
       await events?.stop();
       await brickApp.stop(closeActiveConnections);
     },

@@ -34,6 +34,12 @@ import type {
   SocketSchemas,
   RegisteredSocket,
 } from "./socket-types";
+import type {
+  RawSocketConfig,
+  RawSocketHandle,
+  RawSocketMessage,
+  RegisteredRawSocket,
+} from "./raw-socket";
 
 /**
  * The logger on action, tool, and endpoint contexts. While a dashboard is on
@@ -992,6 +998,22 @@ export interface Service<
     config: BrickSocketConfig<I, O, BaseContext<TDb> & TServiceContext, E>,
   ): BrickSocketHandle<SocketPayloads<O>>;
   listSockets(): RegisteredSocket[];
+
+  /** A route for a third party's WebSocket client: frames exactly as sent, no `brick.v1`. See `RawSocketConfig`. */
+  rawSocket<
+    const Schema extends TSchema | undefined = undefined,
+    Parsed = never,
+    State = {},
+  >(
+    config: RawSocketConfig<
+      BaseContext<TDb> & TServiceContext,
+      State,
+      RawSocketMessage<Schema, Parsed>,
+      Schema,
+      Parsed
+    >,
+  ): RawSocketHandle;
+  listRawSockets(): RegisteredRawSocket[];
 
   action<
     TIn extends TSchema | undefined = undefined,

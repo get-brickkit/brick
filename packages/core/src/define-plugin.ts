@@ -471,6 +471,7 @@ export function definePlugin<
         ...service.listActions(),
         ...service.listTools(),
         ...service.listSockets(),
+        ...service.listRawSockets(),
       ]);
       const started = bindings;
       const api = part({
@@ -488,6 +489,8 @@ export function definePlugin<
       for (const action of [...service.listActions(), ...service.listTools()])
         if (!before.has(action)) bindPluginDeps(name, action, deps, started);
       for (const socket of service.listSockets())
+        if (!before.has(socket)) socket.deps ??= deps;
+      for (const socket of service.listRawSockets())
         if (!before.has(socket)) socket.deps ??= deps;
 
       context[PLUGIN_COMMIT]?.(() => {
