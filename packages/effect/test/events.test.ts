@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Clock, Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
+import { ActionExecutionError } from "@brickkit/core";
 import {
   brick,
   defineDatabase,
@@ -1191,6 +1192,28 @@ describe("typed listener errors", () => {
       },
     ]);
     expect((await hub.counts()).dead).toBe(1);
+  });
+
+  it("reads a core error, failed or thrown, as the declared code it carries", async () => {
+    for (const run of [Effect.fail, Effect.die]) {
+      const { hub, seen } = await runWith(
+        () =>
+          run(
+            new ActionExecutionError("CARD_DECLINED", "Card declined", 402, {
+              reason: "x",
+            }),
+          ),
+        (error) => (error.code === "CARD_DECLINED" ? "dead" : "retry"),
+      );
+      expect(seen).toEqual([
+        {
+          code: "CARD_DECLINED",
+          message: "Card declined",
+          details: { reason: "x" },
+        },
+      ]);
+      expect((await hub.counts()).dead).toBe(1);
+    }
   });
 
   it("retries as before when retry says retry, and for undeclared failures", async () => {

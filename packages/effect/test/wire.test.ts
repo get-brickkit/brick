@@ -1,6 +1,10 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import {
+  ActionExecutionError,
+  ValidationError as CoreValidationError,
   brick as coreBrick,
+  createMcpHandler as coreMcpHandler,
+  createMcpRegistry as coreMcpRegistry,
   defineService as coreService,
   resetGlobalRegistry,
   t as coreType,
@@ -10,6 +14,8 @@ import { Effect, Schema } from "effect";
 import {
   UploadedFile,
   brick,
+  createMcpHandler,
+  createMcpRegistry,
   defineService,
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
@@ -586,5 +592,228 @@ describe("raw sockets, against core", () => {
     expect(effect.rawSockets().routes.map(({ path }) => path)).toEqual(
       classic.rawSockets().routes.map(({ path }) => path),
     );
+  });
+});
+
+// What core answers for a value an action throws, `@brickkit/effect` answers the same, however the value reaches it.
+describe("errors an action throws, against core", () => {
+  /** An error a library throws with a `status`: core does not know it, and answers 500. */
+  const library = (status: number) =>
+    Object.assign(new Error("library secret"), {
+      status,
+      code: "LIB_CODE",
+      details: { secret: 1 },
+    });
+  const kinds: Record<string, () => unknown> = {
+    "not-found": () =>
+      new ActionExecutionError("NOT_FOUND", "No such row", 404),
+    conflict: () =>
+      new ActionExecutionError("CLASH", "Clash", 409, { id: "a", n: [1, 2] }),
+    "no-details": () => new ActionExecutionError("FORBIDDEN", "Nope", 403),
+    upstream: () =>
+      new ActionExecutionError("UPSTREAM", "Bad gateway: x", 502, { a: 1 }),
+    subclass: () =>
+      new (class Locked extends ActionExecutionError {})(
+        "LOCKED",
+        "Locked",
+        423,
+      ),
+    validation: () =>
+      new CoreValidationError("Bad input", [
+        { path: "/a", message: "required", type: 45 },
+        { path: "/b", message: "too long" },
+      ]),
+    "validation-500": () =>
+      new CoreValidationError(
+        "Bad output",
+        [{ path: "/a", message: "x" }],
+        500,
+      ),
+    "library-404": () => library(404),
+    "library-500": () => library(500),
+    plain: () => new Error("private"),
+    string: () => "private",
+    lookalike: () => ({
+      code: "NOT_FOUND",
+      message: "Looks like one",
+      status: 404,
+    }),
+    "status-only": () => Object.assign(new Error("x"), { code: "NOT_FOUND" }),
+  };
+  const forms = {
+    sync: (make: () => unknown) =>
+      Effect.sync(() => {
+        throw make();
+      }),
+    promise: (make: () => unknown) =>
+      Effect.promise(() => Promise.reject(make())),
+    die: (make: () => unknown) => Effect.die(make()),
+    fail: (make: () => unknown) => Effect.fail(make()),
+  };
+
+  const post = (
+    instance: { handle(r: Request): Promise<Response> },
+    name: string,
+  ) =>
+    instance.handle(
+      new Request(`http://localhost/api/errs/${name}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      }),
+    );
+  const seen = async (response: Response) => {
+    const { requestId: _, ...body } = (await response.json()) as any;
+    return { status: response.status, body };
+  };
+
+  function both() {
+    resetGlobalRegistry();
+    resetEffectRegistry();
+    const classic = coreService("errs");
+    const effect = defineService("errs");
+    for (const [kind, make] of Object.entries(kinds)) {
+      classic.action({
+        name: `${kind}-throw`,
+        execute: () => {
+          throw make();
+        },
+      });
+      classic.action({
+        name: `${kind}-reject`,
+        execute: async () => {
+          throw make();
+        },
+      });
+      for (const [form, run] of Object.entries(forms))
+        effect.action({
+          name: `${kind}-${form}`,
+          execute: () => run(make) as Effect.Effect<never, unknown>,
+        });
+    }
+    return {
+      classic: coreBrick({ services: [classic], requestLogging: false }),
+      effect: track(brick({ services: [effect], requestLogging: false })),
+    };
+  }
+
+  it("answers every kind of thrown value as core does: a throw, a rejection, Effect.die and Effect.fail", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { classic, effect } = both();
+      for (const kind of Object.keys(kinds)) {
+        const expected = await seen(await post(classic, `${kind}-throw`));
+        expect(await seen(await post(classic, `${kind}-reject`))).toEqual(
+          expected,
+        );
+        for (const form of Object.keys(forms))
+          expect([
+            kind,
+            form,
+            await seen(await post(effect, `${kind}-${form}`)),
+          ]).toEqual([kind, form, expected]);
+      }
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("keeps core's code, status, message and details, and hides everything core hides", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { effect } = both();
+      expect(await seen(await post(effect, "conflict-die"))).toEqual({
+        status: 409,
+        body: {
+          name: "ActionExecutionError",
+          code: "CLASH",
+          message: "Clash",
+          status: 409,
+          details: { id: "a", n: [1, 2] },
+        },
+      });
+      // A 5xx core error keeps its message; a library error with a status is a 500 with no message.
+      expect(
+        (await seen(await post(effect, "upstream-sync"))).body.message,
+      ).toBe("Bad gateway: x");
+      for (const kind of [
+        "library-404",
+        "library-500",
+        "plain",
+        "string",
+        "lookalike",
+        "status-only",
+      ]) {
+        const answered = await seen(await post(effect, `${kind}-sync`));
+        expect([kind, answered.status]).toEqual([kind, 500]);
+        expect(JSON.stringify(answered)).not.toMatch(
+          /secret|private|Looks like|NOT_FOUND/,
+        );
+      }
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("answers an MCP tool call the same", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      resetGlobalRegistry();
+      resetEffectRegistry();
+      const classic = coreService("tools");
+      const effect = defineService("tools");
+      for (const [kind, make] of Object.entries(kinds)) {
+        classic.tool({
+          name: `${kind}-throw`,
+          description: kind,
+          input: coreType.Object({}),
+          execute: () => {
+            throw make();
+          },
+        });
+        for (const [form, run] of Object.entries(forms))
+          effect.tool({
+            name: `${kind}-${form}`,
+            description: kind,
+            input: Schema.Struct({}),
+            execute: () => run(make) as Effect.Effect<never, unknown>,
+          });
+      }
+      const coreHandler = coreMcpHandler({
+        registry: coreMcpRegistry({ services: [classic] }),
+        serverInfo: { name: "t", version: "1" },
+      });
+      const effectHandler = createMcpHandler({
+        registry: createMcpRegistry({ services: [effect] }),
+        serverInfo: { name: "t", version: "1" },
+      });
+      const call = (name: string) =>
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name, arguments: {} },
+          }),
+        });
+      for (const kind of Object.keys(kinds)) {
+        const expected = await (
+          await coreHandler(call(`${kind}-throw`))
+        ).json();
+        for (const form of Object.keys(forms))
+          expect([
+            kind,
+            form,
+            await (
+              (await Effect.runPromise(
+                effectHandler(call(`${kind}-${form}`)) as any,
+              )) as Response
+            ).json(),
+          ]).toEqual([kind, form, expected]);
+      }
+    } finally {
+      log.mockRestore();
+    }
   });
 });

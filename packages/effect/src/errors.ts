@@ -1,4 +1,4 @@
-import { Cause, Data, Effect, Result } from "effect";
+import { Cause, Data, Effect } from "effect";
 
 /** The codes every action can raise, with their status and default message. The same as `@brickkit/core`. */
 export const STANDARD_ERRORS = {
@@ -64,8 +64,83 @@ export interface FailureContext {
 
 type Failure = BrickError | ValidationError;
 
-const isFailure = (value: unknown): value is Failure =>
-  value instanceof BrickError || value instanceof ValidationError;
+/** Whether a class named `name` is in the prototype chain: core's `instanceof`, without importing core (a second copy of core has its own classes). */
+const inheritsFrom = (value: object, name: string): boolean => {
+  for (
+    let at = Object.getPrototypeOf(value);
+    at;
+    at = Object.getPrototypeOf(at)
+  )
+    if (Object.hasOwn(at, "constructor") && at.constructor?.name === name)
+      return true;
+  return false;
+};
+
+const isHttpStatus = (status: unknown): status is number =>
+  Number.isInteger(status) &&
+  (status as number) >= 400 &&
+  (status as number) < 600;
+
+const isIssue = (item: unknown): item is ValidationIssue & { type?: number } =>
+  item !== null &&
+  typeof item === "object" &&
+  typeof (item as ValidationIssue).path === "string" &&
+  typeof (item as ValidationIssue).message === "string";
+
+/**
+ * The failure `value` stands for, or `undefined`. Besides this package's own
+ * errors it takes an error of `@brickkit/core`, which core answers with its code,
+ * status and details wherever it came from: an `ActionExecutionError` (or a
+ * subclass of it) with a string `code` and `message` and a 4xx or 5xx `status`,
+ * and a `ValidationError` with its `errors`. Core checks the class and nothing
+ * else, so any other value that carries a `status` (an Elysia or third-party
+ * error, a plain `Error`) is not one.
+ */
+export function asFailure(value: unknown): Failure | undefined {
+  if (value instanceof BrickError || value instanceof ValidationError)
+    return value;
+  if (value === null || typeof value !== "object") return undefined;
+  const { code, message, status, details, errors } = value as Record<
+    string,
+    unknown
+  >;
+  if (typeof message !== "string" || !isHttpStatus(status)) return undefined;
+  if (inheritsFrom(value, "ActionExecutionError") && typeof code === "string")
+    return new BrickError({ code, message, status, details });
+  if (
+    inheritsFrom(value, "ValidationError") &&
+    code === "VALIDATION_FAILED" &&
+    Array.isArray(errors) &&
+    errors.every(isIssue)
+  )
+    return new ValidationError({
+      message,
+      status,
+      errors: errors.map(({ path, message, type }) => ({
+        path,
+        message,
+        ...(typeof type === "number" && { type }),
+      })),
+    });
+  return undefined;
+}
+
+/** The first failure in `cause`, typed or a defect, that `asFailure` recognises. */
+export function failureOfCause(
+  cause: Cause.Cause<unknown>,
+): Failure | undefined {
+  for (const reason of cause.reasons) {
+    const failure = asFailure(
+      Cause.isFailReason(reason)
+        ? reason.error
+        : Cause.isDieReason(reason)
+          ? reason.defect
+          : undefined,
+    );
+    if (failure) return failure;
+  }
+  return undefined;
+}
 
 /** A failure as JSON. A failed output check (status 500) leaves out its `errors`, which describe internals. */
 export function toWireError(error: Failure): WireError {
@@ -90,16 +165,16 @@ export function toWireError(error: Failure): WireError {
 }
 
 /**
- * The failure a cause stands for: a declared one is kept; anything else (an
- * unknown failure or a defect) is logged and becomes `INTERNAL_SERVER_ERROR`
+ * The failure a cause stands for: a declared one, or a core error (see
+ * `asFailure`), is kept; anything else (an unknown failure or a defect) is logged and becomes `INTERNAL_SERVER_ERROR`
  * (500), with the cause kept out of the result.
  */
 export function toFailure(
   cause: Cause.Cause<unknown>,
   { logger, requestId }: FailureContext,
 ): Failure {
-  const found = Cause.findError(cause);
-  if (Result.isSuccess(found) && isFailure(found.success)) return found.success;
+  const known = failureOfCause(cause);
+  if (known) return known;
   logger.error("Unexpected action error", { requestId }, Cause.pretty(cause));
   return new BrickError({
     ...STANDARD_ERRORS.INTERNAL_SERVER_ERROR,

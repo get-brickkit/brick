@@ -29,7 +29,7 @@ import { crudEventSource } from "./events/catalog";
 import { Events } from "./events/hub";
 import { runInTransaction } from "./events/transaction";
 import { columnValue, idSchema as columnIdSchema } from "./crud/codec";
-import { BrickError, DuplicateNameError } from "./errors";
+import { BrickError, DuplicateNameError, asFailure } from "./errors";
 import { installPlugin, segmentClaimant } from "./plugin";
 import type { ResourcePlugin, ResourcePluginAPI } from "./plugin-types";
 import type { RateLimits } from "./rate-limit";
@@ -675,8 +675,9 @@ function defineCommand(
               .where(eq(child.parent, id));
 
           const decision = decide(row, input);
-          if (decision instanceof BrickError)
-            return yield* Effect.fail(decision);
+          const rejected = asFailure(decision);
+          if (rejected instanceof BrickError)
+            return yield* Effect.fail(rejected);
           const { set, children, emit } = (decision ?? {}) as {
             set?: Record<string, unknown>;
             children?: Record<
