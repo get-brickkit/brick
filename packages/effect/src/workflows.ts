@@ -250,6 +250,11 @@ export function workflowEngine(
     const deferredResults = new Map<string, Exit.Exit<any, any>>();
     const clocks = yield* FiberMap.make<string>();
     const runSetup = Semaphore.makeUnsafe(1);
+    // Child runs another process holds that a parent here waits for: the parent is suspended, and woken once the child's result is saved.
+    const awaitedElsewhere = new Map<
+      string,
+      { name: string; parents: Set<string> }
+    >();
     // Wall-clock time, like a run's own; a step ending in the same millisecond as the last one is stamped later.
     let lastStamp = 0;
     const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 0.001));
@@ -404,9 +409,10 @@ export function workflowEngine(
     /**
      * What a start that did not take the run waits for: its result, once the
      * process that holds it has finished it, or its state here, if this process
-     * takes it over meanwhile.
+     * takes it over meanwhile. A parent run does not wait: it suspends, and is
+     * woken when the result is there (see `awaitedElsewhere`).
      */
-    const held = (name: string, executionId: string) =>
+    const held = (name: string, executionId: string, parentId?: string) =>
       Effect.gen(function* () {
         for (let delay = 20; ; delay = Math.min(delay * 2, 500)) {
           const state = executions.get(executionId);
@@ -419,6 +425,16 @@ export function workflowEngine(
           const { result } = JSON.parse(row) as { result?: string };
           if (result !== undefined)
             return { result: yield* decodeResult(result) } as const;
+          if (parentId !== undefined) {
+            const waiting = awaitedElsewhere.get(executionId);
+            if (waiting) waiting.parents.add(parentId);
+            else
+              awaitedElsewhere.set(executionId, {
+                name,
+                parents: new Set([parentId]),
+              });
+            return { suspended: true } as const;
+          }
           yield* Effect.sleep(delay);
         }
       });
@@ -430,8 +446,7 @@ export function workflowEngine(
         readonly payload: object;
         readonly discard: boolean;
         readonly parent?:
-          | WorkflowEngine.WorkflowInstance["Service"]
-          | undefined;
+          WorkflowEngine.WorkflowInstance["Service"] | undefined;
         readonly detached?: boolean | undefined;
       },
     ) =>
@@ -462,7 +477,12 @@ export function workflowEngine(
           if (!mine) {
             // Finished, or run by another process (or by this one, a moment ago).
             if (options.discard) return;
-            const found = yield* held(workflow._tag, options.executionId);
+            const found = yield* held(
+              workflow._tag,
+              options.executionId,
+              parentId,
+            );
+            if ("suspended" in found) return new Workflow.Suspended({}) as any;
             if ("result" in found) return found.result as any;
             state = found.state;
           } else {
@@ -537,9 +557,21 @@ export function workflowEngine(
 
     /**
      * A durable deferred another process completed was saved, but only the
-     * process that holds a suspended run can wake it: look for those.
+     * process that holds a suspended run can wake it: look for those. A parent
+     * suspended on a child another process runs is woken when the child ends.
      */
     const wake = Effect.gen(function* () {
+      for (const [executionId, { name, parents }] of awaitedElsewhere) {
+        const row = yield* store.get(executionKey(name, executionId));
+        if (
+          row !== undefined &&
+          (JSON.parse(row) as { result?: string }).result === undefined
+        )
+          continue;
+        awaitedElsewhere.delete(executionId);
+        for (const parent of parents)
+          yield* Effect.forkIn(resume(parent, "automatic"), scope);
+      }
       const suspended = [...executions]
         .filter(([, state]) => {
           const exit = state.fiber?.pollUnsafe();

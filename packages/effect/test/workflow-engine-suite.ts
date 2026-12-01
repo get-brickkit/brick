@@ -27,8 +27,11 @@ export interface Env {
   readonly isolated?: () => Promise<Pick<Env, "database" | "rows">>;
 }
 
-const waitFor = async (condition: () => boolean | Promise<boolean>) => {
-  for (let i = 0; i < 400; i++) {
+const waitFor = async (
+  condition: () => boolean | Promise<boolean>,
+  ms = 4000,
+) => {
+  for (let i = 0; i < ms / 10; i++) {
     if (await condition()) return;
     await Bun.sleep(10);
   }
@@ -455,6 +458,65 @@ export function workflowEngineSuite(
       await waitFor(async () => (await runRows(order))[0]?.status === "done");
       expect(started).toBe(2);
       await a.dispose();
+    });
+
+    it("suspends a parent whose child another process holds, and wakes it when that child finishes", async () => {
+      const child = make();
+      const parent = make();
+      const Approval = DurableDeferred.make("Approval", {
+        success: Schema.String,
+      });
+      const childHandler = () => DurableDeferred.await(Approval);
+      const parentHandler = (payload: { id: string }) =>
+        Effect.map(
+          child.execute({ id: payload.id }),
+          (value) => `got ${value}`,
+        );
+      const a = process_(fast, child.toLayer(childHandler as any));
+      const b = process_(
+        fast,
+        child.toLayer(childHandler as any),
+        parent.toLayer(parentHandler as any),
+      );
+      await a.runPromise(child.execute({ id: "c1" }, { discard: true }));
+      await b.runPromise(Effect.void);
+      const childId = await idOf(child, "c1");
+      await waitFor(
+        async () => (await runRows(child, childId))[0]?.status === "running",
+      );
+      // The child is suspended in A: the parent in B must suspend too, not poll for it.
+      await b.runPromise(parent.execute({ id: "c1" }, { discard: true }));
+      const parentId = await idOf(parent, "c1");
+      const tag = () =>
+        b.runPromise(
+          Effect.map(parent.poll(parentId), (polled) =>
+            Option.map(polled, (result) => result._tag),
+          ),
+        );
+      await waitFor(async () => Option.isSome(await tag()), 1500);
+      expect(await tag()).toEqual(Option.some("Suspended"));
+
+      await a.runPromise(
+        DurableDeferred.succeed(Approval, {
+          token: DurableDeferred.tokenFromExecutionId(Approval, {
+            workflow: child,
+            executionId: childId,
+          }),
+          value: "approved",
+        }),
+      );
+      await waitFor(
+        async () => (await runRows(parent, parentId))[0]?.status === "done",
+      );
+      expect(
+        await b.runPromise(
+          Effect.map(parent.poll(parentId), (polled) =>
+            Option.map(polled, (result: any) => result.exit.value),
+          ),
+        ),
+      ).toEqual(Option.some("got approved"));
+      await a.dispose();
+      await b.dispose();
     });
 
     it("upgrades a table an older version made: adds the columns, fills them in, and replays what was running", async () => {
