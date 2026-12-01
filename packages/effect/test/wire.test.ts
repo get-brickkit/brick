@@ -18,6 +18,7 @@ import {
   createMcpHandler,
   createMcpRegistry,
   defineService,
+  Sensitive,
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
 import { track } from "./helpers";
@@ -694,11 +695,20 @@ describe("errors an action throws, against core", () => {
           throw make();
         },
       });
-      for (const [form, run] of Object.entries(forms))
+      for (const [form, run] of Object.entries(forms)) {
         effect.action({
           name: `${kind}-${form}`,
           execute: () => run(make) as Effect.Effect<never, unknown>,
         });
+        // The sensitive stage wraps every failure of an action with a Sensitive field.
+        effect.action({
+          name: `${kind}-${form}-sensitive`,
+          output: Schema.Struct({
+            secret: Schema.optionalKey(Sensitive(Schema.String)),
+          }),
+          execute: () => run(make) as Effect.Effect<never, unknown>,
+        });
+      }
     }
     return {
       classic: coreBrick({ services: [classic], requestLogging: false }),
@@ -768,6 +778,45 @@ describe("errors an action throws, against core", () => {
       log.mockRestore();
     }
   });
+
+  // The sensitive stage rebuilds every failure it redacts; the answer and the log must stay core's.
+  const sensitiveAsCore = async (names: string[]) => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { classic, effect } = both();
+      const run = async (app: Parameters<typeof post>[0], name: string) => {
+        log.mockClear();
+        const answered = await seen(await post(app, name));
+        const logged = log.mock.calls
+          .map((args) => args.map((arg) => inspect(arg)).join(" "))
+          .join("\n");
+        return {
+          answered,
+          lines: log.mock.calls.length,
+          rootCause: logged.includes("ROOT CAUSE"),
+        };
+      };
+      for (const kind of names) {
+        const expected = await run(classic, `${kind}-throw`);
+        for (const form of Object.keys(forms))
+          expect([
+            kind,
+            form,
+            await run(effect, `${kind}-${form}-sensitive`),
+          ]).toEqual([kind, form, expected]);
+      }
+    } finally {
+      log.mockRestore();
+    }
+  };
+
+  it("answers and logs a failure of an action with Sensitive fields as core does for one without", () =>
+    sensitiveAsCore(
+      Object.keys(kinds).filter((kind) => kind !== "internal-with-cause"),
+    ));
+
+  it("logs a core 5xx error of an action with Sensitive fields with its cause, as core does", () =>
+    sensitiveAsCore(["internal-with-cause"]));
 
   it("keeps core's code, status, message and details, and hides everything core hides", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});

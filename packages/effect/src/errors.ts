@@ -155,8 +155,42 @@ export function failureOfCause(
   return undefined;
 }
 
-/** The 500s `toFailure` built: named `InternalServerError` as core names its own, and already logged as unexpected. */
+/** The 500s `toFailure` built: named `InternalServerError`, as core names its own. */
 const built = new WeakSet<Failure>();
+
+/** The 5xx failures already logged, so they are logged once. */
+const logged = new WeakSet<Failure>();
+
+/**
+ * A copy of `failure` with other `message` and `details`, which is the same
+ * failure as far as its name and its logging go. The copy leaves out the
+ * `cause`: it was logged with `failure`, and holds what the caller redacted.
+ */
+export function redactedCopy(
+  failure: BrickError,
+  { message, details }: { message: string; details: unknown },
+): BrickError {
+  const copy = new BrickError({
+    code: failure.code,
+    status: failure.status,
+    message,
+    details,
+  });
+  if (built.has(failure)) built.add(copy);
+  if (logged.has(failure)) logged.add(copy);
+  return copy;
+}
+
+/** Logs a recognised failure with status 500 or more, as core does, once. */
+function logServerFailure(
+  failure: Failure,
+  cause: Cause.Cause<unknown>,
+  { logger, requestId }: FailureContext,
+): void {
+  if (failure.status < 500 || logged.has(failure)) return;
+  logged.add(failure);
+  logger.error("Server action error", { requestId }, Cause.pretty(cause));
+}
 
 /** A failure as JSON. A failed output check (status 500) leaves out its `errors`, which describe internals. */
 export function toWireError(error: Failure): WireError {
@@ -187,13 +221,18 @@ export function toFailure(
   { logger, requestId }: FailureContext,
 ): Failure {
   const known = failureOfCause(cause);
-  if (known) return known;
+  if (known) {
+    // Logged here, with the caller's logger, which may redact; `toErrorResponse` has none.
+    logServerFailure(known, cause, { logger, requestId });
+    return known;
+  }
   logger.error("Unexpected action error", { requestId }, Cause.pretty(cause));
   const failure = new BrickError({
     ...STANDARD_ERRORS.INTERNAL_SERVER_ERROR,
     code: "INTERNAL_SERVER_ERROR",
   });
   built.add(failure);
+  logged.add(failure);
   return failure;
 }
 
@@ -217,13 +256,7 @@ export function toErrorResponse(
   context: FailureContext,
 ): ErrorEnvelope {
   const known = failureOfCause(cause);
-  // A recognised 5xx is logged here, as core does, unless `toFailure` built it and logged it already.
-  if (known && known.status >= 500 && !built.has(known))
-    context.logger.error(
-      "Server action error",
-      { requestId: context.requestId },
-      Cause.pretty(cause),
-    );
+  if (known) logServerFailure(known, cause, context);
   const failure = known ?? toFailure(cause, context);
   return { ...toWireError(failure), requestId: context.requestId ?? "" };
 }
