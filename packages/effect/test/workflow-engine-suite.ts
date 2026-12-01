@@ -741,6 +741,39 @@ export function workflowEngineSuite(
       expect(exit).toMatchObject({ _tag: "Success", value: "ok" });
     });
 
+    it("does not keep a finished run in memory, and still answers for it", async () => {
+      const order = make();
+      const instances: WeakRef<object>[] = [];
+      const handler = () =>
+        Effect.gen(function* () {
+          instances.push(new WeakRef(yield* WorkflowEngine.WorkflowInstance));
+          return "ok";
+        });
+      const runtime = process_(slow, order.toLayer(handler as any));
+      for (let i = 0; i < 40; i++)
+        expect(await runtime.runPromise(order.execute({ id: `m${i}` }))).toBe(
+          "ok",
+        );
+      for (let i = 0; i < 5; i++) {
+        await Bun.sleep(20);
+        Bun.gc(true);
+      }
+      // The last few can still be on the stack of a fiber that has just ended.
+      expect(
+        instances.filter((ref) => ref.deref() !== undefined).length,
+      ).toBeLessThan(10);
+      // Asked again, it answers from its row: the handler does not run again.
+      expect(await runtime.runPromise(order.execute({ id: "m3" }))).toBe("ok");
+      expect(instances).toHaveLength(40);
+      const polled = await runtime.runPromise(
+        order.poll(await idOf(order, "m3")),
+      );
+      expect(Option.map(polled, (result) => result._tag)).toEqual(
+        Option.some("Complete"),
+      );
+      await runtime.dispose();
+    });
+
     it("renews a lease on time while a long retention sweep runs", async () => {
       const order = make();
       const keep = `Keep${order._tag}`;

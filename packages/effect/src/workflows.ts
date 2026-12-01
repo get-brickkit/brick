@@ -429,6 +429,13 @@ export function workflowEngine(
                   }),
                 ),
                 Effect.andThen(Deferred.succeed(state.done, void 0)),
+                // Its row has the result (or `unsaved` will write it): a later start, poll or wait reads that, as for a run another process ran.
+                Effect.andThen(
+                  Effect.sync(() => {
+                    if (executions.get(instance.executionId) === state)
+                      executions.delete(instance.executionId);
+                  }),
+                ),
                 Effect.ensuring(Effect.withFiber(wakeParents)),
               );
             }),
@@ -744,10 +751,16 @@ export function workflowEngine(
           yield* maintain;
         }),
         execute: start as never,
-        awaitComplete: (_workflow, executionId) =>
+        awaitComplete: (workflow, executionId) =>
           Effect.suspend(() => {
             const state = executions.get(executionId);
-            return state ? Deferred.await(state.done) : Effect.never;
+            if (state) return Deferred.await(state.done);
+            // Not here: a run that ended here is gone from memory, and one another process holds has no result yet (the caller's retry schedule covers that).
+            return saved(workflow._tag, executionId).pipe(
+              Effect.flatMap((result) =>
+                Option.isSome(result) ? Effect.void : Effect.never,
+              ),
+            );
           }),
         interrupt: Effect.fnUntraced(function* (_workflow, executionId) {
           const state = executions.get(executionId);
