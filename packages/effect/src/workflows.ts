@@ -499,6 +499,7 @@ export function workflowEngine(
               }),
               owner,
               now + leaseMs,
+              // The starting run, detached or not: retention keeps this run for its replay (`parentId` is what wakes and links).
               options.parent?.executionId,
             )) || (yield* store.claim(key, owner, now, now + leaseMs));
           if (!mine) {
@@ -536,15 +537,27 @@ export function workflowEngine(
           state.parents.add(parentId);
         }
         if (options.discard) return;
-        const instance = state.instance;
-        const exit = yield* Fiber.await(state.fiber!);
-        if (
-          Exit.isFailure(exit) &&
-          Cause.hasInterruptsOnly(exit.cause) &&
-          instance.suspended
-        )
-          return new Workflow.Suspended({}) as any;
-        return (yield* exit) as any;
+        for (;;) {
+          const instance = state.instance;
+          const exit = yield* Fiber.await(state.fiber!);
+          if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+            if (instance.suspended) return new Workflow.Suspended({}) as any;
+            // The run was lost to another process (see `renew`), not interrupted: wait for its result as for a run held elsewhere.
+            if (executions.get(options.executionId) !== state) {
+              const found = yield* held(
+                workflow._tag,
+                options.executionId,
+                parentId,
+              );
+              if ("suspended" in found)
+                return new Workflow.Suspended({}) as any;
+              if ("result" in found) return found.result as any;
+              state = found.state;
+              continue;
+            }
+          }
+          return (yield* exit) as any;
+        }
       });
 
     /** Takes the unfinished runs of the registered workflows that no process holds, and runs them. */
@@ -584,6 +597,19 @@ export function workflowEngine(
           `[Brick] Workflow run ${executionId} was taken by another process: its lease ran out here.`,
         );
         if (state.fiber) yield* Fiber.interrupt(state.fiber);
+        // `awaitComplete` waits on `done`: it is completed once the run has its result, wherever it ran.
+        yield* Effect.forkIn(
+          held(state.instance.workflow._tag, executionId).pipe(
+            Effect.flatMap((found) =>
+              "state" in found
+                ? Deferred.await(found.state!.done)
+                : Effect.void,
+            ),
+            Effect.ensuring(Deferred.succeed(state.done, void 0)),
+            Effect.catchCause(() => Effect.void),
+          ),
+          scope,
+        );
       }
     });
 
@@ -664,8 +690,8 @@ export function workflowEngine(
       );
     let lastSweep = 0;
     const turn = Effect.gen(function* () {
-      yield* guarded("lease renewal", renew);
       yield* guarded("saving the end of runs", saveUnsaved);
+      yield* guarded("backfill", store.backfill);
       yield* guarded("recovery", recover);
       yield* guarded("deferred check", wake);
       if (Date.now() - lastSweep >= (retention?.intervalMs ?? 0)) {
@@ -679,10 +705,13 @@ export function workflowEngine(
       yield* recover;
       if (maintaining) return;
       maintaining = true;
+      const every = Schedule.spaced(Math.max(10, Math.floor(leaseMs / 3)));
+      // Renewal has a loop of its own: a long recovery or sweep must not delay it past the lease.
       yield* Effect.forkIn(
-        pollUnref(turn, Schedule.spaced(Math.max(10, Math.floor(leaseMs / 3)))),
+        pollUnref(guarded("lease renewal", renew), every),
         scope,
       );
+      yield* Effect.forkIn(pollUnref(turn, every), scope);
     });
 
     const engine: WorkflowEngine.WorkflowEngine["Service"] =

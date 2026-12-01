@@ -703,5 +703,121 @@ export function workflowEngineSuite(
       ).toBeLessThan(Date.now() - 2 * DAY);
       await runtime.dispose();
     });
+
+    it("hands the result to a caller that was waiting when this process lost the run to another", async () => {
+      const order = make();
+      let open = false;
+      const handler = () =>
+        Activity.make({
+          name: "work",
+          execute: Effect.suspend(() => (open ? Effect.void : Effect.never)),
+        }).pipe(Effect.as("ok"));
+      const a = process_(fast, order.toLayer(handler as any));
+      const b = process_(fast, order.toLayer(handler as any));
+      // A's caller waits for the result.
+      const caller = a.runPromise(Effect.exit(order.execute({ id: "w1" })));
+      const settled = caller.then(() => true);
+      const executionId = await idOf(order, "w1");
+      await waitFor(async () => (await runRows(order))[0]?.owner != null);
+      // Another process holds it now, as after a lease that ran out here.
+      await env.rows(
+        `update brick_workflow_state set owner = 'other', lease_until = ${Date.now() + 60_000} where key = 'execution/${order._tag}/${executionId}' returning key`,
+      );
+      await Bun.sleep(500);
+      expect(
+        await Promise.race([settled, Bun.sleep(10).then(() => false)]),
+      ).toBe(false);
+      // Its lease runs out: a process finishes the run, and the caller gets the result.
+      open = true;
+      await env.rows(
+        `update brick_workflow_state set lease_until = ${Date.now() - 1} where key = 'execution/${order._tag}/${executionId}' returning key`,
+      );
+      const exit = await Promise.race([
+        caller,
+        Bun.sleep(4000).then(() => "timed out" as const),
+      ]);
+      await a.dispose();
+      await b.dispose();
+      expect(exit).toMatchObject({ _tag: "Success", value: "ok" });
+    });
+
+    it("renews a lease on time while a long retention sweep runs", async () => {
+      const order = make();
+      const keep = `Keep${order._tag}`;
+      const runtime = process_(
+        { leaseMs: 400, retention: { intervalMs: 100 } },
+        order.toLayer((() =>
+          Activity.make({ name: "wait", execute: Effect.never })) as any),
+      );
+      await runtime.runPromise(order.execute({ id: "s1" }, { discard: true }));
+      const executionId = await idOf(order, "s1");
+      // Many finished runs, all past retention: the sweep deletes them 500 at a time.
+      await env.rows(
+        `with recursive n(i) as (select 1 union all select i + 1 from n where i < 60000) insert into brick_workflow_state (key, value, run_id, status, finished_at) select 'execution/${keep}/' || i, '{}', '${keep}' || i, 'done', 1 from n returning 1`,
+      );
+      // The next sweep deletes them 500 at a time: the lease must never lapse meanwhile.
+      let lapsed = 0;
+      const until = Date.now() + 4000;
+      while (Date.now() < until) {
+        const [row] = await runRows(order, executionId);
+        if (Number(row!.lease_until) < Date.now()) lapsed++;
+        await Bun.sleep(20);
+      }
+      await runtime.dispose();
+      await env.rows(
+        `delete from brick_workflow_state where key like 'execution/${keep}/%' returning 1`,
+      );
+      expect(lapsed).toBe(0);
+    }, 30_000);
+
+    it("takes a run an older version wrote after this process started", async () => {
+      const order = make();
+      let ran = 0;
+      const runtime = process_(
+        fast,
+        order.toLayer((() =>
+          Effect.sync(() => {
+            ran++;
+            return "late";
+          })) as any),
+      );
+      await runtime.runPromise(Effect.void);
+      // What a process of the older version leaves: a run with no status, run or owner.
+      const executionId = await idOf(order, "o1");
+      await env.rows(
+        `insert into brick_workflow_state (key, value) values ('execution/${order._tag}/${executionId}', '${JSON.stringify({ payload: { id: "o1" }, done: false })}') returning key`,
+      );
+      await waitFor(
+        async () => (await runRows(order, executionId))[0]?.status === "done",
+      );
+      expect(ran).toBe(1);
+      await runtime.dispose();
+    });
+
+    it("starts many engines at once on a fresh database and on a table an older version made", async () => {
+      const order = make();
+      const startAll = async (database: () => AnyDatabaseHandle, n: number) => {
+        const runtimes = Array.from({ length: n }, () =>
+          processOn(database, slow, order.toLayer((() => Effect.void) as any)),
+        );
+        const results = await Promise.allSettled(
+          runtimes.map((runtime) => runtime.runPromise(Effect.void)),
+        );
+        await Promise.all(runtimes.map((runtime) => runtime.dispose()));
+        return results
+          .filter((result) => result.status === "rejected")
+          .map((result) => String((result as PromiseRejectedResult).reason));
+      };
+      for (let round = 0; round < 3; round++) {
+        const { database, rows } = (await env.isolated?.()) ?? env;
+        await rows(`drop table if exists brick_workflow_state`);
+        expect(await startAll(database, 8)).toEqual([]);
+        await rows(`drop table if exists brick_workflow_state`);
+        await rows(
+          `create table brick_workflow_state (key text primary key, value text not null)`,
+        );
+        expect(await startAll(database, 8)).toEqual([]);
+      }
+    });
   });
 }

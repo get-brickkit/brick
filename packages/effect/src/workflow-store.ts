@@ -31,6 +31,9 @@ const ADDED_COLUMNS = {
   finished_at: "bigint",
 } as const;
 
+/** The Postgres advisory lock key `ensure` holds while it changes the table. */
+const ENSURE_LOCK = 7_240_815_302;
+
 /** A run's `status` column: `running` until it ends, then `done` or `failed`. */
 export type RunStatus = "running" | "done" | "failed";
 
@@ -94,8 +97,10 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
       });
   const dead = <A>(effect: unknown) =>
     Effect.orDie(effect as Effect.Effect<A, unknown>);
-  const statement = (text: string) =>
-    dead<unknown>(postgres ? db.execute(sql.raw(text)) : db.run(sql.raw(text)));
+  const statement = (text: string, handle = db) =>
+    dead<unknown>(
+      postgres ? handle.execute(sql.raw(text)) : handle.run(sql.raw(text)),
+    );
 
   /** A run no process holds: no owner, or one whose lease ran out. */
   const free = (now: number) =>
@@ -105,20 +110,21 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
     eq(table.status, "running"),
   ) as SQL;
 
-  const columns = Effect.gen(function* () {
-    if (postgres) {
-      const found = yield* dead<{ rows: { name: string }[] }>(
-        db.execute(
-          sql`select column_name as name from information_schema.columns where table_name = ${WORKFLOW_TABLE} and table_schema = current_schema()`,
-        ),
+  const columns = (handle = db) =>
+    Effect.gen(function* () {
+      if (postgres) {
+        const found = yield* dead<{ rows: { name: string }[] }>(
+          handle.execute(
+            sql`select column_name as name from information_schema.columns where table_name = ${WORKFLOW_TABLE} and table_schema = current_schema()`,
+          ),
+        );
+        return new Set(found.rows.map((row) => row.name));
+      }
+      const found = yield* dead<{ name: string }[]>(
+        handle.all(sql.raw(`pragma table_info(${WORKFLOW_TABLE})`)),
       );
-      return new Set(found.rows.map((row) => row.name));
-    }
-    const found = yield* dead<{ name: string }[]>(
-      db.all(sql.raw(`pragma table_info(${WORKFLOW_TABLE})`)),
-    );
-    return new Set(found.map((row) => row.name));
-  });
+      return new Set(found.map((row) => row.name));
+    });
 
   const set = (key: string, value: string) =>
     dead(
@@ -133,71 +139,96 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
    * execution its status. Cheap when there are none, which is every start but
    * the first after an upgrade (or a process of the old version still running).
    */
-  const backfill = Effect.gen(function* () {
-    for (;;) {
-      const rows = yield* dead<{ key: string; value: string }[]>(
-        db
-          .select({ key: table.key, value: table.value })
-          .from(table)
-          .where(isNull(table.runId))
-          .limit(500),
-      );
-      if (rows.length === 0) return;
-      for (const { key, value } of rows) {
-        const execution = key.startsWith("execution/")
-          ? (JSON.parse(value) as ExecutionValue)
-          : undefined;
-        const status = execution && legacyStatus(execution);
-        yield* dead(
-          db
-            .update(table)
-            .set({
-              runId: runIdOf(key) ?? "",
-              ...(status && {
-                status,
-                ...(status !== "running" && {
-                  finishedAt: execution!.completedAt ?? Date.now(),
-                }),
-              }),
-            })
-            .where(eq(table.key, key)),
+  const backfill = (handle = db) =>
+    Effect.gen(function* () {
+      for (;;) {
+        const rows = yield* dead<{ key: string; value: string }[]>(
+          handle
+            .select({ key: table.key, value: table.value })
+            .from(table)
+            .where(isNull(table.runId))
+            // The same order in every process: two backfilling at once never wait on each other's rows.
+            .orderBy(table.key)
+            .limit(500),
         );
+        if (rows.length === 0) return;
+        for (const { key, value } of rows) {
+          const execution = key.startsWith("execution/")
+            ? (JSON.parse(value) as ExecutionValue)
+            : undefined;
+          const status = execution && legacyStatus(execution);
+          yield* dead(
+            handle
+              .update(table)
+              .set({
+                runId: runIdOf(key) ?? "",
+                ...(status && {
+                  status,
+                  ...(status !== "running" && {
+                    finishedAt: execution!.completedAt ?? Date.now(),
+                  }),
+                }),
+              })
+              .where(eq(table.key, key)),
+          );
+        }
       }
-    }
-  });
+    });
+
+  const upgrade = (handle = db) =>
+    Effect.gen(function* () {
+      yield* statement(
+        `create table if not exists ${WORKFLOW_TABLE} (key text primary key, value text not null, ${Object.entries(
+          ADDED_COLUMNS,
+        )
+          .map(([name, type]) => `${name} ${type}`)
+          .join(", ")})`,
+        handle,
+      );
+      const present = yield* columns(handle);
+      for (const [name, type] of Object.entries(ADDED_COLUMNS))
+        if (!present.has(name))
+          // Another process may add it first: a SQLite refusal to add a column twice is not a failure.
+          yield* Effect.catchCause(
+            statement(
+              `alter table ${WORKFLOW_TABLE} add column ${postgres ? "if not exists " : ""}${name} ${type}`,
+              handle,
+            ),
+            () => Effect.void,
+          );
+      yield* statement(
+        `create index if not exists ${WORKFLOW_TABLE}_status on ${WORKFLOW_TABLE} (status, finished_at)`,
+        handle,
+      );
+      yield* statement(
+        `create index if not exists ${WORKFLOW_TABLE}_run on ${WORKFLOW_TABLE} (run_id)`,
+        handle,
+      );
+      yield* backfill(handle);
+    });
 
   return {
     /**
      * Make the table, add the columns an older version lacks, index them, and
-     * backfill the rows already there. Safe to run from several processes at once.
+     * backfill the rows already there. Safe to run from several processes at once:
+     * on Postgres they take turns, because concurrent `create ... if not exists`
+     * statements still fail with a unique violation on its catalog.
      */
     ensure: () =>
-      Effect.gen(function* () {
-        yield* statement(
-          `create table if not exists ${WORKFLOW_TABLE} (key text primary key, value text not null, ${Object.entries(
-            ADDED_COLUMNS,
-          )
-            .map(([name, type]) => `${name} ${type}`)
-            .join(", ")})`,
-        );
-        const present = yield* columns;
-        for (const [name, type] of Object.entries(ADDED_COLUMNS))
-          if (!present.has(name))
-            // Another process may add it first: a SQLite refusal to add a column twice is not a failure.
-            yield* Effect.catchCause(
-              statement(
-                `alter table ${WORKFLOW_TABLE} add column ${postgres ? "if not exists " : ""}${name} ${type}`,
+      postgres
+        ? (
+            db.transaction((tx: any) =>
+              Effect.andThen(
+                dead(
+                  tx.execute(sql`select pg_advisory_xact_lock(${ENSURE_LOCK})`),
+                ),
+                upgrade(tx),
               ),
-              () => Effect.void,
-            );
-        yield* statement(
-          `create index if not exists ${WORKFLOW_TABLE}_status on ${WORKFLOW_TABLE} (status, finished_at)`,
-        );
-        yield* statement(
-          `create index if not exists ${WORKFLOW_TABLE}_run on ${WORKFLOW_TABLE} (run_id)`,
-        );
-        yield* backfill;
-      }),
+            ) as Effect.Effect<void>
+          ).pipe(Effect.orDie)
+        : upgrade(),
+    /** Give the rows an older version wrote after this process started their run and status, so they are taken, renewed and swept. */
+    backfill: backfill(),
     get: (key: string) =>
       dead<{ value: string }[]>(
         db.select().from(table).where(eq(table.key, key)),
