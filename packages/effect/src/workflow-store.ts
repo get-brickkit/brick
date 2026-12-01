@@ -139,11 +139,11 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
    * execution its status. Cheap when there are none, which is every start but
    * the first after an upgrade (or a process of the old version still running).
    */
-  const backfill = (handle = db) =>
+  const backfill = () =>
     Effect.gen(function* () {
       for (;;) {
         const rows = yield* dead<{ key: string; value: string }[]>(
-          handle
+          db
             .select({ key: table.key, value: table.value })
             .from(table)
             .where(isNull(table.runId))
@@ -158,7 +158,7 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
             : undefined;
           const status = execution && legacyStatus(execution);
           yield* dead(
-            handle
+            db
               .update(table)
               .set({
                 runId: runIdOf(key) ?? "",
@@ -204,7 +204,6 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
         `create index if not exists ${WORKFLOW_TABLE}_run on ${WORKFLOW_TABLE} (run_id)`,
         handle,
       );
-      yield* backfill(handle);
     });
 
   return {
@@ -212,21 +211,28 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
      * Make the table, add the columns an older version lacks, index them, and
      * backfill the rows already there. Safe to run from several processes at once:
      * on Postgres they take turns, because concurrent `create ... if not exists`
-     * statements still fail with a unique violation on its catalog.
+     * statements still fail with a unique violation on its catalog. Only that
+     * part holds the lock: the backfill is batches that commit on their own, so
+     * a big legacy table blocks neither other engines nor the rows they write.
      */
     ensure: () =>
-      postgres
-        ? (
-            db.transaction((tx: any) =>
-              Effect.andThen(
-                dead(
-                  tx.execute(sql`select pg_advisory_xact_lock(${ENSURE_LOCK})`),
+      Effect.andThen(
+        postgres
+          ? (
+              db.transaction((tx: any) =>
+                Effect.andThen(
+                  dead(
+                    tx.execute(
+                      sql`select pg_advisory_xact_lock(${ENSURE_LOCK})`,
+                    ),
+                  ),
+                  upgrade(tx),
                 ),
-                upgrade(tx),
-              ),
-            ) as Effect.Effect<void>
-          ).pipe(Effect.orDie)
-        : upgrade(),
+              ) as Effect.Effect<void>
+            ).pipe(Effect.orDie)
+          : upgrade(),
+        backfill(),
+      ),
     /** Give the rows an older version wrote after this process started their run and status, so they are taken, renewed and swept. */
     backfill: backfill(),
     get: (key: string) =>
