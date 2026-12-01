@@ -1716,6 +1716,27 @@ describe("an extra key in a strict input, against core", () => {
     expect(effectRejected).toEqual(rejected);
   });
 
+  it("reports no union failure for a nested extra key beside another failure", async () => {
+    const schemas = {
+      core: coreType.Object(
+        { a: coreType.String(), n: coreType.Union([nested, coreType.Null()]) },
+        closed,
+      ),
+      effect: struct({
+        a: Schema.String,
+        n: Schema.NullOr(effectNested),
+      }),
+    };
+    const [classic, effect] = await ask(
+      { a: 1, n: { b: "y", extra: 1 } },
+      true,
+      undefined,
+      schemas,
+    );
+    expect(classic.status).toBe(400);
+    expect(effect).toEqual(classic);
+  });
+
   it("reports only the root's extra keys when nested ones are there too", async () => {
     const [classic, effect] = await ask(
       { ...ok, n: { b: "y", extra: 1 }, z: 1 },

@@ -104,6 +104,22 @@ const isMissing = (issue: Issue) =>
 const isExtra = (issue: Issue) =>
   issue._tag === "Pointer" && issue.issue._tag === "UnexpectedKey";
 
+/** A failure made of nothing but extra keys: the plain decode accepts that value. */
+const onlyExtraKeys = (issue: Issue): boolean => {
+  switch (issue._tag) {
+    case "UnexpectedKey":
+      return true;
+    case "Pointer":
+    case "Filter":
+    case "Encoding":
+      return onlyExtraKeys(issue.issue);
+    case "Composite":
+      return issue.issues.length > 0 && issue.issues.every(onlyExtraKeys);
+    default:
+      return false;
+  }
+};
+
 const expectedOf = (issue: Issue) =>
   issue._tag === "Filter"
     ? (issue.filter as { annotations?: { expected?: unknown } }).annotations
@@ -250,6 +266,8 @@ function collect(
       return;
     }
     case "AnyOf": {
+      // A member that fails only on extra keys decodes plainly, so the union is not what failed.
+      if (out.rootExtraOnly && issue.issues.some(onlyExtraKeys)) return;
       if (override !== undefined) return add(override);
       if (typeof issue.ast.annotations?.message === "string")
         return add(stockMessage(issue));
