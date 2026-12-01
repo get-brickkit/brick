@@ -234,8 +234,15 @@ export function createPostgresDatabase<
         }),
         ...(config.statementTimeout !== undefined && {
           startupParameters: {
+            // Postgres rejects "Infinity"; 0 turns the timeout off.
             statement_timeout: String(
-              Duration.toMillis(config.statementTimeout),
+              Math.round(
+                Duration.isFinite(
+                  Duration.fromInputUnsafe(config.statementTimeout),
+                )
+                  ? Duration.toMillis(config.statementTimeout)
+                  : 0,
+              ),
             ),
           },
         }),

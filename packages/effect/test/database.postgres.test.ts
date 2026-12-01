@@ -20,7 +20,7 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
-import { Cause, Effect, Exit, ManagedRuntime, Result } from "effect";
+import { Cause, Duration, Effect, Exit, ManagedRuntime, Result } from "effect";
 import {
   auditTable,
   createPostgresDatabase,
@@ -128,6 +128,26 @@ suite("defineDatabase on Postgres", () => {
       activity: "brick-db-test",
     });
     expect(messagesOf(seen.slow)).toContain("statement timeout");
+  });
+
+  it("takes an infinite `statementTimeout` as no timeout", async () => {
+    for (const statementTimeout of [Duration.infinity, "Infinity"] as const) {
+      const database = defineDatabase({
+        postgres: url!,
+        tables: {},
+        statementTimeout,
+        max: 1,
+      });
+      const timeout = await using(database, (db) =>
+        Effect.map(
+          db.execute(
+            sql`select current_setting('statement_timeout') as timeout`,
+          ),
+          (result: any) => result.rows[0].timeout,
+        ),
+      );
+      expect(timeout).toBe("0");
+    }
   });
 
   it("replaces a connection older than `maxLifetime`", async () => {
