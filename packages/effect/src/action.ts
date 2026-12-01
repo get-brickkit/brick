@@ -333,11 +333,25 @@ export function stagesOf(
             : "value"
           : (call.wire ?? "value")
       ](call.input, options);
+    const reject = (
+      error: Schema.SchemaError,
+      options?: Parameters<typeof issuesOf>[2],
+    ) =>
+      Effect.fail(invalid(name, "input", issuesOf(error, call.input, options)));
     return run(strictInput).pipe(
       Effect.catch((error: Schema.SchemaError) =>
-        rootOnly && !issuesOf(error, call.input, { rootExtraOnly: true }).length
-          ? run(all)
-          : Effect.fail(error),
+        !rootOnly
+          ? reject(error)
+          : // The strict decode also trips on extra keys deeper down, in a union too, so ask the plain decode what else is wrong.
+            run(all).pipe(
+              Effect.matchEffect({
+                onFailure: () => reject(error, { rootExtraOnly: true }),
+                onSuccess: (value) =>
+                  issuesOf(error, call.input, { onlyRootExtra: true }).length
+                    ? reject(error, { onlyRootExtra: true })
+                    : Effect.succeed(value),
+              }),
+            ),
       ),
     );
   };
@@ -379,13 +393,6 @@ export function stagesOf(
             run: (call, next) =>
               // No body is no value, as in core: decode it as one, not as JSON.
               decodeInput(call).pipe(
-                Effect.mapError((error: Schema.SchemaError) =>
-                  invalid(
-                    name,
-                    "input",
-                    issuesOf(error, call.input, { rootExtraOnly: rootOnly }),
-                  ),
-                ),
                 Effect.flatMap((decoded) => next({ ...call, input: decoded })),
               ),
           } satisfies Stage,

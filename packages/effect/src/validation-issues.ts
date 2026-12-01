@@ -6,6 +6,7 @@ type Ast = SchemaAST.AST;
 type Sink = {
   input: unknown;
   rootExtraOnly?: boolean;
+  onlyRootExtra?: boolean;
   items: Array<{ path: ReadonlyArray<PropertyKey>; message: string }>;
 };
 
@@ -220,6 +221,13 @@ function collect(
           collect(child, path, ast, override, out);
         return;
       }
+      // `onlyRootExtra`: the root's extra keys alone, whatever else the strict decode tripped on below it.
+      if (out.onlyRootExtra) {
+        if (path.length === 0)
+          for (const child of issue.issues.filter(isExtra))
+            collect(child, path, issue.ast, override, out);
+        return;
+      }
       // TypeBox lists an object's absent keys first, then its extra keys, then the keys' own failures.
       const missing = issue.issues.filter((child) => isMissing(child));
       const extra = issue.issues.filter((child) => isExtra(child));
@@ -325,7 +333,10 @@ const pointer = (path: ReadonlyArray<unknown>) =>
 export function issuesOf(
   error: Schema.SchemaError,
   input?: unknown,
-  options?: { readonly rootExtraOnly?: boolean },
+  options?: {
+    readonly rootExtraOnly?: boolean;
+    readonly onlyRootExtra?: boolean;
+  },
 ): ValidationIssue[] {
   const out: Sink = { input, items: [], ...options };
   collect(error.issue, [], undefined, undefined, out);

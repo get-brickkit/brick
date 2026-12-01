@@ -1688,6 +1688,34 @@ describe("an extra key in a strict input, against core", () => {
     });
   });
 
+  it("accepts an extra key inside a nullable or union object", async () => {
+    const schemas = {
+      core: coreType.Object(
+        {
+          n: coreType.Union([nested, coreType.Null()]),
+          u: coreType.Union([nested, coreType.String()]),
+        },
+        closed,
+      ),
+      effect: struct({
+        n: Schema.NullOr(effectNested),
+        u: Schema.Union([effectNested, Schema.String]),
+      }),
+    };
+    const input = { n: { b: "y", extra: 1 }, u: { b: "y", extra: 1 } };
+    const [classic, effect] = await ask(input, true, undefined, schemas);
+    expect(classic.status).toBe(200);
+    expect(effect.status).toBe(200);
+    const [rejected, effectRejected] = await ask(
+      { ...input, z: 1 },
+      true,
+      undefined,
+      schemas,
+    );
+    expect(rejected.status).toBe(400);
+    expect(effectRejected).toEqual(rejected);
+  });
+
   it("reports only the root's extra keys when nested ones are there too", async () => {
     const [classic, effect] = await ask(
       { ...ok, n: { b: "y", extra: 1 }, z: 1 },
