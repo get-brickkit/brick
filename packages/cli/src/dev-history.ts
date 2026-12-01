@@ -140,7 +140,8 @@ const OUTCOME_CASE = `CASE
   WHEN http_status >= ${CLIENT_ERROR} THEN 'client'
   ELSE 'ok' END`;
 
-const FACET_COLUMNS: Record<Facet, string> = {
+// Stored rows are this instance's own, so they have no instance to count.
+const FACET_COLUMNS: Record<Exclude<Facet, "instance">, string> = {
   outcome: OUTCOME_CASE,
   method: "method",
   service: "service",
@@ -411,7 +412,7 @@ export class DevHistory {
   /** Counts for each filter over the range, ignoring that filter's own choice. */
   facets(query: HistoryQuery): HistoryFacets {
     this.flush();
-    const count = (facet: Facet): FacetValue[] => {
+    const count = (facet: Exclude<Facet, "instance">): FacetValue[] => {
       const { sql, params } = filterSql(query, facet);
       const column = FACET_COLUMNS[facet];
       return this.#database

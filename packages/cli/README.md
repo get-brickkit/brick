@@ -232,7 +232,9 @@ Schedules and Workflows, where only a signed-in user can change anything.
 `auth` (agents send `Authorization: Bearer <token>`); it is off otherwise. The
 dashboard's own tools only read; the app's `dashboard: true` tools that can
 change data are offered only to a signed-in user (`authorize` returned
-`{ user }`).
+`{ user }`). `dashboard: { peers: [{ name, url, token }] }` shows other
+instances of the app in the same lists, each row tagged with its instance; it
+reads each peer's dashboard with that peer's token, and only reads.
 Setting it turns `telemetry` on, and from then `ctx.logger` and `console`
 lines written during a request go to the dashboard and not to the container's
 console.

@@ -229,12 +229,22 @@ const NO_FILTERS_OF = (sort: LogFilters["sort"]) => ({
   methods: [],
   services: [],
   endpoints: [],
+  instances: [],
   sort,
 });
 
 const requestRow = RequestLogDef.fragment(
-  (h, options: { row: LogRow; withDate: boolean; selected: boolean }) => {
-    const { row, withDate, selected } = options;
+  (
+    h,
+    options: {
+      row: LogRow;
+      withDate: boolean;
+      selected: boolean;
+      /** Show which instance served it: the page merges several. */
+      tagged: boolean;
+    },
+  ) => {
+    const { row, withDate, selected, tagged } = options;
     const outcome = outcomeOf(row);
     return h.a
       .key(row.traceId)
@@ -266,7 +276,14 @@ const requestRow = RequestLogDef.fragment(
         h.span
           .class("truncate")
           .attr("title", routeLabel(row))
-          .children(routeLabel(row)),
+          .children(
+            tagged && row.instance
+              ? h.span
+                  .class("mr-2 text-xs text-muted-foreground")
+                  .children(row.instance)
+              : null,
+            routeLabel(row),
+          ),
         h.span
           .class("text-right text-xs text-muted-foreground tabular-nums")
           .children(formatDuration(row.durationMs)),
@@ -413,6 +430,13 @@ export const RequestLogNoDeps = RequestLogDef.make({
         ? "in the chosen time"
         : `in the last ${range?.text ?? "week"}`;
     const noRequests = !summary || summary.total === 0;
+    const tagged = (state.peers?.length ?? 0) > 0;
+    // Peers whose rows are missing: the live stream dropped, or history did not answer.
+    const down = live
+      ? Object.entries(state.peersUp)
+          .filter(([, up]) => !up)
+          .map(([name]) => name)
+      : (pages?.pages[0]?.down ?? []);
     const failures = summary ? summary.clientErrors + summary.serverErrors : 0;
 
     const liveTrace =
@@ -573,6 +597,7 @@ export const RequestLogNoDeps = RequestLogDef.make({
                   row,
                   withDate: longWindow,
                   selected: row.traceId === traceId,
+                  tagged,
                 }),
               ),
             ),
@@ -589,6 +614,14 @@ export const RequestLogNoDeps = RequestLogDef.make({
     const close = RequestLogMessage.ClickedBackdrop();
     return h.div.class("flex flex-col gap-4").children(
       toolbar,
+      down.length > 0
+        ? h.p
+            .attr("role", "status")
+            .class("-mt-2 text-xs text-destructive")
+            .children(
+              `${down.join(", ")} ${down.length === 1 ? "is" : "are"} unreachable: ${down.length === 1 ? "its" : "their"} requests are not shown.`,
+            )
+        : null,
       lookBack
         ? null
         : h.p

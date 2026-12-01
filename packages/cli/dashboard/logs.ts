@@ -25,6 +25,8 @@ export interface LogEntry {
   /** The request: its route or path, and method. */
   route: string;
   method?: string | undefined;
+  /** The instance that served the request, when the page merges several. */
+  instance?: string | undefined;
 }
 
 /**
@@ -67,6 +69,7 @@ function entriesOf(
       span: span.name,
       route,
       method: trace.method,
+      ...(trace.instance !== undefined ? { instance: trace.instance } : {}),
     });
   });
   return entries;
@@ -101,7 +104,14 @@ export function collectLogs(traces: TraceSummary[], limit = 1000): LogEntry[] {
   return all.slice(0, limit);
 }
 
-const FIELDS = ["level", "route", "action", "method", "trace"] as const;
+const FIELDS = [
+  "level",
+  "route",
+  "action",
+  "method",
+  "trace",
+  "instance",
+] as const;
 type Field = (typeof FIELDS)[number];
 
 /** One condition of a search: a word or phrase anywhere, or a field's value. */
@@ -116,7 +126,7 @@ export interface LogMatcher {
  * A search is words that must all appear, `"an exact phrase"`, `-word` to
  * leave lines out, and `field:value` for one part of a line: `level:error`
  * (or `level:warn,error`), `route:/api/pages`, `action:pages.echo`,
- * `method:post`, `trace:2ef0d1` (the start of a trace id). Any of them can be
+ * `method:post`, `trace:2ef0d1` (the start of a trace id), `instance:india`. Any of them can be
  * negated with `-`, and a value with spaces can be quoted: `route:"/a b"`.
  */
 export function parseLogQuery(text: string): LogMatcher[] {
@@ -157,6 +167,8 @@ function matches(entry: LogEntry, { field, value }: LogMatcher): boolean {
       return entry.method?.toLowerCase() === value;
     case "trace":
       return entry.traceId.toLowerCase().startsWith(value);
+    case "instance":
+      return entry.instance?.toLowerCase() === value;
     default:
       return `${entry.message} ${entry.route} ${entry.span}`
         .toLowerCase()

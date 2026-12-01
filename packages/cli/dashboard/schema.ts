@@ -65,6 +65,7 @@ export const TraceSummary = Schema.Struct({
   action: optional(Schema.String),
   message: optional(Schema.String),
   spans: Schema.Array(TraceSpan),
+  instance: optional(Schema.String),
 });
 
 export const FailureSummary = Schema.Struct({
@@ -85,6 +86,7 @@ export const FailureSummary = Schema.Struct({
   service: optional(Schema.String),
   action: optional(Schema.String),
   generation: Schema.Number,
+  instance: optional(Schema.String),
 });
 
 export const ReloadSummary = Schema.Struct({
@@ -160,6 +162,8 @@ export const DashboardSnapshot = Schema.Struct({
   mode: Schema.Literals(["dev", "production"]),
   hiddenViews: Schema.Array(ViewName),
   extension: Schema.NullOr(ExtensionBuild),
+  instance: optional(Schema.String),
+  peers: optional(Schema.Array(Schema.String)),
 });
 
 /** The telemetry events of `/api/events`, each sent under its `type`. */
@@ -216,11 +220,13 @@ export const HistoryFacets = Schema.Struct({
   method: Schema.Array(FacetValue),
   service: Schema.Array(FacetValue),
   endpoint: Schema.Array(FacetValue),
+  instance: optional(Schema.Array(FacetValue)),
 });
 
 export const HistoryTraces = Schema.Struct({
   total: Schema.Number,
   traces: Schema.Array(HistoryTrace),
+  down: optional(Schema.Array(Schema.String)),
 });
 
 export const HistoryInfo = Schema.Struct({

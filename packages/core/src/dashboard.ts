@@ -90,6 +90,31 @@ export interface DashboardOptions {
    * user (one `auth.authorize` returned as `{ user }`).
    */
   mcp?: boolean;
+  /**
+   * How this instance's requests, errors and logs are tagged when `peers`
+   * merges several instances into one view. Default `"local"`.
+   */
+  name?: string;
+  /**
+   * Other instances of the same app whose dashboards this one reads, so one
+   * view shows the requests, errors and logs of all of them, each tagged with
+   * its instance. This dashboard asks each peer's dashboard for its live
+   * events and stored history with the peer's token, and only reads: nothing
+   * it shows can change a peer. A peer that does not answer is shown as down;
+   * the rest of the view still loads. Schedules, workflows and MCP stay this
+   * instance's own.
+   */
+  peers?: readonly DashboardPeer[];
+}
+
+/** Another instance's dashboard, which `dashboard.peers` reads. */
+export interface DashboardPeer {
+  /** How its rows are tagged, such as `"india"`. Letters, digits, `-` and `_`. */
+  name: string;
+  /** The address its dashboard is served at, such as `https://brick-in.example.com`. */
+  url: string;
+  /** One of the peer's `dashboard.auth.token`, sent as `Authorization: Bearer`. */
+  token: string;
 }
 
 /**
@@ -126,7 +151,8 @@ export function normalizeDashboard(
   options: DashboardOptions | undefined,
 ): DashboardOptions | undefined {
   if (options === undefined) return undefined;
-  const { port, host, auth, historyDays, inspector, mcp } = options;
+  const { port, host, auth, historyDays, inspector, mcp, name, peers } =
+    options;
   if (
     port !== undefined &&
     (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -149,12 +175,19 @@ export function normalizeDashboard(
     throw new Error("Brick: dashboard inspector must be true or false.");
   if (mcp !== undefined && typeof mcp !== "boolean")
     throw new Error("Brick: dashboard mcp must be true or false.");
+  if (name !== undefined && !INSTANCE_NAME.test(String(name)))
+    throw new Error(
+      `Brick: dashboard name must be letters, digits, '-' and '_', not ${JSON.stringify(name)}.`,
+    );
+  const peerList =
+    peers === undefined ? undefined : normalizePeers(peers, name);
   const normalized: DashboardOptions = {
     ...(port !== undefined ? { port } : {}),
     ...(host !== undefined ? { host: host.trim() } : {}),
     ...(historyDays !== undefined ? { historyDays } : {}),
     ...(inspector !== undefined ? { inspector } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
+    ...(name !== undefined ? { name } : {}),
   };
   if (auth !== undefined) {
     const tokens =
@@ -188,5 +221,57 @@ export function normalizeDashboard(
       get: () => secrets,
     });
   }
+  if (peerList !== undefined)
+    // Hidden like `auth`: each peer carries its token.
+    Object.defineProperty(normalized, "peers", {
+      enumerable: false,
+      get: () => peerList,
+    });
   return Object.freeze(normalized);
+}
+
+const INSTANCE_NAME = /^[\w-]{1,64}$/;
+
+function normalizePeers(
+  peers: readonly DashboardPeer[],
+  self: string | undefined,
+): readonly DashboardPeer[] {
+  if (!Array.isArray(peers))
+    throw new Error("Brick: dashboard peers must be an array.");
+  const names = new Set([self ?? "local"]);
+  return Object.freeze(
+    peers.map((peer) => {
+      const { name, url, token } = peer ?? ({} as DashboardPeer);
+      if (typeof name !== "string" || !INSTANCE_NAME.test(name))
+        throw new Error(
+          `Brick: a dashboard peer's name must be letters, digits, '-' and '_', not ${JSON.stringify(name)}.`,
+        );
+      if (names.has(name))
+        throw new Error(
+          `Brick: dashboard peer '${name}' has the name of another instance; give each its own.`,
+        );
+      names.add(name);
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw new Error(
+          `Brick: dashboard peer '${name}' needs a url, such as 'https://brick-in.example.com'.`,
+        );
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+        throw new Error(
+          `Brick: dashboard peer '${name}' url must be http or https.`,
+        );
+      if (typeof token !== "string" || token.length < MIN_TOKEN_LENGTH)
+        throw new Error(
+          `Brick: dashboard peer '${name}' needs its dashboard token (at least ${MIN_TOKEN_LENGTH} characters).`,
+        );
+      return Object.freeze({
+        name,
+        url: parsed.origin + parsed.pathname.replace(/\/+$/, ""),
+        token,
+      });
+    }),
+  );
 }

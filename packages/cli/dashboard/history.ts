@@ -83,6 +83,7 @@ export const LogFiltersSchema = Schema.Struct({
   methods: Schema.mutable(Schema.Array(Schema.String)),
   services: Schema.mutable(Schema.Array(Schema.String)),
   endpoints: Schema.mutable(Schema.Array(Schema.String)),
+  instances: Schema.mutable(Schema.Array(Schema.String)),
   sort: Schema.Literals(["recent", "slowest"]),
   minMs: Schema.optionalKey(Schema.Number),
 });

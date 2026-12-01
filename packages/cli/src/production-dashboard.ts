@@ -89,6 +89,8 @@ export const productionDashboard = (
       auth: config.auth,
       inspector: config.inspector,
       mcp: config.mcp,
+      instance: config.name,
+      peers: config.peers,
       dashboard: options.dashboard,
       plugins: app.definition.plugins,
       appUrl: `http://127.0.0.1:${options.appPort}`,

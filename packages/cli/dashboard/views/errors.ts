@@ -18,7 +18,8 @@ export const ErrorsView = Html.component({
   init: () => ({}),
   update: ($) => $.model,
   view: (h) => {
-    const { failures, traces, historyDays } = h.reads.dashboard;
+    const { failures, traces, historyDays, peers } = h.reads.dashboard;
+    const tagged = (peers?.length ?? 0) > 0;
     // Whether requests that have left memory can still be opened from history.
     const canLookBack = historyDays > 0;
     return h.div.class("flex flex-col gap-4").children(
@@ -45,7 +46,7 @@ export const ErrorsView = Html.component({
                 .filter(Boolean)
                 .join(" · ");
               return Panel(h)
-                .key(String(failure.id))
+                .key(`${failure.instance ?? ""}:${failure.id}`)
                 .children(
                   h.div.class("flex flex-col gap-2 p-4").children(
                     h.div
@@ -60,6 +61,9 @@ export const ErrorsView = Html.component({
                             )
                           : null,
                         Badge(h, "outline").children(failure.phase),
+                        tagged && failure.instance
+                          ? Badge(h, "outline").children(failure.instance)
+                          : null,
                         h.span
                           .class("text-xs text-muted-foreground tabular-nums")
                           .children(formatClock(failure.at)),

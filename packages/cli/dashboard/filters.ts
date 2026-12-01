@@ -16,6 +16,7 @@ export interface LogFilters extends RowFilters {
   methods: string[];
   services: string[];
   endpoints: string[];
+  instances: string[];
   sort: "recent" | "slowest";
 }
 
@@ -25,6 +26,7 @@ export const NO_FILTERS: LogFilters = {
   methods: [],
   services: [],
   endpoints: [],
+  instances: [],
   sort: "recent",
 };
 
@@ -35,6 +37,7 @@ export function hasFilters(filters: LogFilters): boolean {
     filters.methods.length > 0 ||
     filters.services.length > 0 ||
     filters.endpoints.length > 0 ||
+    filters.instances.length > 0 ||
     filters.minMs !== undefined
   );
 }
