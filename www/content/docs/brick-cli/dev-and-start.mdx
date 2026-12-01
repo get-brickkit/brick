@@ -413,11 +413,12 @@ Which tools are listed: `get_openapi`, `list_docs` and `read_doc` are not, since
 
 #### Several instances
 
-An app that runs as more than one instance, such as a primary and a read-only region behind an edge router, or replicas behind a load balancer, has one dashboard per instance. `peers` lets one of them show all of them:
+An app that runs as more than one instance, such as a primary and a read-only region behind an edge router, or replicas behind a load balancer, has one dashboard per instance. `peers` lets one of them copy the others' request history into its own, so its history views show all of them:
 
 ```ts
 dashboard: {
   name: "us", // how this instance's rows are tagged; default "local"
+  historyDays: 30, // required: the copies are kept on disk with this instance's own
   auth: { token: process.env.DASHBOARD_TOKEN },
   peers: [
     {
@@ -426,14 +427,15 @@ dashboard: {
       token: process.env.INDIA_DASHBOARD_TOKEN!, // one of its dashboard.auth.token
     },
   ],
+  peerSyncMinutes: 5, // how often to copy; default 5
 },
 ```
 
-Requests, errors and logs from every instance show in one list, newest first, each tagged with its instance. The Requests tab filters by instance, and the Logs search takes `instance:india`. A stored request opens from whichever instance holds it. A peer that does not answer is named above the list, and the other instances' rows still load.
+On start, and every `peerSyncMinutes` after that, the dashboard asks each peer's dashboard for the requests it finished since the last copy, with their spans and log lines, and stores them tagged with the peer's name. It keeps how far it got in `.brick/`, so a restart, or a peer that was down, picks up where the copy stopped. Only the peer's own requests are passed on, so two dashboards that copy each other do not copy back what they copied.
 
-The dashboard reads each peer through `/api/peers/<name>`: it asks the peer's own dashboard for its live events and stored history with the peer's token, and passes on nothing of the browser's (no cookies, no credentials). Only those reads go through, and the token never reaches the page. A peer needs no change, and a token there can only look.
+Every stored range of the Requests tab then covers all instances: one list, one set of counts, exact percentiles, and an Instance filter. Export includes an `instance` column, and the `/mcp` history and log tools see every instance too. A peer whose last copy failed is named above the list, with the reason and how far its requests go.
 
-Each peer's name is letters, digits, `-` and `_`, different from every other instance's, and the token is at least 16 characters. The merged median and p95 are approximate: the median is weighted by each instance's requests and the p95 is the highest. Schedules, Workflows and `/mcp` stay this instance's own. CSV export covers one instance at a time: choose it in the Instance filter.
+What stays this instance's own: the Live view (a peer's requests show in a stored range after the next copy), the Errors tab (it reads failures held in memory), and the Schedules and Workflows tabs. A peer needs no change: its dashboard serves the copy at `/api/history/sync`, behind its own `auth`, and a token there can only read. Each peer's name is letters, digits, `-` and `_`, different from every other instance's, and the token is at least 16 characters. A request that crossed instances, with one trace id on both, keeps this instance's copy.
 
 ## Port Resolution and Validation
 

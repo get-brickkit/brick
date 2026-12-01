@@ -1,3 +1,4 @@
+import type { DashboardPeer } from "@brickkit/core";
 import { Cause, Effect, Exit, Scope } from "effect";
 import {
   ConfigError,
@@ -11,6 +12,7 @@ import {
   type DevDashboardOptions,
 } from "./dev-dashboard";
 import { openHistory } from "./dev-history";
+import { startPeerSync } from "./peer-sync";
 import { DevTelemetryStore } from "./dev-telemetry-store";
 import { attempt, detach } from "./lifecycle";
 
@@ -23,8 +25,14 @@ export interface DashboardHost extends DevDashboard {
 
 export type DashboardHostOptions = Omit<
   DevDashboardOptions,
-  "store" | "history" | "docs" | "port"
+  "store" | "history" | "docs" | "port" | "peers"
 > & {
+  /** How this instance's rows are tagged once it copies peers. Default `"local"`. */
+  instance?: string;
+  /** Other instances whose history is copied into this one's (`dashboard.peers`). */
+  peers?: readonly DashboardPeer[];
+  /** Minutes between copies. Default 5. */
+  peerSyncMinutes?: number;
   /** Default 9400. */
   port?: number;
   /** The project folder; history is kept in `.brick/` inside it. */
@@ -51,15 +59,42 @@ export const dashboardHost = (options: DashboardHostOptions) =>
       historyDays = DEFAULT_HISTORY_DAYS,
       warn,
       docs: withDocs,
+      instance,
+      peers = [],
+      peerSyncMinutes = 5,
       ...rest
     } = options;
     const own = yield* Scope.fork(yield* Scope.Scope);
     const close = () => void Effect.runFork(Scope.close(own, Exit.void));
     const history = yield* Effect.acquireRelease(
-      attempt(() => openHistory({ directory, days: historyDays, warn })),
+      attempt(() =>
+        openHistory({
+          directory,
+          days: historyDays,
+          warn,
+          ...(peers.length > 0 ? { instance: instance ?? "local" } : {}),
+        }),
+      ),
       (history) => Effect.sync(() => history?.close()),
     ).pipe(Scope.provide(own));
     const store = new DevTelemetryStore({ history });
+    if (peers.length > 0 && !history)
+      warn(
+        "[Brick-TS] dashboard.peers needs request history on disk, which is unavailable here, so no peer is copied.",
+      );
+    const sync =
+      peers.length > 0 && history
+        ? yield* Effect.acquireRelease(
+            Effect.sync(() =>
+              startPeerSync({
+                peers,
+                history,
+                everyMs: peerSyncMinutes * 60_000,
+              }),
+            ),
+            (sync) => Effect.sync(() => sync.stop()),
+          ).pipe(Scope.provide(own))
+        : undefined;
     const docs = withDocs
       ? yield* Effect.acquireRelease(
           Effect.sync(() => new DocsHost((docs) => store.setDocs(docs), warn)),
@@ -74,6 +109,7 @@ export const dashboardHost = (options: DashboardHostOptions) =>
           store,
           history,
           docs: docs && (() => docs.current),
+          ...(sync ? { peers: () => sync.status() } : {}),
         }),
       ),
       (server) => Effect.sync(() => server.stop()),

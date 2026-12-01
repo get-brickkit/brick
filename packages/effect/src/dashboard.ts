@@ -95,20 +95,23 @@ export interface DashboardOptions {
    */
   mcp?: boolean;
   /**
-   * How this instance's requests, errors and logs are tagged when `peers`
-   * merges several instances into one view. Default `"local"`.
+   * How this instance's requests and logs are tagged once it copies its
+   * peers' history (`peers`). Default `"local"`.
    */
   name?: string;
   /**
-   * Other instances of the same app whose dashboards this one reads, so one
-   * view shows the requests, errors and logs of all of them, each tagged with
-   * its instance. This dashboard asks each peer's dashboard for its live
-   * events and stored history with the peer's token, and only reads: nothing
-   * it shows can change a peer. A peer that does not answer is shown as down;
-   * the rest of the view still loads. Schedules, workflows and MCP stay this
+   * Other instances of the same app whose request history this dashboard
+   * copies into its own, every `peerSyncMinutes`, so its history views show
+   * all of them, each request tagged with its instance. It asks each peer's
+   * dashboard for its requests with the peer's token, and only reads. A peer
+   * that does not answer is shown as failing, and caught up on the next copy.
+   * Needs `historyDays`: the copies are kept on disk with this instance's
+   * own. The live view, Errors, Schedules and Workflows stay this
    * instance's own.
    */
   peers?: readonly DashboardPeer[];
+  /** Minutes between copies of the peers' history. Default 5. */
+  peerSyncMinutes?: number;
 }
 
 /** Another instance's dashboard, which `dashboard.peers` reads. */
@@ -152,8 +155,17 @@ export function normalizeDashboard(
   options: DashboardOptions | undefined,
 ): DashboardOptions | undefined {
   if (options === undefined) return undefined;
-  const { port, host, auth, historyDays, inspector, mcp, name, peers } =
-    options;
+  const {
+    port,
+    host,
+    auth,
+    historyDays,
+    inspector,
+    mcp,
+    name,
+    peers,
+    peerSyncMinutes,
+  } = options;
   if (
     port !== undefined &&
     (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -185,6 +197,17 @@ export function normalizeDashboard(
     );
   const peerList =
     peers === undefined ? undefined : normalizePeers(peers, name);
+  if (peerList && peerList.length > 0 && !(Number(historyDays) > 0))
+    throw new Error(
+      "Brick: dashboard peers need historyDays: the copies of their requests are kept on disk.",
+    );
+  if (
+    peerSyncMinutes !== undefined &&
+    (typeof peerSyncMinutes !== "number" || !(peerSyncMinutes > 0))
+  )
+    throw new Error(
+      `Brick: dashboard peerSyncMinutes must be a positive number of minutes, not ${String(peerSyncMinutes)}.`,
+    );
   const normalized: DashboardOptions = {
     ...(port !== undefined ? { port } : {}),
     ...(host !== undefined ? { host: host.trim() } : {}),
@@ -192,6 +215,7 @@ export function normalizeDashboard(
     ...(inspector !== undefined ? { inspector } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
     ...(name !== undefined ? { name } : {}),
+    ...(peerSyncMinutes !== undefined ? { peerSyncMinutes } : {}),
   };
   if (auth !== undefined) {
     if (typeof auth !== "object" || auth === null)

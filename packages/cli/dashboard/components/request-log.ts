@@ -31,6 +31,7 @@ import {
   type LogRow,
 } from "../filters";
 import {
+  formatClock,
   formatCount,
   formatDuration,
   formatPercent,
@@ -69,8 +70,7 @@ import {
   toRow,
   tracesToCsv,
 } from "../../src/dashboard-query";
-import type { TraceSummary } from "../../src/dashboard-protocol";
-import { exportUrl } from "../peers";
+import { historyUrl, type TraceSummary } from "../../src/dashboard-protocol";
 import { FacetPanel } from "./facet-panel";
 import { RequestDrawer } from "./request-drawer";
 import { routeLabel } from "./route-label";
@@ -235,17 +235,8 @@ const NO_FILTERS_OF = (sort: LogFilters["sort"]) => ({
 });
 
 const requestRow = RequestLogDef.fragment(
-  (
-    h,
-    options: {
-      row: LogRow;
-      withDate: boolean;
-      selected: boolean;
-      /** Show which instance served it: the page merges several. */
-      tagged: boolean;
-    },
-  ) => {
-    const { row, withDate, selected, tagged } = options;
+  (h, options: { row: LogRow; withDate: boolean; selected: boolean }) => {
+    const { row, withDate, selected } = options;
     const outcome = outcomeOf(row);
     return h.a
       .key(row.traceId)
@@ -278,7 +269,8 @@ const requestRow = RequestLogDef.fragment(
           .class("truncate")
           .attr("title", routeLabel(row))
           .children(
-            tagged && row.instance
+            // Set only on a dashboard that copies its peers' history.
+            row.instance
               ? h.span
                   .class("mr-2 text-xs text-muted-foreground")
                   .children(row.instance)
@@ -431,15 +423,8 @@ export const RequestLogNoDeps = RequestLogDef.make({
         ? "in the chosen time"
         : `in the last ${range?.text ?? "week"}`;
     const noRequests = !summary || summary.total === 0;
-    const tagged = (state.peers?.length ?? 0) > 0;
-    // Peers whose rows are missing: the live stream dropped, or history did not answer.
-    const down = live
-      ? Object.entries(state.peersUp)
-          .filter(([, up]) => !up)
-          .map(([name]) => name)
-      : [...new Set(pages?.pages.flatMap((page) => page.down ?? []))];
-    // Each instance's history holds only its own rows: export needs one chosen.
-    const exportable = !tagged || applied.instances.length === 1;
+    // Peers whose latest requests are missing: their last copy failed.
+    const failing = (state.peers ?? []).filter((peer) => peer.error);
     const failures = summary ? summary.clientErrors + summary.serverErrors : 0;
 
     const liveTrace =
@@ -527,19 +512,11 @@ export const RequestLogNoDeps = RequestLogDef.make({
             .disabled(liveShown.length === 0)
             .on("click", RequestLogMessage.ClickedExport())
             .children(icon(h, Download), "Export")
-        : exportable
-          ? h.a
-              .attr("download", "")
-              .attr(
-                "href",
-                exportUrl(historyParams(frame, applied), state.peers ?? []),
-              )
-              .class(buttonClass("outline"))
-              .children(icon(h, Download), "Export")
-          : Button(h, { variant: "outline" })
-              .disabled(true)
-              .attr("title", "Choose one instance in Filters to export")
-              .children(icon(h, Download), "Export"),
+        : h.a
+            .attr("download", "")
+            .attr("href", historyUrl("export", historyParams(frame, applied)))
+            .class(buttonClass("outline"))
+            .children(icon(h, Download), "Export"),
     );
 
     const list = h.div.class("flex min-w-0 flex-col").children(
@@ -608,7 +585,6 @@ export const RequestLogNoDeps = RequestLogDef.make({
                   row,
                   withDate: longWindow,
                   selected: row.traceId === traceId,
-                  tagged,
                 }),
               ),
             ),
@@ -625,12 +601,20 @@ export const RequestLogNoDeps = RequestLogDef.make({
     const close = RequestLogMessage.ClickedBackdrop();
     return h.div.class("flex flex-col gap-4").children(
       toolbar,
-      down.length > 0
+      failing.map((peer) =>
+        h.p
+          .key(peer.name)
+          .attr("role", "status")
+          .class("-mt-2 text-xs text-destructive")
+          .children(
+            `${peer.error} Its requests since ${peer.syncedMs ? formatClock(peer.syncedMs) : "the start"} are not shown yet.`,
+          ),
+      ),
+      live && (state.peers?.length ?? 0) > 0
         ? h.p
-            .attr("role", "status")
-            .class("-mt-2 text-xs text-destructive")
+            .class("-mt-2 text-xs text-muted-foreground")
             .children(
-              `${down.join(", ")} ${down.length === 1 ? "is" : "are"} unreachable: ${down.length === 1 ? "its" : "their"} requests are not shown.`,
+              "Live shows this instance. Pick a time range to see the others, copied every few minutes.",
             )
         : null,
       lookBack

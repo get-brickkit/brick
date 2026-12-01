@@ -15,19 +15,16 @@ import {
   CSRF_HEADER,
   CSRF_VALUE,
   DOCS_PATHS,
-  HISTORY_MAX_LIMIT,
-  HISTORY_PAGE_SIZE,
   ROUTES,
   docsPageUrl,
   docsSearchUrl,
   historyTraceUrl,
   historyUrl,
-  instanceUrl,
   type DocsInfo,
   type DocsSearchHit,
+  type HistoryEndpoint,
   type HistoryInfo,
   type HistoryResponses,
-  type HistoryTrace,
   type TraceSummary,
 } from "../src/dashboard-protocol";
 import {
@@ -41,14 +38,6 @@ import {
   TraceSummaryCodec,
   VolumeBucketCodec,
 } from "./schema";
-import {
-  chosen,
-  mergeFacets,
-  mergeSummary,
-  mergeTraces,
-  mergeVolume,
-  type Answer,
-} from "./peers";
 
 /** The dashboard address the proxy serves the app's `path` at. */
 export const appUrl = (path: string) =>
@@ -201,183 +190,24 @@ export class DashboardApi extends Context.Service<
         traces: Schema.Struct({
           total: Schema.Number,
           traces: Schema.Array(HistoryTraceCodec),
-          down: Schema.optionalKey(Schema.Array(Schema.String)),
         }),
         facets: HistoryFacetsCodec,
         volume: Schema.Array(VolumeBucketCodec),
         summary: HistorySummaryCodec,
       } as const;
 
-      // This instance's name and its peers', from the snapshot; kept once known.
-      let known: { local: string; peers: readonly string[] } | undefined;
-      const instances = Effect.suspend(() =>
-        known
-          ? Effect.succeed(known)
-          : json(ROUTES.state.path, DashboardSnapshotCodec).pipe(
-              Effect.map((snapshot) => {
-                known = {
-                  local: snapshot.instance ?? "local",
-                  peers: snapshot.peers ?? [],
-                };
-                return known;
-              }),
-            ),
-      );
-      const peerOf = (instance: string) =>
-        known?.peers.includes(instance) ? instance : undefined;
-
-      const oneHistory = <K extends keyof HistoryResponses>(
-        instance: string | undefined,
-        endpoint: K,
-        params: URLSearchParams,
-      ) =>
-        json(
-          instanceUrl(instance, historyUrl(endpoint, params)),
-          historySchema[endpoint] as never,
-        ) as Effect.Effect<HistoryResponses[K], ApiError>;
-
-      /**
-       * Ask every chosen instance at once; one that fails is left out (and
-       * named in `down`) unless none answers, which fails as one would alone.
-       */
-      const fanOut = <A>(
-        names: readonly string[],
-        ask: (instance: string) => Effect.Effect<A, ApiError>,
-      ): Effect.Effect<Answer<A>[], ApiError> =>
-        Effect.forEach(
-          names,
-          (instance) =>
-            ask(instance).pipe(
-              Effect.result,
-              Effect.map((result) => ({ instance, result })),
-            ),
-          { concurrency: "unbounded" },
-        ).pipe(
-          Effect.flatMap((results) => {
-            const failure = results.find(
-              ({ result }) => result._tag === "Failure",
-            );
-            if (
-              failure?.result._tag === "Failure" &&
-              results.every(({ result }) => result._tag === "Failure")
-            )
-              return Effect.fail(failure.result.failure);
-            return Effect.succeed(
-              results.map(({ instance, result }) =>
-                result._tag === "Success"
-                  ? { instance, value: result.success }
-                  : { instance },
-              ),
-            );
-          }),
-        );
-
-      const asking =
-        <K extends keyof HistoryResponses>(
-          endpoint: K,
-          params: URLSearchParams,
-        ) =>
-        (instance: string) =>
-          oneHistory(peerOf(instance), endpoint, params);
-
-      /** An instance's first `need` rows, a page at a time: each answer holds at most `HISTORY_MAX_LIMIT`. */
-      const firstRows =
-        (query: URLSearchParams, need: number) => (instance: string) =>
-          Effect.gen(function* () {
-            const traces: HistoryTrace[] = [];
-            let total = 0;
-            while (traces.length < need) {
-              const chunk = new URLSearchParams(query);
-              chunk.set("offset", String(traces.length));
-              chunk.set(
-                "limit",
-                String(Math.min(HISTORY_MAX_LIMIT, need - traces.length)),
-              );
-              const page = yield* oneHistory(peerOf(instance), "traces", chunk);
-              total = page.total;
-              traces.push(...page.traces);
-              if (page.traces.length === 0 || traces.length >= total) break;
-            }
-            return { total, traces };
-          });
-
-      const history = <K extends keyof HistoryResponses>(
-        endpoint: K,
-        params: URLSearchParams,
-      ): Effect.Effect<HistoryResponses[K], ApiError> =>
-        Effect.gen(function* () {
-          const { local, peers } = yield* instances;
-          const query = new URLSearchParams(params);
-          const selected = query.getAll("instance");
-          query.delete("instance");
-          if (peers.length === 0)
-            return yield* oneHistory(undefined, endpoint, query);
-          const all = [local, ...peers];
-          const asked = chosen(all, selected);
-          if (endpoint === "traces") {
-            const offset = Number(query.get("offset") ?? 0) || 0;
-            const limit =
-              Number(query.get("limit") ?? HISTORY_PAGE_SIZE) ||
-              HISTORY_PAGE_SIZE;
-            const answers = yield* fanOut(
-              asked,
-              firstRows(query, offset + limit),
-            );
-            return mergeTraces(
-              answers,
-              query.get("sort") === "slowest" ? "slowest" : "recent",
-              offset,
-              limit,
-            ) as HistoryResponses[K];
-          }
-          if (endpoint === "facets") {
-            // Every instance, so each one's count shows beside it.
-            const answers = yield* fanOut(all, asking("facets", query));
-            return mergeFacets(
-              answers,
-              selected,
-              query.getAll("outcome"),
-            ) as HistoryResponses[K];
-          }
-          if (endpoint === "summary")
-            return mergeSummary(
-              yield* fanOut(asked, asking("summary", query)),
-            ) as HistoryResponses[K];
-          return mergeVolume(
-            yield* fanOut(asked, asking("volume", query)),
-          ) as HistoryResponses[K];
-        });
-
       return DashboardApi.of({
         state: json(ROUTES.state.path, DashboardSnapshotCodec),
-        history: history as DashboardApiShape["history"],
+        history: ((endpoint: keyof HistoryResponses, params: URLSearchParams) =>
+          json(
+            historyUrl(endpoint, params),
+            historySchema[endpoint] as never,
+          )) as DashboardApiShape["history"],
         historyInfo: json(historyUrl(), HistoryInfoCodec),
-        // A stored request is on one instance: this one, else the first peer that has it.
         historyTrace: (traceId) =>
-          instances.pipe(
-            Effect.flatMap(({ local, peers }) => {
-              const from = (instance: string) =>
-                json(
-                  instanceUrl(peerOf(instance), historyTraceUrl(traceId)),
-                  TraceSummaryCodec,
-                ).pipe(
-                  Effect.map((trace) =>
-                    peers.length > 0 ? { ...trace, instance } : trace,
-                  ),
-                );
-              return peers.reduce(
-                (earlier, peer) =>
-                  earlier.pipe(
-                    // This instance's refusal says why when no peer has it either.
-                    Effect.catch((error) =>
-                      from(peer).pipe(Effect.mapError(() => error)),
-                    ),
-                  ),
-                from(local),
-              );
-            }),
-          ),
-        historyExportUrl: (params) => historyUrl("export", params),
+          json(historyTraceUrl(traceId), TraceSummaryCodec),
+        historyExportUrl: (params) =>
+          historyUrl("export" satisfies HistoryEndpoint, params),
         docsInfo: json(DOCS_PATHS.info, DocsInfoCodec),
         docsSearch: (query) =>
           json(docsSearchUrl(query), Schema.Array(DocsSearchHitCodec)),

@@ -118,7 +118,7 @@ export interface RowFilters {
   methods?: string[] | undefined;
   services?: string[] | undefined;
   outcomes?: Outcome[] | undefined;
-  /** The instances it came from, when `dashboard.peers` merges several. */
+  /** The instances it came from, on a dashboard that copies its peers' history. */
   instances?: string[] | undefined;
   /** Only requests at least this slow, in milliseconds. */
   minMs?: number | undefined;
@@ -226,7 +226,7 @@ export function computeFacets(
     method: count("method"),
     service: count("service"),
     endpoint: count("endpoint"),
-    // Rows are tagged only on a page that merges peers.
+    // Rows carry an instance only on a dashboard that copies its peers' history.
     ...(instance.length > 0 ? { instance } : {}),
   };
 }
@@ -436,8 +436,11 @@ function csvCell(value: string | number | undefined): string {
 
 /** Requests as CSV with a header row, for the dashboard's export. */
 export function tracesToCsv(traces: HistoryTrace[]): string {
+  // Rows carry an instance only on a dashboard that copies its peers' history.
+  const tagged = traces.some((trace) => trace.instance !== undefined);
   const lines = traces.map((trace) =>
     [
+      ...(tagged ? [trace.instance] : []),
       new Date(trace.startMs).toISOString(),
       trace.method,
       trace.route,
@@ -453,7 +456,8 @@ export function tracesToCsv(traces: HistoryTrace[]): string {
       .map(csvCell)
       .join(","),
   );
-  return [CSV_COLUMNS.join(","), ...lines].join("\n") + "\n";
+  const header = tagged ? ["instance", ...CSV_COLUMNS] : CSV_COLUMNS;
+  return [header.join(","), ...lines].join("\n") + "\n";
 }
 
 /** A string attribute, or undefined when it is missing or of another type. */

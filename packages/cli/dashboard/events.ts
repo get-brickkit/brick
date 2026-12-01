@@ -76,19 +76,11 @@ interface Source {
   ): void;
   onopen: ((event: Event) => void) | null;
   onerror: ((event: Event) => void) | null;
-  /** 2 once it has given up: a response that is not an event stream, such as a peer's 502. */
-  readonly readyState?: number;
   close(): void;
 }
 
-/** How long after the source gives up the stream opens it again. */
-export const REOPEN_MS = 5000;
-const CLOSED = 2;
-
 /**
  * The event stream of `url`, from an EventSource (`open` is a seam for tests).
- * EventSource retries a dropped connection on its own but gives up on an
- * answer that is not an event stream; this opens it again after `REOPEN_MS`.
  * It closes the source when its consumer stops.
  */
 export const eventStream = (
@@ -98,33 +90,19 @@ export const eventStream = (
   Stream.callback<DashboardEvent>((queue) =>
     Effect.acquireRelease(
       Effect.sync(() => {
+        const source = open(url);
         const send = (event: DashboardEvent) => {
           Queue.offerUnsafe(queue, event);
         };
-        const live: { source?: Source; timer?: ReturnType<typeof setTimeout> } =
-          {};
-        const connect = () => {
-          const source = open(url);
-          live.source = source;
-          for (const name of ["snapshot", "extension", ...TELEMETRY_EVENTS])
-            source.addEventListener(name, (event) =>
-              // Decoding is synchronous: no service, no I/O.
-              send(Effect.runSync(decodeEvent(name, event.data))),
-            );
-          source.onopen = () => send({ _tag: "Connection", connected: true });
-          source.onerror = () => {
-            send({ _tag: "Connection", connected: false });
-            if (source.readyState === CLOSED)
-              live.timer = setTimeout(connect, REOPEN_MS);
-          };
-        };
-        connect();
-        return live;
+        for (const name of ["snapshot", "extension", ...TELEMETRY_EVENTS])
+          source.addEventListener(name, (event) =>
+            // Decoding is synchronous: no service, no I/O.
+            send(Effect.runSync(decodeEvent(name, event.data))),
+          );
+        source.onopen = () => send({ _tag: "Connection", connected: true });
+        source.onerror = () => send({ _tag: "Connection", connected: false });
+        return source;
       }),
-      (live) =>
-        Effect.sync(() => {
-          clearTimeout(live.timer);
-          live.source?.close();
-        }),
+      (source) => Effect.sync(() => source.close()),
     ),
   );

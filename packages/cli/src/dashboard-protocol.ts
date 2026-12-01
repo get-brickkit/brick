@@ -135,11 +135,6 @@ export const ROUTES = {
     view: "schedules",
   },
   mcp: { path: "/mcp", production: "mcp" },
-  /**
-   * Another instance's live events and history, read from its dashboard with
-   * its token: `/api/peers/<name>/api/events` or `/api/peers/<name>/api/history/…`.
-   */
-  peers: { path: "/api/peers", prefix: true, methods: GET, production: true },
   ingest: {
     path: "/api/ingest",
     methods: ["POST"],
@@ -187,18 +182,35 @@ export const viewsWithout = (
 /** What each history query endpoint answers, as JSON. */
 export interface HistoryResponses {
   summary: HistorySummary;
-  traces: {
-    total: number;
-    traces: HistoryTrace[];
-    /** Peers that could not be reached, when the page merges several instances. */
-    down?: string[];
-  };
+  traces: { total: number; traces: HistoryTrace[] };
   facets: HistoryFacets;
   volume: VolumeBucket[];
 }
 
-/** The history endpoints: the JSON queries, and `export` (CSV). */
-export type HistoryEndpoint = keyof HistoryResponses | "export";
+/** The history endpoints: the JSON queries, `export` (CSV), and `sync` (`HistorySync`). */
+export type HistoryEndpoint = keyof HistoryResponses | "export" | "sync";
+
+/**
+ * `/api/history/sync?after=<ms>&afterId=<traceId>`: this instance's own finished
+ * requests with their spans, oldest first, after a cursor. Another instance's
+ * dashboard (`dashboard.peers`) copies them with it.
+ */
+export interface HistorySync {
+  traces: TraceSummary[];
+}
+
+/** Requests per `/api/history/sync` answer; a shorter one is the last. */
+export const HISTORY_SYNC_PAGE_SIZE = 500;
+
+/** What a copy loop has done with one peer, for the page to show. */
+export interface PeerSyncStatus {
+  name: string;
+  /** When the last copy finished. */
+  syncedMs?: number;
+  /** Why the last attempt failed, and since when it has. */
+  error?: string;
+  failingSinceMs?: number;
+}
 
 /** A history query's address; with no endpoint, what the history holds. */
 export const historyUrl = (
@@ -206,19 +218,6 @@ export const historyUrl = (
   params?: URLSearchParams,
 ): string =>
   `${ROUTES.history.path}${endpoint ? `/${endpoint}` : ""}${params ? `?${params}` : ""}`;
-
-/**
- * A dashboard address as served by `instance`: the address itself for this
- * dashboard's own, through `/api/peers/<name>` for a peer's.
- */
-export const instanceUrl = (instance: string | undefined, path: string) =>
-  instance === undefined
-    ? path
-    : `${ROUTES.peers.path}/${encodeURIComponent(instance)}${path}`;
-
-/** The paths of its own dashboard a peer is asked for through `/api/peers/<name>`. */
-export const isPeerPath = (path: string): boolean =>
-  path === ROUTES.events.path || path.startsWith(`${ROUTES.history.path}/`);
 
 export const historyTraceUrl = (traceId: string): string =>
   `${historyUrl("traces")}/${encodeURIComponent(traceId)}`;
@@ -392,7 +391,7 @@ export interface TraceSummary {
   /** Why it failed, when it did. */
   message?: string;
   spans: TraceSpan[];
-  /** The instance that served it, set by the page when `dashboard.peers` merges several. */
+  /** The instance that served it, on a dashboard that copies its peers' history (`dashboard.peers`). */
   instance?: string;
 }
 
@@ -409,8 +408,6 @@ export interface FailureSummary {
   service?: string;
   action?: string;
   generation: number;
-  /** The instance it happened on, set by the page when `dashboard.peers` merges several. */
-  instance?: string;
 }
 
 export type ReloadKind = "started" | "restarting" | "exited" | "contract-ready";
@@ -493,10 +490,8 @@ export interface DashboardSnapshot extends DevTelemetrySnapshot {
   hiddenViews: ViewName[];
   /** The project's extension; null when it has none. */
   extension: ExtensionBuild | null;
-  /** How this instance's rows are tagged (`dashboard.name`); absent from a dashboard older than peers. */
-  instance?: string;
-  /** The names of the other instances it reads (`dashboard.peers`). */
-  peers?: string[];
+  /** The instances whose history it copies (`dashboard.peers`), and how that goes. */
+  peers?: PeerSyncStatus[];
 }
 
 /** The server-sent events of `/api/events`, by name, with the data each carries. */
@@ -535,9 +530,6 @@ export type Outcome = "ok" | "client" | "server";
 /** Rows in one page of `/api/history/traces`, unless the query asks for another number. */
 export const HISTORY_PAGE_SIZE = 100;
 
-/** The most rows one `/api/history/traces` answer holds, whatever the query asks. */
-export const HISTORY_MAX_LIMIT = 500;
-
 export interface VolumeBucket {
   start: number;
   ok: number;
@@ -565,7 +557,7 @@ export interface HistoryFacets {
   method: FacetValue[];
   service: FacetValue[];
   endpoint: FacetValue[];
-  /** Requests per instance, when `dashboard.peers` merges several. */
+  /** Requests per instance, on a dashboard that copies its peers' history. */
   instance?: FacetValue[];
 }
 

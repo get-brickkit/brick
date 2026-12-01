@@ -19,7 +19,6 @@ import {
   signDashboardIdentity,
   type DashboardAuth,
   type DashboardIdentity,
-  type DashboardPeer,
 } from "@brickkit/core";
 import {
   createAccess,
@@ -31,18 +30,19 @@ import {
   ASSETS,
   CSRF_HEADER,
   CSRF_VALUE,
-  decode,
   DOCS_PATHS,
   INSPECTOR_READ_ONLY_HEADER,
+  HISTORY_SYNC_PAGE_SIZE,
   INSPECTOR_TOKEN_HEADER,
-  isPeerPath,
   matchRoute,
   ROUTES,
   viewsWithout,
   type DashboardEvents,
   type DashboardSnapshot,
   type HistoryResponses,
+  type HistorySync,
   type IngestPayload,
+  type PeerSyncStatus,
   type RouteName,
 } from "./dashboard-protocol";
 import {
@@ -123,10 +123,8 @@ export interface DevDashboardOptions {
   auth?: DashboardAuth;
   inspector?: boolean;
   mcp?: boolean;
-  /** How this instance's rows are tagged on a page that merges peers. Default `"local"`. */
-  instance?: string;
-  /** Other instances' dashboards the page reads through `/api/peers/<name>`. */
-  peers?: readonly DashboardPeer[];
+  /** The peers whose history it copies, and how that goes (`dashboard.peers`). */
+  peers?: () => PeerSyncStatus[];
   /** Whether the app answers; `/_health` reports it, for uptime monitors. */
   probe?: () => Promise<boolean>;
   store: DevTelemetryStore;
@@ -345,8 +343,6 @@ export function startDevDashboard(
     },
     schedules: inspector,
     mcp: mcpRoute,
-    peers: (request, response, url) =>
-      relayToPeer(options.peers ?? [], request, response, url),
     ingest,
     restart(request, response) {
       if (!options.restart) {
@@ -420,8 +416,7 @@ export function startDevDashboard(
       extension: extension?.active
         ? { revision: extension.revision, error: extension.error }
         : null,
-      instance: options.instance ?? "local",
-      peers: (options.peers ?? []).map((peer) => peer.name),
+      ...(options.peers ? { peers: options.peers() } : {}),
     };
   }
 
@@ -795,76 +790,7 @@ function readBytes(
   });
 }
 
-/** How long a peer has to start answering before it is called unreachable. */
-const PEER_TIMEOUT_MS = 5000;
-
-/**
- * `/api/peers/<name>/<path>`: ask the peer's own dashboard for `path` (its live
- * events or its history) with the peer's token, and stream back what it says.
- * Only GETs of those paths go through, with none of this page's headers: the
- * browser's cookies and this dashboard's credentials stay here, and the
- * peer's token never reaches the browser. A peer that does not answer, or
- * refuses, is a 502, so the page shows it as down (and a peer's 401 cannot
- * open the browser's sign-in prompt).
- */
-export async function relayToPeer(
-  peers: readonly DashboardPeer[],
-  request: IncomingMessage,
-  response: ServerResponse,
-  url: URL,
-): Promise<void> {
-  const rest = url.pathname.slice(ROUTES.peers.path.length + 1);
-  const slash = rest.indexOf("/");
-  const name = decode(slash < 0 ? rest : rest.slice(0, slash));
-  const path = slash < 0 ? "" : rest.slice(slash);
-  const peer = peers.find((candidate) => candidate.name === name);
-  if (!peer || !isPeerPath(path)) {
-    send(response, 404, "Not found");
-    return;
-  }
-  const abort = new AbortController();
-  response.on("close", () => abort.abort());
-  const timer = setTimeout(() => abort.abort(), PEER_TIMEOUT_MS);
-  const headers: Record<string, string> = {
-    authorization: `Bearer ${peer.token}`,
-  };
-  const lastEventId = request.headers["last-event-id"];
-  if (typeof lastEventId === "string") headers["last-event-id"] = lastEventId;
-  let upstream: Response;
-  try {
-    upstream = await fetch(`${peer.url}${path}${url.search}`, {
-      headers,
-      redirect: "manual",
-      signal: abort.signal,
-    });
-  } catch {
-    send(response, 502, `Could not reach ${peer.name}.`);
-    return;
-  } finally {
-    // Only until it answers: the events stream and a long export keep going after that.
-    clearTimeout(timer);
-  }
-  const events = path === ROUTES.events.path;
-  if (!upstream.ok || !upstream.body) {
-    await upstream.body?.cancel();
-    send(response, 502, `${peer.name} answered ${upstream.status}.`);
-    return;
-  }
-  const disposition = upstream.headers.get("content-disposition");
-  response.writeHead(200, {
-    "content-type":
-      upstream.headers.get("content-type") ?? "application/octet-stream",
-    "cache-control": "no-store",
-    // The export's file name.
-    ...(disposition ? { "content-disposition": disposition } : {}),
-    ...(events ? { "x-accel-buffering": "no" } : {}),
-  });
-  try {
-    await pipeline(Readable.fromWeb(upstream.body as never), response);
-  } catch {
-    response.destroy();
-  }
-}
+const SYNC_SETTLE_MS = 5000;
 
 function history(
   store: DevHistory,
@@ -883,6 +809,20 @@ function history(
   try {
     const endpoint = pathname.slice(ROUTES.history.path.length + 1);
     if (endpoint === "") return json(response, store.info());
+    if (endpoint === "sync") {
+      const after = Number(params.get("after") ?? 0);
+      return json(response, {
+        traces: store.syncTraces(
+          {
+            ms: Number.isFinite(after) ? after : 0,
+            id: params.get("afterId") ?? "",
+          },
+          HISTORY_SYNC_PAGE_SIZE,
+          // A request saved in the last few seconds may still be written again.
+          Date.now() - SYNC_SETTLE_MS,
+        ),
+      } satisfies HistorySync);
+    }
     if (endpoint === "export") {
       return send(response, 200, store.exportCsv(decodeHistoryQuery(params)), {
         "content-type": "text/csv; charset=utf-8",

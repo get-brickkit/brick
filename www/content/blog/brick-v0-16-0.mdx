@@ -358,11 +358,12 @@ Limits, honestly. A write tool can be reached by an agent that read an injected 
 
 The dashboard showed only the process it runs in. An app deployed as a primary and a read-only region, or as replicas behind a load balancer, got one dashboard per instance. To find a request you had to know which instance served it, and an error on one never showed on the others.
 
-Now one dashboard can read the others. Give it each peer's address and dashboard token:
+Now one dashboard can copy the others' request history into its own. Give it each peer's address and dashboard token:
 
 ```ts
 dashboard: {
   name: "us",
+  historyDays: 30,
   auth: { token: process.env.DASHBOARD_TOKEN },
   peers: [
     {
@@ -371,15 +372,16 @@ dashboard: {
       token: process.env.INDIA_DASHBOARD_TOKEN!,
     },
   ],
+  peerSyncMinutes: 5,
 },
 ```
 
-- **One list.** Requests, errors and logs from every instance merge into one list, sorted by time, each row tagged with its instance. The Requests tab gets an Instance filter, and the Logs search takes `instance:india`.
-- **Detail from the instance that holds it.** A stored request opens from whichever instance has it, so a link to it works without saying where it ran.
-- **A peer that is down is shown as down.** It is named above the list, and the other instances' rows still load.
-- **Peers only read, with a token.** The dashboard asks a peer's own dashboard for its live events and stored history with the peer's token. A peer needs no change, and its token never reaches the browser. On the peer, a token can only look.
+- **One history.** Every few minutes the dashboard copies each peer's new requests, with their spans and log lines, into its own history, tagged with the peer's name. The stored ranges of the Requests tab cover all instances, with an Instance filter, exact percentiles and one CSV export.
+- **Nothing is lost while one is down.** The copy keeps its place on disk. A peer that was unreachable, or a restart of this one, picks up where it stopped, and a failing peer is named above the list with the reason.
+- **Peers only read, with a token.** The dashboard asks a peer's own dashboard for its requests with the peer's token. A peer needs no change, and a token there can only look.
+- **Agents see it too.** The `/mcp` history and log tools read the copies like any other row.
 
-Limits. The merged median and p95 are approximate: the median is weighted by each instance's requests, and the p95 is the highest of them. Schedules, workflows and MCP stay each instance's own, so a run on India is replayed from India's dashboard. Paging far back in the merged list asks each instance for every row before that page. CSV export covers one instance at a time, chosen in the filter. See [Several instances](/docs/brick-cli/dev-and-start#several-instances).
+Limits. A peer's requests arrive with the next copy, so the Live view, the Errors tab, and Schedules and Workflows show only this instance. The copies take this instance's disk, within its `historyDays`. See [Several instances](/docs/brick-cli/dev-and-start#several-instances).
 
 ## 11. Raw WebSocket routes, and a drain that waits for open calls
 

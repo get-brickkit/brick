@@ -10,7 +10,7 @@
 import { Command, Component, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Schema, Stream } from "effect";
-import { ROUTES, SHELL, instanceUrl } from "../src/dashboard-protocol";
+import { SHELL } from "../src/dashboard-protocol";
 import { eventStream } from "./events";
 import {
   DashboardSnapshotCodec,
@@ -21,7 +21,6 @@ import {
   DashboardStateSchema,
   initialState,
   reduce,
-  reducePeer,
   type DashboardState,
 } from "./state";
 
@@ -31,15 +30,6 @@ export const DashboardProviderMessage = UiSchema.TaggedEnum({
   ReceivedExtension: { build: Schema.NullOr(ExtensionBuildCodec) },
   ChangedConnection: { connected: Schema.Boolean },
   ReportedMalformedEvent: { name: Schema.String, reason: Schema.String },
-  ReceivedPeerSnapshot: {
-    instance: Schema.String,
-    snapshot: DashboardSnapshotCodec,
-  },
-  ReceivedPeerTelemetry: {
-    instance: Schema.String,
-    event: DevTelemetryEventCodec,
-  },
-  ChangedPeerConnection: { instance: Schema.String, connected: Schema.Boolean },
 });
 
 /**
@@ -94,43 +84,8 @@ export const DashboardProvider = Html.component({
         console.error(`[Brick dashboard] Malformed "${name}" event: ${reason}`);
         return $.model;
       },
-      ReceivedPeerSnapshot: ({ instance, snapshot }) =>
-        reducePeer($.model, instance, { type: "snapshot", snapshot }),
-      ReceivedPeerTelemetry: ({ instance, event }) =>
-        reducePeer($.model, instance, event),
-      ChangedPeerConnection: ({ instance, connected }) =>
-        reducePeer($.model, instance, { type: "connection", connected }),
     }),
-  subscriptions: ({ model }) => [
-    // Each peer's live requests and failures, through `/api/peers/<name>`.
-    ...(model.peers ?? []).map((peer) =>
-      Subscription.make("peer-events", peer, (instance) =>
-        eventStream(instanceUrl(instance, ROUTES.events.path)).pipe(
-          Stream.filter(
-            (event) =>
-              event._tag === "Snapshot" ||
-              event._tag === "Telemetry" ||
-              event._tag === "Connection",
-          ),
-          Stream.map((event) =>
-            event._tag === "Snapshot"
-              ? DashboardProviderMessage.ReceivedPeerSnapshot({
-                  instance,
-                  snapshot: event.snapshot,
-                })
-              : event._tag === "Telemetry"
-                ? DashboardProviderMessage.ReceivedPeerTelemetry({
-                    instance,
-                    event: event.event,
-                  })
-                : DashboardProviderMessage.ChangedPeerConnection({
-                    instance,
-                    connected: event._tag === "Connection" && event.connected,
-                  }),
-          ),
-        ),
-      ),
-    ),
+  subscriptions: () => [
     Subscription.make(
       "dashboard-events",
       eventStream().pipe(

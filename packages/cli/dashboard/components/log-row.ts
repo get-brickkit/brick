@@ -29,7 +29,6 @@ export const LogEntrySchema = Schema.Struct({
   span: Schema.String,
   route: Schema.String,
   method: Schema.optional(Schema.String),
-  instance: Schema.optional(Schema.String),
 });
 // Exactly the same fields, optional ones too (assignability both ways would let
 // an optional field exist on one side only).
@@ -176,7 +175,7 @@ export const LogRow = LogRowDef.make({
             h.div
               .class("truncate text-xs text-muted-foreground")
               .children(
-                `${entry.instance ? `${entry.instance} · ` : ""}${entry.method ? `${entry.method} ` : ""}${entry.route}`,
+                `${entry.method ? `${entry.method} ` : ""}${entry.route}`,
               ),
             h.div
               .class("truncate font-mono text-[11px] text-muted-foreground/70")
