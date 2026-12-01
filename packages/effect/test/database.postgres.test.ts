@@ -30,6 +30,7 @@ import {
   outboxTable,
   scheduleTable,
   syncSchema,
+  timestamptzText,
   type AnyDatabaseHandle,
 } from "../src";
 import {
@@ -559,6 +560,109 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
     expect(rows).toEqual([
       { id: "$brick_migration$ and $brick_migration_do$" },
     ]);
+  });
+});
+
+suite("timestamps and raw results on Postgres", () => {
+  const name = `stamps_${suffixOf()}`;
+  const stamps = pgTable(name, {
+    id: serial("id").primaryKey(),
+    at: timestamptzText("at", { precision: 6 }),
+    drizzleAt: timestamp("drizzle_at", { mode: "string", withTimezone: true }),
+  });
+  cleanupAfterAll(`drop table if exists "${name}"`);
+  const database = defineDatabase({ postgres: url!, tables: { stamps } });
+
+  it("reads `timestamptzText` as text in UTC, and writes the offset and digits it is given", async () => {
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        yield* syncSchema(database);
+        const column = yield* db.execute(
+          sql.raw(
+            `select format_type(atttypid, atttypmod) as type from pg_attribute where attrelid = '"${name}"'::regclass and attname = 'at'`,
+          ),
+        );
+        expect(column.rows[0].type).toBe("timestamp(6) with time zone");
+        const [inserted] = yield* db
+          .insert(stamps)
+          .values({ at: "2026-12-01 15:41:12.123456+05:30" })
+          .returning();
+        expect(inserted.at).toBe("2026-12-01 10:11:12.123+00");
+        yield* db.insert(stamps).values({ at: null });
+        yield* db.insert(stamps).values({ at: "2026-12-01 10:11:13+00" });
+        const read = yield* db
+          .select({ at: stamps.at })
+          .from(stamps)
+          .where(sql`${stamps.at} > '2026-12-01 10:11:12.5+00'`);
+        expect(read).toEqual([{ at: "2026-12-01 10:11:13+00" }]);
+        const all = yield* db
+          .select({ at: stamps.at })
+          .from(stamps)
+          .orderBy(stamps.id);
+        expect(all.map((row: any) => row.at)).toEqual([
+          "2026-12-01 10:11:12.123+00",
+          null,
+          "2026-12-01 10:11:13+00",
+        ]);
+        // The server kept every digit and the offset's instant.
+        const stored = yield* db.execute(
+          sql.raw(
+            `select "at"::timestamp at time zone 'UTC' = "at" as same, extract(microseconds from "at") as micros from "${name}" where id = ${inserted.id}`,
+          ),
+        );
+        expect(stored.rows[0].micros).toBe("12123456");
+      }),
+    );
+  });
+
+  it("dies on a `timestamptz` in `string` mode, which `timestamptzText` replaces", async () => {
+    const exit = await using(database, (db) =>
+      Effect.exit(
+        Effect.gen(function* () {
+          yield* db.execute(
+            sql.raw(
+              `insert into "${name}" (drizzle_at) values ('2026-12-01 10:11:12+00')`,
+            ),
+          );
+          return yield* db
+            .select({ at: stamps.drizzleAt })
+            .from(stamps)
+            .where(sql`${stamps.drizzleAt} is not null`);
+        }),
+      ),
+    );
+    // A defect, not a failure: `catchTag` cannot reach it.
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(false);
+    expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "").toContain(
+      'Column type "timestamp with time zone" is not supported with the @effect/sql-pg driver',
+    );
+  });
+
+  it("returns a result object from `execute`, and `Date`s and `bigint`s where postgres-js gives text", async () => {
+    const result = await using(database, (db) =>
+      db.execute(
+        sql.raw(
+          `select count(*) as c, count(*)::int as ci, sum(id) as s, avg(id) as av, now() as n, '2026-12-01 10:11:12.123456'::timestamp as ts, '2026-12-01'::date as d from "${name}"`,
+        ),
+      ),
+    );
+    expect(Array.isArray(result)).toBe(false);
+    expect(Object.keys(result)).toEqual([
+      "command",
+      "rowCount",
+      "oid",
+      "rows",
+      "fields",
+    ]);
+    const [row] = result.rows;
+    expect(typeof row.c).toBe("bigint");
+    expect(typeof row.s).toBe("bigint");
+    expect(typeof row.ci).toBe("number");
+    expect(typeof row.av).toBe("string");
+    expect(row.n).toBeInstanceOf(Date);
+    expect(row.ts).toEqual(new Date("2026-12-01T10:11:12.123Z"));
+    expect(row.d).toBe("2026-12-01");
   });
 });
 

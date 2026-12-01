@@ -13,6 +13,8 @@ import type {
 } from "drizzle-orm";
 import type { EffectSQLiteBunDatabase } from "drizzle-orm/effect-sqlite-bun";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
+import { customType } from "drizzle-orm/pg-core";
+import { pgTimestampTextFromUtcDate } from "drizzle-orm/pg-core/codecs";
 
 type RelationsOf<TTables extends Record<string, unknown>> =
   ExtractTablesWithRelations<{}, ExtractTablesFromSchema<TTables>>;
@@ -340,3 +342,36 @@ export function defineDatabase(
     { value: connection },
   ) as DatabaseHandle<any, any>;
 }
+
+const utcText = pgTimestampTextFromUtcDate(true);
+
+/**
+ * A `timestamp with time zone` column read as text. Drizzle's own
+ * `timestamp(name, { mode: "string", withTimezone: true })` throws a defect on
+ * every non-null read through the Effect driver, because the driver hands the
+ * value over as a `Date` and drops the offset. This column takes that `Date` and
+ * gives it back as PostgreSQL would write it in UTC (`2026-12-01 10:11:12.123+00`).
+ *
+ * Writes go to the server as given, with their offset and every digit
+ * (`"2026-12-01 15:41:12.123456+05:30"`). Reads are the same instant in UTC, cut
+ * to the millisecond, as drizzle's `timestamp` string mode is. For a default use
+ * `.default(sql`now()`)`. An `infinity` value is not supported.
+ *
+ * @param name - The column's name in the table.
+ * @param config - `precision`: the fractional-second digits the column keeps, `0` to `6`.
+ * @example
+ * const calls = pgTable("calls", { startedAt: timestamptzText("started_at").notNull() });
+ */
+export const timestamptzText = customType<{
+  data: string;
+  driverData: string;
+  driverOutput: Date;
+  config: { precision?: number };
+}>({
+  dataType: (config) =>
+    config?.precision === undefined
+      ? "timestamp with time zone"
+      : `timestamp(${config.precision}) with time zone`,
+  toDriver: (value) => value,
+  fromDriver: (value) => utcText(value),
+});
