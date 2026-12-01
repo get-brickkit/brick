@@ -68,7 +68,7 @@ async function history(instance?: string): Promise<DevHistory> {
   const opened = (await openHistory({
     directory,
     days: 30,
-    ...(instance ? { instance } : {}),
+    ...(instance ? { instance, copiesPeers: true } : {}),
   }))!;
   cleanup.push(() => {
     opened.close();
@@ -129,13 +129,13 @@ describe("a history that copies its peers'", () => {
     before.saveTrace(trace("u1", 0));
     before.copyTraces("india", [trace("i1", 1)], { ms: 0, id: "" });
     before.close();
-    const after = (await openHistory({ directory, days: 30 }))!;
+    const after = (await openHistory({ directory, days: 30, instance: "us" }))!;
     cleanup.push(() => after.close());
     expect(
       after.traces(window()).traces.map((row) => [row.traceId, row.instance]),
     ).toEqual([
       ["i1", "india"],
-      ["u1", "local"],
+      ["u1", "us"],
     ]);
   });
 

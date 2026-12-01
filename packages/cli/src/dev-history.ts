@@ -97,11 +97,13 @@ export interface OpenHistoryOptions {
   /** How long to keep requests. Zero or less turns history off. */
   days: number;
   warn?: (message: string) => void;
-  /**
-   * This instance's name, when it copies its peers' history
-   * (`dashboard.peers`): rows then carry the instance that served them.
-   */
+  /** This instance's name (`dashboard.name`); default `"local"`. */
   instance?: string;
+  /**
+   * It copies its peers' history (`dashboard.peers`): rows then carry the
+   * instance that served them. A history that holds copies from before does too.
+   */
+  copiesPeers?: boolean;
 }
 
 /**
@@ -125,6 +127,7 @@ export async function openHistory(
       options.days,
       options.warn,
       options.instance,
+      options.copiesPeers,
     );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -269,6 +272,7 @@ export class DevHistory {
     days: number,
     warn?: (message: string) => void,
     instance?: string,
+    copiesPeers = false,
   ) {
     this.#database = database;
     this.days = days;
@@ -312,13 +316,14 @@ export class DevHistory {
       `CREATE INDEX IF NOT EXISTS traces_finished ON traces (instance, ${FINISHED_SQL}, trace_id)`,
     );
     // Rows copied from peers that are no longer configured stay tagged until pruned.
-    const name =
-      instance ??
-      (database
-        .prepare("SELECT 1 FROM traces WHERE instance IS NOT NULL LIMIT 1")
-        .get()
-        ? "local"
-        : undefined);
+    const tagged =
+      copiesPeers ||
+      Boolean(
+        database
+          .prepare("SELECT 1 FROM traces WHERE instance IS NOT NULL LIMIT 1")
+          .get(),
+      );
+    const name = tagged ? (instance ?? "local") : undefined;
     // The name is checked to be letters, digits, `-` and `_` (`dashboard.name`).
     this.#instanceSql =
       name === undefined ? undefined : `COALESCE(instance, '${name}')`;
