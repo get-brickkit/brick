@@ -117,6 +117,15 @@ export type {
   SocketPayloads,
   SocketSchemas,
 } from "./socket-types";
+export type {
+  RawSocket,
+  RawSocketConfig,
+  RawSocketFrame,
+  RawSocketHandle,
+  RawSocketMessage,
+  RawSocketPhase,
+  RawSocketStats,
+} from "./raw-socket";
 export { serializeSocketSchema } from "./socket-schema";
 export { redisBroker, type RedisBrokerOptions } from "./socket-redis";
 export { getActionAccess, setActionAccess, setActionAudit } from "./access";

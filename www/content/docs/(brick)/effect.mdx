@@ -100,4 +100,4 @@ These callbacks may return an Effect, wherever they appear:
 
 A callback that runs in a database transaction, such as a hook, has its Effect run inside it, so keep the Effect to that work.
 
-Other callbacks, such as WebSocket handlers, webhook verifiers, `reveal` and rate-limit keys, still take a value or a Promise.
+Other callbacks, such as WebSocket handlers (those of `service.socket()` and `service.rawSocket()`), webhook verifiers, `reveal` and rate-limit keys, still take a value or a Promise.

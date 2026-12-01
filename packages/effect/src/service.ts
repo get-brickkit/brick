@@ -24,6 +24,13 @@ import type { Reveal } from "./sensitive";
 import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
 import type { KeyValueStorage } from "./storage";
 import { defineServiceSocket } from "./socket";
+import {
+  defineRawSocket,
+  type RawSocketConfig,
+  type RawSocketHandle,
+  type RawSocketMessage,
+  type RegisteredRawSocket,
+} from "./raw-socket";
 import type {
   BrickSocketHandle,
   RegisteredSocket,
@@ -229,6 +236,27 @@ export interface Service<
   ): BrickSocketHandle<SocketPayloads<O>>;
   listSockets(): RegisteredSocket[];
   /**
+   * Declare a route for a third party's WebSocket client, such as a telephony
+   * media stream: a plain upgrade without `brick.v1`, with frames exactly as
+   * sent. Served at `/api/<service>/<name>` by `app.listen`, and shown only by
+   * `app.rawSockets()`. `ctx` is resolved once at the upgrade. Callbacks return
+   * Effects, `schema` is an Effect Schema.
+   */
+  rawSocket<
+    const S extends AnySchema | undefined = undefined,
+    Parsed = never,
+    State = {},
+  >(
+    config: RawSocketConfig<
+      TCtx,
+      State,
+      RawSocketMessage<S, Parsed>,
+      S,
+      Parsed
+    >,
+  ): RawSocketHandle;
+  listRawSockets(): RegisteredRawSocket[];
+  /**
    * Declare a tool: an action that AI agents call through MCP. It is not an
    * HTTP route unless `http` is set or the tool is registered with `action`.
    */
@@ -331,6 +359,7 @@ export function defineService<
 > {
   const actions = new Map<string, AnyAction>();
   const sockets = new Map<string, RegisteredSocket>();
+  const rawSockets = new Map<string, RegisteredRawSocket>();
   const tools = new Map<string, AnyTool>();
   const resources = new Map<string, AnyResource>();
   const resolved = new WeakSet<object>();
@@ -346,13 +375,16 @@ export function defineService<
     throw new Error(
       `Service "${name}": its database holds an audit table, but the service declares no identity, so the log would not say who. Add identity: ({ request }) => Effect.succeed(user && { id: user.id }) to defineService("${name}", { ... }).`,
     );
-  const resolveContext = (call?: CallContext) =>
+  const resolveContext = (
+    call?: CallContext,
+    pluginDeps?: Readonly<Record<string, unknown>>,
+  ) =>
     call && resolved.has(call)
       ? Effect.succeed(call)
       : Effect.gen(function* () {
           const db = database && (yield* database.Database);
           // Always this service's own deps, never the caller's; a test may replace some.
-          const own = withOverride(deps, depsOverride(call));
+          const own = withOverride(pluginDeps ?? deps, depsOverride(call));
           const ctx: Record<string, any> = {
             ...baseContext(call),
             ...(database && { db }),
@@ -422,7 +454,7 @@ export function defineService<
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
     socket(config: SocketConfig<any, any, any, any>) {
-      if (sockets.has(config.name))
+      if (sockets.has(config.name) || rawSockets.has(config.name))
         throw new DuplicateNameError(
           `Brick: duplicate socket "${config.name}" in service "${name}"`,
         );
@@ -434,6 +466,20 @@ export function defineService<
       return socket.handle;
     },
     listSockets: () => [...sockets.values()],
+    rawSocket(config: RawSocketConfig<any, any, any, any, any>) {
+      // A raw and a Brick socket share one name and one route namespace.
+      if (sockets.has(config.name) || rawSockets.has(config.name))
+        throw new DuplicateNameError(
+          `Brick: duplicate socket "${config.name}" in service "${name}"`,
+        );
+      const socket: RegisteredRawSocket = defineRawSocket(config, (request) =>
+        resolveContext({ request }, socket.deps),
+      );
+      rawSockets.set(config.name, socket);
+      touch();
+      return socket.handle;
+    },
+    listRawSockets: () => [...rawSockets.values()],
     tool(config: any) {
       const existing = isTool(config);
       const tool: AnyTool = existing ? config : defineTool(config);
@@ -472,10 +518,14 @@ export function defineService<
     },
     snapshot() {
       const savedEvents = events;
-      const maps = [actions, sockets, tools, resources, sites] as Map<
-        unknown,
-        unknown
-      >[];
+      const maps = [
+        actions,
+        sockets,
+        rawSockets,
+        tools,
+        resources,
+        sites,
+      ] as Map<unknown, unknown>[];
       const saved = maps.map((map) => new Map(map));
       const tables = database && new Set(Object.keys(database.tables));
       const properties = new Map(

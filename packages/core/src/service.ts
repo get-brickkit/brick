@@ -1,3 +1,4 @@
+import type { TSchema } from "@sinclair/typebox";
 import { installPlugin, isInstallingPlugin } from "./plugin";
 import type { ServicePlugin } from "./plugin-types";
 import type { BunSQLiteDatabase } from "./db/sqlite";
@@ -61,6 +62,13 @@ import {
 } from "./webhook";
 import type { NamedService } from "./rpc";
 import { defineServiceSocket } from "./socket";
+import {
+  defineRawSocket,
+  type RawSocketConfig,
+  type RawSocketHandle,
+  type RawSocketMessage,
+  type RegisteredRawSocket,
+} from "./raw-socket";
 import type {
   BrickSocketConfig,
   BrickSocketHandle,
@@ -89,6 +97,7 @@ export class ServiceImpl<
   private readonly tools = new Map<string, Tool<any, any, any, any>>();
   readonly tables = new Map<string, any>();
   private readonly sockets = new Map<string, RegisteredSocket>();
+  private readonly rawSockets = new Map<string, RegisteredRawSocket>();
   private readonly resources = new Map<
     string,
     Resource<any, BaseContext<TDb> & TServiceContext>
@@ -176,6 +185,7 @@ export class ServiceImpl<
       this.tools,
       this.tables,
       this.sockets,
+      this.rawSockets,
       this.resources,
       this.preparations,
       this.sites,
@@ -364,6 +374,34 @@ export class ServiceImpl<
 
   listSockets(): RegisteredSocket[] {
     return [...this.sockets.values()];
+  }
+
+  rawSocket<
+    const Schema extends TSchema | undefined = undefined,
+    Parsed = never,
+    State = {},
+  >(
+    config: RawSocketConfig<
+      BaseContext<TDb> & TServiceContext,
+      State,
+      RawSocketMessage<Schema, Parsed>,
+      Schema,
+      Parsed
+    >,
+  ): RawSocketHandle {
+    if (this._isBuilt)
+      throw new Error("Sockets must be declared before service build");
+    this.claim("socket", config.name);
+    const socket: RegisteredRawSocket = defineRawSocket(config, (request) =>
+      resolveServiceContext(this, { request }, socket.deps),
+    );
+    this.rawSockets.set(config.name, socket);
+    this.touch();
+    return socket.handle;
+  }
+
+  listRawSockets(): RegisteredRawSocket[] {
+    return [...this.rawSockets.values()];
   }
 
   listTools(): Tool<any, any, any, any>[] {

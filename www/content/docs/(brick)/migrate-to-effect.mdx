@@ -1348,6 +1348,76 @@ export default brick({
 
 Sockets are served by `app.listen`, not by `app.fetch`.
 
+#### Raw sockets
+
+`service.rawSocket` is for a third party's WebSocket client, which sends its own frames and no `brick.v1` subprotocol. It is the same route as core's, with the same options, close codes, statuses and limits: see [Raw sockets](/docs/websockets#raw-sockets). What changes is the callbacks. Every callback returns an Effect (`authorize`, `state`, `open`, `message`, `close`, `preAuth.message`, and `error`, which succeeds with `"continue"` or `"close"` to say what happens next). `socket.send`, `socket.close`, `socket.authenticate` and `socket.link` are Effects too. `socket.state` stays a plain mutable property, and `socket.id`, `socket.request` and `socket.authenticated` stay plain values. `parse(raw)` is a plain function that throws when a frame is bad.
+
+`schema` is an Effect Schema, and the frame is decoded through its JSON codec, as a Brick socket's payloads are, so a `Schema.Date` field reaches `message` as a `Date`. Core's TypeBox schema only checks the JSON and passes it on as it is. A frame that does not decode closes `1007`, as in core.
+
+<Tabs items={["Before", "After"]}>
+  <Tab value="Before">
+
+```ts title="src/sockets/media.ts"
+import { defineService, t } from "@brickkit/core";
+
+export const calls = defineService("calls");
+
+export const media = calls.rawSocket({
+  name: "media",
+  path: "/twilio",
+  schema: t.Object({
+    event: t.String(),
+    media: t.Optional(t.Object({ payload: t.String() })),
+  }),
+  state: () => ({ frames: 0 }),
+  message({ data, socket }) {
+    if (data.event !== "media") return;
+    socket.state.frames++;
+    socket.send(JSON.stringify({ event: "media", media: data.media }));
+  },
+  close({ socket, ctx }) {
+    ctx.logger.info(`call ended after ${socket.state.frames} frames`);
+  },
+});
+```
+
+  </Tab>
+  <Tab value="After">
+
+```ts title="src/sockets/media.ts"
+import { defineService } from "@brickkit/effect";
+import { Effect, Schema } from "effect";
+
+export const calls = defineService("calls");
+
+export const media = calls.rawSocket({
+  name: "media",
+  path: "/twilio",
+  schema: Schema.Struct({
+    event: Schema.String,
+    media: Schema.optional(Schema.Struct({ payload: Schema.String })),
+  }),
+  state: () => Effect.succeed({ frames: 0 }),
+  message: ({ data, socket }) =>
+    Effect.gen(function* () {
+      if (data.event !== "media") return;
+      socket.state.frames++;
+      yield* socket.send(JSON.stringify({ event: "media", media: data.media }));
+    }),
+  close: ({ socket, ctx }) =>
+    Effect.sync(() =>
+      ctx.logger.info(`call ended after ${socket.state.frames} frames`),
+    ),
+});
+```
+
+  </Tab>
+</Tabs>
+
+Tracing, `ctx` resolved once at the upgrade, `preAuth`, and the Origin rule (a browser `Origin` is refused unless it is in `allowedOrigins`) work as in core. A raw route is not in `app.definition.sockets`, OpenAPI, `app.clientContract()` or `app.architecture()`, so the typed client never generates code for it. `wire.test.ts` runs one raw route on a core app and an Effect app and compares the frames, close codes and statuses.
+
+**Draining.** `brick({ drainTimeoutMs })`, `app.drain(timeoutMs?)` and `app.rawSockets()` are the same as in core (see [Draining](/docs/websockets#draining)). `app.stop(force?)` and `app.shutdown(force?)` now take core's optional argument: without it they drain the raw sockets before the server stops, and `true` skips the wait. An app with no raw sockets stops as before. In `@brickkit/effect`, `shutdown` is `stop`: the events stop with it, after the server. `brick.v1` sockets are not drained: the server cuts them when it stops.
+
 ### Tools and MCP
 
 `service.tool` and `defineTool` take what an action takes, plus `title`, `annotations` and `http`. `createMcpRegistry` and `createMcpHandler` are the same, and the handler is an Effect: `(request, ctx) => Effect<Response>`. The difference is how you mount it. Core's app was an Elysia app, so you wrote `app.post("/mcp", ...)`. The Effect app has no router to add to, so mount the handler as a plugin endpoint, which runs with your layer:
@@ -1676,7 +1746,7 @@ process.on("SIGTERM", () => void app.stop().then(() => process.exit(0)));
 
 Run it with `bun run src/server.ts`, or with `brick start src/app.ts`. As in core, `services` is optional: without it `brick` serves every service `defineService` registered, from the global registry (`getGlobalRegistry()`, and `resetGlobalRegistry()` for tests that define the same names again). A service, or an action, defined twice from one file replaces the first (a dev reload), and from another file throws, as in core. Importing an action's module is what registers it on its service, so import them all.
 
-`app.stop()` stops the server, then the plugins, the events and the layer, which closes the databases and storages.
+`app.stop()` first drains raw sockets (see [Sockets](#sockets)), then stops the server, the plugins, the events and the layer, which closes the databases and storages. `app.stop(true)` skips the drain.
 
 ### HTTP: CORS, raw endpoints, uploads and docs pages
 

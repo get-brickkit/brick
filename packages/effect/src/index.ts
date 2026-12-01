@@ -162,6 +162,15 @@ export {
   type SocketSchema,
   type SocketSchemas,
 } from "./socket-types";
+export type {
+  RawSocket,
+  RawSocketConfig,
+  RawSocketFrame,
+  RawSocketHandle,
+  RawSocketMessage,
+  RawSocketPhase,
+  RawSocketStats,
+} from "./raw-socket";
 export { SocketDenied, localBroker } from "./socket";
 export { redisBroker, type RedisBrokerOptions } from "./socket-redis";
 export type { SocketsOptions } from "./socket-server";

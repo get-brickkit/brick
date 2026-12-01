@@ -1,6 +1,6 @@
 ---
 title: "Brick v0.16: the security checks an audit asked for"
-description: "Rate limits on the action, verified provider webhooks, sensitive fields in schemas, tenant-scoped file storage and an audit log, plus deps as plain values on the service, Schedules and Workflows in the production dashboard, an MCP endpoint on the dashboard for coding agents, and every breaking change."
+description: "Rate limits on the action, verified provider webhooks, sensitive fields in schemas, tenant-scoped file storage and an audit log, plus deps as plain values on the service, Schedules and Workflows in the production dashboard, an MCP endpoint on the dashboard for coding agents, raw WebSocket routes for third-party protocols with graceful draining, and every breaking change."
 date: "2026-11-15"
 category: release
 version: "0.16.0"
@@ -353,6 +353,77 @@ A tool without `readOnlyHint: true` is a write tool. In production only a signed
 - **Without history it reads memory.** With `historyDays: 0` the request and log tools read the last 200 requests, as the Requests tab does for Live.
 
 Limits, honestly. A write tool can be reached by an agent that read an injected instruction in a log line. Agents are told the tool is destructive, so they ask first, but only a person's approval stops a bad call: keep write tools narrow. What the agent reads goes to its model provider: request paths, error messages, stacks, SQL text and log lines, which can include user input. Turn `mcp` on only where you are willing to send that. `list_errors` reads only the failures held in memory since the process started (the last 200), even when history is kept on disk, so older ones are found with `list_requests` and `outcome: "server"`. 4xx responses are in `list_requests`, not in `list_errors`. There is no live stream: MCP here is plain request and response, so an agent asks again to see what is new. In production, `get_openapi`, `list_docs` and `read_doc` are not listed, and the schedule and workflow tools only with `inspector: true`. There is no stdio bridge for agents that can't speak HTTP, and no OAuth: the token is the only way in. See [Coding agents (MCP)](/docs/brick-cli/dev-and-start#coding-agents-mcp).
+
+## 10. Raw WebSocket routes, and a drain that waits for open calls
+
+`service.socket()` speaks Brick's own `brick.v1` protocol, so only Brick's client can connect to it. A phone provider that streams call audio over a WebSocket sends its own frames, offers no subprotocol, sends no `Origin` and cannot set a header. An app that takes those calls had to run a second server just for the stream.
+
+`service.rawSocket()` answers a plain upgrade and gives your callbacks each frame exactly as the client sent it, text as a `string` and binary as a `Uint8Array`. Here is a [Twilio Media Stream](https://www.twilio.com/docs/voice/media-streams). Twilio can only authenticate in its first `start` message, so the route starts unauthenticated and closes `1008` if no valid `start` arrives in time:
+
+```ts
+export const media = calls.rawSocket({
+  name: "media",
+  path: "/twilio",
+  maxConnections: 200,
+  schema: t.Object({
+    event: t.String(),
+    start: t.Optional(
+      t.Object({
+        streamSid: t.String(),
+        customParameters: t.Object({ token: t.String() }),
+      }),
+    ),
+    media: t.Optional(t.Object({ payload: t.String() })),
+  }),
+  state: () => ({ streamSid: "" }),
+  preAuth: {
+    timeoutMs: 5_000,
+    async message({ data, socket }) {
+      if (data.event === "connected") return;
+      const token = data.start?.customParameters.token;
+      if (data.event !== "start" || !token || !(await isValidCallToken(token)))
+        return socket.close(1008, "Unauthorized");
+      socket.authenticate({ streamSid: data.start!.streamSid });
+    },
+  },
+  message({ data, socket }) {
+    if (data.event === "media")
+      socket.send(
+        JSON.stringify({
+          event: "media",
+          streamSid: socket.state.streamSid,
+          media: data.media,
+        }),
+      );
+  },
+});
+```
+
+What you get:
+
+- **Typed state per connection.** `socket.state` is yours to change, like `ws.data` in Bun. `ctx` (deps, logger, database) is resolved once at the upgrade, not for each frame.
+- **Limits that match a phone call.** `maxConnections` answers 503 over the cap, `maxPayloadBytes` closes `1009`, and frames reach your callbacks one at a time in order.
+- **Browsers stay out by default.** A request with an `Origin` header is refused unless you list it in `allowedOrigins`. Providers send none.
+- **One trace for the whole call.** With `telemetry` on, each connection is one span, `socket <service>.<name>`. It continues an inbound `traceparent`, and `console` and `ctx.logger` lines from your callbacks show in the dashboard's Logs and Traces tabs.
+
+Raw routes are not part of your API description. They stay out of OpenAPI, `/_brick/services` and the typed client.
+
+A call can last ten minutes, and a deploy used to cut it. Now `stop()` and `shutdown()` drain first. New raw upgrades answer 503, open sockets keep working, every other route keeps serving, and the server stops when the last socket closes or `drainTimeoutMs` passes (30 seconds by default). `brick start` does this on `SIGTERM`, and a second signal still exits at once. Read the state in a route of your own:
+
+```ts
+const app = brick({ services: [calls], drainTimeoutMs: 600_000 });
+
+app.endpoint({
+  method: "GET",
+  path: "/health",
+  handler() {
+    const { draining, live } = app.rawSockets();
+    return Response.json({ draining, live }, { status: draining ? 503 : 200 });
+  },
+});
+```
+
+Nothing breaks: an app with no raw sockets stops as before. `brick.v1` sockets are not drained, and close when the server stops. See [Raw sockets](/docs/websockets#raw-sockets) and [Draining](/docs/websockets#draining).
 
 ## Upgrade checklist
 

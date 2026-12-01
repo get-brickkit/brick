@@ -5,7 +5,7 @@ import { defineService } from "../../src";
 /** Defines on `service` from this file, so a test can collide across files. */
 export function defineElsewhere(
   service: any,
-  kind: "action" | "tool" | "socket" | "resource",
+  kind: "action" | "tool" | "socket" | "rawSocket" | "resource",
   config: any,
 ) {
   try {

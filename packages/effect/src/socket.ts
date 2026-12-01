@@ -295,7 +295,9 @@ export function defineServiceSocket<
 export function socketPath(
   prefix: string,
   service: string,
-  { schema: { name, path } }: Pick<RegisteredSocket, "schema">,
+  {
+    schema: { name, path },
+  }: { schema: { name: string; path?: string | undefined } },
 ): string {
   const base = `${prefix.replace(/\/$/, "")}/${kebabCase(service)}`;
   return path === undefined

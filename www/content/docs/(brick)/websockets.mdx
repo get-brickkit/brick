@@ -3,7 +3,7 @@ title: Typed WebSockets
 description: Declare WebSocket events with TypeBox and connect through Brick's generated browser client.
 ---
 
-Use `service.socket()` for bidirectional JSON messages. Brick infers each event's payload, validates messages, resolves service context, and checks authorization. This release serves sockets through Brick's Bun/Elysia server.
+Use `service.socket()` for bidirectional JSON messages between Brick's own clients. For a third party's WebSocket client, use a [raw socket](#raw-sockets). Brick infers each event's payload, validates messages, resolves service context, and checks authorization. This release serves sockets through Brick's Bun/Elysia server.
 
 ## Declare a socket
 
@@ -312,9 +312,167 @@ Unknown input events and invalid payloads close with `1008`. Malformed JSON clos
 
 `send()` means the local connection accepted the message. It does not acknowledge remote processing. Sending before `ready`, while reconnecting, or after closure throws. Brick does not buffer messages sent while disconnected.
 
+## Raw sockets
+
+`service.socket()` speaks Brick's own `brick.v1` protocol, so only Brick's client can use it. A third party's WebSocket client, such as a telephony provider streaming call audio, sends its own frames and offers no subprotocol. For that, declare a raw socket with `service.rawSocket()`. It answers a plain upgrade and hands your callbacks each frame exactly as the client sent it: no envelope, no rooms, no replay, no broker.
+
+This example takes a [Twilio Media Stream](https://www.twilio.com/docs/voice/media-streams). Twilio cannot send an `Authorization` header on the upgrade, so the call's token travels in the first `start` message, in a parameter you set in the TwiML.
+
+```ts title="src/api/calls.ts"
+import { defineService, t } from "@brickkit/core";
+
+export const calls = defineService("calls");
+
+export const media = calls.rawSocket({
+  name: "media",
+  path: "/twilio",
+  maxConnections: 200,
+  schema: t.Object({
+    event: t.String(),
+    start: t.Optional(
+      t.Object({
+        streamSid: t.String(),
+        customParameters: t.Object({ token: t.String() }),
+      }),
+    ),
+    media: t.Optional(t.Object({ payload: t.String() })),
+  }),
+  state: () => ({ streamSid: "", frames: 0 }),
+  preAuth: {
+    // No valid `start` within 5 seconds closes the socket with 1008.
+    timeoutMs: 5_000,
+    async message({ data, socket }) {
+      if (data.event === "connected") return;
+      const { start } = data;
+      if (
+        data.event !== "start" ||
+        !start ||
+        !(await isValidCallToken(start.customParameters.token))
+      )
+        return socket.close(1008, "Unauthorized");
+      socket.authenticate({ streamSid: start.streamSid });
+    },
+  },
+  message({ data, socket }) {
+    if (data.event !== "media") return;
+    socket.state.frames++;
+    // Send audio back in Twilio's own shape.
+    socket.send(
+      JSON.stringify({
+        event: "media",
+        streamSid: socket.state.streamSid,
+        media: { payload: data.media!.payload },
+      }),
+    );
+  },
+  close({ socket, ctx }) {
+    ctx.logger.info(`call ended after ${socket.state.frames} frames`);
+  },
+});
+```
+
+`isValidCallToken` belongs to your application. The route is `/api/calls/twilio`: the prefix, the service, then the path (or the kebab-case name when there is no `path`). It shares the socket namespace with `service.socket()`, so a raw and a Brick socket of one service cannot share a name or a route.
+
+### Frames
+
+Each frame reaches your callback as the client sent it, text as a `string` and binary as a `Uint8Array`, byte for byte. Nothing is parsed unless you ask:
+
+- `schema` checks JSON text against a schema and gives you the typed value. Invalid JSON or a value that fails the schema closes `1007`, and a binary frame closes `1003`.
+- `parse(raw)` decodes a frame your own way, and a throw closes `1007`. Use it for HMAC checks over the exact bytes, or a frame that is not JSON.
+- With neither, `data` is the raw `string | Uint8Array`. Give only one of `schema` and `parse`.
+
+A frame over `maxPayloadBytes` (default 64 KiB) closes `1009`. Callbacks run one at a time in arrival order within a connection. A connection holds at most 1,024 waiting frames and 1 MiB of waiting data; beyond that it closes `1013`.
+
+### Context, authorization and origins
+
+`ctx` is resolved once, when the upgrade request arrives, and every callback of that connection gets the same one. It is not resolved again for each frame as a Brick socket's is, which would cost too much at 50 frames per second. So `ctx` never changes when the connection authenticates: keep the caller's identity in `socket.state`, and set it with `socket.authenticate({ ... })`.
+
+`authorize` runs after the context resolves and before the upgrade. `false` answers 403. `state` gives the first value of `socket.state` (default `{}`), which you can change freely.
+
+A request that carries an `Origin` header is a browser, so by default it is refused with 403. Providers such as Twilio do not send one, and are accepted. List the browser origins you trust in `allowedOrigins` to let them in. An `Origin` check keeps a logged-in browser from being driven by another site; it does not replace `authorize` or `preAuth` for a private route.
+
+With `preAuth`, the connection starts unauthenticated. Until `socket.authenticate()` runs, every frame goes to `preAuth.message` and none reaches `message`. If it has not authenticated within `timeoutMs`, the socket closes `1008`. Frames the client sent right behind the authenticating one go to `message` once it has run.
+
+### Callbacks, errors and limits
+
+| Callback  | When                                                         |
+| --------- | ------------------------------------------------------------ |
+| `open`    | After the upgrade.                                           |
+| `message` | For each frame, once authenticated.                          |
+| `close`   | After the socket closes, with the close `code` and `reason`. |
+| `error`   | When another callback throws.                                |
+
+A callback that throws is logged with `ctx.logger` and closes the socket `1011`. Declare `error({ error, phase, socket })` to decide instead: return `"continue"` to keep the socket open. `phase` is `"open"`, `"message"`, `"close"` or `"preAuth"`. An error in `close` never closes anything, since the socket is already closed.
+
+`socket.send(data)` returns `false` when the frame was dropped under backpressure or the socket is closed. `socket.close(code, reason)` closes it, `socket.id` names it, and `socket.request` is the upgrade request.
+
+`maxConnections` caps a route. An upgrade over the cap answers 503 with `Retry-After: 1`. A connection counts from the start of its upgrade, not only once it is open.
+
+| Close code | Meaning                                                 |
+| ---------- | ------------------------------------------------------- |
+| `1001`     | The server drained and the deadline passed.             |
+| `1003`     | Binary frame on a route with `schema`.                  |
+| `1007`     | Frame failed `schema` or `parse`.                       |
+| `1008`     | Not authenticated in time, or closed by your `preAuth`. |
+| `1009`     | Frame over `maxPayloadBytes`.                           |
+| `1011`     | A callback threw.                                       |
+| `1013`     | The connection's queue is full.                         |
+
+### Tracing
+
+With `telemetry` on, each connection is one span, `socket <service>.<name>`, from the upgrade to the close. It continues the caller's trace when the upgrade request has a `traceparent` header, and shows in the dashboard's request list with `brick.socket.name`, `brick.socket.id`, and at the close `brick.socket.messages`, `brick.socket.bytes` and `brick.socket.close_code`. Every callback runs inside it, so `ctx.logger` and `console` lines become its log events. A span keeps its first 100 log events, so a route that logs every frame fills it quickly and the rest are counted in `brick.logs.dropped`. There is no span per frame.
+
+Call `socket.link(traceparent)` when the trace id only arrives in a frame. A span that has started cannot change its parent, so this adds a link to that trace instead.
+
+### What a raw socket is not
+
+A raw route is not part of your API description. It does not appear in `app.definition.sockets`, `/_brick/services`, OpenAPI, the generated client contract, or the dashboard's service graph, and the typed client never generates code for it. `service.rawSocket()` returns a handle with `live` and `max`, and `app.rawSockets()` lists every route with its live count.
+
+## Draining
+
+A deploy that restarts the server would cut every open call. Raw sockets drain instead: the server stops taking new raw upgrades, lets the open ones finish, and only then stops.
+
+```ts title="src/api/app.ts"
+import { brick } from "@brickkit/core";
+import { calls } from "./calls";
+
+const app = brick({
+  services: [calls],
+  // Wait up to 10 minutes for open calls before closing them.
+  drainTimeoutMs: 600_000,
+});
+
+// Your own health route, which load balancers can read.
+app.endpoint({
+  method: "GET",
+  path: "/health",
+  handler() {
+    const { draining, live } = app.rawSockets();
+    return Response.json(
+      { status: draining ? "draining" : "ok", calls: live },
+      { status: draining ? 503 : 200 },
+    );
+  },
+});
+
+export default app;
+```
+
+`app.drain(timeoutMs?)` starts it, and `app.stop()` and `app.shutdown()` call it first. `brick start` calls `app.shutdown()` on `SIGTERM` and `SIGINT`, so a deploy signal drains; a second signal exits at once. While it drains:
+
+- A new raw upgrade answers 503 with `Retry-After: 1`. An upgrade still being set up when the drain starts is waited for, then refused with 503.
+- Open raw sockets keep working. Every other route, including `/_health`, keeps serving.
+- When the last raw socket closes, or `timeoutMs` passes (default 30,000, set with `drainTimeoutMs`), the drain ends. Sockets still open at the deadline close `1001`, and their `close` callbacks get one second to finish. Then `stop()` goes on to stop the server, the plugins and the events, as before.
+
+`stop(true)` and `shutdown(true)` skip the drain and close every connection at once. The drain is shared: calling it again returns the first call's promise, so the first call's `timeoutMs` wins. An app with no raw sockets, and `brick worker`, which has no server, resolve at once.
+
+`/_health` always answers 200 and does not say whether the app is draining. Read `app.rawSockets()` in a route of your own, as above. It returns `{ draining, live, max?, routes }`, where `routes` lists each route's `service`, `name`, `path`, `live` and `max?`.
+
+Draining covers raw sockets only. `brick.v1` sockets from `service.socket()` are not drained: they close when the server stops.
+
 ## Development and deployment
 
-`brick dev`, `brick start`, and compiled builds mount socket declarations. CLI and Vite contract generation include socket metadata. The dev dashboard's Overview shows socket routes, event directions, and whether authorization runs. Its service graph renders each socket between clients and its owning service. Select a socket to see its full route and input and output event names. Socket nodes show declarations; they do not report live connection counts or message traffic.
+`brick dev`, `brick start`, and compiled builds mount socket declarations. CLI and Vite contract generation include socket metadata. The dev dashboard's Overview shows socket routes, event directions, and whether authorization runs. Its service graph renders each socket between clients and its owning service. Select a socket to see its full route and input and output event names. Socket nodes show declarations; they do not report live connection counts or message traffic, and [raw sockets](#raw-sockets) do not appear there at all. Read their live counts with `app.rawSockets()`.
 
 For a Vite frontend, run a separate Bun backend and configure Vite's WebSocket proxy. Contract generation alone does not install an upgrade handler into Vite, a Fetch mount, or a serverless platform. Production reverse proxies must forward WebSocket upgrades to the Bun server. Node adapters are not supported by this release.
 

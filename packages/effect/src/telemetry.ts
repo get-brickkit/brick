@@ -473,6 +473,61 @@ export function traceRequest<A, E, R>(
   );
 }
 
+/** One socket connection's span: from upgrade to close, the parent of what each callback runs. */
+export interface SocketSpan {
+  readonly span: Tracer.Span;
+  /** Links a trace that only arrives in a frame; a started span cannot be re-parented. */
+  link(traceparent: string): void;
+  /** Ends the span with `attributes`; a `failure` marks it as an error. */
+  end(attributes: SpanAttributes, failure?: unknown): void;
+}
+
+/**
+ * Start `name` as a server span for a WebSocket upgrade, continuing the
+ * caller's trace when a W3C `traceparent` arrives. It stays open until `end`,
+ * so it is made by hand: `Effect.useSpan` would end it with its first callback.
+ */
+export function startSocketSpan(
+  name: string,
+  request: Request,
+  attributes: SpanAttributes,
+): SocketSpan {
+  const parent = externalParent(request.headers.get("traceparent"));
+  const span = brickTracer.span({
+    name,
+    parent: parent ? Option.some(parent) : Option.none(),
+    annotations: Context.empty(),
+    links: [],
+    startTime: nowNanos(),
+    kind: "server",
+    root: !parent,
+    sampled: parent?.sampled ?? true,
+  });
+  const record = (values: SpanAttributes) => {
+    for (const [key, value] of Object.entries(values))
+      span.attribute(key, value);
+  };
+  record({
+    [ATTR.httpMethod]: "GET",
+    [ATTR.urlPath]: new URL(request.url).pathname,
+    ...attributes,
+  });
+  return {
+    span,
+    link(traceparent) {
+      const linked = externalParent(traceparent);
+      if (linked) span.addLinks([{ span: linked, attributes: {} }]);
+    },
+    end(final, failure) {
+      record(final);
+      span.end(
+        nowNanos(),
+        failure === undefined ? Exit.void : Exit.die(failure),
+      );
+    },
+  };
+}
+
 /**
  * Wrap a raw route handler so each of its requests gets a server span in
  * Brick's span store (`spanStore`, which `brick dev` and the dashboard read).

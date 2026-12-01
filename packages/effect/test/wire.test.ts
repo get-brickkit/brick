@@ -14,6 +14,7 @@ import {
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
 import { track } from "./helpers";
+import { closed, openSocket, waitFor } from "./socket-helpers";
 
 const ErrorShape = { name: expect.any(String), code: expect.any(String) };
 
@@ -382,5 +383,208 @@ describe("HTTP surface, against core", () => {
         ).json()) as any
       ).errors.map((issue: { path: string }) => issue.path);
     expect(await paths(effect)).toEqual(await paths(classic));
+  });
+});
+
+// A raw socket route on both versions: what a telephony provider's client sees must not differ.
+describe("raw sockets, against core", () => {
+  /** Two apps with the same raw routes, each listening on its own port. */
+  function both() {
+    resetGlobalRegistry();
+    resetEffectRegistry();
+    const classic = coreService("calls", {
+      context: ({ request }: any) => ({
+        token: request?.headers.get("x-token") ?? "",
+      }),
+    });
+    classic.rawSocket({
+      name: "feed",
+      maxConnections: 1,
+      authorize: ({ ctx }: any) => ctx.token === "ok",
+      message: ({ data, socket }: any) => void socket.send(`echo ${data}`),
+    });
+    classic.rawSocket({
+      name: "typed",
+      schema: coreType.Object({ n: coreType.Number() }),
+      message: ({ data, socket }: any) => void socket.send(`n ${data.n}`),
+    });
+    classic.rawSocket({
+      name: "small",
+      maxPayloadBytes: 10,
+      message() {},
+    });
+    classic.rawSocket({
+      name: "gated",
+      preAuth: {
+        timeoutMs: 150,
+        message: ({ data, socket }: any) =>
+          void (data === "ok" ? socket.authenticate() : socket.close(1008)),
+      },
+      message: ({ data, socket }: any) => void socket.send(`in ${data}`),
+    });
+    const effect = defineService("calls", {
+      context: ({ request }) =>
+        Effect.succeed({ token: request.headers.get("x-token") ?? "" }),
+    });
+    effect.rawSocket({
+      name: "feed",
+      maxConnections: 1,
+      authorize: ({ ctx }) => Effect.succeed(ctx.token === "ok"),
+      message: ({ data, socket }) => Effect.asVoid(socket.send(`echo ${data}`)),
+    });
+    effect.rawSocket({
+      name: "typed",
+      schema: Schema.Struct({ n: Schema.Number }),
+      message: ({ data, socket }) => Effect.asVoid(socket.send(`n ${data.n}`)),
+    });
+    effect.rawSocket({
+      name: "small",
+      maxPayloadBytes: 10,
+      message: () => Effect.void,
+    });
+    effect.rawSocket({
+      name: "gated",
+      preAuth: {
+        timeoutMs: 150,
+        message: ({ data, socket }) =>
+          data === "ok" ? socket.authenticate() : socket.close(1008),
+      },
+      message: ({ data, socket }) => Effect.asVoid(socket.send(`in ${data}`)),
+    });
+    const options = { requestLogging: false, drainTimeoutMs: 400 };
+    return {
+      classic: coreBrick({ ...options, services: [classic] }),
+      effect: brick({ ...options, services: [effect] }),
+    };
+  }
+
+  const upgrade = (url: string, headers: Record<string, string> = {}) =>
+    fetch(url, {
+      headers: {
+        connection: "Upgrade",
+        upgrade: "websocket",
+        "sec-websocket-version": "13",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        ...headers,
+      },
+    });
+  const next = (ws: WebSocket) =>
+    new Promise<unknown>((resolve) =>
+      ws.addEventListener("message", ({ data }) => resolve(data), {
+        once: true,
+      }),
+    );
+
+  /** Everything a client observes of the routes, in order. */
+  async function observe(app: {
+    listen(port: number): unknown;
+    server?: { port?: number | undefined } | null | undefined;
+    stop(force?: boolean): unknown;
+    rawSockets(): { draining: boolean };
+  }) {
+    app.listen(0);
+    const url = `http://localhost:${app.server!.port}/api/calls`;
+    const seen: Record<string, unknown> = {};
+    try {
+      const ok = { "x-token": "ok" };
+      seen.noToken = (await upgrade(`${url}/feed`)).status;
+      seen.browser = (
+        await upgrade(`${url}/feed`, { ...ok, origin: "https://app.example" })
+      ).status;
+      const feed = await openSocket(`${url}/feed`, ok);
+      seen.protocol = feed.protocol;
+      const echoes: unknown[] = [];
+      for (const frame of ["123", '{ "a" :  1 }', "plain"]) {
+        const reply = next(feed);
+        feed.send(frame);
+        echoes.push(await reply);
+      }
+      seen.echoes = echoes;
+      const over = await upgrade(`${url}/feed`, ok);
+      seen.over = [over.status, over.headers.get("retry-after")];
+
+      const typed = await openSocket(`${url}/typed`);
+      const reply = next(typed);
+      typed.send('{"n":7}');
+      seen.typed = await reply;
+      const invalid = await openSocket(`${url}/typed`);
+      const invalidCode = closed(invalid);
+      invalid.send('{"n":"x"}');
+      seen.invalid = await invalidCode;
+      const binary = await openSocket(`${url}/typed`);
+      const binaryCode = closed(binary);
+      binary.send(new Uint8Array([1]));
+      seen.binary = await binaryCode;
+      const small = await openSocket(`${url}/small`);
+      const smallCode = closed(small);
+      small.send("x".repeat(11));
+      seen.tooLarge = await smallCode;
+
+      const slow = await openSocket(`${url}/gated`);
+      seen.noAuth = await closed(slow);
+      const wrong = await openSocket(`${url}/gated`);
+      const wrongCode = closed(wrong);
+      wrong.send("nope");
+      seen.badAuth = await wrongCode;
+      const gated = await openSocket(`${url}/gated`);
+      const gatedReply = next(gated);
+      gated.send("ok");
+      gated.send("hello");
+      seen.authed = await gatedReply;
+
+      // Draining: new upgrades 503, HTTP and the open socket go on, the deadline closes with 1001.
+      const goingAway = closed(feed);
+      const stopping = app.stop();
+      await waitFor(() => app.rawSockets().draining);
+      // /feed is at its cap and would answer 503 anyway; /typed has none.
+      const refused = await upgrade(`${url}/typed`);
+      seen.draining = [refused.status, refused.headers.get("retry-after")];
+      seen.health = (await fetch(`${url}/../../_health`)).status;
+      const stillEchoing = next(feed);
+      feed.send("late");
+      seen.stillEchoing = await stillEchoing;
+      seen.goingAway = await goingAway;
+      await stopping;
+    } finally {
+      await app.stop(true);
+    }
+    return seen;
+  }
+
+  it("answers the same frames, close codes and statuses", async () => {
+    const { classic, effect } = both();
+    const fromEffect = await observe(effect);
+    const fromClassic = await observe(classic);
+    expect(fromEffect).toEqual(fromClassic);
+    expect(fromEffect).toMatchObject({
+      noToken: 403,
+      browser: 403,
+      over: [503, "1"],
+      invalid: 1007,
+      binary: 1003,
+      tooLarge: 1009,
+      noAuth: 1008,
+      badAuth: 1008,
+      draining: [503, "1"],
+      goingAway: 1001,
+    });
+  });
+
+  it("keeps the route out of what clients are generated from, on both", async () => {
+    const { classic, effect } = both();
+    for (const app of [classic, effect]) {
+      expect(app.definition.sockets).toEqual([]);
+      for (const path of ["/_brick/services", "/openapi.json"]) {
+        const text = await (
+          await app.handle(new Request(`http://localhost${path}`))
+        ).text();
+        expect(text).not.toContain("/api/calls/feed");
+      }
+      await app.stop(true);
+    }
+    expect(effect.clientContract().sockets).toEqual([]);
+    expect(effect.rawSockets().routes.map(({ path }) => path)).toEqual(
+      classic.rawSockets().routes.map(({ path }) => path),
+    );
   });
 });
