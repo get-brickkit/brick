@@ -20,6 +20,11 @@ export interface Env {
   readonly rows: (query: string) => Promise<Record<string, any>[]>;
   /** A workflow name no other test has used, so one test never replays another's runs. */
   readonly name: () => string;
+  /**
+   * A handle and rows on a table nobody else uses, for a test that drops and
+   * rebuilds the state table. Without it, the shared database is already private.
+   */
+  readonly isolated?: () => Promise<Pick<Env, "database" | "rows">>;
 }
 
 const waitFor = async (condition: () => boolean | Promise<boolean>) => {
@@ -40,11 +45,12 @@ export function workflowEngineSuite(
   suite: typeof describe = describe,
 ) {
   /** One process: an engine on its own handle, and the workflows' layers on it. */
-  const process_ = (
+  const processOn = (
+    database: () => AnyDatabaseHandle,
     options: WorkflowEngineOptions,
     ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
   ) => {
-    const engine = workflowEngine(env.database(), options);
+    const engine = workflowEngine(database(), options);
     return ManagedRuntime.make(
       Layer.mergeAll(
         engine,
@@ -52,6 +58,10 @@ export function workflowEngineSuite(
       ),
     );
   };
+  const process_ = (
+    options: WorkflowEngineOptions,
+    ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
+  ) => processOn(env.database, options, ...workflows);
   const make = () =>
     Workflow.make(env.name(), {
       payload: { id: Schema.String },
@@ -61,8 +71,8 @@ export function workflowEngineSuite(
   type Order = ReturnType<typeof make>;
   const idOf = (order: Order, id: string) =>
     Effect.runPromise(order.executionId({ id }));
-  const runRows = (order: Order, executionId?: string) =>
-    env.rows(
+  const runRows = (order: Order, executionId?: string, rows = env.rows) =>
+    rows(
       `select key, status, owner, lease_until, finished_at, value from brick_workflow_state where key like 'execution/${order._tag}/${executionId ?? ""}%' order by key`,
     );
   const stateRows = (executionId: string) =>
@@ -461,13 +471,15 @@ export function workflowEngineSuite(
           completedAt: Date.now() - 3 * DAY,
         });
       const running = await idOf(order, "was-running");
+      // Not the shared table: this test drops it.
+      const { database, rows } = (await env.isolated?.()) ?? env;
       // The table as an older version made it: a key and a value.
-      await env.rows(`drop table if exists brick_workflow_state`);
-      await env.rows(
+      await rows(`drop table if exists brick_workflow_state`);
+      await rows(
         `create table brick_workflow_state (key text primary key, value text not null)`,
       );
       const insert = (k: string, v: string) =>
-        env.rows(
+        rows(
           `insert into brick_workflow_state (key, value) values ('${k}', '${v.replaceAll("'", "''")}') returning key`,
         );
       await insert(key("old-done"), finished(legacy));
@@ -478,15 +490,16 @@ export function workflowEngineSuite(
         JSON.stringify({ payload: { id: "was-running" }, done: false }),
       );
 
-      const runtime = process_(
+      const runtime = processOn(
+        database,
         slow,
         order.toLayer((() => Effect.succeed("replayed")) as any),
       );
       await runtime.runPromise(Effect.void);
       await waitFor(
-        async () => (await runRows(order, running))[0]?.status === "done",
+        async () => (await runRows(order, running, rows))[0]?.status === "done",
       );
-      const columns = await env.rows(
+      const columns = await rows(
         `select key, run_id, status from brick_workflow_state where key like '%${order._tag}%' or key like 'activity/old-done/%' order by key`,
       );
       expect(
@@ -499,7 +512,7 @@ export function workflowEngineSuite(
       });
       // The old run's time of ending was kept, so retention counts from it.
       expect(
-        Number((await runRows(order, "old-done"))[0]!.finished_at),
+        Number((await runRows(order, "old-done", rows))[0]!.finished_at),
       ).toBeLessThan(Date.now() - 2 * DAY);
       await runtime.dispose();
     });

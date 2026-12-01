@@ -269,6 +269,19 @@ suite("workflowEngine on Postgres", () => {
   });
 });
 
+/** Runs a query on the database at `target` and returns its rows. */
+const rowsOn = (target: string) => (query: string) => {
+  const handle = defineDatabase({ tables: {}, postgres: target });
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const db: any = yield* handle.Database;
+      return (yield* db.execute(sql.raw(query))).rows as Record<string, any>[];
+    }).pipe(Effect.provide(handle.layer)) as Effect.Effect<
+      Record<string, any>[]
+    >,
+  );
+};
+
 suite("workflowEngine on Postgres, shared with other processes", () => {
   workflowEngineSuite(
     {
@@ -280,19 +293,19 @@ suite("workflowEngine on Postgres, shared with other processes", () => {
         );
         return name;
       },
-      rows: (query) => {
-        const handle = defineDatabase({ tables: {}, postgres: url! });
-        return Effect.runPromise(
-          Effect.gen(function* () {
-            const db: any = yield* handle.Database;
-            return (yield* db.execute(sql.raw(query))).rows as Record<
-              string,
-              any
-            >[];
-          }).pipe(Effect.provide(handle.layer)) as Effect.Effect<
-            Record<string, any>[]
-          >,
-        );
+      rows: rowsOn(url!),
+      // A schema of its own, so a test that drops the state table drops only its copy.
+      isolated: async () => {
+        const schema = `wf_${unique()}`;
+        await rowsOn(url!)(`create schema "${schema}"`);
+        cleanupAfterAll(`drop schema if exists "${schema}" cascade`);
+        const target = new URL(url!);
+        target.searchParams.set("options", `-c search_path=${schema}`);
+        return {
+          database: () =>
+            defineDatabase({ tables: {}, postgres: target.href, max: 3 }),
+          rows: rowsOn(target.href),
+        };
       },
     },
     describe,
