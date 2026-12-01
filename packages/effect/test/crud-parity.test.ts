@@ -1,5 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
+  ActionExecutionError,
+  ValidationError as CoreValidationError,
   brick as coreBrick,
   defineDatabase as coreDatabase,
   defineService as coreService,
@@ -35,7 +37,7 @@ const articles = sqliteTable("articles", {
   rank: integer("rank").notNull().default(0),
 });
 
-function effectApp() {
+function effectApp(hooks: Record<string, unknown> = {}) {
   const f = sqliteFixture({ articles }, [
     "create table articles (id integer primary key autoincrement, name text not null unique, note text, rank integer not null default 0)",
   ]);
@@ -45,11 +47,12 @@ function effectApp() {
     access: { authorize: () => Effect.succeed(true) },
     operations: { bulkCreate: true, bulkDelete: true },
     fields,
-  });
+    hooks,
+  } as any);
   return { app: f.app(), base: `/api/${f.service.name}/article` };
 }
 
-function classicApp() {
+function classicApp(hooks: Record<string, unknown> = {}) {
   resetGlobalRegistry();
   const table = coreSqliteTable("articles", {
     id: coreInteger("id").primaryKey({ autoIncrement: true }),
@@ -65,6 +68,7 @@ function classicApp() {
       access: { authorize: () => true },
       operations: { bulkCreate: true, bulkDelete: true },
       fields: fields as any,
+      hooks: hooks as any,
     }),
   );
   return {
@@ -155,3 +159,52 @@ test("the same requests get the same answers as @brickkit/crud on core", async (
     );
   }
 });
+
+// A hook that throws or fails on the second item. Core prefixes only an ActionExecutionError; anything else passes through.
+const hookErrors: Record<string, () => unknown> = {
+  core: () => new ActionExecutionError("FORBIDDEN", "nope", 403),
+  "core-502": () => new ActionExecutionError("UPSTREAM", "down", 502, { a: 1 }),
+  validation: () =>
+    new CoreValidationError("Bad input", [{ path: "/a", message: "required" }]),
+  plain: () => new Error("private"),
+};
+const hookForms: Record<string, (make: () => unknown) => unknown> = {
+  throw: (make) => {
+    throw make();
+  },
+  fail: (make) => Effect.fail(make()),
+  die: (make) => Effect.die(make()),
+};
+
+for (const [kind, make] of Object.entries(hookErrors))
+  for (const [form, run] of Object.entries(hookForms))
+    test(`bulk create: a hook that does ${form} a ${kind} error answers as core does`, async () => {
+      const log = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const body = { items: [{ name: "ok" }, { name: "bad" }] };
+        const classic = classicApp({
+          beforeCreate: ({ data }: any) => {
+            if (data.name === "bad") throw make();
+          },
+        });
+        const next = effectApp({
+          beforeCreate: ({ data }: any) =>
+            data.name === "bad" ? run(make) : Effect.void,
+        });
+        const [a, b] = await Promise.all(
+          [classic, next].map(async ({ app, base }) => {
+            const response = await json(
+              app,
+              "POST",
+              `${base}/bulk-create`,
+              body,
+            );
+            const { requestId: _, ...answer } = (await response.json()) as any;
+            return { status: response.status, answer };
+          }),
+        );
+        expect(b).toEqual(a);
+      } finally {
+        log.mockRestore();
+      }
+    });
