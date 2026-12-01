@@ -4,11 +4,17 @@ import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import {
   Activity,
   DurableDeferred,
+  Events,
   Workflow,
   WorkflowEngine,
   defineDatabase,
+  defineListener,
+  defineService,
+  outboxTable,
+  syncSchema,
   workflowEngine,
 } from "../src";
+import { createEvents } from "../src/events/hub";
 import {
   cleanupAfterAll,
   requireDatabase,
@@ -291,4 +297,106 @@ suite("workflowEngine on Postgres, shared with other processes", () => {
     },
     describe,
   );
+});
+
+suite("workflow listeners on Postgres", () => {
+  it("runs no workflow in a process that only records events (dispatch: false), and leaves its runs to one that delivers", async () => {
+    const suffix = unique();
+    const outbox = outboxTable("postgres", { name: `outbox_${suffix}` });
+    cleanupAfterAll(
+      `drop table if exists "outbox_${suffix}"`,
+      `delete from brick_workflow_state where key like 'execution/BrickListener/fulfil_${suffix}/%'`,
+    );
+    const calls: string[] = [];
+    let crash = true;
+    const listener = () =>
+      defineListener({
+        name: `fulfil_${suffix}`,
+        on: "item.create",
+        workflow: true,
+        run: () =>
+          Activity.make({
+            name: "charge",
+            execute: Effect.suspend(() => {
+              calls.push("charge");
+              return crash ? Effect.never : Effect.void;
+            }),
+          }),
+      });
+    /** One process: events and the engine over the shared database. */
+    const process_ = (dispatch: false | object) => {
+      const database = defineDatabase({
+        postgres: url!,
+        tables: { outbox },
+        max: 5,
+      });
+      const service = defineService(`wf_pg_${suffix}`, { database });
+      const events = createEvents({ listeners: [listener()], dispatch }, [
+        service,
+      ]);
+      const migrate = Layer.effectDiscard(syncSchema(database)).pipe(
+        Layer.provide(database.layer),
+      );
+      const runtime = ManagedRuntime.make(
+        events.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(database.layer, migrate, workflowEngine(database)),
+          ),
+        ) as Layer.Layer<any, any, never>,
+      );
+      const hub = events.bind(runtime);
+      const run = (effect: Effect.Effect<any, any, any>): Promise<any> =>
+        runtime.runPromise(effect);
+      return {
+        runtime,
+        hub,
+        run,
+        record: async (payload: unknown) => {
+          const db: any = await run(database.Database);
+          await run(
+            Events.use((events) =>
+              events.transaction(db, {}, (_tx, rec) =>
+                rec("item.create", payload),
+              ),
+            ),
+          );
+        },
+        query: async (text: string): Promise<any[]> =>
+          (
+            await run(
+              Effect.flatMap(database.Database, (db: any) =>
+                db.execute(sql.raw(text)),
+              ),
+            )
+          ).rows,
+      };
+    };
+    const states = (p: ReturnType<typeof process_>) =>
+      p.query(
+        `select status, owner from brick_workflow_state where key like 'execution/BrickListener/fulfil_${suffix}/%'`,
+      );
+
+    const first = process_({ timer: false });
+    await first.record({ id: 1 });
+    await first.hub.drain();
+    await waitFor(() => calls.length === 1);
+    await first.runtime.dispose();
+
+    crash = false;
+    const recording = process_(false);
+    await recording.record({ id: 2 });
+    await Bun.sleep(150);
+    expect(calls).toEqual(["charge"]);
+    expect(await states(recording)).toEqual([
+      { status: "running", owner: null },
+    ]);
+    await recording.runtime.dispose();
+
+    const delivering = process_({ timer: false });
+    await delivering.hub.counts();
+    await waitFor(() => calls.length === 2);
+    await delivering.hub.drain();
+    await waitFor(() => calls.length === 3);
+    await delivering.runtime.dispose();
+  });
 });

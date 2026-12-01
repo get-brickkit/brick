@@ -1,4 +1,14 @@
-import { and, eq, inArray, isNull, like, lt, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  isNull,
+  like,
+  lt,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { bigint, pgTable, text as pgText } from "drizzle-orm/pg-core";
 import {
   integer,
@@ -84,6 +94,14 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
   const statement = (text: string) =>
     dead<unknown>(postgres ? db.execute(sql.raw(text)) : db.run(sql.raw(text)));
 
+  /** A run no process holds: no owner, or one whose lease ran out. */
+  const free = (now: number) =>
+    or(isNull(table.owner), lt(table.leaseUntil, now)) as SQL;
+  const unfinished = or(
+    isNull(table.status),
+    eq(table.status, "running"),
+  ) as SQL;
+
   const columns = Effect.gen(function* () {
     if (postgres) {
       const found = yield* dead<{ rows: { name: string }[] }>(
@@ -103,12 +121,7 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
     dead(
       db
         .insert(table)
-        .values({
-          key,
-          value,
-          runId: runIdOf(key) ?? "",
-          ...(key.startsWith("execution/") && { status: "running" }),
-        })
+        .values({ key, value, runId: runIdOf(key) ?? "" })
         .onConflictDoUpdate({ target: table.key, set: { value } }),
     );
 
@@ -196,6 +209,48 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
       ).pipe(
         Effect.map((rows) => rows.filter((r) => r.key.startsWith(prefix))),
       ),
+    /** Insert a run held by `owner` until `until`. `false` when the run already has a row. */
+    begin: (key: string, value: string, owner: string, until: number) =>
+      dead<unknown[]>(
+        db
+          .insert(table)
+          .values({
+            key,
+            value,
+            runId: runIdOf(key) ?? "",
+            status: "running",
+            owner,
+            leaseUntil: until,
+          })
+          .onConflictDoNothing()
+          .returning({ key: table.key }),
+      ).pipe(Effect.map((rows) => rows.length > 0)),
+    /** Take a run no process holds. `false` when it is finished or another process holds it. */
+    claim: (key: string, owner: string, now: number, until: number) =>
+      dead<unknown[]>(
+        db
+          .update(table)
+          .set({ owner, leaseUntil: until })
+          .where(and(eq(table.key, key), unfinished, free(now)))
+          .returning({ key: table.key }),
+      ).pipe(Effect.map((rows) => rows.length > 0)),
+    /** Extend every lease `owner` holds. Returns the keys it still holds. */
+    renew: (owner: string, until: number) =>
+      dead<{ key: string }[]>(
+        db
+          .update(table)
+          .set({ leaseUntil: until })
+          .where(and(eq(table.owner, owner), eq(table.status, "running")))
+          .returning({ key: table.key }),
+      ).pipe(Effect.map((rows) => new Set(rows.map((row) => row.key)))),
+    /** Let go of every lease `owner` holds, so another process takes those runs without waiting. */
+    release: (owner: string) =>
+      dead(
+        db
+          .update(table)
+          .set({ owner: null, leaseUntil: null })
+          .where(and(eq(table.owner, owner), eq(table.status, "running"))),
+      ),
     /** End a run: its final value, its status and when it ended, and nobody holds it. */
     finish: (key: string, value: string, status: RunStatus, at: number) =>
       dead(
@@ -210,18 +265,13 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
           })
           .where(eq(table.key, key)),
       ),
-    /** Unfinished runs whose key starts with `prefix`. */
-    running: (prefix: string) =>
+    /** Unfinished runs nobody holds. */
+    unheld: (now: number) =>
       dead<{ key: string; value: string }[]>(
         db
           .select({ key: table.key, value: table.value })
           .from(table)
-          .where(
-            and(eq(table.status, "running"), like(table.key, `${prefix}%`)),
-          ),
-      ).pipe(
-        // `_` and `%` in a workflow's name are wildcards to LIKE.
-        Effect.map((rows) => rows.filter((row) => row.key.startsWith(prefix))),
+          .where(and(eq(table.status, "running"), free(now))),
       ),
     /** The ids of up to `limit` runs that ended with `status` before `before`. */
     endedBefore: (status: RunStatus, before: number, limit: number) =>
@@ -235,5 +285,18 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
     /** Delete every row of these runs. */
     remove: (runIds: readonly string[]) =>
       dead(db.delete(table).where(inArray(table.runId, [...runIds]))),
+    /** The keys of the durable deferreds saved for these runs. */
+    deferreds: (runIds: readonly string[]) =>
+      dead<{ key: string }[]>(
+        db
+          .select({ key: table.key })
+          .from(table)
+          .where(
+            and(
+              inArray(table.runId, [...runIds]),
+              like(table.key, "deferred/%"),
+            ),
+          ),
+      ).pipe(Effect.map((rows) => rows.map((row) => row.key))),
   };
 }

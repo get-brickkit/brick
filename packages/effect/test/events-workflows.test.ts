@@ -314,6 +314,64 @@ describe("workflow listeners", () => {
     expect(calls).toEqual(["reserve", "charge"]);
   });
 
+  it("runs no workflow in a process that only records events (dispatch: false), and leaves its runs to one that delivers", async () => {
+    const file = newFile();
+    const calls: string[] = [];
+    let crash = true;
+    const listener = () =>
+      defineListener({
+        name: "fulfil",
+        on: "item.create",
+        workflow: true,
+        run: () =>
+          Activity.make({
+            name: "charge",
+            execute: Effect.suspend(() => {
+              calls.push("charge");
+              return crash ? Effect.never : Effect.void;
+            }),
+          }),
+      });
+    const first = process_(file, { listeners: [listener()] });
+    await first.record();
+    await first.hub.drain();
+    await waitFor(() => calls.length === 1);
+    await first.runtime.dispose();
+
+    // A recording process takes no run, and starts none for what it records.
+    crash = false;
+    const recording = process_(file, {
+      listeners: [listener()],
+      dispatch: false,
+    });
+    await recording.record("item.create", { id: 2 });
+    await recording.hub.counts();
+    await Bun.sleep(150);
+    expect(calls).toEqual(["charge"]);
+    expect(
+      await recording.run(
+        Effect.flatMap(recording.database.Database, (db: any) =>
+          db.all(
+            sql.raw(
+              "select status, owner from brick_workflow_state where key like 'execution/%'",
+            ),
+          ),
+        ),
+      ),
+    ).toEqual([{ status: "running", owner: null }]);
+    expect(await recording.rows()).toHaveLength(2);
+    expect(
+      (await recording.rows()).filter((row) => row.status === "pending"),
+    ).toHaveLength(1);
+
+    // A process that delivers takes the unfinished run.
+    const delivering = process_(file, { listeners: [listener()] });
+    await delivering.hub.counts();
+    await waitFor(() => calls.length === 2);
+    await delivering.hub.drain();
+    await waitFor(() => calls.length === 3);
+  });
+
   it("sleeps a short durable clock only the time that was left after a restart", async () => {
     const file = newFile();
     const done: number[] = [];

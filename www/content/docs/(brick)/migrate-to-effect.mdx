@@ -1735,6 +1735,16 @@ workflowEngine(database, { retention: false }); // keep everything
 
 A run deleted this way is gone: starting its key again starts a new run (in a process that has not run it since it started).
 
+**One process runs a run.** With several processes on one database, each run belongs to one of them. The process that starts a run writes its `owner` (a random id for each engine) and a `lease_until` on the run's row, 30 seconds ahead, and renews that every 10 seconds while it lives. When a workflow registers, and then on every renewal, a process takes the unfinished runs of its workflows that no one holds: a process that stops cleanly lets go of its runs at once, and the runs of one that died are taken once `lease_until` has passed. A taken run replays, so an activity that finished does not run again and a clock sleeps only what was left. Starting a run another process holds does not run it: with `discard: true` it returns, and without, it answers with the result when that process has finished it. A durable deferred completed in another process wakes the run in the process that holds it, at its next renewal. A process that finds its lease taken (it stalled for longer than the lease) logs it and stops running that run.
+
+```ts
+workflowEngine(database, { leaseMs: 60_000 }); // renewed every 20 s, taken over after 60 s
+```
+
+Set `leaseMs` well above the clock difference between your processes and the longest pause one can have. A shorter lease finds a dead process sooner. A killed process (`SIGKILL`) leaves its runs held for up to `leaseMs`, then they are taken; a stopped one does not.
+
+**`dispatch: false` runs no workflows.** As in core, where the world does not start in a process that only records events, a process with `events: { dispatch: false }` does not register the workflows of its listeners and schedules, so it takes no run, replays none and starts none, and its engine renews and sweeps nothing (unless the app registers workflows of its own in its layer). It still records events and still serves the Workflows view, which only reads. Run the workflows in the processes that deliver (`brick worker`, or a dispatching API). `app.events.drain()` and `schedules.trigger()` called by hand in a process that does not dispatch register them first.
+
 **Upgrading the table.** The releases after 0.16.0-beta.8 add columns to `brick_workflow_state`. It still has `key` and `value`, and the run's data stays in them. `workflowEngine` adds what is missing the first time a process starts with it, and fills in the rows an older version wrote: nothing to run by hand. If your database role cannot alter tables, run this once in a migration instead (Postgres; on SQLite use one `alter table ... add column` for each, without `if not exists`):
 
 ```sql
@@ -1748,7 +1758,7 @@ create index if not exists brick_workflow_state_status on brick_workflow_state (
 create index if not exists brick_workflow_state_run on brick_workflow_state (run_id);
 ```
 
-The engine fills the new columns of the rows already there on its first start (`run_id` from the key; `status` and `finished_at` of an execution from its value). Upgrade all processes, then deploy: a process of the old version still running writes rows without them, and the next start of the new one fills those in.
+The engine fills the new columns of the rows already there on its first start (`run_id` from the key; `status` and `finished_at` of an execution from its value; no owner, so the unfinished runs are taken at once). Before this version every process replayed every unfinished run, so during a rolling deploy an old process and a new one can both run one; the app's own idempotency, such as a claim in the database, makes that safe, as before. A row an old process writes after the upgrade has no `run_id`, and the next start of the new version fills it in.
 
 ### Running the app
 
@@ -2015,6 +2025,8 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Sockets, workflows and events**
 
+- **The workflow engine's runs are held by one process, and only that process acts on them.** `interrupt` and `resume` of a run act in the process that holds it, and do nothing in another. A run is not handed to another process while its holder lives, so a long run does not spread over several. A stalled holder (a pause longer than `leaseMs`) loses its run, and the activity it was in the middle of may run again in the process that takes it.
+- **`Activity.retry` takes no `schedule`.** Effect's `Activity.retry` omits it from its options, so a delay between attempts is a sleep inside the activity, and a restart during it runs that attempt again. A `DurableClock` between separate activities is saved.
 - **Workflow listeners and schedules run on `workflowEngine`**, not on the Workflow SDK. There is no `world`, and `@brickkit/redis-world` and `@brickkit/bullmq-world` do not apply. A listener's `workflow` is `true`, not a `"use workflow"` function.
 
 **Database**
