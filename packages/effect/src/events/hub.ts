@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Exit, Layer, Semaphore } from "effect";
+import { Cause, Context, Effect, Exit, Layer, Scope, Semaphore } from "effect";
 import type { ManagedRuntime } from "effect";
 import type { AnyDatabaseHandle } from "../db";
 import { DuplicateNameError } from "../errors";
@@ -17,6 +17,7 @@ import { newEventId } from "./id";
 import { traceScheduleRun } from "../telemetry";
 import {
   listenerWorkflow,
+  requireEngine,
   scheduleWorkflow,
   type WorkflowStarter,
 } from "./workflow";
@@ -281,20 +282,43 @@ export function createEvents(
       const scope = yield* Effect.scope;
       let context = yield* Effect.context<any>();
       const deliverables = new Map<string, Deliverable>();
-      // The durable runs of workflow listeners and schedules, on the app's workflow engine.
+      // The durable runs of workflow listeners and schedules, on the app's workflow
+      // engine. Registering one takes the runs that no process holds, so a process
+      // that only records events (`dispatch: false`) does not, unless it drains by hand;
+      // it still checks that the engine is there, so a missing one is reported at start.
       const starters = new Map<string, WorkflowStarter<any>>();
+      const registering = Semaphore.makeUnsafe(1);
+      const starter = (key: string): Effect.Effect<WorkflowStarter<any>> =>
+        registering.withPermits(1)(
+          Effect.suspend(() => {
+            const found = starters.get(key);
+            if (found) return Effect.succeed(found);
+            const name = key.slice(key.indexOf(":") + 1);
+            const made = (
+              key.startsWith("listener:")
+                ? listenerWorkflow(byName.get(name)!, () => context)
+                : scheduleWorkflow(
+                    schedules.find((schedule) => schedule.name === name)!,
+                    () => context,
+                  )
+            ) as Effect.Effect<WorkflowStarter<any>>;
+            // The runs belong to the app's scope, whichever fiber registers first.
+            return Effect.tap(
+              Effect.provideService(made, Scope.Scope, scope),
+              (made) => Effect.sync(() => starters.set(key, made)),
+            );
+          }),
+        );
       for (const listener of byName.values())
         if (listener.workflow)
-          starters.set(
-            `listener:${listener.name}`,
-            yield* listenerWorkflow(listener, () => context),
-          );
+          yield* dispatch !== false
+            ? starter(`listener:${listener.name}`)
+            : requireEngine("Listener", listener.name, context);
       for (const schedule of schedules)
         if (schedule.workflow)
-          starters.set(
-            `schedule:${schedule.name}`,
-            yield* scheduleWorkflow(schedule, () => context),
-          );
+          yield* dispatch !== false
+            ? starter(`schedule:${schedule.name}`)
+            : requireEngine("Schedule", schedule.name, context);
       const deliverable = (name: string) => {
         const listener = byName.get(name);
         if (!listener) return undefined;
@@ -307,7 +331,9 @@ export function createEvents(
             ...(maxAttempts !== undefined ? { maxAttempts } : {}),
             run: listener.workflow
               ? ({ attempt: _attempt, ...event }) =>
-                  starters.get(`listener:${name}`)!.start(event)
+                  Effect.flatMap(starter(`listener:${name}`), (found) =>
+                    found.start(event),
+                  )
               : (delivery) =>
                   Effect.suspend(() => run(delivery)).pipe(
                     Effect.provideContext(context),
@@ -354,9 +380,10 @@ export function createEvents(
             const ran = schedule.workflow
               ? Effect.suspend(() => {
                   const { attempt: _attempt, ...started } = run;
-                  return starters
-                    .get(`schedule:${schedule.name}`)!
-                    .start(started);
+                  return Effect.flatMap(
+                    starter(`schedule:${schedule.name}`),
+                    (found) => found.start(started),
+                  );
                 })
               : Effect.suspend(() => schedule.run(run)).pipe(
                   Effect.provideContext(context),
