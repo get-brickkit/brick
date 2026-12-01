@@ -1,6 +1,3 @@
-import { eq, like, sql } from "drizzle-orm";
-import { pgTable, text as pgText } from "drizzle-orm/pg-core";
-import { sqliteTable, text as sqliteText } from "drizzle-orm/sqlite-core";
 import {
   Cause,
   Clock,
@@ -20,6 +17,7 @@ import {
 import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AnyDatabaseHandle } from "./db";
+import { makeStore } from "./workflow-store";
 
 export {
   Activity,
@@ -29,8 +27,7 @@ export {
   WorkflowEngine,
 } from "effect/workflow";
 
-/** The table the database-backed engine keeps its state in. It creates it when missing. */
-export const WORKFLOW_TABLE = "brick_workflow_state";
+export { WORKFLOW_TABLE } from "./workflow-store";
 
 const AnyOrVoid = Schema.Union([Schema.Any, Schema.Void]);
 const resultCodec = Schema.toCodecJson(
@@ -78,62 +75,6 @@ export const stateKeys = {
     `activity-at/${id}/${name}/${attempt}`,
 } as const;
 
-/** Rows of `key` and `value`: one kind of record per key prefix. */
-function makeStore(database: AnyDatabaseHandle, db: any) {
-  const table: any =
-    database.engine === "sqlite"
-      ? sqliteTable(WORKFLOW_TABLE, {
-          key: sqliteText("key").primaryKey(),
-          value: sqliteText("value").notNull(),
-        })
-      : pgTable(WORKFLOW_TABLE, {
-          key: pgText("key").primaryKey(),
-          value: pgText("value").notNull(),
-        });
-  const create = sql.raw(
-    `create table if not exists ${WORKFLOW_TABLE} (key text primary key, value text not null)`,
-  );
-  const dead = <A>(effect: Effect.Effect<A, unknown>) => Effect.orDie(effect);
-  return {
-    create: () =>
-      dead(
-        (database.engine === "sqlite"
-          ? db.run(create)
-          : db.execute(create)) as Effect.Effect<unknown, unknown>,
-      ),
-    get: (key: string) =>
-      dead(
-        Effect.map(
-          db.select().from(table).where(eq(table.key, key)) as Effect.Effect<
-            { value: string }[],
-            unknown
-          >,
-          (rows) => rows[0]?.value,
-        ),
-      ),
-    set: (key: string, value: string) =>
-      dead(
-        db.insert(table).values({ key, value }).onConflictDoUpdate({
-          target: table.key,
-          set: { value },
-        }) as Effect.Effect<unknown, unknown>,
-      ),
-    list: (prefix: string) =>
-      dead(
-        Effect.map(
-          db
-            .select()
-            .from(table)
-            .where(like(table.key, `${prefix}%`)) as Effect.Effect<
-            { key: string; value: string }[],
-            unknown
-          >,
-          (rows) => rows.filter((row) => row.key.startsWith(prefix)),
-        ),
-      ),
-  };
-}
-
 const RetryingExecution = Context.Reference<string | undefined>(
   "effect/workflow/Activity/RetryingExecution",
   { defaultValue: () => undefined },
@@ -168,16 +109,21 @@ const isUnwakeable = (result: Run, mode: WakeMode) =>
  * survives a restart. It runs workflows as the in-memory engine of
  * `effect/workflow` does, and writes through what a restart needs:
  *
- * - each execution with its payload, until it finishes;
+ * - each execution with its payload, until it finishes, and then its result;
  * - the result of each activity attempt that finished;
  * - each durable deferred that completed;
  * - the wake time of each durable clock.
+ *
+ * A run ends `done`, or `failed` when it fails (its handler fails or dies, or an
+ * activity's retries run out and the failure escapes). The `status` column and
+ * the run's value hold which, and the cause.
  *
  * When a workflow registers (its `toLayer`), the executions of it that never
  * finished start again. They replay, reading the saved results, so an activity
  * that finished does not run twice; a durable clock sleeps only what was left.
  *
- * It creates the `brick_workflow_state` table on first use. Put it in the app's
+ * It creates the `brick_workflow_state` table on first use, and adds the columns
+ * it needs to one an older version made. Put it in the app's
  * `layer`, with the workflows' `toLayer` layers provided by it.
  *
  * @example
@@ -190,7 +136,7 @@ export function workflowEngine(
   const build = Effect.gen(function* () {
     const db = yield* database.Database;
     const store = makeStore(database, db);
-    yield* store.create();
+    yield* store.ensure();
     const scope = yield* Effect.scope;
 
     const executionKey = stateKeys.execution;
@@ -252,24 +198,38 @@ export function workflowEngine(
     let lastStamp = 0;
     const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 0.001));
 
-    /** Marks the execution done, with its result, which `poll` reads once the process that ran it is gone. */
+    /**
+     * Ends the execution, `failed` when its result is a failure, with the result,
+     * which `poll` reads once the process that ran it is gone, and the cause.
+     */
     const finish = (name: string, executionId: string, result: Run) =>
       Effect.flatMap(store.get(executionKey(name, executionId)), (row) =>
         row === undefined
           ? Effect.void
-          : Effect.flatMap(encodeResult(result), (saved) =>
-              Effect.asVoid(
-                store.set(
+          : Effect.flatMap(encodeResult(result), (saved) => {
+              const failed =
+                result._tag === "Complete" && Exit.isFailure(result.exit);
+              const at = Date.now();
+              return Effect.asVoid(
+                store.finish(
                   executionKey(name, executionId),
                   JSON.stringify({
                     ...JSON.parse(row),
                     done: true,
+                    ...(failed && {
+                      failed: true,
+                      error: Cause.pretty(
+                        (result.exit as Exit.Failure<unknown, unknown>).cause,
+                      ).slice(0, 4000),
+                    }),
                     result: saved,
-                    completedAt: Date.now(),
+                    completedAt: at,
                   }),
+                  failed ? "failed" : "done",
+                  at,
                 ),
-              ),
-            ),
+              );
+            }),
       );
 
     /** The result of an execution that finished before this process started, if it did. */

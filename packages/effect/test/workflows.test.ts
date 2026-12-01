@@ -13,6 +13,7 @@ import {
   defineDatabase,
   workflowEngine,
 } from "../src";
+import { workflowEngineSuite } from "./workflow-engine-suite";
 
 const dir = mkdtempSync(join(tmpdir(), "brick-workflows-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -336,5 +337,26 @@ describe("workflowEngine", () => {
       ),
     );
     expect(rows).toHaveLength(1);
+  });
+});
+
+describe("workflowEngine on SQLite", () => {
+  const file = join(dir, "suite.sqlite");
+  const database = () => defineDatabase({ tables: {}, sqlite: file });
+  let names = 0;
+  workflowEngineSuite({
+    database,
+    name: () => `Suite${++names}`,
+    rows: (query: string) => {
+      const handle = database();
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const db: any = yield* handle.Database;
+          return (yield* db.all(sql.raw(query))) as Record<string, any>[];
+        }).pipe(Effect.provide(handle.layer)) as Effect.Effect<
+          Record<string, any>[]
+        >,
+      );
+    },
   });
 });

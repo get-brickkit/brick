@@ -15,6 +15,7 @@ import {
   unique,
   useDatabase,
 } from "./postgres";
+import { workflowEngineSuite } from "./workflow-engine-suite";
 
 const url = requireDatabase("workflows.postgres");
 const suite = url ? describe : describe.skip;
@@ -260,4 +261,34 @@ suite("workflowEngine on Postgres", () => {
     );
     expect(rows).toHaveLength(1);
   });
+});
+
+suite("workflowEngine on Postgres, shared with other processes", () => {
+  workflowEngineSuite(
+    {
+      database: () => defineDatabase({ tables: {}, postgres: url!, max: 3 }),
+      name: () => {
+        const name = `Suite_${unique()}`;
+        cleanupAfterAll(
+          `delete from brick_workflow_state where run_id in (select run_id from brick_workflow_state where key like 'execution/${name}/%')`,
+        );
+        return name;
+      },
+      rows: (query) => {
+        const handle = defineDatabase({ tables: {}, postgres: url! });
+        return Effect.runPromise(
+          Effect.gen(function* () {
+            const db: any = yield* handle.Database;
+            return (yield* db.execute(sql.raw(query))).rows as Record<
+              string,
+              any
+            >[];
+          }).pipe(Effect.provide(handle.layer)) as Effect.Effect<
+            Record<string, any>[]
+          >,
+        );
+      },
+    },
+    describe,
+  );
 });

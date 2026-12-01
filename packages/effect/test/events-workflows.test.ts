@@ -10,6 +10,7 @@ import {
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import {
   Activity,
@@ -230,8 +231,8 @@ describe("workflow listeners", () => {
     expect(seen).toEqual(["item.create"]);
   });
 
-  it("logs a failing run and does not retry the delivery: the workflow retries its own steps", async () => {
-    const { hub, record, rows } = process_(newFile(), {
+  it("logs a failing run, records it as failed, and does not retry the delivery: the workflow retries its own steps", async () => {
+    const { hub, record, rows, run, database } = process_(newFile(), {
       listeners: [
         defineListener({
           name: "fulfil",
@@ -253,6 +254,23 @@ describe("workflow listeners", () => {
       attempts: 1,
     });
     expect(await hub.drain()).toBe(0);
+    await waitFor(async () => (await states()).length === 1);
+    expect((await states())[0]).toMatchObject({ status: "failed" });
+    expect(JSON.parse((await states())[0].value).error).toContain(
+      "charge declined",
+    );
+
+    async function states(): Promise<any[]> {
+      return run(
+        Effect.flatMap(database.Database, (db: any) =>
+          db.all(
+            sql.raw(
+              "select status, value from brick_workflow_state where key like 'execution/BrickListener/fulfil/%' and status in ('failed', 'done')",
+            ),
+          ),
+        ),
+      );
+    }
   });
 
   it("resumes a run after a restart, without repeating the steps that finished", async () => {

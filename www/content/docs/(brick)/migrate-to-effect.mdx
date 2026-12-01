@@ -1697,7 +1697,7 @@ export const fulfil = defineListener({
 
 The listener starts the run and returns. `idempotencyKey` makes a redelivered event start one run. An activity that finished does not run again after a restart.
 
-**`workflow: true`.** For the common case, skip the definition: give the listener (or schedule) `workflow: true`, and its `run` is the workflow. Brick registers it on the app's `WorkflowEngine` (put `workflowEngine(database)` in `brick({ layer })`, as above) and starts one run for each delivery, named after the delivery id, so a delivery that is tried again starts no second run. The delivery counts as done once its run has started. `run` receives the delivery without `attempt`, may use `Activity`, `DurableClock` and `DurableDeferred`, and a restart resumes it where it stopped. The workflow retries its own steps, so a failure of `run` is logged and does not retry the delivery. A schedule with `workflow: true` does the same for each due time, named after its run key.
+**`workflow: true`.** For the common case, skip the definition: give the listener (or schedule) `workflow: true`, and its `run` is the workflow. Brick registers it on the app's `WorkflowEngine` (put `workflowEngine(database)` in `brick({ layer })`, as above) and starts one run for each delivery, named after the delivery id, so a delivery that is tried again starts no second run. The delivery counts as done once its run has started. `run` receives the delivery without `attempt`, may use `Activity`, `DurableClock` and `DurableDeferred`, and a restart resumes it where it stopped. The workflow retries its own steps, so a failure of `run` ends the run as failed (see [Failed runs](#failed-runs)), is logged, and does not retry the delivery. A schedule with `workflow: true` does the same for each due time, named after its run key.
 
 ```ts title="src/workflows/fulfil-order.ts"
 import { Activity, defineListener } from "@brickkit/effect";
@@ -1721,6 +1721,23 @@ Without a `WorkflowEngine` in the layer, the app's events fail to start and say 
 The dashboard's Workflows view reads the engine's `brick_workflow_state` table through `app.workflowWorld()`, which presents it as the part of a Workflow SDK world the view calls. A run is an execution, with its payload, status, result or error and when it started and ended. A step is one attempt of an activity (`reserve:1`, `reserve:2`), and the events are made from both: `run_created`, `step_created`, `step_started`, `step_completed` or `step_failed`, and `run_completed` or `run_failed`. The view is read-only: cancelling, replaying and waking a run are refused. An attempt's start time is taken to be when the one before it finished, since the engine records only when each ended, and a run saved by an older version shows the epoch for its times.
 
 A `DurableClock.sleep` of 60 seconds or less runs in memory, but its wake time is saved with the run, so after a restart it sleeps only what was left. A longer clock is saved by the engine as before.
+
+**Failed runs.** A run ends `done`, or `failed` when it fails: the workflow's handler fails or dies, or an activity's retries (`Activity.retry`) run out and the failure escapes. This is the Workflow SDK's `failed` status. The run's row keeps `status = 'failed'`, when it ended in `finished_at`, and in its `value` the encoded result and `error`, the cause as text. The Workflows view shows it as failed, with the error and a `run_failed` event, and a failed run is not replayed at the next start. To list them: `select key, value from brick_workflow_state where status = 'failed'`. A listener with `workflow: true` ends failed too, and still logs `[Brick] Workflow listener '<name>' failed:`.
+
+**Upgrading the table.** The releases after 0.16.0-beta.8 add columns to `brick_workflow_state`. It still has `key` and `value`, and the run's data stays in them. `workflowEngine` adds what is missing the first time a process starts with it, and fills in the rows an older version wrote: nothing to run by hand. If your database role cannot alter tables, run this once in a migration instead (Postgres; on SQLite use one `alter table ... add column` for each, without `if not exists`):
+
+```sql
+alter table brick_workflow_state
+  add column if not exists run_id text,
+  add column if not exists status text,
+  add column if not exists owner text,
+  add column if not exists lease_until bigint,
+  add column if not exists finished_at bigint;
+create index if not exists brick_workflow_state_status on brick_workflow_state (status, finished_at);
+create index if not exists brick_workflow_state_run on brick_workflow_state (run_id);
+```
+
+The engine fills the new columns of the rows already there on its first start (`run_id` from the key; `status` and `finished_at` of an execution from its value). Upgrade all processes, then deploy: a process of the old version still running writes rows without them, and the next start of the new one fills those in.
 
 ### Running the app
 
