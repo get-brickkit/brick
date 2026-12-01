@@ -13,7 +13,7 @@ import {
 import { FetchHttpClient } from "effect/http";
 import { OtlpSerialization, OtlpTracer } from "effect/observability";
 import { Statement } from "effect/sql";
-import { BrickError, ValidationError } from "./errors";
+import { failureOfCause } from "./errors";
 import { ATTR, GLOBAL_SYMBOL, SPAN } from "./telemetry-names";
 
 const MAX_TEXT_LENGTH = 500;
@@ -151,9 +151,6 @@ const nowNanos = () =>
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-const isHandled = (error: unknown): error is BrickError | ValidationError =>
-  error instanceof BrickError || error instanceof ValidationError;
-
 type SpanOptions = Parameters<Tracer.Tracer["span"]>[0];
 
 /** A span of the app's tracer: records what the dashboard reads when it starts and ends, and hands it to the OTLP tracer when there is one. */
@@ -238,8 +235,8 @@ class BrickSpan extends Tracer.NativeSpan {
 
   #record(cause: Cause.Cause<unknown>, endTime: bigint): void {
     const found = Cause.findError(cause);
-    const error = Result.isSuccess(found) ? found.success : undefined;
-    if (isHandled(error)) {
+    const error = failureOfCause(cause);
+    if (error) {
       super.attribute(ATTR.errorCode, error.code);
       super.attribute(ATTR.errorStatus, error.status);
       super.attribute(ATTR.errorMessage, truncate(error.message));

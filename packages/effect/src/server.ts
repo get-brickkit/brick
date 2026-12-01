@@ -1,4 +1,12 @@
-import { Effect, Layer, ManagedRuntime, Option, type Tracer } from "effect";
+import {
+  Cause,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Result,
+  type Tracer,
+} from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
 import {
@@ -40,7 +48,7 @@ import {
 import {
   BrickError,
   DuplicateNameError,
-  ValidationError,
+  asFailure,
   toErrorResponse,
 } from "./errors";
 import {
@@ -430,7 +438,7 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
 
 /** The error an endpoint's handler failed with, as a 4xx the way a thrown `{ status }` is in core. */
 const httpStatusError = (error: unknown): unknown =>
-  !(error instanceof BrickError || error instanceof ValidationError) &&
+  !asFailure(error) &&
   error !== null &&
   typeof error === "object" &&
   "status" in error &&
@@ -839,6 +847,16 @@ export function brick(options: BrickOptions = {}): BrickApp {
                 requestId,
               });
             }).pipe(
+              // A thrown `{ status }` is a defect here, as it is a throw in core.
+              Effect.catchCause((cause) => {
+                const thrown = Cause.findDefect(cause);
+                const failure = Result.isSuccess(thrown)
+                  ? httpStatusError(thrown.success)
+                  : thrown;
+                return failure instanceof BrickError
+                  ? Effect.fail(failure)
+                  : Effect.failCause(cause);
+              }),
               Effect.mapError(httpStatusError),
               Effect.provideContext(yield* runtime.contextEffect),
             );

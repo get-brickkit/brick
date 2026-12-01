@@ -1,4 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Cause, Effect, Schema } from "effect";
 import {
   BrickError,
@@ -10,6 +12,11 @@ import {
   toErrorResponse,
   toWireError,
 } from "../src";
+import { asFailure } from "../src/errors";
+import {
+  ActionExecutionError,
+  ValidationError as CoreValidation,
+} from "@brickkit/core";
 import { postJson, track } from "./helpers";
 
 it("keeps the statuses of core's standard errors", () => {
@@ -211,4 +218,72 @@ it("groups declared errors in OpenAPI under shared envelopes", () => {
   expect(responses[409].content["application/json"].schema.oneOf).toHaveLength(
     2,
   );
+});
+
+it("recognises core's errors by their class and shape, and nothing else", () => {
+  expect(
+    asFailure(new ActionExecutionError("A", "m", 409, { x: 1 })),
+  ).toMatchObject({
+    _tag: "BrickError",
+    code: "A",
+    status: 409,
+    details: { x: 1 },
+  });
+  expect(
+    asFailure(new CoreValidation("bad", [{ path: "/a", message: "m" }], 500)),
+  ).toMatchObject({
+    _tag: "ValidationError",
+    status: 500,
+    errors: [{ path: "/a" }],
+  });
+  const own = new BrickError({ code: "A", message: "m", status: 400 });
+  expect(asFailure(own)).toBe(own);
+  const core = new ActionExecutionError("A", "m", 400);
+  for (const value of [
+    Object.assign(new Error("m"), { status: 404, code: "A" }),
+    Object.assign(new Error("m"), { status: 404 }),
+    { name: "ActionExecutionError", code: "A", message: "m", status: 404 },
+    Object.assign(new ActionExecutionError("A", "m", 400), { status: 404.5 }),
+    Object.assign(new ActionExecutionError("A", "m", 400), { status: 200 }),
+    Object.assign(new ActionExecutionError("A", "m", 400), { code: 5 }),
+    Object.assign(new CoreValidation("bad"), { errors: [{ path: 1 }] }),
+    Object.assign(core, { message: undefined }),
+    "string",
+    null,
+    undefined,
+  ])
+    expect(asFailure(value)).toBeUndefined();
+});
+
+it("recognises core's errors in a minified bundle, where class names are renamed", async () => {
+  const dir = mkdtempSync(join(import.meta.dir, ".minified-"));
+  try {
+    const entry = join(dir, "app.ts");
+    writeFileSync(
+      entry,
+      `export { ActionExecutionError, ValidationError } from ${JSON.stringify(join(import.meta.dir, "../../core/src/types"))};`,
+    );
+    const built = await Bun.build({
+      entrypoints: [entry],
+      target: "bun",
+      minify: true,
+      outdir: dir,
+      naming: "bundle.js",
+    });
+    expect(built.success).toBe(true);
+    const bundle = await import(join(dir, "bundle.js"));
+    // The bundle's classes are not the test's own, and minified to other names.
+    expect(bundle.ActionExecutionError).not.toBe(ActionExecutionError);
+    expect(bundle.ActionExecutionError.name).not.toBe("ActionExecutionError");
+    expect(
+      asFailure(new bundle.ActionExecutionError("A", "m", 409, { x: 1 })),
+    ).toMatchObject({ _tag: "BrickError", code: "A", status: 409 });
+    expect(
+      asFailure(
+        new bundle.ValidationError("bad", [{ path: "/a", message: "m" }]),
+      ),
+    ).toMatchObject({ _tag: "ValidationError", status: 400 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

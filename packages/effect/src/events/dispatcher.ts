@@ -8,7 +8,7 @@ import {
   Semaphore,
   type Scope,
 } from "effect";
-import { BrickError } from "../errors";
+import { BrickError, asFailure } from "../errors";
 import {
   deliveryOf,
   OUTBOX_STATUSES,
@@ -77,10 +77,15 @@ function decideRetry(
   error: unknown,
 ): "retry" | "dead" {
   if (!listener.retry) return "retry";
+  const declared = asFailure(error);
   try {
     return listener.retry(
-      error instanceof BrickError && listener.errors?.[error.code]
-        ? { code: error.code, message: error.message, details: error.details }
+      declared instanceof BrickError && listener.errors?.[declared.code]
+        ? {
+            code: declared.code,
+            message: declared.message,
+            details: declared.details,
+          }
         : {
             code: "UNKNOWN",
             message: error instanceof Error ? error.message : String(error),

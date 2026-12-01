@@ -18,7 +18,7 @@ import type { EventChecker } from "../events/catalog";
 import { Events, type EventRecorder } from "../events/hub";
 import { runInTransaction } from "../events/transaction";
 import type { CrudEventPayload } from "../events/types";
-import { BrickError } from "../errors";
+import { BrickError, failureOfCause, prefixedFailure } from "../errors";
 import { HOOK_NAMES, type HostHooks } from "../plugin-hooks";
 import type { AnyResource } from "../resource";
 import {
@@ -688,20 +688,29 @@ export function operations(model: CrudModel) {
       const body = (tx: any, record?: EventRecorder) =>
         Effect.forEach(items, (item, index) =>
           perform(single, item, ctx, error, { tx, record }).pipe(
-            Effect.mapError((cause) =>
-              cause instanceof BrickError
-                ? new BrickError({
-                    code: cause.code,
-                    message: `Item ${index}: ${cause.message}`,
-                    status: cause.status,
-                    details: {
-                      index,
-                      code: cause.code,
-                      message: cause.message,
-                    },
-                  })
-                : cause,
-            ),
+            // A core error thrown by a hook arrives as a defect; core prefixes it like a declared one.
+            Effect.catchCause((cause) => {
+              const failure = failureOfCause(cause);
+              return failure instanceof BrickError
+                ? Effect.fail(
+                    prefixedFailure(
+                      failure,
+                      new BrickError({
+                        code: failure.code,
+                        message: `Item ${index}: ${failure.message}`,
+                        status: failure.status,
+                        details: {
+                          index,
+                          code: failure.code,
+                          message: failure.message,
+                        },
+                        // Core passes the error it prefixes as the cause, so the log keeps the trail.
+                        cause: failure.cause ?? failure,
+                      }),
+                    ),
+                  )
+                : Effect.failCause(cause);
+            }),
           ),
         );
       const hub = yield* recorderFor(ctx.db, single);
