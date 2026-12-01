@@ -18,7 +18,7 @@ import type { EventChecker } from "../events/catalog";
 import { Events, type EventRecorder } from "../events/hub";
 import { runInTransaction } from "../events/transaction";
 import type { CrudEventPayload } from "../events/types";
-import { BrickError, failureOfCause } from "../errors";
+import { BrickError, failureOfCause, prefixedFailure } from "../errors";
 import { HOOK_NAMES, type HostHooks } from "../plugin-hooks";
 import type { AnyResource } from "../resource";
 import {
@@ -693,18 +693,21 @@ export function operations(model: CrudModel) {
               const failure = failureOfCause(cause);
               return failure instanceof BrickError
                 ? Effect.fail(
-                    new BrickError({
-                      code: failure.code,
-                      message: `Item ${index}: ${failure.message}`,
-                      status: failure.status,
-                      details: {
-                        index,
+                    prefixedFailure(
+                      failure,
+                      new BrickError({
                         code: failure.code,
-                        message: failure.message,
-                      },
-                      // Core passes the error it prefixes as the cause, so the log keeps the trail.
-                      cause: failure.cause ?? failure,
-                    }),
+                        message: `Item ${index}: ${failure.message}`,
+                        status: failure.status,
+                        details: {
+                          index,
+                          code: failure.code,
+                          message: failure.message,
+                        },
+                        // Core passes the error it prefixes as the cause, so the log keeps the trail.
+                        cause: failure.cause ?? failure,
+                      }),
+                    ),
                   )
                 : Effect.failCause(cause);
             }),

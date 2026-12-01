@@ -198,6 +198,19 @@ export function redactedCopy(
   return copy;
 }
 
+/**
+ * `prefixed` stands for `failure` with a longer message. Core logs the error a nested action passes through
+ * once, when it is answered, and the one it built after an unexpected throw twice, so only the first
+ * carries its log over.
+ */
+export function prefixedFailure(
+  failure: BrickError,
+  prefixed: BrickError,
+): BrickError {
+  if (logged.has(failure) && !built.has(failure)) logged.add(prefixed);
+  return prefixed;
+}
+
 /** Logs a recognised failure with status 500 or more, as core does, once. */
 function logServerFailure(
   failure: Failure,

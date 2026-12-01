@@ -3,6 +3,7 @@ import { inspect } from "node:util";
 import {
   ActionExecutionError,
   ValidationError as CoreValidationError,
+  defineAction as coreAction,
   brick as coreBrick,
   defineDatabase as coreDatabase,
   defineService as coreService,
@@ -15,7 +16,7 @@ import {
 import { crud as coreCrud } from "@brickkit/crud";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import { crud } from "../src";
+import { crud, defineAction } from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const fields = {
@@ -227,3 +228,54 @@ for (const [kind, make] of Object.entries(hookErrors))
         log.mockRestore();
       }
     });
+
+// A hook runs another action. Core logs what that action built from an unexpected throw (twice with the bulk's own log), and what it passed through once.
+for (const kind of ["plain", "core-500-cause"])
+  test(`bulk create: a hook that runs an action that throws a ${kind} error answers and logs as core does`, async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const make = hookErrors[kind]!;
+      const inner = coreAction({
+        execute: () => {
+          throw make();
+        },
+      } as any);
+      const innerEffect = defineAction({
+        execute: () =>
+          Effect.sync(() => {
+            throw make();
+          }),
+      } as any);
+      const body = { items: [{ name: "ok" }, { name: "bad" }] };
+      const classic = classicApp({
+        beforeCreate: async ({ data }: any) => {
+          if (data.name === "bad") await (inner as any).run({});
+        },
+      });
+      const next = effectApp({
+        beforeCreate: ({ data }: any) =>
+          data.name === "bad" ? (innerEffect as any).run({}) : Effect.void,
+      });
+      const answerOf = async ({
+        app,
+        base,
+      }: {
+        app: Parameters<typeof json>[0];
+        base: string;
+      }) => {
+        log.mockClear();
+        const response = await json(app, "POST", `${base}/bulk-create`, body);
+        const { requestId: _, ...answer } = (await response.json()) as any;
+        return {
+          status: response.status,
+          answer,
+          lines: log.mock.calls.map((args) => args[1]),
+        };
+      };
+      const a = await answerOf(classic);
+      const b = await answerOf(next);
+      expect(b).toEqual(a);
+    } finally {
+      log.mockRestore();
+    }
+  });
