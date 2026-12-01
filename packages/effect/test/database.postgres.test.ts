@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +20,7 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
-import { Cause, Effect, Exit, ManagedRuntime, Result } from "effect";
+import { Cause, Duration, Effect, Exit, ManagedRuntime, Result } from "effect";
 import {
   auditTable,
   createPostgresDatabase,
@@ -29,10 +30,12 @@ import {
   outboxTable,
   scheduleTable,
   syncSchema,
+  timestamptzText,
   type AnyDatabaseHandle,
 } from "../src";
 import {
   cleanupAfterAll,
+  messagesOf,
   requireDatabase,
   unique as suffixOf,
   useDatabase,
@@ -98,6 +101,91 @@ suite("defineDatabase on Postgres", () => {
     expect(
       (await using(database, (db) => db.execute(sql`select 2 as two`))).rows,
     ).toEqual([{ two: 2 }]);
+  });
+
+  it("sets `applicationName` and `statementTimeout` on every connection", async () => {
+    const database = defineDatabase({
+      postgres: url!,
+      tables: {},
+      applicationName: "brick-db-test",
+      statementTimeout: "1500 millis",
+      connectTimeout: "10 seconds",
+      max: 2,
+    });
+    const seen = await using(database, (db) =>
+      Effect.gen(function* () {
+        const settings: any = yield* db.execute(
+          sql`select current_setting('statement_timeout') as timeout, current_setting('application_name') as app,
+            (select application_name from pg_stat_activity where pid = pg_backend_pid()) as activity`,
+        );
+        const slow = yield* Effect.flip(db.execute(sql`select pg_sleep(5)`));
+        return { row: settings.rows[0], slow };
+      }),
+    );
+    expect(seen.row).toEqual({
+      timeout: "1500ms",
+      app: "brick-db-test",
+      activity: "brick-db-test",
+    });
+    expect(messagesOf(seen.slow)).toContain("statement timeout");
+  });
+
+  it("takes an infinite `statementTimeout` as no timeout", async () => {
+    for (const statementTimeout of [Duration.infinity, "Infinity"] as const) {
+      const database = defineDatabase({
+        postgres: url!,
+        tables: {},
+        statementTimeout,
+        max: 1,
+      });
+      const timeout = await using(database, (db) =>
+        Effect.map(
+          db.execute(
+            sql`select current_setting('statement_timeout') as timeout`,
+          ),
+          (result: any) => result.rows[0].timeout,
+        ),
+      );
+      expect(timeout).toBe("0");
+    }
+  });
+
+  it("takes a positive `statementTimeout` below a millisecond as one millisecond, not as none", async () => {
+    const database = defineDatabase({
+      postgres: url!,
+      tables: {},
+      statementTimeout: "400 micros",
+      max: 1,
+    });
+    const timeout = await using(database, (db) =>
+      Effect.map(
+        db.execute(sql`select current_setting('statement_timeout') as timeout`),
+        (result: any) => result.rows[0].timeout,
+      ),
+    );
+    expect(timeout).toBe("1ms");
+  });
+
+  it("replaces a connection older than `maxLifetime`", async () => {
+    const database = defineDatabase({
+      postgres: url!,
+      tables: {},
+      max: 1,
+      maxLifetime: "1 second",
+    });
+    const pids = await using(database, (db) =>
+      Effect.gen(function* () {
+        const pid = () =>
+          Effect.map(
+            db.execute(sql`select pg_backend_pid() as pid`),
+            (result: any) => result.rows[0].pid as number,
+          );
+        const first = yield* pid();
+        yield* Effect.sleep("2500 millis");
+        return [first, yield* pid()];
+      }),
+    );
+    expect(pids[1]).not.toBe(pids[0]);
   });
 
   it("takes `ssl`: `false` connects, and `true` fails with a typed error when the server's certificate cannot be trusted", async () => {
@@ -415,6 +503,338 @@ suite("migrateDatabase on Postgres", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+suite("migrateDatabase on Postgres, without breakpoints", () => {
+  /** Writes one migration per entry into a folder, and runs `use` on a database that migrates it. */
+  async function migrating(
+    name: string,
+    files: Record<string, string>,
+    use: (
+      db: any,
+      migrate: () => Effect.Effect<void, unknown, any>,
+    ) => Effect.Effect<any, any, any>,
+  ) {
+    const dir = mkdtempSync(join(tmpdir(), "brick-migrations-"));
+    try {
+      for (const [tag, text] of Object.entries(files)) {
+        mkdirSync(join(dir, tag), { recursive: true });
+        writeFileSync(join(dir, tag, "migration.sql"), text);
+      }
+      cleanupAfterAll(
+        `drop table if exists "${name}", "${name}_b" cascade`,
+        `drop function if exists "${name}_f"()`,
+        `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
+      );
+      const database = defineDatabase({ postgres: url!, tables: {} });
+      return await using(database, (db) =>
+        use(db, () => migrateDatabase(database, dir)),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("runs a hand-written migration of several statements, and records the file's hash", async () => {
+    const name = `multi_${suffixOf()}`;
+    const text = `-- a baseline
+CREATE TABLE "${name}" ("id" text PRIMARY KEY, "note" text DEFAULT 'a;b');
+CREATE TABLE "${name}_b" ("id" text PRIMARY KEY);
+CREATE FUNCTION "${name}_f"() RETURNS int LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN 7; END $$;
+INSERT INTO "${name}" ("id") VALUES ('x');
+`;
+    await migrating(name, { [`20260101000000_${name}`]: text }, (db, migrate) =>
+      Effect.gen(function* () {
+        yield* migrate();
+        const seen = yield* db.execute(
+          sql.raw(
+            `select (select count(*) from "${name}_b")::int as b, (select "note" from "${name}") as note, "${name}_f"() as f,
+                (select hash from drizzle."__drizzle_migrations" where name like '%${name}') as hash`,
+          ),
+        );
+        expect(seen.rows[0]).toEqual({
+          b: 0,
+          note: "a;b",
+          f: 7,
+          hash: createHash("sha256").update(text).digest("hex"),
+        });
+      }),
+    );
+  });
+
+  it("keeps a migration atomic, and runs a statement that holds the wrapper's own words", async () => {
+    const name = `atomic_${suffixOf()}`;
+    const failed = await migrating(
+      name,
+      {
+        [`20260101000000_${name}`]: `CREATE TABLE "${name}" ("id" text);
+INSERT INTO "${name}" VALUES ('$brick_migration$');
+INSERT INTO "${name}_missing" VALUES ('x');`,
+      },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          const exit = yield* Effect.exit(migrate());
+          const table = yield* db.execute(
+            sql.raw(`select to_regclass('"${name}"') as t`),
+          );
+          return { failed: Exit.isFailure(exit), table: table.rows[0].t };
+        }),
+    );
+    expect(failed).toEqual({ failed: true, table: null });
+    const text = `CREATE TABLE "${name}" ("id" text);
+INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
+    const rows = await migrating(
+      name,
+      { [`20260101000000_${name}`]: text },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          yield* migrate();
+          return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
+        }),
+    );
+    expect(rows).toEqual([
+      { id: "$brick_migration$ and $brick_migration_do$" },
+    ]);
+  });
+
+  it("runs a single statement whose only `;` ends it, or sits in a comment, as it is written", async () => {
+    // `EXECUTE` cannot run SELECT ... INTO, so none of these may be wrapped.
+    const name = `into_${suffixOf()}`;
+    for (const text of [
+      `select 'one'::text as v into "${name}"; -- copy;`,
+      `select 'one'::text as v into "${name}" /* a; b */;\n-- done`,
+      `select replace($é$one;x$é$, ';x', '') as v into "${name}";`,
+    ]) {
+      const rows = await migrating(
+        name,
+        { [`20260101000000_${name}`]: text },
+        (db, migrate) =>
+          Effect.gen(function* () {
+            yield* migrate();
+            const rows = (yield* db.execute(sql.raw(`select * from "${name}"`)))
+              .rows;
+            yield* db.execute(sql.raw(`drop table "${name}"`));
+            yield* db.execute(
+              sql.raw(
+                `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
+              ),
+            );
+            return rows;
+          }),
+      );
+      expect(rows).toEqual([{ v: "one" }]);
+    }
+  });
+
+  it("reads a `$` inside a name as part of the name, not as a dollar quote", async () => {
+    for (const end of ["", "é"]) {
+      const name = `dollar_${suffixOf()}`;
+      const rows = await migrating(
+        name,
+        {
+          [`20260101000000_${name}`]: `create table ${name}${end}$x$(v text); create table "${name}"(v text); insert into "${name}" select 'b$x$';`,
+        },
+        (db, migrate) =>
+          Effect.gen(function* () {
+            yield* migrate();
+            return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
+          }),
+      );
+      expect(rows).toEqual([{ v: "b$x$" }]);
+    }
+  });
+
+  it("fails a file of several statements that holds SELECT ... INTO with a message that names CREATE TABLE ... AS, and runs it split at a breakpoint", async () => {
+    const name = `into_${suffixOf()}`;
+    const failed = await migrating(
+      name,
+      {
+        [`20260101000000_${name}`]: `create table "${name}_b"(v text); insert into "${name}_b" values ('si'); select v into "${name}" from "${name}_b";`,
+      },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(migrate());
+          const table = yield* db.execute(
+            sql.raw(`select to_regclass('"${name}_b"') as t`),
+          );
+          return { message: messagesOf(error), table: table.rows[0].t };
+        }),
+    );
+    expect(failed.message).toContain("CREATE TABLE ... AS");
+    expect(failed.message).toContain("statement-breakpoint");
+    expect(failed.table).toBeNull();
+    const rows = await migrating(
+      name,
+      {
+        [`20260101000000_${name}`]: `create table "${name}_b"(v text); insert into "${name}_b" values ('si');\n--> statement-breakpoint\nselect v into "${name}" from "${name}_b";`,
+      },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          yield* migrate();
+          return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
+        }),
+    );
+    expect(rows).toEqual([{ v: "si" }]);
+  });
+
+  it("migrates without the app's `statementTimeout`, and keeps it for the app after", async () => {
+    const name = `slow_${suffixOf()}`;
+    const dir = mkdtempSync(join(tmpdir(), "brick-migrations-"));
+    try {
+      mkdirSync(join(dir, `20260101000000_${name}`));
+      writeFileSync(
+        join(dir, `20260101000000_${name}`, "migration.sql"),
+        `select pg_sleep(2);\ncreate table "${name}"(id text);`,
+      );
+      cleanupAfterAll(
+        `drop table if exists "${name}"`,
+        `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
+      );
+      const database = defineDatabase({
+        postgres: url!,
+        tables: {},
+        statementTimeout: "1 second",
+        max: 1,
+      });
+      const timeout = await using(database, (db) =>
+        Effect.gen(function* () {
+          yield* migrateDatabase(database, dir);
+          const seen = yield* db.execute(
+            sql`select current_setting('statement_timeout') as timeout`,
+          );
+          return seen.rows[0].timeout;
+        }),
+      );
+      expect(timeout).toBe("1s");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+suite("timestamps and raw results on Postgres", () => {
+  const name = `stamps_${suffixOf()}`;
+  const stamps = pgTable(name, {
+    id: serial("id").primaryKey(),
+    at: timestamptzText("at", { precision: 6 }),
+    drizzleAt: timestamp("drizzle_at", { mode: "string", withTimezone: true }),
+  });
+  cleanupAfterAll(`drop table if exists "${name}"`);
+  const database = defineDatabase({ postgres: url!, tables: { stamps } });
+
+  it("reads `timestamptzText` as text in UTC, and writes the offset and digits it is given", async () => {
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        yield* syncSchema(database);
+        const column = yield* db.execute(
+          sql.raw(
+            `select format_type(atttypid, atttypmod) as type from pg_attribute where attrelid = '"${name}"'::regclass and attname = 'at'`,
+          ),
+        );
+        expect(column.rows[0].type).toBe("timestamp(6) with time zone");
+        const [inserted] = yield* db
+          .insert(stamps)
+          .values({ at: "2026-12-01 15:41:12.123456+05:30" })
+          .returning();
+        expect(inserted.at).toBe("2026-12-01 10:11:12.123+00");
+        yield* db.insert(stamps).values({ at: null });
+        yield* db.insert(stamps).values({ at: "2026-12-01 10:11:13+00" });
+        const read = yield* db
+          .select({ at: stamps.at })
+          .from(stamps)
+          .where(sql`${stamps.at} > '2026-12-01 10:11:12.5+00'`);
+        expect(read).toEqual([{ at: "2026-12-01 10:11:13+00" }]);
+        const all = yield* db
+          .select({ at: stamps.at })
+          .from(stamps)
+          .orderBy(stamps.id);
+        expect(all.map((row: any) => row.at)).toEqual([
+          "2026-12-01 10:11:12.123+00",
+          null,
+          "2026-12-01 10:11:13+00",
+        ]);
+        // The server kept every digit and the offset's instant.
+        const stored = yield* db.execute(
+          sql.raw(
+            `select "at"::timestamp at time zone 'UTC' = "at" as same, extract(microseconds from "at") as micros from "${name}" where id = ${inserted.id}`,
+          ),
+        );
+        expect(stored.rows[0].micros).toBe("12123456");
+      }),
+    );
+  });
+
+  it("fails to read an `infinity` timestamp, with a message that says so, rather than returning garbage", async () => {
+    const exit = await using(database, (db) =>
+      Effect.exit(
+        Effect.gen(function* () {
+          yield* db.execute(
+            sql.raw(`insert into "${name}" (at) values ('infinity')`),
+          );
+          return yield* db
+            .select({ at: stamps.at })
+            .from(stamps)
+            .where(sql`${stamps.at} = 'infinity'`);
+        }),
+      ),
+    );
+    await using(database, (db) =>
+      db.execute(sql.raw(`delete from "${name}" where at = 'infinity'`)),
+    );
+    expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "").toContain(
+      "timestamptzText cannot read infinity or -infinity",
+    );
+  });
+
+  it("dies on a `timestamptz` in `string` mode, which `timestamptzText` replaces", async () => {
+    const exit = await using(database, (db) =>
+      Effect.exit(
+        Effect.gen(function* () {
+          yield* db.execute(
+            sql.raw(
+              `insert into "${name}" (drizzle_at) values ('2026-12-01 10:11:12+00')`,
+            ),
+          );
+          return yield* db
+            .select({ at: stamps.drizzleAt })
+            .from(stamps)
+            .where(sql`${stamps.drizzleAt} is not null`);
+        }),
+      ),
+    );
+    // A defect, not a failure: `catchTag` cannot reach it.
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(false);
+    expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "").toContain(
+      'Column type "timestamp with time zone" is not supported with the @effect/sql-pg driver',
+    );
+  });
+
+  it("returns a result object from `execute`, and `Date`s and `bigint`s where postgres-js gives text", async () => {
+    const result = await using(database, (db) =>
+      db.execute(
+        sql.raw(
+          `select count(*) as c, count(*)::int as ci, sum(id) as s, avg(id) as av, now() as n, '2026-12-01 10:11:12.123456'::timestamp as ts, '2026-12-01'::date as d from "${name}"`,
+        ),
+      ),
+    );
+    expect(Array.isArray(result)).toBe(false);
+    expect(Object.keys(result)).toEqual([
+      "command",
+      "rowCount",
+      "oid",
+      "rows",
+      "fields",
+    ]);
+    const [row] = result.rows;
+    expect(typeof row.c).toBe("bigint");
+    expect(typeof row.s).toBe("bigint");
+    expect(typeof row.ci).toBe("number");
+    expect(typeof row.av).toBe("string");
+    expect(row.n).toBeInstanceOf(Date);
+    expect(row.ts).toEqual(new Date("2026-12-01T10:11:12.123Z"));
+    expect(row.d).toBe("2026-12-01");
   });
 });
 

@@ -103,6 +103,7 @@
     "stagesOf": "Effect-only (add to core only if core needs it)",
     "storageKey": "Effect-only (add to core only if core needs it)",
     "telemetryLayer": "Effect-only (add to core only if core needs it)",
+    "timestamptzText": "Effect driver limit: drizzle's timestamptz string mode throws there; on postgres.js use timestamp(name, { mode: \"string\", withTimezone: true })",
     "toErrorResponse": "Effect-only (add to core only if core needs it)",
     "toWireError": "Effect-only (add to core only if core needs it)",
     "traceScheduleRun": "Effect-only (add to core only if core needs it)",
