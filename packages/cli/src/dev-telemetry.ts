@@ -15,7 +15,7 @@ import {
   type Span,
   type SpanProcessor,
 } from "@opentelemetry/sdk-trace";
-import { GLOBAL_SYMBOL } from "@brickkit/core";
+import { GLOBAL_SYMBOL } from "./protocol";
 import { Effect } from "effect";
 import type {
   SerializedError,

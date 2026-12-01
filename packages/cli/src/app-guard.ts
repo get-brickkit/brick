@@ -1,10 +1,6 @@
-import {
-  getGlobalRegistry,
-  isBrickApp as isClassicApp,
-  type ArchitectureSchema,
-  type BrickApp,
-} from "@brickkit/core";
+import type { ArchitectureSchema, BrickApp } from "@brickkit/core";
 import type { ClientContractSource } from "./client-contract";
+import { loadCore } from "./core";
 
 // The app an entry exports is one of two kinds: `@brickkit/core`'s, or the
 // Effect one from `@brickkit/effect`. The CLI holds no copy of the second, so it
@@ -31,6 +27,21 @@ export function isEffectApp(app: unknown): app is BrickApp & EffectApp {
     typeof listen === "function" &&
     typeof architecture === "function" &&
     typeof clientContract === "function" &&
+    !!definition &&
+    typeof definition === "object" &&
+    Array.isArray(definition.services) &&
+    typeof definition.prefix === "string"
+  );
+}
+
+/** Whether a value is an app made by `brick()` of `@brickkit/core`: core's own check, which loading core would cost an Effect app. */
+function isClassicApp(app: unknown): app is BrickApp {
+  if (!app || typeof app !== "object") return false;
+  const { endpoint, fetch, listen, definition } = app as Partial<BrickApp>;
+  return (
+    typeof endpoint === "function" &&
+    typeof fetch === "function" &&
+    typeof listen === "function" &&
     !!definition &&
     typeof definition === "object" &&
     Array.isArray(definition.services) &&
@@ -65,5 +76,5 @@ export function requireBrickApp(app: unknown): BrickApp {
 export function architectureOf(app: BrickApp): ArchitectureSchema {
   return isEffectApp(app)
     ? app.architecture()
-    : getGlobalRegistry().exportArchitecture(app.definition);
+    : loadCore().getGlobalRegistry().exportArchitecture(app.definition);
 }

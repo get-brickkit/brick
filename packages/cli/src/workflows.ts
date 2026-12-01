@@ -3,12 +3,9 @@ import { cp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  resolveWorkflowPaths,
-  WORKFLOW_BUNDLE,
-  type BrickApp,
-} from "@brickkit/core";
+import type { BrickApp } from "@brickkit/core";
 import { ConfigError } from "./config";
+import { resolveWorkflowPaths, WORKFLOW_BUNDLE } from "./protocol";
 
 interface Builders {
   StandaloneBuilder: new (config: Record<string, unknown>) => {

@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { brick } from "@brickkit/core";
+import { loadCore } from "./core";
 import { importEntry } from "./app-entry";
 import { isBrickApp } from "./app-guard";
 import { writeAppContract } from "./client-contract-file";
@@ -41,7 +41,7 @@ export const devApplication = (options: DevApplicationOptions) =>
     }
     const app = isBrickApp(exported)
       ? exported
-      : brick({ prefix: options.prefix });
+      : loadCore().brick({ prefix: options.prefix });
     yield* attempt(() => buildAppWorkflows(app, { reuse: true }));
     yield* serve(app, { port: options.port, dashboard: false });
     printBanner(app, { label: "Development", port: options.port });

@@ -1,17 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  defineDatabase,
-  drizzleSchema,
-  getTableColumns,
-  getTableName,
-  migrateDatabase,
-  sql,
-  type BrickApp,
-  type DatabaseHandle,
-  type Table,
-} from "@brickkit/core";
+import type { BrickApp, DatabaseHandle, Table } from "@brickkit/core";
 import { isEffectApp } from "./app-guard";
+import { loadCore } from "./core";
 
 /** A database the app's services use, with every table Brick knows on it. */
 export interface AppDatabase {
@@ -32,6 +23,7 @@ const isTable = (value: unknown): value is Table =>
  * writes. Name it as 0.31 would: `<table>_<column>_unique`.
  */
 function nameUniqueColumns(table: Table): void {
+  const { getTableColumns, getTableName } = loadCore();
   for (const column of Object.values(getTableColumns(table)) as {
     name: string;
     isUnique?: boolean;
@@ -70,7 +62,9 @@ function openEffectDatabase(database: EffectDatabase): DatabaseHandle<unknown> {
       ([key, value]) => value !== undefined && !effectOnlyOptions.has(key),
     ),
   );
-  return (defineDatabase as (options: object) => DatabaseHandle<unknown>)({
+  return (
+    loadCore().defineDatabase as (options: object) => DatabaseHandle<unknown>
+  )({
     name: database.name,
     ...defined,
     ...(engine === "postgres"
@@ -182,7 +176,7 @@ export async function runDbCommand(
           file ? `${label}: wrote ${file}` : `${label}: no schema changes`,
         );
       } else if (command === "migrate") {
-        await migrateDatabase(entry.database, folder);
+        await loadCore().migrateDatabase(entry.database, folder);
         console.log(`${label}: migrations in ${folder} applied`);
       } else {
         const applied = await push(entry, options.force ?? false);
@@ -223,6 +217,7 @@ async function generate(
   folder: string,
   name = "migration",
 ): Promise<string | undefined> {
+  const { drizzleSchema } = loadCore();
   const { generateDrizzleJson, generateMigration, ...sqlite } = await kit();
   const postgres = entry.database.engine === "postgres";
   const meta = join(folder, "meta");
@@ -288,6 +283,7 @@ async function generate(
  * the tables Brick knows. Returns how many statements ran.
  */
 async function push(entry: AppDatabase, force: boolean): Promise<number> {
+  const { drizzleSchema, getTableName, sql } = loadCore();
   const { pushSchema, pushSQLiteSchema } = await kit();
   const db = entry.database.getDb() as any;
   const names = new Set(entry.tables.map((table) => getTableName(table)));

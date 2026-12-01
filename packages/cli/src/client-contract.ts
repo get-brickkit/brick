@@ -1,18 +1,12 @@
 import { createHash } from "node:crypto";
-import {
-  actionOwners,
-  getActionRoute,
-  getPluginActionRoute,
-  isWebhook,
-  serializeSocketSchema,
-  type Service,
-} from "@brickkit/core";
+import type { Service } from "@brickkit/core";
 import type {
   BrickClientAction,
   BrickClientSocket,
 } from "@brickkit/core/client";
 import type { BrickApp } from "@brickkit/core";
 import { isEffectApp } from "./app-guard";
+import { loadCore } from "./core";
 import { jsonToSocketSchema } from "./effect-schema";
 
 interface ContractAction {
@@ -58,6 +52,13 @@ export interface ClientContractSource {
 
 /** The contract of a core app: the services' actions and sockets, as their TypeBox schemas hold them. */
 function classicSource(app: BrickApp): ContractSource {
+  const {
+    actionOwners,
+    getActionRoute,
+    getPluginActionRoute,
+    isWebhook,
+    serializeSocketSchema,
+  } = loadCore();
   const { services, prefix } = app.definition;
   return {
     services: services.map((service: Service<any, any>) => ({
