@@ -540,9 +540,13 @@ export function workflowEngine(
 
     /** Extends the leases this process holds. A run it no longer holds was taken by another process, which found its lease run out: stop running it here. */
     const renew = Effect.gen(function* () {
+      // Only runs that were here before the renewal: one started meanwhile is not in `kept`, and is not lost.
+      const before = [...executions.keys()];
       const kept = yield* store.renew(owner, Date.now() + leaseMs);
-      for (const [executionId, state] of executions) {
+      for (const executionId of before) {
+        const state = executions.get(executionId);
         if (
+          !state ||
           state.finished ||
           kept.has(executionKey(state.instance.workflow._tag, executionId))
         )

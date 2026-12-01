@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Exit, Layer, ManagedRuntime, Option, Schema } from "effect";
 import {
   Activity,
@@ -517,6 +517,31 @@ export function workflowEngineSuite(
       ).toEqual(Option.some("got approved"));
       await a.dispose();
       await b.dispose();
+    });
+
+    it("does not take a run from this process when it starts while the leases are renewed", async () => {
+      const order = make();
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      // Leases of 30 ms are renewed every 10: a renewal runs between most starts.
+      const runtime = process_(
+        { leaseMs: 30, retention: false },
+        order.toLayer((() =>
+          Activity.make({ name: "wait", execute: Effect.never })) as any),
+      );
+      await runtime.runPromise(
+        Effect.forEach(
+          Array.from({ length: 300 }, (_, i) => i),
+          (i) => order.execute({ id: `s${i}` }, { discard: true }),
+          { concurrency: 8 },
+        ),
+      );
+      await Bun.sleep(100);
+      const taken = warn.mock.calls.filter(([message]) =>
+        String(message).includes("taken by another process"),
+      );
+      warn.mockRestore();
+      await runtime.dispose();
+      expect(taken).toHaveLength(0);
     });
 
     it("upgrades a table an older version made: adds the columns, fills them in, and replays what was running", async () => {
