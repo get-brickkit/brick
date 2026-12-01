@@ -197,6 +197,13 @@ export function claimedSegments(
         owner: `socket "${socket.schema.name}"`,
       })),
     ...service
+      .listRawSockets()
+      .filter((socket) => socket.schema.path === undefined)
+      .map((socket) => ({
+        segment: kebabCase(socket.schema.name),
+        owner: `raw socket "${socket.schema.name}"`,
+      })),
+    ...service
       .listActions()
       .filter((action) => {
         const meta = actionMeta(action);

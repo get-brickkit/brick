@@ -4,6 +4,7 @@ import {
   context,
   isSpanContextValid,
   propagation,
+  ROOT_CONTEXT,
   SpanKind,
   SpanStatusCode,
   trace,
@@ -185,6 +186,58 @@ export function traceHttpRequest<T>(
         });
       },
     );
+}
+
+/** One socket connection's span: from upgrade to close, active in each callback through `run`. */
+export interface SocketSpan {
+  run<T>(fn: () => T): T;
+  /** Links a trace that only arrives in a frame; a started span cannot be re-parented. */
+  link(traceparent: string): void;
+  fail(error: unknown): void;
+  end(attributes: Attributes): void;
+}
+
+/**
+ * Start `name` as a server span for a WebSocket upgrade, continuing the
+ * caller's trace when a W3C `traceparent` arrives. It stays open until `end`.
+ */
+export function startSocketSpan(
+  name: string,
+  request: Request,
+  attributes: Attributes,
+): SocketSpan {
+  const parent = propagation.extract(
+    context.active(),
+    Object.fromEntries(request.headers),
+  );
+  const span = trace.getTracer(INSTRUMENTATION_SCOPE).startSpan(
+    name,
+    {
+      kind: SpanKind.SERVER,
+      attributes: {
+        [ATTR.httpMethod]: "GET",
+        [ATTR.urlPath]: new URL(request.url).pathname,
+        ...attributes,
+      },
+    },
+    parent,
+  );
+  const active = trace.setSpan(parent, span);
+  return {
+    run: (fn) => context.with(active, fn),
+    link(traceparent) {
+      const linked = trace.getSpanContext(
+        propagation.extract(ROOT_CONTEXT, { traceparent }),
+      );
+      if (linked && isSpanContextValid(linked))
+        span.addLink({ context: linked });
+    },
+    fail: (error) => recordThrown(span, error),
+    end(final) {
+      span.setAttributes(final);
+      span.end();
+    },
+  };
 }
 
 /**

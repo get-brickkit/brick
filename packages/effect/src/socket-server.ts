@@ -4,6 +4,7 @@ import { createLogger } from "./context";
 import { publicOrigin } from "./cors";
 import { BrickError, STANDARD_ERRORS, toWireError } from "./errors";
 import type { AnyService } from "./service";
+import type { RawSocketMount } from "./raw-socket";
 import { SocketDenied, localBroker, socketPath } from "./socket";
 import {
   SOCKET_BUFFER_BYTES,
@@ -60,8 +61,13 @@ interface Connection {
   joining: Map<string, (SocketBrokerMessage & { type: "emit" })[]>;
 }
 
+/** What Bun keeps with a connection. `mounted` is the route that owns it, a Brick socket or a raw one. */
 interface SocketData {
-  mounted: MountedSocket;
+  mounted: {
+    open(ws: any): void | Promise<void>;
+    message(ws: any, value: string | Buffer): void;
+    close(ws: any, code: number, reason: string): Promise<void>;
+  };
   session: SocketSession;
   connection?: Connection;
 }
@@ -114,7 +120,7 @@ export interface SocketMount {
   /** Upgrades the request, or answers why it can't be. Resolves to `undefined` once upgraded, as `Bun.serve` requires. */
   upgrade(
     request: Request,
-    server: Bun.Server<SocketData>,
+    server: Bun.Server<any>,
   ): Promise<Response | undefined>;
   readonly websocket: Bun.WebSocketHandler<SocketData>;
   dispose(): Promise<void>;
@@ -125,6 +131,9 @@ export interface SocketMount {
  * broker with them, and builds the `Bun.serve` handlers that speak the
  * `brick.v1` protocol.
  *
+ * `raw` brings the raw routes in: they share the route checks, the `websocket`
+ * config and the close tracking, and are upgraded by the same `fetch`.
+ *
  * @throws When two sockets share a route, a socket shares one with an action,
  * or a socket has replay and the broker has no history.
  */
@@ -134,6 +143,7 @@ export function mountSockets(options: {
   routes: readonly { method: string; path: string }[];
   run: SocketRunner;
   sockets?: SocketsOptions | undefined;
+  raw?: RawSocketMount | undefined;
 }): SocketMount | undefined {
   const { services, prefix, routes, run } = options;
   const { broker = localBroker(), secret } = options.sockets ?? {};
@@ -145,9 +155,14 @@ export function mountSockets(options: {
       definition,
     })),
   );
-  if (!sockets.length && !options.sockets) return undefined;
+  const { raw } = options;
+  if (!sockets.length && !raw?.paths.length && !options.sockets)
+    return undefined;
   const taken = new Set<string>();
-  for (const { path } of sockets) {
+  for (const path of [
+    ...sockets.map((socket) => socket.path),
+    ...(raw?.paths ?? []),
+  ]) {
     if (taken.has(path))
       throw new Error(`Brick: duplicate socket route '${path}'`);
     taken.add(path);
@@ -192,13 +207,18 @@ export function mountSockets(options: {
       ? byPath.get(new URL(request.url).pathname)
       : undefined;
   return {
-    matches: (request) => find(request) !== undefined,
+    matches: (request) =>
+      find(request) !== undefined || raw?.matches(request) === true,
     async upgrade(request, bun) {
       server = bun;
-      return find(request)!.upgrade(request, bun);
+      const brickSocket = find(request);
+      return brickSocket
+        ? brickSocket.upgrade(request, bun)
+        : raw!.upgrade(request, bun);
     },
     websocket: {
-      maxPayloadLength: SOCKET_MAX_BYTES,
+      // Bun has one limit for the server; each route enforces its own.
+      maxPayloadLength: Math.max(SOCKET_MAX_BYTES, raw?.maxPayloadBytes ?? 0),
       backpressureLimit: SOCKET_BUFFER_BYTES,
       closeOnBackpressureLimit: true,
       open: (ws) => ws.data.mounted.open(ws),
@@ -212,6 +232,7 @@ export function mountSockets(options: {
     async dispose() {
       // The `close` hooks of connections the server just dropped finish before the runtime goes.
       await Promise.all(closing);
+      raw?.dispose();
       for (const { definition } of sockets) definition.brokers.delete(broker);
       await broker.close?.();
     },

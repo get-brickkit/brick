@@ -147,3 +147,33 @@ describe("telemetry over OTLP", () => {
     expect(sink.spans()).toEqual([]);
   });
 });
+
+describe("raw socket spans over OTLP", () => {
+  it("exports the connection span", async () => {
+    const sink = collector();
+    const calls = defineService("calls");
+    calls.rawSocket({
+      name: "media",
+      message: ({ data, socket }) => socket.send(String(data)),
+    });
+    const instance = brick({
+      services: [calls],
+      requestLogging: false,
+      telemetry: {
+        otlp: {
+          url: sink.url,
+          resource: { serviceName: "calls-api" },
+          exportInterval: "50 millis",
+        },
+      },
+    });
+    stops.push(() => instance.stop(true));
+    const port = instance.listen(0).port;
+    const ws = new WebSocket(`ws://localhost:${port}/api/calls/media`);
+    await new Promise((resolve) => ws.addEventListener("open", resolve));
+    ws.close();
+    await waitFor(() =>
+      sink.spans().some((span) => span.name === "socket calls.media"),
+    );
+  });
+});

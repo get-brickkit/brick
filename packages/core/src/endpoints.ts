@@ -12,6 +12,7 @@ import { createLogger } from "./logger";
 import { requestIds } from "./context";
 import { ActionExecutionError, ValidationError } from "./types";
 import type { BrickSocketSchema } from "./socket-types";
+import type { RawSocketStats } from "./raw-socket";
 import type { InstalledPlugin } from "./plugin-types";
 
 export type EndpointMethod = HttpMethod;
@@ -195,6 +196,16 @@ export type BrickApp = Elysia<any, any, any, any, any, any, any> & {
    * the plugins. `closeActiveConnections` is passed to `stop()`.
    */
   shutdown(closeActiveConnections?: boolean): Promise<void>;
+  /**
+   * Stop accepting raw socket upgrades (503) and wait until the open ones close,
+   * then close what is left with 1001. Other routes keep serving. Resolves at
+   * once without raw sockets. Shared: later calls return the first one's
+   * promise. `stop()` and `shutdown()` call it unless `closeActiveConnections`
+   * is true. `timeoutMs` defaults to `drainTimeoutMs`.
+   */
+  drain(timeoutMs?: number): Promise<void>;
+  /** The raw socket routes of this app: connections open now and whether it is draining. */
+  rawSockets(): RawSocketStats;
   /**
    * The events of this app, when `events` is set: start and stop delivery, drain
    * what is due, and see or retry what is parked. `brick dev` and `brick start`

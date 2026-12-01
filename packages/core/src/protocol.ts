@@ -79,6 +79,8 @@ export const isControlEvent = (event: string) => event.startsWith("$");
 
 export const SOCKET_CLOSE = {
   normal: 1000,
+  /** The server is draining: a raw socket still open at the drain deadline. */
+  goingAway: 1001,
   unsupportedData: 1003,
   abnormal: 1006,
   invalidPayload: 1007,

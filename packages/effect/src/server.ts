@@ -88,6 +88,7 @@ import {
 } from "./events/hub";
 import type { EventsOptions } from "./events/types";
 import { mountSockets, type SocketsOptions } from "./socket-server";
+import { mountRawSockets, type RawSocketStats } from "./raw-socket";
 import { workflowWorld, type WorkflowWorld } from "./workflow-world";
 import { WorkflowState } from "./workflows";
 import { socketPath } from "./socket";
@@ -157,6 +158,13 @@ export interface BrickOptions {
   /** Where the services' sockets deliver: a broker to reach other processes, and the secret that signs replay sequences. `listen` serves the sockets. */
   sockets?: SocketsOptions;
   /**
+   * How long `app.drain()` waits for open raw sockets to close, before it
+   * closes them with 1001 (default 30 000). `stop()` and `shutdown()` drain
+   * first. Brick `brick.v1` sockets are not drained: they close when the
+   * server stops.
+   */
+  drainTimeoutMs?: number;
+  /**
    * The key-value storage of the app, from `defineStorage`: where `rateLimit`
    * and webhook replay count, for the services that have no `storage` of their own.
    * The app closes it when it stops.
@@ -207,16 +215,30 @@ export interface BrickApp {
   listen(port: number): ListeningServer;
   /** Start the plugins, in install order, once. A failed start stops those before it and rejects. */
   start(): Promise<void>;
-  /** Stop the server, then the plugins in reverse order, then release the layer and the databases. */
-  stop(): Promise<void>;
+  /**
+   * Drain, then stop the server, then the plugins in reverse order, then
+   * release the layer and the databases. `force` skips the drain and closes
+   * every connection at once.
+   */
+  stop(force?: boolean): Promise<void>;
+  /**
+   * Stop accepting raw socket upgrades (503) and wait until the open ones close,
+   * then close what is left with 1001. Other routes keep serving. Resolves at
+   * once without raw sockets. Shared: later calls return the first one's
+   * promise. `stop()` and `shutdown()` call it unless `force` is true.
+   * `timeoutMs` defaults to `drainTimeoutMs`.
+   */
+  drain(timeoutMs?: number): Promise<void>;
+  /** The raw socket routes of this app: connections open now and whether it is draining. */
+  rawSockets(): RawSocketStats;
   /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option. */
   readonly events: AppEvents | undefined;
   /** The server `listen` or `serve` opened, until the app stops. */
   readonly server: ListeningServer | undefined;
   /** Start serving on `port`: what `brick start` and the CLI's workers call. */
   serve(options: { port: number }): Promise<BrickApp>;
-  /** Stop for good: what the CLI calls at SIGINT and SIGTERM. */
-  shutdown(): Promise<void>;
+  /** Stop for good: what the CLI calls at SIGINT and SIGTERM. `force` is passed to `stop()`. */
+  shutdown(force?: boolean): Promise<void>;
   /** The OpenAPI document `/openapi.json` serves (also when `docs` is false). */
   openApiDocument(): Record<string, any>;
   /** The OpenAPI documents the dashboard's APIs view shows: the app's own, when `docs` is on, and `reference.documents`. */
@@ -1048,14 +1070,23 @@ export function brick(options: BrickOptions = {}): BrickApp {
       headers,
     });
   };
+  // The layer is the app's only source of services, as for actions.
+  const run = (effect: Effect.Effect<any, any, any>) =>
+    runtime.runPromiseExit(effect as Effect.Effect<any, any, never>);
+  const raw = mountRawSockets({
+    services,
+    prefix,
+    run,
+    telemetry,
+    drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
+  });
   const sockets = mountSockets({
     services,
     prefix,
     routes: [...routes, ...endpointDefs],
     sockets: options.sockets,
-    // The layer is the app's only source of services, as for actions.
-    run: (effect) =>
-      runtime.runPromiseExit(effect as Effect.Effect<any, any, never>),
+    raw,
+    run,
   });
   const plugged = pluginLifecycle(plugins.lifecycles, (effect) =>
     runtime.runPromise(effect as Effect.Effect<void, unknown>),
@@ -1101,7 +1132,9 @@ export function brick(options: BrickOptions = {}): BrickApp {
       else startEvents();
       return server;
     },
-    async stop() {
+    async stop(force) {
+      // Before the server closes every connection.
+      if (force !== true) await raw.drain();
       await server?.stop(true);
       server = undefined;
       try {
@@ -1129,7 +1162,9 @@ export function brick(options: BrickOptions = {}): BrickApp {
       app.listen(port);
       return app;
     },
-    shutdown: () => app.stop(),
+    shutdown: (force) => app.stop(force),
+    drain: raw.drain,
+    rawSockets: raw.stats,
     openApiDocument,
     architecture: () => JSON.parse(architectureJson()) as ArchitectureSchema,
     clientContract: () => describeClientContract(services, routes, prefix),
@@ -1170,7 +1205,8 @@ export function brick(options: BrickOptions = {}): BrickApp {
         );
       if (
         def.method === "GET" &&
-        definition.sockets.some((socket) => socket.path === def.path)
+        (definition.sockets.some((socket) => socket.path === def.path) ||
+          raw.paths.includes(def.path))
       )
         throw new DuplicateNameError(
           `Brick: route '${def.method} ${def.path}' conflicts with a socket`,

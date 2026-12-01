@@ -6,6 +6,8 @@ export const SPAN = {
   actionPrefix: "action ",
   /** `rpc <service>.<action>` */
   rpcPrefix: "rpc ",
+  /** `socket <service>.<name>`: a raw socket connection, from upgrade to close. */
+  socketPrefix: "socket ",
   exceptionEvent: "exception",
   /** The span event a `ctx.logger` line becomes. */
   logEvent: "log",
@@ -31,6 +33,12 @@ export const ATTR = {
   scheduleAttempt: "brick.schedule.attempt",
   scheduleSlot: "brick.schedule.slot",
   scheduleOutcome: "brick.schedule.outcome",
+  /** A raw socket connection: its route name, id, frames and bytes received, and close code. */
+  socketName: "brick.socket.name",
+  socketId: "brick.socket.id",
+  socketMessages: "brick.socket.messages",
+  socketBytes: "brick.socket.bytes",
+  socketCloseCode: "brick.socket.close_code",
   traceId: "brick.trace_id",
   errorCode: "brick.error.code",
   errorMessage: "brick.error.message",
