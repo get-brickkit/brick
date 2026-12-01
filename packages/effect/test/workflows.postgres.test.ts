@@ -305,7 +305,7 @@ suite("workflow listeners on Postgres", () => {
     const outbox = outboxTable("postgres", { name: `outbox_${suffix}` });
     cleanupAfterAll(
       `drop table if exists "outbox_${suffix}"`,
-      `delete from brick_workflow_state where key like 'execution/BrickListener/fulfil_${suffix}/%'`,
+      `delete from brick_workflow_state where run_id in (select run_id from brick_workflow_state where key like 'execution/BrickListener/fulfil_${suffix}/%')`,
     );
     const calls: string[] = [];
     let crash = true;
