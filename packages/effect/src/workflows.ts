@@ -195,8 +195,16 @@ export function workflowEngine(
     const activityKey = stateKeys.activity;
     const deferredKey = (id: string, name: string) => `deferred/${id}/${name}`;
     const clockKey = (id: string, name: string) => `clock/${id}/${name}`;
-    // Durable deferreds this process has seen saved: only a new one can wake a suspended run.
-    const seenDeferreds = new Set<string>();
+    // Durable deferreds of the runs this process runs that it has seen saved, by run: only a new one can wake a suspended run. A run's go when it ends or is lost.
+    const seenDeferreds = new Map<string, Set<string>>();
+    const sawDeferred = (key: string) => {
+      const runId = runIdOf(key)!;
+      const state = executions.get(runId);
+      if (!state || state.finished) return;
+      const seen = seenDeferreds.get(runId) ?? new Set<string>();
+      seenDeferreds.set(runId, seen);
+      seen.add(key);
+    };
     const sleepKey = (id: string, name: string, attempt: number) =>
       `sleep/${id}/${name}/${attempt}`;
 
@@ -391,6 +399,7 @@ export function workflowEngine(
                   Effect.suspend(() => {
                     // Before the write: the renewal must not take a run that is ending for one that was lost.
                     state.finished = true;
+                    seenDeferreds.delete(instance.executionId);
                     return finish(
                       instance.workflow._tag,
                       instance.executionId,
@@ -552,6 +561,7 @@ export function workflowEngine(
         )
           continue;
         executions.delete(executionId);
+        seenDeferreds.delete(executionId);
         console.warn(
           `[Brick] Workflow run ${executionId} was taken by another process: its lease ran out here.`,
         );
@@ -588,8 +598,8 @@ export function workflowEngine(
         .map(([executionId]) => executionId);
       for (let i = 0; i < suspended.length; i += 200)
         for (const key of yield* store.deferreds(suspended.slice(i, i + 200))) {
-          if (seenDeferreds.has(key)) continue;
-          seenDeferreds.add(key);
+          if (seenDeferreds.get(runIdOf(key)!)?.has(key)) continue;
+          sawDeferred(key);
           yield* resume(runIdOf(key)!, "automatic");
         }
     });
@@ -769,7 +779,7 @@ export function workflowEngine(
           const key = deferredKey(instance.executionId, deferred.name);
           const saved = yield* store.get(key);
           if (saved === undefined) return Option.none();
-          seenDeferreds.add(key);
+          sawDeferred(key);
           const result = yield* decodeResult(saved);
           if (result._tag !== "Complete") return Option.none();
           deferredResults.set(id, result.exit);
@@ -780,9 +790,7 @@ export function workflowEngine(
             const id = `${options.executionId}/${options.deferredName}`;
             if (deferredResults.has(id)) return Effect.void;
             deferredResults.set(id, options.exit);
-            seenDeferreds.add(
-              deferredKey(options.executionId, options.deferredName),
-            );
+            sawDeferred(deferredKey(options.executionId, options.deferredName));
             const wake = Effect.andThen(
               deferredState.deferredDone(
                 options.executionId,
