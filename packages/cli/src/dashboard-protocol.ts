@@ -465,7 +465,8 @@ export type DevTelemetryEvent =
   | { type: "architecture"; architecture: ArchitectureSnapshot }
   | { type: "api"; api: ApiSnapshot }
   | { type: "docs"; docs: DocsSnapshot | null }
-  | { type: "inspector"; inspector: boolean };
+  | { type: "inspector"; inspector: boolean }
+  | { type: "peers"; peers: PeerSyncStatus[] };
 
 export interface DevTelemetrySnapshot {
   traces: TraceSummary[];
@@ -477,6 +478,8 @@ export interface DevTelemetrySnapshot {
   docs: DocsSnapshot | null;
   /** Whether the app serves the workflow inspector the dashboard can show. */
   inspector: boolean;
+  /** The instances whose history it copies (`dashboard.peers`), and how that goes. */
+  peers?: PeerSyncStatus[];
 }
 
 /** `/api/state`, and the first event of `/api/events`: the store's snapshot and the server's own fields. */
@@ -490,8 +493,6 @@ export interface DashboardSnapshot extends DevTelemetrySnapshot {
   hiddenViews: ViewName[];
   /** The project's extension; null when it has none. */
   extension: ExtensionBuild | null;
-  /** The instances whose history it copies (`dashboard.peers`), and how that goes. */
-  peers?: PeerSyncStatus[];
 }
 
 /** The server-sent events of `/api/events`, by name, with the data each carries. */
@@ -510,6 +511,7 @@ export const TELEMETRY_EVENTS = Object.keys({
   api: true,
   docs: true,
   inspector: true,
+  peers: true,
 } satisfies Record<
   DevTelemetryEvent["type"],
   true

@@ -203,10 +203,11 @@ export function normalizeDashboard(
     );
   if (
     peerSyncMinutes !== undefined &&
-    (typeof peerSyncMinutes !== "number" || !(peerSyncMinutes > 0))
+    (typeof peerSyncMinutes !== "number" ||
+      !(peerSyncMinutes > 0 && peerSyncMinutes <= MAX_SYNC_MINUTES))
   )
     throw new Error(
-      `Brick: dashboard peerSyncMinutes must be a positive number of minutes, not ${String(peerSyncMinutes)}.`,
+      `Brick: dashboard peerSyncMinutes must be more than 0 and at most ${MAX_SYNC_MINUTES} minutes, not ${String(peerSyncMinutes)}.`,
     );
   const normalized: DashboardOptions = {
     ...(port !== undefined ? { port } : {}),
@@ -267,6 +268,9 @@ export function normalizeDashboard(
     });
   return Object.freeze(normalized);
 }
+
+/** The longest timer interval Node and Bun keep (2^31 - 1 ms), in whole minutes. */
+const MAX_SYNC_MINUTES = 35_791;
 
 const INSTANCE_NAME = /^[\w-]{1,64}$/;
 

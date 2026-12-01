@@ -42,7 +42,6 @@ import {
   type HistoryResponses,
   type HistorySync,
   type IngestPayload,
-  type PeerSyncStatus,
   type RouteName,
 } from "./dashboard-protocol";
 import {
@@ -123,8 +122,6 @@ export interface DevDashboardOptions {
   auth?: DashboardAuth;
   inspector?: boolean;
   mcp?: boolean;
-  /** The peers whose history it copies, and how that goes (`dashboard.peers`). */
-  peers?: () => PeerSyncStatus[];
   /** Whether the app answers; `/_health` reports it, for uptime monitors. */
   probe?: () => Promise<boolean>;
   store: DevTelemetryStore;
@@ -416,7 +413,6 @@ export function startDevDashboard(
       extension: extension?.active
         ? { revision: extension.revision, error: extension.error }
         : null,
-      ...(options.peers ? { peers: options.peers() } : {}),
     };
   }
 

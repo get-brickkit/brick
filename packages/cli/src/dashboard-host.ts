@@ -82,19 +82,19 @@ export const dashboardHost = (options: DashboardHostOptions) =>
       warn(
         "[Brick-TS] dashboard.peers needs request history on disk, which is unavailable here, so no peer is copied.",
       );
-    const sync =
-      peers.length > 0 && history
-        ? yield* Effect.acquireRelease(
-            Effect.sync(() =>
-              startPeerSync({
-                peers,
-                history,
-                everyMs: peerSyncMinutes * 60_000,
-              }),
-            ),
-            (sync) => Effect.sync(() => sync.stop()),
-          ).pipe(Scope.provide(own))
-        : undefined;
+    // It stops with the scope, before the history it writes to closes.
+    if (peers.length > 0 && history)
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          startPeerSync({
+            peers,
+            history,
+            everyMs: peerSyncMinutes * 60_000,
+            onChange: (status) => store.setPeers(status),
+          }),
+        ),
+        (sync) => Effect.sync(() => sync.stop()),
+      ).pipe(Scope.provide(own));
     const docs = withDocs
       ? yield* Effect.acquireRelease(
           Effect.sync(() => new DocsHost((docs) => store.setDocs(docs), warn)),
@@ -109,7 +109,6 @@ export const dashboardHost = (options: DashboardHostOptions) =>
           store,
           history,
           docs: docs && (() => docs.current),
-          ...(sync ? { peers: () => sync.status() } : {}),
         }),
       ),
       (server) => Effect.sync(() => server.stop()),

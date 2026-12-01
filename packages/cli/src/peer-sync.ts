@@ -29,6 +29,8 @@ export function startPeerSync(options: {
   peers: readonly DashboardPeer[];
   history: DevHistory;
   everyMs: number;
+  /** Told each peer's status whenever one changes. */
+  onChange?: (status: PeerSyncStatus[]) => void;
   now?: () => number;
 }): PeerSync {
   const { peers, history, everyMs } = options;
@@ -37,6 +39,8 @@ export function startPeerSync(options: {
     peers.map((peer) => [peer.name, { name: peer.name }]),
   );
   let stopped = false;
+  const status = () => [...statuses.values()];
+  const changed = () => options.onChange?.(status());
   let running: Promise<void> | undefined;
 
   async function copy(peer: DashboardPeer): Promise<void> {
@@ -73,6 +77,7 @@ export function startPeerSync(options: {
       try {
         await copy(peer);
         statuses.set(peer.name, { name: peer.name, syncedMs: now() });
+        changed();
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         statuses.set(peer.name, {
@@ -83,18 +88,20 @@ export function startPeerSync(options: {
           error: `Could not copy from ${peer.name}: ${reason}`,
           failingSinceMs: previous?.failingSinceMs ?? now(),
         });
+        changed();
       }
     }
   }
 
   // One run at a time: a slow peer delays the next, it does not overlap it.
   const run = () => (running ??= runAll().finally(() => (running = undefined)));
+  changed();
   void run();
   const timer = setInterval(() => void run(), everyMs);
   timer.unref?.();
 
   return {
-    status: () => [...statuses.values()],
+    status,
     run,
     stop() {
       stopped = true;

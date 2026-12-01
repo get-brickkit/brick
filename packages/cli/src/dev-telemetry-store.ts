@@ -8,6 +8,7 @@ import {
   type DevTelemetryEvent,
   type DevTelemetrySnapshot,
   type DocsSnapshot,
+  type PeerSyncStatus,
   type FailureSummary,
   type ReloadSummary,
   type SerializedError,
@@ -60,6 +61,7 @@ interface TraceEntry {
 export class DevTelemetryStore {
   readonly #traces = new Map<string, TraceEntry>();
   readonly #failures: FailureSummary[] = [];
+  #peers: PeerSyncStatus[] | undefined;
   readonly #reloads: ReloadSummary[] = [];
   readonly #listeners = new Set<(event: DevTelemetryEvent) => void>();
   readonly #history: { saveTrace(trace: TraceSummary): void } | undefined;
@@ -176,6 +178,12 @@ export class DevTelemetryStore {
   }
 
   /** Set what the Docs tab shows; null when the app has no documentation. */
+  /** How the copy of each peer's history goes (`dashboard.peers`). */
+  setPeers(peers: PeerSyncStatus[]): void {
+    this.#peers = peers;
+    this.#emit({ type: "peers", peers });
+  }
+
   setDocs(docs: DocsSnapshot | null): void {
     this.#docs = docs;
     this.#emit({ type: "docs", docs });
@@ -227,6 +235,7 @@ export class DevTelemetryStore {
       api: this.#api,
       docs: this.#docs,
       inspector: Boolean(this.#inspector?.workflows),
+      ...(this.#peers ? { peers: this.#peers } : {}),
     };
   }
 

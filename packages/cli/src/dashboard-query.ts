@@ -152,7 +152,12 @@ export function matches(
   if (!anyOf("method", filters.methods, row.method)) return false;
   if (!anyOf("service", filters.services, row.service)) return false;
   if (!anyOf("outcome", filters.outcomes, outcomeOf(row))) return false;
-  if (!anyOf("instance", filters.instances, row.instance)) return false;
+  // Live rows carry no instance (they are all this one's); history filters its own.
+  if (
+    row.instance !== undefined &&
+    !anyOf("instance", filters.instances, row.instance)
+  )
+    return false;
   if (
     filters.minMs !== undefined &&
     filters.minMs > 0 &&

@@ -435,7 +435,7 @@ On start, and every `peerSyncMinutes` after that, the dashboard asks each peer's
 
 Every stored range of the Requests tab then covers all instances: one list, one set of counts, exact percentiles, and an Instance filter. Export includes an `instance` column, and the `/mcp` history and log tools see every instance too. A peer whose last copy failed is named above the list, with the reason and how far its requests go.
 
-What stays this instance's own: the Live view (a peer's requests show in a stored range after the next copy), the Errors tab (it reads failures held in memory), and the Schedules and Workflows tabs. A peer needs no change: its dashboard serves the copy at `/api/history/sync`, behind its own `auth`, and a token there can only read. Each peer's name is letters, digits, `-` and `_`, different from every other instance's, and the token is at least 16 characters. A request that crossed instances, with one trace id on both, keeps this instance's copy.
+What stays this instance's own: the Live view (a peer's requests show in a stored range after the next copy), the Errors tab (it reads failures held in memory), and the Schedules and Workflows tabs. A peer needs only its own `historyDays`, since it serves the copy from its history: its dashboard answers `/api/history/sync`, behind its own `auth`, and a token there can only read. Each peer's name is letters, digits, `-` and `_`, different from every other instance's, and the token is at least 16 characters. A request that crossed instances, with one trace id on both, keeps this instance's copy.
 
 ## Port Resolution and Validation
 

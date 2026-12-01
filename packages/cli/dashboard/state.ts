@@ -105,6 +105,8 @@ export function reduce(state: DashboardState, action: Action): DashboardState {
         inspector: action.inspector,
         inspectorSeen: state.inspectorSeen || action.inspector,
       };
+    case "peers":
+      return { ...state, peers: action.peers };
     case "connection":
       return { ...state, connected: action.connected };
   }

@@ -117,6 +117,9 @@ describe("brick({ dashboard })", () => {
     expect(build({ peers: [peer], peerSyncMinutes: 0 })).toThrow(
       /peerSyncMinutes/,
     );
+    expect(build({ peers: [peer], peerSyncMinutes: Infinity })).toThrow(
+      /peerSyncMinutes/,
+    );
     expect(build({ peers: [{ ...peer, name: "a b" }] })).toThrow(/name/);
     expect(build({ peers: [{ ...peer, name: "local" }] })).toThrow(
       /another instance/,

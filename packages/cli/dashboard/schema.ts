@@ -148,6 +148,13 @@ export const ViewName = Schema.Literals(VIEW_NAMES);
 // ---------------------------------------------------------------------------
 // Live data
 
+export const PeerSyncStatus = Schema.Struct({
+  name: Schema.String,
+  syncedMs: optional(Schema.Number),
+  error: optional(Schema.String),
+  failingSinceMs: optional(Schema.Number),
+});
+
 export const DashboardSnapshot = Schema.Struct({
   traces: Schema.Array(TraceSummary),
   failures: Schema.Array(FailureSummary),
@@ -161,16 +168,7 @@ export const DashboardSnapshot = Schema.Struct({
   mode: Schema.Literals(["dev", "production"]),
   hiddenViews: Schema.Array(ViewName),
   extension: Schema.NullOr(ExtensionBuild),
-  peers: optional(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        syncedMs: optional(Schema.Number),
-        error: optional(Schema.String),
-        failingSinceMs: optional(Schema.Number),
-      }),
-    ),
-  ),
+  peers: optional(Schema.Array(PeerSyncStatus)),
 });
 
 /** The telemetry events of `/api/events`, each sent under its `type`. */
@@ -190,6 +188,10 @@ export const DevTelemetryEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("inspector"),
     inspector: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("peers"),
+    peers: Schema.Array(PeerSyncStatus),
   }),
 ]);
 

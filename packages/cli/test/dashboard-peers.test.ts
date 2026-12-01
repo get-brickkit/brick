@@ -12,7 +12,7 @@ import {
   HISTORY_SYNC_PAGE_SIZE,
   type TraceSummary,
 } from "../src/dashboard-protocol";
-import { decodeHistoryQuery } from "../src/dashboard-query";
+import { decodeHistoryQuery, matches, toRow } from "../src/dashboard-query";
 
 const token = "india-token-0123456789";
 const started = Date.now() - 60_000;
@@ -116,6 +116,39 @@ describe("a history that copies its peers'", () => {
     alone.saveTrace(trace("a", 0));
     expect(alone.traces(window()).traces[0]!.instance).toBeUndefined();
     expect(alone.facets(window()).instance).toBeUndefined();
+  });
+
+  it("keeps copied rows tagged after peers are removed, until they are pruned", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "brick-peers-"));
+    cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+    const before = (await openHistory({
+      directory,
+      days: 30,
+      instance: "us",
+    }))!;
+    before.saveTrace(trace("u1", 0));
+    before.copyTraces("india", [trace("i1", 1)], { ms: 0, id: "" });
+    before.close();
+    const after = (await openHistory({ directory, days: 30 }))!;
+    cleanup.push(() => after.close());
+    expect(
+      after.traces(window()).traces.map((row) => [row.traceId, row.instance]),
+    ).toEqual([
+      ["i1", "india"],
+      ["u1", "local"],
+    ]);
+  });
+
+  it("does not hide live rows, which carry no instance, behind the instance filter", () => {
+    expect(matches(toRow(trace("live", 0)), { instances: ["india"] })).toBe(
+      true,
+    );
+    expect(
+      matches(
+        { ...toRow(trace("copied", 0)), instance: "us" },
+        { instances: ["india"] },
+      ),
+    ).toBe(false);
   });
 
   it("passes on only its own finished requests, oldest first, after a cursor", async () => {

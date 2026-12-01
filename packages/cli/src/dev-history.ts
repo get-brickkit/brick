@@ -273,12 +273,6 @@ export class DevHistory {
     this.#database = database;
     this.days = days;
     this.#warn = warn;
-    // The name is checked to be letters, digits, `-` and `_` (`dashboard.name`).
-    this.#instanceSql =
-      instance === undefined ? undefined : `COALESCE(instance, '${instance}')`;
-    this.#columns = this.#instanceSql
-      ? `${BASE_COLUMNS}, ${this.#instanceSql} AS instance_name`
-      : BASE_COLUMNS;
     database.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
@@ -317,6 +311,20 @@ export class DevHistory {
     database.exec(
       `CREATE INDEX IF NOT EXISTS traces_finished ON traces (instance, ${FINISHED_SQL}, trace_id)`,
     );
+    // Rows copied from peers that are no longer configured stay tagged until pruned.
+    const name =
+      instance ??
+      (database
+        .prepare("SELECT 1 FROM traces WHERE instance IS NOT NULL LIMIT 1")
+        .get()
+        ? "local"
+        : undefined);
+    // The name is checked to be letters, digits, `-` and `_` (`dashboard.name`).
+    this.#instanceSql =
+      name === undefined ? undefined : `COALESCE(instance, '${name}')`;
+    this.#columns = this.#instanceSql
+      ? `${BASE_COLUMNS}, ${this.#instanceSql} AS instance_name`
+      : BASE_COLUMNS;
     this.prune();
     this.#pruneTimer = setInterval(() => this.prune(), PRUNE_MS);
     this.#pruneTimer.unref?.();

@@ -378,7 +378,7 @@ dashboard: {
 
 - **One history.** Every few minutes the dashboard copies each peer's new requests, with their spans and log lines, into its own history, tagged with the peer's name. The stored ranges of the Requests tab cover all instances, with an Instance filter, exact percentiles and one CSV export.
 - **Nothing is lost while one is down.** The copy keeps its place on disk. A peer that was unreachable, or a restart of this one, picks up where it stopped, and a failing peer is named above the list with the reason.
-- **Peers only read, with a token.** The dashboard asks a peer's own dashboard for its requests with the peer's token. A peer needs no change, and a token there can only look.
+- **Peers only read, with a token.** The dashboard asks a peer's own dashboard for its requests with the peer's token. A peer needs only `historyDays` of its own, and a token there can only look.
 - **Agents see it too.** The `/mcp` history and log tools read the copies like any other row.
 
 Limits. A peer's requests arrive with the next copy, so the Live view, the Errors tab, and Schedules and Workflows show only this instance. The copies take this instance's disk, within its `historyDays`. See [Several instances](/docs/brick-cli/dev-and-start#several-instances).
