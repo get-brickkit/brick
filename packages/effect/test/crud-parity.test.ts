@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { inspect } from "node:util";
 import {
   ActionExecutionError,
   ValidationError as CoreValidationError,
@@ -166,6 +167,14 @@ const hookErrors: Record<string, () => unknown> = {
   "core-502": () => new ActionExecutionError("UPSTREAM", "down", 502, { a: 1 }),
   validation: () =>
     new CoreValidationError("Bad input", [{ path: "/a", message: "required" }]),
+  "core-500-cause": () =>
+    new ActionExecutionError(
+      "INTERNAL_SERVER_ERROR",
+      "db failed",
+      500,
+      undefined,
+      { cause: new Error("ROOT CAUSE") },
+    ),
   plain: () => new Error("private"),
 };
 const hookForms: Record<string, (make: () => unknown) => unknown> = {
@@ -191,18 +200,28 @@ for (const [kind, make] of Object.entries(hookErrors))
           beforeCreate: ({ data }: any) =>
             data.name === "bad" ? run(make) : Effect.void,
         });
-        const [a, b] = await Promise.all(
-          [classic, next].map(async ({ app, base }) => {
-            const response = await json(
-              app,
-              "POST",
-              `${base}/bulk-create`,
-              body,
-            );
-            const { requestId: _, ...answer } = (await response.json()) as any;
-            return { status: response.status, answer };
-          }),
-        );
+        const answerOf = async ({
+          app,
+          base,
+        }: {
+          app: Parameters<typeof json>[0];
+          base: string;
+        }) => {
+          log.mockClear();
+          const response = await json(app, "POST", `${base}/bulk-create`, body);
+          const { requestId: _, ...answer } = (await response.json()) as any;
+          const logged = log.mock.calls
+            .map((args) => args.map((arg) => inspect(arg)).join(" "))
+            .join("\n");
+          return {
+            status: response.status,
+            answer,
+            lines: log.mock.calls.length,
+            rootCause: logged.includes("ROOT CAUSE"),
+          };
+        };
+        const a = await answerOf(classic);
+        const b = await answerOf(next);
         expect(b).toEqual(a);
       } finally {
         log.mockRestore();

@@ -702,6 +702,8 @@ export function operations(model: CrudModel) {
                         code: failure.code,
                         message: failure.message,
                       },
+                      // Core passes the error it prefixes as the cause, so the log keeps the trail.
+                      cause: failure.cause ?? failure,
                     }),
                   )
                 : Effect.failCause(cause);
