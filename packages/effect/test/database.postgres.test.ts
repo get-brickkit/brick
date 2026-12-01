@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sql } from "drizzle-orm";
+import { defineRelations, sql } from "drizzle-orm";
 import {
   bigserial,
   boolean,
@@ -20,7 +20,15 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
-import { Cause, Duration, Effect, Exit, ManagedRuntime, Result } from "effect";
+import {
+  Cause,
+  Duration,
+  Effect,
+  Exit,
+  ManagedRuntime,
+  Redacted,
+  Result,
+} from "effect";
 import {
   auditTable,
   createPostgresDatabase,
@@ -638,7 +646,10 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
         (db, migrate) =>
           Effect.gen(function* () {
             yield* migrate();
-            return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
+            const rows = (yield* db.execute(sql.raw(`select * from "${name}"`)))
+              .rows;
+            yield* db.execute(sql.raw(`drop table "${name}${end}$x$"`));
+            return rows;
           }),
       );
       expect(rows).toEqual([{ v: "b$x$" }]);
@@ -763,6 +774,78 @@ suite("timestamps and raw results on Postgres", () => {
         expect(stored.rows[0].micros).toBe("12123456");
       }),
     );
+  });
+
+  it("reads `timestamptzText` through a relational query's JSON the same as a direct read", async () => {
+    // `defineDatabase` carries no relations, so this opens drizzle's driver with them.
+    const owners = pgTable(`${name}_owners`, { id: serial("id").primaryKey() });
+    const events = pgTable(`${name}_events`, {
+      id: serial("id").primaryKey(),
+      ownerId: integer("owner_id").notNull(),
+      at: timestamptzText("at", { precision: 6 }),
+    });
+    cleanupAfterAll(`drop table if exists "${name}_events"`);
+    cleanupAfterAll(`drop table if exists "${name}_owners"`);
+    const relations = defineRelations({ owners, events }, (r) => ({
+      owners: {
+        events: r.many.events({ from: r.owners.id, to: r.events.ownerId }),
+      },
+    }));
+    const [client, drizzle] = await Promise.all([
+      import("@effect/sql-pg/PgClient"),
+      import("drizzle-orm/effect-postgres"),
+    ]);
+    const runtime = ManagedRuntime.make(
+      client.layer({ url: Redacted.make(url!) }),
+    );
+    try {
+      const { direct, nested } = await runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* drizzle.makeWithDefaults({ relations });
+          yield* db.execute(
+            sql.raw(`create table "${name}_owners" (id serial primary key)`),
+          );
+          yield* db.execute(
+            sql.raw(
+              `create table "${name}_events" (id serial primary key, owner_id integer not null, at timestamp(6) with time zone)`,
+            ),
+          );
+          yield* db.insert(owners).values({});
+          yield* db.insert(events).values([
+            { ownerId: 1, at: "2026-12-01 15:41:12.123456+05:30" },
+            { ownerId: 1, at: "2026-12-01 10:11:13+00" },
+            { ownerId: 1, at: "2026-12-01 10:11:14.999999+00" },
+            { ownerId: 1, at: null },
+            // JSON writes these in the session's zone, which may have an offset in seconds, and in forms `Date` cannot parse.
+            { ownerId: 1, at: "0044-03-15 12:00:00+00 BC" },
+            { ownerId: 1, at: "12345-01-01 00:00:00.5+00" },
+            // The driver drops microseconds toward 2000-01-01, so before it they round up.
+            { ownerId: 1, at: "1999-12-31 23:59:59.9995+00" },
+            { ownerId: 1, at: "1969-06-01 00:00:00.0005+00" },
+            { ownerId: 1, at: "1999-06-01 00:00:00.123456+00" },
+          ]);
+          const direct = yield* db
+            .select({ at: events.at })
+            .from(events)
+            .orderBy(events.id);
+          const nested = yield* db.query.owners.findFirst({
+            with: { events: { orderBy: { id: "asc" } } },
+          });
+          return { direct, nested };
+        }) as Effect.Effect<any, any, any>,
+      );
+      expect(direct.map((row: any) => row.at).slice(0, 4)).toEqual([
+        "2026-12-01 10:11:12.123+00",
+        "2026-12-01 10:11:13+00",
+        "2026-12-01 10:11:14.999+00",
+        null,
+      ]);
+      expect(nested.events.map((row: any) => row.at)).toEqual(
+        direct.map((row: any) => row.at),
+      );
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it("fails to read an `infinity` timestamp, with a message that says so, rather than returning garbage", async () => {

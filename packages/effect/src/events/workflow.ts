@@ -29,12 +29,26 @@ export interface WorkflowStarter<A> {
   readonly start: (input: A) => Effect.Effect<void, unknown>;
 }
 
+/** Dies when the app has no `WorkflowEngine` for the listener or schedule `kind`/`name`, which runs a workflow. */
+export const requireEngine = (
+  kind: "Listener" | "Schedule",
+  name: string,
+  context: Context.Context<any>,
+) =>
+  Context.getOption(context, WorkflowEngine.WorkflowEngine)._tag === "None"
+    ? Effect.die(
+        new Error(
+          `${kind === "Listener" ? "Event listener" : "Schedule"} '${name}' runs a workflow, so the app's layer needs a workflow engine: add workflowEngine(database) to \`brick({ layer })\`.`,
+        ),
+      )
+    : Effect.void;
+
 /**
  * Registers `run` as a durable workflow on the app's `WorkflowEngine`, for the
  * listener or schedule `kind`/`name`. The run is named after `key`, so a delivery
  * or a due time that is tried again finds the run it started instead of
- * starting another. A failure of `run` ends the run and is logged: the workflow
- * retries its own steps, not the delivery.
+ * starting another. A failure of `run` ends the run as failed, with its cause,
+ * and is logged: the workflow retries its own steps, not the delivery.
  *
  * @param context - The app's context, which holds the engine and what `run` needs.
  * @throws (as a defect) When the app has no `WorkflowEngine`.
@@ -48,13 +62,7 @@ function register<A extends object>(
   context: () => Context.Context<any>,
 ): Effect.Effect<WorkflowStarter<A>, never, any> {
   return Effect.gen(function* () {
-    const engine = Context.getOption(context(), WorkflowEngine.WorkflowEngine);
-    if (engine._tag === "None")
-      return yield* Effect.die(
-        new Error(
-          `${kind === "Listener" ? "Event listener" : "Schedule"} '${name}' runs a workflow, so the app's layer needs a workflow engine: add workflowEngine(database) to \`brick({ layer })\`.`,
-        ),
-      );
+    yield* requireEngine(kind, name, context());
     const workflow = Workflow.make(`Brick${kind}/${name}`, {
       payload: fields,
       idempotencyKey: key as never,
@@ -71,12 +79,6 @@ function register<A extends object>(
                 Cause.pretty(cause),
               );
           }),
-        ),
-        // A suspension is an interruption: it must reach the engine.
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.void,
         ),
       );
     yield* Layer.build(workflow.toLayer(handler)).pipe(

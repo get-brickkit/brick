@@ -579,6 +579,8 @@ The standard codes and their statuses are the same: `BAD_REQUEST` 400, `UNAUTHOR
 
 What changes is what you catch. A failed call used to reject with an `ActionExecutionError`. Now an Effect fails with a `BrickError`, a tagged error you can match with `Effect.catchTag`, or a `ValidationError` for a bad input. Anything else (a database failure, a defect) becomes a 500 `INTERNAL_SERVER_ERROR` with the cause logged and not returned.
 
+Errors you already throw keep working while you migrate. A callback may still throw, reject, `Effect.die` or `Effect.fail` with an `ActionExecutionError` or a `ValidationError` from `@brickkit/core`, as your own `forbidden()` and `notFound()` helpers do, and the app answers it with the code, status, message and `details` core gives it. This holds for actions, webhooks, MCP tools, sockets (a handler's declared or standard code is sent, any other closes the connection), and a listener's `retry`. Core's rule is its class, so the check is the class and its shape: an `ActionExecutionError` (or a subclass) with a string `code` and `message` and a 4xx or 5xx `status`, and a `ValidationError` with its `errors`. `@brickkit/effect` cannot import core, so it knows the class by its name, which also survives a minified bundle: an `Error` whose `name` is `ActionExecutionError` and that has that shape is answered as one, where core would answer a 500. A status 500 or above keeps its message, as in core. Nothing else is trusted, because core does not: an error from another library that carries a `status`, or a plain `Error`, is a 500 `INTERNAL_SERVER_ERROR` with the cause logged. The one exception is a raw endpoint's handler, where a thrown `{ status }` of 400 to 499 answers as `HTTP_ERROR`, as in core. Prefer `BrickError` in new code: the type of a thrown value is not tracked, and you cannot `Effect.catchTag` it.
+
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
 
@@ -1697,7 +1699,7 @@ export const fulfil = defineListener({
 
 The listener starts the run and returns. `idempotencyKey` makes a redelivered event start one run. An activity that finished does not run again after a restart.
 
-**`workflow: true`.** For the common case, skip the definition: give the listener (or schedule) `workflow: true`, and its `run` is the workflow. Brick registers it on the app's `WorkflowEngine` (put `workflowEngine(database)` in `brick({ layer })`, as above) and starts one run for each delivery, named after the delivery id, so a delivery that is tried again starts no second run. The delivery counts as done once its run has started. `run` receives the delivery without `attempt`, may use `Activity`, `DurableClock` and `DurableDeferred`, and a restart resumes it where it stopped. The workflow retries its own steps, so a failure of `run` is logged and does not retry the delivery. A schedule with `workflow: true` does the same for each due time, named after its run key.
+**`workflow: true`.** For the common case, skip the definition: give the listener (or schedule) `workflow: true`, and its `run` is the workflow. Brick registers it on the app's `WorkflowEngine` (put `workflowEngine(database)` in `brick({ layer })`, as above) and starts one run for each delivery, named after the delivery id, so a delivery that is tried again starts no second run. The delivery counts as done once its run has started. `run` receives the delivery without `attempt`, may use `Activity`, `DurableClock` and `DurableDeferred`, and a restart resumes it where it stopped. The workflow retries its own steps, so a failure of `run` ends the run as failed (see [Failed runs](#failed-runs)), is logged, and does not retry the delivery. A schedule with `workflow: true` does the same for each due time, named after its run key.
 
 ```ts title="src/workflows/fulfil-order.ts"
 import { Activity, defineListener } from "@brickkit/effect";
@@ -1721,6 +1723,45 @@ Without a `WorkflowEngine` in the layer, the app's events fail to start and say 
 The dashboard's Workflows view reads the engine's `brick_workflow_state` table through `app.workflowWorld()`, which presents it as the part of a Workflow SDK world the view calls. A run is an execution, with its payload, status, result or error and when it started and ended. A step is one attempt of an activity (`reserve:1`, `reserve:2`), and the events are made from both: `run_created`, `step_created`, `step_started`, `step_completed` or `step_failed`, and `run_completed` or `run_failed`. The view is read-only: cancelling, replaying and waking a run are refused. An attempt's start time is taken to be when the one before it finished, since the engine records only when each ended, and a run saved by an older version shows the epoch for its times.
 
 A `DurableClock.sleep` of 60 seconds or less runs in memory, but its wake time is saved with the run, so after a restart it sleeps only what was left. A longer clock is saved by the engine as before.
+
+**Failed runs.** A run ends `done`, or `failed` when it fails: the workflow's handler fails or dies, or an activity's retries (`Activity.retry`) run out and the failure escapes. This is the Workflow SDK's `failed` status. The run's row keeps `status = 'failed'`, when it ended in `finished_at`, and in its `value` the encoded result and `error`, the cause as text. The Workflows view shows it as failed, with the error and a `run_failed` event, and a failed run is not replayed at the next start. To list them: `select key, value from brick_workflow_state where status = 'failed'`. A listener with `workflow: true` ends failed too, and still logs `[Brick] Workflow listener '<name>' failed:`.
+
+**Retention.** Finished runs do not stay for ever. A sweep deletes a `done` run seven days after it ended and a `failed` run after thirty, with the activity results, deferreds and clocks saved for it, like the Workflow SDK worlds' defaults. It runs once when the first workflow registers and then every hour, on a timer that does not keep the process alive, and a failed sweep is logged and tried again at the next one. A process that registers no workflow deletes nothing. Unfinished runs are never deleted, and neither is a finished child run while the run that started it has not finished, because that run's replay reads what the child ended with.
+
+```ts
+workflowEngine(database, {
+  retention: { doneDays: 3, failedDays: 90, intervalMs: 600_000 },
+});
+workflowEngine(database, { retention: false }); // keep everything
+```
+
+A run deleted this way is gone: starting its key again starts a new run (in a process that has not run it since it started).
+
+**One process runs a run.** With several processes on one database, each run belongs to one of them. The process that starts a run writes its `owner` (a random id for each engine) and a `lease_until` on the run's row, 30 seconds ahead, and renews that every 10 seconds while it lives. When a workflow registers, and then on every renewal, a process takes the unfinished runs of its workflows that no one holds: a process that stops cleanly lets go of its runs at once, and the runs of one that died are taken once `lease_until` has passed. A taken run replays, so an activity that finished does not run again and a clock sleeps only what was left. Starting a run another process holds does not run it: with `discard: true` it returns, and without, it answers with the result when that process has finished it. A run that starts it as a child suspends instead, and wakes at the next renewal after the child has ended. A durable deferred completed in another process wakes the run in the process that holds it, at its next renewal. A process that finds its lease taken (it stalled for longer than the lease) logs it and stops running that run; a caller of `execute` that was waiting for it keeps waiting, and gets the result when the process that took it has finished it. Renewal runs on its own loop, so a long recovery or retention sweep does not delay it. A run an older version wrote after the process started is taken at the next turn. Processes starting at once on a Postgres database take turns creating or upgrading the table.
+
+```ts
+workflowEngine(database, { leaseMs: 60_000 }); // renewed every 20 s, taken over after 60 s
+```
+
+Set `leaseMs` well above the clock difference between your processes and the longest pause one can have. A shorter lease finds a dead process sooner. A killed process (`SIGKILL`) leaves its runs held for up to `leaseMs`, then they are taken; a stopped one does not.
+
+**`dispatch: false` runs no workflows.** As in core, where the world does not start in a process that only records events, a process with `events: { dispatch: false }` does not register the workflows of its listeners and schedules, so it takes no run, replays none and starts none, and its engine renews and sweeps nothing (unless the app registers workflows of its own in its layer). It still records events and still serves the Workflows view, which only reads, and an app with such a listener or schedule but no `workflowEngine` still fails at start. Run the workflows in the processes that deliver (`brick worker`, or a dispatching API). `app.events.drain()` and `schedules.trigger()` called by hand in a process that does not dispatch register them first.
+
+**Upgrading the table.** The releases after 0.16.0-beta.8 add columns to `brick_workflow_state`. It still has `key` and `value`, and the run's data stays in them. `workflowEngine` adds what is missing the first time a process starts with it, and fills in the rows an older version wrote: nothing to run by hand. A run an older version wrote and has not finished counts as held by no one, so a new process takes it at once. Stop the processes of the older version before the new ones start: the older version has no lease to respect, so a run one of them is still executing would run in both, and its activities twice. If your database role cannot alter tables, run this once in a migration instead (Postgres; on SQLite use one `alter table ... add column` for each, without `if not exists`):
+
+```sql
+alter table brick_workflow_state
+  add column if not exists run_id text,
+  add column if not exists parent_id text,
+  add column if not exists status text,
+  add column if not exists owner text,
+  add column if not exists lease_until bigint,
+  add column if not exists finished_at bigint;
+create index if not exists brick_workflow_state_status on brick_workflow_state (status, finished_at);
+create index if not exists brick_workflow_state_run on brick_workflow_state (run_id);
+```
+
+The engine fills the new columns of the rows already there on its first start (`run_id` from the key; `status` and `finished_at` of an execution from its value; no owner, so the unfinished runs are taken at once). Before this version every process replayed every unfinished run, so during a rolling deploy an old process and a new one can both run one; the app's own idempotency, such as a claim in the database, makes that safe, as before. A row an old process writes after the upgrade has no `run_id`, and the next start of the new version fills it in.
 
 ### Running the app
 
@@ -1972,7 +2013,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 **Tooling**
 
 - **`brick db` writes drizzle-kit 0.31's migration folder**, with `meta/_journal.json`, as for core. The package's own `migrateDatabase` reads drizzle 1.0's layout and refuses that folder, so a layer that migrates at startup needs a folder from drizzle-kit 1.0, and `brick db migrate` needs the CLI's.
-- **The dashboard's Workflows view is read-only.** It lists runs, shows one with its steps (activity attempts) and events, and follows it. Cancelling, replaying and waking a run are refused, and it shows no hooks, streams or `DurableDeferred`s and `DurableClock`s as waits. Times are when an execution started and ended and when each activity attempt finished; an attempt's start is the end of the one before it. It reads every row of the state table on each call, which is fine for a development dashboard and slow for a table with many thousands of runs.
+- **The dashboard's Workflows view is read-only.** It lists runs, shows one with its steps (activity attempts) and events, and follows it. Cancelling, replaying and waking a run are refused, and it shows no hooks, streams or `DurableDeferred`s and `DurableClock`s as waits. Times are when an execution started and ended and when each activity attempt finished; an attempt's start is the end of the one before it. It reads every `execution/` row of the state table on each call, which retention keeps to a few days of runs, and is slow for a table with many thousands of them.
 - **`declared-events` scans string event names only.** `emitEvent(ctx, "name", ...)` and an action's `emits` are checked against the catalog. An event passed as a reference cannot be undeclared, so it is not scanned.
 - **A socket's output is checked in the browser by its JSON shape.** A recursive `Schema.suspend` is checked to any depth, and the constraints JSON Schema holds (lengths, patterns, ranges, `multipleOf`, item counts, `uniqueItems`, property counts) are kept. A custom `Schema.makeFilter` and a transformation have no JSON Schema form, so only the server enforces them. A `format` is dropped, since the browser has no format checkers (Effect's `uuid` and `byte` carry a `pattern`, which is kept).
 - **OpenTelemetry export covers spans.** `telemetry: { otlp }` sends spans over OTLP/HTTP as JSON. There is no protobuf, and no log or metric export.
@@ -1987,6 +2028,8 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Sockets, workflows and events**
 
+- **The workflow engine's runs are held by one process, and only that process acts on them.** `interrupt` and `resume` of a run act in the process that holds it, and do nothing in another. A run is not handed to another process while its holder lives, so a long run does not spread over several. A stalled holder (a pause longer than `leaseMs`) loses its run, and the activity it was in the middle of may run again in the process that takes it.
+- **`Activity.retry` takes no `schedule`.** Effect's `Activity.retry` omits it from its options, so a delay between attempts is a sleep inside the activity, and a restart during it runs that attempt again. A `DurableClock` between separate activities is saved.
 - **Workflow listeners and schedules run on `workflowEngine`**, not on the Workflow SDK. There is no `world`, and `@brickkit/redis-world` and `@brickkit/bullmq-world` do not apply. A listener's `workflow` is `true`, not a `"use workflow"` function.
 
 **Database**
@@ -1999,6 +2042,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Smaller differences**
 
+- **A core error is answered by its code, status, message and details, and its own `name`**, as in core, so a subclass that renames itself answers its name here too. The client reads `code`, not `name`. A status outside 400 to 599 is not an error status, and is answered as a 500.
 - **CRUD's prepared statements** cover reads on SQLite. A write, a scoped read and Postgres build their statement each call, and the statements are not prepared at startup, since the database is only open inside the runtime.
 
 If you hit a gap that is not on this list, it is a bug in this page. Tell us.

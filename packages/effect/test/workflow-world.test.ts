@@ -271,6 +271,50 @@ describe("workflowWorld", () => {
     }
   });
 
+  it("shows a run whose handler died as failed, with its message", async () => {
+    const Crash = Workflow.make("Crash", {
+      payload: { id: Schema.String },
+      idempotencyKey: ({ id }) => id,
+    });
+    const database = defineDatabase({
+      tables: {},
+      sqlite: join(dir, `db-${++files}.sqlite`),
+    });
+    const engine = workflowEngine(database);
+    const runtime = ManagedRuntime.make(
+      Layer.mergeAll(
+        engine,
+        Layer.provide(
+          Crash.toLayer(() => Effect.die(new Error("charge declined"))),
+          engine,
+        ),
+      ),
+    );
+    try {
+      await runtime.runPromise(Effect.exit(Crash.execute({ id: "a" })));
+      const state = await runtime.runPromise(
+        Effect.gen(function* () {
+          return yield* WorkflowState;
+        }) as Effect.Effect<WorkflowState["Service"]>,
+      );
+      const world = workflowWorld(state, (effect) =>
+        runtime.runPromise(effect),
+      );
+      const [run] = (await world.runs.list({ status: "failed" })).data;
+      expect(run).toMatchObject({
+        workflowName: "Crash",
+        status: "failed",
+        error: { message: "charge declined" },
+      });
+      const events = await world.events.list({ runId: run!.runId });
+      expect(events.data.map((event) => event.eventType)).toContain(
+        "run_failed",
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it("keeps step times inside the run when the wall clock is ahead of the monotonic one", async () => {
     const real = Date.now.bind(Date);
     // A machine that slept: the wall clock moved on, performance.now() did not.

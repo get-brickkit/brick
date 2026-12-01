@@ -356,6 +356,48 @@ export function defineDatabase(
 
 const utcText = pgTimestampTextFromUtcDate(true);
 
+function readTimestamptz(value: Date): string {
+  if (Number.isNaN(value.getTime()))
+    throw new Error(
+      "timestamptzText cannot read infinity or -infinity: the driver reads both as an invalid Date. Select the column cast to text, or leave those rows out.",
+    );
+  return utcText(value);
+}
+
+const jsonTimestamp =
+  /^(\d{4,})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?([+-])(\d\d)(?::(\d\d))?(?::(\d\d))?( BC)?$/;
+
+/** A timestamp as PostgreSQL writes it in JSON, which `Date` cannot parse for a BC year, a five-digit year or an offset in seconds. */
+function dateFromJson(value: string): Date {
+  const parts = jsonTimestamp.exec(value);
+  if (!parts) return new Date(Number.NaN);
+  const [, year, month, day, hour, minute, second, fraction = "", sign] = parts;
+  const offset =
+    (Number(parts[9]) * 3600 +
+      Number(parts[10] ?? 0) * 60 +
+      Number(parts[11] ?? 0)) *
+    1000;
+  const date = new Date(0);
+  date.setUTCFullYear(
+    parts[12] ? 1 - Number(year) : Number(year),
+    Number(month) - 1,
+    Number(day),
+  );
+  date.setUTCHours(
+    Number(hour),
+    Number(minute),
+    Number(second),
+    Number(fraction.slice(0, 3).padEnd(3, "0")),
+  );
+  const time = date.getTime() - (sign === "+" ? offset : -offset);
+  // The driver drops microseconds toward 2000-01-01 (PostgreSQL's epoch), so before it they round up.
+  return new Date(
+    /[1-9]/.test(fraction.slice(3)) && time < Date.UTC(2000, 0, 1)
+      ? time + 1
+      : time,
+  );
+}
+
 /**
  * A `timestamp with time zone` column read as text. Drizzle's own
  * `timestamp(name, { mode: "string", withTimezone: true })` throws a defect on
@@ -380,6 +422,7 @@ export const timestamptzText = customType<{
   data: string;
   driverData: string;
   driverOutput: Date;
+  jsonData: string;
   config: { precision?: number };
 }>({
   dataType: (config) =>
@@ -387,11 +430,7 @@ export const timestamptzText = customType<{
       ? "timestamp with time zone"
       : `timestamp(${config.precision}) with time zone`,
   toDriver: (value) => value,
-  fromDriver: (value) => {
-    if (Number.isNaN(value.getTime()))
-      throw new Error(
-        "timestamptzText cannot read infinity or -infinity: the driver reads both as an invalid Date. Select the column cast to text, or leave those rows out.",
-      );
-    return utcText(value);
-  },
+  fromDriver: readTimestamptz,
+  // Relational queries (`with`) read through JSON, where it is `2026-12-01T10:11:12.123456+00:00`.
+  fromJson: (value) => readTimestamptz(dateFromJson(value)),
 });

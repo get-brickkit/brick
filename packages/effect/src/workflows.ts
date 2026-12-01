@@ -1,6 +1,4 @@
-import { eq, like, sql } from "drizzle-orm";
-import { pgTable, text as pgText } from "drizzle-orm/pg-core";
-import { sqliteTable, text as sqliteText } from "drizzle-orm/sqlite-core";
+import { randomUUID } from "node:crypto";
 import {
   Cause,
   Clock,
@@ -14,12 +12,15 @@ import {
   Layer,
   Option,
   Schema,
+  Schedule,
   Scope,
   Semaphore,
 } from "effect";
 import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AnyDatabaseHandle } from "./db";
+import { pollUnref } from "./events/unref";
+import { makeStore, runIdOf } from "./workflow-store";
 
 export {
   Activity,
@@ -29,8 +30,7 @@ export {
   WorkflowEngine,
 } from "effect/workflow";
 
-/** The table the database-backed engine keeps its state in. It creates it when missing. */
-export const WORKFLOW_TABLE = "brick_workflow_state";
+export { WORKFLOW_TABLE } from "./workflow-store";
 
 const AnyOrVoid = Schema.Union([Schema.Any, Schema.Void]);
 const resultCodec = Schema.toCodecJson(
@@ -78,62 +78,6 @@ export const stateKeys = {
     `activity-at/${id}/${name}/${attempt}`,
 } as const;
 
-/** Rows of `key` and `value`: one kind of record per key prefix. */
-function makeStore(database: AnyDatabaseHandle, db: any) {
-  const table: any =
-    database.engine === "sqlite"
-      ? sqliteTable(WORKFLOW_TABLE, {
-          key: sqliteText("key").primaryKey(),
-          value: sqliteText("value").notNull(),
-        })
-      : pgTable(WORKFLOW_TABLE, {
-          key: pgText("key").primaryKey(),
-          value: pgText("value").notNull(),
-        });
-  const create = sql.raw(
-    `create table if not exists ${WORKFLOW_TABLE} (key text primary key, value text not null)`,
-  );
-  const dead = <A>(effect: Effect.Effect<A, unknown>) => Effect.orDie(effect);
-  return {
-    create: () =>
-      dead(
-        (database.engine === "sqlite"
-          ? db.run(create)
-          : db.execute(create)) as Effect.Effect<unknown, unknown>,
-      ),
-    get: (key: string) =>
-      dead(
-        Effect.map(
-          db.select().from(table).where(eq(table.key, key)) as Effect.Effect<
-            { value: string }[],
-            unknown
-          >,
-          (rows) => rows[0]?.value,
-        ),
-      ),
-    set: (key: string, value: string) =>
-      dead(
-        db.insert(table).values({ key, value }).onConflictDoUpdate({
-          target: table.key,
-          set: { value },
-        }) as Effect.Effect<unknown, unknown>,
-      ),
-    list: (prefix: string) =>
-      dead(
-        Effect.map(
-          db
-            .select()
-            .from(table)
-            .where(like(table.key, `${prefix}%`)) as Effect.Effect<
-            { key: string; value: string }[],
-            unknown
-          >,
-          (rows) => rows.filter((row) => row.key.startsWith(prefix)),
-        ),
-      ),
-  };
-}
-
 const RetryingExecution = Context.Reference<string | undefined>(
   "effect/workflow/Activity/RetryingExecution",
   { defaultValue: () => undefined },
@@ -163,40 +107,104 @@ const isUnwakeable = (result: Run, mode: WakeMode) =>
   result._tag === "Complete" ||
   (mode === "automatic" && result.failed === true);
 
+const DAY = 86_400_000;
+
+/** What `workflowEngine` takes besides the database. */
+export interface WorkflowEngineOptions {
+  /**
+   * How long finished runs are kept, and how often the sweep that deletes the
+   * older ones runs. `false` keeps them for ever. A run's activity results,
+   * deferreds and clocks go with it. Defaults: `doneDays` 7, `failedDays` 30,
+   * `intervalMs` one hour.
+   */
+  readonly retention?:
+    | false
+    | {
+        readonly doneDays?: number;
+        readonly failedDays?: number;
+        readonly intervalMs?: number;
+      };
+  /**
+   * How long a process holds the runs it started, in milliseconds. It renews
+   * them every third of this while it lives; the runs of a process that died are
+   * taken by another once this has passed. Default 30000. Keep it far above the
+   * clock difference between your processes.
+   */
+  readonly leaseMs?: number;
+}
+
 /**
  * A workflow engine that keeps its state in the app's database, so a run
  * survives a restart. It runs workflows as the in-memory engine of
  * `effect/workflow` does, and writes through what a restart needs:
  *
- * - each execution with its payload, until it finishes;
+ * - each execution with its payload, until it finishes, and then its result;
  * - the result of each activity attempt that finished;
  * - each durable deferred that completed;
  * - the wake time of each durable clock.
  *
- * When a workflow registers (its `toLayer`), the executions of it that never
- * finished start again. They replay, reading the saved results, so an activity
- * that finished does not run twice; a durable clock sleeps only what was left.
+ * A run ends `done`, or `failed` when it fails (its handler fails or dies, or an
+ * activity's retries run out and the failure escapes). The `status` column and
+ * the run's value hold which, and the cause.
  *
- * It creates the `brick_workflow_state` table on first use. Put it in the app's
- * `layer`, with the workflows' `toLayer` layers provided by it.
+ * One process runs a run at a time. A process takes a run by writing its own
+ * `owner` and a `lease_until` on it, and renews that while the run lives; other
+ * processes leave it alone. When a workflow registers (its `toLayer`), and then
+ * on every renewal, the process takes the unfinished runs of its workflows that
+ * nobody holds: ones a process released when it stopped, or whose lease ran out
+ * because it died. They replay, reading the saved results, so an activity that
+ * finished does not run twice; a durable clock sleeps only what was left. Run
+ * workflows only in the processes that should run them: a process that does not
+ * register a workflow never takes its runs.
+ *
+ * Finished runs are deleted by a periodic sweep: see `retention`.
+ *
+ * It creates the `brick_workflow_state` table on first use, and adds the columns
+ * it needs to one an older version made. Put it in the app's `layer`, with the
+ * workflows' `toLayer` layers provided by it.
  *
  * @example
- * const engine = workflowEngine(database);
+ * const engine = workflowEngine(database, { retention: { doneDays: 3 } });
  * brick({ services, layer: Layer.mergeAll(engine, Layer.provide(OrderFlow.toLayer(run), engine)) });
  */
 export function workflowEngine(
   database: AnyDatabaseHandle,
+  options: WorkflowEngineOptions = {},
 ): Layer.Layer<WorkflowEngine.WorkflowEngine, SqlError> {
+  const leaseMs = options.leaseMs ?? 30_000;
+  const retention =
+    options.retention === false
+      ? undefined
+      : {
+          doneDays: options.retention?.doneDays ?? 7,
+          failedDays: options.retention?.failedDays ?? 30,
+          intervalMs: options.retention?.intervalMs ?? 3_600_000,
+        };
   const build = Effect.gen(function* () {
     const db = yield* database.Database;
     const store = makeStore(database, db);
-    yield* store.create();
+    yield* store.ensure();
     const scope = yield* Effect.scope;
+    // Names the process in the `owner` column of the runs it holds.
+    const owner = randomUUID();
+    yield* Effect.addFinalizer(() =>
+      Effect.catchCause(store.release(owner), () => Effect.void),
+    );
 
     const executionKey = stateKeys.execution;
     const activityKey = stateKeys.activity;
     const deferredKey = (id: string, name: string) => `deferred/${id}/${name}`;
     const clockKey = (id: string, name: string) => `clock/${id}/${name}`;
+    // Durable deferreds of the runs this process runs that it has seen saved, by run: only a new one can wake a suspended run. A run's go when it ends or is lost.
+    const seenDeferreds = new Map<string, Set<string>>();
+    const sawDeferred = (key: string) => {
+      const runId = runIdOf(key)!;
+      const state = executions.get(runId);
+      if (!state || state.finished) return;
+      const seen = seenDeferreds.get(runId) ?? new Set<string>();
+      seenDeferreds.set(runId, seen);
+      seen.add(key);
+    };
     const sleepKey = (id: string, name: string, attempt: number) =>
       `sleep/${id}/${name}/${attempt}`;
 
@@ -241,35 +249,71 @@ export function workflowEngine(
       fiber: Fiber.Fiber<Run> | undefined;
       readonly done: Deferred.Deferred<void>;
       scope: Scope.Closeable;
+      /** The run ended: the lease is let go and the row says how. */
+      finished: boolean;
     };
     const executions = new Map<string, ExecutionState>();
     const activities = new Map<string, { exit: Exit.Exit<Run> | undefined }>();
     const deferredState = WorkflowEngine.makeDeferredState();
     const deferredResults = new Map<string, Exit.Exit<any, any>>();
+    /** Drops a run that leaves this process, with what it cached, so a later run of the same id reads the store. */
+    const forget = (executionId: string) => {
+      executions.delete(executionId);
+      const prefix = `${executionId}/`;
+      for (const cache of [activities, deferredResults])
+        for (const key of cache.keys())
+          if (key.startsWith(prefix)) cache.delete(key);
+    };
     const clocks = yield* FiberMap.make<string>();
     const runSetup = Semaphore.makeUnsafe(1);
+    // Runs that ended here whose end the database refused, with the write to try again.
+    const unsaved = new Map<string, Effect.Effect<void>>();
+    // Child runs another process holds that a parent here waits for: the parent is suspended, and woken once the child's result is saved.
+    const awaitedElsewhere = new Map<
+      string,
+      { name: string; parents: Set<string> }
+    >();
+    // Runs this process lost to another, with the `done` of each state that was lost: the turn completes them (see `settleLost`).
+    const lost = new Map<
+      string,
+      { name: string; dones: Deferred.Deferred<void>[] }
+    >();
     // Wall-clock time, like a run's own; a step ending in the same millisecond as the last one is stamped later.
     let lastStamp = 0;
     const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 0.001));
 
-    /** Marks the execution done, with its result, which `poll` reads once the process that ran it is gone. */
+    /**
+     * Ends the execution, `failed` when its result is a failure, with the result,
+     * which `poll` reads once the process that ran it is gone, and the cause.
+     */
     const finish = (name: string, executionId: string, result: Run) =>
       Effect.flatMap(store.get(executionKey(name, executionId)), (row) =>
         row === undefined
           ? Effect.void
-          : Effect.flatMap(encodeResult(result), (saved) =>
-              Effect.asVoid(
-                store.set(
+          : Effect.flatMap(encodeResult(result), (saved) => {
+              const failed =
+                result._tag === "Complete" && Exit.isFailure(result.exit);
+              const at = Date.now();
+              return Effect.asVoid(
+                store.finish(
                   executionKey(name, executionId),
                   JSON.stringify({
                     ...JSON.parse(row),
                     done: true,
+                    ...(failed && {
+                      failed: true,
+                      error: Cause.pretty(
+                        (result.exit as Exit.Failure<unknown, unknown>).cause,
+                      ).slice(0, 4000),
+                    }),
                     result: saved,
-                    completedAt: Date.now(),
+                    completedAt: at,
                   }),
+                  failed ? "failed" : "done",
+                  at,
                 ),
-              ),
-            ),
+              );
+            }),
       );
 
     /** The result of an execution that finished before this process started, if it did. */
@@ -367,19 +411,81 @@ export function workflowEngine(
                 );
               return close.pipe(
                 Effect.andThen(
-                  finish(
-                    instance.workflow._tag,
-                    instance.executionId,
-                    exit.value,
-                  ),
+                  Effect.suspend(() => {
+                    // Before the write: the renewal must not take a run that is ending for one that was lost.
+                    state.finished = true;
+                    seenDeferreds.delete(instance.executionId);
+                    const write = finish(
+                      instance.workflow._tag,
+                      instance.executionId,
+                      exit.value,
+                    );
+                    // The run has its result: if the row cannot take it now, it is written at a later turn, and the lease is renewed until then.
+                    return write.pipe(
+                      Effect.catchCause((cause) =>
+                        Cause.hasInterruptsOnly(cause)
+                          ? Effect.failCause(cause)
+                          : Effect.sync(() => {
+                              console.error(
+                                `[Brick] Workflow run ${instance.executionId} ended, but its end could not be saved; trying again:`,
+                                Cause.pretty(cause),
+                              );
+                              unsaved.set(instance.executionId, write);
+                            }),
+                      ),
+                    );
+                  }),
                 ),
                 Effect.andThen(Deferred.succeed(state.done, void 0)),
+                // Its row has the result: a later start, poll or wait reads that, as for a run another process ran. A run whose end is not saved yet stays until `saveUnsaved` writes it.
+                Effect.andThen(
+                  Effect.sync(() => {
+                    if (
+                      !unsaved.has(instance.executionId) &&
+                      executions.get(instance.executionId) === state
+                    )
+                      forget(instance.executionId);
+                  }),
+                ),
                 Effect.ensuring(Effect.withFiber(wakeParents)),
               );
             }),
             Effect.forkIn(entry.scope),
           ) as Effect.Effect<Fiber.Fiber<Run>>;
       }, runSetup.withPermits(1));
+
+    /**
+     * What a start that did not take the run waits for: its result, once the
+     * process that holds it has finished it, or its state here, if this process
+     * takes it over meanwhile. A parent run does not wait: it suspends, and is
+     * woken when the result is there (see `awaitedElsewhere`).
+     */
+    const held = (name: string, executionId: string, parentId?: string) =>
+      Effect.gen(function* () {
+        for (let delay = 20; ; delay = Math.min(delay * 2, 500)) {
+          const state = executions.get(executionId);
+          if (state?.fiber) return { state } as const;
+          const row = yield* store.get(executionKey(name, executionId));
+          if (row === undefined)
+            return yield* Effect.die(
+              new Error(`Workflow run "${executionId}" was deleted`),
+            );
+          const { result } = JSON.parse(row) as { result?: string };
+          if (result !== undefined)
+            return { result: yield* decodeResult(result) } as const;
+          if (parentId !== undefined) {
+            const waiting = awaitedElsewhere.get(executionId);
+            if (waiting) waiting.parents.add(parentId);
+            else
+              awaitedElsewhere.set(executionId, {
+                name,
+                parents: new Set([parentId]),
+              });
+            return { suspended: true } as const;
+          }
+          yield* Effect.sleep(delay);
+        }
+      });
 
     const start = (
       workflow: Workflow.Any,
@@ -405,72 +511,269 @@ export function workflowEngine(
         let state = executions.get(options.executionId);
         if (!state) {
           const key = executionKey(workflow._tag, options.executionId);
-          if ((yield* store.get(key)) === undefined)
-            yield* store.set(
+          const now = Date.now();
+          const mine =
+            (yield* store.begin(
               key,
               JSON.stringify({
                 payload: options.payload,
                 done: false,
-                startedAt: Date.now(),
+                startedAt: now,
               }),
-            );
-          state = {
-            payload: options.payload,
-            execute: entry.execute,
-            instance: WorkflowEngine.WorkflowInstance.initial(
-              workflow,
+              owner,
+              now + leaseMs,
+              // The starting run, detached or not: retention keeps this run for its replay (`parentId` is what wakes and links).
+              options.parent?.executionId,
+            )) || (yield* store.claim(key, owner, now, now + leaseMs));
+          if (!mine) {
+            // Finished, or run by another process (or by this one, a moment ago).
+            if (options.discard) return;
+            const found = yield* held(
+              workflow._tag,
               options.executionId,
-            ),
-            interrupted: false,
-            interruptedUnsafe: false,
-            resumeRequested: undefined,
-            fiber: undefined,
-            done: Deferred.makeUnsafe(),
-            scope: Scope.makeUnsafe(),
-            parents: new Set(parentId === undefined ? [] : [parentId]),
-          };
-          executions.set(options.executionId, state);
-          yield* resume(options.executionId, "explicit");
+              parentId,
+            );
+            if ("suspended" in found) return new Workflow.Suspended({}) as any;
+            if ("result" in found) return found.result as any;
+            state = found.state;
+          } else {
+            state = {
+              payload: options.payload,
+              execute: entry.execute,
+              instance: WorkflowEngine.WorkflowInstance.initial(
+                workflow,
+                options.executionId,
+              ),
+              interrupted: false,
+              interruptedUnsafe: false,
+              resumeRequested: undefined,
+              fiber: undefined,
+              done: Deferred.makeUnsafe(),
+              scope: Scope.makeUnsafe(),
+              finished: false,
+              parents: new Set(parentId === undefined ? [] : [parentId]),
+            };
+            executions.set(options.executionId, state);
+            yield* resume(options.executionId, "explicit");
+          }
         } else if (parentId !== undefined) {
           state.parents.add(parentId);
         }
         if (options.discard) return;
-        const instance = state.instance;
-        const exit = yield* Fiber.await(state.fiber!);
-        if (
-          Exit.isFailure(exit) &&
-          Cause.hasInterruptsOnly(exit.cause) &&
-          instance.suspended
-        )
-          return new Workflow.Suspended({}) as any;
-        return (yield* exit) as any;
+        for (;;) {
+          const instance = state.instance;
+          const exit = yield* Fiber.await(state.fiber!);
+          if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+            if (instance.suspended) return new Workflow.Suspended({}) as any;
+            // The run was lost to another process (see `renew`), not interrupted: wait for its result as for a run held elsewhere.
+            if (executions.get(options.executionId) !== state) {
+              const found = yield* held(
+                workflow._tag,
+                options.executionId,
+                parentId,
+              );
+              if ("suspended" in found)
+                return new Workflow.Suspended({}) as any;
+              if ("result" in found) return found.result as any;
+              state = found.state;
+              continue;
+            }
+          }
+          return (yield* exit) as any;
+        }
       });
+
+    /** Takes the unfinished runs of the registered workflows that no process holds, and runs them. */
+    const recover = Effect.gen(function* () {
+      const prefix = "execution/";
+      for (const { key, value } of yield* store.unheld(Date.now())) {
+        const rest = key.slice(prefix.length);
+        const slash = rest.lastIndexOf("/");
+        const entry = workflows.get(rest.slice(0, slash));
+        const executionId = rest.slice(slash + 1);
+        // One that this process holds has its lease renewed first, so it is not unheld for long.
+        if (!entry || executions.has(executionId)) continue;
+        yield* start(entry.workflow, {
+          executionId,
+          payload: (JSON.parse(value) as { payload: object }).payload,
+          discard: true,
+        });
+      }
+    });
+
+    /** Extends the leases this process holds. A run it no longer holds was taken by another process, which found its lease run out: stop running it here. */
+    const renew = Effect.gen(function* () {
+      // Only runs that were here before the renewal: one started meanwhile is not in `kept`, and is not lost.
+      const before = [...executions.keys()];
+      const kept = yield* store.renew(owner, Date.now() + leaseMs);
+      for (const executionId of before) {
+        const state = executions.get(executionId);
+        if (
+          !state ||
+          state.finished ||
+          kept.has(executionKey(state.instance.workflow._tag, executionId))
+        )
+          continue;
+        forget(executionId);
+        seenDeferreds.delete(executionId);
+        console.warn(
+          `[Brick] Workflow run ${executionId} was taken by another process: its lease ran out here.`,
+        );
+        if (state.fiber) yield* Fiber.interrupt(state.fiber);
+        // `awaitComplete` waits on `done`: `settleLost` completes it once the run has its result, wherever it ran.
+        const waiting = lost.get(executionId);
+        if (waiting) waiting.dones.push(state.done);
+        else
+          lost.set(executionId, {
+            name: state.instance.workflow._tag,
+            dones: [state.done],
+          });
+      }
+    });
+
+    /** Completes the `done` of the lost runs that have ended, here or in the process that took them: one read of each per turn, and none for a run this process took back. */
+    const settleLost = Effect.gen(function* () {
+      for (const [executionId, { name, dones }] of lost) {
+        const here = executions.get(executionId);
+        if (here && !here.finished) continue;
+        if (!here) {
+          const row = yield* store.get(executionKey(name, executionId));
+          if (
+            row !== undefined &&
+            (JSON.parse(row) as { result?: string }).result === undefined
+          )
+            continue;
+        }
+        lost.delete(executionId);
+        for (const done of dones) yield* Deferred.succeed(done, void 0);
+      }
+    });
+
+    /** Writes the end of the runs whose write failed. */
+    const saveUnsaved = Effect.gen(function* () {
+      for (const [executionId, write] of unsaved) {
+        const exit = yield* Effect.exit(write);
+        if (Exit.isSuccess(exit)) {
+          unsaved.delete(executionId);
+          if (executions.get(executionId)?.finished) forget(executionId);
+        } else if (Cause.hasInterruptsOnly(exit.cause))
+          return yield* Effect.failCause(exit.cause);
+      }
+    });
+
+    /**
+     * A durable deferred another process completed was saved, but only the
+     * process that holds a suspended run can wake it: look for those. A parent
+     * suspended on a child another process runs is woken when the child ends.
+     */
+    const wake = Effect.gen(function* () {
+      for (const [executionId, { name, parents }] of awaitedElsewhere) {
+        const row = yield* store.get(executionKey(name, executionId));
+        if (
+          row !== undefined &&
+          (JSON.parse(row) as { result?: string }).result === undefined
+        )
+          continue;
+        awaitedElsewhere.delete(executionId);
+        for (const parent of parents)
+          yield* Effect.forkIn(resume(parent, "automatic"), scope);
+      }
+      const suspended = [...executions]
+        .filter(([, state]) => {
+          const exit = state.fiber?.pollUnsafe();
+          return (
+            !state.finished &&
+            exit?._tag === "Success" &&
+            exit.value._tag === "Suspended"
+          );
+        })
+        .map(([executionId]) => executionId);
+      for (let i = 0; i < suspended.length; i += 200)
+        for (const key of yield* store.deferreds(suspended.slice(i, i + 200))) {
+          if (seenDeferreds.get(runIdOf(key)!)?.has(key)) continue;
+          sawDeferred(key);
+          yield* resume(runIdOf(key)!, "automatic");
+        }
+    });
+
+    /** Deletes the runs that ended before the retention allows. */
+    const sweep = Effect.gen(function* () {
+      if (!retention) return;
+      for (const [status, days] of [
+        ["done", retention.doneDays],
+        ["failed", retention.failedDays],
+      ] as const)
+        for (;;) {
+          const ids = yield* store.endedBefore(
+            status,
+            Date.now() - days * DAY,
+            500,
+          );
+          if (ids.length === 0) break;
+          yield* store.remove(ids);
+        }
+    });
+
+    // A failure or a defect of one step is logged: it must not stop the steps after it, or the next turn.
+    const guarded = (what: string, effect: Effect.Effect<void>) =>
+      Effect.catchCause(effect, (cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause)
+          : Effect.sync(() =>
+              console.error(
+                `[Brick] Workflow engine ${what} failed:`,
+                Cause.pretty(cause),
+              ),
+            ),
+      );
+    let lastSweep = 0;
+    const turn = Effect.gen(function* () {
+      yield* guarded("saving the end of runs", saveUnsaved);
+      yield* guarded("backfill", store.backfill);
+      yield* guarded("recovery", recover);
+      yield* guarded("deferred check", wake);
+      yield* guarded("lost runs", settleLost);
+      if (Date.now() - lastSweep >= (retention?.intervalMs ?? 0)) {
+        lastSweep = Date.now();
+        yield* guarded("retention sweep", sweep);
+      }
+    });
+    let maintaining = false;
+    /** What a process does once it runs workflows: take what is free now, and go on renewing, taking and sweeping. A process that registers none never starts it. */
+    const maintain = Effect.gen(function* () {
+      yield* recover;
+      if (maintaining) return;
+      maintaining = true;
+      const every = Schedule.spaced(Math.max(10, Math.floor(leaseMs / 3)));
+      // Renewal has a loop of its own: a long recovery or sweep must not delay it past the lease.
+      yield* Effect.forkIn(
+        pollUnref(guarded("lease renewal", renew), every),
+        scope,
+      );
+      yield* Effect.forkIn(pollUnref(turn, every), scope);
+    });
 
     const engine: WorkflowEngine.WorkflowEngine["Service"] =
       WorkflowEngine.makeUnsafe({
         register: Effect.fnUntraced(function* (workflow, execute) {
-          const entry = {
+          workflows.set(workflow._tag, {
             workflow,
             execute,
             scope: yield* Effect.scope,
-          };
-          workflows.set(workflow._tag, entry);
-          const prefix = executionKey(workflow._tag, "");
-          for (const { key, value } of yield* store.list(prefix)) {
-            const row = JSON.parse(value) as { payload: object; done: boolean };
-            if (row.done) continue;
-            yield* start(workflow, {
-              executionId: key.slice(prefix.length),
-              payload: row.payload,
-              discard: true,
-            });
-          }
+          });
+          yield* maintain;
         }),
         execute: start as never,
-        awaitComplete: (_workflow, executionId) =>
+        awaitComplete: (workflow, executionId) =>
           Effect.suspend(() => {
             const state = executions.get(executionId);
-            return state ? Deferred.await(state.done) : Effect.never;
+            if (state) return Deferred.await(state.done);
+            // Not here: a run that ended here is gone from memory, and one another process holds has no result yet (the caller's retry schedule covers that).
+            return saved(workflow._tag, executionId).pipe(
+              Effect.flatMap((result) =>
+                Option.isSome(result) ? Effect.void : Effect.never,
+              ),
+            );
           }),
         interrupt: Effect.fnUntraced(function* (_workflow, executionId) {
           const state = executions.get(executionId);
@@ -576,10 +879,10 @@ export function workflowEngine(
           const id = `${instance.executionId}/${deferred.name}`;
           const known = deferredResults.get(id);
           if (known) return Option.some(known);
-          const saved = yield* store.get(
-            deferredKey(instance.executionId, deferred.name),
-          );
+          const key = deferredKey(instance.executionId, deferred.name);
+          const saved = yield* store.get(key);
           if (saved === undefined) return Option.none();
+          sawDeferred(key);
           const result = yield* decodeResult(saved);
           if (result._tag !== "Complete") return Option.none();
           deferredResults.set(id, result.exit);
@@ -590,6 +893,7 @@ export function workflowEngine(
             const id = `${options.executionId}/${options.deferredName}`;
             if (deferredResults.has(id)) return Effect.void;
             deferredResults.set(id, options.exit);
+            sawDeferred(deferredKey(options.executionId, options.deferredName));
             const wake = Effect.andThen(
               deferredState.deferredDone(
                 options.executionId,

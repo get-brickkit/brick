@@ -10,6 +10,7 @@ import {
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import {
   Activity,
@@ -151,6 +152,27 @@ describe("workflow listeners", () => {
     );
   });
 
+  it("reports the missing workflow engine when the app starts, also with dispatch: false", async () => {
+    const { hub } = process_(
+      newFile(),
+      {
+        listeners: [
+          defineListener({
+            name: "fulfil",
+            on: "item.create",
+            workflow: true,
+            run: () => Effect.void,
+          }),
+        ],
+        dispatch: false,
+      },
+      { engine: false },
+    );
+    await expect(hub.counts()).rejects.toThrow(
+      "Event listener 'fulfil' runs a workflow, so the app's layer needs a workflow engine",
+    );
+  });
+
   it("starts one run per delivery, with the delivery and no attempt, and counts the delivery done", async () => {
     const seen: any[] = [];
     const { hub, record, rows } = process_(newFile(), {
@@ -230,8 +252,8 @@ describe("workflow listeners", () => {
     expect(seen).toEqual(["item.create"]);
   });
 
-  it("logs a failing run and does not retry the delivery: the workflow retries its own steps", async () => {
-    const { hub, record, rows } = process_(newFile(), {
+  it("logs a failing run, records it as failed, and does not retry the delivery: the workflow retries its own steps", async () => {
+    const { hub, record, rows, run, database } = process_(newFile(), {
       listeners: [
         defineListener({
           name: "fulfil",
@@ -253,6 +275,23 @@ describe("workflow listeners", () => {
       attempts: 1,
     });
     expect(await hub.drain()).toBe(0);
+    await waitFor(async () => (await states()).length === 1);
+    expect((await states())[0]).toMatchObject({ status: "failed" });
+    expect(JSON.parse((await states())[0].value).error).toContain(
+      "charge declined",
+    );
+
+    async function states(): Promise<any[]> {
+      return run(
+        Effect.flatMap(database.Database, (db: any) =>
+          db.all(
+            sql.raw(
+              "select status, value from brick_workflow_state where key like 'execution/BrickListener/fulfil/%' and status in ('failed', 'done')",
+            ),
+          ),
+        ),
+      );
+    }
   });
 
   it("resumes a run after a restart, without repeating the steps that finished", async () => {
@@ -294,6 +333,64 @@ describe("workflow listeners", () => {
     await second.hub.counts();
     await waitFor(() => calls.includes("charge"));
     expect(calls).toEqual(["reserve", "charge"]);
+  });
+
+  it("runs no workflow in a process that only records events (dispatch: false), and leaves its runs to one that delivers", async () => {
+    const file = newFile();
+    const calls: string[] = [];
+    let crash = true;
+    const listener = () =>
+      defineListener({
+        name: "fulfil",
+        on: "item.create",
+        workflow: true,
+        run: () =>
+          Activity.make({
+            name: "charge",
+            execute: Effect.suspend(() => {
+              calls.push("charge");
+              return crash ? Effect.never : Effect.void;
+            }),
+          }),
+      });
+    const first = process_(file, { listeners: [listener()] });
+    await first.record();
+    await first.hub.drain();
+    await waitFor(() => calls.length === 1);
+    await first.runtime.dispose();
+
+    // A recording process takes no run, and starts none for what it records.
+    crash = false;
+    const recording = process_(file, {
+      listeners: [listener()],
+      dispatch: false,
+    });
+    await recording.record("item.create", { id: 2 });
+    await recording.hub.counts();
+    await Bun.sleep(150);
+    expect(calls).toEqual(["charge"]);
+    expect(
+      await recording.run(
+        Effect.flatMap(recording.database.Database, (db: any) =>
+          db.all(
+            sql.raw(
+              "select status, owner from brick_workflow_state where key like 'execution/%'",
+            ),
+          ),
+        ),
+      ),
+    ).toEqual([{ status: "running", owner: null }]);
+    expect(await recording.rows()).toHaveLength(2);
+    expect(
+      (await recording.rows()).filter((row) => row.status === "pending"),
+    ).toHaveLength(1);
+
+    // A process that delivers takes the unfinished run.
+    const delivering = process_(file, { listeners: [listener()] });
+    await delivering.hub.counts();
+    await waitFor(() => calls.length === 2);
+    await delivering.hub.drain();
+    await waitFor(() => calls.length === 3);
   });
 
   it("sleeps a short durable clock only the time that was left after a restart", async () => {

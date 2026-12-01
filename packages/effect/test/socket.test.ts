@@ -4,6 +4,7 @@ import {
   createBrickClient,
   type BrickClientSocket,
 } from "@brickkit/core/client";
+import { ActionExecutionError } from "@brickkit/core";
 import { Context, Effect, Layer, Schema } from "effect";
 import {
   BrickError,
@@ -130,6 +131,65 @@ it("sends a declared handler error to the client and keeps the connection open",
   const log = spyOn(console, "error").mockImplementation(() => {});
   try {
     live.send("say", "crash");
+    expect(await closed).toBe(1011);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("answers a core error as a declared one, failed or thrown, and closes on one it does not declare", async () => {
+  const service = defineService("chat");
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    errors: { TOO_LONG: { message: "Too long", status: 422 } },
+    handlers: {
+      say: ({ input }) => {
+        const error = new ActionExecutionError(
+          input === "other" ? "OTHER" : "TOO_LONG",
+          "Core says no",
+          422,
+          { max: 3 },
+        );
+        return input === "die" ? Effect.die(error) : Effect.fail(error);
+      },
+    },
+  });
+  const live = createBrickClient({
+    baseUrl: startOne(service),
+    contract: contract as unknown as {
+      chat: {
+        live: BrickClientSocket<
+          { say: string },
+          { message: string },
+          Record<"TOO_LONG", { message: string }>
+        >;
+      };
+    },
+  }).chat.live.connect({ reconnect: false });
+  const failures: any[] = [];
+  live.onHandlerError((error) => failures.push(error));
+  const closed = new Promise((resolve) =>
+    live.onClose(({ code }) => resolve(code)),
+  );
+  await live.ready;
+  live.send("say", "fail");
+  live.send("say", "die");
+  await waitFor(() => failures.length === 2);
+  for (const error of failures)
+    expect(error).toMatchObject({
+      name: "ActionExecutionError",
+      event: "say",
+      code: "TOO_LONG",
+      message: "Core says no",
+      status: 422,
+      details: { max: 3 },
+    });
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    live.send("say", "other");
     expect(await closed).toBe(1011);
   } finally {
     log.mockRestore();

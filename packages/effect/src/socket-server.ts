@@ -2,7 +2,12 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Cause, Effect, Exit, Result } from "effect";
 import { createLogger } from "./context";
 import { publicOrigin } from "./cors";
-import { BrickError, STANDARD_ERRORS, toWireError } from "./errors";
+import {
+  BrickError,
+  STANDARD_ERRORS,
+  failureOfCause,
+  toWireError,
+} from "./errors";
 import type { AnyService } from "./service";
 import type { RawSocketMount } from "./raw-socket";
 import { SocketDenied, localBroker, socketPath } from "./socket";
@@ -281,9 +286,11 @@ function mountSocket(
     if (Exit.isSuccess(exit)) return exit.value;
     throw new Failed(exit.cause);
   };
-  /** The typed failure of a run, else what was thrown. */
+  /** The declared or core failure of a run, else the typed failure, else what was thrown. */
   const failureOf = (error: unknown) => {
     if (!(error instanceof Failed)) return error;
+    const known = failureOfCause(error.cause);
+    if (known) return known;
     const found = Cause.findError(error.cause);
     return Result.isSuccess(found) ? found.success : error;
   };
