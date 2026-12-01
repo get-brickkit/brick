@@ -579,6 +579,8 @@ The standard codes and their statuses are the same: `BAD_REQUEST` 400, `UNAUTHOR
 
 What changes is what you catch. A failed call used to reject with an `ActionExecutionError`. Now an Effect fails with a `BrickError`, a tagged error you can match with `Effect.catchTag`, or a `ValidationError` for a bad input. Anything else (a database failure, a defect) becomes a 500 `INTERNAL_SERVER_ERROR` with the cause logged and not returned.
 
+Errors you already throw keep working while you migrate. A callback may still throw, reject, `Effect.die` or `Effect.fail` with an `ActionExecutionError` or a `ValidationError` from `@brickkit/core`, as your own `forbidden()` and `notFound()` helpers do, and the app answers it with the code, status, message and `details` core gives it. This holds for actions, webhooks, MCP tools, sockets (a handler's declared or standard code is sent, any other closes the connection), and a listener's `retry`. Core's rule is its class, so the check is the class and its shape: an `ActionExecutionError` (or a subclass) with a string `code` and `message` and a 4xx or 5xx `status`, and a `ValidationError` with its `errors`. A status 500 or above keeps its message, as in core. Nothing else is trusted, because core does not: an error from another library that carries a `status`, or a plain `Error`, is a 500 `INTERNAL_SERVER_ERROR` with the cause logged. The one exception is a raw endpoint's handler, where a thrown `{ status }` of 400 to 499 answers as `HTTP_ERROR`, as in core. Prefer `BrickError` in new code: the type of a thrown value is not tracked, and you cannot `Effect.catchTag` it.
+
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
 
@@ -1999,6 +2001,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Smaller differences**
 
+- **A core error is answered by its code, status, message and details, not by its class name.** The `name` in the JSON is `ActionExecutionError`, or `InternalServerError` when the code is `INTERNAL_SERVER_ERROR`. Core uses the error's own `name`, so a subclass that renames itself, or a thrown `INTERNAL_SERVER_ERROR` of core's, answers a different `name` here. The client reads `code`, not `name`. A status outside 400 to 599 is not an error status, and is answered as a 500.
 - **CRUD's prepared statements** cover reads on SQLite. A write, a scoped read and Postgres build their statement each call, and the statements are not prepared at startup, since the database is only open inside the runtime.
 
 If you hit a gap that is not on this list, it is a bug in this page. Tell us.
