@@ -140,6 +140,11 @@ export function defineDatabase(
           "database",
           "ssl",
           "max",
+          "idleTimeout",
+          "maxLifetime",
+          "connectTimeout",
+          "statementTimeout",
+          "applicationName",
           "prepare",
           "schemaName",
         ]

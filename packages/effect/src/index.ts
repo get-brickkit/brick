@@ -39,6 +39,7 @@ export {
   createSQLiteDatabase,
   defineDatabase,
   isDatabaseHandle,
+  timestamptzText,
 } from "./db";
 export {
   buildFtsMatchQuery,

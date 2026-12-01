@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import {
   getTableColumns,
   getTableName,
@@ -30,11 +30,59 @@ const run = (db: any, statement: string): Effect.Effect<unknown, SqlError> =>
     : db.run(sql.raw(statement));
 
 /**
+ * What a statement is made of, token by token: whitespace and comments, quoted
+ * strings and names, dollar-quoted bodies, the `;` that ends a command, words
+ * (a `$` inside a word, as in `a$x$` or `é$x$`, is part of it),
+ * and any other character.
+ */
+const token =
+  /\s+|--[^\n]*|\/\*[\s\S]*?\*\/|\b[eE]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$)[\s\S]*?\1|(;)|[\w\u0080-\uffff][\w$\u0080-\uffff]*|[\s\S]/g;
+
+/** Whether a command follows a `;` that ends one, outside strings and comments. */
+const holdsSeveralCommands = (statement: string) => {
+  let ended = false;
+  for (const [text, , terminator] of statement.matchAll(token)) {
+    if (/^(\s|--|\/\*)/.test(text)) continue;
+    if (terminator) ended = true;
+    else if (ended) return true;
+  }
+  return false;
+};
+
+/**
+ * Postgres's extended protocol, which drizzle's Effect driver speaks, refuses
+ * several commands in one statement, and `@effect/sql-pg` has no call that sends
+ * them over the simple protocol. A statement that holds a second command goes
+ * through `EXECUTE`, which takes them; any other is sent as written, so what
+ * drizzle-kit writes (one command between breakpoints) is untouched, and so is
+ * a lone `SELECT ... INTO`, which `EXECUTE` refuses.
+ * shortcut: a nested block comment ends at its first close, so its tail reads as
+ * a command and a lone command is wrapped, which `EXECUTE` runs the same except
+ * for `SELECT ... INTO`; upgrade if nested comments appear in migrations.
+ */
+const runnable = (statement: string) => {
+  if (!holdsSeveralCommands(statement)) return statement;
+  let tag = "brick_migration";
+  while (statement.includes(tag)) tag += "_";
+  return `do $${tag}_do$ begin execute $${tag}$${statement}$${tag}$; end $${tag}_do$`;
+};
+
+/**
  * Apply the migrations in a folder that have not run yet, in order, and record
  * them in the database's `__drizzle_migrations` table. The folder is the one
  * `drizzle-kit generate` writes for drizzle 1.0: a folder per migration, each
  * holding a `migration.sql`. A folder with a `meta/_journal.json` was written by
  * an older drizzle-kit and is refused: run `drizzle-kit up` on it first.
+ *
+ * On Postgres a migration may hold several statements with no
+ * `--> statement-breakpoint` between them, as a hand-written one often does.
+ * Drizzle's own Effect migrator fails on such a file with "cannot insert
+ * multiple commands into a prepared statement". Its recorded hash is the
+ * file's, as ever. `SELECT ... INTO` in such a file fails with a message that
+ * names `CREATE TABLE ... AS`; a lone one runs as written.
+ *
+ * Migrations run without the database's `statementTimeout`: on Postgres each
+ * transaction sets `statement_timeout` to 0 for itself.
  *
  * @param database - A handle from `defineDatabase`.
  * @param migrationsFolder - The folder of migrations.
@@ -47,20 +95,52 @@ export const migrateDatabase = (
 ) =>
   Effect.gen(function* () {
     const db = yield* database.Database;
-    const { migrate } =
+    const migrating =
       database.engine === "postgres"
-        ? yield* Effect.promise(
-            () => import("drizzle-orm/effect-postgres/migrator"),
-          )
-        : yield* Effect.promise(
-            () => import("drizzle-orm/effect-sqlite-bun/migrator"),
-          );
+        ? yield* Effect.promise(async () => {
+            const [{ readMigrationFiles }, { migrate }] = await Promise.all([
+              import("drizzle-orm/migrator"),
+              import("drizzle-orm/pg-core/effect/session"),
+            ]);
+            return () =>
+              migrate(
+                readMigrationFiles({ migrationsFolder }).map((migration) => ({
+                  ...migration,
+                  // Drizzle runs every pending migration in one transaction: `set
+                  // local` lifts the app's `statementTimeout` for it alone.
+                  sql: [
+                    "set local statement_timeout = 0",
+                    ...migration.sql.map(runnable),
+                  ],
+                })),
+                (db as any).session,
+                { migrationsFolder },
+              );
+          })
+        : yield* Effect.promise(async () => {
+            const { migrate } =
+              await import("drizzle-orm/effect-sqlite-bun/migrator");
+            return () => migrate(db as never, { migrationsFolder });
+          });
     // `migrate` throws on a folder it cannot read, before it returns an Effect.
     yield* Effect.flatten(
       Effect.try({
-        try: () => migrate(db as never, { migrationsFolder }),
+        try: migrating,
         catch: (cause) => cause as Error,
       }),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        /EXECUTE of SELECT \.\.\. INTO is not implemented/.test(
+          Cause.pretty(cause),
+        )
+          ? Effect.fail(
+              new Error(
+                "migrateDatabase: a migration file of several commands runs through EXECUTE, which refuses SELECT ... INTO. Write it as CREATE TABLE ... AS SELECT ..., or put `--> statement-breakpoint` between the commands.",
+                { cause: Cause.squash(cause) },
+              ),
+            )
+          : Effect.failCause(cause),
+      ),
     );
   }) as Effect.Effect<void, unknown, DatabaseService<unknown>>;
 

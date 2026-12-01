@@ -264,13 +264,15 @@ export const database = defineDatabase({
 
 The connection options moved with it. Pass them beside `sqlite` or `postgres`:
 
-| Classic                       | Effect                                                                                                                                                                         |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `foreignKeys`, `wal` (SQLite) | The same names. Both default to `true`, and `wal` does not apply to `:memory:`.                                                                                                |
-| The folder of the SQLite file | Made when the layer opens the database, as before.                                                                                                                             |
-| `ssl` (Postgres)              | `ssl: true`, or Node's TLS options (`{ rejectUnauthorized: false }`, a `ca`). The strings `"require"` and `"verify-full"` become `true`, and `sslmode` in the URL still works. |
-| `max` (Postgres)              | `max`, with `min` and `idleTimeout` (a Duration, `"30 seconds"`) beside it.                                                                                                    |
-| `prepare` (Postgres)          | `prepare`. Turn it off behind a pooler in transaction mode.                                                                                                                    |
+| Classic                                                   | Effect                                                                                                                                                                                                                                                  |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `foreignKeys`, `wal` (SQLite)                             | The same names. Both default to `true`, and `wal` does not apply to `:memory:`.                                                                                                                                                                         |
+| The folder of the SQLite file                             | Made when the layer opens the database, as before.                                                                                                                                                                                                      |
+| `ssl` (Postgres)                                          | `ssl: true`, or Node's TLS options (`{ rejectUnauthorized: false }`, a `ca`). The strings `"require"` and `"verify-full"` become `true`, and `sslmode` in the URL still works.                                                                          |
+| `max` (Postgres)                                          | `max`, with `min` beside it.                                                                                                                                                                                                                            |
+| `idleTimeout`, `maxLifetime`, `connectTimeout` (Postgres) | The same names, each a Duration (`"30 seconds"`, `"30 minutes"`) where core counts milliseconds. `connectTimeout` keeps its milliseconds (default 5 seconds).                                                                                           |
+| `statementTimeout`, `applicationName` (Postgres)          | The same names. `statementTimeout` is a Duration and sets the connection's `statement_timeout`, to the millisecond (a shorter wait is one millisecond, and an infinite one is none); `applicationName` is the `application_name` in `pg_stat_activity`. |
+| `prepare` (Postgres)                                      | `prepare`. Turn it off behind a pooler in transaction mode.                                                                                                                                                                                             |
 
 ```ts title="src/database-postgres.ts"
 export const database = defineDatabase({
@@ -329,9 +331,11 @@ export const Migrated = Layer.effectDiscard(
 ).pipe(Layer.provide(database.layer));
 ```
 
-Put `Migrated` in `brick({ layer })`. On Postgres import `migrate` from `drizzle-orm/effect-postgres/migrator`.
+Put `Migrated` in `brick({ layer })`. On Postgres import `migrate` from `drizzle-orm/effect-postgres/migrator`, but read the note below on migrations that have no `--> statement-breakpoint`: that migrator fails on them, and `migrateDatabase` does not.
 
 `migrateDatabase(database, folder)` is that layer in one call, for either engine: it picks the migrator from the handle's engine. It takes the folder `drizzle-kit` 1.0 writes (one folder per migration, each with a `migration.sql`) and refuses one with a `meta/_journal.json`, which an older drizzle-kit wrote: run `drizzle-kit up` on it first. The `__drizzle_migrations` table is the one Drizzle 1.0 keeps.
+
+**A migration with several statements and no `--> statement-breakpoint`** works on Postgres. Core runs each statement it splits out at a breakpoint over postgres-js's simple query protocol, which takes any number of commands, so a hand-written baseline file ran as one piece. Drizzle's Effect driver speaks only the extended protocol, which sends one prepared statement and answers a second command with "cannot insert multiple commands into a prepared statement". Drizzle's own Effect migrator (the `migrate` of `drizzle-orm/effect-postgres/migrator`) therefore fails on such a file. `migrateDatabase` reads the same files and records the same hash (it is the file's, so a file that already ran keeps its row), but sends a statement that holds a second command (a `;` outside strings and comments with something after it) through a `DO` block's `EXECUTE`, which takes several commands. A statement whose only `;` ends it, or sits in a comment, is sent as written. The migration still runs in the one transaction, and one failing command rolls all of it back. Nothing to change in the file. A command that cannot run inside a function, such as `CREATE INDEX CONCURRENTLY`, cannot run in a migration's transaction either. `SELECT ... INTO` is the one command `EXECUTE` refuses: in a file of several commands, `migrateDatabase` fails with a message that names `CREATE TABLE ... AS SELECT ...`, which does the same, or put a `--> statement-breakpoint` before it. Both versions lift the app's `statementTimeout` for the migration (`set local statement_timeout = 0` in its transaction), so a slow migration is not cut short. SQLite migrations are unchanged.
 
 ```ts title="src/migrate.ts"
 import { migrateDatabase } from "@brickkit/effect";
@@ -341,6 +345,42 @@ import { database } from "./database";
 export const Migrated = Layer.effectDiscard(
   migrateDatabase(database, "./drizzle"),
 ).pipe(Layer.provide(database.layer));
+```
+
+#### Raw queries and timestamps on Postgres
+
+Drizzle's Effect driver (`@effect/sql-pg`, which speaks Postgres's binary protocol itself) returns other JavaScript values than postgres-js does. Typed queries are mapped back to your columns, so most code does not notice. A raw `db.execute(sql`...`)` is not mapped. Measured against the same data on core (postgres-js, drizzle 0.45) and `@brickkit/effect` (drizzle 1.0 rc.6):
+
+| What you read through `execute`                                        | Core (postgres-js)                                           | Effect                                                                         |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| The result itself                                                      | An array of rows                                             | `{ command, rowCount, oid, rows, fields }`: read `.rows`. A transaction's too. |
+| `timestamp`, `timestamptz`, `now()`, `ts - interval`                   | Text with every digit (`"2026-12-01 15:41:12.123456+05:30"`) | A `Date` in UTC, to the millisecond                                            |
+| `count(*)`, `sum(int)`, `x::bigint`                                    | A string (`"1"`)                                             | A `bigint` (`1n`): `JSON.stringify` throws on it, and `1n + 1` throws          |
+| `count(*)::int`, `int`, `numeric`, `avg(...)`, `date`, `jsonb`, arrays | A number, a string, a string, a string, a string, parsed     | The same                                                                       |
+
+Cast what you need as text or a number in the SQL (`count(*)::int`, `"at"::text`) and the value is the same on both. A `rows` helper in your app is one place to take `.rows` and to reject a `Date` or a `bigint` that nothing meant to return.
+
+Typed columns:
+
+- **`timestamp(name, { mode: "string" })` keeps the milliseconds** and drops the microseconds on a read, whatever the column keeps (core keeps all six). The write keeps them.
+- **`timestamp(name, { mode: "string", withTimezone: true })` throws on the first non-null read**, as a defect (`DrizzleError: Column type "timestamp with time zone" is not supported with the @effect/sql-pg driver`), so `catchTag` cannot reach it. The cause is in `drizzle-orm/effect-postgres`: its codec for `timestamptz:string` is `unsupportedCodec`, since the driver decodes `timestamptz` to a `Date` and so loses the offset the server would print. Brick cannot patch drizzle, and the driver takes no per-query result formats, so no setting of Brick's makes that column work.
+- **Date-mode `timestamp` and `timestamptz` read as a `Date`**, to the millisecond. A `timestamp` without a zone is read as UTC whatever `TZ` is.
+
+Three ways out for a string `timestamptz` column. Pick one per column:
+
+1. **`timestamptzText(name, { precision? })`** from `@brickkit/effect`, a drop-in for the column above (`stamp()`-style helpers change in one place). It reads as text in UTC (`"2026-12-01 10:11:12.123+00"`) and has the type `string`. The write goes to the server as given, with its offset and all its digits. Its SQL type is `timestamp with time zone` (`timestamp(6) with time zone` with a precision), the same as the column it replaces. Run `drizzle-kit generate` after the swap and read what it writes before you trust that it is empty. There is no `.defaultNow()`: use `.default(sql`now()`)`. The server takes `infinity` on a write, but the driver reads it as an invalid `Date`, so reading one fails with an error that says so: cast it to text in SQL, or leave those rows out. Reads are cut to the millisecond and shown in UTC, never in the session's zone, so a program that compares offsets as text should parse them.
+2. **Date mode**: `timestamp(name, { withTimezone: true })`, and format the `Date` where you show it.
+3. **`"at"::text` in a raw query**, which keeps all six digits and the session's offset, as core does.
+
+```ts title="src/schema.ts"
+import { timestamptzText } from "@brickkit/effect";
+import { pgTable, text } from "drizzle-orm/pg-core";
+
+export const calls = pgTable("calls", {
+  id: text("id").primaryKey(),
+  // was: timestamp("started_at", { mode: "string", withTimezone: true })
+  startedAt: timestamptzText("started_at", { precision: 6 }).notNull(),
+});
 ```
 
 ### Services, context and identity
@@ -1952,7 +1992,8 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 **Database**
 
 - **PostgreSQL is tested, but not by CI's default job alone.** The outbox claim with `FOR UPDATE SKIP LOCKED`, the schedule clock and takeover, the audit and workflow tables, CRUD (cursors, transactions, audit) and `syncSchema` have Postgres suites that run when `TEST_DATABASE_URL` is set. CI sets it, and fails a suite that would be skipped, as for core. Locally they skip with a warning. The `ssl` option is tested only against a server without TLS.
-- **Drizzle's driver quirks apply.** `drizzle-orm` documents columns its Effect drivers do not support, such as `macaddr` and `vector`, and a `timestamp` in `string` mode that loses microseconds.
+- **Drizzle's driver quirks apply.** `drizzle-orm` documents columns its Effect drivers do not support, such as `macaddr` and `vector`. A `timestamp` in `string` mode loses microseconds on a read, and a `timestamptz` in `string` mode throws a defect: use `timestamptzText`, Date mode or a `::text` cast ([above](#raw-queries-and-timestamps-on-postgres)). Raw `execute` returns `{ rows }`, `Date`s and `bigint`s where postgres-js returned an array and text.
+- **`SELECT ... INTO` in a migration file of several commands fails.** Core sends them over postgres-js's simple protocol, which runs it. Effect's driver has no such call, so `migrateDatabase` runs them through `EXECUTE`, which refuses it with a message that names `CREATE TABLE ... AS`. A lone `SELECT ... INTO`, or one after a `--> statement-breakpoint`, runs as written.
 - **`syncSchema` writes simpler DDL than drizzle-kit.** On SQLite it writes the columns (types, primary key, not null, unique, defaults), and no table-level indexes, composite keys or foreign keys, as in core. On Postgres it covers columns, keys, unique constraints, foreign keys with their actions, enums, schemas and indexes, and not checks, policies or views. It does not alter a table that exists.
 - **Migration folders** from drizzle-kit 0.31 (with `meta/_journal.json`) are refused: run `drizzle-kit up`.
 
