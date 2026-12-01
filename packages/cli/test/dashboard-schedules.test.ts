@@ -9,8 +9,10 @@ import {
   DashboardApi,
   type DashboardApiShape,
 } from "../dashboard/api";
+import { DashboardProvider } from "../dashboard/dashboard-provider";
 import { ListSchedules } from "../dashboard/queries/Schedules";
 import { runNotice, ScheduleState } from "../dashboard/schedules";
+import { initialState } from "../dashboard/state";
 import {
   RunSchedule,
   SchedulesViewMessage,
@@ -239,6 +241,45 @@ describe("SchedulesView", () => {
           );
           scene.expect(Locator.text("down")).toExist();
           scene.expect(Locator.text("Loading schedules")).toBeAbsent();
+        }),
+      ),
+    ));
+
+  const withEvents = (dispatch: boolean) => ({
+    ...initialState,
+    architecture: {
+      generation: 1,
+      schema: {
+        version: "1.0.0",
+        services: [],
+        events: { listeners: [], dispatch, recorders: [] },
+      },
+    },
+  });
+  const listed = [Schema.decodeUnknownSync(ScheduleState)(schedule)];
+
+  it("offers Run now in a process that dispatches", () =>
+    Effect.runSync(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scene = yield* HtmlScene.make(SchedulesViewNoDeps, {});
+          scene.shared(DashboardProvider, withEvents(true));
+          scene.loaded("schedules", listed);
+          scene.expect(Locator.text("Run now")).toExist();
+          scene.expect(Locator.text("another process runs")).toBeAbsent();
+        }),
+      ),
+    ));
+
+  it("says another process runs them, and offers no Run now, in a process that only records events", () =>
+    Effect.runSync(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scene = yield* HtmlScene.make(SchedulesViewNoDeps, {});
+          scene.shared(DashboardProvider, withEvents(false));
+          scene.loaded("schedules", listed);
+          scene.expect(Locator.text("another process runs")).toExist();
+          scene.expect(Locator.text("Run now")).toBeAbsent();
         }),
       ),
     ));

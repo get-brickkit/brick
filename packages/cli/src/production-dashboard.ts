@@ -35,9 +35,10 @@ export interface ProductionDashboardOptions {
  * `ctx.logger` and `console` lines written during a request go to the
  * dashboard, not the console.
  *
- * With `dashboard.inspector` it also serves the workflow inspector and the
- * schedules, on a loopback port only the dashboard knows, for the Workflows
- * and Schedules views. An app with neither, or an inspector that cannot start,
+ * With `dashboard.inspector`, which defaults to whether this process
+ * dispatches events, it also serves the workflow inspector and the schedules,
+ * on a loopback port only the dashboard knows, for the Workflows and
+ * Schedules views. An app with neither, or an inspector that cannot start,
  * costs those views and a warning, nothing else.
  *
  * Run it before the app starts listening. Yields undefined when the app asks
@@ -57,11 +58,15 @@ export const productionDashboard = (
     const own = yield* Scope.fork(yield* Scope.Scope);
     const inspectorScope = yield* Scope.fork(own);
     const stopInspector = Scope.close(inspectorScope, Exit.void);
-    const inspector = config.inspector
+    // A process that only records events runs no schedules or workflows; it
+    // shows them only when asked to, and then only to look (see dev-inspector).
+    const inspectorOn =
+      config.inspector ?? app.events?.describe().dispatch !== false;
+    const inspector = inspectorOn
       ? yield* startInspector(app).pipe(
           Scope.provide(inspectorScope),
           Effect.tap((started) =>
-            started
+            started || !config.inspector
               ? Effect.void
               : Effect.sync(() =>
                   warn(
@@ -87,7 +92,7 @@ export const productionDashboard = (
       mode: "production",
       portHint: "Set dashboard.port in brick() to another.",
       auth: config.auth,
-      inspector: config.inspector,
+      inspector: inspectorOn,
       mcp: config.mcp,
       dashboard: options.dashboard,
       plugins: app.definition.plugins,

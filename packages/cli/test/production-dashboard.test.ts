@@ -527,6 +527,95 @@ describe("startProductionDashboard", () => {
     }
   });
 
+  describe("defaults the Schedules and Workflows views to whether the process dispatches", () => {
+    const staff = { cookie: "session=staff" };
+    async function scheduled(
+      events: { dispatch?: false },
+      dashboard: { inspector?: boolean },
+      run: (base: string, warnings: string[]) => Promise<void>,
+    ) {
+      const schedules = scheduleTable("sqlite");
+      const database = defineDatabase({ tables: { schedules } });
+      syncSchema([schedules], database.getDb());
+      const port = await freePort();
+      const app = brick({
+        services: [defineService("reports", { database })],
+        events: {
+          ...events,
+          schedules: [
+            defineSchedule({ name: "nightly", every: "6h", run: () => {} }),
+          ],
+        },
+        requestLogging: false,
+        docs: false,
+        dashboard: {
+          port,
+          ...dashboard,
+          auth: {
+            token,
+            authorize: (request) =>
+              request.headers.get("cookie") === staff.cookie && {
+                user: { id: "u1" },
+              },
+          },
+        },
+      });
+      const warnings: string[] = [];
+      const started = await startProductionDashboard(app, {
+        appPort: 1,
+        warn: (message) => warnings.push(message),
+      });
+      try {
+        await run(`http://127.0.0.1:${port}`, warnings);
+      } finally {
+        started?.stop();
+      }
+    }
+    const runNow = (base: string) =>
+      fetch(`${base}/api/schedules/nightly`, {
+        method: "POST",
+        headers: { ...staff, origin: base, "sec-fetch-site": "same-origin" },
+      });
+    const hidden = async (base: string) =>
+      (await (await fetch(`${base}/api/state`, { headers: bearer })).json())
+        .hiddenViews;
+
+    it("shows them, and lets a signed-in user run a schedule, in a process that dispatches", () =>
+      scheduled({}, {}, async (base, warnings) => {
+        expect(warnings).toEqual([]);
+        expect(await hidden(base)).not.toContain("schedules");
+        const list = await fetch(`${base}/api/schedules`, { headers: bearer });
+        expect(await list.json()).toMatchObject([{ name: "nightly" }]);
+        expect((await runNow(base)).status).toBe(200);
+      }));
+
+    it("hides them in a process that only records events", () =>
+      scheduled({ dispatch: false }, {}, async (base, warnings) => {
+        expect(warnings).toEqual([]);
+        expect(await hidden(base)).toEqual(
+          expect.arrayContaining(["schedules", "workflows"]),
+        );
+        const list = await fetch(`${base}/api/schedules`, { headers: bearer });
+        expect(list.status).toBe(404);
+        expect((await runNow(base)).status).toBe(404);
+      }));
+
+    it("shows them read-only, even to a signed-in user, when asked for in a process that only records events", () =>
+      scheduled({ dispatch: false }, { inspector: true }, async (base) => {
+        expect(await hidden(base)).not.toContain("schedules");
+        const list = await fetch(`${base}/api/schedules`, { headers: staff });
+        expect(await list.json()).toMatchObject([{ name: "nightly" }]);
+        const refused = await runNow(base);
+        expect(refused.status).toBe(403);
+        expect(await refused.text()).toContain("another process runs");
+      }));
+
+    it("hides them in a process that dispatches when turned off", () =>
+      scheduled({}, { inspector: false }, async (base) => {
+        expect(await hidden(base)).toContain("schedules");
+      }));
+  });
+
   it("keeps running without a dashboard when its port is taken, and says so", async () => {
     // On the same address as the dashboard would use: a wildcard listener does
     // not stop a specific address on every platform.

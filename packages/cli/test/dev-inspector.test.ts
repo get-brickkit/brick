@@ -23,7 +23,7 @@ describe("startInspector", () => {
         },
       },
     };
-    const app = { events: { workflows: { world } } };
+    const app = { events: { workflows: { world }, describe: () => ({}) } };
     const inspector = await startInspector(app as never);
     try {
       expect(inspector).toBeDefined();
@@ -48,7 +48,7 @@ describe("startInspector", () => {
 
   it("serves the page's scripts and styles from the build, to keep", async () => {
     const inspector = await startInspector({
-      events: { workflows: { world: {} } },
+      events: { workflows: { world: {} }, describe: () => ({}) },
     } as never);
     try {
       const base = `http://127.0.0.1:${inspector!.port}`;
@@ -184,6 +184,53 @@ describe("startInspector", () => {
         headers,
       });
       expect(missing.status).toBe(404);
+    } finally {
+      inspector?.stop();
+    }
+  });
+
+  it("refuses every change, even from a signed-in user, in a process that does not dispatch", async () => {
+    const triggered: string[] = [];
+    const inspector = await startInspector({
+      events: {
+        workflows: {
+          world: {
+            runs: {
+              list: async () => ({ data: [], cursor: null, hasMore: false }),
+            },
+          },
+        },
+        schedules: {
+          list: async () => [{ name: "backup" }],
+          trigger: async (name: string) => triggered.push(name) > 0,
+        },
+        describe: () => ({ dispatch: false, schedules: [{ name: "backup" }] }),
+      },
+    } as never);
+    try {
+      const base = `http://127.0.0.1:${inspector!.port}`;
+      // No read-only header: the dashboard let in someone who may change things.
+      const headers = { [INSPECTOR_TOKEN_HEADER]: inspector!.token };
+      const rpc = (method: string) =>
+        fetch(`${base}/workflows/api/rpc`, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ method, params: {} }),
+        });
+
+      const list = await fetch(`${base}${ROUTES.schedules.path}`, { headers });
+      expect(await list.json()).toEqual([{ name: "backup" }]);
+      expect((await rpc("fetchRuns")).status).toBe(200);
+
+      const run = await fetch(`${base}${ROUTES.schedules.path}/backup`, {
+        method: "POST",
+        headers,
+      });
+      expect(run.status).toBe(403);
+      expect(await run.text()).toContain("another process runs");
+      expect(triggered).toEqual([]);
+      for (const method of ["cancelRun", "recreateRun", "resumeHook"])
+        expect((await rpc(method)).status).toBe(403);
     } finally {
       inspector?.stop();
     }
