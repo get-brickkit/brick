@@ -604,6 +604,7 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
     for (const text of [
       `select 'one'::text as v into "${name}"; -- copy;`,
       `select 'one'::text as v into "${name}" /* a; b */;\n-- done`,
+      `select replace($é$one;x$é$, ';x', '') as v into "${name}";`,
     ]) {
       const rows = await migrating(
         name,
