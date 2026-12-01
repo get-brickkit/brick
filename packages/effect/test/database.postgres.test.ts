@@ -626,6 +626,22 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
     }
   });
 
+  it("reads a `$` inside a name as part of the name, not as a dollar quote", async () => {
+    const name = `dollar_${suffixOf()}`;
+    const rows = await migrating(
+      name,
+      {
+        [`20260101000000_${name}`]: `create table ${name}$x$(v text); create table "${name}"(v text); insert into "${name}" select 'b$x$';`,
+      },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          yield* migrate();
+          return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
+        }),
+    );
+    expect(rows).toEqual([{ v: "b$x$" }]);
+  });
+
   it("fails a file of several statements that holds SELECT ... INTO with a message that names CREATE TABLE ... AS, and runs it split at a breakpoint", async () => {
     const name = `into_${suffixOf()}`;
     const failed = await migrating(

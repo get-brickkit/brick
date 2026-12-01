@@ -31,11 +31,12 @@ const run = (db: any, statement: string): Effect.Effect<unknown, SqlError> =>
 
 /**
  * What a statement is made of, token by token: whitespace and comments, quoted
- * strings and names, dollar-quoted bodies, the `;` that ends a command, words,
+ * strings and names, dollar-quoted bodies, the `;` that ends a command, words
+ * (a `$` inside a word, as in `a$x$`, is part of it),
  * and any other character.
  */
 const token =
-  /\s+|--[^\n]*|\/\*[\s\S]*?\*\/|\b[eE]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\1|(;)|\w+|[\s\S]/g;
+  /\s+|--[^\n]*|\/\*[\s\S]*?\*\/|\b[eE]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\1|(;)|\w[\w$]*|[\s\S]/g;
 
 /** Whether a command follows a `;` that ends one, outside strings and comments. */
 const holdsSeveralCommands = (statement: string) => {
