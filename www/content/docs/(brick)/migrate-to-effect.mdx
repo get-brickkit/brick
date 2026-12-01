@@ -1724,6 +1724,17 @@ A `DurableClock.sleep` of 60 seconds or less runs in memory, but its wake time i
 
 **Failed runs.** A run ends `done`, or `failed` when it fails: the workflow's handler fails or dies, or an activity's retries (`Activity.retry`) run out and the failure escapes. This is the Workflow SDK's `failed` status. The run's row keeps `status = 'failed'`, when it ended in `finished_at`, and in its `value` the encoded result and `error`, the cause as text. The Workflows view shows it as failed, with the error and a `run_failed` event, and a failed run is not replayed at the next start. To list them: `select key, value from brick_workflow_state where status = 'failed'`. A listener with `workflow: true` ends failed too, and still logs `[Brick] Workflow listener '<name>' failed:`.
 
+**Retention.** Finished runs do not stay for ever. A sweep deletes a `done` run seven days after it ended and a `failed` run after thirty, with the activity results, deferreds and clocks saved for it, like the Workflow SDK worlds' defaults. It runs once when the first workflow registers and then every hour, on a timer that does not keep the process alive, and a failed sweep is logged and tried again at the next one. A process that registers no workflow deletes nothing. Unfinished runs are never deleted.
+
+```ts
+workflowEngine(database, {
+  retention: { doneDays: 3, failedDays: 90, intervalMs: 600_000 },
+});
+workflowEngine(database, { retention: false }); // keep everything
+```
+
+A run deleted this way is gone: starting its key again starts a new run (in a process that has not run it since it started).
+
 **Upgrading the table.** The releases after 0.16.0-beta.8 add columns to `brick_workflow_state`. It still has `key` and `value`, and the run's data stays in them. `workflowEngine` adds what is missing the first time a process starts with it, and fills in the rows an older version wrote: nothing to run by hand. If your database role cannot alter tables, run this once in a migration instead (Postgres; on SQLite use one `alter table ... add column` for each, without `if not exists`):
 
 ```sql
@@ -1989,7 +2000,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 **Tooling**
 
 - **`brick db` writes drizzle-kit 0.31's migration folder**, with `meta/_journal.json`, as for core. The package's own `migrateDatabase` reads drizzle 1.0's layout and refuses that folder, so a layer that migrates at startup needs a folder from drizzle-kit 1.0, and `brick db migrate` needs the CLI's.
-- **The dashboard's Workflows view is read-only.** It lists runs, shows one with its steps (activity attempts) and events, and follows it. Cancelling, replaying and waking a run are refused, and it shows no hooks, streams or `DurableDeferred`s and `DurableClock`s as waits. Times are when an execution started and ended and when each activity attempt finished; an attempt's start is the end of the one before it. It reads every row of the state table on each call, which is fine for a development dashboard and slow for a table with many thousands of runs.
+- **The dashboard's Workflows view is read-only.** It lists runs, shows one with its steps (activity attempts) and events, and follows it. Cancelling, replaying and waking a run are refused, and it shows no hooks, streams or `DurableDeferred`s and `DurableClock`s as waits. Times are when an execution started and ended and when each activity attempt finished; an attempt's start is the end of the one before it. It reads every `execution/` row of the state table on each call, which retention keeps to a few days of runs, and is slow for a table with many thousands of them.
 - **`declared-events` scans string event names only.** `emitEvent(ctx, "name", ...)` and an action's `emits` are checked against the catalog. An event passed as a reference cannot be undeclared, so it is not scanned.
 - **A socket's output is checked in the browser by its JSON shape.** A recursive `Schema.suspend` is checked to any depth, and the constraints JSON Schema holds (lengths, patterns, ranges, `multipleOf`, item counts, `uniqueItems`, property counts) are kept. A custom `Schema.makeFilter` and a transformation have no JSON Schema form, so only the server enforces them. A `format` is dropped, since the browser has no format checkers (Effect's `uuid` and `byte` carry a `pattern`, which is kept).
 - **OpenTelemetry export covers spans.** `telemetry: { otlp }` sends spans over OTLP/HTTP as JSON. There is no protobuf, and no log or metric export.

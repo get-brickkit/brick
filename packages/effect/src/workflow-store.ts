@@ -1,4 +1,4 @@
-import { eq, isNull, like, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, like, lt, sql } from "drizzle-orm";
 import { bigint, pgTable, text as pgText } from "drizzle-orm/pg-core";
 import {
   integer,
@@ -210,5 +210,30 @@ export function makeStore(database: AnyDatabaseHandle, db: any) {
           })
           .where(eq(table.key, key)),
       ),
+    /** Unfinished runs whose key starts with `prefix`. */
+    running: (prefix: string) =>
+      dead<{ key: string; value: string }[]>(
+        db
+          .select({ key: table.key, value: table.value })
+          .from(table)
+          .where(
+            and(eq(table.status, "running"), like(table.key, `${prefix}%`)),
+          ),
+      ).pipe(
+        // `_` and `%` in a workflow's name are wildcards to LIKE.
+        Effect.map((rows) => rows.filter((row) => row.key.startsWith(prefix))),
+      ),
+    /** The ids of up to `limit` runs that ended with `status` before `before`. */
+    endedBefore: (status: RunStatus, before: number, limit: number) =>
+      dead<{ runId: string }[]>(
+        db
+          .select({ runId: table.runId })
+          .from(table)
+          .where(and(eq(table.status, status), lt(table.finishedAt, before)))
+          .limit(limit),
+      ).pipe(Effect.map((rows) => rows.map((row) => row.runId))),
+    /** Delete every row of these runs. */
+    remove: (runIds: readonly string[]) =>
+      dead(db.delete(table).where(inArray(table.runId, [...runIds]))),
   };
 }

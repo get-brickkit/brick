@@ -11,12 +11,14 @@ import {
   Layer,
   Option,
   Schema,
+  Schedule,
   Scope,
   Semaphore,
 } from "effect";
 import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AnyDatabaseHandle } from "./db";
+import { pollUnref } from "./events/unref";
 import { makeStore } from "./workflow-store";
 
 export {
@@ -104,6 +106,25 @@ const isUnwakeable = (result: Run, mode: WakeMode) =>
   result._tag === "Complete" ||
   (mode === "automatic" && result.failed === true);
 
+const DAY = 86_400_000;
+
+/** What `workflowEngine` takes besides the database. */
+export interface WorkflowEngineOptions {
+  /**
+   * How long finished runs are kept, and how often the sweep that deletes the
+   * older ones runs. `false` keeps them for ever. A run's activity results,
+   * deferreds and clocks go with it. Defaults: `doneDays` 7, `failedDays` 30,
+   * `intervalMs` one hour.
+   */
+  readonly retention?:
+    | false
+    | {
+        readonly doneDays?: number;
+        readonly failedDays?: number;
+        readonly intervalMs?: number;
+      };
+}
+
 /**
  * A workflow engine that keeps its state in the app's database, so a run
  * survives a restart. It runs workflows as the in-memory engine of
@@ -122,17 +143,29 @@ const isUnwakeable = (result: Run, mode: WakeMode) =>
  * finished start again. They replay, reading the saved results, so an activity
  * that finished does not run twice; a durable clock sleeps only what was left.
  *
+ * Finished runs are deleted by a periodic sweep, once a process registers a
+ * workflow: see `retention`.
+ *
  * It creates the `brick_workflow_state` table on first use, and adds the columns
  * it needs to one an older version made. Put it in the app's
  * `layer`, with the workflows' `toLayer` layers provided by it.
  *
  * @example
- * const engine = workflowEngine(database);
+ * const engine = workflowEngine(database, { retention: { doneDays: 3 } });
  * brick({ services, layer: Layer.mergeAll(engine, Layer.provide(OrderFlow.toLayer(run), engine)) });
  */
 export function workflowEngine(
   database: AnyDatabaseHandle,
+  options: WorkflowEngineOptions = {},
 ): Layer.Layer<WorkflowEngine.WorkflowEngine, SqlError> {
+  const retention =
+    options.retention === false
+      ? undefined
+      : {
+          doneDays: options.retention?.doneDays ?? 7,
+          failedDays: options.retention?.failedDays ?? 30,
+          intervalMs: options.retention?.intervalMs ?? 3_600_000,
+        };
   const build = Effect.gen(function* () {
     const db = yield* database.Database;
     const store = makeStore(database, db);
@@ -406,6 +439,52 @@ export function workflowEngine(
         return (yield* exit) as any;
       });
 
+    /** Deletes the runs that ended before the retention allows. */
+    const sweep = Effect.gen(function* () {
+      if (!retention) return;
+      for (const [status, days] of [
+        ["done", retention.doneDays],
+        ["failed", retention.failedDays],
+      ] as const)
+        for (;;) {
+          const ids = yield* store.endedBefore(
+            status,
+            Date.now() - days * DAY,
+            500,
+          );
+          if (ids.length === 0) break;
+          yield* store.remove(ids);
+        }
+    });
+
+    // A failure or a defect of one step is logged: it must not stop the steps after it, or the next turn.
+    const guarded = (what: string, effect: Effect.Effect<void>) =>
+      Effect.catchCause(effect, (cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause)
+          : Effect.sync(() =>
+              console.error(
+                `[Brick] Workflow engine ${what} failed:`,
+                Cause.pretty(cause),
+              ),
+            ),
+      );
+    let sweeping = false;
+    /** Starts the sweep, once, when the first workflow registers: a process that registers none deletes nothing. */
+    const maintain = Effect.suspend(() => {
+      if (!retention || sweeping) return Effect.void;
+      sweeping = true;
+      return Effect.asVoid(
+        Effect.forkIn(
+          pollUnref(
+            guarded("retention sweep", sweep),
+            Schedule.spaced(retention.intervalMs),
+          ),
+          scope,
+        ),
+      );
+    });
+
     const engine: WorkflowEngine.WorkflowEngine["Service"] =
       WorkflowEngine.makeUnsafe({
         register: Effect.fnUntraced(function* (workflow, execute) {
@@ -416,15 +495,15 @@ export function workflowEngine(
           };
           workflows.set(workflow._tag, entry);
           const prefix = executionKey(workflow._tag, "");
-          for (const { key, value } of yield* store.list(prefix)) {
-            const row = JSON.parse(value) as { payload: object; done: boolean };
-            if (row.done) continue;
+          // Only the unfinished runs: the `status` index, not every row.
+          for (const { key, value } of yield* store.running(prefix)) {
             yield* start(workflow, {
               executionId: key.slice(prefix.length),
-              payload: row.payload,
+              payload: (JSON.parse(value) as { payload: object }).payload,
               discard: true,
             });
           }
+          yield* maintain;
         }),
         execute: start as never,
         awaitComplete: (_workflow, executionId) =>

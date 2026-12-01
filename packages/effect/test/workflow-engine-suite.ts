@@ -6,6 +6,7 @@ import {
   WorkflowEngine,
   workflowEngine,
   type AnyDatabaseHandle,
+  type WorkflowEngineOptions,
 } from "../src";
 
 const DAY = 86_400_000;
@@ -39,10 +40,10 @@ export function workflowEngineSuite(
 ) {
   /** One process: an engine on its own handle, and the workflows' layers on it. */
   const process_ = (
-    _options: unknown,
+    options: WorkflowEngineOptions,
     ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
   ) => {
-    const engine = workflowEngine(env.database());
+    const engine = workflowEngine(env.database(), options);
     return ManagedRuntime.make(
       Layer.mergeAll(
         engine,
@@ -63,8 +64,12 @@ export function workflowEngineSuite(
     env.rows(
       `select key, status, owner, lease_until, finished_at, value from brick_workflow_state where key like 'execution/${order._tag}/${executionId ?? ""}%' order by key`,
     );
+  const stateRows = (executionId: string) =>
+    env.rows(
+      `select key from brick_workflow_state where run_id = '${executionId}'`,
+    );
   // Large enough that a lease never runs out by itself in a test.
-  const slow = { leaseMs: 600_000, retention: false } as const;
+  const slow = { retention: false } as const;
   suite("workflowEngine state, ownership and retention", () => {
     it("records a run whose handler fails as failed, with its cause, and does not replay it", async () => {
       const order = make();
@@ -147,6 +152,95 @@ export function workflowEngineSuite(
         lease_until: null,
       });
       await runtime.dispose();
+    });
+
+    it("deletes finished runs past their retention, with their rows, and nothing else", async () => {
+      const order = make();
+      let blocked = true;
+      const handler = (payload: { id: string }) =>
+        Effect.gen(function* () {
+          yield* Activity.make({ name: "step", execute: Effect.void });
+          if (payload.id.startsWith("fail"))
+            return yield* Effect.die(new Error("no"));
+          if (payload.id === "running")
+            yield* Activity.make({
+              name: "stuck",
+              execute: Effect.suspend(() =>
+                blocked ? Effect.never : Effect.void,
+              ),
+            });
+          return payload.id;
+        });
+      const first = process_(slow, order.toLayer(handler as any));
+      const ids = ["done-old", "done-new", "fail-old", "fail-mid", "fail-new"];
+      for (const id of ids)
+        await first.runPromise(Effect.exit(order.execute({ id })));
+      await first.runPromise(
+        order.execute({ id: "running" }, { discard: true }),
+      );
+      const ageOf = async (id: string, days: number) => {
+        const executionId = await idOf(order, id);
+        await env.rows(
+          `update brick_workflow_state set finished_at = ${Date.now() - days * DAY} where key = 'execution/${order._tag}/${executionId}' returning key`,
+        );
+        return executionId;
+      };
+      // Done runs go after 7 days and failed ones after 30.
+      const oldDone = await ageOf("done-old", 8);
+      const newDone = await ageOf("done-new", 6);
+      const oldFailed = await ageOf("fail-old", 31);
+      const midFailed = await ageOf("fail-mid", 8);
+      const newFailed = await ageOf("fail-new", 1);
+      const running = await idOf(order, "running");
+      await env.rows(
+        `update brick_workflow_state set value = value where key = 'execution/${order._tag}/${running}' returning key`,
+      );
+      expect((await stateRows(oldDone)).length).toBeGreaterThan(1);
+      await first.dispose();
+
+      // A process whose sweep runs now, with the defaults.
+      const second = process_({}, order.toLayer(handler as any));
+      await second.runPromise(Effect.void);
+      await waitFor(async () => (await stateRows(oldDone)).length === 0);
+      await waitFor(async () => (await stateRows(oldFailed)).length === 0);
+      for (const kept of [newDone, midFailed, newFailed, running])
+        expect((await stateRows(kept)).length).toBeGreaterThan(0);
+      expect((await runRows(order)).map((row) => row.status).sort()).toEqual([
+        "done",
+        "failed",
+        "failed",
+        "running",
+      ]);
+      await second.dispose();
+      blocked = false;
+    });
+
+    it("keeps finished runs when retention is off, and takes the days it is given", async () => {
+      const order = make();
+      const handler = (payload: { id: string }) => Effect.succeed(payload.id);
+      const first = process_(slow, order.toLayer(handler as any));
+      await first.runPromise(order.execute({ id: "a" }));
+      await first.runPromise(order.execute({ id: "b" }));
+      const idA = await idOf(order, "a");
+      const idB = await idOf(order, "b");
+      await env.rows(
+        `update brick_workflow_state set finished_at = ${Date.now() - 2 * DAY} where key = 'execution/${order._tag}/${idA}' returning key`,
+      );
+      await first.dispose();
+
+      const off = process_({ retention: false }, order.toLayer(handler as any));
+      await off.runPromise(Effect.sleep(100));
+      expect((await stateRows(idA)).length).toBeGreaterThan(0);
+      await off.dispose();
+
+      const short = process_(
+        { retention: { doneDays: 1 } },
+        order.toLayer(handler as any),
+      );
+      await short.runPromise(Effect.void);
+      await waitFor(async () => (await stateRows(idA)).length === 0);
+      expect((await stateRows(idB)).length).toBeGreaterThan(0);
+      await short.dispose();
     });
 
     it("upgrades a table an older version made: adds the columns, fills them in, and replays what was running", async () => {

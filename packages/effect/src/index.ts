@@ -437,6 +437,7 @@ export {
   WorkflowEngine,
   workflowEngine,
 } from "./workflows";
+export type { WorkflowEngineOptions } from "./workflows";
 
 export type { NoIdentity } from "./service";
 export type { GetAction, QueryAction } from "./crud/types";
