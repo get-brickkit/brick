@@ -82,8 +82,12 @@ export interface ActionConfigBase<
   readonly output?: TOutput;
   /** Error codes of its own, which `error.CODE()` raises and OpenAPI lists. */
   readonly errors?: TErrors;
-  /** Reject keys the `input` schema does not declare, at any depth, instead of dropping them. */
-  readonly strict?: boolean;
+  /**
+   * Reject keys the `input` schema does not declare instead of dropping them.
+   * `true` checks the root object only, as core does with `additionalProperties: false` on the root:
+   * extra keys inside nested objects are still dropped. `"deep"` checks every object.
+   */
+  readonly strict?: boolean | "deep";
   /** Runs on the raw input before it is decoded. Returns the issues that reject it. */
   readonly checkInput?: (
     input: unknown,
@@ -318,6 +322,43 @@ export function stagesOf(
     ...all,
     ...(strict && { onExcessProperty: "error" }),
   } as const;
+  // Parse options reach every depth, so `true` decodes strictly, then forgives the nested extras it finds.
+  const strictRoot = strict === true;
+  const decodeInput = (call: Call) => {
+    const run = (options: typeof strictInput | typeof all) =>
+      decode![
+        // No body is no value, as in core: decode it as one, not as JSON.
+        call.input === undefined
+          ? call.wire
+            ? "absent"
+            : "value"
+          : (call.wire ?? "value")
+      ](call.input, options);
+    const reject = (
+      error: Schema.SchemaError,
+      options?: Parameters<typeof issuesOf>[2],
+    ) =>
+      Effect.fail(invalid(name, "input", issuesOf(error, call.input, options)));
+    return run(strictInput).pipe(
+      Effect.catch((error: Schema.SchemaError) =>
+        !strictRoot
+          ? reject(error)
+          : run(all).pipe(
+              Effect.matchEffect({
+                onFailure: (plain: Schema.SchemaError) =>
+                  // No extra key at the root: the plain decode's failures are the whole story, and include checks the strict decode never reached.
+                  issuesOf(error, call.input, { extras: "rootOnly" }).length
+                    ? reject(error, { extras: "ignoreNested" })
+                    : reject(plain),
+                onSuccess: (value) =>
+                  issuesOf(error, call.input, { extras: "rootOnly" }).length
+                    ? reject(error, { extras: "rootOnly" })
+                    : Effect.succeed(value),
+              }),
+            ),
+      ),
+    );
+  };
   return [
     ...(dashboard
       ? [
@@ -354,17 +395,7 @@ export function stagesOf(
           {
             name: "input",
             run: (call, next) =>
-              // No body is no value, as in core: decode it as one, not as JSON.
-              decode[
-                call.input === undefined
-                  ? call.wire
-                    ? "absent"
-                    : "value"
-                  : (call.wire ?? "value")
-              ](call.input, strictInput).pipe(
-                Effect.mapError((error: Schema.SchemaError) =>
-                  invalid(name, "input", issuesOf(error, call.input)),
-                ),
+              decodeInput(call).pipe(
                 Effect.flatMap((decoded) => next({ ...call, input: decoded })),
               ),
           } satisfies Stage,

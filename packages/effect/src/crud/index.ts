@@ -383,7 +383,8 @@ export function crud<
       method,
       input: inputs[operation],
       output: outputs[operation],
-      strict: true,
+      // Core's CRUD schemas close every object: `where`, `data` and the filters inside them.
+      strict: "deep",
       // A query is not a change, so it leaves no audit row; a write names its resource and record.
       audit: writes.has(operation)
         ? inlineAuditOptions({ resource: name })

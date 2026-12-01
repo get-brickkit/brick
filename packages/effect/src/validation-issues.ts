@@ -3,8 +3,11 @@ import type { ValidationIssue } from "./errors";
 
 type Issue = SchemaIssue.Issue;
 type Ast = SchemaAST.AST;
+/** `ignoreNested`: extra keys below the root are no issue. `rootOnly`: report the root's extra keys and nothing else. */
+export type ExtraKeys = "ignoreNested" | "rootOnly";
 type Sink = {
   input: unknown;
+  extras?: ExtraKeys;
   items: Array<{ path: ReadonlyArray<PropertyKey>; message: string }>;
 };
 
@@ -101,6 +104,21 @@ const isMissing = (issue: Issue) =>
   issue._tag === "Pointer" && issue.issue._tag === "MissingKey";
 const isExtra = (issue: Issue) =>
   issue._tag === "Pointer" && issue.issue._tag === "UnexpectedKey";
+
+const onlyExtraKeys = (issue: Issue): boolean => {
+  switch (issue._tag) {
+    case "UnexpectedKey":
+      return true;
+    case "Pointer":
+    case "Filter":
+    case "Encoding":
+      return onlyExtraKeys(issue.issue);
+    case "Composite":
+      return issue.issues.length > 0 && issue.issues.every(onlyExtraKeys);
+    default:
+      return false;
+  }
+};
 
 const expectedOf = (issue: Issue) =>
   issue._tag === "Filter"
@@ -219,12 +237,20 @@ function collect(
           collect(child, path, ast, override, out);
         return;
       }
+      if (out.extras === "rootOnly") {
+        if (path.length === 0)
+          for (const child of issue.issues.filter(isExtra))
+            collect(child, path, issue.ast, override, out);
+        return;
+      }
       // TypeBox lists an object's absent keys first, then its extra keys, then the keys' own failures.
       const missing = issue.issues.filter((child) => isMissing(child));
       const extra = issue.issues.filter((child) => isExtra(child));
       for (const child of missing)
         collect(child, path, issue.ast, override, out, "required");
-      for (const child of extra) collect(child, path, issue.ast, override, out);
+      if (out.extras !== "ignoreNested" || path.length === 0)
+        for (const child of extra)
+          collect(child, path, issue.ast, override, out);
       for (const child of issue.issues)
         if (!extra.includes(child))
           collect(
@@ -238,6 +264,8 @@ function collect(
       return;
     }
     case "AnyOf": {
+      const failedOnlyOnExtraKeys = issue.issues.some(onlyExtraKeys);
+      if (out.extras === "ignoreNested" && failedOnlyOnExtraKeys) return;
       if (override !== undefined) return add(override);
       if (typeof issue.ast.annotations?.message === "string")
         return add(stockMessage(issue));
@@ -321,8 +349,9 @@ const pointer = (path: ReadonlyArray<unknown>) =>
 export function issuesOf(
   error: Schema.SchemaError,
   input?: unknown,
+  options?: { readonly extras?: ExtraKeys },
 ): ValidationIssue[] {
-  const out: Sink = { input, items: [] };
+  const out: Sink = { input, items: [], ...options };
   collect(error.issue, [], undefined, undefined, out);
   return out.items.map(({ path, message }) => ({
     path: pointer(path),
