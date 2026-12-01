@@ -433,7 +433,7 @@ Requests, errors and logs from every instance show in one list, newest first, ea
 
 The dashboard reads each peer through `/api/peers/<name>`: it asks the peer's own dashboard for its live events and stored history with the peer's token, and passes on nothing of the browser's (no cookies, no credentials). Only those reads go through, and the token never reaches the page. A peer needs no change, and a token there can only look.
 
-Each peer's name is letters, digits, `-` and `_`, different from every other instance's, and the token is at least 16 characters. The merged median and p95 are approximate: the median is weighted by each instance's requests and the p95 is the highest. Schedules, Workflows and `/mcp` stay this instance's own. CSV export covers one instance: the one chosen in the Instance filter, or this one.
+Each peer's name is letters, digits, `-` and `_`, different from every other instance's, and the token is at least 16 characters. The merged median and p95 are approximate: the median is weighted by each instance's requests and the p95 is the highest. Schedules, Workflows and `/mcp` stay this instance's own. CSV export covers one instance at a time: choose it in the Instance filter.
 
 ## Port Resolution and Validation
 

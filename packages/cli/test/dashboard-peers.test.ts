@@ -413,6 +413,39 @@ describe("the peer relay", () => {
     expect(asked).toBe(0);
   });
 
+  it("passes on a slow export whole, with its file name", async () => {
+    peer = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue(new TextEncoder().encode("a,b\n"));
+              // Longer than the relay waits for a peer to start answering.
+              await Bun.sleep(5500);
+              controller.enqueue(new TextEncoder().encode("1,2\n"));
+              controller.close();
+            },
+          }),
+          {
+            headers: {
+              "content-type": "text/csv; charset=utf-8",
+              "content-disposition":
+                'attachment; filename="brick-requests.csv"',
+            },
+          },
+        ),
+    });
+    const base = await setup([
+      { name: "india", url: `http://localhost:${peer.port}` },
+    ]);
+    const response = await fetch(`${base}/api/peers/india/api/history/export`);
+    expect(response.headers.get("content-disposition")).toBe(
+      'attachment; filename="brick-requests.csv"',
+    );
+    expect(await response.text()).toBe("a,b\n1,2\n");
+  }, 10_000);
+
   it("answers 502 for a peer that is down or refuses, without its sign-in prompt", async () => {
     peer = Bun.serve({
       port: 0,

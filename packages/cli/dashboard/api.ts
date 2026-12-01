@@ -43,7 +43,6 @@ import {
 } from "./schema";
 import {
   chosen,
-  exportUrl,
   mergeFacets,
   mergeSummary,
   mergeTraces,
@@ -378,7 +377,7 @@ export class DashboardApi extends Context.Service<
               );
             }),
           ),
-        historyExportUrl: (params) => exportUrl(params, known?.peers ?? []),
+        historyExportUrl: (params) => historyUrl("export", params),
         docsInfo: json(DOCS_PATHS.info, DocsInfoCodec),
         docsSearch: (query) =>
           json(docsSearchUrl(query), Schema.Array(DocsSearchHitCodec)),

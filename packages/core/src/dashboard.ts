@@ -181,7 +181,10 @@ export function normalizeDashboard(
     throw new Error("Brick: dashboard inspector must be true or false.");
   if (mcp !== undefined && typeof mcp !== "boolean")
     throw new Error("Brick: dashboard mcp must be true or false.");
-  if (name !== undefined && !INSTANCE_NAME.test(String(name)))
+  if (
+    name !== undefined &&
+    (typeof name !== "string" || !INSTANCE_NAME.test(name))
+  )
     throw new Error(
       `Brick: dashboard name must be letters, digits, '-' and '_', not ${JSON.stringify(name)}.`,
     );

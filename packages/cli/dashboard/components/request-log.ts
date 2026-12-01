@@ -437,7 +437,9 @@ export const RequestLogNoDeps = RequestLogDef.make({
       ? Object.entries(state.peersUp)
           .filter(([, up]) => !up)
           .map(([name]) => name)
-      : (pages?.pages[0]?.down ?? []);
+      : [...new Set(pages?.pages.flatMap((page) => page.down ?? []))];
+    // Each instance's history holds only its own rows: export needs one chosen.
+    const exportable = !tagged || applied.instances.length === 1;
     const failures = summary ? summary.clientErrors + summary.serverErrors : 0;
 
     const liveTrace =
@@ -525,14 +527,19 @@ export const RequestLogNoDeps = RequestLogDef.make({
             .disabled(liveShown.length === 0)
             .on("click", RequestLogMessage.ClickedExport())
             .children(icon(h, Download), "Export")
-        : h.a
-            .attr("download", "")
-            .attr(
-              "href",
-              exportUrl(historyParams(frame, applied), state.peers ?? []),
-            )
-            .class(buttonClass("outline"))
-            .children(icon(h, Download), "Export"),
+        : exportable
+          ? h.a
+              .attr("download", "")
+              .attr(
+                "href",
+                exportUrl(historyParams(frame, applied), state.peers ?? []),
+              )
+              .class(buttonClass("outline"))
+              .children(icon(h, Download), "Export")
+          : Button(h, { variant: "outline" })
+              .disabled(true)
+              .attr("title", "Choose one instance in Filters to export")
+              .children(icon(h, Download), "Export"),
     );
 
     const list = h.div.class("flex min-w-0 flex-col").children(

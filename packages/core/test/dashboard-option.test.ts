@@ -112,5 +112,6 @@ describe("brick({ dashboard })", () => {
       /http or https/,
     );
     expect(build({ peers: [{ ...peer, token: "short" }] })).toThrow(/token/);
+    expect(build({ name: 123 })).toThrow(/name/);
   });
 });
