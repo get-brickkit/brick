@@ -1,6 +1,7 @@
 import {
   Cause,
   Effect,
+  type Fiber,
   Layer,
   ManagedRuntime,
   Option,
@@ -270,6 +271,24 @@ export interface BrickApp {
   rawSockets(): RawSocketStats;
   /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option. */
   readonly events: AppEvents | undefined;
+  /**
+   * Run `effect` in the app's runtime, with the services its layer, databases,
+   * events and storage provide: for code that runs outside a request, such as
+   * a callback a library calls. Inside it `emitEvent` finds the app's events,
+   * and `runInTransaction` opens a transaction that `emitEvent` joins. Works as
+   * soon as the app is built, as `fetch` does, and rejects after `stop()`.
+   * @example
+   * const queueEmail = (to: string) =>
+   *   app.runPromise(
+   *     Effect.gen(function* () {
+   *       const db = yield* database.Database;
+   *       yield* emitEvent({ db }, "email.queued", { to });
+   *     }),
+   *   );
+   */
+  runPromise<A, E>(effect: Effect.Effect<A, E, any>): Promise<A>;
+  /** `runPromise` for a fiber you control: interrupt it, or join it later. Throws after `stop()`. */
+  runFork<A, E>(effect: Effect.Effect<A, E, any>): Fiber.Fiber<A, E>;
   /** The server `listen` or `serve` opened, until the app stops. */
   readonly server: ListeningServer | undefined;
   /** Start serving on `port`: what `brick start` and the CLI's workers call. */
@@ -1213,6 +1232,14 @@ export function brick(options: BrickOptions = {}): BrickApp {
   const plugged = pluginLifecycle(plugins.lifecycles, (effect) =>
     runtime.runPromise(effect as Effect.Effect<void, unknown>),
   );
+  let stopped = false;
+  const live = () => {
+    if (stopped)
+      throw new Error(
+        "Brick: the app has stopped, so it cannot run an effect in its runtime",
+      );
+    return runtime;
+  };
   let server:
     | (ListeningServer & {
         stop(force?: boolean): unknown;
@@ -1271,10 +1298,20 @@ export function brick(options: BrickOptions = {}): BrickApp {
         } finally {
           for (const handler of [web, ...retired.splice(0)])
             await handler.dispose();
+          stopped = true;
           await runtime.dispose();
         }
       }
     },
+    runPromise: (effect) =>
+      Promise.resolve().then(() =>
+        live().runPromise(effect as Effect.Effect<any, any, never>),
+      ),
+    runFork: (effect) =>
+      live().runFork(effect as Effect.Effect<any, any, never>) as Fiber.Fiber<
+        any,
+        any
+      >,
     events: appEvents,
     get server() {
       return server;

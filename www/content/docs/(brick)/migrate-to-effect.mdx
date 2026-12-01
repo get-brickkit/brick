@@ -1771,9 +1771,46 @@ create index if not exists brick_workflow_state_run on brick_workflow_state (run
 
 The engine fills the new columns of the rows already there on its first start (`run_id` from the key; `status` and `finished_at` of an execution from its value; no owner, so the unfinished runs are taken at once). Before this version every process replayed every unfinished run, so during a rolling deploy an old process and a new one can both run one; the app's own idempotency, such as a claim in the database, makes that safe, as before. A row an old process writes after the upgrade has no `run_id`, and the next start of the new version fills it in.
 
+**Emitting from outside a request.** In core, `emitEvent` works from any code once the app is built, because `ctx.db` leads to the app's events. In Effect the events hub is a service of the app's layer, which only code running in the app's runtime sees: a bare `Effect.runPromise(emitEvent(...))` in a library callback (an auth hook, a mail sender) dies with "the app has no events". Run it with `app.runPromise(effect)` instead, or `app.runFork(effect)` for a fiber. It works as soon as the app is built, as `app.fetch` does, and rejects after `app.stop()`. Anything the effect opens with `runInTransaction` is a transaction that `emitEvent` joins, as in an action.
+
+<Tabs items={["Before", "After"]}>
+  <Tab value="Before">
+
+```ts title="src/auth.ts"
+import { emitEvent } from "@brickkit/core";
+import { db } from "./db";
+
+export const sendVerification = async (email: string) => {
+  await emitEvent({ db }, "mail.verification", { email });
+};
+```
+
+  </Tab>
+  <Tab value="After">
+
+```ts title="src/auth.ts"
+import { emitEvent } from "@brickkit/effect";
+import { Effect } from "effect";
+import app from "./app";
+import { database } from "./db";
+
+export const sendVerification = (email: string) =>
+  app.runPromise(
+    Effect.gen(function* () {
+      const db = yield* database.Database;
+      yield* emitEvent({ db }, "mail.verification", { email });
+    }),
+  );
+```
+
+  </Tab>
+</Tabs>
+
+Code with no `app` in reach cannot join a transaction of its own: there is no fiber to carry it. Open the transaction inside the effect you give `app.runPromise`. A module that the app imports and that imports the app needs a lazy `import("./app")` inside the function, or the app passed in once at start-up.
+
 ### Running the app
 
-`brick(...)` returns an app with `fetch`, `handle`, `listen`, `stop` and `definition`. The CLI runs it as it runs a core app: `brick dev src/app.ts`, `brick start src/app.ts`, `brick worker`, `brick schedules`, `brick build`, `brick gen client`, `brick gen openapi`, `brick info` and `brick lint` load the file's default export. `brick build` bundles the app into `server.js` with a `brick-ir.json` of its routes, and has no Elysia step to precompile. You can still give it a server file of your own:
+`brick(...)` returns an app with `fetch`, `handle`, `listen`, `stop`, `runPromise`, `runFork` and `definition`. The CLI runs it as it runs a core app: `brick dev src/app.ts`, `brick start src/app.ts`, `brick worker`, `brick schedules`, `brick build`, `brick gen client`, `brick gen openapi`, `brick info` and `brick lint` load the file's default export. `brick build` bundles the app into `server.js` with a `brick-ir.json` of its routes, and has no Elysia step to precompile. You can still give it a server file of your own:
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
