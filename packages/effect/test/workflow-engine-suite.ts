@@ -1,0 +1,883 @@
+import { describe, expect, it, spyOn } from "bun:test";
+import { Effect, Exit, Layer, ManagedRuntime, Option, Schema } from "effect";
+import {
+  Activity,
+  DurableDeferred,
+  Workflow,
+  WorkflowEngine,
+  workflowEngine,
+  type AnyDatabaseHandle,
+  type WorkflowEngineOptions,
+} from "../src";
+
+const DAY = 86_400_000;
+
+/** What one engine's tests need of a database: a fresh handle on it, and its rows. */
+export interface Env {
+  /** A handle on the one shared database, as a new process would open it. */
+  readonly database: () => AnyDatabaseHandle;
+  /** Runs a query on the shared database and returns its rows. */
+  readonly rows: (query: string) => Promise<Record<string, any>[]>;
+  /** A workflow name no other test has used, so one test never replays another's runs. */
+  readonly name: () => string;
+  /**
+   * A handle and rows on a table nobody else uses, for a test that drops and
+   * rebuilds the state table. Without it, the shared database is already private.
+   */
+  readonly isolated?: () => Promise<Pick<Env, "database" | "rows">>;
+}
+
+const waitFor = async (
+  condition: () => boolean | Promise<boolean>,
+  ms = 4000,
+) => {
+  for (let i = 0; i < ms / 10; i++) {
+    if (await condition()) return;
+    await Bun.sleep(10);
+  }
+  throw new Error("Timed out");
+};
+
+/**
+ * The workflow engine's tests that hold on any database: a failed state,
+ * retention, run ownership and upgrading a table an older version made. SQLite
+ * and Postgres each run them, with their own `Env`.
+ */
+export function workflowEngineSuite(
+  env: Env,
+  suite: typeof describe = describe,
+) {
+  /** One process: an engine on its own handle, and the workflows' layers on it. */
+  const processOn = (
+    database: () => AnyDatabaseHandle,
+    options: WorkflowEngineOptions,
+    ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
+  ) => {
+    const engine = workflowEngine(database(), options);
+    return ManagedRuntime.make(
+      Layer.mergeAll(
+        engine,
+        ...workflows.map((workflow) => Layer.provide(workflow, engine)),
+      ),
+    );
+  };
+  const process_ = (
+    options: WorkflowEngineOptions,
+    ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
+  ) => processOn(env.database, options, ...workflows);
+  const make = () =>
+    Workflow.make(env.name(), {
+      payload: { id: Schema.String },
+      success: Schema.String,
+      idempotencyKey: ({ id }) => id,
+    });
+  type Order = ReturnType<typeof make>;
+  const idOf = (order: Order, id: string) =>
+    Effect.runPromise(order.executionId({ id }));
+  const runRows = (order: Order, executionId?: string, rows = env.rows) =>
+    rows(
+      `select key, status, owner, lease_until, finished_at, value from brick_workflow_state where key like 'execution/${order._tag}/${executionId ?? ""}%' order by key`,
+    );
+  const stateRows = (executionId: string) =>
+    env.rows(
+      `select key from brick_workflow_state where run_id = '${executionId}'`,
+    );
+  // Large enough that a lease never runs out by itself in a test.
+  const slow = { leaseMs: 600_000, retention: false } as const;
+  // A lease of 400 ms, renewed and checked every 133.
+  const fast = { leaseMs: 400, retention: false } as const;
+
+  suite("workflowEngine state, ownership and retention", () => {
+    it("records a run whose handler fails as failed, with its cause, and does not replay it", async () => {
+      const order = make();
+      let calls = 0;
+      const handler = () =>
+        Effect.gen(function* () {
+          yield* Activity.make({
+            name: "work",
+            execute: Effect.sync(() => void calls++),
+          });
+          return yield* Effect.die(new Error("charge declined"));
+        });
+      const first = process_(slow, order.toLayer(handler as any));
+      const exit = await first.runPromise(
+        Effect.exit(order.execute({ id: "f1" })),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      const executionId = await idOf(order, "f1");
+
+      const [row] = await runRows(order, executionId);
+      expect(row).toMatchObject({ status: "failed", owner: null });
+      expect(Number(row!.finished_at)).toBeGreaterThan(0);
+      expect(JSON.parse(row!.value)).toMatchObject({
+        done: true,
+        failed: true,
+        error: expect.stringContaining("charge declined"),
+      });
+      await first.dispose();
+
+      // A new process polls the failure, and does not run the workflow again.
+      const second = process_(slow, order.toLayer(handler as any));
+      const polled = await second.runPromise(
+        Effect.sleep(50).pipe(Effect.andThen(order.poll(executionId))),
+      );
+      expect(Option.isSome(polled)).toBe(true);
+      expect(Option.getOrThrow(polled)).toMatchObject({
+        _tag: "Complete",
+        exit: { _tag: "Failure" },
+      });
+      expect(calls).toBe(1);
+      await second.dispose();
+    });
+
+    it("records a run whose activity retries are used up as failed", async () => {
+      const order = make();
+      let attempts = 0;
+      const handler = () =>
+        Activity.make({
+          name: "send",
+          execute: Effect.suspend(() => {
+            attempts++;
+            return Effect.fail("smtp down");
+          }),
+          error: Schema.String,
+        }).pipe(Activity.retry({ times: 2 }), Effect.as("sent"));
+      const runtime = process_(slow, order.toLayer(handler as any));
+      const exit = await runtime.runPromise(
+        Effect.exit(order.execute({ id: "r1" })),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      const [row] = await runRows(order);
+      expect(attempts).toBe(3);
+      expect(row).toMatchObject({ status: "failed" });
+      expect(JSON.parse(row!.value).error).toContain("smtp down");
+      await runtime.dispose();
+    });
+
+    it("ends a run that succeeds as done", async () => {
+      const order = make();
+      const runtime = process_(
+        slow,
+        order.toLayer((() => Effect.succeed("fine")) as any),
+      );
+      expect(await runtime.runPromise(order.execute({ id: "d1" }))).toBe(
+        "fine",
+      );
+      expect((await runRows(order))[0]).toMatchObject({
+        status: "done",
+        owner: null,
+        lease_until: null,
+      });
+      await runtime.dispose();
+    });
+
+    it("deletes finished runs past their retention, with their rows, and nothing else", async () => {
+      const order = make();
+      let blocked = true;
+      const handler = (payload: { id: string }) =>
+        Effect.gen(function* () {
+          yield* Activity.make({ name: "step", execute: Effect.void });
+          if (payload.id.startsWith("fail"))
+            return yield* Effect.die(new Error("no"));
+          if (payload.id === "running")
+            yield* Activity.make({
+              name: "stuck",
+              execute: Effect.suspend(() =>
+                blocked ? Effect.never : Effect.void,
+              ),
+            });
+          return payload.id;
+        });
+      const first = process_(slow, order.toLayer(handler as any));
+      const ids = ["done-old", "done-new", "fail-old", "fail-mid", "fail-new"];
+      for (const id of ids)
+        await first.runPromise(Effect.exit(order.execute({ id })));
+      await first.runPromise(
+        order.execute({ id: "running" }, { discard: true }),
+      );
+      const ageOf = async (id: string, days: number) => {
+        const executionId = await idOf(order, id);
+        await env.rows(
+          `update brick_workflow_state set finished_at = ${Date.now() - days * DAY} where key = 'execution/${order._tag}/${executionId}' returning key`,
+        );
+        return executionId;
+      };
+      // Done runs go after 7 days and failed ones after 30.
+      const oldDone = await ageOf("done-old", 8);
+      const newDone = await ageOf("done-new", 6);
+      const oldFailed = await ageOf("fail-old", 31);
+      const midFailed = await ageOf("fail-mid", 8);
+      const newFailed = await ageOf("fail-new", 1);
+      const running = await idOf(order, "running");
+      await env.rows(
+        `update brick_workflow_state set value = value where key = 'execution/${order._tag}/${running}' returning key`,
+      );
+      expect((await stateRows(oldDone)).length).toBeGreaterThan(1);
+      await first.dispose();
+
+      // A process whose sweep runs now, with the defaults.
+      const second = process_(
+        { leaseMs: 600_000 },
+        order.toLayer(handler as any),
+      );
+      await second.runPromise(Effect.void);
+      await waitFor(async () => (await stateRows(oldDone)).length === 0);
+      await waitFor(async () => (await stateRows(oldFailed)).length === 0);
+      for (const kept of [newDone, midFailed, newFailed, running])
+        expect((await stateRows(kept)).length).toBeGreaterThan(0);
+      expect((await runRows(order)).map((row) => row.status).sort()).toEqual([
+        "done",
+        "failed",
+        "failed",
+        "running",
+      ]);
+      await second.dispose();
+      blocked = false;
+    });
+
+    it("runs a payload again from the start once retention has deleted its earlier run", async () => {
+      const order = make();
+      let calls = 0;
+      const handler = (payload: { id: string }) =>
+        Activity.make({
+          name: "work",
+          execute: Effect.sync(() => ++calls),
+          success: Schema.Number,
+        }).pipe(Effect.map((n) => `${payload.id}:${n}`));
+      const runtime = process_(
+        { leaseMs: 600, retention: { doneDays: 1, intervalMs: 100 } },
+        order.toLayer(handler as any),
+      );
+      expect(await runtime.runPromise(order.execute({ id: "again" }))).toBe(
+        "again:1",
+      );
+      const executionId = await idOf(order, "again");
+      await env.rows(
+        `update brick_workflow_state set finished_at = ${Date.now() - 2 * DAY} where key = 'execution/${order._tag}/${executionId}' returning key`,
+      );
+      await waitFor(async () => (await stateRows(executionId)).length === 0);
+      expect(await runtime.runPromise(order.execute({ id: "again" }))).toBe(
+        "again:2",
+      );
+      await runtime.dispose();
+    });
+
+    it("keeps finished runs when retention is off, and takes the days it is given", async () => {
+      const order = make();
+      const handler = (payload: { id: string }) => Effect.succeed(payload.id);
+      const first = process_(slow, order.toLayer(handler as any));
+      await first.runPromise(order.execute({ id: "a" }));
+      await first.runPromise(order.execute({ id: "b" }));
+      const idA = await idOf(order, "a");
+      const idB = await idOf(order, "b");
+      await env.rows(
+        `update brick_workflow_state set finished_at = ${Date.now() - 2 * DAY} where key = 'execution/${order._tag}/${idA}' returning key`,
+      );
+      await first.dispose();
+
+      const off = process_(
+        { leaseMs: 600_000, retention: false },
+        order.toLayer(handler as any),
+      );
+      await off.runPromise(Effect.sleep(100));
+      expect((await stateRows(idA)).length).toBeGreaterThan(0);
+      await off.dispose();
+
+      const short = process_(
+        { leaseMs: 600_000, retention: { doneDays: 1 } },
+        order.toLayer(handler as any),
+      );
+      await short.runPromise(Effect.void);
+      await waitFor(async () => (await stateRows(idA)).length === 0);
+      expect((await stateRows(idB)).length).toBeGreaterThan(0);
+      await short.dispose();
+    });
+
+    it("lets one of two processes on one database run a workflow, and the other answer from its result", async () => {
+      const order = make();
+      const ran: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const handlerOf = (who: string) => (payload: { id: string }) =>
+        Effect.gen(function* () {
+          yield* Activity.make({
+            name: "work",
+            execute: Effect.promise(async () => {
+              ran.push(who);
+              await gate;
+            }),
+          });
+          return `done ${payload.id}`;
+        });
+      const a = process_(slow, order.toLayer(handlerOf("a") as any));
+      const b = process_(slow, order.toLayer(handlerOf("b") as any));
+      await a.runPromise(Effect.void);
+      await b.runPromise(Effect.void);
+
+      const fromA = a.runPromise(order.execute({ id: "w1" }));
+      await waitFor(() => ran.length === 1);
+      // B starts the same run: it does not run it, and answers when A has.
+      const fromB = b.runPromise(order.execute({ id: "w1" }));
+      await Bun.sleep(100);
+      release();
+      expect(await fromA).toBe("done w1");
+      expect(await fromB).toBe("done w1");
+      expect(ran).toEqual(["a"]);
+      const [row] = await runRows(order);
+      expect(row).toMatchObject({ status: "done" });
+      await a.dispose();
+      await b.dispose();
+    });
+
+    it("leaves a run another process holds alone, and takes it once its lease has run out", async () => {
+      const order = make();
+      const ran: string[] = [];
+      let open = false;
+      const handlerOf = (who: string) => (_payload: { id: string }) =>
+        Effect.gen(function* () {
+          yield* Activity.make({
+            name: "first",
+            execute: Effect.sync(() => void ran.push(`first@${who}`)),
+          });
+          yield* Activity.make({
+            name: "second",
+            execute: Effect.suspend(() => {
+              ran.push(`second@${who}`);
+              return open ? Effect.void : Effect.never;
+            }),
+          });
+          return "finished";
+        });
+      const a = process_(fast, order.toLayer(handlerOf("a") as any));
+      await a.runPromise(order.execute({ id: "t1" }, { discard: true }));
+      await waitFor(() => ran.includes("second@a"));
+      const executionId = await idOf(order, "t1");
+      const [held] = await runRows(order, executionId);
+      expect(held!.owner).not.toBeNull();
+      expect(Number(held!.lease_until)).toBeGreaterThan(Date.now());
+      // A is killed without letting go: its lease stays on the run for 2 s, more than B takes to start on a loaded machine plus the 300 ms it is watched for.
+      await a.dispose();
+      await env.rows(
+        `update brick_workflow_state set owner = 'dead', lease_until = ${Date.now() + 2000} where key = 'execution/${order._tag}/${executionId}' returning key`,
+      );
+
+      // B starts: it leaves the run alone while the lease holds, and takes it once it has run out.
+      open = true;
+      const b = process_(fast, order.toLayer(handlerOf("b") as any));
+      await b.runPromise(Effect.sleep(300));
+      expect(ran).toEqual(["first@a", "second@a"]);
+      expect((await runRows(order))[0]).toMatchObject({
+        status: "running",
+        owner: "dead",
+      });
+      await waitFor(async () => (await runRows(order))[0]?.status === "done");
+      // It replays: `first` is not run again, `second` is.
+      expect(ran).toEqual(["first@a", "second@a", "second@b"]);
+      expect(
+        await b.runPromise(
+          Effect.map(order.poll(executionId), (polled) =>
+            Option.map(polled, (result) => result._tag),
+          ),
+        ),
+      ).toEqual(Option.some("Complete"));
+      await b.dispose();
+    });
+
+    it("hands its runs over when a process stops, so another takes them at once", async () => {
+      const order = make();
+      let ran = 0;
+      let open = false;
+      const handler = () =>
+        Activity.make({
+          name: "wait",
+          execute: Effect.suspend(() => {
+            ran++;
+            return open ? Effect.void : Effect.never;
+          }),
+        }).pipe(Effect.as("ok"));
+      const a = process_(slow, order.toLayer(handler as any));
+      await a.runPromise(order.execute({ id: "h1" }, { discard: true }));
+      await waitFor(() => ran === 1);
+      await a.dispose();
+      expect((await runRows(order))[0]).toMatchObject({
+        status: "running",
+        owner: null,
+      });
+      open = true;
+      const b = process_(slow, order.toLayer(handler as any));
+      await b.runPromise(Effect.void);
+      await waitFor(async () => (await runRows(order))[0]?.status === "done");
+      expect(ran).toBe(2);
+      await b.dispose();
+    });
+
+    it("wakes a suspended run when another process completes its deferred", async () => {
+      const order = make();
+      const Approval = DurableDeferred.make("Approval", {
+        success: Schema.String,
+      });
+      const handler = () => DurableDeferred.await(Approval);
+      const a = process_(fast, order.toLayer(handler as any));
+      const b = process_(fast);
+      await a.runPromise(order.execute({ id: "p1" }, { discard: true }));
+      const executionId = await idOf(order, "p1");
+      await waitFor(
+        async () => (await runRows(order))[0]?.status === "running",
+      );
+      await Bun.sleep(100);
+      await b.runPromise(
+        DurableDeferred.succeed(Approval, {
+          token: DurableDeferred.tokenFromExecutionId(Approval, {
+            workflow: order,
+            executionId,
+          }),
+          value: "approved",
+        }),
+      );
+      await waitFor(async () => (await runRows(order))[0]?.status === "done");
+      expect(
+        await a.runPromise(
+          Effect.map(order.poll(executionId), (polled) =>
+            Option.map(polled, (result) => result._tag),
+          ),
+        ),
+      ).toEqual(Option.some("Complete"));
+      await a.dispose();
+      await b.dispose();
+    });
+
+    it("stops running a run another process took, and runs it again when that lease runs out", async () => {
+      const order = make();
+      let started = 0;
+      let interrupted = 0;
+      let open = false;
+      const handler = () =>
+        Activity.make({
+          name: "work",
+          execute: Effect.suspend(() => {
+            started++;
+            return open
+              ? Effect.void
+              : Effect.never.pipe(
+                  Effect.onInterrupt(() =>
+                    Effect.sync(() => void interrupted++),
+                  ),
+                );
+          }),
+        }).pipe(Effect.as("ok"));
+      const a = process_(fast, order.toLayer(handler as any));
+      await a.runPromise(order.execute({ id: "l1" }, { discard: true }));
+      await waitFor(() => started === 1);
+      const executionId = await idOf(order, "l1");
+      // Another process holds it now, as after a lease that ran out here.
+      await env.rows(
+        `update brick_workflow_state set owner = 'other', lease_until = ${Date.now() + 60_000} where key = 'execution/${order._tag}/${executionId}' returning key`,
+      );
+      await waitFor(() => interrupted === 1);
+      await a.runPromise(Effect.sleep(300));
+      expect(started).toBe(1);
+
+      // Its lease runs out: a process takes the run again, and finishes it.
+      open = true;
+      await env.rows(
+        `update brick_workflow_state set lease_until = ${Date.now() - 1} where key = 'execution/${order._tag}/${executionId}' returning key`,
+      );
+      await waitFor(async () => (await runRows(order))[0]?.status === "done");
+      expect(started).toBe(2);
+      await a.dispose();
+    });
+
+    it("suspends a parent whose child another process holds, and wakes it when that child finishes", async () => {
+      const child = make();
+      const parent = make();
+      const Approval = DurableDeferred.make("Approval", {
+        success: Schema.String,
+      });
+      const childHandler = () => DurableDeferred.await(Approval);
+      const parentHandler = (payload: { id: string }) =>
+        Effect.map(
+          child.execute({ id: payload.id }),
+          (value) => `got ${value}`,
+        );
+      const a = process_(fast, child.toLayer(childHandler as any));
+      const b = process_(
+        fast,
+        child.toLayer(childHandler as any),
+        parent.toLayer(parentHandler as any),
+      );
+      await a.runPromise(child.execute({ id: "c1" }, { discard: true }));
+      await b.runPromise(Effect.void);
+      const childId = await idOf(child, "c1");
+      await waitFor(
+        async () => (await runRows(child, childId))[0]?.status === "running",
+      );
+      // The child is suspended in A: the parent in B must suspend too, not poll for it.
+      await b.runPromise(parent.execute({ id: "c1" }, { discard: true }));
+      const parentId = await idOf(parent, "c1");
+      const tag = () =>
+        b.runPromise(
+          Effect.map(parent.poll(parentId), (polled) =>
+            Option.map(polled, (result) => result._tag),
+          ),
+        );
+      await waitFor(async () => Option.isSome(await tag()), 1500);
+      expect(await tag()).toEqual(Option.some("Suspended"));
+
+      await a.runPromise(
+        DurableDeferred.succeed(Approval, {
+          token: DurableDeferred.tokenFromExecutionId(Approval, {
+            workflow: child,
+            executionId: childId,
+          }),
+          value: "approved",
+        }),
+      );
+      await waitFor(
+        async () => (await runRows(parent, parentId))[0]?.status === "done",
+      );
+      expect(
+        await b.runPromise(
+          Effect.map(parent.poll(parentId), (polled) =>
+            Option.map(polled, (result: any) => result.exit.value),
+          ),
+        ),
+      ).toEqual(Option.some("got approved"));
+      await a.dispose();
+      await b.dispose();
+    });
+
+    it("does not take a run from this process when it starts while the leases are renewed", async () => {
+      const order = make();
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      // Leases of 30 ms are renewed every 10: a renewal runs between most starts.
+      const runtime = process_(
+        { leaseMs: 30, retention: false },
+        order.toLayer((() =>
+          Activity.make({ name: "wait", execute: Effect.never })) as any),
+      );
+      await runtime.runPromise(
+        Effect.forEach(
+          Array.from({ length: 300 }, (_, i) => i),
+          (i) => order.execute({ id: `s${i}` }, { discard: true }),
+          { concurrency: 8 },
+        ),
+      );
+      await Bun.sleep(100);
+      const taken = warn.mock.calls.filter(([message]) =>
+        String(message).includes("taken by another process"),
+      );
+      warn.mockRestore();
+      await runtime.dispose();
+      expect(taken).toHaveLength(0);
+    });
+
+    it("keeps a finished child run while its parent has not finished, so the parent's replay does not run the child again", async () => {
+      const child = make();
+      const parent = make();
+      const Gate = DurableDeferred.make("Gate", { success: Schema.String });
+      let worked = 0;
+      const childHandler = () =>
+        Activity.make({
+          name: "work",
+          execute: Effect.sync(() => void worked++),
+        }).pipe(Effect.as("child"));
+      const parentHandler = (payload: { id: string }) =>
+        Effect.gen(function* () {
+          const made = yield* child.execute({ id: payload.id });
+          return `${made} ${yield* DurableDeferred.await(Gate)}`;
+        });
+      const layers: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[] =
+        [
+          child.toLayer(childHandler as any),
+          parent.toLayer(parentHandler as any),
+        ];
+      const first = process_(slow, ...layers);
+      await first.runPromise(parent.execute({ id: "k1" }, { discard: true }));
+      const childId = await idOf(child, "k1");
+      const parentId = await idOf(parent, "k1");
+      await waitFor(
+        async () => (await runRows(child, childId))[0]?.status === "done",
+      );
+      await first.runPromise(Effect.sleep(50));
+      await first.dispose();
+      await env.rows(
+        `update brick_workflow_state set finished_at = ${Date.now() - 8 * DAY} where key = 'execution/${child._tag}/${childId}' returning key`,
+      );
+
+      // A process whose retention sweep runs now: the child is past it, but its parent is not done.
+      const second = process_({ leaseMs: 600_000 }, ...layers);
+      await second.runPromise(Effect.sleep(300));
+      expect((await stateRows(childId)).length).toBeGreaterThan(0);
+      await second.runPromise(
+        DurableDeferred.succeed(Gate, {
+          token: DurableDeferred.tokenFromExecutionId(Gate, {
+            workflow: parent,
+            executionId: parentId,
+          }),
+          value: "open",
+        }),
+      );
+      await waitFor(
+        async () => (await runRows(parent, parentId))[0]?.status === "done",
+      );
+      expect(worked).toBe(1);
+      expect(
+        await second.runPromise(
+          Effect.map(parent.poll(parentId), (polled) =>
+            Option.map(polled, (result: any) => result.exit.value),
+          ),
+        ),
+      ).toEqual(Option.some("child open"));
+      await second.dispose();
+    });
+
+    it("keeps running a run it took from a process of an older version, which wrote it without a status", async () => {
+      const order = make();
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      let started = 0;
+      let interrupted = 0;
+      const handler = () =>
+        Activity.make({
+          name: "work",
+          execute: Effect.suspend(() => {
+            started++;
+            return Effect.never.pipe(
+              Effect.onInterrupt(() => Effect.sync(() => void interrupted++)),
+            );
+          }),
+        });
+      const runtime = process_(fast, order.toLayer(handler as any));
+      await runtime.runPromise(Effect.void);
+      // What a process of the older version leaves: a run with no status, run or owner.
+      const executionId = await idOf(order, "n1");
+      await env.rows(
+        `insert into brick_workflow_state (key, value) values ('execution/${order._tag}/${executionId}', '${JSON.stringify({ payload: { id: "n1" }, done: false })}') returning key`,
+      );
+      await runtime.runPromise(order.execute({ id: "n1" }, { discard: true }));
+      // Several renewals later it is still this process's, and running.
+      await runtime.runPromise(Effect.sleep(600));
+      const taken = warn.mock.calls.filter(([message]) =>
+        String(message).includes("taken by another process"),
+      );
+      warn.mockRestore();
+      expect(taken).toHaveLength(0);
+      expect(started).toBe(1);
+      expect(interrupted).toBe(0);
+      expect((await runRows(order, executionId))[0]).toMatchObject({
+        status: "running",
+        owner: expect.any(String),
+      });
+      expect(await stateRows(executionId)).toHaveLength(1);
+      await runtime.dispose();
+    });
+
+    it("upgrades a table an older version made: adds the columns, fills them in, and replays what was running", async () => {
+      const order = make();
+      const key = (id: string) => `execution/${order._tag}/${id}`;
+      const legacy = `{"_tag":"Complete","exit":{"_tag":"Success","value":"ok"}}`;
+      const legacyFailure = `{"_tag":"Complete","exit":{"_tag":"Failure","cause":[]}}`;
+      const finished = (result: string) =>
+        JSON.stringify({
+          payload: { id: "x" },
+          done: true,
+          result,
+          startedAt: 1,
+          completedAt: Date.now() - 3 * DAY,
+        });
+      const running = await idOf(order, "was-running");
+      // Not the shared table: this test drops it.
+      const { database, rows } = (await env.isolated?.()) ?? env;
+      // The table as an older version made it: a key and a value.
+      await rows(`drop table if exists brick_workflow_state`);
+      await rows(
+        `create table brick_workflow_state (key text primary key, value text not null)`,
+      );
+      const insert = (k: string, v: string) =>
+        rows(
+          `insert into brick_workflow_state (key, value) values ('${k}', '${v.replaceAll("'", "''")}') returning key`,
+        );
+      await insert(key("old-done"), finished(legacy));
+      await insert(key("old-failed"), finished(legacyFailure));
+      await insert("activity/old-done/step/1", legacy);
+      await insert(
+        key(running),
+        JSON.stringify({ payload: { id: "was-running" }, done: false }),
+      );
+
+      const runtime = processOn(
+        database,
+        slow,
+        order.toLayer((() => Effect.succeed("replayed")) as any),
+      );
+      await runtime.runPromise(Effect.void);
+      await waitFor(
+        async () => (await runRows(order, running, rows))[0]?.status === "done",
+      );
+      const columns = await rows(
+        `select key, run_id, status from brick_workflow_state where key like '%${order._tag}%' or key like 'activity/old-done/%' order by key`,
+      );
+      expect(
+        Object.fromEntries(columns.map((c) => [c.key, [c.run_id, c.status]])),
+      ).toEqual({
+        [key("old-done")]: ["old-done", "done"],
+        [key("old-failed")]: ["old-failed", "failed"],
+        [key(running)]: [running, "done"],
+        "activity/old-done/step/1": ["old-done", null],
+      });
+      // The old run's time of ending was kept, so retention counts from it.
+      expect(
+        Number((await runRows(order, "old-done", rows))[0]!.finished_at),
+      ).toBeLessThan(Date.now() - 2 * DAY);
+      await runtime.dispose();
+    });
+
+    it("hands the result to a caller that was waiting when this process lost the run to another", async () => {
+      const order = make();
+      let open = false;
+      const handler = () =>
+        Activity.make({
+          name: "work",
+          execute: Effect.suspend(() => (open ? Effect.void : Effect.never)),
+        }).pipe(Effect.as("ok"));
+      const a = process_(fast, order.toLayer(handler as any));
+      const b = process_(fast, order.toLayer(handler as any));
+      // A's caller waits for the result.
+      const caller = a.runPromise(Effect.exit(order.execute({ id: "w1" })));
+      const settled = caller.then(() => true);
+      const executionId = await idOf(order, "w1");
+      await waitFor(async () => (await runRows(order))[0]?.owner != null);
+      // Another process holds it now, as after a lease that ran out here.
+      await env.rows(
+        `update brick_workflow_state set owner = 'other', lease_until = ${Date.now() + 60_000} where key = 'execution/${order._tag}/${executionId}' returning key`,
+      );
+      await Bun.sleep(500);
+      expect(
+        await Promise.race([settled, Bun.sleep(10).then(() => false)]),
+      ).toBe(false);
+      // Its lease runs out: a process finishes the run, and the caller gets the result.
+      open = true;
+      await env.rows(
+        `update brick_workflow_state set lease_until = ${Date.now() - 1} where key = 'execution/${order._tag}/${executionId}' returning key`,
+      );
+      const exit = await Promise.race([
+        caller,
+        Bun.sleep(4000).then(() => "timed out" as const),
+      ]);
+      await a.dispose();
+      await b.dispose();
+      expect(exit).toMatchObject({ _tag: "Success", value: "ok" });
+    });
+
+    it("does not keep a finished run in memory, and still answers for it", async () => {
+      const order = make();
+      const instances: WeakRef<object>[] = [];
+      const handler = () =>
+        Effect.gen(function* () {
+          instances.push(new WeakRef(yield* WorkflowEngine.WorkflowInstance));
+          return "ok";
+        });
+      const runtime = process_(slow, order.toLayer(handler as any));
+      for (let i = 0; i < 40; i++)
+        expect(await runtime.runPromise(order.execute({ id: `m${i}` }))).toBe(
+          "ok",
+        );
+      for (let i = 0; i < 5; i++) {
+        await Bun.sleep(20);
+        Bun.gc(true);
+      }
+      // The last few can still be on the stack of a fiber that has just ended.
+      expect(
+        instances.filter((ref) => ref.deref() !== undefined).length,
+      ).toBeLessThan(10);
+      // Asked again, it answers from its row: the handler does not run again.
+      expect(await runtime.runPromise(order.execute({ id: "m3" }))).toBe("ok");
+      expect(instances).toHaveLength(40);
+      const polled = await runtime.runPromise(
+        order.poll(await idOf(order, "m3")),
+      );
+      expect(Option.map(polled, (result) => result._tag)).toEqual(
+        Option.some("Complete"),
+      );
+      await runtime.dispose();
+    });
+
+    it("renews a lease on time while a long retention sweep runs", async () => {
+      const order = make();
+      const keep = `Keep${order._tag}`;
+      const runtime = process_(
+        { leaseMs: 400, retention: { intervalMs: 100 } },
+        order.toLayer((() =>
+          Activity.make({ name: "wait", execute: Effect.never })) as any),
+      );
+      await runtime.runPromise(order.execute({ id: "s1" }, { discard: true }));
+      const executionId = await idOf(order, "s1");
+      // Many finished runs, all past retention: the sweep deletes them 500 at a time.
+      await env.rows(
+        `with recursive n(i) as (select 1 union all select i + 1 from n where i < 60000) insert into brick_workflow_state (key, value, run_id, status, finished_at) select 'execution/${keep}/' || i, '{}', '${keep}' || i, 'done', 1 from n returning 1`,
+      );
+      // The next sweep deletes them 500 at a time: the lease must never lapse meanwhile.
+      let lapsed = 0;
+      const until = Date.now() + 4000;
+      while (Date.now() < until) {
+        const [row] = await runRows(order, executionId);
+        if (Number(row!.lease_until) < Date.now()) lapsed++;
+        await Bun.sleep(20);
+      }
+      await runtime.dispose();
+      await env.rows(
+        `delete from brick_workflow_state where key like 'execution/${keep}/%' returning 1`,
+      );
+      expect(lapsed).toBe(0);
+    }, 30_000);
+
+    it("takes a run an older version wrote after this process started", async () => {
+      const order = make();
+      let ran = 0;
+      const runtime = process_(
+        fast,
+        order.toLayer((() =>
+          Effect.sync(() => {
+            ran++;
+            return "late";
+          })) as any),
+      );
+      await runtime.runPromise(Effect.void);
+      // What a process of the older version leaves: a run with no status, run or owner.
+      const executionId = await idOf(order, "o1");
+      await env.rows(
+        `insert into brick_workflow_state (key, value) values ('execution/${order._tag}/${executionId}', '${JSON.stringify({ payload: { id: "o1" }, done: false })}') returning key`,
+      );
+      await waitFor(
+        async () => (await runRows(order, executionId))[0]?.status === "done",
+      );
+      expect(ran).toBe(1);
+      await runtime.dispose();
+    });
+
+    it("starts many engines at once on a fresh database and on a table an older version made", async () => {
+      const order = make();
+      const startAll = async (database: () => AnyDatabaseHandle, n: number) => {
+        const runtimes = Array.from({ length: n }, () =>
+          processOn(database, slow, order.toLayer((() => Effect.void) as any)),
+        );
+        const results = await Promise.allSettled(
+          runtimes.map((runtime) => runtime.runPromise(Effect.void)),
+        );
+        await Promise.all(runtimes.map((runtime) => runtime.dispose()));
+        return results
+          .filter((result) => result.status === "rejected")
+          .map((result) => String((result as PromiseRejectedResult).reason));
+      };
+      for (let round = 0; round < 3; round++) {
+        const { database, rows } = (await env.isolated?.()) ?? env;
+        await rows(`drop table if exists brick_workflow_state`);
+        expect(await startAll(database, 8)).toEqual([]);
+        await rows(`drop table if exists brick_workflow_state`);
+        await rows(
+          `create table brick_workflow_state (key text primary key, value text not null)`,
+        );
+        expect(await startAll(database, 8)).toEqual([]);
+      }
+    });
+  });
+}

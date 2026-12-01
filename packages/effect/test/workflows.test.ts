@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import {
   defineDatabase,
   workflowEngine,
 } from "../src";
+import { workflowEngineSuite } from "./workflow-engine-suite";
 
 const dir = mkdtempSync(join(tmpdir(), "brick-workflows-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -323,6 +324,73 @@ describe("workflowEngine", () => {
     }
   });
 
+  it("writes the end of a run again when the write failed, and meanwhile keeps the lease", async () => {
+    const { database, file } = newDatabase();
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    const handle = defineDatabase({ tables: {}, sqlite: file });
+    const run = (query: string) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const db: any = yield* handle.Database;
+          return (yield* db.all(sql.raw(query))) as Record<string, any>[];
+        }).pipe(Effect.provide(handle.layer)) as Effect.Effect<
+          Record<string, any>[]
+        >,
+      );
+    const engine = workflowEngine(database, {
+      leaseMs: 400,
+      retention: false,
+    });
+    const runtime = ManagedRuntime.make(
+      Layer.mergeAll(
+        engine,
+        Layer.provide(
+          Order.toLayer((() => Effect.succeed("ok")) as any) as Layer.Layer<
+            never,
+            never,
+            WorkflowEngine.WorkflowEngine
+          >,
+          engine,
+        ),
+      ),
+    );
+    try {
+      await runtime.runPromise(Effect.void);
+      // The database refuses to end a run, as when it is full or gone for a moment.
+      await run(
+        `create trigger refuse_done before update of status on brick_workflow_state when new.status = 'done' begin select raise(abort, 'disk full'); end`,
+      );
+      expect(await runtime.runPromise(Order.execute({ id: "w1" }))).toBe("ok");
+      await runtime.runPromise(Effect.sleep(500));
+      expect(
+        await run(`select status, owner from brick_workflow_state`),
+      ).toMatchObject([{ status: "running", owner: expect.any(String) }]);
+      // Until the end is saved, this process still answers for the run it finished.
+      expect(
+        Option.isSome(
+          await runtime.runPromise(
+            Effect.flatMap(Order.executionId({ id: "w1" }), (id) =>
+              Order.poll(id),
+            ),
+          ),
+        ),
+      ).toBe(true);
+
+      await run(`drop trigger refuse_done`);
+      await waitFor(
+        async () =>
+          (await run(`select status from brick_workflow_state`))[0]?.status ===
+          "done",
+      );
+      expect(
+        await run(`select owner, lease_until from brick_workflow_state`),
+      ).toEqual([{ owner: null, lease_until: null }]);
+    } finally {
+      quiet.mockRestore();
+      await runtime.dispose();
+    }
+  });
+
   it("creates its table in the app's database", async () => {
     const { database } = newDatabase();
     const rows = await Effect.runPromise(
@@ -336,5 +404,26 @@ describe("workflowEngine", () => {
       ),
     );
     expect(rows).toHaveLength(1);
+  });
+});
+
+describe("workflowEngine on SQLite", () => {
+  const file = join(dir, "suite.sqlite");
+  const database = () => defineDatabase({ tables: {}, sqlite: file });
+  let names = 0;
+  workflowEngineSuite({
+    database,
+    name: () => `Suite${++names}`,
+    rows: (query: string) => {
+      const handle = database();
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const db: any = yield* handle.Database;
+          return (yield* db.all(sql.raw(query))) as Record<string, any>[];
+        }).pipe(Effect.provide(handle.layer)) as Effect.Effect<
+          Record<string, any>[]
+        >,
+      );
+    },
   });
 });
