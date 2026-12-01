@@ -328,10 +328,10 @@ export function workflowEngineSuite(
       const [held] = await runRows(order, executionId);
       expect(held!.owner).not.toBeNull();
       expect(Number(held!.lease_until)).toBeGreaterThan(Date.now());
-      // A is killed without letting go: its lease stays on the run for 600 ms.
+      // A is killed without letting go: its lease stays on the run for 2 s, more than B takes to start on a loaded machine plus the 300 ms it is watched for.
       await a.dispose();
       await env.rows(
-        `update brick_workflow_state set owner = 'dead', lease_until = ${Date.now() + 600} where key = 'execution/${order._tag}/${executionId}' returning key`,
+        `update brick_workflow_state set owner = 'dead', lease_until = ${Date.now() + 2000} where key = 'execution/${order._tag}/${executionId}' returning key`,
       );
 
       // B starts: it leaves the run alone while the lease holds, and takes it once it has run out.
