@@ -67,6 +67,8 @@ export function encodeHistoryQuery(query: HistoryQuery): URLSearchParams {
   for (const method of query.methods ?? []) params.append("method", method);
   for (const service of query.services ?? []) params.append("service", service);
   for (const outcome of query.outcomes ?? []) params.append("outcome", outcome);
+  for (const instance of query.instances ?? [])
+    params.append("instance", instance);
   if (query.minMs !== undefined) params.set("minMs", String(query.minMs));
   if (query.query) params.set("q", query.query);
   if (query.sort && query.sort !== "recent") params.set("sort", query.sort);
@@ -98,6 +100,7 @@ export function decodeHistoryQuery(
     endpoints: all("endpoint"),
     methods: all("method"),
     services: all("service"),
+    instances: all("instance"),
     outcomes: all("outcome")?.filter((value): value is Outcome =>
       OUTCOMES.includes(value as Outcome),
     ),
@@ -115,6 +118,8 @@ export interface RowFilters {
   methods?: string[] | undefined;
   services?: string[] | undefined;
   outcomes?: Outcome[] | undefined;
+  /** The instances it came from, on a dashboard that copies its peers' history. */
+  instances?: string[] | undefined;
   /** Only requests at least this slow, in milliseconds. */
   minMs?: number | undefined;
   /** Matches the endpoint, path, span name, action or failure message. */
@@ -147,6 +152,12 @@ export function matches(
   if (!anyOf("method", filters.methods, row.method)) return false;
   if (!anyOf("service", filters.services, row.service)) return false;
   if (!anyOf("outcome", filters.outcomes, outcomeOf(row))) return false;
+  // Live rows carry no instance (they are all this one's); history filters its own.
+  if (
+    row.instance !== undefined &&
+    !anyOf("instance", filters.instances, row.instance)
+  )
+    return false;
   if (
     filters.minMs !== undefined &&
     filters.minMs > 0 &&
@@ -190,6 +201,7 @@ const FACET_VALUE: Record<Facet, (row: HistoryTrace) => string | undefined> = {
   method: (row) => row.method,
   service: (row) => row.service,
   endpoint: (row) => row.endpoint,
+  instance: (row) => row.instance,
 };
 
 /** Counts for each filter, as if that filter were not applied. */
@@ -213,11 +225,14 @@ export function computeFacets(
       )
       .slice(0, MAX_FACET_VALUES);
   };
+  const instance = count("instance");
   return {
     outcome: count("outcome"),
     method: count("method"),
     service: count("service"),
     endpoint: count("endpoint"),
+    // Rows carry an instance only on a dashboard that copies its peers' history.
+    ...(instance.length > 0 ? { instance } : {}),
   };
 }
 
@@ -426,8 +441,11 @@ function csvCell(value: string | number | undefined): string {
 
 /** Requests as CSV with a header row, for the dashboard's export. */
 export function tracesToCsv(traces: HistoryTrace[]): string {
+  // Rows carry an instance only on a dashboard that copies its peers' history.
+  const tagged = traces.some((trace) => trace.instance !== undefined);
   const lines = traces.map((trace) =>
     [
+      ...(tagged ? [trace.instance] : []),
       new Date(trace.startMs).toISOString(),
       trace.method,
       trace.route,
@@ -443,7 +461,8 @@ export function tracesToCsv(traces: HistoryTrace[]): string {
       .map(csvCell)
       .join(","),
   );
-  return [CSV_COLUMNS.join(","), ...lines].join("\n") + "\n";
+  const header = tagged ? ["instance", ...CSV_COLUMNS] : CSV_COLUMNS;
+  return [header.join(","), ...lines].join("\n") + "\n";
 }
 
 /** A string attribute, or undefined when it is missing or of another type. */

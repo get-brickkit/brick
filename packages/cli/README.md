@@ -235,7 +235,10 @@ read-only.
 `auth` (agents send `Authorization: Bearer <token>`); it is off otherwise. The
 dashboard's own tools only read; the app's `dashboard: true` tools that can
 change data are offered only to a signed-in user (`authorize` returned
-`{ user }`).
+`{ user }`). `dashboard: { historyDays, peers: [{ name, url, token }] }`
+copies other instances' request history into this one's every
+`peerSyncMinutes` (default 5), each row tagged with its instance; it reads each
+peer's dashboard with that peer's token, and only reads.
 Setting it turns `telemetry` on, and from then `ctx.logger` and `console`
 lines written during a request go to the dashboard and not to the container's
 console.

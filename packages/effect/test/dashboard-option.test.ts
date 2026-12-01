@@ -91,4 +91,45 @@ describe("brick({ dashboard })", () => {
       /authorize must be a function/,
     );
   });
+  it("keeps peers and their tokens, hidden like auth, and checks each", () => {
+    const peer = { name: "india", url: "https://brick-in.example.com/", token };
+    const { definition } = brick({
+      services: services(),
+      dashboard: {
+        name: "us",
+        historyDays: 30,
+        peers: [peer],
+        peerSyncMinutes: 2,
+      },
+    });
+    expect(definition.dashboard?.name).toBe("us");
+    expect(definition.dashboard?.peerSyncMinutes).toBe(2);
+    expect(definition.dashboard?.peers).toEqual([
+      { name: "india", url: "https://brick-in.example.com", token },
+    ]);
+    expect(JSON.stringify(definition.dashboard)).not.toContain(token);
+    const build = (dashboard: object) => () =>
+      brick({
+        services: services(),
+        dashboard: { historyDays: 30, ...dashboard } as never,
+      });
+    expect(build({ historyDays: 0, peers: [peer] })).toThrow(/historyDays/);
+    expect(build({ peers: [peer], peerSyncMinutes: 0 })).toThrow(
+      /peerSyncMinutes/,
+    );
+    expect(build({ peers: [peer], peerSyncMinutes: Infinity })).toThrow(
+      /peerSyncMinutes/,
+    );
+    expect(build({ peers: [{ ...peer, name: "a b" }] })).toThrow(/name/);
+    expect(build({ peers: [{ ...peer, name: "local" }] })).toThrow(
+      /another instance/,
+    );
+    expect(build({ peers: [peer, peer] })).toThrow(/another instance/);
+    expect(build({ peers: [{ ...peer, url: "brick-in" }] })).toThrow(/url/);
+    expect(build({ peers: [{ ...peer, url: "ftp://x.example" }] })).toThrow(
+      /http or https/,
+    );
+    expect(build({ peers: [{ ...peer, token: "short" }] })).toThrow(/token/);
+    expect(build({ name: 123 })).toThrow(/name/);
+  });
 });

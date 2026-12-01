@@ -97,6 +97,13 @@ export interface OpenHistoryOptions {
   /** How long to keep requests. Zero or less turns history off. */
   days: number;
   warn?: (message: string) => void;
+  /** This instance's name (`dashboard.name`); default `"local"`. */
+  instance?: string;
+  /**
+   * It copies its peers' history (`dashboard.peers`): rows then carry the
+   * instance that served them. A history that holds copies from before does too.
+   */
+  copiesPeers?: boolean;
 }
 
 /**
@@ -115,7 +122,13 @@ export async function openHistory(
     const ignore = join(folder, ".gitignore");
     if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
     const database = await openDatabase(join(folder, "telemetry.sqlite"));
-    return new DevHistory(database, options.days, options.warn);
+    return new DevHistory(
+      database,
+      options.days,
+      options.warn,
+      options.instance,
+      options.copiesPeers,
+    );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     options.warn?.(
@@ -140,17 +153,22 @@ const OUTCOME_CASE = `CASE
   WHEN http_status >= ${CLIENT_ERROR} THEN 'client'
   ELSE 'ok' END`;
 
-const FACET_COLUMNS: Record<Facet, string> = {
+const FACET_COLUMNS: Record<Exclude<Facet, "instance">, string> = {
   outcome: OUTCOME_CASE,
   method: "method",
   service: "service",
   endpoint: "endpoint",
 };
 
+/** When a stored request finished, the order and cursor of `syncTraces`. */
+const FINISHED_SQL = "COALESCE(end_ms, start_ms)";
+
 /** The WHERE clause for a query, leaving out one filter when counting its facet. */
 function filterSql(
   query: HistoryQuery,
   skip?: Facet,
+  /** The instance of a row, when the history holds its peers' too. */
+  instanceSql?: string,
 ): { sql: string; params: unknown[] } {
   const clauses = ["start_ms >= ?", "start_ms <= ?"];
   const params: unknown[] = [query.from, query.to];
@@ -163,6 +181,7 @@ function filterSql(
   if (skip !== "method") anyOf("method", query.methods);
   if (skip !== "service") anyOf("service", query.services);
   if (skip !== "outcome") anyOf(OUTCOME_CASE, query.outcomes);
+  if (instanceSql && skip !== "instance") anyOf(instanceSql, query.instances);
   if (query.minMs !== undefined && query.minMs > 0) {
     clauses.push("duration_ms >= ?");
     params.push(query.minMs);
@@ -181,7 +200,7 @@ function filterSql(
 const orderSql = (sort: HistoryQuery["sort"]) =>
   sort === "slowest" ? "duration_ms DESC, start_ms DESC" : "start_ms DESC";
 
-const LIST_COLUMNS = `trace_id, name, endpoint, method, route, path, http_status, generation,
+const BASE_COLUMNS = `trace_id, name, endpoint, method, route, path, http_status, generation,
   start_ms, end_ms, duration_ms, status, truncated, service, action, message`;
 
 function toHistoryTrace(row: Record<string, unknown>): HistoryTrace {
@@ -202,8 +221,33 @@ function toHistoryTrace(row: Record<string, unknown>): HistoryTrace {
     service: text(row.service),
     action: text(row.action),
     message: text(row.message),
+    ...(row.instance_name !== undefined
+      ? { instance: String(row.instance_name) }
+      : {}),
   };
 }
+
+/** A request's columns, in the order the inserts name them. */
+const traceValues = (trace: TraceSummary) =>
+  [
+    trace.traceId,
+    trace.name,
+    endpointOf(trace),
+    trace.method ?? null,
+    trace.route ?? null,
+    trace.path ?? null,
+    trace.httpStatus ?? null,
+    trace.generation,
+    trace.startMs,
+    trace.endMs ?? null,
+    trace.durationMs ?? null,
+    trace.status,
+    trace.truncated ? 1 : 0,
+    JSON.stringify(trace.spans),
+    trace.service ?? null,
+    trace.action ?? null,
+    trace.message ?? null,
+  ] as const;
 
 /**
  * Requests kept on disk between runs, for looking back over weeks
@@ -219,11 +263,16 @@ export class DevHistory {
   readonly #warn?: (message: string) => void;
   /** Failure kinds already reported: one warning each, not one per batch. */
   readonly #warned = new Set<string>();
+  /** A row's instance: its own are stored without one. Set when it copies peers. */
+  readonly #instanceSql: string | undefined;
+  readonly #columns: string;
 
   constructor(
     database: Database,
     days: number,
     warn?: (message: string) => void,
+    instance?: string,
+    copiesPeers = false,
   ) {
     this.#database = database;
     this.days = days;
@@ -255,8 +304,32 @@ export class DevHistory {
       CREATE INDEX IF NOT EXISTS traces_endpoint ON traces (endpoint, start_ms);
       -- Earlier versions kept failures here; nothing reads them now.
       DROP TABLE IF EXISTS failures;
+      -- How far the copy of each peer's history has got (dashboard.peers).
+      CREATE TABLE IF NOT EXISTS peer_cursors (
+        name TEXT PRIMARY KEY,
+        after_ms INTEGER NOT NULL,
+        after_id TEXT NOT NULL
+      );
     `);
     this.#addMissingColumns();
+    database.exec(
+      `CREATE INDEX IF NOT EXISTS traces_finished ON traces (instance, ${FINISHED_SQL}, trace_id)`,
+    );
+    // Rows copied from peers that are no longer configured stay tagged until pruned.
+    const tagged =
+      copiesPeers ||
+      Boolean(
+        database
+          .prepare("SELECT 1 FROM traces WHERE instance IS NOT NULL LIMIT 1")
+          .get(),
+      );
+    const name = tagged ? (instance ?? "local") : undefined;
+    // The name is checked to be letters, digits, `-` and `_` (`dashboard.name`).
+    this.#instanceSql =
+      name === undefined ? undefined : `COALESCE(instance, '${name}')`;
+    this.#columns = this.#instanceSql
+      ? `${BASE_COLUMNS}, ${this.#instanceSql} AS instance_name`
+      : BASE_COLUMNS;
     this.prune();
     this.#pruneTimer = setInterval(() => this.prune(), PRUNE_MS);
     this.#pruneTimer.unref?.();
@@ -270,7 +343,8 @@ export class DevHistory {
         .all()
         .map((column) => String(column.name)),
     );
-    for (const column of ["service", "action", "message"]) {
+    // `instance` is set only on rows copied from a peer.
+    for (const column of ["service", "action", "message", "instance"]) {
       if (!present.has(column)) {
         this.#database.exec(`ALTER TABLE traces ADD COLUMN ${column} TEXT`);
       }
@@ -306,27 +380,7 @@ export class DevHistory {
           service, action, message)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      for (const trace of traces) {
-        saveTrace.run(
-          trace.traceId,
-          trace.name,
-          endpointOf(trace),
-          trace.method ?? null,
-          trace.route ?? null,
-          trace.path ?? null,
-          trace.httpStatus ?? null,
-          trace.generation,
-          trace.startMs,
-          trace.endMs ?? null,
-          trace.durationMs ?? null,
-          trace.status,
-          trace.truncated ? 1 : 0,
-          JSON.stringify(trace.spans),
-          trace.service ?? null,
-          trace.action ?? null,
-          trace.message ?? null,
-        );
-      }
+      for (const trace of traces) saveTrace.run(...traceValues(trace));
       this.#database.exec("COMMIT");
     } catch (error) {
       // A failed write loses a batch of history; it must not break the app.
@@ -388,7 +442,7 @@ export class DevHistory {
   /** Matching requests, without spans, and how many match in total. */
   traces(query: HistoryQuery): { total: number; traces: HistoryTrace[] } {
     this.flush();
-    const { sql, params } = filterSql(query);
+    const { sql, params } = filterSql(query, undefined, this.#instanceSql);
     const total = Number(
       this.#database
         .prepare(`SELECT COUNT(*) AS n FROM traces WHERE ${sql}`)
@@ -401,7 +455,7 @@ export class DevHistory {
     const offset = Math.max(query.offset ?? 0, 0);
     const rows = this.#database
       .prepare(
-        `SELECT ${LIST_COLUMNS}
+        `SELECT ${this.#columns}
          FROM traces WHERE ${sql} ORDER BY ${orderSql(query.sort)} LIMIT ? OFFSET ?`,
       )
       .all(...params, limit, offset);
@@ -411,9 +465,8 @@ export class DevHistory {
   /** Counts for each filter over the range, ignoring that filter's own choice. */
   facets(query: HistoryQuery): HistoryFacets {
     this.flush();
-    const count = (facet: Facet): FacetValue[] => {
-      const { sql, params } = filterSql(query, facet);
-      const column = FACET_COLUMNS[facet];
+    const count = (facet: Facet, column: string): FacetValue[] => {
+      const { sql, params } = filterSql(query, facet, this.#instanceSql);
       return this.#database
         .prepare(
           `SELECT ${column} AS value, COUNT(*) AS n FROM traces
@@ -423,18 +476,21 @@ export class DevHistory {
         .all(...params, MAX_FACET_VALUES)
         .map((row) => ({ value: String(row.value), count: Number(row.n) }));
     };
-    return {
-      outcome: count("outcome"),
-      method: count("method"),
-      service: count("service"),
-      endpoint: count("endpoint"),
+    const facets: HistoryFacets = {
+      outcome: count("outcome", FACET_COLUMNS.outcome),
+      method: count("method", FACET_COLUMNS.method),
+      service: count("service", FACET_COLUMNS.service),
+      endpoint: count("endpoint", FACET_COLUMNS.endpoint),
     };
+    return this.#instanceSql
+      ? { ...facets, instance: count("instance", this.#instanceSql) }
+      : facets;
   }
 
   /** Matching requests per time bucket across the range, by outcome. */
   volume(query: HistoryQuery, buckets = VOLUME_BUCKETS): VolumeBucket[] {
     this.flush();
-    const { sql, params } = filterSql(query);
+    const { sql, params } = filterSql(query, undefined, this.#instanceSql);
     const bucketMs = bucketSize(query.from, query.to, buckets);
     const result: VolumeBucket[] = Array.from(
       { length: buckets },
@@ -464,10 +520,10 @@ export class DevHistory {
   /** Every matching request, newest first, as CSV for a spreadsheet. */
   exportCsv(query: HistoryQuery): string {
     this.flush();
-    const { sql, params } = filterSql(query);
+    const { sql, params } = filterSql(query, undefined, this.#instanceSql);
     const rows = this.#database
       .prepare(
-        `SELECT ${LIST_COLUMNS}
+        `SELECT ${this.#columns}
          FROM traces WHERE ${sql} ORDER BY ${orderSql(query.sort)} LIMIT ?`,
       )
       .all(...params, MAX_EXPORT_ROWS);
@@ -477,7 +533,7 @@ export class DevHistory {
   trace(traceId: string): TraceSummary | undefined {
     this.flush();
     const row = this.#database
-      .prepare(`SELECT ${LIST_COLUMNS}, spans FROM traces WHERE trace_id = ?`)
+      .prepare(`SELECT ${this.#columns}, spans FROM traces WHERE trace_id = ?`)
       .get(traceId);
     if (!row) return undefined;
     const { endpoint: _endpoint, ...trace } = toHistoryTrace(row);
@@ -487,7 +543,7 @@ export class DevHistory {
   /** How many requests match, how many failed, and how long they took. */
   summary(query: HistoryQuery): HistorySummary {
     this.flush();
-    const { sql, params } = filterSql(query);
+    const { sql, params } = filterSql(query, undefined, this.#instanceSql);
     let total = 0;
     let clientErrors = 0;
     let serverErrors = 0;
@@ -603,7 +659,7 @@ export class DevHistory {
 
   slowestEndpoints(query: HistoryQuery, limit: number): EndpointStats[] {
     this.flush();
-    const { sql, params } = filterSql(query);
+    const { sql, params } = filterSql(query, undefined, this.#instanceSql);
     return this.#database
       .prepare(
         `SELECT endpoint, COUNT(*) AS n,
@@ -620,6 +676,73 @@ export class DevHistory {
         avgMs: Number(row.avg_ms),
         maxMs: Number(row.max_ms),
       }));
+  }
+
+  /**
+   * This instance's own finished requests with their spans, oldest first,
+   * after a cursor, for a peer to copy (`/api/history/sync`). Only those that
+   * finished before `before`, so a request still being written is not passed.
+   */
+  syncTraces(
+    after: { ms: number; id: string },
+    limit: number,
+    before: number,
+  ): TraceSummary[] {
+    this.flush();
+    return this.#database
+      .prepare(
+        `SELECT ${BASE_COLUMNS}, spans FROM traces
+         WHERE instance IS NULL AND ${FINISHED_SQL} <= ?
+           AND (${FINISHED_SQL} > ? OR (${FINISHED_SQL} = ? AND trace_id > ?))
+         ORDER BY ${FINISHED_SQL}, trace_id LIMIT ?`,
+      )
+      .all(before, after.ms, after.ms, after.id, limit)
+      .map((row) => {
+        const { endpoint: _endpoint, ...trace } = toHistoryTrace(row);
+        return { ...trace, spans: JSON.parse(String(row.spans)) };
+      });
+  }
+
+  /** How far the copy of `peer`'s history has got; undefined before the first. */
+  peerCursor(peer: string): { ms: number; id: string } | undefined {
+    const row = this.#database
+      .prepare("SELECT after_ms, after_id FROM peer_cursors WHERE name = ?")
+      .get(peer);
+    return row
+      ? { ms: Number(row.after_ms), id: String(row.after_id) }
+      : undefined;
+  }
+
+  /**
+   * Store requests copied from `peer`, tagged with it, and move its cursor,
+   * in one transaction. A request already held (one trace that crossed
+   * instances) keeps the copy it has.
+   */
+  copyTraces(
+    peer: string,
+    traces: readonly TraceSummary[],
+    cursor: { ms: number; id: string },
+  ): void {
+    this.flush();
+    this.#database.exec("BEGIN");
+    try {
+      const insert = this.#database.prepare(
+        `INSERT OR IGNORE INTO traces (trace_id, name, endpoint, method, route, path,
+          http_status, generation, start_ms, end_ms, duration_ms, status, truncated, spans,
+          service, action, message, instance)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const trace of traces) insert.run(...traceValues(trace), peer);
+      this.#database
+        .prepare(
+          "INSERT OR REPLACE INTO peer_cursors (name, after_ms, after_id) VALUES (?, ?, ?)",
+        )
+        .run(peer, cursor.ms, cursor.id);
+      this.#database.exec("COMMIT");
+    } catch (error) {
+      this.#database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   /** Write what is queued and release the database. */

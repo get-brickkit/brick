@@ -31,6 +31,7 @@ import {
   type LogRow,
 } from "../filters";
 import {
+  formatClock,
   formatCount,
   formatDuration,
   formatPercent,
@@ -229,6 +230,7 @@ const NO_FILTERS_OF = (sort: LogFilters["sort"]) => ({
   methods: [],
   services: [],
   endpoints: [],
+  instances: [],
   sort,
 });
 
@@ -266,7 +268,15 @@ const requestRow = RequestLogDef.fragment(
         h.span
           .class("truncate")
           .attr("title", routeLabel(row))
-          .children(routeLabel(row)),
+          .children(
+            // Set only on a dashboard that copies its peers' history.
+            row.instance
+              ? h.span
+                  .class("mr-2 text-xs text-muted-foreground")
+                  .children(row.instance)
+              : null,
+            routeLabel(row),
+          ),
         h.span
           .class("text-right text-xs text-muted-foreground tabular-nums")
           .children(formatDuration(row.durationMs)),
@@ -413,6 +423,8 @@ export const RequestLogNoDeps = RequestLogDef.make({
         ? "in the chosen time"
         : `in the last ${range?.text ?? "week"}`;
     const noRequests = !summary || summary.total === 0;
+    // Peers whose latest requests are missing: their last copy failed.
+    const failing = (state.peers ?? []).filter((peer) => peer.error);
     const failures = summary ? summary.clientErrors + summary.serverErrors : 0;
 
     const liveTrace =
@@ -589,6 +601,22 @@ export const RequestLogNoDeps = RequestLogDef.make({
     const close = RequestLogMessage.ClickedBackdrop();
     return h.div.class("flex flex-col gap-4").children(
       toolbar,
+      failing.map((peer) =>
+        h.p
+          .key(peer.name)
+          .attr("role", "status")
+          .class("-mt-2 text-xs text-destructive")
+          .children(
+            `${peer.error} Its requests since ${peer.syncedMs ? formatClock(peer.syncedMs) : "the start"} are not shown yet.`,
+          ),
+      ),
+      live && (state.peers?.length ?? 0) > 0
+        ? h.p
+            .class("-mt-2 text-xs text-muted-foreground")
+            .children(
+              "Live shows this instance. Pick a time range to see the others, copied every few minutes.",
+            )
+        : null,
       lookBack
         ? null
         : h.p

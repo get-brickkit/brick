@@ -187,8 +187,30 @@ export interface HistoryResponses {
   volume: VolumeBucket[];
 }
 
-/** The history endpoints: the JSON queries, and `export` (CSV). */
-export type HistoryEndpoint = keyof HistoryResponses | "export";
+/** The history endpoints: the JSON queries, `export` (CSV), and `sync` (`HistorySync`). */
+export type HistoryEndpoint = keyof HistoryResponses | "export" | "sync";
+
+/**
+ * `/api/history/sync?after=<ms>&afterId=<traceId>`: this instance's own finished
+ * requests with their spans, oldest first, after a cursor. Another instance's
+ * dashboard (`dashboard.peers`) copies them with it.
+ */
+export interface HistorySync {
+  traces: TraceSummary[];
+}
+
+/** Requests per `/api/history/sync` answer; a shorter one is the last. */
+export const HISTORY_SYNC_PAGE_SIZE = 500;
+
+/** What a copy loop has done with one peer, for the page to show. */
+export interface PeerSyncStatus {
+  name: string;
+  /** When the last copy finished. */
+  syncedMs?: number;
+  /** Why the last attempt failed, and since when it has. */
+  error?: string;
+  failingSinceMs?: number;
+}
 
 /** A history query's address; with no endpoint, what the history holds. */
 export const historyUrl = (
@@ -369,6 +391,8 @@ export interface TraceSummary {
   /** Why it failed, when it did. */
   message?: string;
   spans: TraceSpan[];
+  /** The instance that served it, on a dashboard that copies its peers' history (`dashboard.peers`). */
+  instance?: string;
 }
 
 export interface FailureSummary {
@@ -441,7 +465,8 @@ export type DevTelemetryEvent =
   | { type: "architecture"; architecture: ArchitectureSnapshot }
   | { type: "api"; api: ApiSnapshot }
   | { type: "docs"; docs: DocsSnapshot | null }
-  | { type: "inspector"; inspector: boolean };
+  | { type: "inspector"; inspector: boolean }
+  | { type: "peers"; peers: PeerSyncStatus[] };
 
 export interface DevTelemetrySnapshot {
   traces: TraceSummary[];
@@ -453,6 +478,8 @@ export interface DevTelemetrySnapshot {
   docs: DocsSnapshot | null;
   /** Whether the app serves the workflow inspector the dashboard can show. */
   inspector: boolean;
+  /** The instances whose history it copies (`dashboard.peers`), and how that goes. */
+  peers?: PeerSyncStatus[];
 }
 
 /** `/api/state`, and the first event of `/api/events`: the store's snapshot and the server's own fields. */
@@ -484,6 +511,7 @@ export const TELEMETRY_EVENTS = Object.keys({
   api: true,
   docs: true,
   inspector: true,
+  peers: true,
 } satisfies Record<
   DevTelemetryEvent["type"],
   true
@@ -531,6 +559,8 @@ export interface HistoryFacets {
   method: FacetValue[];
   service: FacetValue[];
   endpoint: FacetValue[];
+  /** Requests per instance, on a dashboard that copies its peers' history. */
+  instance?: FacetValue[];
 }
 
 export interface HistoryInfo {

@@ -32,6 +32,7 @@ import {
   CSRF_VALUE,
   DOCS_PATHS,
   INSPECTOR_READ_ONLY_HEADER,
+  HISTORY_SYNC_PAGE_SIZE,
   INSPECTOR_TOKEN_HEADER,
   matchRoute,
   ROUTES,
@@ -39,6 +40,7 @@ import {
   type DashboardEvents,
   type DashboardSnapshot,
   type HistoryResponses,
+  type HistorySync,
   type IngestPayload,
   type RouteName,
 } from "./dashboard-protocol";
@@ -784,6 +786,8 @@ function readBytes(
   });
 }
 
+const SYNC_SETTLE_MS = 5000;
+
 function history(
   store: DevHistory,
   pathname: string,
@@ -801,6 +805,20 @@ function history(
   try {
     const endpoint = pathname.slice(ROUTES.history.path.length + 1);
     if (endpoint === "") return json(response, store.info());
+    if (endpoint === "sync") {
+      const after = Number(params.get("after") ?? 0);
+      return json(response, {
+        traces: store.syncTraces(
+          {
+            ms: Number.isFinite(after) ? after : 0,
+            id: params.get("afterId") ?? "",
+          },
+          HISTORY_SYNC_PAGE_SIZE,
+          // A request saved in the last few seconds may still be written again.
+          Date.now() - SYNC_SETTLE_MS,
+        ),
+      } satisfies HistorySync);
+    }
     if (endpoint === "export") {
       return send(response, 200, store.exportCsv(decodeHistoryQuery(params)), {
         "content-type": "text/csv; charset=utf-8",

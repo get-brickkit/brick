@@ -96,6 +96,34 @@ export interface DashboardOptions {
    * user (one `auth.authorize` returned as `{ user }`).
    */
   mcp?: boolean;
+  /**
+   * How this instance's requests and logs are tagged once it copies its
+   * peers' history (`peers`). Default `"local"`.
+   */
+  name?: string;
+  /**
+   * Other instances of the same app whose request history this dashboard
+   * copies into its own, every `peerSyncMinutes`, so its history views show
+   * all of them, each request tagged with its instance. It asks each peer's
+   * dashboard for its requests with the peer's token, and only reads. A peer
+   * that does not answer is shown as failing, and caught up on the next copy.
+   * Needs `historyDays`: the copies are kept on disk with this instance's
+   * own. The live view, Errors, Schedules and Workflows stay this
+   * instance's own.
+   */
+  peers?: readonly DashboardPeer[];
+  /** Minutes between copies of the peers' history. Default 5. */
+  peerSyncMinutes?: number;
+}
+
+/** Another instance's dashboard, which `dashboard.peers` reads. */
+export interface DashboardPeer {
+  /** How its rows are tagged, such as `"india"`. Letters, digits, `-` and `_`. */
+  name: string;
+  /** The address its dashboard is served at, such as `https://brick-in.example.com`. */
+  url: string;
+  /** One of the peer's `dashboard.auth.token`, sent as `Authorization: Bearer`. */
+  token: string;
 }
 
 /**
@@ -132,7 +160,17 @@ export function normalizeDashboard(
   options: DashboardOptions | undefined,
 ): DashboardOptions | undefined {
   if (options === undefined) return undefined;
-  const { port, host, auth, historyDays, inspector, mcp } = options;
+  const {
+    port,
+    host,
+    auth,
+    historyDays,
+    inspector,
+    mcp,
+    name,
+    peers,
+    peerSyncMinutes,
+  } = options;
   if (
     port !== undefined &&
     (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -155,12 +193,35 @@ export function normalizeDashboard(
     throw new Error("Brick: dashboard inspector must be true or false.");
   if (mcp !== undefined && typeof mcp !== "boolean")
     throw new Error("Brick: dashboard mcp must be true or false.");
+  if (
+    name !== undefined &&
+    (typeof name !== "string" || !INSTANCE_NAME.test(name))
+  )
+    throw new Error(
+      `Brick: dashboard name must be letters, digits, '-' and '_', not ${JSON.stringify(name)}.`,
+    );
+  const peerList =
+    peers === undefined ? undefined : normalizePeers(peers, name);
+  if (peerList && peerList.length > 0 && !(Number(historyDays) > 0))
+    throw new Error(
+      "Brick: dashboard peers need historyDays: the copies of their requests are kept on disk.",
+    );
+  if (
+    peerSyncMinutes !== undefined &&
+    (typeof peerSyncMinutes !== "number" ||
+      !(peerSyncMinutes > 0 && peerSyncMinutes <= MAX_SYNC_MINUTES))
+  )
+    throw new Error(
+      `Brick: dashboard peerSyncMinutes must be more than 0 and at most ${MAX_SYNC_MINUTES} minutes, not ${String(peerSyncMinutes)}.`,
+    );
   const normalized: DashboardOptions = {
     ...(port !== undefined ? { port } : {}),
     ...(host !== undefined ? { host: host.trim() } : {}),
     ...(historyDays !== undefined ? { historyDays } : {}),
     ...(inspector !== undefined ? { inspector } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
+    ...(name !== undefined ? { name } : {}),
+    ...(peerSyncMinutes !== undefined ? { peerSyncMinutes } : {}),
   };
   if (auth !== undefined) {
     const tokens =
@@ -194,5 +255,60 @@ export function normalizeDashboard(
       get: () => secrets,
     });
   }
+  if (peerList !== undefined)
+    // Hidden like `auth`: each peer carries its token.
+    Object.defineProperty(normalized, "peers", {
+      enumerable: false,
+      get: () => peerList,
+    });
   return Object.freeze(normalized);
+}
+
+/** The longest timer interval Node and Bun keep (2^31 - 1 ms), in whole minutes. */
+const MAX_SYNC_MINUTES = 35_791;
+
+const INSTANCE_NAME = /^[\w-]{1,64}$/;
+
+function normalizePeers(
+  peers: readonly DashboardPeer[],
+  self: string | undefined,
+): readonly DashboardPeer[] {
+  if (!Array.isArray(peers))
+    throw new Error("Brick: dashboard peers must be an array.");
+  const names = new Set([self ?? "local"]);
+  return Object.freeze(
+    peers.map((peer) => {
+      const { name, url, token } = peer ?? ({} as DashboardPeer);
+      if (typeof name !== "string" || !INSTANCE_NAME.test(name))
+        throw new Error(
+          `Brick: a dashboard peer's name must be letters, digits, '-' and '_', not ${JSON.stringify(name)}.`,
+        );
+      if (names.has(name))
+        throw new Error(
+          `Brick: dashboard peer '${name}' has the name of another instance; give each its own.`,
+        );
+      names.add(name);
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw new Error(
+          `Brick: dashboard peer '${name}' needs a url, such as 'https://brick-in.example.com'.`,
+        );
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+        throw new Error(
+          `Brick: dashboard peer '${name}' url must be http or https.`,
+        );
+      if (typeof token !== "string" || token.length < MIN_TOKEN_LENGTH)
+        throw new Error(
+          `Brick: dashboard peer '${name}' needs its dashboard token (at least ${MIN_TOKEN_LENGTH} characters).`,
+        );
+      return Object.freeze({
+        name,
+        url: parsed.origin + parsed.pathname.replace(/\/+$/, ""),
+        token,
+      });
+    }),
+  );
 }
