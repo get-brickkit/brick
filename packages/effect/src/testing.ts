@@ -2,8 +2,8 @@ import { brick, type BrickApp, type BrickOptions } from "./server";
 
 export interface TestApp {
   app: BrickApp;
-  /** `fetch` against the app, without a port: `await fetch("/api/orders/ship", { method: "POST" })`. */
-  fetch(path: string | URL, init?: RequestInit): Promise<Response>;
+  /** `fetch` against the app, without a port: `await fetch("/api/orders/ship", { method: "POST" })`, or a `Request` as the first argument. */
+  fetch(path: string | URL | Request, init?: RequestInit): Promise<Response>;
   /** Stops the app and releases its layer and databases. */
   cleanup(): Promise<void>;
 }
@@ -16,7 +16,11 @@ export function createTestApp(
   return {
     app,
     fetch: (path, init) =>
-      app.handle(new Request(new URL(path, "http://localhost"), init)),
+      app.handle(
+        path instanceof Request
+          ? new Request(path, init)
+          : new Request(new URL(path, "http://localhost"), init),
+      ),
     cleanup: () => app.stop(),
   };
 }

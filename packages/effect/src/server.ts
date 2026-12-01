@@ -299,7 +299,8 @@ const readBody = (web: Request) =>
     : Effect.gen(function* () {
         const text = yield* Effect.promise(() => web.clone().text());
         if (!text) return undefined;
-        if (!web.headers.get("content-type")?.includes("json")) return text;
+        if (!web.headers.get("content-type")?.toLowerCase().includes("json"))
+          return text;
         try {
           return JSON.parse(text) as unknown;
         } catch {
@@ -338,7 +339,7 @@ const answer = (
       );
 
 /** A multipart form as an object: a field sent twice is a list. */
-const formObject = (form: FormData) =>
+const formObject = (form: FormData | URLSearchParams) =>
   Object.fromEntries(
     [...new Set(form.keys())].map((key) => {
       const values = form.getAll(key);
@@ -395,12 +396,14 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
         : undefined;
     if (route.bodyLimit !== undefined && web.body && !bounded)
       return yield* tooLarge();
-    if (web.headers.get("content-type")?.startsWith("multipart/form-data")) {
+    const contentType = web.headers.get("content-type") ?? "";
+    const type = contentType.toLowerCase();
+    if (type.startsWith("multipart/form-data")) {
       const form = yield* Effect.tryPromise({
         try: () =>
           (bounded
             ? new Response(bounded, {
-                headers: { "content-type": web.headers.get("content-type")! },
+                headers: { "content-type": contentType },
               })
             : web
           ).formData(),
@@ -419,14 +422,18 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
       ? new TextDecoder().decode(bounded)
       : yield* request.text;
     let body: unknown;
-    if (text)
+    // As core reads it: JSON only when the content type says so and there is text, a form as its fields, a text type as the text itself, and any other type or no type as no body.
+    if (type.includes("json"))
       try {
-        body = JSON.parse(text);
+        body = text ? (JSON.parse(text) ?? undefined) : undefined;
       } catch {
         return yield* invalid(action.name, "input", [
           { path: "", message: "Body is not valid JSON" },
         ]);
       }
+    else if (type.startsWith("application/x-www-form-urlencoded"))
+      body = text ? formObject(new URLSearchParams(text)) : undefined;
+    else body = type.startsWith("text/") ? text || undefined : undefined;
     const merged =
       Object.keys(params).length && (body === undefined || isPlainObject(body))
         ? { ...body, ...params }

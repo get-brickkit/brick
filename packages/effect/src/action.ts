@@ -1,4 +1,4 @@
-import { Effect, Schema, SchemaIssue } from "effect";
+import { Effect, Schema } from "effect";
 import {
   BrickError,
   STANDARD_ERRORS,
@@ -17,6 +17,7 @@ import { scopeFiles } from "./file-storage";
 import { rateLimitStage, type RateLimits } from "./rate-limit";
 import { sensitiveStage, type Reveal } from "./sensitive";
 import { traceAction } from "./telemetry";
+import { issuesOf } from "./validation-issues";
 
 /** The HTTP methods an action can use. */
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -227,25 +228,6 @@ export function errorHelpers<TErrors extends ErrorDefinitions>(
   return helpers as ErrorHelpers<TErrors>;
 }
 
-const pointer = (path: ReadonlyArray<unknown>) =>
-  path
-    .map((item) =>
-      String(
-        typeof item === "object" && item !== null && "key" in item
-          ? item.key
-          : item,
-      ),
-    )
-    .map((key) => `/${key}`)
-    .join("");
-
-/** The `{ path, message }` items of a schema failure. Paths are JSON pointers, as in core; messages never carry the rejected value. */
-function issuesOf(error: Schema.SchemaError): ValidationIssue[] {
-  return SchemaIssue.makeFormatterStandardSchemaV1()(error.issue).issues.map(
-    ({ path, message }) => ({ path: pointer(path ?? []), message }),
-  );
-}
-
 /** The error for input (400) or output (500) that fails its schema. */
 export function invalid(
   action: string,
@@ -323,6 +305,8 @@ export function stagesOf(
       Schema.toCodecArrayFromSingle(Schema.toCodecStringTree(input)),
     ),
     form: formDecoder(input),
+    // No body at all: the schema's own decoding, so a default or a transformation still applies.
+    absent: Schema.decodeUnknownEffect(input),
   };
   const check = output && {
     value: Schema.decodeUnknownEffect(Schema.toType(output)),
@@ -370,9 +354,16 @@ export function stagesOf(
           {
             name: "input",
             run: (call, next) =>
-              decode[call.wire ?? "value"](call.input, strictInput).pipe(
+              // No body is no value, as in core: decode it as one, not as JSON.
+              decode[
+                call.input === undefined
+                  ? call.wire
+                    ? "absent"
+                    : "value"
+                  : (call.wire ?? "value")
+              ](call.input, strictInput).pipe(
                 Effect.mapError((error: Schema.SchemaError) =>
-                  invalid(name, "input", issuesOf(error)),
+                  invalid(name, "input", issuesOf(error, call.input)),
                 ),
                 Effect.flatMap((decoded) => next({ ...call, input: decoded })),
               ),
@@ -404,7 +395,7 @@ export function stagesOf(
                 Effect.flatMap((result) =>
                   check[call.wire ? "json" : "value"](result, all).pipe(
                     Effect.mapError((error: Schema.SchemaError) =>
-                      invalid(name, "output", issuesOf(error)),
+                      invalid(name, "output", issuesOf(error, result)),
                     ),
                   ),
                 ),

@@ -44,6 +44,8 @@ Errors thrown from an action (including CRUD actions) are serialized by the HTTP
 
 Entries carry `path` and `message`, never the rejected value. `path` names the field, so a property name the client sent can appear in it. Input validation failures use status `400`; output validation failures use status `500` with the message `Validation failed for action '<name>' output`.
 
+A request whose content type says JSON (`application/json`) but whose body is not valid JSON fails the same way, with status `400` and one entry, `{ "path": "", "message": "Body is not valid JSON" }`. It carries the `x-trace-id` and `x-request-id` headers like any other failure. An action that takes input, a webhook and a raw endpoint all answer it alike (a raw endpoint's message names the action `endpoint`). An empty body is no body, not bad JSON. An action with no `input` never reads its body in `@brickkit/effect`, so it answers 200; see the [migration guide](/docs/migrate-to-effect).
+
 ### Unexpected Errors (500)
 
 Any other thrown value from an action becomes a `500` response with this body:
