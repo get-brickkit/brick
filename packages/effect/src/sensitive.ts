@@ -2,7 +2,7 @@ import { inspect } from "node:util";
 import { Cause, Context, Effect, Schema, SchemaAST } from "effect";
 import type { Stage } from "./action";
 import type { Logger } from "./context";
-import { BrickError, redactedCopy, toFailure } from "./errors";
+import { BrickError, redactedCopy, toFailure, ValidationError } from "./errors";
 
 const MARK = "brickSensitive";
 
@@ -558,10 +558,14 @@ export function sensitiveStage(
               requestId: call.ctx.requestId,
             });
             return Effect.fail(
-              failure instanceof BrickError
+              failure instanceof BrickError ||
+                failure instanceof ValidationError
                 ? redactedCopy(failure, {
                     message: redactText(set, failure.message),
-                    details: redactDetails(set, failure.details),
+                    details:
+                      failure instanceof BrickError
+                        ? redactDetails(set, failure.details)
+                        : undefined,
                   })
                 : failure,
             );

@@ -837,6 +837,56 @@ describe("errors an action throws, against core", () => {
   it("logs a core 5xx error of an action with Sensitive fields with its cause, as core does", () =>
     sensitiveAsCore(["internal-with-cause"]));
 
+  it("redacts a Sensitive input from the message of a core error, as core does", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      resetEffectRegistry();
+      const service = defineService("leak");
+      const errors = {
+        validation: (token: string) =>
+          new CoreValidationError(`bad token ${token}`, [
+            { path: "/token", message: "x" },
+          ]),
+        "validation-500": (token: string) =>
+          new CoreValidationError(
+            `bad token ${token}`,
+            [{ path: "/token", message: "x" }],
+            500,
+          ),
+        action: (token: string) =>
+          new ActionExecutionError("BAD", `bad token ${token}`, 400),
+      };
+      for (const [name, make] of Object.entries(errors))
+        service.action({
+          name,
+          input: Schema.Struct({ token: Sensitive(Schema.String) }),
+          execute: ({ input }) => Effect.die(make(input.token)),
+        });
+      const effect = track(
+        brick({ services: [service], requestLogging: false }),
+      );
+      for (const name of Object.keys(errors)) {
+        const response = await effect.handle(
+          new Request(`http://localhost/api/leak/${name}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ token: "hunter2-secret" }),
+          }),
+        );
+        const body = (await response.json()) as any;
+        expect([name, body.message]).toEqual([name, "bad token [REDACTED]"]);
+      }
+      expect(
+        log.mock.calls
+          .flat()
+          .map((arg) => inspect(arg))
+          .join(" "),
+      ).not.toContain("hunter2-secret");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("keeps core's code, status, message and details, and hides everything core hides", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {

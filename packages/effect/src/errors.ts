@@ -181,16 +181,25 @@ const logged = new WeakSet<Failure>();
  * failure as far as its name and its logging go. The copy leaves out the
  * `cause`: it was logged with `failure`, and holds what the caller redacted.
  */
-export function redactedCopy(
-  failure: BrickError,
+export function redactedCopy<F extends BrickError | ValidationError>(
+  failure: F,
   { message, details }: { message: string; details: unknown },
-): BrickError {
-  const copy = new BrickError({
-    code: failure.code,
-    status: failure.status,
-    message,
-    details,
-  });
+): F {
+  // As core does, a validation failure's message is redacted and its issues are kept; the cause is left out, since it holds the secret.
+  const copy = (
+    failure instanceof ValidationError
+      ? new ValidationError({
+          message,
+          status: failure.status,
+          errors: failure.errors,
+        })
+      : new BrickError({
+          code: (failure as BrickError).code,
+          status: failure.status,
+          message,
+          details,
+        })
+  ) as F;
   const name = names.get(failure);
   if (name !== undefined) names.set(copy, name);
   if (built.has(failure)) built.add(copy);
