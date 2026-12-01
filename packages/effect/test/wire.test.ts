@@ -917,3 +917,69 @@ describe("errors an action throws, against core", () => {
     }
   });
 });
+
+describe("socket handler failures, against core", () => {
+  it("answers a declared 5xx core error with an error frame and logs the same lines as core", async () => {
+    resetGlobalRegistry();
+    resetEffectRegistry();
+    const down = () => new ActionExecutionError("DOWN", "Down", 503);
+    const errors = { DOWN: { message: "Down", status: 503 } };
+    const classic = coreService("chat");
+    classic.socket({
+      name: "live",
+      input: { say: coreType.String() },
+      output: { message: coreType.String() },
+      allowMissingOrigin: true,
+      errors,
+      handlers: {
+        say: () => {
+          throw down();
+        },
+      },
+    });
+    const effect = defineService("chat");
+    effect.socket({
+      name: "live",
+      input: { say: Schema.String },
+      output: { message: Schema.String },
+      allowMissingOrigin: true,
+      errors,
+      handlers: { say: () => Effect.die(down()) },
+    });
+    const options = { requestLogging: false, docs: false, prefix: "/v2" };
+    const observe = async (app: {
+      listen(port: number): unknown;
+      server?: { port?: number | undefined } | null | undefined;
+    }) => {
+      app.listen(0);
+      const log = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const ws = await openSocket(
+          `http://localhost:${app.server!.port}/v2/chat/live`,
+        );
+        const frame = new Promise<any>((resolve) =>
+          ws.addEventListener("message", ({ data }) =>
+            resolve(JSON.parse(String(data))),
+          ),
+        );
+        ws.send(JSON.stringify({ event: "say", data: "x" }));
+        const { data } = await frame;
+        await Bun.sleep(50);
+        return {
+          code: data.code,
+          status: data.status,
+          logged: log.mock.calls.length,
+        };
+      } finally {
+        log.mockRestore();
+      }
+    };
+    const core = coreBrick({ ...options, services: [classic] });
+    const fromCore = await observe(core).finally(() => core.stop(true));
+    const fromEffect = await observe(
+      track(brick({ ...options, services: [effect] })),
+    );
+    expect(fromCore).toMatchObject({ code: "DOWN", status: 503, logged: 0 });
+    expect(fromEffect).toEqual(fromCore);
+  });
+});
