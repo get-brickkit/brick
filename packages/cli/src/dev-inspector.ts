@@ -18,6 +18,9 @@ const INSPECTOR_PATH = ROUTES.workflows.path;
 const READ_ONLY =
   "This sign-in can look but not change anything. To run a schedule or change a run, sign in as a user: dashboard.auth.authorize must return { user }.";
 
+const ELSEWHERE =
+  "This process only records events (events.dispatch is false): another process runs these schedules and workflows, and only a process that dispatches can change them.";
+
 const EFFECT_READ_ONLY =
   "An Effect app's workflow runs are shown, not changed: cancelling, replaying and waking a run, and hooks, are not supported for them yet.";
 
@@ -71,7 +74,7 @@ async function schedulesRoute(
   names: ReadonlySet<string>,
   request: Request,
   pathname: string,
-  readOnly: boolean,
+  refusal: string | undefined,
 ): Promise<Response> {
   let name: string;
   try {
@@ -85,7 +88,7 @@ async function schedulesRoute(
     return new Response("Not found", { status: 404 });
   if (!names.has(name))
     return new Response(`No schedule named '${name}'`, { status: 404 });
-  if (readOnly) return new Response(READ_ONLY, { status: 403 });
+  if (refusal) return new Response(refusal, { status: 403 });
   try {
     return Response.json({ started: await schedules.trigger(name) });
   } catch (error) {
@@ -118,7 +121,7 @@ export const inspector = (app: BrickApp, directory = INSPECTOR_DIRECTORY) =>
   Effect.gen(function* () {
     const prepared = yield* attempt(() => prepareInspector(app, directory));
     if (!prepared) return undefined;
-    const { effect, schedules, workflows, names } = prepared;
+    const { effect, dispatching, schedules, workflows, names } = prepared;
     const token = randomBytes(16).toString("hex");
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
@@ -131,21 +134,29 @@ export const inspector = (app: BrickApp, directory = INSPECTOR_DIRECTORY) =>
             if (request.headers.get(INSPECTOR_TOKEN_HEADER) !== token)
               return new Response("Forbidden", { status: 403 });
             const { pathname } = new URL(request.url);
-            const readOnly = request.headers.has(INSPECTOR_READ_ONLY_HEADER);
+            // A process that does not dispatch must not act on another's work, whoever asks.
+            const refusal = !dispatching
+              ? ELSEWHERE
+              : request.headers.has(INSPECTOR_READ_ONLY_HEADER)
+                ? READ_ONLY
+                : undefined;
             if (schedules && pathname.startsWith(ROUTES.schedules.path))
               return schedulesRoute(
                 schedules,
                 names,
                 request,
                 pathname,
-                readOnly,
+                refusal,
               );
             if (!workflows) return new Response("Not found", { status: 404 });
             return (
               browserAsset(request, workflows.client) ??
               workflows.page(request, {
-                readOnly: readOnly || effect,
-                refusal: effect ? EFFECT_READ_ONLY : READ_ONLY,
+                readOnly: Boolean(refusal) || effect,
+                refusal:
+                  dispatching && effect
+                    ? EFFECT_READ_ONLY
+                    : (refusal ?? READ_ONLY),
               })
             );
           },
@@ -183,7 +194,8 @@ async function prepareInspector(app: BrickApp, directory: string) {
       ? app.events!.describe().schedules?.map((schedule) => schedule.name)
       : [],
   );
-  return { effect, schedules, workflows, names };
+  const dispatching = app.events?.describe().dispatch !== false;
+  return { effect, dispatching, schedules, workflows, names };
 }
 
 async function workflowsPage(world: object, directory: string) {

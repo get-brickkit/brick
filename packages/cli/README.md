@@ -226,8 +226,11 @@ export default brick({
 It listens on a port of its own, so it can be kept private or mounted at another
 address, and it answers while the app's routes do not. It shows Requests, Logs,
 Errors, Overview, and Reloads; there is no restart, API proxy, APIs, or Docs, and
-OpenAPI documents are not served. `dashboard: { inspector: true }` adds
-Schedules and Workflows, where only a signed-in user can change anything.
+OpenAPI documents are not served. It also shows Schedules and Workflows, where
+only a signed-in user can change anything, in a process that dispatches events;
+`dashboard: { inspector }` turns them on or off. A process with
+`events: { dispatch: false }` hides them, or with `inspector: true` shows them
+read-only.
 `dashboard: { mcp: true }` serves `/mcp` for coding agents behind the same
 `auth` (agents send `Authorization: Bearer <token>`); it is off otherwise. The
 dashboard's own tools only read; the app's `dashboard: true` tools that can

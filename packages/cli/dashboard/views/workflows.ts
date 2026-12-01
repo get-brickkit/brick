@@ -3,6 +3,7 @@ import { Html } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
 import { ROUTES, SHELL } from "../../src/dashboard-protocol";
 import { DashboardProvider } from "../dashboard-provider";
+import { runsElsewhere } from "../state";
 import { Empty } from "../ui";
 
 /**
@@ -43,6 +44,7 @@ export const WorkflowsView = Html.component({
   update: ($) => $.model,
   view: (h) => {
     const { inspector, inspectorSeen } = h.reads.dashboard;
+    const elsewhere = runsElsewhere(h.reads.dashboard);
     const { hidden } = h.props;
     // The inspector stops while the app restarts; the frame keeps its page meanwhile.
     if (!inspectorSeen)
@@ -54,7 +56,10 @@ export const WorkflowsView = Html.component({
             "It needs a workflow listener in the app, and shows its runs once the app is up.",
           );
     return h.div
-      .class("relative", hidden ? "hidden" : "")
+      .class(
+        "relative h-[calc(100svh-3.5rem)] flex-col",
+        hidden ? "hidden" : "flex",
+      )
       .children(
         inspector
           ? null
@@ -65,10 +70,18 @@ export const WorkflowsView = Html.component({
               .children(
                 "The workflow inspector is not running. The app may be restarting.",
               ),
+        // In the flow, not over the frame: it stays while the inspector runs.
+        elsewhere === null
+          ? null
+          : h.div
+              .class(
+                "border-b px-4 py-2 text-center text-xs text-muted-foreground",
+              )
+              .children(elsewhere),
         h.iframe
           .attr("title", "Workflow inspector")
           .attr("src", `${ROUTES.workflows.path}/`)
-          .class("h-[calc(100svh-3.5rem)] w-full border-0")
+          .class("min-h-0 w-full flex-1 border-0")
           .onMount(ThemeInspector({})),
       );
   },
