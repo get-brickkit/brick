@@ -356,6 +356,14 @@ export function defineDatabase(
 
 const utcText = pgTimestampTextFromUtcDate(true);
 
+function readTimestamptz(value: Date): string {
+  if (Number.isNaN(value.getTime()))
+    throw new Error(
+      "timestamptzText cannot read infinity or -infinity: the driver reads both as an invalid Date. Select the column cast to text, or leave those rows out.",
+    );
+  return utcText(value);
+}
+
 /**
  * A `timestamp with time zone` column read as text. Drizzle's own
  * `timestamp(name, { mode: "string", withTimezone: true })` throws a defect on
@@ -380,6 +388,7 @@ export const timestamptzText = customType<{
   data: string;
   driverData: string;
   driverOutput: Date;
+  jsonData: string;
   config: { precision?: number };
 }>({
   dataType: (config) =>
@@ -387,11 +396,7 @@ export const timestamptzText = customType<{
       ? "timestamp with time zone"
       : `timestamp(${config.precision}) with time zone`,
   toDriver: (value) => value,
-  fromDriver: (value) => {
-    if (Number.isNaN(value.getTime()))
-      throw new Error(
-        "timestamptzText cannot read infinity or -infinity: the driver reads both as an invalid Date. Select the column cast to text, or leave those rows out.",
-      );
-    return utcText(value);
-  },
+  fromDriver: readTimestamptz,
+  // Relational queries (`with`) read through JSON, where it is `2026-12-01T10:11:12.123456+00:00`.
+  fromJson: (value) => readTimestamptz(new Date(value)),
 });
