@@ -491,9 +491,11 @@ export function startSocketSpan(
   name: string,
   request: Request,
   attributes: SpanAttributes,
+  // The app's tracer, which exports over OTLP when the app asks for it.
+  tracer: Tracer.Tracer = brickTracer,
 ): SocketSpan {
   const parent = externalParent(request.headers.get("traceparent"));
-  const span = brickTracer.span({
+  const span = tracer.span({
     name,
     parent: parent ? Option.some(parent) : Option.none(),
     annotations: Context.empty(),

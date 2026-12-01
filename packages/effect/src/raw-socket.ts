@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Result, Schema } from "effect";
+import { Cause, Effect, Exit, Result, Schema, Tracer } from "effect";
 import { createLogger } from "./context";
 import type { AnySchema } from "./action";
 import { socketPath } from "./socket";
@@ -285,6 +285,12 @@ export function mountRawSockets(options: {
   drainTimeoutMs: number;
 }): RawSocketMount {
   const { run, telemetry } = options;
+  // Read on the first upgrade, so mounting does not build the app's layer.
+  let tracer: Promise<Tracer.Tracer | undefined> | undefined;
+  const appTracer = () =>
+    (tracer ??= run(Effect.tracer).then((exit) =>
+      Exit.isSuccess(exit) ? exit.value : undefined,
+    ));
   const routes = options.services.flatMap((service) =>
     service.listRawSockets().map((definition) => ({
       service: service.name,
@@ -564,12 +570,17 @@ export function mountRawSockets(options: {
       route.pending++;
       const id = crypto.randomUUID();
       const span = telemetry
-        ? startSocketSpan(`${SPAN.socketPrefix}${service}.${name}`, request, {
-            [ATTR.httpRoute]: path,
-            [ATTR.service]: service,
-            [ATTR.socketName]: name,
-            [ATTR.socketId]: id,
-          })
+        ? startSocketSpan(
+            `${SPAN.socketPrefix}${service}.${name}`,
+            request,
+            {
+              [ATTR.httpRoute]: path,
+              [ATTR.service]: service,
+              [ATTR.socketName]: name,
+              [ATTR.socketId]: id,
+            },
+            await appTracer(),
+          )
         : undefined;
       const conn: Connection = {
         ctx: undefined,

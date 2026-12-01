@@ -381,7 +381,7 @@ Each frame reaches your callback as the client sent it, text as a `string` and b
 - `parse(raw)` decodes a frame your own way, and a throw closes `1007`. Use it for HMAC checks over the exact bytes, or a frame that is not JSON.
 - With neither, `data` is the raw `string | Uint8Array`. Give only one of `schema` and `parse`.
 
-A frame over `maxPayloadBytes` (default 64 KiB) closes `1009`. Callbacks run one at a time in arrival order within a connection. A connection holds at most 1,024 waiting frames and 1 MiB of waiting data; beyond that it closes `1013`.
+A frame over `maxPayloadBytes` (default 64 KiB) closes `1009`. Callbacks run one at a time in arrival order within a connection. A connection holds at most 1,024 waiting frames, and 1 MiB of waiting data or `maxPayloadBytes`, whichever is larger; beyond that it closes `1013`.
 
 ### Context, authorization and origins
 
