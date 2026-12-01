@@ -10,9 +10,11 @@ import { Effect, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { describeSchedule } from "../../src/dashboard-protocol";
 import { DashboardApi } from "../api";
+import { DashboardProvider } from "../dashboard-provider";
 import { formatDateTime } from "../format";
 import { ListSchedules } from "../queries/Schedules";
 import { runNotice, SchedulesTag, type ScheduleRunRecord } from "../schedules";
+import { runsElsewhere } from "../state";
 import {
   Badge,
   Button,
@@ -78,6 +80,7 @@ const SchedulesViewDef = Html.component({
   model: Schema.Struct({ notice: Schema.NullOr(Schema.String) }),
   message: SchedulesViewMessage,
   queries: { schedules: { query: ListSchedules, args: () => ({}) } },
+  reads: { dashboard: DashboardProvider },
   restore: false,
 });
 
@@ -93,11 +96,15 @@ export const SchedulesViewNoDeps = SchedulesViewDef.make({
     const result = h.queries.schedules;
     const schedules = Option.getOrUndefined(AsyncResult.value(result));
     const loadError = Option.getOrUndefined(AsyncResult.error(result));
+    const elsewhere = runsElsewhere(h.reads.dashboard);
     return h.div.class("flex flex-col gap-4").children(
       PageHeader(h, {
         title: "Schedules",
         description: "When each schedule is next due, and its last runs",
       }),
+      elsewhere === null
+        ? null
+        : h.p.class("text-sm text-muted-foreground").children(elsewhere),
       [loadError?.message ?? null, model.notice].map((message, index) =>
         message === null
           ? null
@@ -179,15 +186,17 @@ export const SchedulesViewNoDeps = SchedulesViewDef.make({
                         TableCell(h)
                           .class("px-4 text-right")
                           .children(
-                            Button(h, { size: "xs", variant: "outline" })
-                              .disabled(schedule.running)
-                              .on(
-                                "click",
-                                SchedulesViewMessage.ClickedRunNow({
-                                  name: schedule.name,
-                                }),
-                              )
-                              .children("Run now"),
+                            elsewhere !== null
+                              ? null
+                              : Button(h, { size: "xs", variant: "outline" })
+                                  .disabled(schedule.running)
+                                  .on(
+                                    "click",
+                                    SchedulesViewMessage.ClickedRunNow({
+                                      name: schedule.name,
+                                    }),
+                                  )
+                                  .children("Run now"),
                           ),
                       ),
                   ),
