@@ -98,7 +98,10 @@ it("answers a missing body, a body that is not JSON, and an unknown route", asyn
     new Request("http://localhost/api/deals/create-deal", { method: "POST" }),
   );
   expect(empty.status).toBe(400);
+  // As in core, each absent key says so and then names the type it lacks.
   expect((await empty.json()).errors.map((e: any) => e.path)).toEqual([
+    "/title",
+    "/amount",
     "/title",
     "/amount",
   ]);

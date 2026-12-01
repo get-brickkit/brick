@@ -11,6 +11,7 @@ import {
   t as coreType,
 } from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
+import { createTestApp as coreTestApp } from "@brickkit/core/testing";
 import { Effect, Schema } from "effect";
 import {
   UploadedFile,
@@ -21,6 +22,7 @@ import {
   Sensitive,
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
+import { createTestApp as effectTestApp } from "../src/testing";
 import { track } from "./helpers";
 import { closed, openSocket, waitFor } from "./socket-helpers";
 
@@ -1050,5 +1052,875 @@ describe("socket handler failures, against core", () => {
     );
     expect(fromCore).toMatchObject({ code: "DOWN", status: 503, logged: 0 });
     expect(fromEffect).toEqual(fromCore);
+  });
+});
+
+// A failed input check answers the same JSON from both versions, `errors` included: path and message of each item.
+describe("validation failures, against core", () => {
+  type Case = {
+    name: string;
+    core: any;
+    effect: Schema.Codec<any, any>;
+    input: unknown;
+    method?: "GET";
+    strict?: boolean;
+  };
+  const obj = (fields: Record<string, any>, options?: object) =>
+    coreType.Object(fields, options);
+  const struct = Schema.Struct;
+  const min = (n: number) => Schema.isMinLength(n);
+
+  const cases: Case[] = [
+    {
+      name: "a missing key: the absent value, then its type",
+      core: obj({ a: coreType.String() }),
+      effect: struct({ a: Schema.String }),
+      input: {},
+    },
+    {
+      name: "a missing key in an array item",
+      core: obj({ a: coreType.Array(obj({ c: coreType.Number() })) }),
+      effect: struct({ a: Schema.Array(struct({ c: Schema.Number })) }),
+      input: { a: [{ c: 1 }, {}] },
+    },
+    {
+      name: "the wrong type",
+      core: obj({ a: coreType.String(), b: coreType.Boolean() }),
+      effect: struct({ a: Schema.String, b: Schema.Boolean }),
+      input: { a: 1, b: "x" },
+    },
+    {
+      name: "a number sent as a string",
+      core: obj({ a: coreType.Number(), b: coreType.Integer() }),
+      effect: struct({ a: Schema.Number, b: Schema.Int }),
+      input: { a: "1", b: 1.5 },
+    },
+    {
+      name: "an extra key on a strict object",
+      core: obj({ a: coreType.String() }, { additionalProperties: false }),
+      effect: struct({ a: Schema.String }),
+      input: { a: "x", b: 1 },
+      strict: true,
+    },
+    {
+      name: "absent keys, then extra keys, then the other failures",
+      core: obj(
+        { a: coreType.String(), b: coreType.Number(), c: coreType.String() },
+        { additionalProperties: false },
+      ),
+      effect: struct({ a: Schema.String, b: Schema.Number, c: Schema.String }),
+      input: { a: 1, x: 1 },
+      strict: true,
+    },
+    {
+      name: "string length",
+      core: obj({
+        a: coreType.String({ minLength: 3 }),
+        b: coreType.String({ maxLength: 1 }),
+      }),
+      effect: struct({
+        a: Schema.String.check(min(3)),
+        b: Schema.String.check(Schema.isMaxLength(1)),
+      }),
+      input: { a: "x", b: "xx" },
+    },
+    {
+      name: "a string pattern",
+      core: obj({ a: coreType.String({ pattern: "^a" }) }),
+      effect: struct({ a: Schema.String.check(Schema.isPattern(/^a/)) }),
+      input: { a: "x" },
+    },
+    {
+      name: "number bounds",
+      core: obj({
+        a: coreType.Number({ minimum: 3 }),
+        b: coreType.Number({ maximum: 3 }),
+        c: coreType.Number({ exclusiveMinimum: 3 }),
+        d: coreType.Number({ exclusiveMaximum: 3 }),
+        e: coreType.Number({ multipleOf: 5 }),
+      }),
+      effect: struct({
+        a: Schema.Number.check(Schema.isGreaterThanOrEqualTo(3)),
+        b: Schema.Number.check(Schema.isLessThanOrEqualTo(3)),
+        c: Schema.Number.check(Schema.isGreaterThan(3)),
+        d: Schema.Number.check(Schema.isLessThan(3)),
+        e: Schema.Number.check(Schema.isMultipleOf(5)),
+      }),
+      input: { a: 1, b: 5, c: 1, d: 5, e: 3 },
+    },
+    {
+      name: "integer bounds",
+      core: obj({ a: coreType.Integer({ minimum: 3 }) }),
+      effect: struct({
+        a: Schema.Int.check(Schema.isGreaterThanOrEqualTo(3)),
+      }),
+      input: { a: 1 },
+    },
+    {
+      name: "a literal and a union of literals",
+      core: obj({
+        a: coreType.Literal("x"),
+        b: coreType.Union([coreType.Literal("x"), coreType.Literal("y")]),
+      }),
+      effect: struct({
+        a: Schema.Literal("x"),
+        b: Schema.Literals(["x", "y"]),
+      }),
+      input: { a: "z", b: "z" },
+    },
+    {
+      name: "a union and a nullable",
+      core: obj({
+        a: coreType.Union([coreType.String(), coreType.Number()]),
+        b: coreType.Union([coreType.String(), coreType.Null()]),
+      }),
+      effect: struct({
+        a: Schema.Union([Schema.String, Schema.Number]),
+        b: Schema.NullOr(Schema.String),
+      }),
+      input: { a: true, b: 1 },
+    },
+    {
+      name: "array items, length and uniqueness",
+      core: obj({
+        a: coreType.Array(coreType.String()),
+        b: coreType.Array(coreType.String(), { minItems: 2 }),
+        c: coreType.Array(coreType.String(), { maxItems: 1 }),
+        d: coreType.Array(coreType.String(), { uniqueItems: true }),
+        e: coreType.Array(coreType.String()),
+      }),
+      effect: struct({
+        a: Schema.Array(Schema.String),
+        b: Schema.Array(Schema.String).check(min(2)),
+        c: Schema.Array(Schema.String).check(Schema.isMaxLength(1)),
+        d: Schema.Array(Schema.String).check(Schema.isUnique()),
+        e: Schema.Array(Schema.String),
+      }),
+      input: { a: ["x", 1], b: ["x"], c: ["x", "y"], d: ["x", "x"], e: "x" },
+    },
+    {
+      name: "an optional field of the wrong type, and a nested object",
+      core: obj({
+        a: coreType.Optional(coreType.String()),
+        b: coreType.Optional(obj({ c: coreType.Number() })),
+      }),
+      effect: struct({
+        a: Schema.optional(Schema.String),
+        b: Schema.optional(struct({ c: Schema.Number })),
+      }),
+      input: { a: 1, b: { c: "x" } },
+    },
+    {
+      name: "a union that nearly matched an object member",
+      core: obj({
+        a: coreType.Union([obj({ v: coreType.String() }), coreType.Null()]),
+      }),
+      effect: struct({ a: Schema.NullOr(struct({ v: Schema.String })) }),
+      input: { a: { v: 1 } },
+    },
+    {
+      name: "a union that nearly matched an array member",
+      core: obj({
+        a: coreType.Union([coreType.Array(coreType.String()), coreType.Null()]),
+      }),
+      effect: struct({ a: Schema.NullOr(Schema.Array(Schema.String)) }),
+      input: { a: ["x", 1] },
+    },
+    {
+      name: "a union of two objects that nearly matched one",
+      core: obj({
+        a: coreType.Union([
+          obj({ k: coreType.Literal("x"), v: coreType.String() }),
+          obj({ k: coreType.Literal("y"), v: coreType.String() }),
+        ]),
+      }),
+      effect: struct({
+        a: Schema.Union([
+          struct({ k: Schema.Literal("x"), v: Schema.String }),
+          struct({ k: Schema.Literal("y"), v: Schema.String }),
+        ]),
+      }),
+      input: { a: { k: "x", v: 1 } },
+    },
+    {
+      name: "a union of three objects that nearly matched one",
+      core: obj({
+        a: coreType.Union([
+          obj({ k: coreType.Literal("x"), v: coreType.String() }),
+          obj({ k: coreType.Literal("y"), v: coreType.String() }),
+          obj({ k: coreType.Literal("z"), v: coreType.String() }),
+        ]),
+      }),
+      effect: struct({
+        a: Schema.Union([
+          struct({ k: Schema.Literal("x"), v: Schema.String }),
+          struct({ k: Schema.Literal("y"), v: Schema.String }),
+          struct({ k: Schema.Literal("z"), v: Schema.String }),
+        ]),
+      }),
+      input: { a: { k: "x", v: 1 } },
+    },
+    {
+      name: "a body that is not an object",
+      core: obj({ a: coreType.String() }),
+      effect: struct({ a: Schema.String }),
+      input: [1],
+    },
+    {
+      name: "a query that is missing, not a number, not a boolean and not a list of numbers",
+      core: obj({
+        a: coreType.Number(),
+        b: coreType.Boolean(),
+        c: coreType.Array(coreType.Number()),
+        d: coreType.String(),
+      }),
+      effect: struct({
+        a: Schema.Number,
+        b: Schema.Boolean,
+        c: Schema.Array(Schema.Number),
+        d: Schema.String,
+      }),
+      input: { a: "abc", b: "maybe", c: ["1", "x"] },
+      method: "GET",
+    },
+    {
+      name: "a decimal sent to an integer with a minimum",
+      core: obj({ a: coreType.Integer({ minimum: 3 }) }),
+      effect: struct({ a: Schema.Int.check(Schema.isGreaterThanOrEqualTo(3)) }),
+      input: { a: 1.5 },
+    },
+    {
+      name: "a decimal sent to an integer with a maximum",
+      core: obj({ a: coreType.Integer({ maximum: 1 }) }),
+      effect: struct({ a: Schema.Int.check(Schema.isLessThanOrEqualTo(1)) }),
+      input: { a: 2.5 },
+    },
+    {
+      name: "a decimal sent to an integer with a multipleOf",
+      core: obj({ a: coreType.Integer({ multipleOf: 2 }) }),
+      effect: struct({ a: Schema.Int.check(Schema.isMultipleOf(2)) }),
+      input: { a: 1.5 },
+    },
+    {
+      name: "an array too short whose items fail",
+      core: obj({ a: coreType.Array(coreType.String(), { minItems: 3 }) }),
+      effect: struct({
+        a: Schema.Array(Schema.String).check(Schema.isMinLength(3)),
+      }),
+      input: { a: [1] },
+    },
+    {
+      name: "an array too long whose items fail",
+      core: obj({ a: coreType.Array(coreType.String(), { maxItems: 1 }) }),
+      effect: struct({
+        a: Schema.Array(Schema.String).check(Schema.isMaxLength(1)),
+      }),
+      input: { a: [1, 2] },
+    },
+    {
+      name: "record keys with a slash and a tilde",
+      core: obj({ a: coreType.Record(coreType.String(), coreType.Number()) }),
+      effect: struct({ a: Schema.Record(Schema.String, Schema.Number) }),
+      input: { a: { "x/y": "s", "m~n": "s" } },
+    },
+    {
+      name: "a body that is null",
+      core: obj({ a: coreType.String(), b: coreType.Number() }),
+      effect: struct({ a: Schema.String, b: Schema.Number }),
+      input: null,
+    },
+    {
+      name: "an array with a bad item and a duplicate",
+      core: obj({
+        a: coreType.Array(coreType.String(), {
+          minItems: 4,
+          uniqueItems: true,
+        }),
+      }),
+      effect: struct({
+        a: Schema.Array(Schema.String).check(
+          Schema.isMinLength(4),
+          Schema.isUnique(),
+        ),
+      }),
+      input: { a: ["x", "x", 1] },
+    },
+    {
+      name: "a tuple that is not an array",
+      core: obj({ a: coreType.Tuple([coreType.String(), coreType.Number()]) }),
+      effect: struct({ a: Schema.Tuple([Schema.String, Schema.Number]) }),
+      input: { a: "x" },
+    },
+    {
+      name: "a tuple that is too long",
+      core: obj({ a: coreType.Tuple([coreType.String()]) }),
+      effect: struct({ a: Schema.Tuple([Schema.String]) }),
+      input: { a: ["x", 1] },
+    },
+    {
+      name: "a tuple that is too short",
+      core: obj({ a: coreType.Tuple([coreType.String(), coreType.Number()]) }),
+      effect: struct({ a: Schema.Tuple([Schema.String, Schema.Number]) }),
+      input: { a: ["x"] },
+    },
+    {
+      name: "array items under a filter that reads them",
+      core: obj({ a: coreType.Array(coreType.String(), { minItems: 1 }) }),
+      effect: struct({
+        a: Schema.Array(Schema.String).check(
+          Schema.makeFilter((items: ReadonlyArray<string>) =>
+            items.every((item) => item.length > 0)
+              ? undefined
+              : "no empty items",
+          ),
+        ),
+      }),
+      input: { a: [null] },
+    },
+  ];
+
+  /** One action on each version, asked the same thing. */
+  async function ask({ core, effect, input, method, strict }: Case) {
+    resetGlobalRegistry();
+    const classic = coreService("probe");
+    classic.action({
+      name: "go",
+      method,
+      input: core,
+      execute: () => "ok",
+    });
+    const classicApp = coreTestApp({ services: [classic] });
+    const service = defineService("probe");
+    service.action({
+      name: "go",
+      method,
+      strict,
+      input: effect,
+      execute: () => Effect.succeed("ok"),
+    });
+    const effectApp = effectTestApp({ services: [service] });
+    try {
+      const results = [];
+      for (const { fetch } of [classicApp, effectApp]) {
+        const query = new URLSearchParams();
+        for (const [key, value] of Object.entries(
+          (method ? input : {}) as Record<string, unknown>,
+        ))
+          for (const item of [value].flat() as string[])
+            query.append(key, item);
+        const response = await fetch(
+          method ? `/api/probe/go?${query}` : "/api/probe/go",
+          method
+            ? { method }
+            : {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(input),
+              },
+        );
+        const { requestId, ...body } = await response.json();
+        results.push({
+          status: response.status,
+          type: response.headers.get("content-type")?.split(";")[0],
+          traced: [
+            response.headers.get("x-trace-id")?.startsWith("tr_"),
+            response.headers.get("x-request-id") === requestId,
+          ],
+          body,
+        });
+      }
+      return results as [(typeof results)[0], (typeof results)[0]];
+    } finally {
+      await classicApp.cleanup();
+      await effectApp.cleanup();
+    }
+  }
+
+  for (const item of cases)
+    it(`words ${item.name} as core does`, async () => {
+      const [classic, effect] = await ask(item);
+      expect(classic.status).toBe(400);
+      expect(classic.body.errors.length).toBeGreaterThan(0);
+      expect(effect).toEqual(classic);
+    });
+
+  it("words the one thing core words wrongly: a format core has no checker for", async () => {
+    const [classic, effect] = await ask({
+      name: "format",
+      core: obj({ a: coreType.String({ format: "uuid" }) }),
+      effect: struct({ a: Schema.String.check(Schema.isUUID()) }),
+      input: { a: "x" },
+    });
+    // Core: `Unknown format 'uuid'`, which it answers for any value. Effect names the format it checks.
+    expect(classic.body.errors).toEqual([
+      { path: "/a", message: "Unknown format 'uuid'" },
+    ]);
+    expect(effect.body.errors).toEqual([
+      { path: "/a", message: "Expected string to match 'uuid' format" },
+    ]);
+    expect({ ...effect.body, errors: 0 }).toEqual({
+      ...classic.body,
+      errors: 0,
+    });
+  });
+
+  // Core hides an output failure's errors over HTTP (a bare 500), so they show in-process, on the thrown error.
+  const outputCases: [string, any, Schema.Codec<any, any>, unknown][] = [
+    [
+      "a tuple of the wrong length",
+      obj({ a: coreType.Tuple([coreType.String()]) }),
+      struct({ a: Schema.Tuple([Schema.String]) }),
+      { a: ["x", 1] },
+    ],
+    [
+      "array items of the wrong type under a length bound",
+      obj({ a: coreType.Array(coreType.String(), { maxItems: 1 }) }),
+      struct({ a: Schema.Array(Schema.String).check(Schema.isMaxLength(1)) }),
+      { a: [1, 2] },
+    ],
+  ];
+
+  for (const [name, core, effect, value] of outputCases)
+    it(`words ${name} in an output as core does`, async () => {
+      resetGlobalRegistry();
+      const classic = coreService("probe");
+      const classicGo = classic.action({
+        name: "go",
+        output: core,
+        execute: () => value as any,
+      });
+      const service = defineService("probe");
+      const effectGo = service.action({
+        name: "go",
+        output: effect,
+        execute: () => Effect.succeed(value),
+      });
+      const failure = await (classicGo as any)().then(
+        () => undefined,
+        (error: any) => error,
+      );
+      const flipped: any = await Effect.runPromise(Effect.flip(effectGo.run()));
+      const words = ({ errors, status }: any) => ({
+        status,
+        errors: errors.map(({ path, message }: any) => ({ path, message })),
+      });
+      expect(failure.status).toBe(500);
+      expect(words(flipped)).toEqual(words(failure));
+    });
+
+  it("keeps a message the schema sets itself", async () => {
+    const service = defineService("probe");
+    service.action({
+      name: "go",
+      input: struct({
+        a: Schema.String.check(
+          Schema.isMinLength(3, { message: "a is too short" }),
+        ),
+        b: Schema.String.annotate({ message: "b must be text" }),
+      }),
+      execute: () => Effect.succeed("ok"),
+    });
+    const app = effectTestApp({ services: [service] });
+    try {
+      const response = await app.fetch("/api/probe/go", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ a: "x", b: 1 }),
+      });
+      expect((await response.json()).errors).toEqual([
+        { path: "/a", message: "a is too short" },
+        { path: "/b", message: "b must be text" },
+      ]);
+    } finally {
+      await app.cleanup();
+    }
+  });
+
+  it("reports a custom missing-key message once", async () => {
+    const service = defineService("probe");
+    service.action({
+      name: "go",
+      input: struct({
+        a: Schema.String.pipe(
+          Schema.annotateKey({ messageMissingKey: "a is required" }),
+        ),
+      }),
+      execute: () => Effect.succeed("ok"),
+    });
+    const app = effectTestApp({ services: [service] });
+    try {
+      const response = await app.fetch("/api/probe/go", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect((await response.json()).errors).toEqual([
+        { path: "/a", message: "a is required" },
+      ]);
+    } finally {
+      await app.cleanup();
+    }
+  });
+});
+
+describe("a body that is not JSON, against core", () => {
+  const run = async (
+    path: string,
+    headers: Record<string, string> = { "content-type": "application/json" },
+  ) => {
+    resetGlobalRegistry();
+    const classic = coreService("probe");
+    classic.action({
+      name: "go",
+      input: coreType.Object({ a: coreType.String() }),
+      execute: () => "ok",
+    });
+    const classicApp = coreTestApp({
+      services: [classic],
+      endpoints: [{ method: "POST", path: "/raw", handler: () => "ok" }],
+    });
+    const service = defineService("probe");
+    service.action({
+      name: "go",
+      input: Schema.Struct({ a: Schema.String }),
+      execute: () => Effect.succeed("ok"),
+    });
+    const effectApp = effectTestApp({ services: [service] });
+    effectApp.app.endpoint({
+      method: "POST",
+      path: "/raw",
+      handler: () => Effect.succeed("ok"),
+    });
+    try {
+      const results = [];
+      for (const { fetch } of [classicApp, effectApp]) {
+        const response = await fetch(path, {
+          method: "POST",
+          headers: { ...headers, "x-request-id": "req_mine" },
+          body: "{not json",
+        });
+        results.push({
+          status: response.status,
+          type: response.headers.get("content-type")?.split(";")[0],
+          ids: [
+            response.headers.get("x-trace-id")?.startsWith("tr_"),
+            response.headers.get("x-request-id"),
+          ],
+          body: await response.json(),
+        });
+      }
+      return results as [(typeof results)[0], (typeof results)[0]];
+    } finally {
+      await classicApp.cleanup();
+      await effectApp.cleanup();
+    }
+  };
+
+  it("answers an action as a ValidationError with the trace headers", async () => {
+    const [classic, effect] = await run("/api/probe/go");
+    expect(classic).toEqual({
+      status: 400,
+      type: "application/json",
+      ids: [true, "req_mine"],
+      body: {
+        name: "ValidationError",
+        code: "VALIDATION_FAILED",
+        message: "Validation failed for action 'go' input",
+        status: 400,
+        errors: [{ path: "", message: "Body is not valid JSON" }],
+        requestId: "req_mine",
+      },
+    });
+    expect(effect).toEqual(classic);
+  });
+
+  it("answers a raw endpoint the same", async () => {
+    const [classic, effect] = await run("/raw");
+    expect(classic.body).toMatchObject({
+      name: "ValidationError",
+      errors: [{ path: "", message: "Body is not valid JSON" }],
+    });
+    expect(effect).toEqual(classic);
+  });
+});
+
+describe("how a body is read, against core", () => {
+  const bodies: [string, string | undefined, string][] = [
+    ["a JSON null", "application/json", "null"],
+    ["JSON under a mixed-case type", "Application/JSON", '{"a":"x"}'],
+    ["bad JSON as text/plain", "text/plain", "{bad"],
+    ["good JSON as text/plain", "text/plain", '{"a":"x"}'],
+    ["bad JSON with no content type", undefined, "{bad"],
+    ["an empty body with no content type", undefined, ""],
+    ["a form that is not a form", "application/x-www-form-urlencoded", "%%%"],
+    ["a form with the field", "application/x-www-form-urlencoded", "a=x"],
+  ];
+  const targets = [
+    "/api/probe/go",
+    "/api/probe/opt",
+    "/raw",
+    "/api/probe/noin",
+  ];
+
+  /** `over` "http" sends through a real listener, as a client does: there an empty body reaches the handler as no body. */
+  async function ask(
+    path: string,
+    type: string | undefined,
+    body: string | undefined,
+    over: "handle" | "http" = "handle",
+  ) {
+    resetGlobalRegistry();
+    const classic = coreService("probe");
+    classic.action({
+      name: "go",
+      input: coreType.Object({ a: coreType.String() }),
+      execute: () => "ok",
+    });
+    classic.action({
+      name: "opt",
+      input: coreType.Object({ a: coreType.Optional(coreType.String()) }),
+      execute: () => "ok",
+    });
+    classic.action({ name: "noin", execute: () => "ok" });
+    classic.action({
+      name: "any",
+      input: coreType.Unknown(),
+      execute: () => "ok",
+    });
+    const classicApp = coreTestApp({
+      services: [classic],
+      endpoints: [{ method: "POST", path: "/raw", handler: () => "ok" }],
+    });
+    const service = defineService("probe");
+    service.action({
+      name: "go",
+      input: Schema.Struct({ a: Schema.String }),
+      execute: () => Effect.succeed("ok"),
+    });
+    service.action({
+      name: "opt",
+      input: Schema.Struct({ a: Schema.optional(Schema.String) }),
+      execute: () => Effect.succeed("ok"),
+    });
+    service.action({ name: "noin", execute: () => Effect.succeed("ok") });
+    service.action({
+      name: "any",
+      input: Schema.Unknown,
+      execute: () => Effect.succeed("ok"),
+    });
+    const effectApp = effectTestApp({ services: [service] });
+    effectApp.app.endpoint({
+      method: "POST",
+      path: "/raw",
+      handler: () => Effect.succeed("ok"),
+    });
+    const init: RequestInit = {
+      method: "POST",
+      headers: type ? { "content-type": type } : {},
+      ...(body === undefined ? {} : { body }),
+    };
+    try {
+      const results = [];
+      for (const { app, fetch } of [classicApp, effectApp]) {
+        if (over === "http") app.listen(0);
+        const response = await (over === "http"
+          ? globalThis.fetch(
+              `http://localhost:${app.server!.port}${path}`,
+              init,
+            )
+          : fetch(path, init));
+        const { requestId: _id, ...rest } = await response
+          .json()
+          .catch(() => ({ requestId: undefined }));
+        results.push({ status: response.status, body: rest });
+      }
+      return results as [(typeof results)[0], (typeof results)[0]];
+    } finally {
+      await classicApp.cleanup();
+      await effectApp.cleanup();
+    }
+  }
+
+  for (const path of targets.slice(0, 3))
+    for (const [name, type, body] of bodies)
+      it(`reads ${name} for ${path} as core does`, async () => {
+        const [classic, effect] = await ask(path, type, body);
+        expect(effect).toEqual(classic);
+      });
+
+  for (const path of targets)
+    for (const type of ["application/json", "Application/JSON"])
+      for (const body of [undefined, ""])
+        it(`reads ${type} with ${body === undefined ? "no body" : "an empty body"} for ${path} over a real listener as core does`, async () => {
+          const [classic, effect] = await ask(path, type, body, "http");
+          expect(effect).toEqual(classic);
+        });
+
+  for (const [name, type, body] of [
+    ["a JSON null", "application/json", "null"],
+    ["no body", "application/json", undefined],
+    ["an object", "application/json", '{"a":"x"}'],
+  ] as const)
+    it(`reads ${name} for an input of any value over a real listener as core does`, async () => {
+      const [classic, effect] = await ask("/api/probe/any", type, body, "http");
+      expect(effect).toEqual(classic);
+    });
+
+  it("applies a top-level input's decoding default when there is no body", async () => {
+    const service = defineService("probe");
+    service.action({
+      name: "dflt",
+      input: Schema.String.pipe(
+        Schema.optional,
+        Schema.withDecodingDefault(Effect.succeed("d")),
+      ),
+      execute: ({ input }) => Effect.succeed({ got: input }),
+    });
+    const app = effectTestApp({ services: [service] });
+    try {
+      app.app.listen(0);
+      const response = await globalThis.fetch(
+        `http://localhost:${app.app.server!.port}/api/probe/dflt`,
+        { method: "POST", headers: { "content-type": "application/json" } },
+      );
+      expect([response.status, await response.json()]).toEqual([
+        200,
+        { got: "d" },
+      ]);
+    } finally {
+      await app.cleanup();
+    }
+  });
+
+  for (const type of [
+    "application/octet-stream",
+    "application/xml",
+    "image/png",
+  ])
+    for (const path of ["/api/probe/opt", "/api/probe/go"])
+      it(`reads a ${type} body for ${path} as no body, as core does`, async () => {
+        const [classic, effect] = await ask(path, type, '{"a":"x"}', "http");
+        expect(effect).toEqual(classic);
+      });
+
+  for (const body of ["a=x&a=y", "a=x"])
+    it(`reads the form ${body} for a list as core does`, async () => {
+      resetGlobalRegistry();
+      const classic = coreService("probe");
+      classic.action({
+        name: "many",
+        input: coreType.Object({ a: coreType.Array(coreType.String()) }),
+        execute: (input: any) => input,
+      });
+      const service = defineService("probe");
+      service.action({
+        name: "many",
+        input: Schema.Struct({ a: Schema.Array(Schema.String) }),
+        execute: (input) => Effect.succeed(input),
+      });
+      const apps = [
+        coreTestApp({ services: [classic] }),
+        effectTestApp({ services: [service] }),
+      ];
+      try {
+        const [classicBody, effectBody] = await Promise.all(
+          apps.map(async ({ fetch }) => {
+            const response = await fetch("/api/probe/many", {
+              method: "POST",
+              headers: { "content-type": "application/x-www-form-urlencoded" },
+              body,
+            });
+            const { requestId: _id, ...rest } = await response.json();
+            // Core's success body also carries its context, which has nothing to compare.
+            return {
+              status: response.status,
+              errors: rest.errors,
+              input: rest.input ?? rest,
+            };
+          }),
+        );
+        expect(effectBody.status).toBe(classicBody.status);
+        expect(effectBody.errors).toEqual(classicBody.errors);
+        expect(effectBody.input).toMatchObject(classicBody.input);
+      } finally {
+        for (const app of apps) await app.cleanup();
+      }
+    });
+
+  it("is the one place the two differ: an action with no input does not read its body", async () => {
+    const [classic, effect] = await ask(
+      "/api/probe/noin",
+      "application/json",
+      "{bad",
+    );
+    expect(classic.status).toBe(400);
+    expect(effect.status).toBe(200);
+  });
+});
+
+describe("createTestApp().fetch, against core", () => {
+  it("routes a Request, a URL and a path the same, with and without an init", async () => {
+    resetGlobalRegistry();
+    const classic = coreService("probe");
+    classic.action({
+      name: "echo",
+      input: coreType.Object({ id: coreType.String() }),
+      output: coreType.Object({ id: coreType.String() }),
+      execute: ({ input }: any) => ({ id: input.id }),
+    });
+    const classicApp = coreTestApp({ services: [classic] });
+    const service = defineService("probe");
+    service.action({
+      name: "echo",
+      input: Schema.Struct({ id: Schema.String }),
+      output: Schema.Struct({ id: Schema.String }),
+      execute: ({ input }) => Effect.succeed({ id: input.id }),
+    });
+    const effectApp = effectTestApp({ services: [service] });
+    const post = (body: unknown) => ({
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const calls: Array<(fetch: typeof classicApp.fetch) => Promise<Response>> =
+      [
+        (fetch) => fetch("/api/probe/echo", post({ id: "a" })),
+        (fetch) =>
+          fetch(new URL("http://localhost/api/probe/echo"), post({ id: "b" })),
+        (fetch) =>
+          fetch(
+            new Request("http://localhost/api/probe/echo", post({ id: "c" })),
+          ),
+        // An init overrides the Request's own fields, as in `fetch`.
+        (fetch) =>
+          fetch(
+            new Request("http://localhost/api/probe/echo", post({ id: "x" })),
+            post({ id: "d" }),
+          ),
+        (fetch) => fetch(new Request("http://localhost/api/probe/nope")),
+      ];
+    try {
+      const answers = [];
+      for (const call of calls) {
+        const [classicAnswer, effectAnswer] = await Promise.all(
+          [classicApp, effectApp].map(async ({ fetch }) => {
+            const response = await call(fetch);
+            return [response.status, (await response.text()).slice(0, 80)];
+          }),
+        );
+        expect(effectAnswer).toEqual(classicAnswer!);
+        answers.push(classicAnswer);
+      }
+      expect(answers).toEqual([
+        [200, '{"id":"a"}'],
+        [200, '{"id":"b"}'],
+        [200, '{"id":"c"}'],
+        [200, '{"id":"d"}'],
+        [404, expect.any(String)],
+      ]);
+    } finally {
+      await classicApp.cleanup();
+      await effectApp.cleanup();
+    }
   });
 });
