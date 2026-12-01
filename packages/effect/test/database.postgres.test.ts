@@ -150,6 +150,22 @@ suite("defineDatabase on Postgres", () => {
     }
   });
 
+  it("takes a positive `statementTimeout` below a millisecond as one millisecond, not as none", async () => {
+    const database = defineDatabase({
+      postgres: url!,
+      tables: {},
+      statementTimeout: "400 micros",
+      max: 1,
+    });
+    const timeout = await using(database, (db) =>
+      Effect.map(
+        db.execute(sql`select current_setting('statement_timeout') as timeout`),
+        (result: any) => result.rows[0].timeout,
+      ),
+    );
+    expect(timeout).toBe("1ms");
+  });
+
   it("replaces a connection older than `maxLifetime`", async () => {
     const database = defineDatabase({
       postgres: url!,
@@ -581,6 +597,101 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
       { id: "$brick_migration$ and $brick_migration_do$" },
     ]);
   });
+
+  it("runs a single statement whose only `;` ends it, or sits in a comment, as it is written", async () => {
+    // `EXECUTE` cannot run SELECT ... INTO, so none of these may be wrapped.
+    const name = `into_${suffixOf()}`;
+    for (const text of [
+      `select 'one'::text as v into "${name}"; -- copy;`,
+      `select 'one'::text as v into "${name}" /* a; b */;\n-- done`,
+    ]) {
+      const rows = await migrating(
+        name,
+        { [`20260101000000_${name}`]: text },
+        (db, migrate) =>
+          Effect.gen(function* () {
+            yield* migrate();
+            const rows = (yield* db.execute(sql.raw(`select * from "${name}"`)))
+              .rows;
+            yield* db.execute(sql.raw(`drop table "${name}"`));
+            yield* db.execute(
+              sql.raw(
+                `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
+              ),
+            );
+            return rows;
+          }),
+      );
+      expect(rows).toEqual([{ v: "one" }]);
+    }
+  });
+
+  it("fails a file of several statements that holds SELECT ... INTO with a message that names CREATE TABLE ... AS, and runs it split at a breakpoint", async () => {
+    const name = `into_${suffixOf()}`;
+    const failed = await migrating(
+      name,
+      {
+        [`20260101000000_${name}`]: `create table "${name}_b"(v text); insert into "${name}_b" values ('si'); select v into "${name}" from "${name}_b";`,
+      },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(migrate());
+          const table = yield* db.execute(
+            sql.raw(`select to_regclass('"${name}_b"') as t`),
+          );
+          return { message: messagesOf(error), table: table.rows[0].t };
+        }),
+    );
+    expect(failed.message).toContain("CREATE TABLE ... AS");
+    expect(failed.message).toContain("statement-breakpoint");
+    expect(failed.table).toBeNull();
+    const rows = await migrating(
+      name,
+      {
+        [`20260101000000_${name}`]: `create table "${name}_b"(v text); insert into "${name}_b" values ('si');\n--> statement-breakpoint\nselect v into "${name}" from "${name}_b";`,
+      },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          yield* migrate();
+          return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
+        }),
+    );
+    expect(rows).toEqual([{ v: "si" }]);
+  });
+
+  it("migrates without the app's `statementTimeout`, and keeps it for the app after", async () => {
+    const name = `slow_${suffixOf()}`;
+    const dir = mkdtempSync(join(tmpdir(), "brick-migrations-"));
+    try {
+      mkdirSync(join(dir, `20260101000000_${name}`));
+      writeFileSync(
+        join(dir, `20260101000000_${name}`, "migration.sql"),
+        `select pg_sleep(2);\ncreate table "${name}"(id text);`,
+      );
+      cleanupAfterAll(
+        `drop table if exists "${name}"`,
+        `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
+      );
+      const database = defineDatabase({
+        postgres: url!,
+        tables: {},
+        statementTimeout: "1 second",
+        max: 1,
+      });
+      const timeout = await using(database, (db) =>
+        Effect.gen(function* () {
+          yield* migrateDatabase(database, dir);
+          const seen = yield* db.execute(
+            sql`select current_setting('statement_timeout') as timeout`,
+          );
+          return seen.rows[0].timeout;
+        }),
+      );
+      expect(timeout).toBe("1s");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 suite("timestamps and raw results on Postgres", () => {
@@ -632,6 +743,28 @@ suite("timestamps and raw results on Postgres", () => {
         );
         expect(stored.rows[0].micros).toBe("12123456");
       }),
+    );
+  });
+
+  it("fails to read an `infinity` timestamp, with a message that says so, rather than returning garbage", async () => {
+    const exit = await using(database, (db) =>
+      Effect.exit(
+        Effect.gen(function* () {
+          yield* db.execute(
+            sql.raw(`insert into "${name}" (at) values ('infinity')`),
+          );
+          return yield* db
+            .select({ at: stamps.at })
+            .from(stamps)
+            .where(sql`${stamps.at} = 'infinity'`);
+        }),
+      ),
+    );
+    await using(database, (db) =>
+      db.execute(sql.raw(`delete from "${name}" where at = 'infinity'`)),
+    );
+    expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "").toContain(
+      "timestamptzText cannot read infinity or -infinity",
     );
   });
 

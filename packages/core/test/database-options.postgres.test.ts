@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { defineDatabase } from "../src";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defineDatabase, migrateDatabase } from "../src";
 import { requireService } from "./helpers";
 
 const url = requireService("TEST_DATABASE_URL", "Postgres connection options");
@@ -49,6 +52,86 @@ suite("Postgres connection options", () => {
       expect(row.app).toBe("postgres.js");
     } finally {
       await database.close?.();
+    }
+  });
+
+  it("takes an infinite or tiny timeout as none or the shortest one, never as an invalid value", async () => {
+    const infinite = defineDatabase({
+      engine: "postgres",
+      url,
+      tables: {},
+      statementTimeout: Infinity,
+      idleTimeout: Infinity,
+      maxLifetime: Infinity,
+      connectTimeout: Infinity,
+      max: 1,
+    });
+    const tiny = defineDatabase({
+      engine: "postgres",
+      url,
+      tables: {},
+      statementTimeout: 0.4,
+      max: 1,
+    });
+    try {
+      const client = (infinite.getDb() as any).$client;
+      const [row] =
+        await client`select current_setting('statement_timeout') as timeout`;
+      expect(row.timeout).toBe("0");
+      expect(client.options).toMatchObject({
+        idle_timeout: 0,
+        max_lifetime: 0,
+        connect_timeout: 0,
+      });
+      const [short] = await (tiny.getDb() as any)
+        .$client`select current_setting('statement_timeout') as timeout`;
+      expect(short.timeout).toBe("1ms");
+    } finally {
+      await infinite.close?.();
+      await tiny.close?.();
+    }
+  });
+
+  it("migrates without the app's statement timeout, and leaves it in place for the app", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "brick-core-migrations-"));
+    try {
+      mkdirSync(join(dir, "meta"));
+      writeFileSync(
+        join(dir, "meta", "_journal.json"),
+        JSON.stringify({
+          version: "7",
+          dialect: "postgresql",
+          entries: [
+            {
+              idx: 0,
+              version: "7",
+              when: 1700000000000,
+              tag: "0000_slow",
+              breakpoints: true,
+            },
+          ],
+        }),
+      );
+      writeFileSync(join(dir, "0000_slow.sql"), "select pg_sleep(2);");
+      const database = defineDatabase({
+        engine: "postgres",
+        url,
+        tables: {},
+        statementTimeout: 1000,
+        max: 1,
+      });
+      try {
+        await migrateDatabase(database, dir);
+        const [row] = await (database.getDb() as any)
+          .$client`select current_setting('statement_timeout') as timeout`;
+        expect(row.timeout).toBe("1s");
+      } finally {
+        await database.getDb()
+          .$client`delete from drizzle."__drizzle_migrations" where created_at = 1700000000000`;
+        await database.close?.();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

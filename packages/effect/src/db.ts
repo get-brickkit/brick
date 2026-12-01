@@ -92,7 +92,7 @@ export interface PostgresOptions {
   idleTimeout?: Duration.Input;
   /** How long a connection lives before the pool replaces it, as a Duration (`"30 minutes"`). */
   maxLifetime?: Duration.Input;
-  /** How long opening a connection may take, as a Duration (`"10 seconds"`). The driver rounds it to whole seconds, at least one. */
+  /** How long opening a connection may take, as a Duration (`"10 seconds"`), to the millisecond (default 5 seconds). */
   connectTimeout?: Duration.Input;
   /** Cancel any statement that runs longer, as a Duration (`"30 seconds"`): the connection's `statement_timeout`, down to the millisecond. */
   statementTimeout?: Duration.Input;
@@ -234,14 +234,18 @@ export function createPostgresDatabase<
         }),
         ...(config.statementTimeout !== undefined && {
           startupParameters: {
-            // Postgres rejects "Infinity"; 0 turns the timeout off.
+            // Postgres rejects "Infinity" and whole milliseconds only: 0 turns the
+            // timeout off, and a shorter wait is one millisecond, not none.
             statement_timeout: String(
-              Math.round(
-                Duration.isFinite(
-                  Duration.fromInputUnsafe(config.statementTimeout),
-                )
-                  ? Duration.toMillis(config.statementTimeout)
-                  : 0,
+              Math.max(
+                0,
+                Math.ceil(
+                  Duration.isFinite(
+                    Duration.fromInputUnsafe(config.statementTimeout),
+                  )
+                    ? Duration.toMillis(config.statementTimeout)
+                    : 0,
+                ),
               ),
             ),
           },
@@ -362,7 +366,10 @@ const utcText = pgTimestampTextFromUtcDate(true);
  * Writes go to the server as given, with their offset and every digit
  * (`"2026-12-01 15:41:12.123456+05:30"`). Reads are the same instant in UTC, cut
  * to the millisecond, as drizzle's `timestamp` string mode is. For a default use
- * `.default(sql`now()`)`. An `infinity` value is not supported.
+ * `.default(sql`now()`)`. The server takes `infinity` and `-infinity` as given,
+ * but the driver reads them as an invalid `Date` that cannot say which it was,
+ * so reading one fails with an error that says so: cast the column to text in
+ * SQL (`"at"::text`) or leave those rows out.
  *
  * @param name - The column's name in the table.
  * @param config - `precision`: the fractional-second digits the column keeps, `0` to `6`.
@@ -380,5 +387,11 @@ export const timestamptzText = customType<{
       ? "timestamp with time zone"
       : `timestamp(${config.precision}) with time zone`,
   toDriver: (value) => value,
-  fromDriver: (value) => utcText(value),
+  fromDriver: (value) => {
+    if (Number.isNaN(value.getTime()))
+      throw new Error(
+        "timestamptzText cannot read infinity or -infinity: the driver reads both as an invalid Date. Select the column cast to text, or leave those rows out.",
+      );
+    return utcText(value);
+  },
 });

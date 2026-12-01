@@ -103,7 +103,7 @@ export const postgresDb = defineDatabase({
 | `idleTimeout`      | Postgres | `undefined`     | Milliseconds an idle connection stays open (rounded up to whole seconds).                                      |
 | `maxLifetime`      | Postgres | `undefined`     | Milliseconds before a connection is replaced (rounded up to whole seconds).                                    |
 | `connectTimeout`   | Postgres | `undefined`     | Milliseconds opening a connection may take (rounded up to whole seconds).                                      |
-| `statementTimeout` | Postgres | `undefined`     | Milliseconds after which the server cancels a statement (`statement_timeout`).                                 |
+| `statementTimeout` | Postgres | `undefined`     | Milliseconds after which the server cancels a statement (`statement_timeout`). `Infinity` is none.             |
 | `applicationName`  | Postgres | `"postgres.js"` | The `application_name` that `pg_stat_activity` shows for these connections.                                    |
 
 On `@brickkit/effect` the options keep their names, and each timeout is a Duration (`"30 seconds"`) instead of milliseconds. Its Postgres driver also reads timestamps and counts differently from postgres-js: see [Raw queries and timestamps on Postgres](/docs/migrate-to-effect#raw-queries-and-timestamps-on-postgres).
@@ -144,7 +144,7 @@ brick db generate --name add_users
 brick db migrate
 ```
 
-It covers every table Brick knows on each database: the tables passed to `defineDatabase`, resource tables, plugin tables, the [outbox table](/docs/events) and the [audit table](/docs/audit-log). Each database gets a subfolder of the migrations folder (`drizzle/` by default), named after the database, in Drizzle Kit's layout, so `drizzle-kit` and Drizzle's migrator read it too. To apply migrations from code, call `migrateDatabase(database, "./drizzle/<name>")`.
+It covers every table Brick knows on each database: the tables passed to `defineDatabase`, resource tables, plugin tables, the [outbox table](/docs/events) and the [audit table](/docs/audit-log). Each database gets a subfolder of the migrations folder (`drizzle/` by default), named after the database, in Drizzle Kit's layout, so `drizzle-kit` and Drizzle's migrator read it too. To apply migrations from code, call `migrateDatabase(database, "./drizzle/<name>")`. Migrations ignore the database's `statementTimeout`: on Postgres each runs with `statement_timeout` at 0 in its own transaction, so a slow one is not cut short, and the app keeps its timeout after.
 
 On a development database, `brick db push` applies the changes directly without migration files, and refuses changes that drop data unless you pass `--force`.
 

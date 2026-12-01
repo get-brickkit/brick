@@ -23,7 +23,7 @@ export interface PostgresDatabaseConfig<
   maxLifetime?: number;
   /** Milliseconds opening a connection may take. Rounds up to the next second. */
   connectTimeout?: number;
-  /** Milliseconds after which the server cancels a statement (`statement_timeout`). */
+  /** Milliseconds after which the server cancels a statement (`statement_timeout`). `Infinity` is none. Migrations ignore it. */
   statementTimeout?: number;
   /** The name `pg_stat_activity.application_name` shows for these connections. */
   applicationName?: string;
@@ -39,9 +39,13 @@ export interface PostgresDatabaseConfig<
   schemaName?: string;
 }
 
-/** postgres-js takes timeouts in whole seconds; a positive wait never rounds down to none. */
+/** Milliseconds as a whole number, never rounded down to none; `0` for none, which is what `Infinity` means. */
+const wholeMs = (ms: number) =>
+  Number.isFinite(ms) && ms > 0 ? Math.ceil(ms) : 0;
+
+/** postgres-js takes timeouts in whole seconds, and `0` for none. */
 const seconds = (ms: number | undefined) =>
-  ms === undefined ? undefined : Math.ceil(ms / 1000);
+  ms === undefined ? undefined : Math.ceil(wholeMs(ms) / 1000);
 
 export type PostgresDatabase<
   _TSchema extends Record<string, unknown> = Record<string, unknown>,
@@ -72,7 +76,7 @@ export function createPostgresDatabase<
         application_name: config.applicationName,
       }),
       ...(config.statementTimeout !== undefined && {
-        statement_timeout: config.statementTimeout,
+        statement_timeout: wholeMs(config.statementTimeout),
       }),
     },
   };

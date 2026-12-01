@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import {
   getTableColumns,
   getTableName,
@@ -30,15 +30,37 @@ const run = (db: any, statement: string): Effect.Effect<unknown, SqlError> =>
     : db.run(sql.raw(statement));
 
 /**
+ * What a statement is made of, token by token: whitespace and comments, quoted
+ * strings and names, dollar-quoted bodies, the `;` that ends a command, words,
+ * and any other character.
+ */
+const token =
+  /\s+|--[^\n]*|\/\*[\s\S]*?\*\/|\b[eE]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\1|(;)|\w+|[\s\S]/g;
+
+/** Whether a command follows a `;` that ends one, outside strings and comments. */
+const holdsSeveralCommands = (statement: string) => {
+  let ended = false;
+  for (const [text, , terminator] of statement.matchAll(token)) {
+    if (/^(\s|--|\/\*)/.test(text)) continue;
+    if (terminator) ended = true;
+    else if (ended) return true;
+  }
+  return false;
+};
+
+/**
  * Postgres's extended protocol, which drizzle's Effect driver speaks, refuses
- * several commands in one statement. A statement with a `;` before its end goes
+ * several commands in one statement, and `@effect/sql-pg` has no call that sends
+ * them over the simple protocol. A statement that holds a second command goes
  * through `EXECUTE`, which takes them; any other is sent as written, so what
- * drizzle-kit writes (one command between breakpoints) is untouched.
- * shortcut: a `;` in a string or comment also wraps a single command, which
- * `EXECUTE` runs the same; upgrade if a command ever differs inside `EXECUTE`.
+ * drizzle-kit writes (one command between breakpoints) is untouched, and so is
+ * a lone `SELECT ... INTO`, which `EXECUTE` refuses.
+ * shortcut: a nested block comment ends at its first close, so its tail reads as
+ * a command and a lone command is wrapped, which `EXECUTE` runs the same except
+ * for `SELECT ... INTO`; upgrade if nested comments appear in migrations.
  */
 const runnable = (statement: string) => {
-  if (!/;\s*[^\s;]/.test(statement)) return statement;
+  if (!holdsSeveralCommands(statement)) return statement;
   let tag = "brick_migration";
   while (statement.includes(tag)) tag += "_";
   return `do $${tag}_do$ begin execute $${tag}$${statement}$${tag}$; end $${tag}_do$`;
@@ -55,7 +77,11 @@ const runnable = (statement: string) => {
  * `--> statement-breakpoint` between them, as a hand-written one often does.
  * Drizzle's own Effect migrator fails on such a file with "cannot insert
  * multiple commands into a prepared statement". Its recorded hash is the
- * file's, as ever.
+ * file's, as ever. `SELECT ... INTO` in such a file fails with a message that
+ * names `CREATE TABLE ... AS`; a lone one runs as written.
+ *
+ * Migrations run without the database's `statementTimeout`: on Postgres each
+ * transaction sets `statement_timeout` to 0 for itself.
  *
  * @param database - A handle from `defineDatabase`.
  * @param migrationsFolder - The folder of migrations.
@@ -79,7 +105,12 @@ export const migrateDatabase = (
               migrate(
                 readMigrationFiles({ migrationsFolder }).map((migration) => ({
                   ...migration,
-                  sql: migration.sql.map(runnable),
+                  // Drizzle runs every pending migration in one transaction: `set
+                  // local` lifts the app's `statementTimeout` for it alone.
+                  sql: [
+                    "set local statement_timeout = 0",
+                    ...migration.sql.map(runnable),
+                  ],
                 })),
                 (db as any).session,
                 { migrationsFolder },
@@ -96,6 +127,19 @@ export const migrateDatabase = (
         try: migrating,
         catch: (cause) => cause as Error,
       }),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        /EXECUTE of SELECT \.\.\. INTO is not implemented/.test(
+          Cause.pretty(cause),
+        )
+          ? Effect.fail(
+              new Error(
+                "migrateDatabase: a migration file of several commands runs through EXECUTE, which refuses SELECT ... INTO. Write it as CREATE TABLE ... AS SELECT ..., or put `--> statement-breakpoint` between the commands.",
+                { cause: Cause.squash(cause) },
+              ),
+            )
+          : Effect.failCause(cause),
+      ),
     );
   }) as Effect.Effect<void, unknown, DatabaseService<unknown>>;
 
