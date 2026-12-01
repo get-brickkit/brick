@@ -258,6 +258,8 @@ export function workflowEngine(
     const deferredResults = new Map<string, Exit.Exit<any, any>>();
     const clocks = yield* FiberMap.make<string>();
     const runSetup = Semaphore.makeUnsafe(1);
+    // Runs that ended here whose end the database refused, with the write to try again.
+    const unsaved = new Map<string, Effect.Effect<void>>();
     // Child runs another process holds that a parent here waits for: the parent is suspended, and woken once the child's result is saved.
     const awaitedElsewhere = new Map<
       string,
@@ -400,10 +402,24 @@ export function workflowEngine(
                     // Before the write: the renewal must not take a run that is ending for one that was lost.
                     state.finished = true;
                     seenDeferreds.delete(instance.executionId);
-                    return finish(
+                    const write = finish(
                       instance.workflow._tag,
                       instance.executionId,
                       exit.value,
+                    );
+                    // The run has its result: if the row cannot take it now, it is written at a later turn, and the lease is renewed until then.
+                    return write.pipe(
+                      Effect.catchCause((cause) =>
+                        Cause.hasInterruptsOnly(cause)
+                          ? Effect.failCause(cause)
+                          : Effect.sync(() => {
+                              console.error(
+                                `[Brick] Workflow run ${instance.executionId} ended, but its end could not be saved; trying again:`,
+                                Cause.pretty(cause),
+                              );
+                              unsaved.set(instance.executionId, write);
+                            }),
+                      ),
                     );
                   }),
                 ),
@@ -455,7 +471,8 @@ export function workflowEngine(
         readonly payload: object;
         readonly discard: boolean;
         readonly parent?:
-          WorkflowEngine.WorkflowInstance["Service"] | undefined;
+          | WorkflowEngine.WorkflowInstance["Service"]
+          | undefined;
         readonly detached?: boolean | undefined;
       },
     ) =>
@@ -570,6 +587,16 @@ export function workflowEngine(
       }
     });
 
+    /** Writes the end of the runs whose write failed. */
+    const saveUnsaved = Effect.gen(function* () {
+      for (const [executionId, write] of unsaved) {
+        const exit = yield* Effect.exit(write);
+        if (Exit.isSuccess(exit)) unsaved.delete(executionId);
+        else if (Cause.hasInterruptsOnly(exit.cause))
+          return yield* Effect.failCause(exit.cause);
+      }
+    });
+
     /**
      * A durable deferred another process completed was saved, but only the
      * process that holds a suspended run can wake it: look for those. A parent
@@ -638,6 +665,7 @@ export function workflowEngine(
     let lastSweep = 0;
     const turn = Effect.gen(function* () {
       yield* guarded("lease renewal", renew);
+      yield* guarded("saving the end of runs", saveUnsaved);
       yield* guarded("recovery", recover);
       yield* guarded("deferred check", wake);
       if (Date.now() - lastSweep >= (retention?.intervalMs ?? 0)) {
