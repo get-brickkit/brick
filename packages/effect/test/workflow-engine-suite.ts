@@ -235,6 +235,33 @@ export function workflowEngineSuite(
       blocked = false;
     });
 
+    it("runs a payload again from the start once retention has deleted its earlier run", async () => {
+      const order = make();
+      let calls = 0;
+      const handler = (payload: { id: string }) =>
+        Activity.make({
+          name: "work",
+          execute: Effect.sync(() => ++calls),
+          success: Schema.Number,
+        }).pipe(Effect.map((n) => `${payload.id}:${n}`));
+      const runtime = process_(
+        { leaseMs: 600, retention: { doneDays: 1, intervalMs: 100 } },
+        order.toLayer(handler as any),
+      );
+      expect(await runtime.runPromise(order.execute({ id: "again" }))).toBe(
+        "again:1",
+      );
+      const executionId = await idOf(order, "again");
+      await env.rows(
+        `update brick_workflow_state set finished_at = ${Date.now() - 2 * DAY} where key = 'execution/${order._tag}/${executionId}' returning key`,
+      );
+      await waitFor(async () => (await stateRows(executionId)).length === 0);
+      expect(await runtime.runPromise(order.execute({ id: "again" }))).toBe(
+        "again:2",
+      );
+      await runtime.dispose();
+    });
+
     it("keeps finished runs when retention is off, and takes the days it is given", async () => {
       const order = make();
       const handler = (payload: { id: string }) => Effect.succeed(payload.id);

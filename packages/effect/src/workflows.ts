@@ -256,6 +256,14 @@ export function workflowEngine(
     const activities = new Map<string, { exit: Exit.Exit<Run> | undefined }>();
     const deferredState = WorkflowEngine.makeDeferredState();
     const deferredResults = new Map<string, Exit.Exit<any, any>>();
+    /** Drops a run that leaves this process, with what it cached, so a later run of the same id reads the store. */
+    const forget = (executionId: string) => {
+      executions.delete(executionId);
+      const prefix = `${executionId}/`;
+      for (const cache of [activities, deferredResults])
+        for (const key of cache.keys())
+          if (key.startsWith(prefix)) cache.delete(key);
+    };
     const clocks = yield* FiberMap.make<string>();
     const runSetup = Semaphore.makeUnsafe(1);
     // Runs that ended here whose end the database refused, with the write to try again.
@@ -436,7 +444,7 @@ export function workflowEngine(
                       !unsaved.has(instance.executionId) &&
                       executions.get(instance.executionId) === state
                     )
-                      executions.delete(instance.executionId);
+                      forget(instance.executionId);
                   }),
                 ),
                 Effect.ensuring(Effect.withFiber(wakeParents)),
@@ -606,7 +614,7 @@ export function workflowEngine(
           kept.has(executionKey(state.instance.workflow._tag, executionId))
         )
           continue;
-        executions.delete(executionId);
+        forget(executionId);
         seenDeferreds.delete(executionId);
         console.warn(
           `[Brick] Workflow run ${executionId} was taken by another process: its lease ran out here.`,
@@ -647,8 +655,7 @@ export function workflowEngine(
         const exit = yield* Effect.exit(write);
         if (Exit.isSuccess(exit)) {
           unsaved.delete(executionId);
-          if (executions.get(executionId)?.finished)
-            executions.delete(executionId);
+          if (executions.get(executionId)?.finished) forget(executionId);
         } else if (Cause.hasInterruptsOnly(exit.cause))
           return yield* Effect.failCause(exit.cause);
       }
