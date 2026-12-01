@@ -1,5 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
 import { format } from "node:util";
+import { ActionExecutionError } from "@brickkit/core";
 import { Effect, Schema } from "effect";
 import {
   brick,
@@ -305,6 +306,36 @@ it("redacts a secret registered with redact() before execute logs it or fails wi
   expect(JSON.stringify(body)).not.toContain("loaded-secret-key-9876");
   expect(body.message).toBe("rejected [REDACTED]");
   expect(body.details).toEqual({ key: "[REDACTED]", nested: ["[REDACTED]"] });
+});
+
+it("logs a core 5xx error with its cause, with the input's secrets redacted from both", async () => {
+  const service = defineService("secrets");
+  service.action({
+    name: "load",
+    input: Schema.Struct({ password: Sensitive(Schema.String) }),
+    execute: ({ input }) =>
+      Effect.sync(() => {
+        throw new ActionExecutionError(
+          "INTERNAL_SERVER_ERROR",
+          `failed for ${input.password}`,
+          500,
+          undefined,
+          { cause: new Error(`ROOT CAUSE ${input.password}`) },
+        );
+      }),
+  });
+  const app = track(
+    brick({ services: [service], requestLogging: false, docs: false }),
+  );
+  let response!: Response;
+  const output = await lines(async () => {
+    response = await postJson(app, "/api/secrets/load", { password: TOKEN });
+  });
+  expect(response.status).toBe(500);
+  expect(JSON.stringify(await response.json())).not.toContain(TOKEN);
+  expect(output).toContain("Server action error");
+  expect(output).toContain("ROOT CAUSE [REDACTED]");
+  expect(output).not.toContain(TOKEN);
 });
 
 it("redacts a logged object's secret that has a newline, quotes and backslashes, or is very long", async () => {

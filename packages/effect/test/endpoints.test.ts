@@ -1,4 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
+import { ActionExecutionError } from "@brickkit/core";
 import { Effect, Layer, Context } from "effect";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -286,6 +287,48 @@ describe("app.endpoint()", () => {
         code: "INTERNAL_SERVER_ERROR",
         status: 500,
         requestId: expect.any(String),
+      });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("answers a thrown { status } and a core error as core's endpoints do", async () => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const app = track(brick({ services: [], requestLogging: false }));
+      const paths = {
+        "/die-status": () =>
+          Effect.die(Object.assign(new Error("stop"), { status: 403 })),
+        "/die-server-status": () =>
+          Effect.die(Object.assign(new Error("secret"), { status: 502 })),
+        "/die-core": () =>
+          Effect.die(new ActionExecutionError("GONE", "Gone", 410, { a: 1 })),
+        // A core error is answered as it is, even when its status is 4xx.
+        "/fail-core": () =>
+          Effect.fail(new ActionExecutionError("MISSING", "Missing", 404)),
+      };
+      for (const [path, handler] of Object.entries(paths))
+        app.endpoint({ method: "GET", path, handler });
+      expect(await (await get(app, "/die-status")).json()).toMatchObject({
+        code: "HTTP_ERROR",
+        message: "stop",
+        status: 403,
+      });
+      const server = await get(app, "/die-server-status");
+      expect(server.status).toBe(500);
+      expect(await server.text()).not.toContain("secret");
+      const core = await get(app, "/die-core");
+      expect(core.status).toBe(410);
+      expect(await core.json()).toMatchObject({
+        name: "ActionExecutionError",
+        code: "GONE",
+        message: "Gone",
+        details: { a: 1 },
+      });
+      expect(await (await get(app, "/fail-core")).json()).toMatchObject({
+        code: "MISSING",
+        status: 404,
       });
     } finally {
       error.mockRestore();

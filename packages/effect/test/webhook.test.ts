@@ -7,6 +7,7 @@ import {
   spyOn,
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
+import { ActionExecutionError } from "@brickkit/core";
 import { Effect, Redacted, Schema } from "effect";
 import {
   Sensitive,
@@ -114,6 +115,38 @@ const send = (
   id: string,
   extra: Record<string, string> = {},
 ) => post(app, body, signed(id, extra)(body));
+
+describe("failures", () => {
+  it("answers a core error a delivery throws or fails with by its code and status, and any other as a 500", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const run of [Effect.fail, Effect.die]) {
+        const { service } = integrations({
+          execute: () =>
+            run(new ActionExecutionError("GONE", "Gone", 410, { a: 1 })),
+        });
+        const response = await send(serve(service), "1");
+        expect(response.status).toBe(410);
+        expect(await response.json()).toMatchObject({
+          name: "ActionExecutionError",
+          code: "GONE",
+          message: "Gone",
+          status: 410,
+          details: { a: 1 },
+        });
+      }
+      const { service } = integrations({
+        execute: () =>
+          Effect.die(Object.assign(new Error("secret"), { status: 410 })),
+      });
+      const response = await send(serve(service), "2");
+      expect(response.status).toBe(500);
+      expect(await response.text()).not.toContain("secret");
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
 
 describe("hmacSignature", () => {
   it("refuses an unsigned and a wrongly signed delivery, and accepts a signed one", async () => {

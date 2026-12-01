@@ -1,5 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { inspect } from "node:util";
 import {
+  ActionExecutionError,
+  ValidationError as CoreValidationError,
+  defineAction as coreAction,
   brick as coreBrick,
   defineDatabase as coreDatabase,
   defineService as coreService,
@@ -12,7 +16,7 @@ import {
 import { crud as coreCrud } from "@brickkit/crud";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import { crud } from "../src";
+import { crud, defineAction } from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const fields = {
@@ -35,7 +39,7 @@ const articles = sqliteTable("articles", {
   rank: integer("rank").notNull().default(0),
 });
 
-function effectApp() {
+function effectApp(hooks: Record<string, unknown> = {}) {
   const f = sqliteFixture({ articles }, [
     "create table articles (id integer primary key autoincrement, name text not null unique, note text, rank integer not null default 0)",
   ]);
@@ -45,11 +49,12 @@ function effectApp() {
     access: { authorize: () => Effect.succeed(true) },
     operations: { bulkCreate: true, bulkDelete: true },
     fields,
-  });
+    hooks,
+  } as any);
   return { app: f.app(), base: `/api/${f.service.name}/article` };
 }
 
-function classicApp() {
+function classicApp(hooks: Record<string, unknown> = {}) {
   resetGlobalRegistry();
   const table = coreSqliteTable("articles", {
     id: coreInteger("id").primaryKey({ autoIncrement: true }),
@@ -65,6 +70,7 @@ function classicApp() {
       access: { authorize: () => true },
       operations: { bulkCreate: true, bulkDelete: true },
       fields: fields as any,
+      hooks: hooks as any,
     }),
   );
   return {
@@ -155,3 +161,121 @@ test("the same requests get the same answers as @brickkit/crud on core", async (
     );
   }
 });
+
+// A hook that throws or fails on the second item. Core prefixes only an ActionExecutionError; anything else passes through.
+const hookErrors: Record<string, () => unknown> = {
+  core: () => new ActionExecutionError("FORBIDDEN", "nope", 403),
+  "core-502": () => new ActionExecutionError("UPSTREAM", "down", 502, { a: 1 }),
+  validation: () =>
+    new CoreValidationError("Bad input", [{ path: "/a", message: "required" }]),
+  "core-500-cause": () =>
+    new ActionExecutionError(
+      "INTERNAL_SERVER_ERROR",
+      "db failed",
+      500,
+      undefined,
+      { cause: new Error("ROOT CAUSE") },
+    ),
+  plain: () => new Error("private"),
+};
+const hookForms: Record<string, (make: () => unknown) => unknown> = {
+  throw: (make) => {
+    throw make();
+  },
+  fail: (make) => Effect.fail(make()),
+  die: (make) => Effect.die(make()),
+};
+
+for (const [kind, make] of Object.entries(hookErrors))
+  for (const [form, run] of Object.entries(hookForms))
+    test(`bulk create: a hook that does ${form} a ${kind} error answers as core does`, async () => {
+      const log = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const body = { items: [{ name: "ok" }, { name: "bad" }] };
+        const classic = classicApp({
+          beforeCreate: ({ data }: any) => {
+            if (data.name === "bad") throw make();
+          },
+        });
+        const next = effectApp({
+          beforeCreate: ({ data }: any) =>
+            data.name === "bad" ? run(make) : Effect.void,
+        });
+        const answerOf = async ({
+          app,
+          base,
+        }: {
+          app: Parameters<typeof json>[0];
+          base: string;
+        }) => {
+          log.mockClear();
+          const response = await json(app, "POST", `${base}/bulk-create`, body);
+          const { requestId: _, ...answer } = (await response.json()) as any;
+          const logged = log.mock.calls
+            .map((args) => args.map((arg) => inspect(arg)).join(" "))
+            .join("\n");
+          return {
+            status: response.status,
+            answer,
+            lines: log.mock.calls.length,
+            rootCause: logged.includes("ROOT CAUSE"),
+          };
+        };
+        const a = await answerOf(classic);
+        const b = await answerOf(next);
+        expect(b).toEqual(a);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+// A hook runs another action. Core logs what that action built from an unexpected throw (twice with the bulk's own log), and what it passed through once.
+for (const kind of ["plain", "core-500-cause"])
+  test(`bulk create: a hook that runs an action that throws a ${kind} error answers and logs as core does`, async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const make = hookErrors[kind]!;
+      const inner = coreAction({
+        execute: () => {
+          throw make();
+        },
+      } as any);
+      const innerEffect = defineAction({
+        execute: () =>
+          Effect.sync(() => {
+            throw make();
+          }),
+      } as any);
+      const body = { items: [{ name: "ok" }, { name: "bad" }] };
+      const classic = classicApp({
+        beforeCreate: async ({ data }: any) => {
+          if (data.name === "bad") await (inner as any).run({});
+        },
+      });
+      const next = effectApp({
+        beforeCreate: ({ data }: any) =>
+          data.name === "bad" ? (innerEffect as any).run({}) : Effect.void,
+      });
+      const answerOf = async ({
+        app,
+        base,
+      }: {
+        app: Parameters<typeof json>[0];
+        base: string;
+      }) => {
+        log.mockClear();
+        const response = await json(app, "POST", `${base}/bulk-create`, body);
+        const { requestId: _, ...answer } = (await response.json()) as any;
+        return {
+          status: response.status,
+          answer,
+          lines: log.mock.calls.map((args) => args[1]),
+        };
+      };
+      const a = await answerOf(classic);
+      const b = await answerOf(next);
+      expect(b).toEqual(a);
+    } finally {
+      log.mockRestore();
+    }
+  });

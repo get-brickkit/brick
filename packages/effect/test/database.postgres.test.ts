@@ -646,7 +646,10 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
         (db, migrate) =>
           Effect.gen(function* () {
             yield* migrate();
-            return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
+            const rows = (yield* db.execute(sql.raw(`select * from "${name}"`)))
+              .rows;
+            yield* db.execute(sql.raw(`drop table "${name}${end}$x$"`));
+            return rows;
           }),
       );
       expect(rows).toEqual([{ v: "b$x$" }]);
