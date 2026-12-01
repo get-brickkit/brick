@@ -1,4 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Cause, Effect, Schema } from "effect";
 import {
   BrickError,
@@ -251,4 +253,37 @@ it("recognises core's errors by their class and shape, and nothing else", () => 
     undefined,
   ])
     expect(asFailure(value)).toBeUndefined();
+});
+
+it("recognises core's errors in a minified bundle, where class names are renamed", async () => {
+  const dir = mkdtempSync(join(import.meta.dir, ".minified-"));
+  try {
+    const entry = join(dir, "app.ts");
+    writeFileSync(
+      entry,
+      `export { ActionExecutionError, ValidationError } from ${JSON.stringify(join(import.meta.dir, "../../core/src/types"))};`,
+    );
+    const built = await Bun.build({
+      entrypoints: [entry],
+      target: "bun",
+      minify: true,
+      outdir: dir,
+      naming: "bundle.js",
+    });
+    expect(built.success).toBe(true);
+    const bundle = await import(join(dir, "bundle.js"));
+    // The bundle's classes are not the test's own, and minified to other names.
+    expect(bundle.ActionExecutionError).not.toBe(ActionExecutionError);
+    expect(bundle.ActionExecutionError.name).not.toBe("ActionExecutionError");
+    expect(
+      asFailure(new bundle.ActionExecutionError("A", "m", 409, { x: 1 })),
+    ).toMatchObject({ _tag: "BrickError", code: "A", status: 409 });
+    expect(
+      asFailure(
+        new bundle.ValidationError("bad", [{ path: "/a", message: "m" }]),
+      ),
+    ).toMatchObject({ _tag: "ValidationError", status: 400 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

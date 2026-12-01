@@ -64,8 +64,16 @@ export interface FailureContext {
 
 type Failure = BrickError | ValidationError;
 
-/** Whether a class named `name` is in the prototype chain: core's `instanceof`, without importing core (a second copy of core has its own classes). */
+/**
+ * Whether `value` is an error of core's class `name`, or of a subclass: core's
+ * `instanceof`, without importing core (a second copy of core has its own
+ * classes). Core sets `name` in its constructors, which a minifier cannot
+ * rename, so that settles it for an `Error`. A class name does not survive
+ * minification, so the prototype chain is only the fallback for a subclass that
+ * sets its own `name`.
+ */
 const inheritsFrom = (value: object, name: string): boolean => {
+  if (value instanceof Error && value.name === name) return true;
   for (
     let at = Object.getPrototypeOf(value);
     at;
