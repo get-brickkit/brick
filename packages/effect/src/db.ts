@@ -2,7 +2,8 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ConnectionOptions } from "node:tls";
 import { Context, Effect, Layer, Redacted } from "effect";
-import type { Duration, Scope } from "effect";
+import { Duration } from "effect";
+import type { Scope } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { SqlError, UnknownError } from "effect/sql/SqlError";
 import { defineRelations } from "drizzle-orm";
@@ -87,6 +88,14 @@ export interface PostgresOptions {
   min?: number;
   /** How long an idle connection stays open, as a Duration (`"30 seconds"`). */
   idleTimeout?: Duration.Input;
+  /** How long a connection lives before the pool replaces it, as a Duration (`"30 minutes"`). */
+  maxLifetime?: Duration.Input;
+  /** How long opening a connection may take, as a Duration (`"10 seconds"`). The driver rounds it to whole seconds, at least one. */
+  connectTimeout?: Duration.Input;
+  /** Cancel any statement that runs longer, as a Duration (`"30 seconds"`): the connection's `statement_timeout`, down to the millisecond. */
+  statementTimeout?: Duration.Input;
+  /** The name `pg_stat_activity.application_name` shows for these connections (default `"@effect/sql-pg"`). */
+  applicationName?: string;
   /**
    * Cache prepared statements (default `true`). Turn it off behind a pooler in
    * transaction mode, such as Supabase's Supavisor on :6543.
@@ -183,7 +192,7 @@ export function createSQLiteDatabase<
  * Open a Postgres database over drizzle's Effect driver, until the scope
  * closes. Needs `@effect/sql-pg`, loaded here and nowhere else.
  *
- * @param config - The `url`, `tables`, and the connection's `ssl`, pool size (`max`, `min`, `idleTimeout`) and `prepare`.
+ * @param config - The `url`, `tables`, and the connection's `ssl`, pool size (`max`, `min`), lifetimes (`idleTimeout`, `maxLifetime`, `connectTimeout`), `statementTimeout`, `applicationName` and `prepare`.
  * @returns The drizzle database, whose queries are Effects.
  * @example
  * const db = yield* createPostgresDatabase({ url: process.env.DATABASE_URL!, ssl: true, max: 10 });
@@ -215,6 +224,22 @@ export function createPostgresDatabase<
         ...(config.idleTimeout !== undefined && {
           idleTimeout: config.idleTimeout,
         }),
+        ...(config.maxLifetime !== undefined && {
+          connectionTTL: config.maxLifetime,
+        }),
+        ...(config.connectTimeout !== undefined && {
+          connectTimeout: config.connectTimeout,
+        }),
+        ...(config.statementTimeout !== undefined && {
+          startupParameters: {
+            statement_timeout: String(
+              Duration.toMillis(config.statementTimeout),
+            ),
+          },
+        }),
+        ...(config.applicationName !== undefined && {
+          applicationName: config.applicationName,
+        }),
         ...(config.prepare !== undefined && { prepare: config.prepare }),
       }),
     );
@@ -224,6 +249,21 @@ export function createPostgresDatabase<
   });
 }
 
+const postgresOptionKeys = [
+  "ssl",
+  "max",
+  "min",
+  "idleTimeout",
+  "maxLifetime",
+  "connectTimeout",
+  "statementTimeout",
+  "applicationName",
+  "prepare",
+] as const satisfies readonly (keyof PostgresOptions)[];
+
+const postgresOptionsOf = (config: PostgresOptions): PostgresOptions =>
+  Object.fromEntries(postgresOptionKeys.map((key) => [key, config[key]]));
+
 let databases = 0;
 
 /**
@@ -232,7 +272,7 @@ let databases = 0;
  * and Postgres `@effect/sql-pg`, loaded only for the engine in use. Nothing
  * connects until the layer is built, so defining one has no side effects.
  *
- * @param config - The drizzle `tables`, and the SQLite file (`":memory:"` for tests) or the Postgres URL, with the engine's options: `foreignKeys` and `wal` for SQLite; `ssl`, `max`, `min`, `idleTimeout` and `prepare` for Postgres.
+ * @param config - The drizzle `tables`, and the SQLite file (`":memory:"` for tests) or the Postgres URL, with the engine's options: `foreignKeys` and `wal` for SQLite; `ssl`, `max`, `min`, `idleTimeout`, `maxLifetime`, `connectTimeout`, `statementTimeout`, `applicationName` and `prepare` for Postgres.
  */
 export function defineDatabase<const TTables extends Record<string, unknown>>(
   config: {
@@ -270,11 +310,7 @@ export function defineDatabase(
       : createPostgresDatabase({
           url: config.postgres,
           tables,
-          ssl: config.ssl,
-          max: config.max,
-          min: config.min,
-          idleTimeout: config.idleTimeout,
-          prepare: config.prepare,
+          ...postgresOptionsOf(config),
         });
   const connection: DatabaseConnection =
     "sqlite" in config
@@ -287,11 +323,7 @@ export function defineDatabase(
       : {
           engine: "postgres",
           url: config.postgres,
-          ssl: config.ssl,
-          max: config.max,
-          min: config.min,
-          idleTimeout: config.idleTimeout,
-          prepare: config.prepare,
+          ...postgresOptionsOf(config),
         };
   return Object.defineProperty(
     {

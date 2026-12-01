@@ -33,6 +33,7 @@ import {
 } from "../src";
 import {
   cleanupAfterAll,
+  messagesOf,
   requireDatabase,
   unique as suffixOf,
   useDatabase,
@@ -98,6 +99,55 @@ suite("defineDatabase on Postgres", () => {
     expect(
       (await using(database, (db) => db.execute(sql`select 2 as two`))).rows,
     ).toEqual([{ two: 2 }]);
+  });
+
+  it("sets `applicationName` and `statementTimeout` on every connection", async () => {
+    const database = defineDatabase({
+      postgres: url!,
+      tables: {},
+      applicationName: "brick-db-test",
+      statementTimeout: "1500 millis",
+      connectTimeout: "10 seconds",
+      max: 2,
+    });
+    const seen = await using(database, (db) =>
+      Effect.gen(function* () {
+        const settings: any = yield* db.execute(
+          sql`select current_setting('statement_timeout') as timeout, current_setting('application_name') as app,
+            (select application_name from pg_stat_activity where pid = pg_backend_pid()) as activity`,
+        );
+        const slow = yield* Effect.flip(db.execute(sql`select pg_sleep(5)`));
+        return { row: settings.rows[0], slow };
+      }),
+    );
+    expect(seen.row).toEqual({
+      timeout: "1500ms",
+      app: "brick-db-test",
+      activity: "brick-db-test",
+    });
+    expect(messagesOf(seen.slow)).toContain("statement timeout");
+  });
+
+  it("replaces a connection older than `maxLifetime`", async () => {
+    const database = defineDatabase({
+      postgres: url!,
+      tables: {},
+      max: 1,
+      maxLifetime: "1 second",
+    });
+    const pids = await using(database, (db) =>
+      Effect.gen(function* () {
+        const pid = () =>
+          Effect.map(
+            db.execute(sql`select pg_backend_pid() as pid`),
+            (result: any) => result.rows[0].pid as number,
+          );
+        const first = yield* pid();
+        yield* Effect.sleep("2500 millis");
+        return [first, yield* pid()];
+      }),
+    );
+    expect(pids[1]).not.toBe(pids[0]);
   });
 
   it("takes `ssl`: `false` connects, and `true` fails with a typed error when the server's certificate cannot be trusted", async () => {

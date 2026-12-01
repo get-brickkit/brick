@@ -49,6 +49,14 @@ interface EffectDatabase {
   connection: Record<string, unknown> & { filename?: string; url?: string };
 }
 
+const appOnlyOptions = new Set([
+  "min",
+  "idleTimeout",
+  "maxLifetime",
+  "connectTimeout",
+  "statementTimeout",
+]);
+
 /**
  * A core handle onto the connection an Effect `defineDatabase` describes, so
  * `migrate` and `push` run through core's drivers (the CLI holds no copy of
@@ -56,11 +64,12 @@ interface EffectDatabase {
  */
 function openEffectDatabase(database: EffectDatabase): DatabaseHandle<unknown> {
   const { engine, filename, url, ...options } = database.connection;
-  // Core's drivers have no pool minimum or idle timeout.
+  // Core has no pool minimum, and counts its timeouts in milliseconds where an
+  // Effect handle holds Durations. A migration should not be cut short by the
+  // app's statement timeout either.
   const defined = Object.fromEntries(
     Object.entries(options).filter(
-      ([key, value]) =>
-        value !== undefined && key !== "min" && key !== "idleTimeout",
+      ([key, value]) => value !== undefined && !appOnlyOptions.has(key),
     ),
   );
   return (defineDatabase as (options: object) => DatabaseHandle<unknown>)({

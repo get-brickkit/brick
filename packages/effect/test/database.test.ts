@@ -195,9 +195,17 @@ describe("defineDatabase options", () => {
       max: 3,
       min: 1,
       idleTimeout: "10 seconds",
+      maxLifetime: "30 minutes",
+      connectTimeout: 5000,
+      statementTimeout: "30 seconds",
+      applicationName: "my-app",
       prepare: false,
     });
     expect(database.engine).toBe("postgres");
+    expect(database.connection).toMatchObject({
+      statementTimeout: "30 seconds",
+      applicationName: "my-app",
+    });
     expect(typeof createPostgresDatabase).toBe("function");
   });
 });
