@@ -265,6 +265,11 @@ export function workflowEngine(
       string,
       { name: string; parents: Set<string> }
     >();
+    // Runs this process lost to another, with the `done` of each state that was lost: the turn completes them (see `settleLost`).
+    const lost = new Map<
+      string,
+      { name: string; dones: Deferred.Deferred<void>[] }
+    >();
     // Wall-clock time, like a run's own; a step ending in the same millisecond as the last one is stamped later.
     let lastStamp = 0;
     const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 0.001));
@@ -597,19 +602,32 @@ export function workflowEngine(
           `[Brick] Workflow run ${executionId} was taken by another process: its lease ran out here.`,
         );
         if (state.fiber) yield* Fiber.interrupt(state.fiber);
-        // `awaitComplete` waits on `done`: it is completed once the run has its result, wherever it ran.
-        yield* Effect.forkIn(
-          held(state.instance.workflow._tag, executionId).pipe(
-            Effect.flatMap((found) =>
-              "state" in found
-                ? Deferred.await(found.state!.done)
-                : Effect.void,
-            ),
-            Effect.ensuring(Deferred.succeed(state.done, void 0)),
-            Effect.catchCause(() => Effect.void),
-          ),
-          scope,
-        );
+        // `awaitComplete` waits on `done`: `settleLost` completes it once the run has its result, wherever it ran.
+        const waiting = lost.get(executionId);
+        if (waiting) waiting.dones.push(state.done);
+        else
+          lost.set(executionId, {
+            name: state.instance.workflow._tag,
+            dones: [state.done],
+          });
+      }
+    });
+
+    /** Completes the `done` of the lost runs that have ended, here or in the process that took them: one read of each per turn, and none for a run this process took back. */
+    const settleLost = Effect.gen(function* () {
+      for (const [executionId, { name, dones }] of lost) {
+        const here = executions.get(executionId);
+        if (here && !here.finished) continue;
+        if (!here) {
+          const row = yield* store.get(executionKey(name, executionId));
+          if (
+            row !== undefined &&
+            (JSON.parse(row) as { result?: string }).result === undefined
+          )
+            continue;
+        }
+        lost.delete(executionId);
+        for (const done of dones) yield* Deferred.succeed(done, void 0);
       }
     });
 
@@ -694,6 +712,7 @@ export function workflowEngine(
       yield* guarded("backfill", store.backfill);
       yield* guarded("recovery", recover);
       yield* guarded("deferred check", wake);
+      yield* guarded("lost runs", settleLost);
       if (Date.now() - lastSweep >= (retention?.intervalMs ?? 0)) {
         lastSweep = Date.now();
         yield* guarded("retention sweep", sweep);
