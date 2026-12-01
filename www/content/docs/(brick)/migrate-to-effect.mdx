@@ -109,7 +109,7 @@ TypeBox's `t` becomes `effect/Schema`. A schema is not a JSON Schema object any 
 | `Static<typeof A>`                          | `typeof A.Type`                                              |
 | `t.File()`, `t.Files()`                     | `UploadedFile()`, `UploadedFiles()`, from `@brickkit/effect` |
 
-A struct drops keys it does not declare. Set `strict: true` on an action to reject them instead. `Schema.optional` accepts a missing key and `undefined`. Use `Schema.optionalKey` when only a missing key is allowed.
+A struct drops keys it does not declare, at every depth. Core keeps them: its input reaches `execute` as it came. Set `strict: true` on an action to reject extra keys at the root of the input instead. That is what `additionalProperties: false` on the root of a TypeBox schema does; an extra key inside a nested object, an array item or an optional object is still accepted, and dropped. Core closes a nested object only when its own schema says so, and the same goes for `strict: "deep"`, which rejects an extra key in every object. `Schema.optional` accepts a missing key and `undefined`. Use `Schema.optionalKey` when only a missing key is allowed.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -577,7 +577,7 @@ What else changes on an action:
 
 The standard codes and their statuses are the same: `BAD_REQUEST` 400, `UNAUTHORIZED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFLICT` 409, `RATE_LIMITED` 429 and `INTERNAL_SERVER_ERROR` 500. Declared codes in `errors` work the same too, and `error.CODE(message?, details?)` takes the same arguments.
 
-A failed input check words its `errors` as core does, so a client or a test that reads the messages sees no change. An absent key is `Expected required property` followed by the type it lacks (`Expected string`), and an extra key on a `strict` action is `Unexpected property`. A wrong type, string and array lengths, patterns, number bounds, `multipleOf`, literals, unions (`Expected union value`) and array items use TypeBox's text, with the same paths and the same order: absent keys, then extra keys, then the other failures. Some checks have no TypeBox wording, and a message you set yourself with the `message` annotation always wins:
+A failed input check words its `errors` as core does, so a client or a test that reads the messages sees no change. An absent key is `Expected required property` followed by the type it lacks (`Expected string`), and an extra key on a `strict` action (at the root, or at any depth with `"deep"`) is `Unexpected property`. A wrong type, string and array lengths, patterns, number bounds, `multipleOf`, literals, unions (`Expected union value`) and array items use TypeBox's text, with the same paths and the same order: absent keys, then extra keys, then the other failures. Some checks have no TypeBox wording, and a message you set yourself with the `message` annotation always wins:
 
 - **A format.** `Schema.isUUID()` says `Expected string to match 'uuid' format`. Core says `Unknown format 'uuid'` for a `format` it has no checker for. Effect's other string checks (`isPattern`, which is how you write an email) say `Expected string to match '<pattern>'`.
 - **Checks without a TypeBox twin** (`Schema.isBetween`, `Schema.Finite`, `isTrimmed`, a custom `Schema.makeFilter`) keep Effect's text, such as `Expected a value between 1 and 2`.
@@ -2072,6 +2072,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **HTTP and app**
 
+- **Strictness is per action, not per object.** Core closes the objects whose schema sets `additionalProperties: false`, so a root can be closed with a nested object open, or the reverse. `strict: true` closes the root only and `strict: "deep"` closes every object; closing one nested object and no other is not possible. Extra keys that an open object accepts are dropped from `input`, where core passes them through to `execute`.
 - **File fields** must be top-level fields of a `Schema.Struct`, optional or not: a form has no nesting.
 
 **Resources and CRUD**

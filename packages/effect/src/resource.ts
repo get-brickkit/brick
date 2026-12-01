@@ -134,7 +134,8 @@ export interface ResourceActionConfig<
   readonly input?: TIn;
   readonly output?: TOut;
   readonly errors?: TErrors;
-  readonly strict?: boolean;
+  /** `true` rejects an extra key at the root of the input, as core's `additionalProperties: false`; `"deep"` at every depth. */
+  readonly strict?: boolean | "deep";
   readonly dashboard?: boolean;
   /**
    * `true` makes it a record action at `/:id/<name>`: `id` joins the input,

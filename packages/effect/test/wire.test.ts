@@ -1113,6 +1113,32 @@ describe("validation failures, against core", () => {
       strict: true,
     },
     {
+      name: "an extra key at the root, beside nested objects that are fine",
+      core: obj(
+        {
+          a: coreType.Object({ b: coreType.String() }),
+          l: coreType.Array(coreType.Object({ c: coreType.Number() })),
+        },
+        { additionalProperties: false },
+      ),
+      effect: struct({
+        a: struct({ b: Schema.String }),
+        l: Schema.Array(struct({ c: Schema.Number })),
+      }),
+      input: { a: { b: "x", extra: 1 }, l: [{ c: 1, extra: 1 }], z: 1 },
+      strict: true,
+    },
+    {
+      name: "an extra key at the root next to a nested failure",
+      core: obj(
+        { a: coreType.Object({ b: coreType.String() }) },
+        { additionalProperties: false },
+      ),
+      effect: struct({ a: struct({ b: Schema.String }) }),
+      input: { a: { b: 1, extra: 1 }, z: 1 },
+      strict: true,
+    },
+    {
       name: "string length",
       core: obj({
         a: coreType.String({ minLength: 3 }),
@@ -1560,6 +1586,164 @@ describe("validation failures, against core", () => {
     } finally {
       await app.cleanup();
     }
+  });
+});
+
+// Core closes an object only where its schema says `additionalProperties: false`; `strict` on effect is the root of that.
+describe("an extra key in a strict input, against core", () => {
+  const struct = Schema.Struct;
+  const closed = { additionalProperties: false };
+  const nested = coreType.Object({ b: coreType.String() });
+  const effectNested = struct({ b: Schema.String });
+  const shapes = {
+    core: coreType.Object(
+      {
+        a: coreType.String(),
+        n: nested,
+        l: coreType.Array(nested),
+        o: coreType.Optional(nested),
+      },
+      closed,
+    ),
+    effect: struct({
+      a: Schema.String,
+      n: effectNested,
+      l: Schema.Array(effectNested),
+      o: Schema.optional(effectNested),
+    }),
+  };
+  const ok = { a: "x", n: { b: "y" }, l: [{ b: "y" }] };
+
+  async function ask(
+    input: unknown,
+    strict: boolean | "deep" | undefined,
+    method?: "GET",
+    schemas: { core: any; effect: Schema.Codec<any, any> } = shapes,
+  ) {
+    resetGlobalRegistry();
+    const classic = coreService("probe");
+    classic.action({
+      name: "go",
+      method,
+      input: schemas.core,
+      execute: ({ input }: any) => input,
+    });
+    const service = defineService("probe");
+    service.action({
+      name: "go",
+      method,
+      strict,
+      input: schemas.effect,
+      execute: ({ input }) => Effect.succeed(input),
+    });
+    const apps = [
+      coreTestApp({ services: [classic] }),
+      effectTestApp({ services: [service] }),
+    ];
+    try {
+      const out = [];
+      for (const { fetch } of apps) {
+        const response = method
+          ? await fetch(
+              `/api/probe/go?${new URLSearchParams(input as Record<string, string>)}`,
+            )
+          : await fetch("/api/probe/go", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(input),
+            });
+        const { requestId: _id, ...body } = await response.json();
+        out.push({ status: response.status, body });
+      }
+      return out as [(typeof out)[0], (typeof out)[0]];
+    } finally {
+      for (const app of apps) await app.cleanup();
+    }
+  }
+
+  it("rejects an extra key at the root the same way", async () => {
+    const [classic, effect] = await ask({ ...ok, z: 1 }, true);
+    expect(classic.status).toBe(400);
+    expect(classic.body.errors).toEqual([
+      { path: "/z", message: "Unexpected property" },
+    ]);
+    expect(effect).toEqual(classic);
+  });
+
+  it("accepts an extra key in a nested object, an array item and an optional object", async () => {
+    const input = {
+      ...ok,
+      n: { b: "y", extra: 1 },
+      l: [{ b: "y", extra: 1 }],
+      o: { b: "y", extra: 1 },
+    };
+    const [classic, effect] = await ask(input, true);
+    expect(classic.status).toBe(200);
+    expect(effect.status).toBe(200);
+    // Core hands `execute` the body as it came; effect decodes it, so a struct drops what it does not declare.
+    expect(classic.body).toEqual(input);
+    expect(effect.body).toEqual({
+      ...ok,
+      o: { b: "y" },
+    });
+  });
+
+  it("reports only the root's extra keys when nested ones are there too", async () => {
+    const [classic, effect] = await ask(
+      { ...ok, n: { b: "y", extra: 1 }, z: 1 },
+      true,
+    );
+    expect(classic.status).toBe(400);
+    expect(effect).toEqual(classic);
+  });
+
+  it("still reports a nested failure that is not an extra key", async () => {
+    const [classic, effect] = await ask(
+      { ...ok, n: { b: 1, extra: 1 }, z: 1 },
+      true,
+    );
+    expect(classic.status).toBe(400);
+    expect(effect).toEqual(classic);
+  });
+
+  it("applies to a query the same way", async () => {
+    const query = {
+      core: coreType.Object({ a: coreType.String() }, closed),
+      effect: struct({ a: Schema.String }),
+    };
+    const [rejected, effectRejected] = await ask(
+      { a: "x", b: "1" },
+      true,
+      "GET",
+      query,
+    );
+    expect(rejected.status).toBe(400);
+    expect(effectRejected).toEqual(rejected);
+    const [accepted, effectAccepted] = await ask(
+      { a: "x" },
+      true,
+      "GET",
+      query,
+    );
+    expect(accepted.status).toBe(200);
+    expect(effectAccepted).toEqual(accepted);
+  });
+
+  it('closes every object with strict: "deep", as a core schema that closes each one', async () => {
+    const deep = {
+      core: coreType.Object(
+        { n: coreType.Object({ b: coreType.String() }, closed) },
+        closed,
+      ),
+      effect: struct({ n: effectNested }),
+    };
+    const input = { n: { b: "y", extra: 1 } };
+    const [classic, effect] = await ask(input, "deep", undefined, deep);
+    expect(classic.status).toBe(400);
+    expect(classic.body.errors).toEqual([
+      { path: "/n/extra", message: "Unexpected property" },
+    ]);
+    expect(effect).toEqual(classic);
   });
 });
 

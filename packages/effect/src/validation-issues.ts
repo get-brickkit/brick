@@ -5,6 +5,7 @@ type Issue = SchemaIssue.Issue;
 type Ast = SchemaAST.AST;
 type Sink = {
   input: unknown;
+  rootExtraOnly?: boolean;
   items: Array<{ path: ReadonlyArray<PropertyKey>; message: string }>;
 };
 
@@ -224,7 +225,10 @@ function collect(
       const extra = issue.issues.filter((child) => isExtra(child));
       for (const child of missing)
         collect(child, path, issue.ast, override, out, "required");
-      for (const child of extra) collect(child, path, issue.ast, override, out);
+      // `rootExtraOnly`: core closes only the root object, so an extra key deeper down is not an issue.
+      if (!out.rootExtraOnly || path.length === 0)
+        for (const child of extra)
+          collect(child, path, issue.ast, override, out);
       for (const child of issue.issues)
         if (!extra.includes(child))
           collect(
@@ -321,8 +325,9 @@ const pointer = (path: ReadonlyArray<unknown>) =>
 export function issuesOf(
   error: Schema.SchemaError,
   input?: unknown,
+  options?: { readonly rootExtraOnly?: boolean },
 ): ValidationIssue[] {
-  const out: Sink = { input, items: [] };
+  const out: Sink = { input, items: [], ...options };
   collect(error.issue, [], undefined, undefined, out);
   return out.items.map(({ path, message }) => ({
     path: pointer(path),
