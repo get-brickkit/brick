@@ -813,7 +813,13 @@ export function workflowEngineSuite(
       const executionId = await idOf(order, "s1");
       // Many finished runs, all past retention: the sweep deletes them 500 at a time.
       await env.rows(
-        `with recursive n(i) as (select 1 union all select i + 1 from n where i < 60000) insert into brick_workflow_state (key, value, run_id, status, finished_at) select 'execution/${keep}/' || i, '{}', '${keep}' || i, 'done', 1 from n returning 1`,
+        `with recursive n(i) as (select 1 union all select i + 1 from n where i < 200000) insert into brick_workflow_state (key, value, run_id, status, finished_at) select 'execution/${keep}/' || i, '{}', '${keep}' || i, 'done', 1 from n returning 1`,
+      );
+      // The insert above blocks this process past the lease: count only from the first renewal after it.
+      await waitFor(
+        async () =>
+          Number((await runRows(order, executionId))[0]!.lease_until) >
+          Date.now(),
       );
       // The next sweep deletes them 500 at a time: the lease must never lapse meanwhile.
       let lapsed = 0;
