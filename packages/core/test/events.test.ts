@@ -758,6 +758,40 @@ describe("emitEvent", () => {
     expect(await hub.drain()).toBe(1);
   });
 
+  it("does not wake the dispatcher for an event emitted with a tx you hold: it waits for the poll", async () => {
+    // Pins what `@brickkit/effect` matches for an event emitted in a transaction the app opened.
+    const heard: string[] = [];
+    const { db, hub } = setup(
+      [
+        {
+          name: "heard",
+          on: "item.refunded",
+          run: (d) => void heard.push(d.name),
+        },
+      ],
+      { timer: true, intervalMs: 500 },
+    );
+    const ctx = { db };
+    hub.start();
+    await runInTransaction(db, async (tx) => {
+      await emitEvent(ctx, "item.refunded", { id: 1 }, { tx });
+      await Bun.sleep(100);
+      expect(heard).toEqual([]);
+    });
+    await Bun.sleep(100);
+    expect(heard).toEqual([]);
+    await waitFor(() => heard.length === 1, 2_000);
+
+    await expect(
+      runInTransaction(db, async (tx) => {
+        await emitEvent(ctx, "item.refunded", { id: 2 }, { tx });
+        throw new Error("rolled back");
+      }),
+    ).rejects.toThrow("rolled back");
+    await Bun.sleep(700);
+    expect(heard).toHaveLength(1);
+  });
+
   it("joins a transaction already open on the same handle", async () => {
     const { db } = setup([]);
     const label = (tx: any) =>

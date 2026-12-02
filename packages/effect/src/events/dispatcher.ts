@@ -17,7 +17,7 @@ import {
   type OutboxStatus,
   type OutboxTable,
 } from "./outbox";
-import { runInTransaction } from "./transaction";
+import { outsideTransaction, runInTransaction } from "./transaction";
 import { query } from "./query";
 import { pollUnref } from "./unref";
 import type { DispatchOptions, EventDelivery, EventListener } from "./types";
@@ -317,7 +317,10 @@ export function makeDispatcher(config: {
   return {
     start: Effect.suspend(() => {
       if (worker || !options.timer) return Effect.void;
-      return pollUnref(tick, Schedule.fixed(options.intervalMs)).pipe(
+      return outsideTransaction(
+        db,
+        pollUnref(tick, Schedule.fixed(options.intervalMs)),
+      ).pipe(
         Effect.forkIn(scope),
         Effect.map((fiber) => {
           worker = fiber;
@@ -333,7 +336,9 @@ export function makeDispatcher(config: {
     }),
     notify: Effect.suspend(() =>
       worker
-        ? Effect.asVoid(Effect.forkIn(backgroundTick, scope))
+        ? Effect.asVoid(
+            Effect.forkIn(outsideTransaction(db, backgroundTick), scope),
+          )
         : Effect.void,
     ),
     drain: Effect.gen(function* () {

@@ -30,7 +30,11 @@ import {
   OUTBOX_STATUSES,
   type OutboxTable,
 } from "./outbox";
-import { onTransactionCommitOnce, runInTransaction } from "./transaction";
+import {
+  afterCommitOn,
+  onTransactionCommitOnce,
+  runInTransaction,
+} from "./transaction";
 import type { EventListener, EventsOptions } from "./types";
 
 export function matchesEvent(pattern: string, name: string): boolean {
@@ -471,7 +475,11 @@ export function createEvents(
           Effect.suspend(() => {
             const recorder = recorders.get(db);
             if (!recorder) return Effect.die(new Error(NO_OUTBOX));
-            const notify = Effect.andThen(start, recorder.dispatcher.notify);
+            // After the outermost commit, also of a transaction the app opened itself.
+            const notify = afterCommitOn(
+              db,
+              Effect.andThen(start, recorder.dispatcher.notify),
+            );
             return runInTransaction(db, (tx) =>
               fn(tx, (name, payload, options) =>
                 Effect.flatMap(

@@ -1,4 +1,5 @@
 import { Cause, Context, Effect, Exit, Option } from "effect";
+import type { SqlClient } from "effect/sql/SqlClient";
 
 /** What the outermost `runInTransaction` of a fiber collects for after its commit. */
 class OpenTransaction extends Context.Service<
@@ -87,3 +88,38 @@ const queueOnCommit = <E, R>(
         }),
     }),
   );
+
+/** The `@effect/sql` client of a drizzle Effect database, which owns its transactions. */
+const clientOf = (db: any): SqlClient | undefined => {
+  const client = db?.$client;
+  return typeof client?.afterCommit === "function" ? client : undefined;
+};
+
+/**
+ * Run `effect` once the outermost transaction on `db` has committed, whoever
+ * opened it (`runInTransaction`, or the app's own drizzle `db.transaction`); at
+ * once when none is open. Never when it rolls back. It runs without that
+ * transaction, so what it forks never touches its connection.
+ */
+export const afterCommitOn = (
+  db: unknown,
+  effect: Effect.Effect<void>,
+): Effect.Effect<void> => clientOf(db)?.afterCommit(effect) ?? effect;
+
+/**
+ * `effect` without the transaction `db`'s client has open in the fiber. A fiber
+ * forked from inside a transaction inherits it, and fails once it ends (or
+ * delivers from an uncommitted row while it is open).
+ */
+export const outsideTransaction = <A, E, R>(
+  db: unknown,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => {
+  const client = clientOf(db);
+  return client
+    ? (Effect.updateContext(
+        effect,
+        Context.omit(client.transactionService) as any,
+      ) as Effect.Effect<A, E, R>)
+    : effect;
+};
