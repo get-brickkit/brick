@@ -1811,7 +1811,7 @@ Code with no `app` in reach cannot join a transaction of its own: there is no fi
 
 ### Running the app
 
-`brick(...)` returns an app with `fetch`, `handle`, `listen`, `stop`, `runPromise`, `runFork` and `definition`. The CLI runs it as it runs a core app: `brick dev src/app.ts`, `brick start src/app.ts`, `brick worker`, `brick schedules`, `brick build`, `brick gen client`, `brick gen openapi`, `brick info` and `brick lint` load the file's default export. `brick build` bundles the app into `server.js` with a `brick-ir.json` of its routes, and has no Elysia step to precompile. You can still give it a server file of your own:
+`brick(...)` returns an app with `fetch`, `handle`, `listen`, `stop`, `runPromise`, `runFork` and `definition`. The CLI runs it as it runs a core app: `brick dev src/app.ts`, `brick start src/app.ts`, `brick worker`, `brick schedules`, `brick build`, `brick gen client`, `brick gen openapi`, `brick info` and `brick lint` load the file's default export. `brick build` bundles the app into `server.js` with a `brick-ir.json` of its routes, and has no Elysia step to precompile. It bundles only the database driver you installed. `brick lint` follows the Effect API: `emitEvent` needs no `{ tx }`, an Effect that is never `yield*`ed is reported, and a plain action needs no `access` (see [Lint](/docs/brick-cli/lint)). You can still give it a server file of your own:
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">

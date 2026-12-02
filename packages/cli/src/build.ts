@@ -8,6 +8,7 @@ import { loadBrickApp } from "./app-entry";
 import { isEffectApp } from "./app-guard";
 import { loadCore } from "./core";
 import { WORKFLOW_BUNDLE } from "./protocol";
+import { optionalDriversAtRunTime } from "./optional-drivers";
 import { ownModule } from "./own-module";
 import { DEFAULT_OUTDIR, resolvePort } from "./config";
 import { shipWorkflows, workflowTransformPlugin } from "./workflows";
@@ -161,6 +162,7 @@ if (import.meta.main) {
               ),
             ]),
         ...(transform ? [transform] : []),
+        ...(effect ? [optionalDriversAtRunTime] : []),
         productionDashboardAtRunTime,
       ],
     });
