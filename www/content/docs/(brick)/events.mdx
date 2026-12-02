@@ -216,6 +216,8 @@ A name works too (`emitEvent(ctx, "orders.refunded", payload)`), checked against
 
 By default the event is committed in a transaction of its own, after your writes. To commit it with them, pass the `tx` of a transaction you have open: `emitEvent(ctx, name, payload, { tx })`. It is then delivered at the dispatcher's next poll, because Brick does not see your commit. `source` says what emitted it, and listeners see it.
 
+With [`@brickkit/effect`](/docs/migrate-to-effect#events-listeners-and-the-outbox) there is no `tx` option: inside `runInTransaction`, or drizzle's own `db.transaction`, `emitEvent` joins the open transaction, and the dispatcher is woken after the outermost commit, so delivery does not wait for the poll. Either way an event is never delivered before the commit, or when the transaction rolls back.
+
 `ctx.db` must be the service's own database, not a transaction, and the app needs `events`. Otherwise `emitEvent` throws. It records nothing when no listener wants the event.
 
 ## Listeners

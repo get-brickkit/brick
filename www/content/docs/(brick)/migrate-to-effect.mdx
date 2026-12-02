@@ -905,6 +905,7 @@ What changes:
 - **The catalog.** `defineService(name, { events })` takes a Schema per event, as it took a TypeBox schema, and `service.events.shipped` is the typed ref. With a catalog, the service records only the events declared in it, besides the CRUD events of its resources, and checks their payloads. `defineEvents(service, schemas)` still makes refs for events that no service owns. Listeners and `emitEvent` take both.
 - **Listeners return Effects** and may use the app's layer.
 - **`emitEvent` and `runInTransaction` are Effects.**
+- **A transaction of your own.** In core you pass the `tx` of a transaction you opened, `emitEvent(ctx, name, payload, { tx })`, and the event is delivered at the dispatcher's next poll, because Brick does not see your commit. In Effect there is no `tx` option: `emitEvent` inside drizzle's own `db.transaction(...)` joins it, as it joins `runInTransaction`. The dispatcher is woken after the outermost commit, so the event is delivered at once rather than at the next poll; it is never delivered before the commit, and never when the transaction rolls back.
 - **`workflow: true` listeners.** `run` can be a durable workflow on the app's `workflowEngine`. See [Workflows](#workflows).
 
 <Tabs items={["Before", "After"]}>

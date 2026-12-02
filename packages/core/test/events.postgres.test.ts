@@ -8,6 +8,7 @@ import {
   defineListener,
   defineService,
   Dispatcher,
+  emitEvent,
   outboxTable,
   syncSchema,
   type EventDelivery,
@@ -104,6 +105,44 @@ suite("events on Postgres", () => {
       traceId: "tr_1",
       status: "pending",
     });
+  });
+
+  it("delivers an event emitted in an app transaction at the poll after the commit, and never on a rollback", async () => {
+    // Pins what `@brickkit/effect` matches: Brick does not see the app's commit, so no wake-up.
+    const heard: string[] = [];
+    const { db, hub, items, rows } = await setup(
+      [
+        {
+          name: "mail",
+          on: "item.refunded",
+          run: (d) => void heard.push(d.name),
+        },
+      ],
+      { timer: true, intervalMs: 1_000 },
+    );
+    const ctx = { db };
+    await hub.start();
+    await db.transaction(async (tx: any) => {
+      await tx.insert(items).values({ label: "kept" });
+      await emitEvent(ctx, "item.refunded", { id: 1 }, { tx });
+      await Bun.sleep(200);
+      expect(heard).toEqual([]);
+    });
+    // Committed, but nothing woke the dispatcher: it waits for its poll.
+    await Bun.sleep(150);
+    expect(heard).toEqual([]);
+    await waitFor(() => heard.length === 1, 3_000);
+    expect(heard).toEqual(["item.refunded"]);
+
+    await expect(
+      db.transaction(async (tx: any) => {
+        await emitEvent(ctx, "item.refunded", { id: 2 }, { tx });
+        throw new Error("rolled back");
+      }),
+    ).rejects.toThrow("rolled back");
+    await Bun.sleep(1_300);
+    expect(heard).toHaveLength(1);
+    expect(await rows()).toHaveLength(1);
   });
 
   it("round-trips a nested payload as jsonb", async () => {

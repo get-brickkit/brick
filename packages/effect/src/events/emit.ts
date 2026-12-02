@@ -8,8 +8,9 @@ import { Events } from "./hub";
  *
  * The event is committed in a transaction of its own, unless you are inside one
  * (`runInTransaction`, or drizzle's `db.transaction`): then it joins that one and
- * is committed, or rolled back, with your writes. Nothing is recorded when no
- * listener wants the event.
+ * is committed, or rolled back, with your writes, and delivered once the outermost
+ * transaction has committed (never before it, never when it rolls back).
+ * Nothing is recorded when no listener wants the event.
  *
  * Needs the app's `events` option. It fails as a defect when `ctx.db` is not the
  * database of a service with an outbox table, when the app has no `events`, or
