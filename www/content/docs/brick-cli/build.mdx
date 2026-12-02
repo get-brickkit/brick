@@ -80,7 +80,7 @@ dist/brick/
 
 ### An Effect app
 
-`brick build` bundles an `@brickkit/effect` app too, with no Elysia step to precompile: `--no-aot` has no effect, and there is no `routes.js`. `brick-ir.json` lists the app's services and routes, with `"target": "bun-effect"`. `server.js` serves the app as `brick start` does, with its dashboard when the app sets `dashboard`.
+`brick build` bundles an `@brickkit/effect` app too, with no Elysia step to precompile: `--no-aot` has no effect, and there is no `routes.js`. `brick-ir.json` lists the app's services and routes, with `"target": "bun-effect"`. `server.js` serves the app as `brick start` does, with its dashboard when the app sets `dashboard`. Of the optional database drivers, `@effect/sql-pg` and `@effect/sql-sqlite-bun`, the bundle holds the ones the app has installed; the others stay imports that run only if the app opens that engine, so a Postgres app needs no SQLite driver to build.
 
 ### Production Readiness
 

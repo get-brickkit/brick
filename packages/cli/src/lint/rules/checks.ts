@@ -1,4 +1,5 @@
 import {
+  brickOf,
   defineRule,
   definitionOf,
   directivesOf,
@@ -332,13 +333,19 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "emit-in-transaction": rule(
-    "emitEvent or live.emit inside a transaction callback passes { tx } or { after: tx }.",
+    "Core's emitEvent or live.emit inside a transaction callback passes { tx } or { after: tx }.",
     (context) => {
       if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const kind = isEmit(node);
           if (!kind) return;
+          // @brickkit/effect's emitEvent joins the open transaction by itself.
+          if (
+            kind === "emitEvent" &&
+            brickOf(context, node, "emitEvent") === "effect"
+          )
+            return;
           let tx: string | undefined;
           let inside = false;
           for (
@@ -523,7 +530,7 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "no-floating-calls": rule(
-    "Promises from service calls and emitEvent are awaited.",
+    "Promises from service calls and emitEvent are awaited; their Effects are yield*ed.",
     (context) => {
       if (skip(context)) return {};
       const proxies = new Set<string>();
@@ -545,7 +552,24 @@ export const checkRules: Record<string, Rule> = {
               (target?.property === "emitEvent" && !target.object) ||
               (target?.object !== undefined && proxies.has(target.object));
             if (!floating) continue;
-            const async = enclosingFunction(call)?.async === true;
+            const fn = enclosingFunction(call);
+            if (
+              brickOf(
+                context,
+                call,
+                target?.property === "emitEvent" ? "emitEvent" : "useService",
+              ) === "effect"
+            ) {
+              context.report({
+                node: call,
+                message: `This Effect never runs: yield* it, or return it.`,
+                fix: fn?.generator
+                  ? (fixer) => fixer.insertTextBefore(call, "yield* ")
+                  : undefined,
+              });
+              continue;
+            }
+            const async = fn?.async === true;
             context.report({
               node: call,
               message: `Await this call (or mark it with void): an unawaited promise loses its errors.`,
@@ -578,9 +602,11 @@ export const checkRules: Record<string, Rule> = {
               node: definition.nameNode ?? node,
               message: `Set access on this ${definition.kind === "command" ? "command" : "record action"}: access: { scope } or "public"; it decides which rows it can load.`,
             });
+          // An @brickkit/effect action has no access option: without authorize it is public.
           else if (
             definition.kind === "action" &&
             !getProperty(definition.config, "authorize") &&
+            brickOf(context, node) === "core" &&
             !getProperty(definition.config, "access")
           )
             context.report({

@@ -1,4 +1,5 @@
-import { basename, dirname, relative, resolve, sep } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { kebabCase } from "@brickkit/core/client";
 import { PROJECT_DEFAULTS } from "../config";
 import {
@@ -336,6 +337,45 @@ export function importSources(program: Node): Map<string, string> {
       for (const specifier of statement.specifiers)
         sources.set(specifier.local.name, statement.source.value);
   return sources;
+}
+
+// shortcut: read once per process, so an editor linter sees a package.json change after a restart; watch the file if that bites.
+const effectProjects = new Map<string, boolean>();
+
+/**
+ * Which Brick `name` comes from: the package this file imports it from, else
+ * the one the file imports, else `effect` when the project depends on `@brickkit/effect`, as an app on it does
+ * (it may also have `@brickkit/core` for the browser client), else `core`.
+ */
+export function brickOf(
+  context: RuleContext,
+  node: Node,
+  name?: string,
+): "core" | "effect" {
+  const sources = importSources(programOf(node));
+  // The name's own import, else the file's server imports of either package.
+  for (const source of name && sources.has(name)
+    ? [sources.get(name)!]
+    : sources.values()) {
+    if (/^@brickkit\/effect(\/|$)/.test(source)) return "effect";
+    if (/^@brickkit\/core(\/(?!client$|tanstack-query$)|$)/.test(source))
+      return "core";
+  }
+  const { root } = brickSettings(context);
+  let effect = effectProjects.get(root);
+  if (effect === undefined) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+      effect = Boolean(
+        pkg.dependencies?.["@brickkit/effect"] ??
+        pkg.devDependencies?.["@brickkit/effect"],
+      );
+    } catch {
+      effect = false;
+    }
+    effectProjects.set(root, effect);
+  }
+  return effect ? "effect" : "core";
 }
 
 /** An import source resolved to a project-relative path; undefined for packages. */

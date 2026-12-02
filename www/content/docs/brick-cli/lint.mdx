@@ -17,6 +17,12 @@ Rules come in two kinds:
 
 For an `@brickkit/effect` app the file rules run as for any, and the app rules `single-app-entry`, `test-colocated`, `no-cross-service-tables` and `declared-events` too. They read an Effect service as a core one: `no-cross-service-tables` knows the tables of each service's `database` and of its resources, and `declared-events` checks the names an action lists in `emits`, and the string names in `emitEvent(ctx, "name", ...)` calls, against the service's `events` catalog (a service without one allows any name). An event passed as a reference (`emitEvent(ctx, service.events.shipped, ...)`) cannot be undeclared, so it is not scanned.
 
+Three file rules follow the Effect API instead of core's. A rule knows code as Effect's by the package the file imports the name from (`emitEvent`, `useService`), else by the file's own imports of `@brickkit/effect` or `@brickkit/core`, else by whether the project's `package.json` depends on `@brickkit/effect`:
+
+- `emit-in-transaction` leaves Effect's `emitEvent` alone: it joins the open transaction by itself and is delivered after the outermost commit. `live.emit` is still checked, since without `{ after: tx }` it sends before the commit.
+- `no-floating-calls` reports an `emitEvent` or service call that is never `yield*`ed, since the Effect never runs. Its fix adds `yield*` inside a generator.
+- `explicit-access` does not ask a plain action for `access`: an Effect action has no such option, and one without `authorize` is public. Record actions and commands still need `access`.
+
 ## `brick lint`
 
 ```bash
@@ -83,26 +89,26 @@ export default defineConfig({
 
 ### Correctness
 
-| Rule                     | Enforces                                                                                                                   | Preset      | Kind |
-| :----------------------- | :------------------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
-| `action-schemas`         | Every action, command and tool declares `input` and `output`.                                                              | recommended | file |
-| `declared-errors`        | Every `error.X()` names an entry in that action's `errors` or a built-in error.                                            | recommended | file |
-| `return-error`           | Error helpers are returned (`return error.NOT_FOUND()`). Fix: adds `return`.                                               | recommended | file |
-| `path-params-in-input`   | Each `:param` in `path` is a field of `input`.                                                                             | recommended | file |
-| `get-is-read-only`       | GET actions don't insert, update, delete or emit.                                                                          | recommended | file |
-| `emit-in-transaction`    | `emitEvent` or `live.emit` inside a transaction callback passes `{ tx }` or `{ after: tx }`. Fix: adds it.                 | recommended | file |
-| `declared-events`        | Emitted event names exist in the service's event catalog.                                                                  | recommended | app  |
-| `deterministic-workflow` | No `Date.now`, `new Date()`, `Math.random`, `fetch` or database access in a workflow function outside steps.               | recommended | file |
-| `idempotent-listener`    | Listener writes use `deliveryId` or `onConflictDoNothing`, since delivery is at least once. Warning.                       | recommended | file |
-| `socket-schemas`         | Socket schemas have no format or transforms, and event names don't start with `$`.                                         | recommended | file |
-| `no-unregistered-format` | A TypeBox format is used only when registered with `FormatRegistry` in the file, or listed in the rule's `formats` option. | recommended | file |
-| `no-floating-calls`      | Promises from service calls (`useService`) and `emitEvent` are awaited. Fix: adds `await`.                                 | recommended | file |
+| Rule                     | Enforces                                                                                                                                   | Preset      | Kind |
+| :----------------------- | :----------------------------------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
+| `action-schemas`         | Every action, command and tool declares `input` and `output`.                                                                              | recommended | file |
+| `declared-errors`        | Every `error.X()` names an entry in that action's `errors` or a built-in error.                                                            | recommended | file |
+| `return-error`           | Error helpers are returned (`return error.NOT_FOUND()`). Fix: adds `return`.                                                               | recommended | file |
+| `path-params-in-input`   | Each `:param` in `path` is a field of `input`.                                                                                             | recommended | file |
+| `get-is-read-only`       | GET actions don't insert, update, delete or emit.                                                                                          | recommended | file |
+| `emit-in-transaction`    | `emitEvent` or `live.emit` inside a transaction callback passes `{ tx }` or `{ after: tx }`; Effect's `emitEvent` is exempt. Fix: adds it. | recommended | file |
+| `declared-events`        | Emitted event names exist in the service's event catalog.                                                                                  | recommended | app  |
+| `deterministic-workflow` | No `Date.now`, `new Date()`, `Math.random`, `fetch` or database access in a workflow function outside steps.                               | recommended | file |
+| `idempotent-listener`    | Listener writes use `deliveryId` or `onConflictDoNothing`, since delivery is at least once. Warning.                                       | recommended | file |
+| `socket-schemas`         | Socket schemas have no format or transforms, and event names don't start with `$`.                                                         | recommended | file |
+| `no-unregistered-format` | A TypeBox format is used only when registered with `FormatRegistry` in the file, or listed in the rule's `formats` option.                 | recommended | file |
+| `no-floating-calls`      | Promises from service calls (`useService`) and `emitEvent` are awaited, and their Effects `yield*`ed. Fix: adds `await` or `yield*`.       | recommended | file |
 
 ### Security
 
 | Rule                  | Enforces                                                                                                                                                        | Preset      | Kind |
 | :-------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
-| `explicit-access`     | Every action sets `authorize` or `access`, every record action and command sets `access`, and every `crud()` sets `access`.                                     | recommended | file |
+| `explicit-access`     | Every action sets `authorize` or `access` (not asked of an Effect action), every record action and command sets `access`, and every `crud()` sets `access`.     | recommended | file |
 | `public-rate-limit`   | Warns on an action, command or tool anyone may call that has no [`rateLimit`](/docs/rate-limits). A [webhook](/docs/webhooks) is verified, so it is not public. | recommended | file |
 | `socket-authorize`    | Sockets declare `authorize` and `join`.                                                                                                                         | recommended | file |
 | `no-wildcard-origins` | No `"*"` in `allowedOrigins` or `trustedOrigins`.                                                                                                               | recommended | file |

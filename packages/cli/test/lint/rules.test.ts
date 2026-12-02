@@ -358,6 +358,18 @@ const CASES: Record<string, Case[]> = {
       errors: 1,
       output: `await db.transaction(async (tx) => {\n  live.emit("doc:1", "updated", c, { after: tx });\n});\n`,
     },
+    {
+      file: "src/core.ts",
+      code: `import { emitEvent } from "@brickkit/core";\nawait db.transaction(async (tx) => {\n  await emitEvent(ctx, "o.p", p);\n});\n`,
+      errors: 1,
+      output: `import { emitEvent } from "@brickkit/core";\nawait db.transaction(async (tx) => {\n  await emitEvent(ctx, "o.p", p, { tx: tx });\n});\n`,
+    },
+    {
+      // @brickkit/effect's emitEvent joins the transaction; its live.emit still sends at once without { after }.
+      file: "src/effect.ts",
+      code: `import { emitEvent } from "@brickkit/effect";\ndb.transaction((tx) => Effect.gen(function* () {\n  yield* emitEvent(ctx, "o.p", p);\n  yield* live.emit("doc:1", "updated", c);\n}));\n`,
+      errors: 1,
+    },
   ],
   "deterministic-workflow": [
     {
@@ -418,6 +430,12 @@ const CASES: Record<string, Case[]> = {
       code: `const billing = useService(b);\nasync function f() {\n  billing.charge({});\n}\n`,
       errors: 1,
       output: `const billing = useService(b);\nasync function f() {\n  await billing.charge({});\n}\n`,
+    },
+    {
+      file: "src/effect.ts",
+      code: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  billing.charge({});\n  emitEvent(ctx, "a.b", {});\n});\n`,
+      errors: 2,
+      output: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  yield* billing.charge({});\n  yield* emitEvent(ctx, "a.b", {});\n});\n`,
     },
   ],
   "explicit-access": [
@@ -561,6 +579,41 @@ describe("lint file rules", () => {
         expect(message.rule).toBe(`brick/${rule}`);
       }
     });
+
+  it("applies core's rules to an @brickkit/effect project as its API allows", () => {
+    const pkg = {
+      file: "package.json",
+      code: JSON.stringify({ dependencies: { "@brickkit/effect": "^0.16.0" } }),
+      errors: 0,
+    };
+    // Its files import the service, not @brickkit/effect.
+    const emit = lintCases("emit-in-transaction", [
+      pkg,
+      {
+        file: "src/a.ts",
+        code: `import { emitEvent } from "./events";\ndb.transaction((tx) => Effect.gen(function* () { yield* emitEvent(ctx, "o.p", p); }));\n`,
+        errors: 0,
+      },
+    ]);
+    expect(emit.messages).toEqual([]);
+    // A plain action has no access option, so it is public without authorize; a record action still needs access.
+    const access = lintCases("explicit-access", [
+      pkg,
+      {
+        file: "src/a.ts",
+        code: `s.action({ name: "a" });\nr.action({ name: "c", record: true });\n`,
+        errors: 1,
+      },
+      {
+        // A core file in the same project still needs access.
+        file: "src/b.ts",
+        code: `import { defineService } from "@brickkit/core";\ns.action({ name: "a" });\n`,
+        errors: 1,
+      },
+    ]);
+    expect(access.count("src/a.ts")).toBe(1);
+    expect(access.count("src/b.ts")).toBe(1);
+  });
 
   it("takes the formats option of no-unregistered-format", () => {
     const result = lintCases(

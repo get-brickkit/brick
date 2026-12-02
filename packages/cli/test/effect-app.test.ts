@@ -19,6 +19,7 @@ import { Effect, Schema } from "effect";
 import { Check } from "@sinclair/typebox/value";
 import { Kind } from "@sinclair/typebox";
 import { isBrickApp, isEffectApp, requireBrickApp } from "../src/app-guard";
+import { optionalDriversAtRunTime } from "../src/optional-drivers";
 import { generateClientContract } from "../src/client-contract";
 import { jsonToSocketSchema } from "../src/effect-schema";
 import {
@@ -486,6 +487,38 @@ describe("running an Effect app", () => {
     expect(await response.json()).toMatchObject({ message: "Hello, Built" });
     void read;
   }, 60_000);
+
+  it("brick build bundles the database driver the app installed and leaves out the one it did not", async () => {
+    const root = await project("effect-drivers");
+    // An installed Postgres driver; no SQLite one resolves from here.
+    await Bun.write(
+      join(root, "node_modules/@effect/sql-pg/package.json"),
+      JSON.stringify({ name: "@effect/sql-pg", main: "index.js" }),
+    );
+    await Bun.write(
+      join(root, "node_modules/@effect/sql-pg/index.js"),
+      `export const driver = "installed-pg";\n`,
+    );
+    const entry = join(root, "entry.ts");
+    // How @brickkit/effect's db.ts loads each engine.
+    await Bun.write(
+      entry,
+      `export const sqlite = () => Promise.all([import("@effect/sql-sqlite-bun/SqliteClient"), import("drizzle-orm/effect-sqlite-bun")]);
+export const pg = () => import("@effect/sql-pg");
+`,
+    );
+    const options = { entrypoints: [entry], target: "bun" as const };
+    await expect(Bun.build(options)).rejects.toThrow("Bundle failed");
+    const result = await Bun.build({
+      ...options,
+      plugins: [optionalDriversAtRunTime],
+    });
+    expect(result.success).toBe(true);
+    const bundle = await result.outputs[0]!.text();
+    expect(bundle).toContain("installed-pg");
+    expect(bundle).toContain(`import("@effect/sql-sqlite-bun/SqliteClient")`);
+    expect(bundle).toContain(`import("drizzle-orm/effect-sqlite-bun")`);
+  });
 
   it("brick start serves it, and its dashboard shows traces, logs, services and the app's tools", async () => {
     const port = freePort();
