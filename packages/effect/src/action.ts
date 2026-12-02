@@ -15,6 +15,7 @@ import { auditStage, type AuditOptions } from "./audit";
 import { formDecoder } from "./file-schema";
 import { scopeFiles } from "./file-storage";
 import { rateLimitStage, type RateLimits } from "./rate-limit";
+import { omittingUndefined } from "./omit-undefined";
 import { sensitiveStage, type Reveal } from "./sensitive";
 import { traceAction } from "./telemetry";
 import { issuesOf } from "./validation-issues";
@@ -424,7 +425,9 @@ export function stagesOf(
             run: (call, next) =>
               next(call).pipe(
                 Effect.flatMap((result) =>
-                  check[call.wire ? "json" : "value"](result, all).pipe(
+                  omittingUndefined<unknown, Schema.SchemaError, never>(
+                    (value) => check[call.wire ? "json" : "value"](value, all),
+                  )(result).pipe(
                     Effect.mapError((error: Schema.SchemaError) =>
                       invalid(name, "output", issuesOf(error, result)),
                     ),

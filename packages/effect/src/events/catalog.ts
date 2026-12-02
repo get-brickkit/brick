@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import type { AnySchema } from "../action";
+import { omittingUndefined } from "../omit-undefined";
 import { sensitivePointer } from "../sensitive";
 
 /**
@@ -76,9 +77,11 @@ export function defineEvents<const C extends Record<string, AnySchema>>(
  * @throws (as a defect) When the payload does not match.
  */
 export const encodePayload = (ref: EventRef, payload: unknown) =>
-  Schema.encodeUnknownEffect(Schema.toCodecJson(ref.schema))(payload, {
-    errors: "all",
-  }).pipe(
+  omittingUndefined((value) =>
+    Schema.encodeUnknownEffect(Schema.toCodecJson(ref.schema))(value, {
+      errors: "all",
+    }),
+  )(payload).pipe(
     Effect.catch((error) =>
       Effect.die(
         new Error(
