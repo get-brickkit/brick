@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { omittingUndefined } from "./omit-undefined";
 import { SOCKET_MAX_BYTES, byteLength, encodeFrame } from "./socket-protocol";
 import type { SocketSchemas } from "./socket-types";
 
@@ -33,9 +34,9 @@ export function socketCodecs(schemas: SocketSchemas) {
       const refuse = (message: string) => Effect.die(new Error(message));
       if (!codec) return refuse("Invalid socket output");
       return Effect.gen(function* () {
-        const json = yield* codec
-          .encode(data)
-          .pipe(Effect.catch(() => refuse("Invalid socket output")));
+        const json = yield* omittingUndefined(codec.encode)(data).pipe(
+          Effect.catch(() => refuse("Invalid socket output")),
+        );
         const frame = encodeFrame(event, json);
         if (byteLength(frame) > SOCKET_MAX_BYTES)
           return yield* refuse("Socket output too large");

@@ -2324,3 +2324,95 @@ describe("onResponse and onError, against core", () => {
     }
   });
 });
+
+describe("an output key set to undefined, against core", () => {
+  const post = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  };
+  const cases: [string, any, any, any][] = [
+    [
+      "an optional field",
+      coreType.Object({
+        name: coreType.String(),
+        domain: coreType.Optional(coreType.String()),
+      }),
+      Schema.Struct({
+        name: Schema.String,
+        domain: Schema.optional(Schema.String),
+      }),
+      { name: "a", domain: undefined },
+    ],
+    [
+      "an optionalKey field",
+      coreType.Object({ domain: coreType.Optional(coreType.String()) }),
+      Schema.Struct({ domain: Schema.optionalKey(Schema.String) }),
+      { domain: undefined },
+    ],
+    [
+      "a nested object and an array of objects",
+      coreType.Object({
+        a: coreType.Object({ b: coreType.Optional(coreType.String()) }),
+        list: coreType.Array(
+          coreType.Object({ c: coreType.Optional(coreType.Number()) }),
+        ),
+      }),
+      Schema.Struct({
+        a: Schema.Struct({ b: Schema.optional(Schema.String) }),
+        list: Schema.Array(
+          Schema.Struct({ c: Schema.optional(Schema.Number) }),
+        ),
+      }),
+      { a: { b: undefined }, list: [{ c: undefined }, { c: 1 }] },
+    ],
+    [
+      "an explicit null",
+      coreType.Object({
+        a: coreType.Union([coreType.String(), coreType.Null()]),
+        b: coreType.Optional(
+          coreType.Union([coreType.String(), coreType.Null()]),
+        ),
+      }),
+      Schema.Struct({
+        a: Schema.NullOr(Schema.String),
+        b: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+      { a: null, b: null },
+    ],
+    [
+      "no output schema",
+      undefined,
+      undefined,
+      { a: undefined, list: [{ b: undefined }] },
+    ],
+  ];
+
+  for (const [name, core, effect, value] of cases)
+    it(`omits it for ${name}`, async () => {
+      resetGlobalRegistry();
+      const classic = coreService("probe");
+      classic.action({ name: "go", output: core, execute: () => value });
+      const service = defineService("probe");
+      service.action({
+        name: "go",
+        output: effect,
+        execute: () => Effect.succeed(value),
+      });
+      const classicApp = coreTestApp({ services: [classic] });
+      const effectApp = effectTestApp({ services: [service] });
+      try {
+        const [a, b] = await Promise.all(
+          [classicApp, effectApp].map(async ({ fetch }) => {
+            const response = await fetch("/api/probe/go", post);
+            return [response.status, await response.text()];
+          }),
+        );
+        expect(b).toEqual(a!);
+        expect(a![1]).not.toContain("undefined");
+      } finally {
+        await classicApp.cleanup();
+        await effectApp.cleanup();
+      }
+    });
+});
