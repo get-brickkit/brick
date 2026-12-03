@@ -190,8 +190,8 @@ export function defineAction(config: any): any {
           ctx,
         )),
     authorize:
-      config.authorize && ((params) => settle(config.authorize(params))),
-    execute: (params) => settle(config.execute(params)),
+      config.authorize && ((params) => settle(config.authorize(params), true)),
+    execute: (params) => settle(config.execute(params), true),
     errorBuilder: errorHelpers,
     checkOutput: (result) => {
       if (!(actionMeta(actionFn).runtimeOutput ?? config.output)) return result;

@@ -633,7 +633,7 @@ async function resolveServiceContext<
   };
 
   const resolvedExtra = service.options.context
-    ? await settle(service.options.context(fullBaseCtx))
+    ? await settle(service.options.context(fullBaseCtx), true)
     : {};
   const finalCtx: any = {
     ...fullBaseCtx,

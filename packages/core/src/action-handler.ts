@@ -20,13 +20,13 @@ export function planRoute(
     route,
     service: portOf(service),
     action,
-    execute: (params) => settle(action.config.execute(params)),
+    execute: (params) => settle(action.config.execute(params), true),
     authorize:
       action.config.authorize &&
-      ((params) => settle(action.config.authorize!(params))),
+      ((params) => settle(action.config.authorize!(params), true)),
     contextHook:
       service.options.context &&
-      ((baseCtx) => settle(service.options.context!(baseCtx))),
+      ((baseCtx) => settle(service.options.context!(baseCtx), true)),
     inputChecker: action.config.input
       ? (getCompiledCheck(action.config.input) as any)
       : undefined,
