@@ -142,6 +142,24 @@ describe("tools", () => {
     });
   });
 
+  it("describes Schema.Json in an input as a recursive JSON value, not as anything", () => {
+    const registry = createMcpRegistry({
+      tools: [
+        defineTool({
+          name: "store",
+          input: Schema.Struct({ data: Schema.Json }),
+          execute: () => Effect.succeed("ok"),
+        }),
+      ],
+    });
+    const schema = registry.listTools()[0]!.inputSchema as any;
+    expect(schema.properties.data).toEqual({ $ref: "#/$defs/Json" });
+    expect(schema.$defs.Json.anyOf).toContainEqual({
+      type: "array",
+      items: { $ref: "#/$defs/Json" },
+    });
+  });
+
   it("supports standalone tools, late definitions and detects duplicate names", async () => {
     const { service, registry } = setup();
     const standalone = defineTool({

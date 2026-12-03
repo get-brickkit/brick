@@ -260,11 +260,39 @@ cases.push(
   ],
 );
 
+/**
+ * Core names a recursive alias `BrickT<n>` and the Effect contract names it after the
+ * schema's identifier (`BrickJson`), so only the names are made equal, by the order
+ * they first appear in.
+ */
+const alias = (source: string) => {
+  const names: string[] = [];
+  return source.replace(/\bBrick(?:T\d+|Json)(?:_\d+)?\b/g, (name) => {
+    if (!names.includes(name)) names.push(name);
+    return `BrickAlias${names.indexOf(name)}`;
+  });
+};
+
 describe("the client types of an Effect app, against core", () => {
   for (const [name, core, effect] of cases)
     it(`match for ${name}`, () => {
       const { classic, modern } = clients(core, effect);
       expect(modern).toBe(classic);
+    });
+
+  for (const [name, effect] of [
+    ["Schema.Json", S.Json],
+    ["Schema.MutableJson", S.MutableJson],
+  ] as const)
+    it(`type ${name} as a recursive JSON value, as core's t.Json() does`, () => {
+      const { classic, modern } = clients(
+        object({ a: t.Optional(t.Json()) }),
+        S.Struct({ a: S.optional(effect) }),
+      );
+      expect(classic).toContain(
+        "(null | boolean | number | string | Array<BrickT",
+      );
+      expect(alias(modern)).toBe(alias(classic));
     });
 
   it("leave out the null of an optional field, and keep that of a nullable one", () => {
@@ -367,6 +395,11 @@ describe("the client types of an Effect app, against core", () => {
               schema: t.String(),
               resolve: ({ rows }: any) => rows.map(() => "o"),
             },
+            extra: {
+              read: true,
+              schema: t.Json(),
+              resolve: ({ rows }: any) => rows.map(() => null),
+            },
           } as any,
         }),
       );
@@ -400,6 +433,11 @@ describe("the client types of an Effect app, against core", () => {
           schema: S.String,
           resolve: ({ rows }: any) => Effect.succeed(rows.map(() => "o")),
         },
+        extra: {
+          read: true,
+          schema: S.Json,
+          resolve: ({ rows }: any) => Effect.succeed(rows.map(() => null)),
+        },
       },
     } as any);
     const expected = generateClientContract(
@@ -413,8 +451,12 @@ describe("the client types of an Effect app, against core", () => {
     expect(actual).toContain('"owner"?: string;');
     // The rows, a path `id` and every action's output match. A one-key `include` is still
     // parenthesised, the same type as core's.
-    expect(actual.replaceAll('Array<("owner")>', 'Array<"owner">')).toBe(
-      expected,
+    // A JSON field is core's recursive alias, under the name of the schema's identifier.
+    expect(alias(actual.replaceAll('Array<("owner")>', 'Array<"owner">'))).toBe(
+      alias(expected),
+    );
+    expect(actual).toContain(
+      "type BrickJson = (null | boolean | number | string | Array<BrickJson>",
     );
   });
 

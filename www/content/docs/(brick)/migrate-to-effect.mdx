@@ -104,10 +104,13 @@ TypeBox's `t` becomes `effect/Schema`. A schema is not a JSON Schema object any 
 | `t.Array(A)`                                | `Schema.Array(A)`                                            |
 | `t.Record(t.String(), A)`                   | `Schema.Record(Schema.String, A)`                            |
 | `t.Unknown()`, `t.Any()`                    | `Schema.Unknown`, `Schema.Any`                               |
+| `t.Json()`                                  | `Schema.Json`, `Schema.MutableJson`                          |
 | `t.String({ description })`                 | `Schema.String.annotate({ description })`                    |
 | `t.Sensitive(t.String())`                   | `Sensitive(Schema.String)`, imported from `@brickkit/effect` |
 | `Static<typeof A>`                          | `typeof A.Type`                                              |
 | `t.File()`, `t.Files()`                     | `UploadedFile()`, `UploadedFiles()`, from `@brickkit/effect` |
+
+`Schema.Json` and `Schema.MutableJson` are a recursive JSON value in the generated client, the OpenAPI document and the MCP tool schemas, as `t.Json()` is: a `Json` type that refers to itself, not `unknown`. A function or a `Date` is not one. Decoding is unchanged. A client names the type after the schema (`BrickJson`) where core numbers it (`BrickT0`), and one `Schema.Json` shared by several fields is one type where core's `t.Json()` is one per use; the types are the same.
 
 A struct drops keys it does not declare, at every depth. Core keeps them: its input reaches `execute` as it came. Set `strict: true` on an action to reject extra keys at the root of the input instead. That is what `additionalProperties: false` on the root of a TypeBox schema does; an extra key inside a nested object, an array item or an optional object is still accepted, and dropped. Core closes a nested object only when its own schema says so, and the same goes for `strict: "deep"`, which rejects an extra key in every object. `Schema.optional` accepts a missing key and `undefined`. Use `Schema.optionalKey` when only a missing key is allowed. An output key that holds `undefined`, as in `{ domain: row.domain ?? undefined }`, is left out of the response, an event payload and a socket message, as `JSON.stringify` does in core; an explicit `null` stays `null`. A schema alone would encode it as `null`, which is still what a key declared `Schema.UndefinedOr` (required, not optional) gets.
 
