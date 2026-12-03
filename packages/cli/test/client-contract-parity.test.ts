@@ -411,13 +411,11 @@ describe("the client types of an Effect app, against core", () => {
     // Required columns, a nullable one, a scrubbed one and an optional `include` relation.
     expect(actual).toContain('"name": string; "email": (string | null);');
     expect(actual).toContain('"owner"?: string;');
-    // The rows, and so every action's output, match. Two input-only gaps remain and are not this test's
-    // subject: a path `id` is a string in Effect and a number in core, and a one-key `include` is parenthesised.
-    expect(
-      actual
-        .replace(/"id": string;/g, '"id": number;')
-        .replaceAll('Array<("owner")>', 'Array<"owner">'),
-    ).toBe(expected);
+    // The rows, a path `id` and every action's output match. A one-key `include` is still
+    // parenthesised, the same type as core's.
+    expect(actual.replaceAll('Array<("owner")>', 'Array<"owner">')).toBe(
+      expected,
+    );
   });
 
   it("match for a socket payload that keeps the extra keys it receives", () => {
