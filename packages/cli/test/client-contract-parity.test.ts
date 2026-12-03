@@ -1,16 +1,30 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import {
   brick as coreBrick,
+  defineDatabase as coreDatabase,
   defineService as coreService,
+  integer as coreInteger,
   resetGlobalRegistry as resetCore,
+  sqliteTable as coreSqliteTable,
+  syncSchema,
+  text as coreText,
   t,
 } from "@brickkit/core";
 import {
   brick as effectBrick,
+  crud as effectCrud,
+  defineDatabase as effectDatabase,
   defineService as effectService,
   resetGlobalRegistry as resetEffect,
 } from "@brickkit/effect";
 import { Effect, Schema as S } from "effect";
+import { crud as coreCrud } from "../../crud/src";
+// The Effect package builds its tables with drizzle 1.0, core with 0.45: each takes its own.
+import {
+  integer as effectInteger,
+  sqliteTable as effectSqliteTable,
+  text as effectText,
+} from "../../effect/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
 
 beforeEach(() => {
@@ -38,15 +52,18 @@ function clients(core: any, effect: any) {
     classic: generateClientContract(
       coreBrick({ services: [classic], requestLogging: false }),
     ),
-    // Only an Effect app also types `useService` from `@brickkit/effect`.
-    modern: generateClientContract(
+    modern: effectContract(
       effectBrick({ services: [modern], requestLogging: false }),
-    ).replace(
-      /\/\/ An augmented[^\n]*\nimport type \{\} from "@brickkit\/effect";\n\ndeclare module "@brickkit\/effect" \{[^}]*\{\}\n\}\n/,
-      "",
     ),
   };
 }
+
+/** Only an Effect app also types `useService` from `@brickkit/effect`; leave that footer out. */
+const effectContract = (app: Parameters<typeof generateClientContract>[0]) =>
+  generateClientContract(app).replace(
+    /\/\/ An augmented[^\n]*\nimport type \{\} from "@brickkit\/effect";\n\ndeclare module "@brickkit\/effect" \{[^}]*\{\}\n\}\n/,
+    "",
+  );
 
 const object = (fields: Record<string, any>) => t.Object(fields);
 const nullable = (schema: any) => t.Union([schema, t.Null()]);
@@ -317,5 +334,89 @@ describe("the client types of an Effect app, against core", () => {
         coreBrick({ services: [classic], requestLogging: false }),
       ).split("\n")[3],
     );
+  });
+
+  it("match for the rows of a CRUD resource", () => {
+    const fields = {
+      id: { read: true },
+      name: { read: true, create: true, update: true },
+      email: { read: true, create: true, update: true },
+      rank: { read: true, create: true },
+      secret: { read: true, create: true, scrub: () => "hidden" },
+    };
+    const classicTable = coreSqliteTable("leads", {
+      id: coreInteger("id").primaryKey({ autoIncrement: true }),
+      name: coreText("name").notNull(),
+      email: coreText("email"),
+      rank: coreInteger("rank").notNull().default(0),
+      secret: coreText("secret"),
+    });
+    const classicDatabase = coreDatabase({ tables: [classicTable] });
+    syncSchema([classicTable], classicDatabase.getDb());
+    const classic = coreService("probe", { database: classicDatabase });
+    classic
+      .resource({ name: "lead", table: classicTable, id: classicTable.id })
+      .use(
+        coreCrud({
+          access: "public",
+          operations: { bulkCreate: true, bulkUpdate: true },
+          fields: {
+            ...fields,
+            owner: {
+              read: true,
+              schema: t.String(),
+              resolve: ({ rows }: any) => rows.map(() => "o"),
+            },
+          } as any,
+        }),
+      );
+    const modernTable = effectSqliteTable("leads", {
+      id: effectInteger("id").primaryKey({ autoIncrement: true }),
+      name: effectText("name").notNull(),
+      email: effectText("email"),
+      rank: effectInteger("rank").notNull().default(0),
+      secret: effectText("secret"),
+    });
+    const modern = effectService("probe", {
+      database: effectDatabase({
+        tables: { leads: modernTable },
+        sqlite: ":memory:",
+      }),
+    });
+    effectCrud(modern, {
+      name: "lead",
+      table: modernTable,
+      access: "public",
+      operations: { bulkCreate: true, bulkUpdate: true },
+      fields: {
+        ...fields,
+        secret: {
+          read: true,
+          create: true,
+          scrub: () => Effect.succeed("hidden"),
+        },
+        owner: {
+          read: true,
+          schema: S.String,
+          resolve: ({ rows }: any) => Effect.succeed(rows.map(() => "o")),
+        },
+      },
+    } as any);
+    const expected = generateClientContract(
+      coreBrick({ services: [classic], requestLogging: false }),
+    );
+    const actual = effectContract(
+      effectBrick({ services: [modern], requestLogging: false }),
+    );
+    // Required columns, a nullable one, a scrubbed one and an optional `include` relation.
+    expect(actual).toContain('"name": string; "email": (string | null);');
+    expect(actual).toContain('"owner"?: string;');
+    // The rows, and so every action's output, match. Two input-only gaps remain and are not this test's
+    // subject: a path `id` is a string in Effect and a number in core, and a one-key `include` is parenthesised.
+    expect(
+      actual
+        .replace(/"id": string;/g, '"id": number;')
+        .replaceAll('Array<("owner")>', 'Array<"owner">'),
+    ).toBe(expected);
   });
 });

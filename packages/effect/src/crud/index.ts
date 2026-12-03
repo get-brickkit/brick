@@ -243,18 +243,23 @@ export function crud<
     offset: optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     includeTotal: optional(Schema.Boolean),
   };
-  const rowSchema = struct(
-    Object.fromEntries(
-      [...readable, ...includable].map((key) => [
-        key,
-        // Every field is optional: `select` and `include` return subsets.
-        optional(
-          fields[key]!.schema ??
-            (fields[key]!.scrub ? Schema.Unknown : schemas[key]!),
-        ),
-      ]),
-    ),
-  );
+  // As core: the contract row (OpenAPI, generated client, MCP) requires every
+  // readable column and leaves only `resolve` fields optional, while the
+  // runtime check takes every field as optional, since `select` returns subsets.
+  const rowOf = (loose: boolean) =>
+    struct(
+      Object.fromEntries(
+        [...readable, ...includable].map((key) => {
+          const schema =
+            fields[key]!.schema ??
+            (fields[key]!.scrub ? Schema.Unknown : schemas[key]!);
+          return [
+            key,
+            loose || fields[key]!.resolve ? optional(schema) : schema,
+          ];
+        }),
+      ),
+    );
   const writeSchema = (kind: "create" | "update") =>
     struct(
       Object.fromEntries(
@@ -295,7 +300,9 @@ export function crud<
     }),
     bulkDelete: struct({ ids: batch(bodyId, true) }),
   };
-  const outputs: Record<Operation | BulkOperation, AnySchema> = {
+  const outputsFor = (
+    rowSchema: AnySchema,
+  ): Record<Operation | BulkOperation, AnySchema> => ({
     list: struct({
       items: Schema.Array(rowSchema),
       total: optional(Schema.Int),
@@ -313,7 +320,9 @@ export function crud<
     bulkCreate: struct({ items: Schema.Array(rowSchema) }),
     bulkUpdate: struct({ items: Schema.Array(rowSchema) }),
     bulkDelete: struct({ count: Schema.Int }),
-  };
+  });
+  const outputs = outputsFor(rowOf(false));
+  const runtimeOutputs = outputsFor(rowOf(true));
 
   // Plugin hooks, on the service too, are given a real resource, as in core.
   const resource =
@@ -383,6 +392,7 @@ export function crud<
       method,
       input: inputs[operation],
       output: outputs[operation],
+      runtimeOutput: runtimeOutputs[operation],
       // Core's CRUD schemas close every object: `where`, `data` and the filters inside them.
       strict: "deep",
       // A query is not a change, so it leaves no audit row; a write names its resource and record.
