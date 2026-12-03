@@ -11,11 +11,12 @@ import {
   resetGlobalRegistry,
   sqliteTable as coreSqliteTable,
   syncSchema,
+  t as coreT,
   text as coreText,
 } from "@brickkit/core";
 import { crud as coreCrud } from "@brickkit/crud";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { crud, defineAction } from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
@@ -39,7 +40,10 @@ const articles = sqliteTable("articles", {
   rank: integer("rank").notNull().default(0),
 });
 
-function effectApp(hooks: Record<string, unknown> = {}) {
+function effectApp(
+  hooks: Record<string, unknown> = {},
+  extra: Record<string, unknown> = {},
+) {
   const f = sqliteFixture({ articles }, [
     "create table articles (id integer primary key autoincrement, name text not null unique, note text, rank integer not null default 0)",
   ]);
@@ -48,13 +52,16 @@ function effectApp(hooks: Record<string, unknown> = {}) {
     table: articles,
     access: { authorize: () => Effect.succeed(true) },
     operations: { bulkCreate: true, bulkDelete: true },
-    fields,
+    fields: { ...fields, ...extra },
     hooks,
   } as any);
   return { app: f.app(), base: `/api/${f.service.name}/article` };
 }
 
-function classicApp(hooks: Record<string, unknown> = {}) {
+function classicApp(
+  hooks: Record<string, unknown> = {},
+  extra: Record<string, unknown> = {},
+) {
   resetGlobalRegistry();
   const table = coreSqliteTable("articles", {
     id: coreInteger("id").primaryKey({ autoIncrement: true }),
@@ -69,7 +76,7 @@ function classicApp(hooks: Record<string, unknown> = {}) {
     coreCrud({
       access: { authorize: () => true },
       operations: { bulkCreate: true, bulkDelete: true },
-      fields: fields as any,
+      fields: { ...fields, ...extra } as any,
       hooks: hooks as any,
     }),
   );
@@ -159,6 +166,52 @@ test("the same requests get the same answers as @brickkit/crud on core", async (
     expect(answers[1], `${method} ${path} ${JSON.stringify(body)}`).toEqual(
       answers[0]!,
     );
+  }
+});
+
+test("a row read with `select` or `include` answers as core does, though the contract row requires every column", async () => {
+  const classic = classicApp(
+    {},
+    {
+      tag: {
+        read: true,
+        schema: coreT.String(),
+        resolve: ({ rows }: any) => rows.map((row: any) => `#${row.id}`),
+      },
+    },
+  );
+  const next = effectApp(
+    {},
+    {
+      tag: {
+        read: true,
+        schema: Schema.String,
+        resolve: ({ rows }: any) =>
+          Effect.succeed(rows.map((row: any) => `#${row.id}`)),
+      },
+    },
+  );
+  const steps: Step[] = [
+    ["POST", "", { name: "alpha", rank: 3 }],
+    ["GET", "/1"],
+    ["GET", "/1?select=name"],
+    ["GET", "/1?include=tag"],
+    ["GET", "/1?select=name&include=tag"],
+    ["POST", "/query", { select: ["id", "note"], include: ["tag"] }],
+    ["POST", "/find-one", { select: ["rank"] }],
+    ["PATCH", "/1", { data: { name: "beta" } }],
+  ];
+  for (const [method, path, body] of steps) {
+    const [expected, actual] = await Promise.all(
+      [classic, next].map(async ({ app, base }) => {
+        const response = await json(app, method, `${base}${path}`, body);
+        return { status: response.status, body: await response.json() };
+      }),
+    );
+    expect(actual, `${method} ${path} ${JSON.stringify(body)}`).toEqual(
+      expected!,
+    );
+    expect(actual!.status).toBe(200);
   }
 });
 

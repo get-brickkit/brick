@@ -830,6 +830,7 @@ The Effect `crud` is checked against core's by a parity test that sends the same
 - **`routes`.** Move a route or switch it off by operation name: `routes: { list: { path: "/search" }, bulkDelete: false }`, or `routes: false` for all. A switched-off route keeps its action, which you can still `run`. A route may also take `scope: "service"` or `"app"`. A key that names no operation is refused.
 - **Audit.** A write records its audit row inside the write's transaction, with its `recordId`: a create records the new row's id, and each item of a bulk call records its own row, named after the single operation (`order.create`).
 - **Sensitive fields.** A field whose schema holds a `Sensitive` value cannot have `read`, `filter` or `sort`, and a derived field cannot be `Sensitive`. The error names the field, the resource and the service. `hasSensitive(schema)` tells whether a schema holds one.
+- **Row types.** As in core, the row in the OpenAPI document, the generated client and the MCP tool schemas requires every readable column, with the column's nullability, and leaves only `include` fields optional. A response that uses `select` still passes the output check, which takes every field as optional, so `row.name` is a `string` in the client even when a call selected other columns.
 - **`crud(service, { name, ... })` replaces `resource.use(crud())`.** `crud` uses the resource of that `name`, declaring it with `service.resource` if you have not. It runs the hooks that plugins installed on that resource and on the service, after its own `hooks`.
 
 ### Resources, record actions and commands
@@ -2079,6 +2080,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Resources and CRUD**
 
+- **A CRUD route's `:id` is typed `string` in the generated client**, where core types it as the column's `number` for an integer id. The type checker rejects a number there, so pass `String(id)`; the URL is the same. A one-key `include` is also printed `Array<("owner")>`, which is the same type as core's `Array<"owner">`.
 - **`resource.use(crud())` does not exist.** `crud` is a function of the service, and runs the plugin hooks of the resource named by its `name`.
 
 **Sockets, workflows and events**
