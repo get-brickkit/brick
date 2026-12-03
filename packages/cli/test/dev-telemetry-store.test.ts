@@ -50,6 +50,8 @@ function end(
   };
 }
 
+const get = { "http.request.method": "GET" };
+
 const rootAttributes = {
   "http.request.method": "POST",
   "http.route": "/api/users/getUser",
@@ -57,6 +59,60 @@ const rootAttributes = {
 };
 
 describe("DevTelemetryStore", () => {
+  it("lists a request whose child span is reported before it", () => {
+    const store = new DevTelemetryStore();
+    store.ingest(
+      [
+        start("t", "action", "action hello.greet", 1001, {
+          parentSpanId: "root",
+        }),
+        end("t", "action", "action hello.greet", 1002),
+        start("t", "root", "GET /api/hello/greet", 1000, {
+          attributes: { ...get, "http.route": "/api/hello/greet" },
+        }),
+        end("t", "root", "GET /api/hello/greet", 1004, {
+          attributes: { "http.response.status_code": 200 },
+        }),
+      ],
+      1,
+    );
+    expect(store.snapshot().traces[0]).toMatchObject({
+      name: "GET /api/hello/greet",
+      method: "GET",
+      route: "/api/hello/greet",
+      httpStatus: 200,
+      status: "ok",
+    });
+  });
+
+  it("does not list a trace whose root is not an HTTP request, nor a static asset", () => {
+    const store = new DevTelemetryStore();
+    store.ingest(
+      [
+        start("job", "j", "sql.transaction", 1000),
+        start("job", "q", "sql.query", 1001, { parentSpanId: "j" }),
+        end("job", "q", "sql.query", 1002),
+        end("job", "j", "sql.transaction", 1003),
+        start("asset", "a", "GET /assets/*", 1000, {
+          attributes: {
+            "http.request.method": "GET",
+            "http.route": "/assets/*",
+            "url.path": "/assets/x.js",
+          },
+        }),
+        end("asset", "a", "GET /assets/*", 1001),
+        start("api", "r", "POST /api/users/getUser", 1000, {
+          attributes: rootAttributes,
+        }),
+        end("api", "r", "POST /api/users/getUser", 1005),
+      ],
+      1,
+    );
+    expect(store.snapshot().traces.map((trace) => trace.traceId)).toEqual([
+      "api",
+    ]);
+  });
+
   it("groups spans into one trace, finalizes the request, and orders spans by start", () => {
     const store = new DevTelemetryStore();
     store.ingest(
@@ -196,7 +252,7 @@ describe("DevTelemetryStore", () => {
     store.ingest(
       [
         start("t3", "root", "GET /slow", 3000, {
-          attributes: { "http.route": "/slow" },
+          attributes: { ...get, "http.route": "/slow" },
         }),
         start("t3", "action", "action svc.slow", 3001, {
           parentSpanId: "root",
@@ -219,7 +275,11 @@ describe("DevTelemetryStore", () => {
     const store = new DevTelemetryStore();
     for (let index = 0; index < 205; index++) {
       store.ingest(
-        [start(`t${index}`, `s${index}`, `GET /n/${index}`, index)],
+        [
+          start(`t${index}`, `s${index}`, `GET /n/${index}`, index, {
+            attributes: get,
+          }),
+        ],
         1,
       );
     }
@@ -253,10 +313,10 @@ describe("DevTelemetryStore", () => {
     const events: string[] = [];
     const unsubscribe = store.subscribe((event) => events.push(event.type));
 
-    store.ingest([start("t4", "root", "GET /a", 4000)], 1);
+    store.ingest([start("t4", "root", "GET /a", 4000, { attributes: get })], 1);
     store.recordReload({ kind: "restarting", generation: 1 });
     unsubscribe();
-    store.ingest([start("t5", "root", "GET /b", 4001)], 1);
+    store.ingest([start("t5", "root", "GET /b", 4001, { attributes: get })], 1);
 
     expect(events).toEqual(["trace", "reload"]);
   });
@@ -267,7 +327,10 @@ describe("DevTelemetryStore", () => {
       [
         start("t6", "root", "POST /api/orders/checkout", 5000, {
           parentSpanId: "remote-caller-span",
-          attributes: { "http.route": "/api/orders/checkout" },
+          attributes: {
+            "http.request.method": "POST",
+            "http.route": "/api/orders/checkout",
+          },
         }),
         start("t6", "action", "action orders.checkout", 5001, {
           parentSpanId: "root",

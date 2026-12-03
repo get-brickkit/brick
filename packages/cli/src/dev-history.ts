@@ -18,12 +18,14 @@ import {
   bucketSize,
   CLIENT_ERROR,
   endpointOf,
+  isListedRequest,
   LOG_LEVELS,
   MAX_FACET_VALUES,
   percentile,
   SEARCHED,
   SERVER_ERROR,
   tracesToCsv,
+  UNLISTED_PATH_SQL,
   type EndpointStats,
   type Facet,
   type HistoryQuery,
@@ -330,9 +332,23 @@ export class DevHistory {
     this.#columns = this.#instanceSql
       ? `${BASE_COLUMNS}, ${this.#instanceSql} AS instance_name`
       : BASE_COLUMNS;
+    // Earlier versions kept every root span, and static assets, as requests.
+    this.#dropUnlisted();
     this.prune();
     this.#pruneTimer = setInterval(() => this.prune(), PRUNE_MS);
     this.#pruneTimer.unref?.();
+  }
+
+  #dropUnlisted(): void {
+    try {
+      this.#database
+        .prepare(
+          `DELETE FROM traces WHERE method IS NULL OR ${UNLISTED_PATH_SQL}`,
+        )
+        .run();
+    } catch (error) {
+      this.#warnOnce("clean up", error);
+    }
   }
 
   /** A folder from an earlier version has the table without the newer columns. */
@@ -353,7 +369,7 @@ export class DevHistory {
 
   /** Queue a finished request. A later save of the same request replaces it. */
   saveTrace(trace: TraceSummary): void {
-    if (this.#closed) return;
+    if (this.#closed || !isListedRequest(trace)) return;
     this.#pendingTraces.set(trace.traceId, trace);
     this.#scheduleFlush();
   }
@@ -732,7 +748,9 @@ export class DevHistory {
           service, action, message, instance)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      for (const trace of traces) insert.run(...traceValues(trace), peer);
+      // An older peer still lists what this one does not.
+      for (const trace of traces.filter(isListedRequest))
+        insert.run(...traceValues(trace), peer);
       this.#database
         .prepare(
           "INSERT OR REPLACE INTO peer_cursors (name, after_ms, after_id) VALUES (?, ?, ?)",

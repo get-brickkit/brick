@@ -32,6 +32,28 @@ export function outcomeOf(
   return "ok";
 }
 
+/**
+ * Static files the app or the dashboard serves, and Brick's own health check:
+ * traffic, not requests worth keeping a history of.
+ */
+export const UNLISTED_PATH_SQL = "path LIKE '/assets/%' OR path = '/_health'";
+
+/**
+ * Whether a trace is an HTTP request to list. A trace whose root is not a
+ * server request (a schedule, a listener, a background transaction) has no
+ * method, and static assets are left out.
+ */
+export function isListedRequest(trace: {
+  method?: string | null;
+  path?: string | null;
+}): boolean {
+  return (
+    Boolean(trace.method) &&
+    !trace.path?.startsWith("/assets/") &&
+    trace.path !== "/_health"
+  );
+}
+
 export function endpointOf(
   trace: Pick<TraceSummary, "method" | "route" | "name">,
 ): string {

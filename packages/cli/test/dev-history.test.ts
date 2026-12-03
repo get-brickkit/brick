@@ -144,6 +144,42 @@ describe("openHistory", () => {
     expect(leftover).toEqual([]);
   });
 
+  it("does not keep what is not a request, and drops it from a folder of an earlier version", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "brick-history-"));
+    directories.push(directory);
+    const first = (await openHistory({ directory, days: 90 }))!;
+    first.saveTrace(trace("api"));
+    first.saveTrace(trace("job", { method: undefined, route: undefined }));
+    first.saveTrace(trace("asset", { path: "/assets/app.js" }));
+    first.saveTrace(trace("health", { path: "/_health" }));
+    first.close();
+
+    // An earlier version saved them all.
+    const specifier = "bun:sqlite";
+    const { Database } = (await import(specifier)) as {
+      Database: new (file: string) => {
+        exec(sql: string): void;
+        close(): void;
+      };
+    };
+    const raw = new Database(join(directory, ".brick", "telemetry.sqlite"));
+    raw.exec(`INSERT INTO traces SELECT 'old-job', 'sql.transaction', 'sql.transaction',
+      NULL, NULL, NULL, NULL, generation, start_ms, end_ms, duration_ms, status, truncated, spans,
+      NULL, NULL, NULL, NULL FROM traces WHERE trace_id = 'api'`);
+    raw.exec(`INSERT INTO traces SELECT 'old-asset', name, endpoint, method, route,
+      '/assets/old.js', http_status, generation, start_ms, end_ms, duration_ms, status, truncated, spans,
+      NULL, NULL, NULL, NULL FROM traces WHERE trace_id = 'api'`);
+    raw.close();
+
+    const second = (await openHistory({ directory, days: 90 }))!;
+    opened.push(second);
+    expect(
+      second
+        .traces({ from: NOW - DAY, to: NOW + 1000 })
+        .traces.map((row) => row.traceId),
+    ).toEqual(["api"]);
+  });
+
   it("keeps what was saved when the app runs again", async () => {
     const directory = mkdtempSync(join(tmpdir(), "brick-history-"));
     directories.push(directory);
@@ -342,7 +378,6 @@ describe("stored and live requests", () => {
     }),
     trace("raw", {
       agoMs: 3_000,
-      method: undefined,
       route: undefined,
       name: "websocket",
       message: "Wrong Password",

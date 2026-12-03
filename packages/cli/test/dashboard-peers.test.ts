@@ -224,6 +224,39 @@ describe("copying a peer's history", () => {
     expect(main.peerCursor("india")?.id).toBe("late");
   });
 
+  it("leaves out what an older peer lists but this history does not", async () => {
+    const { peerHistory, url } = await peer();
+    peerHistory.saveTrace(trace("i1", 0));
+    const main = await history("us");
+    main.copyTraces(
+      "india",
+      [
+        trace("i1", 0),
+        { ...trace("job", 1), method: undefined, route: undefined },
+        { ...trace("asset", 2), path: "/assets/app.js" },
+      ],
+      { ms: 0, id: "" },
+    );
+    expect(main.traces(window()).traces.map((row) => row.traceId)).toEqual([
+      "i1",
+    ]);
+    await sync(main, url);
+    expect(main.summary(window()).total).toBe(1);
+  });
+
+  it("says a peer that has no history route probably runs an older Brick", async () => {
+    const old = Bun.serve({
+      port: 0,
+      fetch: () => new Response("", { status: 404 }),
+    });
+    cleanup.push(() => void old.stop(true));
+    const main = await history("us");
+    const running = await sync(main, `http://127.0.0.1:${old.port}`);
+    expect(running.status()[0]!.error).toBe(
+      "Could not copy from india: It answered 404: it probably runs an older Brick without history sync.",
+    );
+  });
+
   it("says why a peer fails and since when, and catches up once it answers", async () => {
     const { peerHistory, url } = await peer();
     peerHistory.saveTrace(trace("i1", 0));

@@ -142,7 +142,10 @@ describe("startDevDashboard", () => {
             spanId: "root",
             name: "GET /api/worker",
             startMs: 1000,
-            attributes: { "http.route": "/api/worker" },
+            attributes: {
+              "http.request.method": "GET",
+              "http.route": "/api/worker",
+            },
           },
           {
             phase: "end",
