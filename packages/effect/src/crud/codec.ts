@@ -1,7 +1,8 @@
-import { Schema } from "effect";
+import { Schema, SchemaTransformation } from "effect";
 import type { Column } from "drizzle-orm";
 import type { AnySchema } from "../action";
 import { BrickError, STANDARD_ERRORS } from "../errors";
+import { NUMBER_IN_PATH } from "../json-schema";
 
 const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
@@ -180,7 +181,9 @@ export function withoutNull(schema: AnySchema): AnySchema {
 export const idSchema = (column: Column, wire: boolean): AnySchema =>
   kindOf(column) === "number"
     ? wire
-      ? Schema.FiniteFromString
+      ? Schema.String.annotate({ description: NUMBER_IN_PATH }).pipe(
+          Schema.decodeTo(Schema.Finite, SchemaTransformation.numberFromString),
+        )
       : Schema.Finite
     : Schema.String;
 

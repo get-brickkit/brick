@@ -215,6 +215,21 @@ test("a row read with `select` or `include` answers as core does, though the con
   }
 });
 
+test("the OpenAPI document types a number id as core does, a number in the path", async () => {
+  const [classic, next] = [classicApp(), effectApp()];
+  const specs = [classic, next].map(({ app, base }) => {
+    const { paths } = (app as any).openApiDocument();
+    return paths[`${base}/{id}`] ?? paths[`${base}/:id`];
+  });
+  const idOf = (path: any) =>
+    JSON.stringify(
+      path?.get?.parameters?.find((parameter: any) => parameter.name === "id")
+        ?.schema,
+    );
+  expect(idOf(specs[0])).toBeDefined();
+  expect(idOf(specs[1])).toBe(idOf(specs[0]));
+});
+
 // A hook that throws or fails on the second item. Core prefixes only an ActionExecutionError; anything else passes through.
 const hookErrors: Record<string, () => unknown> = {
   core: () => new ActionExecutionError("FORBIDDEN", "nope", 403),

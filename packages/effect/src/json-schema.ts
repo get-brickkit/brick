@@ -3,6 +3,13 @@ import { Schema, SchemaAST } from "effect";
 type Json = Record<string, any>;
 
 /**
+ * Marks the string side of a number a path carries (`/orders/:id`). The wire
+ * holds the number as text, but a client sends a number, as core's `t.Number()`
+ * says, so the JSON Schema writes it as `number`.
+ */
+export const NUMBER_IN_PATH = "brickkit.effect.number-in-path";
+
+/**
  * Effect describes a field written `Schema.optional(X)` as `X | undefined`,
  * and its JSON codec writes `undefined` as `null`, so a JSON Schema document
  * of it says `X | null`. A Brick client never sends that and the server never
@@ -63,6 +70,7 @@ const isNonFinite = (node: Json) =>
 function plainNumbers(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(plainNumbers);
   if (!node || typeof node !== "object") return node;
+  if ((node as Json).description === NUMBER_IN_PATH) return { type: "number" };
   const entries = Object.entries(node as Json);
   const members = (node as Json).anyOf;
   if (
