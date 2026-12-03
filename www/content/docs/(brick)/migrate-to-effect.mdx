@@ -2080,7 +2080,6 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Resources and CRUD**
 
-- **A CRUD route's `:id` is typed `string` in the generated client**, where core types it as the column's `number` for an integer id. The type checker rejects a number there, so pass `String(id)`; the URL is the same. A one-key `include` is also printed `Array<("owner")>`, which is the same type as core's `Array<"owner">`.
 - **`resource.use(crud())` does not exist.** `crud` is a function of the service, and runs the plugin hooks of the resource named by its `name`.
 
 **Sockets, workflows and events**
