@@ -185,4 +185,6 @@ For a non-Vite frontend, put generation first in build and typecheck scripts:
 }
 ```
 
+For an `@brickkit/effect` app the generated types are those of the equivalent core app: `Schema.optional(X)` and `Schema.optionalKey(X)` are `field?: X`, and `null` appears only for `Schema.NullOr`. The file also holds `import type {} from "@brickkit/effect"`, which the `declare module "@brickkit/effect"` block needs to resolve.
+
 All paths use the same contract generator and atomic writer. Generated browser modules contain transport types and route metadata, without backend implementations or database imports. Generation evaluates the app entry, so keep listeners, startup jobs, and other startup side effects in a separate bootstrap. Required configuration must be available during generation.

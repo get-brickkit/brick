@@ -1,5 +1,6 @@
-import { Schema } from "effect";
+import type { Schema } from "effect";
 import type { ErrorDefinition } from "./action";
+import { toJsonSchemaDocument } from "./json-schema";
 import { fileFields } from "./file-schema";
 import {
   actionOwners,
@@ -44,7 +45,7 @@ export function generateOpenApiSpec({
   const schemas: Json = { ErrorEnvelope };
   let authorizes = false;
   const toJson = (schema: Schema.ConstraintCodec<any, any>) => {
-    const { schema: root, definitions } = Schema.toJsonSchemaDocument(schema);
+    const { schema: root, definitions } = toJsonSchemaDocument(schema);
     const keys = new Map(Object.keys(definitions).map((name) => [name, name]));
     const rewrite = (value: any): any =>
       Array.isArray(value)

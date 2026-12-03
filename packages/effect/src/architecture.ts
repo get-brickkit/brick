@@ -1,5 +1,5 @@
-import { Schema } from "effect";
 import type { AnySchema, ErrorDefinition, HttpMethod } from "./action";
+import { toJsonSchemaDocument } from "./json-schema";
 import { getActionAccess } from "./access";
 import type { ActionAccessPolicy } from "./action-meta";
 import { actionOwners, getActionRoute, type RouteIR } from "./routes";
@@ -67,7 +67,7 @@ export interface ArchitectureApplication {
 }
 
 const jsonSchema = (schema: AnySchema) => {
-  const { schema: root, definitions } = Schema.toJsonSchemaDocument(schema);
+  const { schema: root, definitions } = toJsonSchemaDocument(schema);
   return Object.keys(definitions).length
     ? { ...root, $defs: definitions }
     : root;

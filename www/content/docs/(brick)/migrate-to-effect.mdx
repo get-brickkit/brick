@@ -2075,6 +2075,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 - **Strictness is per action, not per object.** Core closes the objects whose schema sets `additionalProperties: false`, so a root can be closed with a nested object open, or the reverse. `strict: true` closes the root only and `strict: "deep"` closes every object; closing one nested object and no other is not possible. Extra keys that an open object accepts are dropped from `input`, where core passes them through to `execute`.
 - **File fields** must be top-level fields of a `Schema.Struct`, optional or not: a form has no nesting.
+- **A JSON body accepts `null` for a `Schema.optional` field.** Effect decodes a JSON body with its JSON codec, which reads `null` as `undefined`, so `{ "a": null }` passes for `Schema.optional(Schema.String)` where core answers 400. The generated client, the OpenAPI document and the MCP tool schemas say what core's say: the key may be left out, and `null` only where the schema is `Schema.NullOr`. A response never carries `null` for an optional key, because a key holding `undefined` is left out.
 
 **Resources and CRUD**
 
