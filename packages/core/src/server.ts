@@ -40,6 +40,7 @@ import {
 } from "./mcp";
 import { dashboardMcpCaller, markDashboardArrival } from "./dashboard-identity";
 import {
+  checkEndpointBodyLimit,
   createEndpointHandler,
   endpointPaths,
   type BrickApp,
@@ -560,6 +561,7 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
   };
 
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
+    checkEndpointBodyLimit(def);
     const handler = createEndpointHandler(def, services);
     const mounted = mountRoute(
       def.method,
@@ -571,6 +573,9 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
             )
         : handler,
       plugin,
+      def.maxBodyBytes === undefined
+        ? undefined
+        : { parse: bodyLimitParser(def.maxBodyBytes) },
     );
     if (mounted) served.add(def);
     endpointDefs.push(def);

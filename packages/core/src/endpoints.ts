@@ -12,6 +12,7 @@ import { pathParamNames, toOpenApiPath } from "./routes";
 import { createLogger } from "./logger";
 import { requestIds } from "./context";
 import { ActionExecutionError, ValidationError } from "./types";
+import { BODY_TOO_LARGE } from "./compiler/runtime";
 import type { BrickSocketSchema } from "./socket-types";
 import type { RawSocketStats } from "./raw-socket";
 import type { InstalledPlugin } from "./plugin-types";
@@ -51,6 +52,24 @@ export interface EndpointDefinition {
   tags?: string[];
   /** The plugin that contributed it; OpenAPI labels it `x-brick-plugin`. */
   plugin?: string;
+  /**
+   * The most bytes of request body. A request that declares more in
+   * `Content-Length`, or streams more with none, is refused with `PAYLOAD_TOO_LARGE`
+   * (413) before the handler runs, and a streamed body is abandoned once it passes
+   * the limit. Without it the body is not capped.
+   */
+  maxBodyBytes?: number;
+}
+
+/** Throws on a `maxBodyBytes` an endpoint cannot run with. */
+export function checkEndpointBodyLimit(def: EndpointDefinition): void {
+  if (
+    def.maxBodyBytes !== undefined &&
+    (!Number.isSafeInteger(def.maxBodyBytes) || def.maxBodyBytes < 1)
+  )
+    throw new Error(
+      `Endpoint '${def.method} ${def.path}': maxBodyBytes must be a positive integer.`,
+    );
 }
 
 /** Resolve the db for an endpoint: explicit service first, else first service holding one. */
@@ -104,6 +123,12 @@ export function createEndpointHandler(
     };
 
     try {
+      if (body === BODY_TOO_LARGE)
+        throw new ActionExecutionError(
+          "PAYLOAD_TOO_LARGE",
+          `Request body exceeds ${def.maxBodyBytes} bytes`,
+          413,
+        );
       return await def.handler(ctx);
     } catch (err) {
       const failure =

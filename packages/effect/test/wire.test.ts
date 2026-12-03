@@ -7,6 +7,7 @@ import {
   createMcpHandler as coreMcpHandler,
   createMcpRegistry as coreMcpRegistry,
   defineService as coreService,
+  hmacSignature as coreHmac,
   resetGlobalRegistry,
   t as coreType,
 } from "@brickkit/core";
@@ -19,6 +20,7 @@ import {
   createMcpHandler,
   createMcpRegistry,
   defineService,
+  hmacSignature,
   Sensitive,
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
@@ -2415,4 +2417,126 @@ describe("an output key set to undefined, against core", () => {
         await effectApp.cleanup();
       }
     });
+});
+
+describe("a body over its limit, against core", () => {
+  const LIMIT = 100;
+  const SECRET = "whsec-wire-secret";
+  const hex = (text: string) =>
+    new Bun.CryptoHasher("sha256", SECRET).update(text).digest("hex");
+  /** A JSON payload of exactly `bytes` bytes. */
+  const payload = (bytes: number) => {
+    const wrapper = JSON.stringify({ action: "" }).length;
+    return JSON.stringify({ action: "a".repeat(bytes - wrapper) });
+  };
+  /** The same bytes, with no Content-Length: a chunked body is counted as it arrives. */
+  const chunked = (text: string, chunk = 16) => {
+    const bytes = new TextEncoder().encode(text);
+    let offset = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= bytes.length) return controller.close();
+        controller.enqueue(bytes.slice(offset, offset + chunk));
+        offset += chunk;
+      },
+    });
+  };
+  const targets = ["/raw", "/api/hooks/signed"] as const;
+  const sizes: [string, number][] = [
+    ["under the limit", LIMIT - 1],
+    ["exactly at the limit", LIMIT],
+    ["one byte over", LIMIT + 1],
+    ["far over", LIMIT * 50],
+  ];
+
+  async function ask(path: string, size: number, streamed: boolean) {
+    resetGlobalRegistry();
+    resetEffectRegistry();
+    const text = payload(size);
+    const request = () =>
+      new Request(`http://localhost${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-signature": hex(text),
+        },
+        body: streamed ? chunked(text) : text,
+        ...(streamed && { duplex: "half" }),
+      } as RequestInit);
+    const hooks = coreService("hooks");
+    hooks.webhook({
+      name: "signed",
+      verify: coreHmac({ secret: SECRET, header: "x-signature" }),
+      input: coreType.Object({ action: coreType.String() }),
+      maxBodyBytes: LIMIT,
+      replay: false,
+      execute: () => {},
+    } as never);
+    const classicApp = coreTestApp({
+      services: [hooks],
+      endpoints: [
+        {
+          method: "POST",
+          path: "/raw",
+          maxBodyBytes: LIMIT,
+          handler: ({ body }: any) => ({ got: JSON.stringify(body).length }),
+        },
+      ],
+    });
+    const effectHooks = defineService("hooks");
+    effectHooks.webhook({
+      name: "signed",
+      verify: hmacSignature({ secret: SECRET, header: "x-signature" }),
+      input: Schema.Struct({ action: Schema.String }),
+      maxBodyBytes: LIMIT,
+      replay: false,
+      execute: () => Effect.void,
+    } as never);
+    const effectApp = effectTestApp({ services: [effectHooks] });
+    effectApp.app.endpoint({
+      method: "POST",
+      path: "/raw",
+      maxBodyBytes: LIMIT,
+      handler: ({ body }) =>
+        Effect.succeed({ got: JSON.stringify(body).length }),
+    });
+    try {
+      const results = [];
+      for (const { app } of [classicApp, effectApp]) {
+        const response = await app.handle(request());
+        const {
+          requestId: _id,
+          traceId: _trace,
+          ...rest
+        } = await response.json().catch(() => ({}) as Record<string, unknown>);
+        results.push({
+          status: response.status,
+          ids: [
+            response.headers.has("x-trace-id"),
+            response.headers.has("x-request-id"),
+          ],
+          body: rest,
+        });
+      }
+      return results as [(typeof results)[0], (typeof results)[0]];
+    } finally {
+      await classicApp.cleanup();
+      await effectApp.cleanup();
+    }
+  }
+
+  for (const path of targets)
+    for (const [name, size] of sizes)
+      for (const streamed of [false, true])
+        it(`answers ${path} the same for a body ${name}, ${streamed ? "chunked" : "with Content-Length"}`, async () => {
+          const [classic, effect] = await ask(path, size, streamed);
+          expect(effect).toEqual(classic);
+          expect(classic.status).toBe(size > LIMIT ? 413 : 200);
+          if (size > LIMIT)
+            expect(classic.body).toMatchObject({
+              code: "PAYLOAD_TOO_LARGE",
+              message: `Request body exceeds ${LIMIT} bytes`,
+              status: 413,
+            });
+        });
 });

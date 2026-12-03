@@ -47,6 +47,12 @@ import {
   type ReferenceOptions,
 } from "./docs";
 import {
+  checkBodyLimit,
+  declaresOver,
+  payloadTooLarge,
+  readCapped,
+} from "./body-limit";
+import {
   endpointPaths,
   resolveEndpointDatabase,
   type EndpointContext,
@@ -340,12 +346,21 @@ const success = (result: unknown) =>
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The body of a plugin endpoint's request: JSON, else text. Read from a copy, so the handler's `request` stays unread. */
-const readBody = (web: Request) =>
+/** The body of a plugin endpoint's request: JSON, else text, read up to `limit` bytes. Read from a copy, so the handler's `request` stays unread. */
+const readBody = (web: Request, limit: number | undefined) =>
   web.method === "GET" || web.method === "HEAD"
     ? Effect.succeed(undefined)
     : Effect.gen(function* () {
-        const text = yield* Effect.promise(() => web.clone().text());
+        let text: string;
+        if (limit === undefined)
+          text = yield* Effect.promise(() => web.clone().text());
+        else {
+          const bytes = yield* Effect.promise(() =>
+            readCapped(web.clone(), limit),
+          );
+          if (bytes === undefined) return yield* payloadTooLarge(limit);
+          text = new TextDecoder().decode(bytes);
+        }
         if (!text) return undefined;
         if (!web.headers.get("content-type")?.toLowerCase().includes("json"))
           return text;
@@ -395,18 +410,6 @@ const formObject = (form: FormData | URLSearchParams) =>
     }),
   );
 
-/** The body's bytes, or `undefined` once it passes `limit`: a chunked body has no Content-Length to check. */
-const readBounded = async (body: ReadableStream<Uint8Array>, limit: number) => {
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
-    size += chunk.byteLength;
-    if (size > limit) return undefined;
-    chunks.push(chunk);
-  }
-  return new Uint8Array(Buffer.concat(chunks));
-};
-
 /**
  * The action's input and how it arrived: the query string, a multipart form, or
  * the JSON body, with the path parameters on top.
@@ -415,17 +418,9 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
   Effect.gen(function* () {
     const { input } = action.config;
     // A body over what the action's files can fill is refused before it is read.
-    const tooLarge = () =>
-      new BrickError({
-        code: "PAYLOAD_TOO_LARGE",
-        message: `Request body exceeds ${route.bodyLimit} bytes`,
-        status: 413,
-      });
-    if (
-      route.bodyLimit !== undefined &&
-      Number(web.headers.get("content-length")) > route.bodyLimit
-    )
-      return yield* tooLarge();
+    const { bodyLimit } = route;
+    if (bodyLimit !== undefined && declaresOver(web, bodyLimit))
+      return yield* payloadTooLarge(bodyLimit);
     if (!input) return { input: undefined, wire: "json" as Wire };
     const params = Object.fromEntries(
       Object.entries(yield* HttpRouter.params).filter(
@@ -439,11 +434,11 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
       };
     // A body with no Content-Length is counted as it is read.
     const bounded =
-      route.bodyLimit !== undefined && web.body
-        ? yield* Effect.promise(() => readBounded(web.body!, route.bodyLimit!))
+      bodyLimit !== undefined && web.body
+        ? yield* Effect.promise(() => readCapped(web, bodyLimit))
         : undefined;
-    if (route.bodyLimit !== undefined && web.body && !bounded)
-      return yield* tooLarge();
+    if (bodyLimit !== undefined && web.body && !bounded)
+      return yield* payloadTooLarge(bodyLimit);
     const contentType = web.headers.get("content-type") ?? "";
     const type = contentType.toLowerCase();
     if (type.startsWith("multipart/form-data")) {
@@ -636,6 +631,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
   // Endpoints beat actions to a route, as in core: they are claimed first.
   const mountedEndpoints: EndpointDefinition[] = [];
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
+    checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
     const mounted = claim(def.method, def.path, plugin);
     endpointDefs.push(def);
     if (mounted) served.add(def);
@@ -905,7 +901,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
                 ([, value]) => value !== undefined,
               ),
             ) as Record<string, string>;
-            const body = yield* readBody(web);
+            const body = yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
               return yield* def.handler({
