@@ -2,7 +2,7 @@ import { Schema, SchemaTransformation } from "effect";
 import type { Column } from "drizzle-orm";
 import type { AnySchema } from "../action";
 import { BrickError, STANDARD_ERRORS } from "../errors";
-import { NUMBER_IN_PATH } from "../json-schema";
+import { NUMBER_IN_PATH, isJsonDeclaration } from "../json-schema";
 
 const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
@@ -95,6 +95,7 @@ export function checkJsonSchema(schema: AnySchema): void {
   const walk = (ast: any): void => {
     if (seen.has(ast)) return;
     seen.add(ast);
+    if (isJsonDeclaration(ast)) return;
     if (NOT_JSON.has(ast._tag))
       throw new Error(
         `CRUD schema '${ast._tag}' is not JSON-safe; use string date-time or decimal strings`,

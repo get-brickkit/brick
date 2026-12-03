@@ -223,3 +223,39 @@ it("does not let a schema called ErrorEnvelope replace the error envelope", () =
   ).toBeDefined();
   expect(spec.components.schemas.ErrorEnvelope.properties.code).toBeDefined();
 });
+
+it("describes Schema.Json and Schema.MutableJson as a recursive JSON value, not as anything", () => {
+  const service = defineService("things");
+  const Input = Schema.Struct({
+    data: Schema.Json,
+    mutable: Schema.optional(Schema.MutableJson),
+  });
+  service.action({
+    name: "one",
+    input: Input,
+    output: Schema.Json,
+    execute: () => Effect.succeed(null),
+  });
+  const spec = generateOpenApiSpec({ services: [service] });
+  const operation = spec.paths["/api/things/one"].post;
+  const schemas = spec.components.schemas;
+  expect(schemas.Json).toEqual({
+    anyOf: [
+      { type: "null" },
+      { type: "boolean" },
+      { type: "number" },
+      { type: "string" },
+      { type: "array", items: { $ref: "#/components/schemas/Json" } },
+      {
+        type: "object",
+        additionalProperties: { $ref: "#/components/schemas/Json" },
+      },
+    ],
+  });
+  const body = operation.requestBody.content["application/json"].schema;
+  const input = body.$ref ? schemas[body.$ref.split("/").pop()!] : body;
+  expect(input.properties.data).toEqual({ $ref: "#/components/schemas/Json" });
+  expect(input.properties.mutable).toEqual({
+    $ref: "#/components/schemas/Json",
+  });
+});

@@ -9,6 +9,31 @@ type Json = Record<string, any>;
  */
 export const NUMBER_IN_PATH = "brickkit.effect.number-in-path";
 
+const JSON_IDS = ["effect/schema/Json", "effect/schema/MutableJson"];
+
+/**
+ * What a client sends and receives for `Schema.Json` and `Schema.MutableJson`:
+ * a recursive JSON value, as core's `t.Json()` says. Effect's own JSON Schema
+ * of them is `{}`, which a client types as `unknown`. It exports as a `$ref`
+ * to a `Json` definition, in the order of `t.Json()`'s union.
+ */
+const JsonValue: Schema.Codec<unknown> = Schema.Union([
+  Schema.Null,
+  Schema.Boolean,
+  Schema.Number,
+  Schema.String,
+  Schema.Array(Schema.suspend(() => JsonValue)),
+  Schema.Record(
+    Schema.String,
+    Schema.suspend(() => JsonValue),
+  ),
+]).annotate({ identifier: "Json" });
+
+/** Whether `node` is `Schema.Json` or `Schema.MutableJson`. */
+export const isJsonDeclaration = (node: SchemaAST.AST) =>
+  SchemaAST.isDeclaration(node) &&
+  JSON_IDS.includes((node.annotations as Json | undefined)?.representation?.id);
+
 /**
  * Effect describes a field written `Schema.optional(X)` as `X | undefined`,
  * and its JSON codec writes `undefined` as `null`, so a JSON Schema document
@@ -27,6 +52,13 @@ function withoutUndefinedKeys(ast: SchemaAST.AST): SchemaAST.AST {
   const visit = (node: SchemaAST.AST): SchemaAST.AST => {
     const known = done.get(node);
     if (known) return known;
+    if (isJsonDeclaration(node)) {
+      const json = SchemaAST.isOptional(node)
+        ? Schema.optionalKey(JsonValue).ast
+        : JsonValue.ast;
+      done.set(node, json);
+      return json;
+    }
     const recur = (node as any).recur as
       | ((visit: (node: SchemaAST.AST) => SchemaAST.AST) => SchemaAST.AST)
       | undefined;
