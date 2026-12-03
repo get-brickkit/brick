@@ -532,7 +532,12 @@ class SchemaTypes {
         const parts = allOf.map((child: any) =>
           emit(child, false, currentBase),
         );
-        if (own.type !== undefined)
+        // TypeBox's `Intersect` names `type: "object"` and no keys: it adds nothing.
+        if (
+          own.properties !== undefined ||
+          own.patternProperties !== undefined ||
+          own.additionalProperties !== undefined
+        )
           parts.unshift(emit(own, false, currentBase));
         return `(${parts.join(" & ")})`;
       }

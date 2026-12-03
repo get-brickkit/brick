@@ -284,6 +284,15 @@ describe("the client types of an Effect app, against core", () => {
     );
   });
 
+  it("leave a core intersection closed", () => {
+    const { classic } = clients(
+      t.Intersect([object({ a: t.String() }), object({ b: t.Number() })]),
+      S.Struct({ a: S.String, b: S.Number }),
+    );
+    expect(classic).toContain('({ "a": string; } & { "b": number; })');
+    expect(classic).not.toContain("[key: string]");
+  });
+
   it("match for the output of a socket", () => {
     const classic = coreService("chat");
     classic.socket({
