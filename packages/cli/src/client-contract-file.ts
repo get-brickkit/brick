@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { generateClientContract } from "./client-contract";
@@ -26,8 +27,19 @@ export async function writeAppContract(
   checkContractOutput(entry, output);
   await writeFileIfChanged(
     resolve(output),
-    generateClientContract(requireBrickApp(app)),
+    generateClientContract(requireBrickApp(app), {
+      serverTypes: resolvesEffect(dirname(resolve(output))),
+    }),
   );
+}
+
+/** Whether a file in `directory` can import `@brickkit/effect`, as a package up the tree installed it. */
+function resolvesEffect(directory: string): boolean {
+  for (let dir = directory; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, "node_modules/@brickkit/effect/package.json")))
+      return true;
+    if (dirname(dir) === dir) return false;
+  }
 }
 
 /** Begins the name of the temporary file `writeFileIfChanged` renames into place; watchers skip it. */

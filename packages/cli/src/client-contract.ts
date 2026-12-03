@@ -123,12 +123,47 @@ function effectSource(
   } satisfies ContractSource;
 }
 
-/** Generate browser metadata and transport types from the app's selected services. */
-export function generateClientContract(app: BrickApp): string {
+/**
+ * Core types a TypeBox object as its declared keys, though it accepts others.
+ * An Effect payload that says the same with `StructWithRest(..., [Record(String, Unknown)])`
+ * (to keep the extra keys it receives) holds an `allOf` of an object that takes anything: drop it from
+ * the type, so `data.undeclared` does not typecheck, as in core. A typed rest stays.
+ */
+function withoutFreeRest(node: any): any {
+  if (Array.isArray(node)) return node.map(withoutFreeRest);
+  if (!node || typeof node !== "object") return node;
+  const free = (member: any) =>
+    member?.type === "object" &&
+    !member.properties &&
+    Object.keys(member.additionalProperties ?? { x: 1 }).length === 0 &&
+    Object.keys(member).every((key) =>
+      ["type", "additionalProperties"].includes(key),
+    );
+  return Object.fromEntries(
+    Object.entries(node).flatMap(([key, value]) => {
+      if (key !== "allOf") return [[key, withoutFreeRest(value)]];
+      const rest = (value as any[]).filter((member) => !free(member));
+      return rest.length ? [[key, withoutFreeRest(rest)]] : [];
+    }),
+  );
+}
+
+/**
+ * Generate browser metadata and transport types from the app's selected services.
+ *
+ * An Effect app's file also types `useService` from `@brickkit/effect`, which
+ * a file that cannot import that package (a client-only package) must leave
+ * out: `serverTypes: false` writes core's footer.
+ */
+export function generateClientContract(
+  app: BrickApp,
+  options: { serverTypes?: boolean } = {},
+): string {
   const source = isEffectApp(app) ? effectSource(app) : classicSource(app);
   const contract: Record<string, any> = Object.create(null);
   const types: Record<string, any> = Object.create(null);
-  const schemas = new SchemaTypes(isEffectApp(app));
+  const effect = isEffectApp(app);
+  const schemas = new SchemaTypes(effect);
   for (const service of source.services) {
     addServiceActions(service, contract, types, schemas);
     for (const socket of service.sockets) {
@@ -149,7 +184,7 @@ export function generateClientContract(app: BrickApp): string {
           `{ ${Object.entries(map)
             .map(
               ([key, schema]) =>
-                `${JSON.stringify(key)}: ${schemas.generate(schema)}`,
+                `${JSON.stringify(key)}: ${schemas.generate(effect ? withoutFreeRest(schema) : schema)}`,
             )
             .join("; ")} }`;
         insertAction(
@@ -178,7 +213,7 @@ declare module "@brickkit/core/client" {
   interface BrickServices extends AppContract {}
 }
 ${
-  isEffectApp(app)
+  isEffectApp(app) && options.serverTypes !== false
     ? `// An augmented module has to be in the program, even where nothing imports it.
 import type {} from "@brickkit/effect";
 

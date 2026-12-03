@@ -419,4 +419,60 @@ describe("the client types of an Effect app, against core", () => {
         .replaceAll('Array<("owner")>', 'Array<"owner">'),
     ).toBe(expected);
   });
+
+  it("match for a socket payload that keeps the extra keys it receives", () => {
+    const classic = coreService("chat");
+    classic.socket({
+      name: "live",
+      input: {},
+      output: { refetch: t.Object({ doctype: t.Optional(t.String()) }) },
+      handlers: {},
+    } as any);
+    const modern = effectService("chat");
+    const open = S.StructWithRest(S.Struct({ doctype: S.optional(S.String) }), [
+      S.Record(S.String, S.Unknown),
+    ]);
+    modern.socket({
+      name: "live",
+      input: {},
+      output: { refetch: open },
+      handlers: {},
+    } as any);
+    const actual = effectContract(
+      effectBrick({ services: [modern], requestLogging: false }),
+    );
+    expect(actual).not.toContain("[key: string]");
+    const types = (source: string) => source.split("export const contract")[0];
+    expect(types(actual)).toBe(
+      types(
+        generateClientContract(
+          coreBrick({ services: [classic], requestLogging: false }),
+        ),
+      ),
+    );
+    // Only the type is closed: the browser still checks a frame against the open schema.
+    const metadata = JSON.parse(
+      JSON.parse(actual.match(/JSON\.parse\((".*")\);/)![1]!),
+    );
+    expect(metadata.chat.live.output.refetch.allOf).toBeDefined();
+  });
+
+  it("write core's footer for a client-only file, and keep a typed rest", () => {
+    const classic = coreService("probe");
+    const modern = effectService("probe");
+    const app = (service: any, brick: any) =>
+      brick({ services: [service], requestLogging: false });
+    expect(
+      generateClientContract(app(modern, effectBrick), {
+        serverTypes: false,
+      }),
+    ).toBe(generateClientContract(app(classic, coreBrick)));
+    const { modern: typed } = clients(
+      undefined,
+      S.StructWithRest(S.Struct({ a: S.String }), [
+        S.Record(S.String, S.Number),
+      ]),
+    );
+    expect(typed).toContain('{ "a": string; } & { [key: string]: number }');
+  });
 });
