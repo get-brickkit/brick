@@ -153,12 +153,12 @@
     },
     "packages/bullmq-world": {
       "name": "@brickkit/bullmq-world",
-      "version": "0.16.0-beta.16",
+      "version": "0.16.0-beta.17",
       "bin": {
         "brickkit-bullmq-world-setup": "./bin/setup.js",
       },
       "dependencies": {
-        "@brickkit/redis-world": "0.16.0-beta.16",
+        "@brickkit/redis-world": "0.16.0-beta.17",
         "@workflow/world": "5.2.0",
         "bullmq": "^6.7.6",
         "ioredis": "^6.0.0",
@@ -172,7 +172,7 @@
     },
     "packages/cli": {
       "name": "@brickkit/cli",
-      "version": "0.16.0-beta.16",
+      "version": "0.16.0-beta.17",
       "bin": {
         "brick": "dist/bin.js",
       },
@@ -213,7 +213,7 @@
         "workflow": "5.5.0",
       },
       "peerDependencies": {
-        "@brickkit/core": "^0.16.0-beta.16",
+        "@brickkit/core": "^0.16.0-beta.17",
         "@effect/ui": "*",
         "@mdx-js/mdx": "^3.0.0",
         "@ui-sdk/web": "0.1.0-beta.20",
@@ -239,7 +239,7 @@
     },
     "packages/core": {
       "name": "@brickkit/core",
-      "version": "0.16.0-beta.16",
+      "version": "0.16.0-beta.17",
       "dependencies": {
         "@opentelemetry/api": "^1.9.0",
         "@sinclair/typebox": "^0.34.52",
@@ -274,7 +274,7 @@
     },
     "packages/crud": {
       "name": "@brickkit/crud",
-      "version": "0.16.0-beta.16",
+      "version": "0.16.0-beta.17",
       "dependencies": {
         "effect": "^4.1.7",
       },
@@ -286,14 +286,14 @@
         "typescript": "^7.0.2",
       },
       "peerDependencies": {
-        "@brickkit/core": "^0.16.0-beta.16",
+        "@brickkit/core": "^0.16.0-beta.17",
         "@sinclair/typebox": "^0.34.52",
         "drizzle-orm": "^0.45.2",
       },
     },
     "packages/effect": {
       "name": "@brickkit/effect",
-      "version": "0.16.0-beta.16",
+      "version": "0.16.0-beta.17",
       "devDependencies": {
         "@brickkit/core": "workspace:*",
         "@effect/sql-pg": "4.1.7",
@@ -317,7 +317,7 @@
     },
     "packages/redis-world": {
       "name": "@brickkit/redis-world",
-      "version": "0.16.0-beta.16",
+      "version": "0.16.0-beta.17",
       "bin": {
         "brickkit-redis-world-setup": "./bin/setup.js",
       },
