@@ -56,7 +56,9 @@ describe("settle", () => {
   });
 
   it("throws a 499 for an Effect that was only interrupted, and the defect when one comes with it", async () => {
-    const closed = await settle(Effect.interrupt).catch((error) => error);
+    const background = await settle(Effect.interrupt).catch((error) => error);
+    expect(background).not.toBeInstanceOf(ActionExecutionError);
+    const closed = await settle(Effect.interrupt, true).catch((error) => error);
     expect(closed).toBeInstanceOf(ActionExecutionError);
     expect(closed).toMatchObject({
       code: "CLIENT_CLOSED_REQUEST",
@@ -66,7 +68,7 @@ describe("settle", () => {
     const both = Effect.failCause(
       Cause.combine(Cause.interrupt(), Cause.die(defect)),
     );
-    await expect(settle(both)).rejects.toBe(defect);
+    await expect(settle(both, true)).rejects.toBe(defect);
   });
 });
 

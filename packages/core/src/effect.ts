@@ -83,11 +83,15 @@ export function withRuntime<T>(
  * The value a callback returned, with an Effect run first, on the app's
  * runtime: a value or Promise comes back as it is, so a synchronous callback
  * stays synchronous. A failed Effect throws the original error, so it is
- * mapped as a thrown one is. An Effect that was only interrupted (the client
- * left, or a shared run it waited on was cancelled) throws a 499, which is not
- * a server fault.
+ * mapped as a thrown one is. With `forRequest`, an Effect that was only
+ * interrupted (the client left, or a shared run it waited on was cancelled)
+ * throws a 499, which is not a server fault; background callers (schedules,
+ * listeners, lifecycles) get the interrupt as it is.
  */
-export function settle<T>(value: Returns<T>): T | Promise<T> {
+export function settle<T>(
+  value: Returns<T>,
+  forRequest = false,
+): T | Promise<T> {
   if (!Effect.isEffect(value)) return value as T | Promise<T>;
   const runtime = running.getStore();
   const effect = value as Effect.Effect<T, unknown, never>;
@@ -98,7 +102,7 @@ export function settle<T>(value: Returns<T>): T | Promise<T> {
   ).then((exit) => {
     if (Exit.isSuccess(exit)) return exit.value as T;
     const error = Cause.squash(exit.cause);
-    if (Cause.hasInterruptsOnly(exit.cause))
+    if (forRequest && Cause.hasInterruptsOnly(exit.cause))
       throw new ActionExecutionError(
         "CLIENT_CLOSED_REQUEST",
         "Client Closed Request",
