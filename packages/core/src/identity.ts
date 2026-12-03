@@ -28,7 +28,7 @@ export function attachIdentity(
     (identity ??= Promise.resolve()
       .then(() => {
         const { [IDENTITY]: _own, ...withoutIdentity } = ctx;
-        return settle(hook({ ...withoutIdentity, deps } as any));
+        return settle(hook({ ...withoutIdentity, deps } as any), true);
       })
       .then((value) => checked(service.name, value)));
 }

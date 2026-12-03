@@ -89,14 +89,14 @@ function withHostHooks(
             const failures: unknown[] = [];
             for (const hook of chain)
               try {
-                await settle(hook(args));
+                await settle(hook(args), true);
               } catch (error) {
                 failures.push(error);
               }
             if (failures.length) throw failures[0];
           }
         : async (args) => {
-            for (const hook of chain) await settle(hook(args));
+            for (const hook of chain) await settle(hook(args), true);
           };
   }
   return merged;
@@ -175,6 +175,7 @@ export function operations(model: CrudModel) {
           // inputs[operation] validated this value before execute.
           { operation, input, ctx } as CrudAuthorizeArgs<any>,
         ),
+        true,
       ))
     )
       deny(`${resource.name}.${operation}`, ctx.user);
@@ -336,6 +337,7 @@ export function operations(model: CrudModel) {
     for (const key of call.derived) {
       const values = await settle(
         fields[key].resolve!({ rows, ctx: call.ctx }),
+        true,
       );
       if (values.length !== rows.length)
         throw new Error(
@@ -355,6 +357,7 @@ export function operations(model: CrudModel) {
               value: jsonValue(row[key]),
               ctx: call.ctx,
             }),
+            true,
           )
         : jsonValue(row[key]);
     return result;
@@ -592,7 +595,7 @@ export function operations(model: CrudModel) {
     const scope =
       options.access === "public"
         ? undefined
-        : await settle(options.access?.scope?.({ operation, ctx }));
+        : await settle(options.access?.scope?.({ operation, ctx }), true);
     const call: Call = {
       ...begin(operation, input, scope, db),
       ctx,
