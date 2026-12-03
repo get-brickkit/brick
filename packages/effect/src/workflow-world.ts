@@ -146,6 +146,13 @@ const outcome = (text: string) =>
         } as const),
   );
 
+/**
+ * The Workflow SDK names a workflow `workflow//<module>//<name>`, and the
+ * inspector shows `?` for a name that is not in that form, so an Effect
+ * workflow is presented as one in the module `effect`.
+ */
+const machineName = (name: string) => `workflow//effect//${name}`;
+
 const stepIdOf = (name: string, attempt: number) => `${name}:${attempt}`;
 
 /** Pages `items` (already in ascending order) by an offset cursor. */
@@ -202,7 +209,7 @@ export function workflowWorld(
         runId: id,
         status: done?.status ?? "running",
         deploymentId: "effect",
-        workflowName: name,
+        workflowName: machineName(name),
         attributes: {},
         createdAt: startedAt,
         startedAt,
@@ -299,7 +306,7 @@ export function workflowWorld(
           createdAt: current.createdAt,
           eventData: {
             deploymentId: current.deploymentId,
-            workflowName: name,
+            workflowName: machineName(name),
             ...(data && { input: current.input }),
           },
         },
@@ -369,7 +376,8 @@ export function workflowWorld(
           Effect.gen(function* () {
             const all = (yield* executions).filter(
               (item) =>
-                !options.workflowName || item.name === options.workflowName,
+                !options.workflowName ||
+                machineName(item.name) === options.workflowName,
             );
             const runs = yield* Effect.forEach(all, (item) =>
               toRun(item.name, item.id, item.row, withData(options)),

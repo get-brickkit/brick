@@ -81,9 +81,19 @@ describe("workflowWorld", () => {
         pagination: { sortOrder: "asc" },
       });
       expect(listed.data.map((run) => [run.workflowName, run.status])).toEqual([
-        ["Order", "completed"],
-        ["Order", "failed"],
+        ["workflow//effect//Order", "completed"],
+        ["workflow//effect//Order", "failed"],
       ]);
+      // The inspector shows `?` for a name that is not `workflow//<module>//<name>`.
+      expect(listed.data[0]!.workflowName.split("//")).toEqual([
+        "workflow",
+        "effect",
+        "Order",
+      ]);
+      expect(
+        (await world.runs.list({ workflowName: "workflow//effect//Order" }))
+          .data,
+      ).toHaveLength(2);
       expect(await world.runs.list({ status: "failed" })).toMatchObject({
         data: [{ status: "failed" }],
       });
@@ -259,9 +269,12 @@ describe("workflowWorld", () => {
     }) as unknown as typeof Order;
     const { runtime, world } = await seeded(Ship, ["a"]);
     try {
-      const listed = (await world.runs.list({ workflowName: "orders/ship" }))
-        .data;
-      expect(listed.map((run) => run.workflowName)).toEqual(["orders/ship"]);
+      const listed = (
+        await world.runs.list({ workflowName: "workflow//effect//orders/ship" })
+      ).data;
+      expect(listed.map((run) => run.workflowName)).toEqual([
+        "workflow//effect//orders/ship",
+      ]);
       const events = await world.events.list({ runId: listed[0]!.runId });
       expect(events.data.map((event) => event.eventType)).toContain(
         "step_completed",
@@ -302,7 +315,7 @@ describe("workflowWorld", () => {
       );
       const [run] = (await world.runs.list({ status: "failed" })).data;
       expect(run).toMatchObject({
-        workflowName: "Crash",
+        workflowName: "workflow//effect//Crash",
         status: "failed",
         error: { message: "charge declined" },
       });

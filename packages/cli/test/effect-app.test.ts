@@ -777,7 +777,7 @@ describe("the workflow inspector for an Effect app", () => {
       };
       const runs = await rpc("fetchRuns");
       expect(runs.body.data.data).toMatchObject([
-        { workflowName: "Order", status: "completed" },
+        { workflowName: "workflow//effect//Order", status: "completed" },
       ]);
       const { runId } = runs.body.data.data[0];
       const run = await rpc("fetchRun", { runId });

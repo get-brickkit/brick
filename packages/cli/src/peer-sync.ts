@@ -58,6 +58,10 @@ export function startPeerSync(options: {
         redirect: "manual",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
+      if (response.status === 404)
+        throw new Error(
+          "It answered 404: it probably runs an older Brick without history sync.",
+        );
       if (!response.ok) throw new Error(`It answered ${response.status}.`);
       const { traces } = (await response.json()) as Partial<HistorySync>;
       if (!Array.isArray(traces))

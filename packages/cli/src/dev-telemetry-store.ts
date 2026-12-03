@@ -24,6 +24,7 @@ import {
   actionSpan,
   CLIENT_ERROR,
   findException,
+  isListedRequest,
   outcomeOf,
   stringAttribute,
 } from "./dashboard-query";
@@ -97,6 +98,12 @@ export class DevTelemetryStore {
     }
     for (const entry of touched) {
       const trace = summarize(entry);
+      if (!isListedRequest(trace)) {
+        // A finished background span would only crowd requests out of the cap.
+        if (entry.rootSpanId !== undefined && entry.endMs !== undefined)
+          this.#traces.delete(entry.traceId);
+        continue;
+      }
       this.#emit({ type: "trace", trace });
       // A request cut off by a restart is not a result worth keeping, and one
       // still running will be saved when it finishes.
@@ -228,7 +235,10 @@ export class DevTelemetryStore {
 
   snapshot(): DevTelemetrySnapshot {
     return {
-      traces: [...this.#traces.values()].reverse().map(summarize),
+      traces: [...this.#traces.values()]
+        .reverse()
+        .map(summarize)
+        .filter(isListedRequest),
       failures: [...this.#failures],
       reloads: [...this.#reloads],
       architecture: this.#architecture,
@@ -274,12 +284,24 @@ export class DevTelemetryStore {
     // from an incoming traceparent. Children start after it in this process.
     const parentIsLocal =
       record.parentSpanId !== undefined && entry.spans.has(record.parentSpanId);
-    if (!parentIsLocal && entry.rootSpanId === undefined) {
+    const method = stringAttribute(record.attributes, ATTR.httpMethod);
+    // The Effect tracer reports a request's child spans before the request's
+    // own, so a request that arrives later takes over from the child.
+    const takesOver =
+      entry.rootSpanId !== undefined &&
+      entry.method === undefined &&
+      method !== undefined;
+    if (!parentIsLocal && (entry.rootSpanId === undefined || takesOver)) {
       entry.rootSpanId = record.spanId;
       entry.name = record.name;
-      entry.method = stringAttribute(record.attributes, ATTR.httpMethod);
+      entry.method = method;
       entry.route = stringAttribute(record.attributes, ATTR.httpRoute);
       entry.path = stringAttribute(record.attributes, ATTR.urlPath);
+      if (takesOver) {
+        entry.status = "running";
+        entry.endMs = undefined;
+        entry.httpStatus = undefined;
+      }
     }
     if (entry.spans.size >= LIMITS.spansPerTrace) {
       entry.truncated = true;
