@@ -45,6 +45,21 @@ On a resource action the path is relative to `/api/<service>/<resource>`. Path p
 
 Only raw routes take absolute paths: `endpoints`, `app.endpoint()` and webhooks.
 
+## Raw endpoint body limit
+
+A raw endpoint reads and parses its body before its handler runs, with no cap. Set `maxBodyBytes` on a public endpoint that takes a body:
+
+```ts
+app.endpoint({
+  method: "POST",
+  path: "/sms/inbound",
+  maxBodyBytes: 64 * 1024,
+  handler: ({ body }) => ...,
+});
+```
+
+A request over it answers `413 PAYLOAD_TOO_LARGE` ("Request body exceeds 65536 bytes") with the trace headers, and the handler does not run. Brick refuses a request whose `Content-Length` is over the limit without reading its body. A chunked body declares no length, so Brick counts the bytes as they arrive and stops reading at the limit. A body of exactly `maxBodyBytes` bytes is served. The value must be a positive integer, or the endpoint is refused at startup. Without `maxBodyBytes` the body is not capped, and plugin endpoints take no limit.
+
 ## Plugin Route Scopes
 
 A plugin route's `scope` picks its owner:

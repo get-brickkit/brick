@@ -15,6 +15,7 @@ import {
   type Stage,
 } from "./action";
 import { defaultLogger, type CallContext } from "./context";
+import { checkBodyLimit, payloadTooLarge, readCapped } from "./body-limit";
 import { BrickError, normalizeFailures } from "./errors";
 import { requireStorage, storageKey } from "./storage";
 import { recordWebhook } from "./telemetry";
@@ -133,30 +134,6 @@ function fieldsOf(params: URLSearchParams): Record<string, unknown> {
   );
 }
 
-/** The body, or `undefined` once it passes `limit`. */
-async function readBody(
-  request: Request,
-  limit: number,
-): Promise<Uint8Array | undefined> {
-  if (Number(request.headers.get("content-length")) > limit) return undefined;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  if (request.body) {
-    const reader = request.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        void reader.cancel().catch(() => {});
-        return undefined;
-      }
-      chunks.push(value);
-    }
-  }
-  return new Uint8Array(Buffer.concat(chunks));
-}
-
 /** The payload of a delivery before its schema checks it, and how it arrived. */
 function payloadOf(name: string, request: Request, rawBody: Uint8Array) {
   const text = new TextDecoder().decode(rawBody);
@@ -204,11 +181,7 @@ function check(service: string, config: any, hasReplay: boolean): void {
       throw new Error(
         `${where}: ${option} is not an option of a webhook, and would be ignored. verify is the check.`,
       );
-  if (
-    !Number.isSafeInteger(config.maxBodyBytes ?? 1) ||
-    (config.maxBodyBytes ?? 1) < 1
-  )
-    throw new Error(`${where}: maxBodyBytes must be a positive integer.`);
+  checkBodyLimit(where, config.maxBodyBytes);
   const ttlMs = config.replay?.ttlMs;
   if (ttlMs !== undefined && (!Number.isSafeInteger(ttlMs) || ttlMs < 1))
     throw new Error(`${where}: replay.ttlMs must be a positive integer.`);
@@ -387,15 +360,11 @@ export function createWebhook(
     const delivery: Delivery = { outcome: "failed", eventId: undefined };
     return Effect.gen(function* () {
       const rawBody = yield* Effect.promise(() =>
-        readBody(request, maxBodyBytes),
+        readCapped(request, maxBodyBytes),
       );
       if (!rawBody) {
         delivery.outcome = "too_large";
-        return yield* refuse(
-          "PAYLOAD_TOO_LARGE",
-          `Request body exceeds ${maxBodyBytes} bytes`,
-          413,
-        );
+        return yield* payloadTooLarge(maxBodyBytes);
       }
       const verdict = yield* verified(
         {

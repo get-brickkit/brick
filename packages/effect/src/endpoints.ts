@@ -48,6 +48,13 @@ export interface EndpointDefinition<E = any, R = any> {
   tags?: string[];
   /** The plugin that contributed it; OpenAPI labels it `x-brick-plugin`. */
   plugin?: string;
+  /**
+   * The most bytes of request body. A request that declares more in
+   * `Content-Length`, or streams more with none, is refused with `PAYLOAD_TOO_LARGE`
+   * (413) before the handler runs, and a streamed body is abandoned once it passes
+   * the limit. Without it the body is not capped.
+   */
+  maxBodyBytes?: number;
 }
 
 /** The database of the service an endpoint names, or of the first that has one. */

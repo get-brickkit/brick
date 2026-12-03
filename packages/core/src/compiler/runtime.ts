@@ -127,11 +127,17 @@ export function bodyLimitParser(limit: number) {
     // A chunked body declares no length: count a copy of it as it streams, and stop at the limit.
     if (request.headers.has("content-length") || !request.body)
       return undefined;
+    const reader = request.clone().body!.getReader();
     let size = 0;
-    for await (const chunk of request.clone()
-      .body as unknown as AsyncIterable<Uint8Array>)
-      if ((size += chunk.byteLength) > limit) return BODY_TOO_LARGE;
-    return undefined;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return undefined;
+      if ((size += value.byteLength) > limit) {
+        // Not awaited: a cancelled branch of the copy settles only once the original is cancelled too.
+        void reader.cancel().catch(() => {});
+        return BODY_TOO_LARGE;
+      }
+    }
   };
 }
 

@@ -209,3 +209,102 @@ describe("app.endpoint()", () => {
     ]);
   });
 });
+
+describe("an endpoint's maxBodyBytes", () => {
+  beforeEach(() => {
+    resetGlobalRegistry();
+  });
+
+  const LIMIT = 64 * 1024;
+  const chunk = new TextEncoder().encode("a".repeat(16_384));
+
+  /** A body of `chunks` chunks that declares no length, and how many were pulled. */
+  const streamed = (chunks: number) => {
+    const state = { pulled: 0 };
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        state.pulled += 1;
+        if (state.pulled > chunks) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    return { body, state };
+  };
+
+  const serve = () => {
+    const ran: unknown[] = [];
+    const app = brick({ services: [] });
+    app.endpoint({
+      method: "POST",
+      path: "/hook",
+      maxBodyBytes: LIMIT,
+      handler: ({ body }) => {
+        ran.push(body);
+        return "ok";
+      },
+    });
+    return { app, ran };
+  };
+
+  const post = (init: RequestInit, headers: Record<string, string> = {}) =>
+    new Request("http://localhost/hook", {
+      method: "POST",
+      headers: { "content-type": "text/plain", ...headers },
+      ...init,
+    });
+
+  it("refuses a body that declares more, before the handler runs", async () => {
+    const { app, ran } = serve();
+    const response = await app.handle(
+      post(
+        { body: "a".repeat(LIMIT + 1) },
+        { "content-length": String(LIMIT + 1) },
+      ),
+    );
+    expect(response.status).toBe(413);
+    expect(await response.json()).toMatchObject({
+      code: "PAYLOAD_TOO_LARGE",
+      message: `Request body exceeds ${LIMIT} bytes`,
+      status: 413,
+    });
+    expect(response.headers.get("x-trace-id")).toBeTruthy();
+    expect(ran).toEqual([]);
+  });
+
+  it("cuts a chunked body off once it passes the limit", async () => {
+    const { app, ran } = serve();
+    const { body, state } = streamed(100);
+    const response = await app.handle(
+      post({ body, duplex: "half" } as RequestInit),
+    );
+    expect(response.status).toBe(413);
+    expect(state.pulled).toBeLessThan(10);
+    expect(ran).toEqual([]);
+  });
+
+  it("serves a body at exactly the limit", async () => {
+    const { app, ran } = serve();
+    const { body } = streamed(4);
+    const response = await app.handle(
+      post({ body, duplex: "half" } as RequestInit),
+    );
+    expect(response.status).toBe(200);
+    expect(ran).toHaveLength(1);
+    expect((ran[0] as string).length).toBe(LIMIT);
+  });
+
+  it("refuses a maxBodyBytes that is not a positive integer", () => {
+    const app = brick({ services: [] });
+    for (const maxBodyBytes of [0, -1, 1.5, Number.NaN, Infinity])
+      expect(() =>
+        app.endpoint({
+          method: "POST",
+          path: "/bad",
+          maxBodyBytes,
+          handler: () => "ok",
+        }),
+      ).toThrow(
+        "Endpoint 'POST /bad': maxBodyBytes must be a positive integer.",
+      );
+  });
+});
