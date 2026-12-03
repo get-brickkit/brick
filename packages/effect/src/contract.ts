@@ -1,11 +1,11 @@
-import { Schema } from "effect";
 import type { AnySchema, HttpMethod } from "./action";
 import { actionMeta } from "./action-meta";
+import { toJsonSchemaDocument } from "./json-schema";
 import type { RouteIR } from "./routes";
 import type { AnyService } from "./service";
 import { socketPath } from "./socket";
 
-/** A JSON Schema document, as `Schema.toJsonSchemaDocument` writes it, with its definitions under `$defs`. */
+/** A JSON Schema document, as `toJsonSchemaDocument` writes it, with its definitions under `$defs`. */
 export type JsonSchema = Record<string, unknown>;
 
 /**
@@ -52,7 +52,7 @@ const withoutOpenObjects = (node: unknown): unknown => {
 
 /** The JSON form of a schema: what the client sends and receives. */
 export function jsonSchemaOf(schema: AnySchema): JsonSchema {
-  const { schema: root, definitions } = Schema.toJsonSchemaDocument(schema);
+  const { schema: root, definitions } = toJsonSchemaDocument(schema);
   return withoutOpenObjects(
     Object.keys(definitions).length ? { ...root, $defs: definitions } : root,
   ) as JsonSchema;

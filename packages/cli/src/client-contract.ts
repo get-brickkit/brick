@@ -179,7 +179,10 @@ declare module "@brickkit/core/client" {
 }
 ${
   isEffectApp(app)
-    ? `declare module "@brickkit/effect" {
+    ? `// An augmented module has to be in the program, even where nothing imports it.
+import type {} from "@brickkit/effect";
+
+declare module "@brickkit/effect" {
   interface BrickServices extends AppContract {}
 }
 `
@@ -512,16 +515,32 @@ class SchemaTypes {
         return emit(target, false, targetBase);
       }
       if (Object.hasOwn(schema, "const")) return JSON.stringify(schema.const);
-      if (schema.enum)
-        return (
-          schema.enum
-            .map((value: unknown) => JSON.stringify(value))
-            .join(" | ") || "never"
+      if (schema.enum) {
+        const members = schema.enum.map((value: unknown) =>
+          JSON.stringify(value),
         );
+        // As a union of literals is: core's `Union` of `Literal`s is `("A" | "B")`.
+        return members.length > 1
+          ? `(${members.join(" | ")})`
+          : members[0] || "never";
+      }
       if (schema.anyOf || schema.oneOf)
         return `(${(schema.anyOf ?? schema.oneOf).map((child: any) => emit(child, false, currentBase)).join(" | ")})`;
-      if (schema.allOf)
-        return `(${schema.allOf.map((child: any) => emit(child, false, currentBase)).join(" & ")})`;
+      if (schema.allOf) {
+        // An Effect object with a rest type holds its own keys beside `allOf`.
+        const { allOf, ...own } = schema;
+        const parts = allOf.map((child: any) =>
+          emit(child, false, currentBase),
+        );
+        // TypeBox's `Intersect` names `type: "object"` and no keys: it adds nothing.
+        if (
+          own.properties !== undefined ||
+          own.patternProperties !== undefined ||
+          own.additionalProperties !== undefined
+        )
+          parts.unshift(emit(own, false, currentBase));
+        return `(${parts.join(" & ")})`;
+      }
       switch (schema.type) {
         case "string":
           return schema.format === "binary" ? "Blob" : "string";
@@ -536,10 +555,26 @@ class SchemaTypes {
         case "void":
           return "undefined";
         case "array":
+          if (schema.prefixItems)
+            return `[${[
+              ...schema.prefixItems.map((child: any) =>
+                emit(child, false, currentBase),
+              ),
+              ...(schema.items && typeof schema.items === "object"
+                ? [`...Array<${emit(schema.items, false, currentBase)}>`]
+                : []),
+            ].join(", ")}]`;
           if (Array.isArray(schema.items))
             return `[${schema.items.map((child: any) => emit(child, false, currentBase)).join(", ")}]`;
           return `Array<${emit(schema.items, false, currentBase)}>`;
         case "object": {
+          // No keys and no key rule, as `Schema.Record(Schema.String, Schema.Unknown)` is: any key.
+          if (
+            schema.properties === undefined &&
+            schema.patternProperties === undefined &&
+            schema.additionalProperties === undefined
+          )
+            return "{ [key: string]: unknown }";
           const entries = Object.entries(schema.properties ?? {});
           const properties = entries.map(
             ([key, value]) =>

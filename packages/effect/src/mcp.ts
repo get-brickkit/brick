@@ -1,5 +1,6 @@
-import { Effect, Result, Schema } from "effect";
+import { Effect, Result } from "effect";
 import type { AnySchema } from "./action";
+import { toJsonSchemaDocument } from "./json-schema";
 import type { CallContext } from "./context";
 import { BrickError, DuplicateNameError, ValidationError } from "./errors";
 import type { AnyService } from "./service";
@@ -44,7 +45,7 @@ export class UnknownToolError extends Error {
 export const WRAP_RESULT = "x-brick-wrap-result";
 
 const jsonSchema = (schema: AnySchema): Json => {
-  const { schema: root, definitions } = Schema.toJsonSchemaDocument(schema);
+  const { schema: root, definitions } = toJsonSchemaDocument(schema);
   // An identified schema comes back as a bare `$ref`; MCP wants the object itself at the root.
   const ref = (root as Json).$ref;
   const base =
