@@ -8,6 +8,7 @@ import {
   ManagedRuntime,
   type Layer,
 } from "effect";
+import { ActionExecutionError } from "./types";
 
 /**
  * Declare the services your app's `layer` provides, so a callback may return
@@ -82,7 +83,9 @@ export function withRuntime<T>(
  * The value a callback returned, with an Effect run first, on the app's
  * runtime: a value or Promise comes back as it is, so a synchronous callback
  * stays synchronous. A failed Effect throws the original error, so it is
- * mapped as a thrown one is.
+ * mapped as a thrown one is. An Effect that was only interrupted (the client
+ * left, or a shared run it waited on was cancelled) throws a 499, which is not
+ * a server fault.
  */
 export function settle<T>(value: Returns<T>): T | Promise<T> {
   if (!Effect.isEffect(value)) return value as T | Promise<T>;
@@ -94,7 +97,16 @@ export function settle<T>(value: Returns<T>): T | Promise<T> {
       : Effect.runPromiseExit(effect)
   ).then((exit) => {
     if (Exit.isSuccess(exit)) return exit.value as T;
-    throw Cause.squash(exit.cause);
+    const error = Cause.squash(exit.cause);
+    if (Cause.hasInterruptsOnly(exit.cause))
+      throw new ActionExecutionError(
+        "CLIENT_CLOSED_REQUEST",
+        "Client Closed Request",
+        499,
+        undefined,
+        { cause: error },
+      );
+    throw error;
   });
 }
 

@@ -13,6 +13,13 @@ export const STANDARD_ERRORS = {
 
 export type StandardErrorCode = keyof typeof STANDARD_ERRORS;
 
+/** What a request answers when its work was interrupted and nothing failed: nginx's 499. Not a server fault, so it is not logged as one or counted as a 5xx. */
+const CLIENT_CLOSED_REQUEST = {
+  code: "CLIENT_CLOSED_REQUEST",
+  status: 499,
+  message: "Client Closed Request",
+} as const;
+
 /** A declared failure of an action: a `code`, an HTTP `status`, and optional `details`. */
 export class BrickError extends Data.TaggedError("BrickError")<{
   readonly code: string;
@@ -291,8 +298,9 @@ export const normalizeFailures =
 
 /**
  * The JSON body of a failed HTTP call. Declared failures and validation errors
- * keep their code, status and details; anything else is logged and answered as a
- * generic `INTERNAL_SERVER_ERROR` (500), so internals are never exposed.
+ * keep their code, status and details; a cause of interrupts alone is answered
+ * as `CLIENT_CLOSED_REQUEST` (499) and not logged; anything else is logged and
+ * answered as a generic `INTERNAL_SERVER_ERROR` (500), so internals are never exposed.
  */
 export function toErrorResponse(
   cause: Cause.Cause<unknown>,
@@ -300,6 +308,11 @@ export function toErrorResponse(
 ): ErrorEnvelope {
   const known = failureOfCause(cause);
   if (known) logServerFailure(known, cause, context);
-  const failure = known ?? toFailure(cause, context);
+  // A cause of interrupts alone: the client left, or a shared run it waited on was interrupted. Nobody is left to read the answer.
+  const failure =
+    known ??
+    (Cause.hasInterruptsOnly(cause)
+      ? new BrickError(CLIENT_CLOSED_REQUEST)
+      : toFailure(cause, context));
   return { ...toWireError(failure), requestId: context.requestId ?? "" };
 }

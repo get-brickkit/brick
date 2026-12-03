@@ -79,6 +79,7 @@ describe("outcomeOf", () => {
     expect(outcomeOf({ status: "ok", httpStatus: 200 })).toBe("ok");
     expect(outcomeOf({ status: "ok", httpStatus: undefined })).toBe("ok");
     expect(outcomeOf({ status: "ok", httpStatus: 404 })).toBe("client");
+    expect(outcomeOf({ status: "ok", httpStatus: 499 })).toBe("client");
     expect(outcomeOf({ status: "ok", httpStatus: 503 })).toBe("server");
     expect(outcomeOf({ status: "error", httpStatus: 404 })).toBe("server");
     expect(outcomeOf({ status: "running", httpStatus: undefined })).toBe("ok");

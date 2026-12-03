@@ -84,6 +84,8 @@ The standard error helpers injected into `execute({ error })` and CRUD hooks thr
 
 A [provider webhook](/docs/webhooks) also answers `PAYLOAD_TOO_LARGE` (413) for a body over `maxBodyBytes`, as does a [raw endpoint](/docs/routes#raw-endpoint-body-limit) that sets it, `UNAUTHORIZED` (401) with a fixed message for a delivery its verifier refuses, `CONFLICT` (409) while another delivery of the event is being handled, and `SERVICE_UNAVAILABLE` (503) when its storage cannot be reached.
 
+A call whose Effect was only interrupted, because the client left or a run it shared with another request was cancelled, answers `CLIENT_CLOSED_REQUEST` (499). It is not logged as an unexpected error, `onError` does not see it, and the dashboard lists it as a client error. An interrupt that comes with a failure or a defect is still reported as `INTERNAL_SERVER_ERROR` (500).
+
 ## Authorization Status Codes
 
 An action's `authorize` and a CRUD resource's `access` deny a call the same way: `UNAUTHORIZED` (401) when the request has no user, `FORBIDDEN` (403) when it has one.

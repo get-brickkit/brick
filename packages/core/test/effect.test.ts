@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import {
   ActionExecutionError,
@@ -54,6 +54,20 @@ describe("settle", () => {
     const defect = new Error("boom");
     await expect(settle(Effect.die(defect))).rejects.toBe(defect);
   });
+
+  it("throws a 499 for an Effect that was only interrupted, and the defect when one comes with it", async () => {
+    const closed = await settle(Effect.interrupt).catch((error) => error);
+    expect(closed).toBeInstanceOf(ActionExecutionError);
+    expect(closed).toMatchObject({
+      code: "CLIENT_CLOSED_REQUEST",
+      status: 499,
+    });
+    const defect = new Error("boom");
+    const both = Effect.failCause(
+      Cause.combine(Cause.interrupt(), Cause.die(defect)),
+    );
+    await expect(settle(both)).rejects.toBe(defect);
+  });
 });
 
 describe("an action's execute returning an Effect", () => {
@@ -90,6 +104,20 @@ describe("an action's execute returning an Effect", () => {
     );
     expect((await post("bad")).status).toBe(500);
     await expect(action.run()).rejects.toMatchObject({ status: 500 });
+    spy.mockRestore();
+  });
+
+  it("answers 499 without an error log when the Effect was only interrupted", async () => {
+    const spy = log();
+    const { post } = serve((service) =>
+      service.action({ name: "left", execute: () => Effect.interrupt }),
+    );
+    const response = await post("left");
+    expect(response.status).toBe(499);
+    expect(await response.json()).toMatchObject({
+      code: "CLIENT_CLOSED_REQUEST",
+    });
+    expect(spy).not.toHaveBeenCalled();
     spy.mockRestore();
   });
 
