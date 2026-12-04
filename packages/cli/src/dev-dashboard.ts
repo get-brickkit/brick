@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import {
   createServer,
   type IncomingMessage,
@@ -7,6 +8,8 @@ import {
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlib, gzip } from "node:zlib";
 import { ConfigError } from "./config";
 import type { DevDocs } from "./dev-docs";
 import type { DevHistory } from "./dev-history";
@@ -302,7 +305,7 @@ export function startDevDashboard(
           "cache-control": "no-store",
         },
       ),
-    assets(_request, response, url) {
+    assets(request, response, url) {
       const name = url.pathname.slice(ROUTES.assets.path.length + 1);
       // The project's own files, kept in memory beside the dashboard's.
       const own = name === ASSETS.theme ? theme : extension?.asset(name);
@@ -311,7 +314,7 @@ export function startDevDashboard(
           "content-type": assetType(name),
           "cache-control": "no-store",
         });
-      else serveAsset(response, name);
+      else serveAsset(request, response, name);
     },
     app,
     state: (_request, response) => json(response, snapshot()),
@@ -852,7 +855,60 @@ const ASSET_TYPES: Record<string, string> = {
 const assetType = (name: string): string =>
   ASSET_TYPES[extname(name)] ?? "application/octet-stream";
 
-function serveAsset(response: ServerResponse, name: string): void {
+/** A dashboard file as served: its ETag and its body, plain and compressed. */
+interface ServedAsset {
+  etag: string;
+  plain: Uint8Array;
+  br?: Uint8Array;
+  gzip?: Uint8Array;
+}
+
+const brotli = promisify(brotliCompress);
+const gzipped = promisify(gzip);
+// Only text compresses; fonts are already compressed.
+const COMPRESSIBLE = new Set([".js", ".css"]);
+// Chunks carry their content hash in the name (dashboard/vite.config.ts), so a
+// browser keeps them; entries, styles and fonts keep fixed names and revalidate.
+const HASHED_CHUNK = /\.chunk\.js$/;
+// Each file read and compressed once, again only when it changes on disk.
+const servedAssets = new Map<
+  string,
+  { version: string; loaded: Promise<ServedAsset> }
+>();
+
+async function loadAsset(file: string): Promise<ServedAsset> {
+  const info = await stat(file);
+  const version = `${info.size}:${info.mtimeMs}`;
+  const cached = servedAssets.get(file);
+  if (cached?.version === version) return cached.loaded;
+  const loaded = (async () => {
+    const plain = new Uint8Array(await readFile(file));
+    const etag = `"${createHash("sha1").update(plain).digest("base64url")}"`;
+    if (!COMPRESSIBLE.has(extname(file))) return { etag, plain };
+    const [br, gz] = await Promise.all([
+      brotli(plain, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9 } }),
+      gzipped(plain),
+    ]);
+    return { etag, plain, br: new Uint8Array(br), gzip: new Uint8Array(gz) };
+  })();
+  loaded.catch(() => servedAssets.delete(file));
+  servedAssets.set(file, { version, loaded });
+  return loaded;
+}
+
+/** The encoding to send, from the request's Accept-Encoding. */
+function encodingFor(request: IncomingMessage, asset: ServedAsset) {
+  const accepted = String(request.headers["accept-encoding"] ?? "");
+  if (asset.br && /\bbr\b/.test(accepted)) return "br" as const;
+  if (asset.gzip && /\bgzip\b/.test(accepted)) return "gzip" as const;
+  return undefined;
+}
+
+function serveAsset(
+  request: IncomingMessage,
+  response: ServerResponse,
+  name: string,
+): void {
   // Plain file names only: no separators, so a request cannot leave the folder.
   if (!/^[\w.-]+$/.test(name) || name.startsWith(".")) {
     send(response, 404, "Not found");
@@ -867,12 +923,27 @@ function serveAsset(response: ServerResponse, name: string): void {
     );
     return;
   }
-  readFile(join(directory, name)).then(
-    (body) =>
-      send(response, 200, body, {
+  loadAsset(join(directory, name)).then(
+    (asset) => {
+      const headers: Record<string, string> = {
+        "cache-control": HASHED_CHUNK.test(name)
+          ? "max-age=31536000, immutable"
+          : "no-cache",
+        etag: asset.etag,
+        vary: "accept-encoding",
+      };
+      if (request.headers["if-none-match"] === asset.etag) {
+        response.writeHead(304, headers);
+        response.end();
+        return;
+      }
+      const encoding = encodingFor(request, asset);
+      if (encoding) headers["content-encoding"] = encoding;
+      send(response, 200, encoding ? asset[encoding]! : asset.plain, {
+        ...headers,
         "content-type": assetType(name),
-        "cache-control": "no-store",
-      }),
+      });
+    },
     () => send(response, 404, "Not found"),
   );
 }

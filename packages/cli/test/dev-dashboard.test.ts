@@ -375,6 +375,38 @@ describe("startDevDashboard", () => {
     }
   });
 
+  it("lets the browser keep hashed chunks and revalidate the rest, compressed", async () => {
+    const { dashboard, base } = await setup();
+    try {
+      const entry = await fetch(`${base}/assets/app.js`, {
+        headers: { "accept-encoding": "br" },
+      });
+      expect(entry.headers.get("cache-control")).toBe("no-cache");
+      expect(entry.headers.get("content-encoding")).toBe("br");
+      const source = await entry.text();
+      const etag = entry.headers.get("etag")!;
+      expect(etag).toBeTruthy();
+
+      const again = await fetch(`${base}/assets/app.js`, {
+        headers: { "if-none-match": etag },
+      });
+      expect(again.status).toBe(304);
+
+      const chunk = source.match(/"\.\/([\w.-]+\.chunk\.js)"/)?.[1];
+      expect(chunk).toBeDefined();
+      const hashed = await fetch(`${base}/assets/${chunk}`, {
+        headers: { "accept-encoding": "gzip" },
+      });
+      expect(hashed.status).toBe(200);
+      expect(hashed.headers.get("cache-control")).toBe(
+        "max-age=31536000, immutable",
+      );
+      expect(hashed.headers.get("content-encoding")).toBe("gzip");
+    } finally {
+      dashboard.stop();
+    }
+  });
+
   it("serves the app's OpenAPI documents to the APIs view", async () => {
     const { store, dashboard, base } = await setup();
     try {
