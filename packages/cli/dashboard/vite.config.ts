@@ -9,7 +9,9 @@ const here = fileURLToPath(new URL(".", import.meta.url));
 // Builds the dashboard into ../dashboard-dist with stable file names, which the
 // CLI serves at /assets/. Fonts and other assets keep their own names. The API
 // reference and the docs are separate chunks loaded on first use; the CLI
-// serves plain file names only, so chunks are not put in a folder.
+// serves plain file names only, so chunks are not put in a folder. A chunk's
+// name carries its hash and ends in `.chunk.js`, which tells the CLI browsers
+// may keep it for good (`serveAsset` in src/dev-dashboard.ts).
 //
 // Besides the app and `kit.js` (what `@brickkit/cli/dashboard` is), every
 // public module of effect, @effect/ui and @effect/ui-kit is an entry of its
@@ -47,7 +49,7 @@ export default defineConfig({
       preserveEntrySignatures: "exports-only",
       output: {
         entryFileNames: "[name].js",
-        chunkFileNames: "[name]-[hash].js",
+        chunkFileNames: "[name]-[hash].chunk.js",
         assetFileNames: (asset) =>
           asset.names.includes("main.css") ? ASSETS.appCss : "[name][extname]",
       },
