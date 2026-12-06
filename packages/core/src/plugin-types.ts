@@ -1,4 +1,4 @@
-import type { HttpMethod } from "./http";
+import type { HttpMethod } from "./client/http";
 import type { NotEffect, Returns } from "./effect";
 import type { TSchema } from "@sinclair/typebox";
 import type { PluginInstance } from "./define-plugin";

@@ -16,11 +16,8 @@ import {
   BrickSocketError,
   type BrickClientSocket,
 } from "../src/client";
-import { TypeCompiler } from "@sinclair/typebox/compiler";
-import {
-  restoreSocketSchema,
-  serializeSocketSchema,
-} from "../src/socket-schema";
+import { socketChecker } from "../src/client/socket-check";
+import { serializeSocketSchema } from "../src/socket-schema";
 import { openSocket as open, track, waitFor } from "./helpers";
 import { chatContract, replayScenario } from "./socket-replay";
 
@@ -415,12 +412,11 @@ it("accepts t.Json() and keeps it checkable across the contract", () => {
     output: { data: schema },
     handlers: {},
   });
-  const restored = restoreSocketSchema(
+  const check = socketChecker(
     JSON.parse(JSON.stringify(serializeSocketSchema(schema))),
   );
-  const check = TypeCompiler.Compile(restored);
-  expect(check.Check({ data: { a: [1, "b", null, { c: true }] } })).toBe(true);
-  expect(check.Check({ data: { a: undefined } })).toBe(false);
+  expect(check({ data: { a: [1, "b", null, { c: true }] } })).toBe(true);
+  expect(check({ data: { a: undefined } })).toBe(false);
   expect(() => serializeSocketSchema(t.Unsafe({}), "output.x")).toThrow(
     'got kind "Unsafe" at output.x',
   );

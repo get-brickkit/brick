@@ -13,6 +13,9 @@
     "paths": {
       "@brickkit/crud": ["./packages/crud/src"],
       "@brickkit/core": ["./packages/core/src"],
+      "@brickkit/core/tanstack-query": [
+        "./packages/core/src/client/tanstack-query.ts"
+      ],
       "@brickkit/core/*": ["./packages/core/src/*"],
       "@brickkit/effect": ["./packages/effect/src"],
       "@brickkit/cli": ["./packages/cli/src"],

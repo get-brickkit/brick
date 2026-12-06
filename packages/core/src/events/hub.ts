@@ -1,5 +1,5 @@
 import { traceScheduleRun } from "../telemetry";
-import { GLOBAL_SYMBOL } from "../telemetry-names";
+import { GLOBAL_SYMBOL } from "../client/telemetry-names";
 import { settle, withRuntime, type appRuntime } from "../effect";
 import { Dispatcher, type OutboxCounts } from "./dispatcher";
 import { newEventId } from "./id";

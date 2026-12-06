@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-// The browser client's own function, which core does not export.
-import { restoreSocketSchema } from "../../core/src/socket-schema";
+// The browser client's own checker, which core does not export.
+import { socketChecker } from "../../core/src/client/socket-check";
 import { createBrickClient } from "@brickkit/core/client";
 import {
   Activity,
@@ -16,8 +16,6 @@ import { Layer } from "effect";
 import { startInspector } from "../src/dev-inspector";
 import { INSPECTOR_TOKEN_HEADER } from "../src/dashboard-protocol";
 import { Effect, Schema } from "effect";
-import { Check } from "@sinclair/typebox/value";
-import { Kind } from "@sinclair/typebox";
 import { isBrickApp, isEffectApp, requireBrickApp } from "../src/app-guard";
 import { optionalDriversAtRunTime } from "../src/optional-drivers";
 import { generateClientContract } from "../src/client-contract";
@@ -299,27 +297,11 @@ describe("the client contract of an Effect app", () => {
 });
 
 describe("socket schemas from JSON Schema", () => {
-  /** What the browser does with the contract: give each node its TypeBox kind. */
-  const restore = (node: any): any => {
-    if (Array.isArray(node)) return node.map(restore);
-    if (!node || typeof node !== "object") return node;
-    const copy = Object.fromEntries(
-      Object.entries(node)
-        .filter(([key]) => key !== "__brick_kind")
-        .map(([key, value]) => [key, restore(value)]),
-    );
-    if (node.__brick_kind)
-      Object.defineProperty(copy, Kind, { value: node.__brick_kind });
-    return copy;
-  };
   const checker = (schema: Schema.Top) => {
     const { schema: root, definitions } = Schema.toJsonSchemaDocument(
       schema as never,
     );
-    const converted = restore(
-      jsonToSocketSchema({ ...root, $defs: definitions }),
-    );
-    return (value: unknown) => Check(converted, value);
+    return socketChecker(jsonToSocketSchema({ ...root, $defs: definitions }));
   };
 
   it("checks what the server sends, as the TypeBox schema of a core socket does", () => {
@@ -380,21 +362,16 @@ describe("socket schemas from JSON Schema", () => {
     ])
       expect(check(bad)).toBe(false);
 
-    // The browser restores it with core's own function, which keeps the kinds.
+    // The browser checks it with the client's own function.
     type Tree = { children: readonly Tree[] };
     const Tree: Schema.Codec<Tree, Tree> = Schema.Struct({
       children: Schema.Array(Schema.suspend(() => Tree)),
     });
-    const { schema: root, definitions } = Schema.toJsonSchemaDocument(
-      Tree as never,
+    const checkTree = checker(Tree);
+    expect(checkTree({ children: [{ children: [{ children: [] }] }] })).toBe(
+      true,
     );
-    const restored = restoreSocketSchema(
-      jsonToSocketSchema({ ...root, $defs: definitions }),
-    );
-    expect(
-      Check(restored, { children: [{ children: [{ children: [] }] }] }),
-    ).toBe(true);
-    expect(Check(restored, { children: [{ children: [{}] }] })).toBe(false);
+    expect(checkTree({ children: [{ children: [{}] }] })).toBe(false);
   });
 
   it("keeps the checks JSON Schema holds, and drops a format the browser cannot check", () => {

@@ -1,4 +1,4 @@
-import { ATTR, SPAN } from "./telemetry-names";
+import { ATTR, SPAN } from "./client/telemetry-names";
 import type { Action, ActionContext, ProxyOptions, Service } from "./types";
 import type {
   BrickClientAction,

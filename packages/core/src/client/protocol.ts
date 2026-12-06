@@ -4,7 +4,7 @@ import {
   ActionExecutionError,
   ValidationError,
   type ValidationErrorItem,
-} from "./types";
+} from "./errors";
 
 /** The codes every action, listener and socket handler can raise, with their status and default message. */
 export const STANDARD_ERRORS = {

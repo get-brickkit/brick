@@ -1,6 +1,6 @@
 import { ActionExecutionError, ValidationError, type Logger } from "./types";
 import { recordFailure } from "./telemetry";
-import type { WireError } from "./protocol";
+import type { WireError } from "./client/protocol";
 import { redactDetails, redactText } from "./sensitive";
 
 /** The JSON body of a failed HTTP call. */

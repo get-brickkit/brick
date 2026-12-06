@@ -6,7 +6,7 @@ import {
   hashKey,
 } from "@tanstack/query-core";
 import type { BrickClientAction } from "../src/client";
-import { createBrickQueryClient } from "../src/tanstack-query";
+import { createBrickQueryClient } from "../src/client/tanstack-query";
 import { waitFor } from "./helpers";
 
 function action(

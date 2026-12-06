@@ -1,4 +1,4 @@
-import { ATTR, GLOBAL_SYMBOL, SPAN } from "./telemetry-names";
+import { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
 import { format, formatWithOptions } from "node:util";
 import { trace, type Span } from "@opentelemetry/api";
 import type { Logger } from "./types";

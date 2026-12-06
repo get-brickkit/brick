@@ -5,7 +5,7 @@ import { installPlugin, segmentClaimant } from "./plugin";
 import { columnValue } from "./db/column";
 import type { ResourcePlugin } from "./plugin-types";
 import { buildErrorHelpers, defineAction } from "./action";
-import { kebabCase } from "./kebab";
+import { kebabCase } from "./client/kebab";
 import { actionMeta, type ResourceActionInfo } from "./action-meta";
 import { setActionAudit } from "./access";
 import { portOf } from "./service-port";
