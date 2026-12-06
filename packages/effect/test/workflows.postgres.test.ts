@@ -115,6 +115,7 @@ suite("workflowEngine on Postgres", () => {
     const Order = makeOrder();
     const calls: string[] = [];
     let crash = true;
+    let charging = false;
     const handler = (payload: { id: string }) =>
       Effect.gen(function* () {
         const reserved = yield* Activity.make({
@@ -129,7 +130,10 @@ suite("workflowEngine on Postgres", () => {
           name: "charge",
           success: Schema.String,
           execute: Effect.suspend(() => {
-            if (crash) return Effect.never;
+            if (crash) {
+              charging = true;
+              return Effect.never;
+            }
             calls.push("charge");
             return Effect.succeed(`charged ${payload.id}`);
           }),
@@ -143,7 +147,8 @@ suite("workflowEngine on Postgres", () => {
     // First process: the charge never answers, and the process goes away.
     const first = ManagedRuntime.make(process_(Order.toLayer(handler)));
     await first.runPromise(Order.execute({ id: "o2" }, { discard: true }));
-    await waitFor(() => calls.includes("reserve"));
+    // Charge starts only once the reserve result is written: stopping sooner can rerun reserve.
+    await waitFor(() => charging);
     await first.dispose();
     expect(calls).toEqual(["reserve"]);
 
