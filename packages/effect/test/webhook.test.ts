@@ -979,9 +979,9 @@ describe("the payload", () => {
       verify: () => Effect.succeed(true),
       replay: false,
       input: Schema.Struct({ token: Sensitive(Schema.String) }),
-      execute: ({ input, ctx }) =>
+      execute: ({ input }) =>
         Effect.gen(function* () {
-          ctx.logger.info(`got ${input.token}`);
+          yield* Effect.log(`got ${input.token}`);
           return yield* Effect.die(new Error(`failed with ${input.token}`));
         }),
     });

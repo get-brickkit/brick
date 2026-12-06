@@ -196,10 +196,10 @@ billing.action({
       [`${S}/billing/lib/report.ts`]: `import { ordersTable } from "../../orders/schema";\n\nexport const source = ordersTable;\n`,
       [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/effect";
 
-export const ok = (ctx: any) => emitEvent(ctx, "billing.charged", { id: "1" });
-export const bad = (ctx: any) => emitEvent(ctx, "billing.refunded", {});
-export const crud = (ctx: any) => emitEvent(ctx, "invoice.create", {});
-export const notCrud = (ctx: any) => emitEvent(ctx, "invoice.archive", {});
+export const ok = () => emitEvent("billing.charged", { id: "1" });
+export const bad = () => emitEvent("billing.refunded", {});
+export const crud = () => emitEvent("invoice.create", {});
+export const notCrud = () => emitEvent("invoice.archive", {});
 `,
     };
     for (const [file, source] of Object.entries(files))
@@ -567,11 +567,11 @@ hello.action({
   method: "GET",
   input: Schema.Struct({ name: Schema.String }),
   output: Schema.String,
-  execute: ({ input, ctx }) =>
-    Effect.sync(() => {
-      ctx.logger.warn("saw " + input.name);
-      return ${JSON.stringify(greeting)} + input.name;
-    }),
+  execute: ({ input }) =>
+    Effect.as(
+      Effect.logWarning("saw " + input.name),
+      ${JSON.stringify(greeting)} + input.name,
+    ),
 });
 export default brick({ services: [hello], requestLogging: false, telemetry: true });
 `;

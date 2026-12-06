@@ -143,7 +143,7 @@ deferreds and clocks. The app serves them as JSON on a loopback port of its own
 (`app.workflowRuns()`) and the dashboard passes requests to it at `/api/workflows`.
 It only reads.
 
-The Logs tab lists what actions, tools, and endpoints log with `ctx.logger`, and
+The Logs tab lists what actions, tools, and endpoints log with `Effect.log`, and
 what they print with `console.log`, `info`, `warn`, `error`, and `debug`, newest
 first. Under `brick dev` a line written while a traced request runs is a span
 event on that request, so it shows here and in the request's details, and is not
@@ -237,7 +237,7 @@ change data are offered only to a signed-in user (`authorize` returned
 copies other instances' request history into this one's every
 `peerSyncMinutes` (default 5), each row tagged with its instance; it reads each
 peer's dashboard with that peer's token, and only reads.
-Setting it turns `telemetry` on, and from then `ctx.logger` and `console`
+Setting it turns `telemetry` on, and from then `Effect.log` and `console`
 lines written during a request go to the dashboard and not to the container's
 console.
 

@@ -133,10 +133,8 @@ service.action({
   name: "echo",
   input: Schema.Struct({ text: Schema.String }),
   output: Schema.String,
-  execute: ({ input, ctx }) => Effect.sync(() => {
-    ctx.logger.info("echoing " + input.text);
-    return input.text;
-  }),
+  execute: ({ input }) =>
+    Effect.as(Effect.log("echoing " + input.text), input.text),
 });
 export default brick({ services: [service], requestLogging: false, telemetry: true });
 `,

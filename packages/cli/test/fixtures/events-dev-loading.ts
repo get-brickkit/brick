@@ -30,9 +30,7 @@ const app = brick({
 });
 
 // The commit starts the hub while this entry is still loading.
-await app.runPromise(
-  Effect.flatMap(database.Database, (db) => emitEvent({ db }, "loading", {})),
-);
+await app.runPromise(emitEvent("loading", {}));
 await Bun.sleep(10_000);
 
 export default app;

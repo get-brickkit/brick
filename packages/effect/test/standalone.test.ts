@@ -63,16 +63,14 @@ describe("defineAction", () => {
     });
   });
 
-  it("takes the service's context, identity and deps once registered, and is served", async () => {
+  it("takes the service's context and identity once registered, and is served", async () => {
     const pages = defineService("pages", {
-      deps: { prefix: "page:" },
       identity: () => Effect.succeed({ id: "alice" }),
     });
     const owned = defineAction({
       name: "owned",
       output: Schema.String,
-      execute: ({ ctx }: { ctx: any }) =>
-        Effect.succeed(`${ctx.deps.prefix}${ctx.user.id}`),
+      execute: ({ ctx }: { ctx: any }) => Effect.succeed(`page:${ctx.user.id}`),
     });
     pages.action(owned);
     pages.action(getPage);

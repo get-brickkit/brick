@@ -13,12 +13,12 @@ hello.action({
   input: Schema.Struct({ name: Schema.String }),
   output: Schema.Struct({ message: Schema.String, at: Schema.Date }),
   errors: { RUDE: { message: "No manners", status: 422 } },
-  execute: ({ input, ctx, error }) =>
+  execute: ({ input, error }) =>
     input.name === "rude"
       ? error.RUDE()
-      : Effect.sync(() => {
-          ctx.logger.info(`greeting ${input.name}`);
-          return { message: `Hello, ${input.name}`, at: new Date(0) };
+      : Effect.as(Effect.log(`greeting ${input.name}`), {
+          message: `Hello, ${input.name}`,
+          at: new Date(0),
         }),
 });
 

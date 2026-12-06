@@ -9,7 +9,7 @@ export const SPAN = {
   /** `socket <service>.<name>`: a raw socket connection, from upgrade to close. */
   socketPrefix: "socket ",
   exceptionEvent: "exception",
-  /** The span event a `ctx.logger` line becomes. */
+  /** The span event an `Effect.log` line becomes. */
   logEvent: "log",
 } as const;
 

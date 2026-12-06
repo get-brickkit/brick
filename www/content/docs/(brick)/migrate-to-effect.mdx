@@ -95,6 +95,136 @@ Two limits of TypeScript apply to a generator:
 
 `strict` is now on: an action whose input carries a key its schema does not declare answers 400 `ValidationError` (`Unexpected property`), where 0.16 dropped the key. This reaches `GET` actions too, so a query string with an extra parameter is rejected. Set `strict: false` on an action to drop extra keys as before, and keep `strict: "deep"` to reject them at every depth. Webhook actions stay non-strict, since a provider adds fields to its payload.
 
+### `emitEvent` takes no `ctx`
+
+`emitEvent(event, payload, options?)` has lost its first argument, with no shim. It reads the running call from the Effect context, so the same line works in an action, a tool, a hook, a listener, a schedule and `app.runPromise`:
+
+<Tabs items={["0.16", "0.17"]}>
+  <Tab value="0.16">
+
+```ts
+// In an action
+yield * emitEvent(ctx, orderEvents.refunded, { id: input.id });
+
+// In app.runPromise
+const db = yield * database.Database;
+yield * emitEvent({ db }, "mail.verification", { email });
+```
+
+  </Tab>
+  <Tab value="0.17">
+
+```ts
+// In an action
+yield * emitEvent(orderEvents.refunded, { id: input.id });
+
+// In app.runPromise
+yield * emitEvent("mail.verification", { email });
+```
+
+  </Tab>
+</Tabs>
+
+In a call, the event is recorded in the outbox of the service's `ctx.db`, and the call's trace id follows it to its listeners. Outside a call, in a listener, a schedule or `app.runPromise`, it is recorded in the app's only database with an `outboxTable()`. When several databases have one, the event goes to the database of the service whose name starts the event name: `orders.refunded` goes to the `orders` service's database. When no database takes the event, `emitEvent` fails as a defect. Inside `runInTransaction` or drizzle's `db.transaction`, it still joins the open transaction.
+
+### Log with `Effect.log`
+
+`ctx.logger` is gone from `ctx`, from the context of a raw endpoint's handler and from `CallContext`. The `Logger` type and `createLogger` are no longer exported. Log with `yield* Effect.log(...)`, `Effect.logWarning`, `Effect.logError` or `Effect.logDebug` from any callback:
+
+<Tabs items={["0.16", "0.17"]}>
+  <Tab value="0.16">
+
+```ts
+hooks: {
+  afterCreate: ({ row, ctx }) =>
+    Effect.sync(() => ctx.logger.info(`created ${row.id}`)),
+},
+```
+
+  </Tab>
+  <Tab value="0.17">
+
+```ts
+hooks: {
+  afterCreate: ({ row }) => Effect.log(`created ${row.id}`),
+},
+```
+
+  </Tab>
+</Tabs>
+
+`brick()` installs `brickLogger` in the app's runtime. It prints each line as `[INFO] message`, `[WARN] message` and so on, as `ctx.logger` did. While a dev dashboard collects logs, a line written in a traced call becomes a `log` event on its span instead, as a `ctx.logger` line did. Every line written in a call carries the call's `requestId` and `traceId` as log annotations, printed as an object at the end of the line.
+
+A logger that your own `layer` provides with `Logger.layer([...])` replaces `brickLogger`. To log the same way in a runtime of your own, provide `Logger.layer([brickLogger])`. In a call with sensitive fields, every line the call writes has the secrets replaced with `[REDACTED]`, whichever logger is installed. Socket logs and Brick's own logs do not change.
+
+### Layers replace `deps`
+
+`deps` and `useDeps` are gone. Services come from Layers only: define a `Context.Service`, build it in the layer you pass to `brick({ layer })`, and read it with `yield*`:
+
+<Tabs items={["0.16", "0.17"]}>
+  <Tab value="0.16">
+
+```ts title="src/services/orders.ts"
+import { defineService } from "@brickkit/effect";
+import { Schema } from "effect";
+import { createCarrier } from "../carrier";
+import { database } from "../database";
+
+export const ordersService = defineService("orders", {
+  database,
+  deps: { carrier: createCarrier() },
+});
+
+export const ship = ordersService.action({
+  name: "ship",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    return { trackingId: yield* ctx.deps.carrier.book(input.id) };
+  },
+});
+```
+
+  </Tab>
+  <Tab value="0.17">
+
+```ts title="src/services/orders.ts"
+import { defineService } from "@brickkit/effect";
+import { Schema } from "effect";
+import { Carrier } from "../carrier";
+import { database } from "../database";
+
+export const ordersService = defineService("orders", { database });
+
+export const ship = ordersService.action({
+  name: "ship",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input }) {
+    const carrier = yield* Carrier;
+    return { trackingId: yield* carrier.book(input.id) };
+  },
+});
+```
+
+```ts title="src/app.ts"
+import { brick } from "@brickkit/effect";
+import { CarrierLive } from "./carrier";
+import { ordersService } from "./services/orders";
+
+export default brick({ services: [ordersService], layer: CarrierLive });
+```
+
+  </Tab>
+</Tabs>
+
+`Carrier` and `CarrierLive` are defined in [Dependencies: the layer](#dependencies-the-layer). Rewrite each use of `deps`:
+
+- **`defineService({ deps })` and `ctx.deps`.** Make each value a `Context.Service`, and read it with `const carrier = yield* Carrier` in actions, listeners, schedules, webhooks, socket handlers, and a plugin's actions and hooks.
+- **`useDeps()` and `useDeps(service)`.** Read the service with `yield*` in the listener or schedule.
+- **A test that passed `action.execute({ input, ctx: { deps } })`.** Provide a test layer instead: `action.run(input).pipe(Effect.provide(CarrierTest))`. See [Testing](#testing).
+- **A plugin's `deps`.** The manifest's `deps`, the install option `pulse(options, { deps })`, `ctx.deps` in the plugin's actions, `deps` in its setup and lifecycle contexts, `useDeps()` in its listeners and `PluginInfo.deps` are gone. A plugin that needs a client defines its own `Context.Service`, and the app provides it in its layer.
+- **File storage.** The handle of `defineStorage({ driver: s3(...) })` has only `in(tenant)`: `files.in(tenantId).put(blob)`. It no longer takes the tenant from the caller, so it needs no `identity`. Provide the handle as a layer service, and pass it to `brick({ files: [files] })` so the app serves its `s3({ local })` signed links at `/_brick/files`. The app serves only the storages in `files`.
+- **Types.** `ServiceOptions`, `Service` and `ServiceContext` lose their `TDeps` type parameter, and `PluginManifest`, `PluginFactory` and `PluginSetupContext` lose `P`. `CallDeps`, `CallFiles` and `RawDeps` are no longer exported.
+
 ## Checklist
 
 Work through the app in this order. Each step has a before and after below.
@@ -103,9 +233,9 @@ Work through the app in this order. Each step has a before and after below.
 2. Upgrade Drizzle: tables, relations and your migration folder.
 3. Rewrite schemas from `t.*` to `Schema.*`.
 4. Replace `defineDatabase` options (`sqlite` or `postgres` instead of `engine` and `filename` or `url`). `syncSchema` and `migrateDatabase` stay, as Effects.
-5. Keep each service's `deps` for plain values, or move them into Effect services and give `brick({ layer })` the layer that builds them.
+5. Move each service's `deps` into Effect services, and give `brick({ layer })` the layer that builds them.
 6. Rewrite `context` and `identity` to return Effects. Note that `identity` now sets `ctx.user`.
-7. Rewrite each action: `async` becomes a generator function (or `Effect.gen`), `throw error.X()` becomes `return yield* error.X()`, and `await` of a query becomes `yield*`.
+7. Rewrite each action: `async` becomes a generator function (or `Effect.gen`), `throw error.X()` becomes `return yield* error.X()`, `await` of a query becomes `yield*`, and `ctx.logger.info(...)` becomes `yield* Effect.log(...)`.
 8. Replace `resource(...).use(crud(...))` with `crud(service, { name, table, ... })`. Rewrite record actions and commands with `resource.action` and `resource.command`.
 9. Rewrite listeners, schedules and event emits.
 10. Rewrite webhooks, rate limits, audit and sensitive fields.
@@ -487,13 +617,11 @@ export const ordersService = defineService("orders", {
   </Tab>
 </Tabs>
 
-The service has no `events` option any more: events move to `defineEvents`, below. `deps` stays on the service, next to a layer for what needs one (the next section). `ctx.db` is the Drizzle Effect database, `ctx.logger`, `ctx.traceId`, `ctx.requestId` and `ctx.caller` are unchanged. `ctx.services` and `ctx.metadata` do not exist.
+The service has no `events` option any more: events move to `defineEvents`, below. The service has no `deps` either: what core put there comes from the app's layer (the next section). `ctx.db` is the Drizzle Effect database, and `ctx.traceId`, `ctx.requestId` and `ctx.caller` are unchanged. `ctx.logger` is gone: log with `Effect.log` (see [Log with `Effect.log`](#log-with-effectlog)). `ctx.services` and `ctx.metadata` do not exist.
 
-### Dependencies: deps and the layer
+### Dependencies: the layer
 
-Both ways are open. A service keeps `deps` for plain values, as in core: `defineService("orders", { deps: { carrier: createCarrier() } })` and `ctx.deps.carrier`, typed from the object. Brick refuses a `deps` that is not a plain object or holds `undefined`, hands each service its own `deps` in a call to another service, and lets a unit test replace some of them with `action.execute({ input, ctx: { deps: { carrier: fake } } })`. `useDeps(service)` returns them to code that has no `ctx`. `brick({ deps })` stays removed: put each value in the service that uses it.
-
-A dependency that needs an Effect, a lifecycle or a type error of its own is an Effect service instead, and `brick({ layer })` builds all of them once, on first use, and releases them when the app stops. Every callback that returns an Effect may use them with `yield*`, and the type of the action records which services it needs.
+Core's `deps` and `useDeps` do not exist here. Each dependency is an Effect service, and `brick({ layer })` builds all of them once, on first use, and releases them when the app stops. Every callback that returns an Effect may use them with `yield*`, and the type of the action records which services it needs. A test replaces a service by providing another layer.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -527,9 +655,9 @@ export const CarrierLive = Layer.succeed(Carrier, {
   </Tab>
 </Tabs>
 
-Where classic read `ctx.deps.carrier`, an action may keep reading it, or read `const carrier = yield* Carrier`. Listeners, schedules, webhooks and socket handlers read layer services the same way. `useDeps()` with no service finds the deps of the running listener or schedule, as in core, but it is an Effect: `const { carrier } = yield* useDeps<{ carrier: Carrier }>()`. In the app's own listeners and schedules it holds the deps of all the app's services by name, and reading a name two services give different values throws. In a listener a plugin added it holds that plugin's deps. Outside a listener or schedule it is a defect. `useDeps(service)` still returns one service's deps anywhere. A resource that needs closing, such as a connection pool, goes in the layer (build it with `Effect.acquireRelease`) and is released when the app stops. A service whose Effect needs something the layer does not provide is not a compile error in `brick`: the layer type is not checked against the actions. The call fails at run time with a 500, so give every service you use a layer, and test it.
+Where classic read `ctx.deps.carrier` or `useDeps(service).carrier`, read `const carrier = yield* Carrier`. Actions, listeners, schedules, webhooks, socket handlers, and a plugin's actions and hooks read layer services the same way. A resource that needs closing, such as a connection pool, goes in the layer (build it with `Effect.acquireRelease`) and is released when the app stops. A service whose Effect needs something the layer does not provide is not a compile error in `brick`: the layer type is not checked against the actions. The call fails at run time with a 500, so give every service you use a layer, and test it.
 
-Plugins declare `deps` too. Those are a plugin's own placeholders, passed when it is installed, and its actions see them as `ctx.deps` in place of the service's.
+Plugins take no `deps`. A plugin that needs a client defines its own `Context.Service`, and the app provides it in its layer.
 
 ### Actions
 
@@ -680,7 +808,7 @@ export const refuse = Effect.fail(
 
 ### Calling another service
 
-Core's `useService(service, { from })` called another service in-process through a generated contract. Effect has the same function, and it returns Effects. Or call the action itself and pass `ctx` along. Either way the other service resolves its own `context`, `identity` and `deps` from that `ctx`, so each service keeps its own database and context, and the call runs through the target's validation, rate limit and `authorize`.
+Core's `useService(service, { from })` called another service in-process through a generated contract. Effect has the same function, and it returns Effects. Or call the action itself and pass `ctx` along. Either way the other service resolves its own `context` and `identity` from that `ctx`, so each service keeps its own database and context, and the call runs through the target's validation, rate limit and `authorize`.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -853,8 +981,7 @@ export const order = crud(ordersService, {
     totalCents: { read: true, create: true, update: true },
   },
   hooks: {
-    afterCreate: ({ row, ctx }) =>
-      Effect.sync(() => ctx.logger.info(`created ${row.id}`)),
+    afterCreate: ({ row }) => Effect.log(`created ${row.id}`),
   },
 });
 ```
@@ -945,7 +1072,7 @@ What changes:
 
 - **The catalog.** `defineService(name, { events })` takes a Schema per event, as it took a TypeBox schema, and `service.events.shipped` is the typed ref. With a catalog, the service records only the events declared in it, besides the CRUD events of its resources, and checks their payloads. `defineEvents(service, schemas)` still makes refs for events that no service owns. Listeners and `emitEvent` take both.
 - **Listeners return Effects** and may use the app's layer.
-- **`emitEvent` and `runInTransaction` are Effects.**
+- **`emitEvent` and `runInTransaction` are Effects**, and `emitEvent` takes no `ctx`: `emitEvent(event, payload)`. See [`emitEvent` takes no `ctx`](#emitevent-takes-no-ctx).
 - **A transaction of your own.** In core you pass the `tx` of a transaction you opened, `emitEvent(ctx, name, payload, { tx })`, and the event is delivered at the dispatcher's next poll, because Brick does not see your commit. In Effect there is no `tx` option: `emitEvent` inside drizzle's own `db.transaction(...)` joins it, as it joins `runInTransaction`. The dispatcher is woken after the outermost commit, so the event is delivered at once rather than at the next poll; it is never delivered before the commit, and never when the transaction rolls back.
 - **`workflow: true` listeners.** `run` can be a durable workflow on the app's `workflowEngine`. See [Workflows](#workflows).
 
@@ -1023,7 +1150,7 @@ export const refundOrder = ordersService.action({
           .update(orders)
           .set({ status: "refunded" })
           .where(eq(orders.id, input.id));
-        yield* emitEvent(ctx, orderEvents.refunded, { id: input.id });
+        yield* emitEvent(orderEvents.refunded, { id: input.id });
       }),
     ),
 });
@@ -1239,7 +1366,20 @@ export const login = auth.action({
   </Tab>
 </Tabs>
 
-Storage methods (`get`, `put`, `putIfAbsent`, `increment`, `delete`) return Effects. `defineStorage({ driver: memory() })` is for tests and development, and `redis()` for production. File storage (`defineStorage({ driver: s3(...) })`) stays a service `dep`, as in core: `defineService("crm", { deps: { files }, identity })` and `yield* ctx.deps.files.put(blob)` return Effects, scoped to the tenant that `identity` returns (`{ id, tenant }`). A service with file storage and no `identity` is refused when the app is built, and a call whose user has no `tenant` fails the file methods with a `StorageError`. Outside a call, name the tenant: `useDeps(crm).files.in(tenantId)`. `/_brick/files` serves only the local-mode storages in the deps of the app's own services and plugins.
+Storage methods (`get`, `put`, `putIfAbsent`, `increment`, `delete`) return Effects. `defineStorage({ driver: memory() })` is for tests and development, and `redis()` for production. File storage (`defineStorage({ driver: s3(...) })`) is not a service `dep` any more. Its handle has only `in(tenant)`, so every call names the tenant: `yield* files.in(tenantId).put(blob)`. Brick does not take the tenant from the caller, so a service with file storage needs no `identity`. Provide the handle as a layer service, and pass it to `brick({ files })`. The app serves signed links at `/_brick/files` only for the `s3({ local })` storages in `files`.
+
+```ts title="src/files.ts"
+import { defineStorage, s3, type FileStorage } from "@brickkit/effect";
+import { Context, Layer } from "effect";
+
+export const files = defineStorage({ driver: s3({ bucket: "uploads" }) });
+
+export class Files extends Context.Service<Files, FileStorage>()("Files") {}
+
+export const FilesLive = Layer.succeed(Files, files);
+```
+
+An action reads it as any layer service: `const stored = yield* (yield* Files).in(tenantId).put(input.file)`. The app passes both: `brick({ services, layer: FilesLive, files: [files] })`.
 
 For an app-wide storage, pass it to `brick({ storage })`, as the app file below does.
 
@@ -1496,10 +1636,8 @@ export const media = calls.rawSocket({
       socket.state.frames++;
       yield* socket.send(JSON.stringify({ event: "media", media: data.media }));
     }),
-  close: ({ socket, ctx }) =>
-    Effect.sync(() =>
-      ctx.logger.info(`call ended after ${socket.state.frames} frames`),
-    ),
+  close: ({ socket }) =>
+    Effect.log(`call ended after ${socket.state.frames} frames`),
 });
 ```
 
@@ -1590,10 +1728,11 @@ A tool marked `dashboard: true` is served to the dashboard's MCP (`/mcp` of `bri
 
 ### Plugins
 
-`definePlugin` has the same manifest (`name`, `brick`, `requires`, `options`, `secrets`, `deps`, `tables`, `events`, `dashboard`) and the same parts (`service`, `resource`, `app`). What changes:
+`definePlugin` has the same manifest (`name`, `brick`, `requires`, `options`, `secrets`, `tables`, `events`, `dashboard`), less `deps`, and the same parts (`service`, `resource`, `app`). What changes:
 
 - **`options` is a Schema, and so is the payload of each of its `events`.** The events join the host service's catalog as `<service>.<plugin>.<event>`, and the setup receives them as `events`. `secrets` (from `defineSecret`) reach the setup and the lifecycle as `secrets`, and `dashboard` names a dashboard extension module, resolved next to the file that calls `definePlugin`, and listed in `app.definition.plugins`.
-- **Setup parts must be synchronous.** Lifecycle handlers (`on("start")`) and middleware return Effects. The `app` part also has `listeners(...)`, as in core: they join the app's `events`, and `useDeps()` in them returns the plugin's deps, never the host's.
+- **Setup parts must be synchronous.** Lifecycle handlers (`on("start")`) and middleware return Effects. The `app` part also has `listeners(...)`, as in core: they join the app's `events`.
+- **No `deps`.** A plugin that needs a client defines its own `Context.Service`, reads it with `yield*` in its actions, listeners and hooks, and the app provides it in its layer. The install takes no `{ deps }`.
 - **`brick` is checked against `@brickkit/effect`'s version.**
 - **`requires: ["@brickkit/crud"]` has no meaning**, since `crud` is not a plugin. Drop it.
 - **Host hooks run through `crud`** (see [CRUD](#crud)).
@@ -1815,7 +1954,7 @@ create index if not exists brick_workflow_state_run on brick_workflow_state (run
 
 The engine fills the new columns of the rows already there on its first start (`run_id` from the key; `status` and `finished_at` of an execution from its value; no owner, so the unfinished runs are taken at once). Before this version every process replayed every unfinished run, so during a rolling deploy an old process and a new one can both run one; the app's own idempotency, such as a claim in the database, makes that safe, as before. A row an old process writes after the upgrade has no `run_id`, and the next start of the new version fills it in.
 
-**Emitting from outside a request.** In core, `emitEvent` works from any code once the app is built, because `ctx.db` leads to the app's events. In Effect the events hub is a service of the app's layer, which only code running in the app's runtime sees: a bare `Effect.runPromise(emitEvent(...))` in a library callback (an auth hook, a mail sender) dies with "the app has no events". Run it with `app.runPromise(effect)` instead, or `app.runFork(effect)` for a fiber. It works as soon as the app is built, as `app.fetch` does, and rejects after `app.stop()`. Anything the effect opens with `runInTransaction` is a transaction that `emitEvent` joins, as in an action.
+**Emitting from outside a request.** In core, `emitEvent` works from any code once the app is built, because `ctx.db` leads to the app's events. In Effect the events hub is a service of the app's layer, which only code running in the app's runtime sees: a bare `Effect.runPromise(emitEvent(...))` in a library callback (an auth hook, a mail sender) dies with "the app has no events". Run it with `app.runPromise(effect)` instead, or `app.runFork(effect)` for a fiber. It works as soon as the app is built, as `app.fetch` does, and rejects after `app.stop()`. The event is recorded in the app's only database with an `outboxTable()`, or, with several, in the database of the service whose name starts the event name. Anything the effect opens with `runInTransaction` is a transaction that `emitEvent` joins, as in an action.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -1834,17 +1973,10 @@ export const sendVerification = async (email: string) => {
 
 ```ts title="src/auth.ts"
 import { emitEvent } from "@brickkit/effect";
-import { Effect } from "effect";
 import app from "./app";
-import { database } from "./db";
 
 export const sendVerification = (email: string) =>
-  app.runPromise(
-    Effect.gen(function* () {
-      const db = yield* database.Database;
-      yield* emitEvent({ db }, "mail.verification", { email });
-    }),
-  );
+  app.runPromise(emitEvent("mail.verification", { email }));
 ```
 
   </Tab>
@@ -2000,18 +2132,18 @@ filesService.action({
 
 - **`cors`.** `true` allows the app's own origin, a string, list or predicate names the allowed origins (compared exactly, `"*"` is refused), and `{ origin, credentials }` adds `Access-Control-Allow-Credentials`. Preflights are answered before routing, and the headers are on every response, errors and plugin middleware answers included.
 - **`onResponse` and `onError`.** The same two options as core, with Effects as callbacks. `onResponse({ request, status, headers })` runs last on every response (routes, built-ins, docs, errors, preflights and middleware answers) and changes `headers`: set security headers there, in place of `onRequest` and `onAfterHandle` hooks. `onError({ error, request, response })` runs for a 5xx built from a defect or a declared 5xx failure, to report it, and may succeed with a `Response` to replace the answer (it keeps `x-trace-id` and `x-request-id`). A failure in either is logged and the response is sent as it was. Headers a plugin's `middleware` sets in `set.headers` while letting a request through now reach the response, as in core.
-- **Raw endpoints.** `brick({ endpoints })` and `app.endpoint(def)` mount a plain route. The handler gets `params`, `query`, `body`, `headers`, `request`, `set`, `db` (the database of `service`, or of the first service with one; a `database` handle passed in `brick({ endpoints })` works too), `logger`, `traceId` and `requestId`. It runs with the services of your layer. A failure becomes the same error JSON as an action's, and a failure with a 4xx `status` field becomes `HTTP_ERROR` with that status. `app.listEndpoints()` lists them, plugins' first, and OpenAPI describes them. A built-in route wins a route over an endpoint, and an endpoint wins it over an action, as in core. An endpoint on a socket's route is refused, also from `app.endpoint` after startup. `maxBodyBytes` caps the body as in core: `Content-Length` over it is refused before the body is read, a chunked body is cut off once it passes it, and either answers `PAYLOAD_TOO_LARGE` (413) with the same error JSON as core. The handler's `request` is still unread, so a handler that reads its own body (for a signature, say) sees every byte up to the limit. Without it the body is not capped, as in core. `wire.test.ts` runs both versions through a body under, at and over the limit.
+- **Raw endpoints.** `brick({ endpoints })` and `app.endpoint(def)` mount a plain route. The handler gets `params`, `query`, `body`, `headers`, `request`, `set`, `db` (the database of `service`, or of the first service with one; a `database` handle passed in `brick({ endpoints })` works too), `traceId` and `requestId`. It has no `logger`: log with `Effect.log`. It runs with the services of your layer. A failure becomes the same error JSON as an action's, and a failure with a 4xx `status` field becomes `HTTP_ERROR` with that status. `app.listEndpoints()` lists them, plugins' first, and OpenAPI describes them. A built-in route wins a route over an endpoint, and an endpoint wins it over an action, as in core. An endpoint on a socket's route is refused, also from `app.endpoint` after startup. `maxBodyBytes` caps the body as in core: `Content-Length` over it is refused before the body is read, a chunked body is cut off once it passes it, and either answers `PAYLOAD_TOO_LARGE` (413) with the same error JSON as core. The handler's `request` is still unread, so a handler that reads its own body (for a signature, say) sees every byte up to the limit. Without it the body is not capped, as in core. `wire.test.ts` runs both versions through a body under, at and over the limit.
 - **Uploads.** `UploadedFile` and `UploadedFiles` are Schemas for the multipart fields core's `t.File` and `t.Files` are. The wire is core's: `maxSize` and `accept` are checked, the body is refused with `PAYLOAD_TOO_LARGE` (413) by `Content-Length` before it is read, other form fields are read like a query string (numbers, lists), OpenAPI says `multipart/form-data` with `format: binary`, and core's typed client sends `FormData` when the input holds a `File`. A tool cannot take a file. The file fields must be top-level fields of a `Schema.Struct`.
 - **Unknown routes.** A request no route matches gets the same 404 as in core: `application/problem+json` with `{ "type": "not-found", "code": "not-found", "status": 404, "title": "Not Found" }`, and none of Brick's trace headers.
 - **OpenAPI groups.** A resource's routes (CRUD, `resource.action`, `resource.command`) sit under a `service · resource` tag and carry `x-brick-resource`, as in core.
 - **Docs pages.** `/docs` (Scalar), `/swagger` and the document move with `docsPath`, `swaggerPath` and `openApiPath`. `reference: true` adds a Scalar page at `/reference`, or `reference: { path, title, specUrl, documents }` for a page of your own and extra documents for the dashboard's APIs view. `documentation` is kept in `app.definition` for the dashboard.
 - **Logging and tracing raw routes.** `requestLoggingPlugin(options)` wraps a fetch handler of your own to log it as `brick` does (`requestLogging: { enabled, logger }` for `brick` itself), and `traceRoute(route, handler)` records a span for it.
 
-`defineAction(config)` defines an action outside a service: it runs with a bare `ctx` until `service.action(action)` gives it the service's database, context, identity and deps, and it belongs to one service. `getActionRoute(action, prefix)`, `actionOwners(action)`, `getActionAccess(action)`, `setActionAccess(action, info)`, `setActionAudit(action, "inline" | "none")` and `isWebhook(action)` read and describe actions, as in core. `setActionAudit` tells the audit log that a plugin's action records its own row in its own transaction (`"inline"`), or never writes (`"none"`); without it a call that is not a `GET` is recorded after it runs, and `audit: false` stays unrecorded either way. An action's `emits` lists the events it records, for the architecture and the dashboard. It documents, and checks nothing.
+`defineAction(config)` defines an action outside a service: it runs with a bare `ctx` until `service.action(action)` gives it the service's database, context and identity, and it belongs to one service. `getActionRoute(action, prefix)`, `actionOwners(action)`, `getActionAccess(action)`, `setActionAccess(action, info)`, `setActionAudit(action, "inline" | "none")` and `isWebhook(action)` read and describe actions, as in core. `setActionAudit` tells the audit log that a plugin's action records its own row in its own transaction (`"inline"`), or never writes (`"none"`); without it a call that is not a `GET` is recorded after it runs, and `audit: false` stays unrecorded either way. An action's `emits` lists the events it records, for the architecture and the dashboard. It documents, and checks nothing.
 
 ### Testing
 
-`createTestApp` comes from `@brickkit/effect/testing`. It takes `services`, `layer` and `prefix`, and returns `{ app, fetch, cleanup }`. `fetch` takes a path, a `URL` or a `Request`, as core's does. There is no `client` and no function form: `createTestApp(() => ...)` cleaned the registry for you, and now you call `resetGlobalRegistry()` yourself, in `beforeEach`, when tests define the same service names again. Give each test its own layer with fakes.
+`createTestApp` comes from `@brickkit/effect/testing`. It takes `services`, `layer` and `prefix`, and returns `{ app, fetch, cleanup }`. `fetch` takes a path, a `URL` or a `Request`, as core's does. There is no `client` and no function form: `createTestApp(() => ...)` cleaned the registry for you, and now you call `resetGlobalRegistry()` yourself, in `beforeEach`, when tests define the same service names again. Give each test its own layer with fakes. A layer is the only way to replace a service: `ctx` takes no `deps`.
 
 Call an action in-process with `Effect.runPromise(action.run(input).pipe(Effect.provide(layer)))`. Your tests can keep `createBrickClient` from `@brickkit/core/client` and pass it the test app's `fetch`.
 
@@ -2110,7 +2242,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 - **`brick db` needs drizzle-kit 0.31 beside drizzle-orm 1.0.** The CLI opens the database with Bun's own SQLite or SQL client and applies the migration folder itself, so it needs neither `@brickkit/core` nor drizzle-orm 0.45. It reads your tables from the `defineDatabase` schema by their shape, and it has not been run against every drizzle-orm 1.0 release candidate.
 - **`brick db` writes drizzle-kit 0.31's migration folder**, with `meta/_journal.json`, as for core. The package's own `migrateDatabase` reads drizzle 1.0's layout and refuses that folder, so a layer that migrates at startup needs a folder from drizzle-kit 1.0, and `brick db migrate` needs the CLI's.
 - **The dashboard's Workflows view is read-only.** It lists runs, filters them by status and workflow, and shows one with its payload, result or error, its activity attempts, deferreds and clocks, following it while it runs. It cannot cancel, replay or wake a run, and a run waiting on a `DurableDeferred` or `DurableClock` is shown by what has been saved, not as a wait. An attempt's start is the end of the one before it. It reads every `execution/` row of the state table on each call, which retention keeps to a few days of runs, and is slow for a table with many thousands of them.
-- **`declared-events` scans string event names only.** `emitEvent(ctx, "name", ...)` and an action's `emits` are checked against the catalog. An event passed as a reference cannot be undeclared, so it is not scanned.
+- **`declared-events` scans string event names only.** `emitEvent("name", ...)` and an action's `emits` are checked against the catalog. An event passed as a reference cannot be undeclared, so it is not scanned.
 - **A socket's output is checked in the browser by its JSON shape.** A recursive `Schema.suspend` is checked to any depth, and the constraints JSON Schema holds (lengths, patterns, ranges, `multipleOf`, item counts, `uniqueItems`, property counts) are kept. A custom `Schema.makeFilter` and a transformation have no JSON Schema form, so only the server enforces them. A `format` is dropped, since the browser has no format checkers (Effect's `uuid` and `byte` carry a `pattern`, which is kept).
 - **OpenTelemetry export covers spans.** `telemetry: { otlp }` sends spans over OTLP/HTTP as JSON. There is no protobuf, and no log or metric export.
 

@@ -361,7 +361,7 @@ describe("delivering events", () => {
     const service = defineService(`events_test_${++serial}`, { database });
     service.action({
       name: "emit",
-      execute: ({ ctx }) => emitEvent(ctx, "x", {}),
+      execute: () => emitEvent("x", {}),
     });
     const app = track(
       brick({
@@ -907,9 +907,9 @@ describe("emitEvent", () => {
     ]);
     const action = made.service.action({
       name: "refund",
-      execute: ({ ctx }) =>
+      execute: () =>
         Effect.map(
-          emitEvent(ctx, "item.refunded", { id: 7 }, { source: "tests" }),
+          emitEvent("item.refunded", { id: 7 }, { source: "tests" }),
           () => "ok",
         ),
     });
@@ -938,17 +938,17 @@ describe("emitEvent", () => {
     const orders = defineEvents("orders", {
       shipped: Schema.Struct({ id: Schema.String }),
     });
-    const { service, db, run, rows } = await setup([
+    const { service, run, rows } = await setup([
       { name: "heard", on: "orders.shipped", run: noop },
     ]);
     await expect(
-      run(emitEvent({ db }, orders.shipped, { id: 1 as unknown as string })),
+      run(emitEvent(orders.shipped, { id: 1 as unknown as string })),
     ).rejects.toThrow(
       'Event "orders.shipped" payload does not match its schema',
     );
     const fine = service.action({
       name: "fine",
-      execute: ({ ctx }) => emitEvent(ctx, orders.shipped, { id: "o1" }),
+      execute: () => emitEvent(orders.shipped, { id: "o1" }),
     });
     await run(fine.run());
     expect(await rows()).toMatchObject([
@@ -992,10 +992,10 @@ describe("emitEvent", () => {
     events.bind(runtime);
     const run = (effect: Effect.Effect<any, any, any>) =>
       runtime.runPromise(effect as Effect.Effect<any>);
-    await run(emitEvent({ db }, first.events.done, { id: 1 }));
+    await run(emitEvent(first.events.done, { id: 1 }));
     expect(await run(db.select().from(outbox))).toHaveLength(1);
     // A name its service does not declare is still refused.
-    await expect(run(emitEvent({ db }, "first.nope", {}))).rejects.toThrow(
+    await expect(run(emitEvent("first.nope", {}))).rejects.toThrow(
       'not in the event catalog of service "first"',
     );
   });
@@ -1006,7 +1006,7 @@ describe("emitEvent", () => {
     ]);
     const action = service.action({
       name: "quiet",
-      execute: ({ ctx }) => emitEvent(ctx, "item.refunded", {}),
+      execute: () => emitEvent("item.refunded", {}),
     });
     await run(action.run());
     expect(await rows()).toHaveLength(0);
@@ -1016,14 +1016,13 @@ describe("emitEvent", () => {
     const { db, hub, run, rows } = await setup([
       { name: "heard", on: "item.refunded", run: noop },
     ]);
-    const ctx = { db, traceId: "tr_tx" };
 
     await expect(
       run(
         runInTransaction(db, (tx) =>
           Effect.gen(function* () {
             yield* tx.insert(items).values({ label: "gone" });
-            yield* emitEvent(ctx, "item.refunded", { id: 1 });
+            yield* emitEvent("item.refunded", { id: 1 });
             return yield* Effect.fail(new Error("rolled back"));
           }),
         ),
@@ -1036,7 +1035,7 @@ describe("emitEvent", () => {
       runInTransaction(db, (tx) =>
         Effect.gen(function* () {
           yield* tx.insert(items).values({ label: "kept" });
-          yield* emitEvent(ctx, "item.refunded", { id: 2 });
+          yield* emitEvent("item.refunded", { id: 2 });
         }),
       ),
     );
@@ -1124,14 +1123,36 @@ describe("emitEvent", () => {
     expect(order).toEqual(["first", "first done", "second"]);
   });
 
-  it("explains a context whose database has no outbox", async () => {
-    const { run } = await setup([]);
+  it("explains when no outbox takes the event, or the app has no events", async () => {
+    const databases = [0, 1].map(() =>
+      defineDatabase({ tables: { items, outbox }, sqlite: ":memory:" }),
+    );
+    const services = databases.map((database, index) =>
+      defineService(`multi_${++serial}_${index}`, { database }),
+    );
+    const events = createEvents(
+      {
+        listeners: [defineListener({ name: "l", on: "*", run: noop })],
+        dispatch: false,
+      },
+      services,
+    );
+    const runtime = disposeAfter(
+      ManagedRuntime.make(
+        events.layer.pipe(
+          Layer.provideMerge(
+            Layer.merge(databases[0]!.layer, databases[1]!.layer),
+          ),
+        ),
+      ),
+    );
+    // Two outboxes and a name that belongs to neither service.
     await expect(
-      run(emitEvent({ db: {} }, "item.refunded", {})),
-    ).rejects.toThrow("outbox table");
+      runtime.runPromise(emitEvent("item.refunded", {})),
+    ).rejects.toThrow("no database with an outbox table takes it");
     await expect(
-      Effect.runPromise(emitEvent({}, "item.refunded", {})),
-    ).rejects.toThrow("Cannot emit");
+      Effect.runPromise(emitEvent("item.refunded", {})),
+    ).rejects.toThrow("the app has no events");
   });
 });
 

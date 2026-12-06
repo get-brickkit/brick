@@ -367,13 +367,8 @@ describe("event catalog", () => {
 
   it("emitEvent refuses to emit when the app has no events", async () => {
     const { service } = fixture();
-    const database = service.database!;
     const run = (name: any, payload: unknown) =>
-      Effect.runPromise(
-        Effect.flatMap(database.Database, (db: any) =>
-          emitEvent({ db }, name, payload),
-        ).pipe(Effect.provide(database.layer)) as Effect.Effect<void>,
-      );
+      Effect.runPromise(emitEvent(name, payload));
     // Nothing runs the events layer here, so the app has no events: say so.
     await expect(
       run(service.events.shipped, { id: "o1", trackingId: "x" }),

@@ -11,8 +11,6 @@ import {
 } from "./action";
 import { baseContext, type BaseContext, type CallContext } from "./context";
 import type { DatabaseHandle, DatabaseService } from "./db";
-import { depsOverride, ownDeps, withOverride } from "./deps";
-import { scopeFiles, type CallDeps, type RawDeps } from "./file-storage";
 import { carryClientRequest } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
 import { bindAction, isStandalone } from "./standalone";
@@ -73,12 +71,9 @@ type UserOf<TExtra, TUser> = [TUser] extends [NoIdentity]
     : null
   : NonNullable<TUser> | null;
 
-type DepsPart<D> = [keyof D] extends [never] ? {} : { deps: D };
-
-/** The `ctx` of an action: the request fields, `db` when the service has a database, `deps` when it declares some, what `context` adds, and `user`. */
-export type ServiceContext<TDb, TExtra, TUser, TDeps = {}> = BaseContext &
+/** The `ctx` of an action: the request fields, `db` when the service has a database, what `context` adds, and `user`. */
+export type ServiceContext<TDb, TExtra, TUser> = BaseContext &
   DbPart<TDb> &
-  DepsPart<CallDeps<TDeps>> &
   Omit<TExtra, "user"> & { user: UserOf<TExtra, TUser> };
 
 export interface ServiceOptions<
@@ -87,31 +82,21 @@ export interface ServiceOptions<
   RC,
   TUser,
   RI,
-  TDeps = {},
   TEvents = {},
   GC extends Yielded = never,
   GI extends Yielded = never,
 > {
   /** From `defineDatabase`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any>;
-  /**
-   * The values the service's code uses, such as clients: `{ carrier: createCarrier() }`,
-   * as a plain object. Actions read them as `ctx.deps`, typed from this object.
-   * A `defineStorage({ driver: s3() })` file storage in it is scoped to the
-   * caller's tenant (the service needs an `identity` that returns one), and is
-   * the only file storage `/_brick/files` serves for the app. They are created
-   * when the module is imported, so a dep should connect on first use.
-   */
-  readonly deps?: TDeps;
   /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `defineStorage`. */
   readonly storage?: KeyValueStorage;
   /** Adds fields, such as the request's session, to the `ctx` of every action. It sees the request and `db`. */
   readonly context?: (
-    ctx: BaseContext & DbPart<TDb> & DepsPart<RawDeps<TDeps>>,
+    ctx: BaseContext & DbPart<TDb>,
   ) => Handled<TExtra, any, RC, GC>;
   /** Who the caller is: the user, or `null`. It becomes `ctx.user`. It sees what `context` added. */
   readonly identity?: (
-    ctx: BaseContext & DbPart<TDb> & DepsPart<RawDeps<TDeps>> & TExtra,
+    ctx: BaseContext & DbPart<TDb> & TExtra,
   ) => Handled<TUser, any, RI, GI>;
   /**
    * The service's event catalog: a payload schema per event name. Each becomes
@@ -143,7 +128,6 @@ export interface Service<
   TName extends string,
   TCtx,
   TRequirement,
-  TDeps = {},
   TEvents extends Record<string, AnySchema> = any,
 > {
   readonly name: TName;
@@ -152,8 +136,6 @@ export interface Service<
   /** Whether it declared an event catalog, so it records only events from it. */
   readonly hasCatalog: boolean;
   readonly database: DatabaseHandle<any, any> | undefined;
-  /** The values the service declared as `deps`, as they were: a file storage is not yet scoped to a tenant. `useDeps(service)` returns them. */
-  readonly deps: Readonly<RawDeps<TDeps>>;
   /** Its own key-value storage, if it has one; else the app's serves it. */
   readonly storage: KeyValueStorage | undefined;
   /** Whether it has a `context` hook. */
@@ -378,28 +360,16 @@ export function defineService<
   RC = never,
   TUser = NoIdentity,
   RI = never,
-  TDeps extends object = {},
   const TEvents extends Record<string, AnySchema> = {},
   GC extends Yielded = never,
   GI extends Yielded = never,
 >(
   name: TName,
-  options: ServiceOptions<
-    TDb,
-    TExtra,
-    RC,
-    TUser,
-    RI,
-    TDeps,
-    TEvents,
-    GC,
-    GI
-  > = {},
+  options: ServiceOptions<TDb, TExtra, RC, TUser, RI, TEvents, GC, GI> = {},
 ): Service<
   TName,
-  ServiceContext<TDb, TExtra, TUser, TDeps>,
+  ServiceContext<TDb, TExtra, TUser>,
   DbRequirement<TDb> | RC | RI | Effect.Services<GC | GI>,
-  TDeps,
   TEvents
 > {
   const actions = new Map<string, AnyAction>();
@@ -414,7 +384,6 @@ export function defineService<
     options.context && handler(`${name}.context`, options.context);
   const identity =
     options.identity && handler(`${name}.identity`, options.identity);
-  const deps = ownDeps(name, options.deps);
   const touch = () => getGlobalRegistry().touch();
   let events: Readonly<Record<string, EventRef>> = defineEvents(
     name,
@@ -425,27 +394,19 @@ export function defineService<
     throw new Error(
       `Service "${name}": its database holds an audit table, but the service declares no identity, so the log would not say who. Add identity: ({ request }) => Effect.succeed(user && { id: user.id }) to defineService("${name}", { ... }).`,
     );
-  const resolveContext = (
-    call?: CallContext,
-    pluginDeps?: Readonly<Record<string, unknown>>,
-  ) =>
+  const resolveContext = (call?: CallContext) =>
     call && resolved.has(call)
       ? Effect.succeed(call)
       : Effect.gen(function* () {
           const db = database && (yield* database.Database);
-          // Always this service's own deps, never the caller's; a test may replace some.
-          const own = withOverride(pluginDeps ?? deps, depsOverride(call));
           const ctx: Record<string, any> = {
             ...baseContext(call),
             ...(database && { db }),
-            deps: own,
             user: call?.user ?? null,
           };
           carryClientRequest(ctx, call);
           if (context) Object.assign(ctx, yield* context(ctx as any));
           if (identity) ctx.user = (yield* identity(ctx as any)) ?? null;
-          // The hooks saw the deps as declared; the action sees files scoped to the caller's tenant.
-          ctx.deps = scopeFiles(own, ctx, name);
           resolved.add(ctx);
           if (auditTable) bindAuditTarget(ctx, name, auditTable);
           return ctx;
@@ -480,7 +441,6 @@ export function defineService<
   const service = {
     name,
     database,
-    deps,
     storage: options.storage,
     hasContext: context !== undefined,
     hasIdentity: identity !== undefined,
@@ -525,7 +485,7 @@ export function defineService<
       const socket: RegisteredRawSocket = defineRawSocket(
         name,
         config,
-        (request) => resolveContext({ request }, socket.deps),
+        (request) => resolveContext({ request }),
       );
       rawSockets.set(config.name, socket);
       touch();

@@ -212,7 +212,7 @@ class BrickSpan extends Tracer.NativeSpan {
     super.attribute(key, value);
   }
 
-  /** Add a `ctx.logger` line to the span, up to 100 of them. */
+  /** Add an `Effect.log` line to the span, up to 100 of them. */
   log(level: string, message: string): void {
     if (this.status._tag === "Ended") return;
     if (++this.#logs > MAX_LOGS_PER_SPAN)

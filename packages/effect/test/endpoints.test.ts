@@ -45,26 +45,17 @@ describe("app.endpoint()", () => {
     expect((await get(app, "/p/nope")).status).toBe(404);
   });
 
-  it("gives the handler the request: query, body, headers and the logger", async () => {
+  it("gives the handler the request: query, body, headers and ids", async () => {
     const app = track(brick({ services: [], requestLogging: false }));
     app.endpoint({
       method: "POST",
       path: "/echo",
-      handler: ({
-        query,
-        body,
-        headers,
-        request,
-        logger,
-        traceId,
-        requestId,
-      }) =>
+      handler: ({ query, body, headers, request, traceId, requestId }) =>
         Effect.succeed({
           query,
           body,
           tag: headers["x-tag"],
           method: request.method,
-          hasLogger: typeof logger.info === "function",
           sameIds: traceId === "tr_1" && requestId === "req_1",
         }),
     });
@@ -85,7 +76,6 @@ describe("app.endpoint()", () => {
       body: { n: 2 },
       tag: "t",
       method: "POST",
-      hasLogger: true,
       sameIds: true,
     });
     expect(response.headers.get("x-trace-id")).toBe("tr_1");

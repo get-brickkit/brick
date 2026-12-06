@@ -252,10 +252,10 @@ it("keeps a sensitive input value out of logs and the error response", async () 
       user: Schema.String,
       password: Sensitive(Schema.String),
     }),
-    execute: ({ input, ctx }) =>
+    execute: ({ input }) =>
       Effect.gen(function* () {
-        ctx.logger.info(input);
-        ctx.logger.warn(`connecting with ${input.password}`);
+        yield* Effect.log(input);
+        yield* Effect.logWarning(`connecting with ${input.password}`);
         return yield* Effect.die(
           new Error(`login failed for ${input.password}`),
         );
@@ -284,11 +284,11 @@ it("redacts a secret registered with redact() before execute logs it or fails wi
     name: "load",
     input: Schema.Struct({ password: Sensitive(Schema.String) }),
     errors: { BAD: { message: "bad", status: 400 } },
-    execute: ({ ctx, error }) =>
+    execute: ({ error }) =>
       Effect.gen(function* () {
         const key = "loaded-secret-key-9876";
         yield* redact(key);
-        ctx.logger.info(`using ${key}`);
+        yield* Effect.log(`using ${key}`);
         return yield* error.BAD(`rejected ${key}`, { key, nested: [key] });
       }),
   });
@@ -344,11 +344,11 @@ it("redacts a logged object's secret that has a newline, quotes and backslashes,
   service.action({
     name: "log",
     input: Schema.Struct({ secret: Sensitive(Schema.String) }),
-    execute: ({ input, ctx }) =>
-      Effect.sync(() => {
-        ctx.logger.info({ wrapped: input.secret });
-        ctx.logger.info(JSON.stringify(input));
-        ctx.logger.info(`value=${input.secret}!`);
+    execute: ({ input }) =>
+      Effect.gen(function* () {
+        yield* Effect.log({ wrapped: input.secret });
+        yield* Effect.log(JSON.stringify(input));
+        yield* Effect.log(`value=${input.secret}!`);
       }),
   });
   const app = track(
@@ -366,10 +366,10 @@ it("leaves booleans and short numbers in logs when redact() takes them", async (
   service.action({
     name: "log",
     input: Schema.Struct({ secret: Sensitive(Schema.String) }),
-    execute: ({ ctx }) =>
+    execute: () =>
       Effect.gen(function* () {
         yield* redact({ flag: true, small: 42, big: 123456789 });
-        ctx.logger.info({ flag: true, small: 42, big: 123456789 });
+        yield* Effect.log({ flag: true, small: 42, big: 123456789 });
       }),
   });
   const app = track(
@@ -388,10 +388,10 @@ it("keeps two concurrent requests' sets apart", async () => {
   service.action({
     name: "echo",
     input: Schema.Struct({ secret: Sensitive(Schema.String) }),
-    execute: ({ input, ctx }) =>
+    execute: ({ input }) =>
       Effect.gen(function* () {
         yield* Effect.sleep("20 millis");
-        ctx.logger.info(`seen ${input.secret}`);
+        yield* Effect.log(`seen ${input.secret}`);
       }),
   });
   const app = track(
@@ -471,9 +471,9 @@ it("follows a Sensitive field into a Schema.Class, for its output and its input"
   service.action({
     name: "login",
     input: Login,
-    execute: ({ input, ctx, error }) =>
+    execute: ({ input, error }) =>
       Effect.gen(function* () {
-        ctx.logger.info(`login with ${input.password}`);
+        yield* Effect.log(`login with ${input.password}`);
         return yield* error.INTERNAL_SERVER_ERROR(`bad ${input.password}`);
       }),
   });

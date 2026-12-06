@@ -14,12 +14,16 @@ import {
   type ValidationIssue,
 } from "./errors";
 import { actionMeta } from "./action-meta";
-import { defaultLogger, type BaseContext, type CallContext } from "./context";
+import {
+  defaultLogger,
+  inCall,
+  type BaseContext,
+  type CallContext,
+} from "./context";
 import type { DatabaseHandle } from "./db";
 import type { KeyValueStorage } from "./storage";
 import { auditStage, type AuditOptions } from "./audit";
 import { formDecoder } from "./file-schema";
-import { scopeFiles } from "./file-storage";
 import { rateLimitStage, type RateLimits } from "./rate-limit";
 import { omittingUndefined } from "./omit-undefined";
 import { sensitiveStage, type Reveal } from "./sensitive";
@@ -493,25 +497,17 @@ export function createAction(
   let built = deferred ? undefined : stagesOf(config, host, own);
   const error = errorHelpers(config.errors);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
-    Effect.flatMap(host.resolveContext(callContext), (resolved) => {
+    Effect.flatMap(host.resolveContext(callContext), (ctx) => {
       const stages = (built ??= stagesOf(config, host, own));
-      const plugin = actionMeta(action).deps?.values;
-      // A plugin's action runs with the plugin's deps, its file storages scoped to the caller's tenant.
-      const ctx = plugin
-        ? {
-            ...(resolved as object),
-            deps: scopeFiles(plugin, resolved as { user?: unknown }, host.name),
-          }
-        : resolved;
       return traceAction(
         host.name,
         config.name,
         wire !== undefined,
-        runStages(stages, { input, ctx, error, wire }),
+        inCall(ctx, runStages(stages, { input, ctx, error, wire })),
       );
     }).pipe(
       normalizeFailures({
-        logger: callContext?.logger ?? defaultLogger,
+        logger: defaultLogger,
         requestId: callContext?.requestId,
       }),
     );

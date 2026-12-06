@@ -513,12 +513,10 @@ export function operations(model: CrudModel) {
       >
     ).pipe(
       Effect.catchCause((cause) =>
-        Effect.sync(() =>
-          // The write is committed: report the failure, keep the result.
-          call.ctx.logger?.error?.(
-            `${resource.name} afterCommit hook failed`,
-            Cause.pretty(cause),
-          ),
+        // The write is committed: report the failure, keep the result.
+        Effect.logError(
+          `${resource.name} afterCommit hook failed`,
+          Cause.pretty(cause),
         ),
       ),
     ) as Effect.Effect<void, never, any>;

@@ -211,7 +211,6 @@ describe("the envelope of a call", () => {
         request,
         user: { id: "u" },
         requestId: "req_1",
-        logger: undefined as never,
       },
     );
     expect(envelope).toMatchObject({

@@ -15,7 +15,7 @@ Rules come in two kinds:
 - **File rules** need one file. They run in the editor through ESLint or oxlint, and in `brick lint`.
 - **App rules** need the whole app: which service owns which table, whether every emitted event is declared, whether a test exists. Only `brick lint` runs them. It loads the app the same way `brick gen client` does and checks the real service graph, instead of guessing from imports.
 
-The app rules `single-app-entry`, `test-colocated`, `no-cross-service-tables` and `declared-events` read the `@brickkit/effect` app: `no-cross-service-tables` knows the tables of each service's `database` and of its resources, and `declared-events` checks the names an action lists in `emits`, and the string names in `emitEvent(ctx, "name", ...)` calls, against the service's `events` catalog (a service without one allows any name). An event passed as a reference (`emitEvent(ctx, service.events.shipped, ...)`) cannot be undeclared, so it is not scanned.
+The app rules `single-app-entry`, `test-colocated`, `no-cross-service-tables` and `declared-events` read the `@brickkit/effect` app: `no-cross-service-tables` knows the tables of each service's `database` and of its resources, and `declared-events` checks the names an action lists in `emits`, and the string names in `emitEvent("name", ...)` calls, against the service's `events` catalog (a service without one allows any name). An event passed as a reference (`emitEvent(orderEvents.shipped, ...)`) cannot be undeclared, so it is not scanned.
 
 Two file rules follow the Effect API:
 
@@ -77,13 +77,13 @@ export default defineConfig({
 
 ### Boundaries
 
-| Rule                      | Enforces                                                                                                | Preset      | Kind |
-| :------------------------ | :------------------------------------------------------------------------------------------------------ | :---------- | :--- |
-| `no-cross-service-tables` | No service imports another service's tables, even when services share one database. Always an error.    | recommended | app  |
-| `unique-names`            | Action, socket and resource names don't share a URL segment within a service; service names are unique. | recommended | app  |
-| `no-server-in-client`     | Browser code (`web/`) imports only `@brickkit/core/client` and the generated contract.                  | recommended | file |
-| `no-global-context`       | No module-level mutable singletons set from a function (the `setOrdersContext` pattern); use `deps`.    | strict      | file |
-| `no-env-outside-secrets`  | `process.env`, `Bun.env` and `import.meta.env` are read only in `secrets.ts` and config files.          | strict      | file |
+| Rule                      | Enforces                                                                                                          | Preset      | Kind |
+| :------------------------ | :---------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
+| `no-cross-service-tables` | No service imports another service's tables, even when services share one database. Always an error.              | recommended | app  |
+| `unique-names`            | Action, socket and resource names don't share a URL segment within a service; service names are unique.           | recommended | app  |
+| `no-server-in-client`     | Browser code (`web/`) imports only `@brickkit/core/client` and the generated contract.                            | recommended | file |
+| `no-global-context`       | No module-level mutable singletons set from a function (the `setOrdersContext` pattern); provide them as a Layer. | strict      | file |
+| `no-env-outside-secrets`  | `process.env`, `Bun.env` and `import.meta.env` are read only in `secrets.ts` and config files.                    | strict      | file |
 
 ### Correctness
 
@@ -114,7 +114,7 @@ export default defineConfig({
 | :--------------------- | :-------------------------------------------------------------------------------------------------------------------- | :----- | :--- |
 | `description-required` | Actions, commands, tools, sockets and catalog events have a description.                                              | strict | file |
 | `naming`               | Actions are camelCase verbs (`getUser`), events are `resource.pastTense` (`order.shipped`), rooms are `prefix:value`. | strict | file |
-| `no-console`           | Handlers log through `ctx.logger`, so lines carry the request and trace ids.                                          | strict | file |
+| `no-console`           | Handlers log through `Effect.log`, so lines carry the request and trace ids.                                          | strict | file |
 | `test-colocated`       | Every `*.action.ts` and `*.command.ts` has a sibling `*.test.ts`.                                                     | strict | app  |
 
 ### Plugins

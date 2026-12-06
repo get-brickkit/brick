@@ -6,7 +6,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Schema } from "effect";
+import { Effect, Logger, Schema } from "effect";
 import {
   auditTable,
   brick,
@@ -79,6 +79,16 @@ const as = (session?: string) => ({
     headers: session ? { "x-session": session } : {},
   }),
 });
+/** A logger layer that collects what the call logs, each line as the arguments it was given. */
+const spyLogs = () => {
+  const lines: unknown[][] = [];
+  const layer = Logger.layer([
+    Logger.make(({ message }) => {
+      lines.push(Array.isArray(message) ? message : [message]);
+    }),
+  ]);
+  return { lines, layer };
+};
 const serve = (...services: AnyService[]) =>
   track(brick({ services, requestLogging: false, docs: false }));
 const run = <A, E>(
@@ -262,16 +272,12 @@ describe("a plain action is recorded", () => {
       audit: { resource: "note", record: () => 7 },
       execute: () => Effect.succeed({ ok: true }),
     });
-    const errors: unknown[][] = [];
-    const logger = {
-      info() {},
-      warn() {},
-      debug() {},
-      error: (...args: unknown[]) => errors.push(args),
-    };
+    const { lines: errors, layer } = spyLogs();
     const result = await run(
       made,
-      action.run({ secret: "do-not-log" }, { ...as("u1"), logger }),
+      action
+        .run({ secret: "do-not-log" }, as("u1"))
+        .pipe(Effect.provide(layer)),
     );
     expect(result).toEqual({ ok: true });
     expect(errors).toHaveLength(1);
@@ -298,15 +304,12 @@ describe("a plain action is recorded", () => {
       },
       execute: () => Effect.succeed("done"),
     });
-    const errors: unknown[][] = [];
-    const logger = {
-      info() {},
-      warn() {},
-      debug() {},
-      error: (...args: unknown[]) => errors.push(args),
-    };
+    const { lines: errors, layer } = spyLogs();
     expect(
-      await run(made, action.run(undefined, { ...as("u1"), logger })),
+      await run(
+        made,
+        action.run(undefined, as("u1")).pipe(Effect.provide(layer)),
+      ),
     ).toBe("done");
     expect(errors).toHaveLength(1);
     expect(errors[0]![1]).toMatchObject({ action: "act", actorId: "u1" });
@@ -877,13 +880,9 @@ describe("the committed-row check", () => {
           return "ok";
         }),
     });
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      await run(made, act.run(undefined, as("u1")));
-      expect(made.rows()).toHaveLength(1);
-      expect(log).toHaveBeenCalled();
-    } finally {
-      log.mockRestore();
-    }
+    const { lines, layer } = spyLogs();
+    await run(made, act.run(undefined, as("u1")).pipe(Effect.provide(layer)));
+    expect(made.rows()).toHaveLength(1);
+    expect(lines[0]![0]).toContain("could not tell whether the audit rows");
   });
 });

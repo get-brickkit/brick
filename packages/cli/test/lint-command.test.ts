@@ -195,10 +195,10 @@ billing.resource({ name: "invoice", table: invoices, id: invoices.id });
 `,
     [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/effect";
 
-export const ok = (ctx: any) => emitEvent(ctx, "billing.charged", { id: "1" });
-export const bad = (ctx: any) => emitEvent(ctx, "billing.refunded", {});
-export const crud = (ctx: any) => emitEvent(ctx, "invoice.create", {});
-export const notCrud = (ctx: any) => emitEvent(ctx, "invoice.archive", {});
+export const ok = () => emitEvent("billing.charged", { id: "1" });
+export const bad = () => emitEvent("billing.refunded", {});
+export const crud = () => emitEvent("invoice.create", {});
+export const notCrud = () => emitEvent("invoice.archive", {});
 `,
   });
   const result = await lint(root);

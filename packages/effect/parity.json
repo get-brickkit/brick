@@ -60,6 +60,7 @@
     "t": "TypeBox: use effect/Schema",
     "text": "drizzle helper: import it from drizzle-orm",
     "uniqueIndex": "drizzle helper: import it from drizzle-orm",
+    "useDeps": "Removed ahead of the 0.17 swap, on purpose: services come from Layers (`yield* MyService`). Core keeps it until it is deleted",
     "validateWithSchema": "TypeBox: use effect/Schema"
   },
   "effectOnly": {
@@ -87,7 +88,7 @@
     "WorkflowEngine": "Effect-only (add to core only if core needs it)",
     "actorOf": "Effect-only (add to core only if core needs it)",
     "addHostHooks": "Effect-only (add to core only if core needs it)",
-    "createLogger": "Effect-only (add to core only if core needs it)",
+    "brickLogger": "Effect-only feature, added in 0.17: the Effect Logger that Effect.log goes through, replacing ctx.logger",
     "dashboardIdentity": "Effect-only (add to core only if core needs it)",
     "dashboardMcpCaller": "Effect-only (add to core only if core needs it)",
     "defineEvents": "Effect-only (add to core only if core needs it)",

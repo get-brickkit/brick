@@ -70,7 +70,7 @@ export interface ProxyOptions {
  * `billing.charge(input)`, `billing.invoice.list()`.
  *
  * A call runs through the target's own validation and authorization, with the
- * target's database, context, identity and deps (never the caller's), and shows
+ * target's database, context and identity (never the caller's), and shows
  * as an `rpc` span in the trace. The caller's `user`, trace ids and client
  * address carry over.
  *
@@ -156,7 +156,7 @@ function serviceRef(
   });
 }
 
-/** What of a call context crosses to the target: who the user is, the trace ids and the client. Never the caller's `db`, `deps` or request. */
+/** What of a call context crosses to the target: who the user is, the trace ids and the client. Never the caller's `db` or request. */
 const envelopeOf = (context?: CallContext): CallContext => {
   if (!context) return {};
   const envelope: Record<string, unknown> = {};

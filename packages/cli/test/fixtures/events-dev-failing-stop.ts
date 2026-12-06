@@ -26,9 +26,7 @@ const app = brick({
 
 // The commit starts the hub while this entry is still loading, as in
 // events-dev-loading, and a hub that cannot stop joins it.
-await app.runPromise(
-  Effect.flatMap(database.Database, (db) => emitEvent({ db }, "failing", {})),
-);
+await app.runPromise(emitEvent("failing", {}));
 (
   (globalThis as Record<symbol, unknown>)[
     Symbol.for("brickkit.events.started")

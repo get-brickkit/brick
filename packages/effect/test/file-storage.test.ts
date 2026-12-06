@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
 import {
   LOCAL_FILES_ROUTE,
   StorageError,
@@ -21,7 +21,6 @@ import {
   defineStorage,
   resetSecrets,
   s3,
-  useDeps,
   type FileStorage,
 } from "../src";
 import { localFilesRoute, signFileLink } from "../src/file-storage";
@@ -41,26 +40,37 @@ const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const failure = (effect: Effect.Effect<unknown, StorageError>) =>
   Effect.runPromise(Effect.flip(effect)).then((error) => error.message);
 
-/** A CRM whose actions keep the caller's files, in the files dep, under the organisation in the `x-org` header. */
-function crm(files: FileStorage) {
-  const service = defineService("crm", {
-    deps: { files },
+class Files extends Context.Service<Files, FileStorage>()(
+  "test/file-storage/Files",
+) {}
+
+/** A CRM whose actions keep files, from the Files service, under the organisation in the `x-org` header. */
+function crm(name = "crm") {
+  const service = defineService(name, {
     identity: ({ request }) =>
       Effect.succeed({
         id: "user",
         tenant: request.headers.get("x-org") ?? "acme",
       }),
   });
+  const mine = <A, E>(
+    ctx: { user: { tenant?: string } | null },
+    use: (files: ReturnType<FileStorage["in"]>) => Effect.Effect<A, E>,
+  ) =>
+    Effect.gen(function* () {
+      const storage = yield* Files;
+      return yield* use(storage.in(ctx.user!.tenant!));
+    });
   service.action({
     name: "attach",
     input: Schema.Struct({ text: Schema.String }),
     output: Schema.Struct({ id: Schema.String, contentType: Schema.String }),
     execute: ({ input, ctx }) =>
-      Effect.map(
-        ctx.deps.files.put(new Blob([input.text]), {
-          contentType: "application/pdf",
-        }),
-        ({ id, contentType }) => ({ id, contentType }),
+      mine(ctx, (files) =>
+        Effect.map(
+          files.put(new Blob([input.text]), { contentType: "application/pdf" }),
+          ({ id, contentType }) => ({ id, contentType }),
+        ),
       ),
   });
   service.action({
@@ -68,9 +78,13 @@ function crm(files: FileStorage) {
     input: Schema.Struct({ id: Schema.String }),
     output: Schema.Struct({ url: Schema.String }),
     execute: ({ input, ctx }) =>
-      Effect.map(
-        ctx.deps.files.url(input.id, { download: "report é.pdf" }),
-        (url) => ({ url }),
+      mine(ctx, (files) =>
+        Effect.map(
+          files.url(input.id, { download: "report é.pdf" }),
+          (url) => ({
+            url,
+          }),
+        ),
       ),
   });
   service.action({
@@ -78,21 +92,34 @@ function crm(files: FileStorage) {
     input: Schema.Struct({ id: Schema.String }),
     output: Schema.Struct({ text: Schema.NullOr(Schema.String) }),
     execute: ({ input, ctx }) =>
-      Effect.gen(function* () {
-        const file = yield* ctx.deps.files.get(input.id);
-        return { text: file ? yield* Effect.promise(() => file.text()) : null };
-      }),
+      mine(ctx, (files) =>
+        Effect.gen(function* () {
+          const file = yield* files.get(input.id);
+          return {
+            text: file ? yield* Effect.promise(() => file.text()) : null,
+          };
+        }),
+      ),
   });
   service.action({
     name: "remove",
     input: Schema.Struct({ id: Schema.String }),
-    execute: ({ input, ctx }) => ctx.deps.files.delete(input.id),
+    execute: ({ input, ctx }) => mine(ctx, (files) => files.delete(input.id)),
   });
   return service;
 }
 
-const serve = (files: FileStorage) =>
-  track(brick({ services: [crm(files)], requestLogging: false, docs: false }));
+/** The CRM over `files`, which the app serves signed links for. */
+const serve = (files: FileStorage, served = true) =>
+  track(
+    brick({
+      services: [crm()],
+      layer: Layer.succeed(Files, files),
+      ...(served && { files: [files] }),
+      requestLogging: false,
+      docs: false,
+    }),
+  );
 const json = (
   app: { handle(r: Request): Promise<Response> },
   path: string,
@@ -246,108 +273,9 @@ describe("file storage", () => {
   });
 });
 
-describe("file storage in a service's deps", () => {
-  /** A service whose callers' tenant is the `x-org` header, when they send one. */
-  const tenants = () =>
-    defineService("tenants", {
-      deps: { files: localFiles() },
-      identity: ({ request }) => {
-        const tenant = request.headers.get("x-org");
-        return Effect.succeed({ id: "user", ...(tenant && { tenant }) });
-      },
-    });
-  const from = (org?: string) => ({
-    request: new Request("http://localhost", {
-      headers: org ? { "x-org": org } : {},
-    }),
-  });
-
-  it("scopes ctx.deps to the caller's tenant, and leaves `in` to code outside a call", async () => {
-    const service = tenants();
-    const seen = service.action({
-      name: "seen",
-      output: Schema.Struct({ kind: Schema.String, hasIn: Schema.Boolean }),
-      execute: ({ ctx }) =>
-        Effect.succeed({
-          kind: ctx.deps.files.kind,
-          hasIn: "in" in ctx.deps.files,
-        }),
-    });
-    expect(await run(seen.run(undefined, from("acme")))).toEqual({
-      kind: "file",
-      hasIn: false,
-    });
-    const { id } = await run(
-      useDeps(service)
-        .files.in("acme")
-        .put(new Blob(["x"])),
-    );
-    const read = service.action({
-      name: "read",
-      input: Schema.Struct({ id: Schema.String }),
-      output: Schema.NullOr(Schema.String),
-      execute: ({ input, ctx }) =>
-        Effect.flatMap(ctx.deps.files.get(input.id), (file) =>
-          file ? Effect.promise(() => file.text()) : Effect.succeed(null),
-        ),
-    });
-    expect(await run(read.run({ id }, from("acme")))).toBe("x");
-    expect(await run(read.run({ id }, from("globex")))).toBeNull();
-  });
-
-  it("fails a file call that has no tenant", async () => {
-    const service = tenants();
-    const put = service.action({
-      name: "put",
-      output: Schema.String,
-      execute: ({ ctx }) =>
-        ctx.deps.files.put(new Blob(["x"])).pipe(
-          Effect.match({
-            onFailure: (error) => error.message,
-            onSuccess: () => "stored",
-          }),
-        ),
-    });
-    expect(await run(put.run(undefined, from()))).toContain(
-      "this call has no tenant",
-    );
-  });
-
-  it("fails a file call whose tenant is not usable with a StorageError, not a defect", async () => {
-    const service = tenants();
-    const put = service.action({
-      name: "put",
-      output: Schema.String,
-      execute: ({ ctx }) =>
-        ctx.deps.files.put(new Blob(["x"])).pipe(
-          Effect.match({
-            onFailure: (error) => `${error._tag}: ${error.message}`,
-            onSuccess: () => "stored",
-          }),
-        ),
-    });
-    for (const org of [".", ".."])
-      expect(await run(put.run(undefined, from(org)))).toContain(
-        "StorageError: File storage: the tenant must be",
-      );
-  });
-
-  it("refuses an app whose service has file storage but no identity", () => {
-    const service = defineService("anonymous", {
-      deps: { files: localFiles() },
-    });
-    expect(() => brick({ services: [service] })).toThrow(
-      'Service "anonymous" has file storage "files" in its deps or a plugin\'s but no identity',
-    );
-  });
-
-  it("serves /_brick/files only for the storages of its own services", async () => {
-    const mine = track(
-      brick({ services: [crm(localFiles())], requestLogging: false }),
-    );
-    const theirs = track(
-      brick({ services: [defineService("plain")], requestLogging: false }),
-    );
+describe("file storage served by the app", () => {
+  it("serves /_brick/files only for the storages given in brick({ files })", async () => {
+    const mine = serve(localFiles());
     const { id } = (await (
       await json(mine, "/api/crm/attach", { text: "mine" })
     ).json()) as { id: string };
@@ -355,12 +283,30 @@ describe("file storage in a service's deps", () => {
       (await (await json(mine, "/api/crm/link", { id })).json()) as any
     ).url as string;
     expect((await open(mine, link)).status).toBe(200);
-    // An app with no file storage of its own has no such route, and one with another storage does not know this one's folder.
-    expect((await open(theirs, link)).status).toBe(404);
-    const other = track(
-      brick({ services: [crm(localFiles())], requestLogging: false }),
+    // An app given no storage has no such route, one given another storage does not know this one's folder, and a storage only provided as a service is not served.
+    const theirs = track(
+      brick({ services: [defineService("plain")], requestLogging: false }),
     );
-    expect((await open(other, link)).status).toBe(403);
+    expect((await open(theirs, link)).status).toBe(404);
+    expect((await open(serve(localFiles(), false), link)).status).toBe(404);
+    expect((await open(serve(localFiles()), link)).status).toBe(403);
+  });
+
+  it("keeps tenants apart through in(tenant)", async () => {
+    const app = serve(localFiles());
+    const { id } = (await (
+      await json(app, "/api/crm/attach", { text: "acme's" }, "acme")
+    ).json()) as { id: string };
+    const read = (org: string) =>
+      json(app, "/api/crm/read", { id }, org).then((r) => r.json());
+    expect(await read("acme")).toEqual({ text: "acme's" });
+    expect(await read("globex")).toEqual({ text: null });
+  });
+
+  it("refuses a storage that brick({ files }) cannot serve", () => {
+    expect(() =>
+      brick({ services: [], files: [{ kind: "file" } as never] }),
+    ).toThrow("brick({ files }) takes file storages");
   });
 });
 

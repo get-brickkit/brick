@@ -1,6 +1,6 @@
-import { expect, it } from "bun:test";
+import { expect, it, spyOn } from "bun:test";
 import { Context, Effect, Layer, Schema } from "effect";
-import { brick, defineService } from "../src";
+import { brick, defineService, GLOBAL_SYMBOL, spanStore } from "../src";
 import { get, postJson, track } from "./helpers";
 
 interface User {
@@ -115,7 +115,7 @@ it("takes ctx.user from context when there is no identity, and null otherwise", 
   expect(await Effect.runPromise(b.run())).toBeNull();
 });
 
-it("carries the request, ids and logger, and echoes the trace ids over HTTP", async () => {
+it("carries the request and ids, and echoes the trace ids over HTTP", async () => {
   const service = defineService("ids");
   service.action({
     name: "show",
@@ -125,7 +125,6 @@ it("carries the request, ids and logger, and echoes the trace ids over HTTP", as
         traceId: ctx.traceId,
         requestId: ctx.requestId,
         path: new URL(ctx.request.url).pathname,
-        logs: typeof ctx.logger.info,
       }),
   });
   const app = track(brick({ services: [service], requestLogging: false }));
@@ -139,7 +138,6 @@ it("carries the request, ids and logger, and echoes the trace ids over HTTP", as
     traceId: "tr_1",
     requestId: "req_1",
     path: "/api/ids/show",
-    logs: "function",
   });
   const fresh = await get(app, "/api/ids/show");
   expect(fresh.headers.get("x-trace-id")).toMatch(/^tr_/);
@@ -195,4 +193,46 @@ it("answers 500 without leaking when a required service is missing", async () =>
   } finally {
     log.mockRestore();
   }
+});
+
+it("carries Effect.log from an action to the captured logs, and prints it with the call's ids", async () => {
+  const key = Symbol.for(GLOBAL_SYMBOL.logsCapture);
+  const service = defineService("chatter");
+  service.action({
+    name: "talk",
+    execute: () => Effect.log("hello from the action"),
+  });
+  const app = track(
+    brick({ services: [service], requestLogging: false, telemetry: true }),
+  );
+  const headers = { "x-request-id": "req_log", "x-trace-id": "tr_log" };
+  (globalThis as Record<symbol, unknown>)[key] = true;
+  try {
+    await postJson(app, "/api/chatter/talk", {}, headers);
+  } finally {
+    delete (globalThis as Record<symbol, unknown>)[key];
+  }
+  const span = spanStore
+    .spans()
+    .find((item) => item.name === "action chatter.talk");
+  const messages = span?.events
+    .filter((event) => event.name === "log")
+    .map((event) => String(event.attributes?.["log.message"]));
+  expect(messages).toEqual(["hello from the action"]);
+
+  // Not captured: printed to the console, with the ids after the message.
+  const printed: unknown[][] = [];
+  const spy = spyOn(console, "log").mockImplementation((...args) => {
+    printed.push(args);
+  });
+  try {
+    await postJson(app, "/api/chatter/talk", {}, headers);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(printed).toContainEqual([
+    "[INFO]",
+    "hello from the action",
+    { requestId: "req_log", traceId: "tr_log" },
+  ]);
 });

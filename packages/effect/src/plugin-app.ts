@@ -6,7 +6,6 @@ import type {
   PluginManifest,
 } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
-import { PLUGIN_DEPS } from "./deps";
 import type { EventListener } from "./events/types";
 
 export const INTERNALS = Symbol.for("brickkit.effect.plugin.internals");
@@ -16,9 +15,8 @@ interface Installation {
   resource?: string;
 }
 export interface Internals {
-  manifest: PluginManifest<any, any, any, any, any, any, any>;
+  manifest: PluginManifest<any, any, any, any, any, any>;
   options: Record<string, unknown>;
-  deps: Readonly<Record<string, unknown>>;
   install: PluginInstallOptions;
   /** The absolute path of the plugin's dashboard extension. */
   dashboard?: string;
@@ -38,11 +36,6 @@ const internalsOf = (value: unknown): Internals | undefined =>
   isPluginInstance(value)
     ? ((value as unknown as Record<symbol, Internals>)[INTERNALS] ?? undefined)
     : undefined;
-
-/** The deps a plugin was installed with. */
-export const pluginDepsOf = (
-  value: unknown,
-): Readonly<Record<string, unknown>> => internalsOf(value)?.deps ?? {};
 
 type Hook = (context: any) => Effect.Effect<unknown, unknown, any>;
 
@@ -117,8 +110,7 @@ export function setupAppPlugins(
   const listeners: EventListener[] = [];
   const listed: InstalledPlugin[] = [];
   for (const plugin of ordered) {
-    const { manifest, options, deps, installs, dashboard } =
-      internalsOf(plugin)!;
+    const { manifest, options, installs, dashboard } = internalsOf(plugin)!;
     for (const install of installs)
       listed.push(
         Object.freeze({
@@ -129,7 +121,7 @@ export function setupAppPlugins(
         }),
       );
     if (!manifest.app) continue;
-    const lifecycle = { options, secrets: manifest.secrets ?? {}, deps };
+    const lifecycle = { options, secrets: manifest.secrets ?? {} };
     // A plugin's start and stop pair up, so stop runs only after its start did.
     const own = { start: [] as Hook[], stop: [] as Hook[] };
     manifest.app({
@@ -144,10 +136,7 @@ export function setupAppPlugins(
         middleware.push(handler(`${manifest.name}.middleware`, hook));
       },
       listeners(...items) {
-        // `useDeps()` in a plugin's listener, and its workflow, returns the plugin's deps.
-        listeners.push(
-          ...items.map((listener) => ({ ...listener, [PLUGIN_DEPS]: deps })),
-        );
+        listeners.push(...items);
       },
     });
     const run = (hooks: Hook[]) =>
@@ -161,8 +150,6 @@ export function setupAppPlugins(
     middleware,
     listeners,
     plugins: listed,
-    /** The deps of every plugin installed in the app, for the file storages among them. */
-    deps: ordered.map((plugin) => internalsOf(plugin)!.deps),
   };
 }
 

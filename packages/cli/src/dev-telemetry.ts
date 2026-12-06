@@ -128,7 +128,7 @@ type Restore = () => void;
 
 /**
  * Send `console.log`, `info`, `warn`, `error`, and `debug` to the dashboard
- * while a traced request is running, as `ctx.logger` does, so code that logs
+ * while a traced request is running, as `Effect.log` does, so code that logs
  * with `console` needs no change. Lines logged outside a request print as
  * usual. Only a dashboard turns this on, `brick dev`'s or the monitoring one
  * of `brick start`: with neither, the console is left alone. Calling it again
