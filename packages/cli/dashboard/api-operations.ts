@@ -1,4 +1,4 @@
-import type { ApiDocument } from "@brickkit/core";
+import type { ApiDocument } from "@brickkit/effect";
 import { withAppServer } from "./format";
 import { hashHref } from "../src/dashboard-protocol";
 

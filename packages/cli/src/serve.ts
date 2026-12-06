@@ -1,5 +1,5 @@
 import { Cause, Effect } from "effect";
-import type { BrickApp } from "@brickkit/core";
+import type { BrickApp } from "@brickkit/effect";
 import type { DashboardExtensionOptions } from "./dashboard-extension";
 import { attempt, detach, interruptOnSignal, launch } from "./lifecycle";
 import type { ProductionDashboard } from "./production-dashboard";

@@ -78,14 +78,6 @@ export const ENTRY_POINTS: EntryPoint[] = [
       "Define and validate brick.config.ts, resolve project paths, and apply CLI flag defaults.",
   },
   {
-    slug: "cli-compiler",
-    specifier: "@brickkit/cli/compiler",
-    file: "packages/cli/src/compiler.ts",
-    tsconfig: "packages/cli/tsconfig.build.json",
-    description:
-      "Emit the JavaScript module of a compiled application's route handlers, and each handler factory, for an ahead-of-time build.",
-  },
-  {
     slug: "cli-production-dashboard",
     specifier: "@brickkit/cli/production-dashboard",
     file: "packages/cli/src/production-dashboard.ts",
@@ -108,14 +100,6 @@ export const ENTRY_POINTS: EntryPoint[] = [
     tsconfig: "packages/cli/tsconfig.build.json",
     description:
       "The Vite plugin that generates the typed client contract and serves the dashboard.",
-  },
-  {
-    slug: "cli-workflows",
-    specifier: "@brickkit/cli/workflows",
-    file: "packages/cli/src/workflows.ts",
-    tsconfig: "packages/cli/tsconfig.build.json",
-    description:
-      'Load and build the `"use workflow"` and `"use step"` files of a Brick application, for tests and scripts that run workflows without `brick dev`.',
   },
   {
     slug: "cli-dev-reporter",

@@ -1,21 +1,68 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import type { BrickApp, DatabaseHandle, Table } from "@brickkit/core";
-import { isEffectApp } from "./app-guard";
-import { loadCore } from "./core";
+import { dirname, join } from "node:path";
+import type { BrickApp } from "@brickkit/effect";
+
+/**
+ * A drizzle table. The CLI holds no copy of drizzle-orm, so it reads a table by
+ * the `Symbol.for` keys drizzle sets on it, as drizzle-kit does.
+ */
+type Table = object;
+
+const TABLE_NAME = Symbol.for("drizzle:Name");
+const TABLE_SCHEMA = Symbol.for("drizzle:Schema");
+const TABLE_COLUMNS = Symbol.for("drizzle:Columns");
+const ENTITY_KIND = Symbol.for("drizzle:entityKind");
+
+interface Column {
+  name: string;
+  isUnique?: boolean;
+  uniqueName?: string;
+  enum?: unknown;
+}
+
+const tableName = (table: Table) =>
+  (table as Record<symbol, string>)[TABLE_NAME]!;
+
+const tableNamespace = (table: Table) =>
+  (table as Record<symbol, string | undefined>)[TABLE_SCHEMA];
+
+const columnsOf = (table: Table) =>
+  Object.values(
+    (table as Record<symbol, Record<string, Column>>)[TABLE_COLUMNS]!,
+  );
+
+/** How `defineDatabase` was told to connect: its SQLite file or Postgres URL, and the engine's options. */
+type DatabaseConnection =
+  | { engine: "sqlite"; filename: string; foreignKeys?: boolean; wal?: boolean }
+  | {
+      engine: "postgres";
+      url: string;
+      ssl?: boolean | object;
+      max?: number;
+      prepare?: boolean;
+    };
+
+/** What an `@brickkit/effect` `defineDatabase` handle offers the CLI. */
+interface DatabaseHandle {
+  name?: string;
+  engine: "sqlite" | "postgres";
+  tables: Record<string, unknown>;
+  connection: DatabaseConnection;
+}
 
 /** A database the app's services use, with every table Brick knows on it. */
 export interface AppDatabase {
   /** `defineDatabase({ name })`, else the first service that uses it. */
   name: string;
-  database: DatabaseHandle<unknown>;
+  engine: "sqlite" | "postgres";
+  /** What `migrate` and `push` connect with, as `defineDatabase` was given it. */
+  connection: DatabaseConnection;
   tables: Table[];
 }
 
 const isTable = (value: unknown): value is Table =>
-  typeof value === "object" &&
-  value !== null &&
-  Symbol.for("drizzle:Name") in value;
+  typeof value === "object" && value !== null && TABLE_NAME in value;
 
 /**
  * drizzle 1.0 leaves a `.unique()` column unnamed until its own drizzle-kit
@@ -23,54 +70,9 @@ const isTable = (value: unknown): value is Table =>
  * writes. Name it as 0.31 would: `<table>_<column>_unique`.
  */
 function nameUniqueColumns(table: Table): void {
-  const { getTableColumns, getTableName } = loadCore();
-  for (const column of Object.values(getTableColumns(table)) as {
-    name: string;
-    isUnique?: boolean;
-    uniqueName?: string;
-  }[])
+  for (const column of columnsOf(table))
     if (column.isUnique && !column.uniqueName)
-      column.uniqueName = `${getTableName(table)}_${column.name}_unique`;
-}
-
-/** What an `@brickkit/effect` `defineDatabase` handle offers the CLI. */
-interface EffectDatabase {
-  name?: string;
-  engine: "sqlite" | "postgres";
-  tables: Record<string, unknown>;
-  connection: Record<string, unknown> & { filename?: string; url?: string };
-}
-
-/** What an Effect handle holds that core's drivers cannot take: a pool minimum, and timeouts as Durations where core counts milliseconds. */
-const effectOnlyOptions = new Set([
-  "min",
-  "idleTimeout",
-  "maxLifetime",
-  "connectTimeout",
-  "statementTimeout",
-]);
-
-/**
- * A core handle onto the connection an Effect `defineDatabase` describes, so
- * `migrate` and `push` run through core's drivers (the CLI holds no copy of
- * `effect`). It connects only when used.
- */
-function openEffectDatabase(database: EffectDatabase): DatabaseHandle<unknown> {
-  const { engine, filename, url, ...options } = database.connection;
-  const defined = Object.fromEntries(
-    Object.entries(options).filter(
-      ([key, value]) => value !== undefined && !effectOnlyOptions.has(key),
-    ),
-  );
-  return (
-    loadCore().defineDatabase as (options: object) => DatabaseHandle<unknown>
-  )({
-    name: database.name,
-    ...defined,
-    ...(engine === "postgres"
-      ? { engine: "postgres", url }
-      : { path: filename }),
-  });
+      column.uniqueName = `${tableName(table)}_${column.name}_unique`;
 }
 
 /**
@@ -79,19 +81,17 @@ function openEffectDatabase(database: EffectDatabase): DatabaseHandle<unknown> {
  * Throws when two handles share a name, since the name picks the migrations folder.
  */
 export function appDatabases(app: BrickApp): AppDatabase[] {
-  const effect = isEffectApp(app);
   const found = new Map<
     unknown,
     {
       name: string;
       services: number;
       tables: Set<Table>;
-      handle: DatabaseHandle<unknown>;
+      handle: DatabaseHandle;
     }
   >();
   for (const service of app.definition.services as any[]) {
-    const database: (DatabaseHandle<unknown> & EffectDatabase) | undefined =
-      effect ? service.database : service.getDatabaseHandle?.();
+    const database: DatabaseHandle | undefined = service.database;
     if (!database) continue;
     let entry = found.get(database);
     if (!entry) {
@@ -99,21 +99,19 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
         name: database.name ?? service.name,
         services: 0,
         tables: new Set(),
-        handle: effect ? openEffectDatabase(database) : database,
+        handle: database,
       };
       found.set(database, entry);
     }
     entry.services++;
     // By table object: same-named tables in different Postgres schemas both count.
-    const own: unknown[] = effect
-      ? service
-          .listResources()
-          .map((resource: { table: unknown }) => resource.table)
-      : [...service.tables.values()];
+    const own: unknown[] = service
+      .listResources()
+      .map((resource: { table: unknown }) => resource.table);
     for (const table of [...Object.values(database.tables), ...own]) {
-      if (effect && !isTable(table)) continue;
-      if (effect) nameUniqueColumns(table as Table);
-      entry.tables.add(table as Table);
+      if (!isTable(table)) continue;
+      nameUniqueColumns(table);
+      entry.tables.add(table);
     }
   }
   const databases = [...found.values()].filter(
@@ -133,7 +131,8 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
   }
   return databases.map((entry) => ({
     name: entry.name,
-    database: entry.handle,
+    engine: entry.handle.engine,
+    connection: entry.handle.connection,
     tables: [...entry.tables],
   }));
 }
@@ -156,40 +155,148 @@ export async function runDbCommand(
   const databases = appDatabases(app);
   if (!databases.length)
     throw new Error("Brick: the app has no database with tables.");
-  try {
-    // All or nothing: a missing journal stops migrate before any database moves.
-    if (command === "migrate")
-      for (const entry of databases) {
-        const folder = join(options.out, entry.name);
-        if (!existsSync(join(folder, "meta", "_journal.json")))
-          throw new Error(
-            `Brick: no migrations in ${folder}; run \`brick db generate\` first.`,
-          );
-      }
+  // All or nothing: a missing journal stops migrate before any database moves.
+  if (command === "migrate")
     for (const entry of databases) {
-      // One layout for any database count, so adding a database never moves another's migrations.
       const folder = join(options.out, entry.name);
-      const label = `${entry.name} (${entry.database.engine})`;
-      if (command === "generate") {
-        const file = await generate(entry, folder, options.name);
-        console.log(
-          file ? `${label}: wrote ${file}` : `${label}: no schema changes`,
+      if (!existsSync(join(folder, "meta", "_journal.json")))
+        throw new Error(
+          `Brick: no migrations in ${folder}; run \`brick db generate\` first.`,
         );
-      } else if (command === "migrate") {
-        await loadCore().migrateDatabase(entry.database, folder);
-        console.log(`${label}: migrations in ${folder} applied`);
-      } else {
-        const applied = await push(entry, options.force ?? false);
-        console.log(
-          applied
-            ? `${label}: applied ${applied} change${applied === 1 ? "" : "s"}`
-            : `${label}: no schema changes`,
-        );
-      }
     }
-  } finally {
-    await Promise.all(databases.map((entry) => entry.database.close?.()));
+  for (const entry of databases) {
+    // One layout for any database count, so adding a database never moves another's migrations.
+    const folder = join(options.out, entry.name);
+    const label = `${entry.name} (${entry.engine})`;
+    if (command === "generate") {
+      const file = await generate(entry, folder, options.name);
+      console.log(
+        file ? `${label}: wrote ${file}` : `${label}: no schema changes`,
+      );
+    } else if (command === "migrate") {
+      await withConnection(entry, (connection) =>
+        migrate(connection, entry.engine, folder),
+      );
+      console.log(`${label}: migrations in ${folder} applied`);
+    } else {
+      const applied = await withConnection(entry, (connection) =>
+        push(entry, connection, options.force ?? false),
+      );
+      console.log(
+        applied
+          ? `${label}: applied ${applied} change${applied === 1 ? "" : "s"}`
+          : `${label}: no schema changes`,
+      );
+    }
   }
+}
+
+/** A connection that `migrate` and `push` run SQL through: Bun's own drivers, so the CLI needs no drizzle driver. */
+interface Connection {
+  /** The rows a query returns. */
+  rows(query: string): Promise<Record<string, unknown>[]>;
+  /** Run one statement. */
+  run(statement: string): Promise<void>;
+  /** Run the statements in one transaction. */
+  transaction(statements: readonly string[]): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** Open the connection `defineDatabase` describes, run `use` with it, and close it. */
+async function withConnection<T>(
+  entry: AppDatabase,
+  use: (connection: Connection) => Promise<T>,
+): Promise<T> {
+  const connection = await open(entry.connection);
+  try {
+    return await use(connection);
+  } finally {
+    await connection.close();
+  }
+}
+
+async function open(connection: DatabaseConnection): Promise<Connection> {
+  if (connection.engine === "postgres") {
+    const { url, ssl, max, prepare } = connection;
+    const client = new Bun.SQL(url, {
+      ...(ssl !== undefined && { tls: ssl as boolean }),
+      ...(max !== undefined && { max }),
+      ...(prepare !== undefined && { prepare }),
+    });
+    return {
+      rows: (query) => client.unsafe(query) as Promise<never>,
+      run: async (statement) => void (await client.unsafe(statement)),
+      transaction: (statements) =>
+        client.begin(async (tx) => {
+          for (const statement of statements) await tx.unsafe(statement);
+        }) as Promise<void>,
+      close: () => client.close(),
+    };
+  }
+  // Loaded here: the package root must load under Node, which has no `bun:sqlite`.
+  const { Database } = await import("bun:sqlite");
+  const { filename, foreignKeys = true, wal = true } = connection;
+  const memory = filename === ":memory:";
+  if (!memory) mkdirSync(dirname(filename), { recursive: true });
+  const db = new Database(filename, { create: true });
+  if (foreignKeys) db.run("PRAGMA foreign_keys = ON");
+  if (wal && !memory) db.run("PRAGMA journal_mode = WAL");
+  return {
+    rows: async (query) => db.prepare(query).all() as never,
+    run: async (statement) => void db.run(statement),
+    transaction: async (statements) => {
+      db.transaction(() => {
+        for (const statement of statements) db.run(statement);
+      })();
+    },
+    close: async () => db.close(),
+  };
+}
+
+const BREAKPOINT = "--> statement-breakpoint";
+
+/**
+ * Apply the migrations of a drizzle-kit 0.31 folder that have not run yet, in
+ * order, and record each in the database's `__drizzle_migrations` table, as
+ * drizzle's own migrator does: a migration is new when its journal `when` is
+ * later than the last one recorded.
+ */
+async function migrate(
+  connection: Connection,
+  engine: "sqlite" | "postgres",
+  folder: string,
+): Promise<void> {
+  const journal: Journal = JSON.parse(
+    readFileSync(join(folder, "meta", "_journal.json"), "utf8"),
+  );
+  const postgres = engine === "postgres";
+  const table = postgres
+    ? `"drizzle"."__drizzle_migrations"`
+    : `"__drizzle_migrations"`;
+  const setup = [
+    ...(postgres ? [`CREATE SCHEMA IF NOT EXISTS "drizzle"`] : []),
+    `CREATE TABLE IF NOT EXISTS ${table} (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at ${postgres ? "bigint" : "numeric"})`,
+  ];
+  await connection.transaction(setup);
+  const [last] = await connection.rows(
+    `SELECT created_at FROM ${table} ORDER BY created_at DESC LIMIT 1`,
+  );
+  const statements = journal.entries
+    .filter((entry) => !last || Number(last.created_at) < entry.when)
+    .flatMap((entry) => {
+      const sql = readFileSync(join(folder, `${entry.tag}.sql`), "utf8");
+      const hash = createHash("sha256").update(sql).digest("hex");
+      return [
+        ...sql.split(BREAKPOINT).filter((statement) => statement.trim()),
+        `INSERT INTO ${table} ("hash", "created_at") VALUES ('${hash}', ${entry.when})`,
+      ];
+    });
+  if (!statements.length) return;
+  // The app's `statementTimeout` does not apply to a migration.
+  await connection.transaction([
+    ...(postgres ? ["SET LOCAL statement_timeout = 0"] : []),
+    ...statements,
+  ]);
 }
 
 const kit = () => import("drizzle-kit/api");
@@ -208,6 +315,31 @@ type Journal = {
 };
 
 /**
+ * The schema drizzle-kit reads: the tables, plus the Postgres schemas
+ * (namespaces) and enums they use, which drizzle-kit only creates when handed.
+ */
+function drizzleSchema(tables: readonly Table[]): Record<string, unknown> {
+  // drizzle-kit takes a schema by its entity kind, as `pgSchema(name)` makes it.
+  class PgSchema {
+    static readonly [ENTITY_KIND] = "PgSchema";
+    constructor(readonly schemaName: string) {}
+  }
+  const schema: Record<string, unknown> = {};
+  for (const table of tables) {
+    const namespace = tableNamespace(table);
+    schema[`table:${namespace ?? "public"}.${tableName(table)}`] = table;
+    if (namespace && namespace !== "public")
+      schema[`schema:${namespace}`] = new PgSchema(namespace);
+    for (const column of columnsOf(table))
+      if (typeof column.enum === "function")
+        schema[
+          `enum:${(column.enum as unknown as { enumName: string }).enumName}`
+        ] = column.enum;
+  }
+  return schema;
+}
+
+/**
  * Diff the tables against the folder's last snapshot with drizzle-kit and write
  * the SQL, snapshot and journal in drizzle-kit's layout, so drizzle-kit and
  * Drizzle's migrator read the folder too. Returns the SQL file, if any.
@@ -217,9 +349,8 @@ async function generate(
   folder: string,
   name = "migration",
 ): Promise<string | undefined> {
-  const { drizzleSchema } = loadCore();
   const { generateDrizzleJson, generateMigration, ...sqlite } = await kit();
-  const postgres = entry.database.engine === "postgres";
+  const postgres = entry.engine === "postgres";
   const meta = join(folder, "meta");
   const journalFile = join(meta, "_journal.json");
   const journal: Journal = existsSync(journalFile)
@@ -262,7 +393,7 @@ async function generate(
   const tag = `${prefix}_${name}`;
   mkdirSync(meta, { recursive: true });
   const file = join(folder, `${tag}.sql`);
-  writeFileSync(file, statements.join("\n--> statement-breakpoint\n"));
+  writeFileSync(file, statements.join(`\n${BREAKPOINT}\n`));
   writeFileSync(
     join(meta, `${prefix}_snapshot.json`),
     JSON.stringify(cur, null, 2),
@@ -278,38 +409,43 @@ async function generate(
   return file;
 }
 
+/** The SQL text of a drizzle `sql.raw(text)`, which is all drizzle-kit's push hands the database. */
+function rawText(query: unknown): string {
+  return (query as { queryChunks: { value?: string[] }[] }).queryChunks
+    .map((chunk) => chunk.value?.join("") ?? "")
+    .join("");
+}
+
 /**
  * Make the database match the tables with drizzle-kit's push, touching only
  * the tables Brick knows. Returns how many statements ran.
  */
-async function push(entry: AppDatabase, force: boolean): Promise<number> {
-  const { drizzleSchema, getTableName, sql } = loadCore();
+async function push(
+  entry: AppDatabase,
+  connection: Connection,
+  force: boolean,
+): Promise<number> {
   const { pushSchema, pushSQLiteSchema } = await kit();
-  const db = entry.database.getDb() as any;
-  const names = new Set(entry.tables.map((table) => getTableName(table)));
+  const names = new Set(entry.tables.map(tableName));
   const schema = drizzleSchema(entry.tables);
-  const postgres = entry.database.engine === "postgres";
+  const postgres = entry.engine === "postgres";
   const result = postgres
     ? await pushSchema(
         schema,
-        // drizzle-kit reads `rows` (node-postgres); postgres-js returns the rows.
+        // drizzle-kit reads `rows`, as node-postgres returns them.
         {
-          execute: async (query: never) => ({ rows: await db.execute(query) }),
+          execute: async (query: never) => ({
+            rows: await connection.rows(rawText(query)),
+          }),
         } as never,
         [
           ...new Set(
-            entry.tables.map(
-              // What drizzle's getTableConfig(table).schema reads.
-              (table) =>
-                ((table as never)[Symbol.for("drizzle:Schema")] as
-                  | string
-                  | undefined) ?? "public",
-            ),
+            entry.tables.map((table) => tableNamespace(table) ?? "public"),
           ),
         ],
         [...names],
       )
-    : await pushSQLiteSchema(schema, onlyTables(db, names) as never);
+    : await pushSQLiteSchema(schema, onlyTables(connection, names) as never);
   const statements = result.statementsToExecute;
   if (!statements.length) return 0;
   for (const warning of result.warnings) console.log(warning);
@@ -317,10 +453,8 @@ async function push(entry: AppDatabase, force: boolean): Promise<number> {
     throw new Error(
       `Brick: pushing ${entry.name} would lose data (see above). Rerun with --force to apply it, or use \`brick db generate\` and edit the migration.`,
     );
-  if (postgres)
-    await db.transaction(async (tx: any) => {
-      for (const statement of statements) await tx.execute(sql.raw(statement));
-    });
+  // drizzle-kit's SQLite statements turn `foreign_keys` off, which a transaction would ignore.
+  if (postgres) await connection.transaction(statements);
   else await result.apply();
   return statements.length;
 }
@@ -330,14 +464,14 @@ async function push(entry: AppDatabase, force: boolean): Promise<number> {
  * know (FTS sidecars, other apps' tables) from what it reads, so it neither
  * drops them nor asks whether a new table renames one.
  */
-function onlyTables(db: any, names: Set<string>) {
+function onlyTables(connection: Connection, names: Set<string>) {
   return {
-    all: (query: unknown) =>
-      db.all(query).filter((row: Record<string, unknown>) => {
+    all: async (query: unknown) =>
+      (await connection.rows(rawText(query))).filter((row) => {
         const table =
           row.tableName ?? row.tableFrom ?? row.tbl_name ?? row.view_name;
         return table === undefined || names.has(table as string);
       }),
-    run: (query: unknown) => db.run(query),
+    run: (query: unknown) => connection.run(rawText(query)),
   };
 }

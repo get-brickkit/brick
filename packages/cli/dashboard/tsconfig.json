@@ -10,8 +10,7 @@
     "declarationMap": false,
     "sourceMap": false,
     "paths": {
-      "@/*": ["./*"],
-      "@brickkit/core": ["../../core/dist/index.d.ts"]
+      "@/*": ["./*"]
     }
   },
   "include": ["./**/*.ts"],

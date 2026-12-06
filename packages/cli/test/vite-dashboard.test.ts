@@ -26,23 +26,23 @@ async function eventually<T>(
 }
 
 async function writeApp(root: string, extraOptions = "", folder = "") {
-  const cli = "@brickkit/core";
   await Bun.write(
     join(root, folder, "actions.ts"),
-    `import { defineService, t } from "@brickkit/core";
+    `import { Effect, Schema } from "effect";
+import { defineService } from "@brickkit/effect";
 const service = defineService("dash");
 service.action({
   name: "echo",
-  input: t.Object({ text: t.String() }),
-  output: t.String(),
-  execute: ({ input }) => input.text,
+  input: Schema.Struct({ text: Schema.String }),
+  output: Schema.String,
+  execute: ({ input }) => Effect.succeed(input.text),
 });
 export default service;
 `,
   );
   await Bun.write(
     join(root, folder, "app.ts"),
-    `import { brick } from ${JSON.stringify(cli)};
+    `import { brick } from "@brickkit/effect";
 import service from "./actions";
 export default brick({ services: [service], requestLogging: false, telemetry: true${extraOptions} });
 `,
@@ -101,12 +101,17 @@ it("serves the dashboard for the app's requests during vite dev", async () => {
         fetch(
           `http://127.0.0.1:${port}/api/history/traces?from=0&to=${Date.now() + 1000}`,
         ).then((r) => r.json()),
-      (value) => value.total > 0,
+      // Other tests in this process make traced fetches too; wait for this app's request.
+      (value) =>
+        value.traces.some(
+          (t: { endpoint: string }) => t.endpoint === "POST /api/dash/echo",
+        ),
     );
-    expect(kept.traces[0]).toMatchObject({
-      endpoint: "POST /api/dash/echo",
-      status: "ok",
-    });
+    expect(
+      kept.traces.find(
+        (t: { endpoint: string }) => t.endpoint === "POST /api/dash/echo",
+      ),
+    ).toMatchObject({ status: "ok" });
     expect(existsSync(join(root, ".brick", "telemetry.sqlite"))).toBe(true);
   } finally {
     await server.close();

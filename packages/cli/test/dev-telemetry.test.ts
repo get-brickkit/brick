@@ -5,19 +5,18 @@ import { capture, freePort, settle, tempProject, waitFor } from "./helpers";
 
 function appSource(revision: number, telemetry = true, documentation = "") {
   return `// revision ${revision}
-import { brick, defineService, t } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+import { brick, defineService } from "@brickkit/effect";
 
 const demo = defineService("demo");
 demo.action({
   name: "echo",
-  input: t.Object({ text: t.String() }),
-  execute: ({ input }) => ({ text: input.text }),
+  input: Schema.Struct({ text: Schema.String }),
+  execute: ({ input }) => Effect.succeed({ text: input.text }),
 });
 demo.action({
   name: "fail",
-  execute: () => {
-    throw new Error("boom");
-  },
+  execute: () => Effect.die(new Error("boom")),
 });
 
 export default brick({ services: [demo]${telemetry ? ", telemetry: true" : ""}${documentation ? `, documentation: ${JSON.stringify(documentation)}` : ""} });
@@ -79,7 +78,7 @@ test("brick dev shows requests, failures, history across restarts, and startup c
     await waitFor(async () => Boolean((await state()).api));
     expect((await state()).api).toMatchObject({
       appUrl: `http://localhost:${apiPort}`,
-      titles: ["Brick-TS API Mesh"],
+      titles: ["Brick API"],
     });
     const documents = await (
       await fetch(`http://127.0.0.1:${dashboardPort}/api/openapi`)

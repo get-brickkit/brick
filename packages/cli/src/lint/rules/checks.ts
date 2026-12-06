@@ -1,17 +1,15 @@
 import {
-  brickOf,
   defineRule,
   definitionOf,
-  directivesOf,
   enclosingDefinition,
   enclosingFunction,
   fileInfo,
   getProperty,
   isFunction,
   isSchemaCall,
+  schemaChain,
   memberCall,
   objectKeys,
-  programOf,
   propertyName,
   resolveImport,
   stringValue,
@@ -283,8 +281,8 @@ export const checkRules: Record<string, Rule> = {
           const path = stringValue(pathNode);
           if (!path) return;
           const input = getProperty(definition.config, "input")?.value;
-          const fields = isSchemaCall(input, "Object")
-            ? objectKeys(input.arguments[0])
+          const fields = isSchemaCall(input, "Struct")
+            ? objectKeys(schemaChain(input)!.call.arguments[0])
             : input
               ? undefined // a schema built elsewhere: fields unknown
               : [];
@@ -327,107 +325,6 @@ export const checkRules: Record<string, Rule> = {
               node,
               message: `A GET ${definition!.kind} only reads; ${call.property}() writes. Use POST.`,
             });
-        },
-      };
-    },
-  ),
-
-  "emit-in-transaction": rule(
-    "Core's emitEvent or live.emit inside a transaction callback passes { tx } or { after: tx }.",
-    (context) => {
-      if (skip(context)) return {};
-      return {
-        CallExpression(node: Node) {
-          const kind = isEmit(node);
-          if (!kind) return;
-          // @brickkit/effect's emitEvent joins the open transaction by itself.
-          if (
-            kind === "emitEvent" &&
-            brickOf(context, node, "emitEvent") === "effect"
-          )
-            return;
-          let tx: string | undefined;
-          let inside = false;
-          for (
-            let fn = enclosingFunction(node);
-            fn;
-            fn = enclosingFunction(fn)
-          ) {
-            const parent = fn.parent;
-            if (
-              parent?.type === "CallExpression" &&
-              parent.arguments[0] === fn &&
-              memberCall(parent)?.property === "transaction"
-            ) {
-              inside = true;
-              if (fn.params[0]?.type === "Identifier") tx = fn.params[0].name;
-              break;
-            }
-          }
-          if (!inside) return;
-          const options = node.arguments[3];
-          const keys = objectKeys(options);
-          if (
-            options &&
-            (!keys || keys.includes("tx") || keys.includes("after"))
-          )
-            return;
-          const option = kind === "emitEvent" ? "tx" : "after";
-          context.report({
-            node,
-            message: `Inside a transaction, pass { ${option}: ${tx ?? "tx"} } so the ${kind === "emitEvent" ? "event is recorded in it" : "message is sent on commit"}.`,
-            fix:
-              tx && !options && node.arguments.length === 3
-                ? (fixer) =>
-                    fixer.insertTextAfter(
-                      node.arguments[2],
-                      `, { ${option}: ${tx} }`,
-                    )
-                : undefined,
-          });
-        },
-      };
-    },
-    { fixable: "code" },
-  ),
-
-  "deterministic-workflow": rule(
-    "No Date.now, Math.random, fetch or database access in a workflow function outside its steps.",
-    (context) => {
-      if (skip(context)) return {};
-      const inWorkflow = (node: Node) => {
-        for (let fn = enclosingFunction(node); fn; fn = enclosingFunction(fn)) {
-          const directives = directivesOf(fn);
-          if (directives.includes("use step")) return false;
-          if (directives.includes("use workflow")) return true;
-        }
-        return directivesOf(programOf(node)).includes("use workflow");
-      };
-      const report = (node: Node, what: string) => {
-        if (inWorkflow(node))
-          context.report({
-            node,
-            message: `${what} in a workflow function is not replayed the same way; move it into a step.`,
-          });
-      };
-      return {
-        CallExpression(node: Node) {
-          const call = memberCall(node);
-          if (!call) return;
-          if (call.object === "Date" && call.property === "now")
-            report(node, "Date.now()");
-          else if (call.object === "Math" && call.property === "random")
-            report(node, "Math.random()");
-          else if (call.object === undefined && call.property === "fetch")
-            report(node, "fetch()");
-        },
-        NewExpression(node: Node) {
-          if (node.callee.name === "Date" && node.arguments.length === 0)
-            report(node, "new Date()");
-        },
-        MemberExpression(node: Node) {
-          if (!node.computed && node.property.name === "db")
-            report(node, "Database access");
         },
       };
     },
@@ -488,49 +385,8 @@ export const checkRules: Record<string, Rule> = {
     },
   ),
 
-  "no-unregistered-format": rule(
-    "A TypeBox format is used only when it is registered with FormatRegistry.",
-    (context) => {
-      if (skip(context)) return {};
-      const options = (context.options?.[0] ?? {}) as { formats?: string[] };
-      const registered = new Set(options.formats ?? []);
-      const used: Node[] = [];
-      return {
-        CallExpression(node: Node) {
-          const call = memberCall(node);
-          if (call?.object === "FormatRegistry" && call.property === "Set") {
-            const name = stringValue(node.arguments[0]);
-            if (name) registered.add(name);
-          }
-          if (!isSchemaCall(node)) return;
-          for (const argument of node.arguments) {
-            const format = getProperty(argument, "format");
-            if (stringValue(format?.value)) used.push(format.value);
-          }
-        },
-        "Program:exit"() {
-          for (const node of used)
-            if (!registered.has(node.value))
-              context.report({
-                node,
-                message: `Format "${node.value}" is not registered; call FormatRegistry.Set("${node.value}", ...) or list it in this rule's formats option.`,
-              });
-        },
-      };
-    },
-    {
-      schema: [
-        {
-          type: "object",
-          properties: { formats: { type: "array", items: { type: "string" } } },
-          additionalProperties: false,
-        },
-      ],
-    },
-  ),
-
   "no-floating-calls": rule(
-    "Promises from service calls and emitEvent are awaited; their Effects are yield*ed.",
+    "Effects from service calls and emitEvent are yield*ed or returned.",
     (context) => {
       if (skip(context)) return {};
       const proxies = new Set<string>();
@@ -553,28 +409,11 @@ export const checkRules: Record<string, Rule> = {
               (target?.object !== undefined && proxies.has(target.object));
             if (!floating) continue;
             const fn = enclosingFunction(call);
-            if (
-              brickOf(
-                context,
-                call,
-                target?.property === "emitEvent" ? "emitEvent" : "useService",
-              ) === "effect"
-            ) {
-              context.report({
-                node: call,
-                message: `This Effect never runs: yield* it, or return it.`,
-                fix: fn?.generator
-                  ? (fixer) => fixer.insertTextBefore(call, "yield* ")
-                  : undefined,
-              });
-              continue;
-            }
-            const async = fn?.async === true;
             context.report({
               node: call,
-              message: `Await this call (or mark it with void): an unawaited promise loses its errors.`,
-              fix: async
-                ? (fixer) => fixer.insertTextBefore(call, "await ")
+              message: `This Effect never runs: yield* it, or return it.`,
+              fix: fn?.generator
+                ? (fixer) => fixer.insertTextBefore(call, "yield* ")
                 : undefined,
             });
           }
@@ -585,7 +424,7 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "explicit-access": rule(
-    "Every action and CRUD resource sets access, and record actions and commands set `access`; nothing is public by omission.",
+    "Every record action, command and `crud()` sets `access`; nothing that loads a row is public by omission.",
     (context) => {
       if (skip(context)) return {};
       return {
@@ -601,17 +440,6 @@ export const checkRules: Record<string, Rule> = {
             context.report({
               node: definition.nameNode ?? node,
               message: `Set access on this ${definition.kind === "command" ? "command" : "record action"}: access: { scope } or "public"; it decides which rows it can load.`,
-            });
-          // An @brickkit/effect action has no access option: without authorize it is public.
-          else if (
-            definition.kind === "action" &&
-            !getProperty(definition.config, "authorize") &&
-            brickOf(context, node) === "core" &&
-            !getProperty(definition.config, "access")
-          )
-            context.report({
-              node: definition.nameNode ?? node,
-              message: `Set access on this action: authorize, or access: "public" when anyone may call it.`,
             });
           if (
             definition.kind === "crud" &&
@@ -697,49 +525,6 @@ export const checkRules: Record<string, Rule> = {
     },
   ),
 
-  "strict-input": rule(
-    "Input objects set additionalProperties: false.",
-    (context) => {
-      if (skip(context)) return {};
-      return {
-        CallExpression(node: Node) {
-          const definition = definitionOf(node);
-          if (!definition || !HANDLERS.includes(definition.kind)) return;
-          const input = getProperty(definition.config, "input")?.value;
-          if (!isSchemaCall(input, "Object")) return;
-          const [fields, options] = input.arguments;
-          const strict = getProperty(options, "additionalProperties")?.value;
-          if (strict?.type === "Literal" && strict.value === false) return;
-          if (options && options.type !== "ObjectExpression") return;
-          context.report({
-            node: input,
-            message: "Set additionalProperties: false on this input object.",
-            fix: strict
-              ? undefined
-              : !options
-                ? (fixer) =>
-                    fixer.insertTextAfter(
-                      fields,
-                      ", { additionalProperties: false }",
-                    )
-                : options.properties.length === 0
-                  ? (fixer) =>
-                      fixer.replaceText(
-                        options,
-                        "{ additionalProperties: false }",
-                      )
-                  : (fixer) =>
-                      fixer.insertTextAfter(
-                        options.properties.at(-1),
-                        ", additionalProperties: false",
-                      ),
-          });
-        },
-      };
-    },
-    { fixable: "code" },
-  ),
-
   "description-required": rule(
     "Actions, commands, tools, sockets and events have a description, which feeds OpenAPI, MCP and the dashboard.",
     (context) => {
@@ -762,8 +547,9 @@ export const checkRules: Record<string, Rule> = {
               : undefined;
           for (const event of events?.properties ?? []) {
             const schema = event.value;
-            if (!isSchemaCall(schema)) continue;
-            const described = schema.arguments.some((argument: Node) =>
+            const chain = schemaChain(schema);
+            if (!chain) continue;
+            const described = chain.annotations.some((argument: Node) =>
               getProperty(argument, "description"),
             );
             if (!described)
@@ -923,21 +709,22 @@ export const checkRules: Record<string, Rule> = {
             context.report({
               node: node.callee,
               message:
-                "Declare the plugin's options as a TypeBox schema (options: t.Object({ ... })).",
+                "Declare the plugin's options as a schema (options: Schema.Struct({ ... })).",
             });
           else if (
-            isSchemaCall(options, "Object") &&
-            options.arguments[0]?.type === "ObjectExpression"
+            isSchemaCall(options, "Struct") &&
+            schemaChain(options)!.call.arguments[0]?.type === "ObjectExpression"
           )
-            for (const option of options.arguments[0].properties) {
-              const schema = option.value;
-              const settings = isSchemaCall(schema)
-                ? schema.arguments.at(-1)
-                : undefined;
-              if (!getProperty(settings, "description"))
+            for (const option of schemaChain(options)!.call.arguments[0]
+              .properties) {
+              const chain = schemaChain(option.value);
+              const described = chain?.annotations.some((annotation: Node) =>
+                getProperty(annotation, "description"),
+              );
+              if (!described)
                 context.report({
                   node: option,
-                  message: `Describe option "${propertyName(option) ?? "?"}": add { description: "..." } to its schema.`,
+                  message: `Describe option "${propertyName(option) ?? "?"}": add .annotate({ description: "..." }) to its schema.`,
                 });
             }
           for (const key of ["setup", ...SETUP_PARTS]) {

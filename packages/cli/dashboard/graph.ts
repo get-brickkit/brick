@@ -25,7 +25,7 @@ export interface GraphNode {
   caption: string;
   /** Right caption: the average duration, when there is one. */
   metric: string;
-  /** What the node holds, for example "10 actions · 11 tools". */
+  /** What the node holds, for example "10 actions · 2 sockets". */
   detail: string;
   health: Health;
   calls: number;
@@ -137,7 +137,7 @@ export function buildServiceGraph(
   for (const service of services) {
     const config = service.databaseConfig;
     if (!config) continue;
-    const label = config.name ?? `${service.name} db`;
+    const label = `${service.name} db`;
     const id = `db:${label}`;
     databaseOf.set(service.name, id);
     databases.set(id, {
@@ -322,7 +322,6 @@ export function buildServiceGraph(
       detail: schema
         ? [
             plural(schema.actions.length, "action"),
-            plural(schema.tools?.length ?? 0, "tool"),
             ...(schema.sockets?.length
               ? [plural(schema.sockets.length, "socket")]
               : []),

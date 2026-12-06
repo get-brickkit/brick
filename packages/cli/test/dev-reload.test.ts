@@ -20,27 +20,21 @@ async function waitForValue(url: string, value: string) {
   });
 }
 
-test.each([
-  [false, "src"],
-  [true, "src"],
-  [false, "dist"],
-  [true, "dist"],
-])(
-  "brick dev reloads dependency services (default app: %s, CLI from %s; dist needs a build)",
-  async (exportApp, cliDirectory) => {
+test.each(["src", "dist"])(
+  "brick dev reloads dependency services (CLI from %s; dist needs a build)",
+  async (cliDirectory) => {
     const directory = await tempProject("dev-reload");
     const port = freePort();
-    const service = (
-      value: string,
-    ) => `import { defineService } from "@brickkit/core";
-const svc = defineService("rt", {});
-svc.action({ name: "hi", execute: async () => ({ v: "${value}" }) });`;
+    const service = (value: string) => `import { Effect } from "effect";
+import { defineService } from "@brickkit/effect";
+export const svc = defineService("rt");
+svc.action({ name: "hi", execute: () => Effect.succeed({ v: "${value}" }) });`;
     await writeFile(join(directory, "svc.ts"), service("ONE"));
     await writeFile(
       join(directory, "main.ts"),
-      exportApp
-        ? 'import "./svc"; import { brick } from "@brickkit/core"; export default brick({ prefix: "/custom" });'
-        : 'import "./svc";',
+      `import { brick } from "@brickkit/effect";
+import { svc } from "./svc";
+export default brick({ services: [svc], prefix: "/custom", requestLogging: false });`,
     );
     const child = Bun.spawn(
       [
@@ -58,7 +52,7 @@ svc.action({ name: "hi", execute: async () => ({ v: "${value}" }) });`;
       { cwd: directory, stdout: "ignore", stderr: "inherit" },
     );
     try {
-      const url = `http://localhost:${port}/${exportApp ? "custom" : "api"}/rt/hi`;
+      const url = `http://localhost:${port}/custom/rt/hi`;
       await waitForValue(url, "ONE");
       await writeFile(join(directory, "svc.ts"), service("TWO"));
       await waitForValue(url, "TWO");

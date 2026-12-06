@@ -1,9 +1,10 @@
 import type { Attributes } from "@opentelemetry/api";
-import type { ApiDocument, ArchitectureSchema } from "@brickkit/core";
+import type { ApiDocument } from "@brickkit/effect";
 import {
   ATTR,
   LIVE_LIMITS,
   type ApiSnapshot,
+  type ArchitectureSchema,
   type ArchitectureSnapshot,
   type DevTelemetryEvent,
   type DevTelemetrySnapshot,
@@ -342,7 +343,11 @@ export class DevTelemetryStore {
     span.events = record.events;
 
     const code = stringAttribute(record.attributes, ATTR.errorCode);
-    if (code !== undefined) {
+    // The request span repeats the code of the action span that failed first.
+    if (
+      code !== undefined &&
+      !(entry.failureRecorded && record.spanId === entry.rootSpanId)
+    ) {
       const exception = findException(record.events);
       this.#pushFailure({
         phase: "request",
@@ -363,6 +368,9 @@ export class DevTelemetryStore {
     }
 
     if (record.spanId !== entry.rootSpanId) return;
+    // The request's own span starts after its children, so it names the route late.
+    for (const failure of this.#failures)
+      if (failure.traceId === entry.traceId) failure.route ??= entry.route;
     entry.endMs = record.endMs;
     entry.httpStatus = numberAttribute(record.attributes, ATTR.httpStatus);
     // Server faults make the trace an error. Client errors still show in the

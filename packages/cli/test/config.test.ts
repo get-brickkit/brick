@@ -24,10 +24,15 @@ async function project(files: Record<string, string>) {
 const run = (cwd: string, ...args: string[]) =>
   runCli(args, { cwd, env: { PORT: undefined } });
 
-const APP = `import { brick, defineService, t } from "@brickkit/core";
+const APP = `import { Effect, Schema } from "effect";
+import { brick, defineService } from "@brickkit/effect";
 export const notes = defineService("notes");
-notes.action({ name: "list", output: t.Array(t.String()), execute: () => [] });
-export default brick({ services: [notes] });
+notes.action({
+  name: "list",
+  output: Schema.Array(Schema.String),
+  execute: () => Effect.succeed([]),
+});
+export default brick({ services: [notes], requestLogging: false });
 `;
 
 afterEach(async () => {
@@ -58,7 +63,7 @@ describe("brick.config.ts validation", () => {
           frontend: "vite",
           dashboard: { port: 4001, historyDays: 7 },
         },
-        build: { outdir: "dist", aot: true, requestLogging: true },
+        build: { outdir: "dist", requestLogging: true },
         dashboard: {
           extension: "src/dashboard/index.tsx",
           theme: {
@@ -86,8 +91,12 @@ describe("brick.config.ts validation", () => {
     expect(error({ dev: { prot: 1 } })).toBe(
       "brick.config.ts: unknown key dev.prot",
     );
-    expect(error({ build: { aot: "yes" } })).toBe(
-      "brick.config.ts: build.aot must be true or false",
+    expect(error({ build: { requestLogging: "yes" } })).toBe(
+      "brick.config.ts: build.requestLogging must be true or false",
+    );
+    // The ahead-of-time compiler is gone, so its switch is no longer a key.
+    expect(error({ build: { aot: true } })).toBe(
+      "brick.config.ts: unknown key build.aot",
     );
     expect(error({ dev: { dashboard: true } })).toBe(
       "brick.config.ts: dev.dashboard must be an object or false",

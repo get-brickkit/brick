@@ -47,7 +47,7 @@ Remove what Effect replaces:
 bun remove @brickkit/core @brickkit/crud elysia @sinclair/typebox
 ```
 
-Remove `postgres` too if you only used it for Brick's driver. Keep `@brickkit/cli`: it runs an Effect app as it runs a core one (see [Running the app](#running-the-app)), and it loads `@brickkit/core` only for a core app, so an app on drizzle-orm 1.0 and no core runs `brick dev`, `start`, `build` and the rest. `@brickkit/core` is an optional peer of the CLI. Frontends keep `@brickkit/core` for `@brickkit/core/client`.
+Remove `postgres` too if you only used it for Brick's driver. Keep `@brickkit/cli`: it runs only Effect apps, and it needs neither `@brickkit/core` nor Elysia (see [Running the app](#running-the-app)), so an app on drizzle-orm 1.0 and no core runs `brick dev`, `start`, `build` and the rest. Migrate to Effect before you upgrade the CLI past the release that removes classic support: it refuses a `@brickkit/core` app. Frontends keep `@brickkit/core` for `@brickkit/core/client`.
 
 ### Drizzle 0.45 to 1.0
 
@@ -1659,7 +1659,7 @@ Install it as before: `ordersService.use(pulse({ greeting: "hi" }))`, or `brick(
 `telemetry: true` records a span for each request, action, outbound `fetch` and SQL statement, from Effect's tracer. The `dashboard` option and the trace ids are the same. Two differences:
 
 - **Spans go to Brick's own store** (`spanStore`), which the dashboard reads, and not to an OpenTelemetry provider you registered. Core hands its spans to the global provider, and Effect has none, so export is set on the option instead: `telemetry: { otlp: { url: "http://localhost:4318/v1/traces" } }` also sends every span, under the same trace and span ids, over OTLP/HTTP as JSON (`headers`, `resource` and `exportInterval` tune it), and `telemetry: { otlp: true }` reads the standard `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SDK_DISABLED`, and sends only when `OTEL_TRACES_EXPORTER=otlp`, an endpoint and `OTEL_SERVICE_NAME` are all set (Effect's rule, not the OpenTelemetry default). It uses `effect/observability` and `fetch`, so there is nothing to install. Batches go out in the background and are flushed when the app stops. Only spans are exported, not logs or metrics.
-- **The dashboard is the CLI's, as for core.** `brick dev` serves its dev dashboard, and `brick start` serves the one the `dashboard` option asks for, with the app's requests, traces, logs, services, sockets and schedules. `dashboard.inspector` shows the Schedules view in production; it defaults to whether the process dispatches events. The Workflows view lists the runs of the app's `workflowEngine`, read-only (see [Workflows](#workflows)); the classic app's view is gone.
+- **The dashboard is the CLI's, as for core.** `brick dev` serves its dev dashboard, and `brick start` serves the one the `dashboard` option asks for, with the app's requests, traces, logs, services, sockets and schedules. `dashboard.inspector` shows the Schedules view in production; it defaults to whether the process dispatches events. The Workflows view lists the runs of the app's `workflowEngine`, read-only (see [Workflows](#workflows)).
 
 ```ts title="src/monitoring.ts"
 import { brick } from "@brickkit/effect";
@@ -1772,7 +1772,7 @@ Without a `WorkflowEngine` in the layer, the app's events fail to start and say 
 
 The dashboard's Workflows view reads the engine's `brick_workflow_state` table through `app.workflowRuns()`, a plain reader with two calls: `list({ workflow, status, cursor, limit })` returns the runs newest first with the workflows that have any, and `get(id)` returns one run with its payload, result or error, each activity attempt (`reserve` attempt 1, 2), the deferreds that were completed and its clocks. Times are epoch milliseconds. An attempt's start time is taken to be when the one before it finished, since the engine records only when each ended, and a run saved by an older version shows the epoch for its times.
 
-Before, the view framed the Workflow SDK's inspector and the app answered it through `app.workflowWorld()`, a shim shaped like a Workflow SDK world. Both are gone: `workflowWorld()` is replaced by `workflowRuns()`, and the CLI serves the runs to the dashboard as JSON (`GET /api/workflows/runs` and `/api/workflows/runs/<id>`), behind the same token as before. The classic app has no equivalent: its Workflows tab now says runs are shown for `@brickkit/effect` apps, since classic retires in 0.17, and the world packages (`@brickkit/redis-world`, `@brickkit/bullmq-world`) are untouched.
+Before, the view framed the Workflow SDK's inspector and the app answered it through `app.workflowWorld()`, a shim shaped like a Workflow SDK world. Both are gone: `workflowWorld()` is replaced by `workflowRuns()`, and the CLI serves the runs to the dashboard as JSON (`GET /api/workflows/runs` and `/api/workflows/runs/<id>`), behind the same token as before. The CLI no longer runs a classic app, so the world packages (`@brickkit/redis-world`, `@brickkit/bullmq-world`) are untouched.
 
 A `DurableClock.sleep` of 60 seconds or less runs in memory, but its wake time is saved with the run, so after a restart it sleeps only what was left. A longer clock is saved by the engine as before.
 
@@ -1854,7 +1854,7 @@ Code with no `app` in reach cannot join a transaction of its own: there is no fi
 
 ### Running the app
 
-`brick(...)` returns an app with `fetch`, `handle`, `listen`, `stop`, `runPromise`, `runFork` and `definition`. The CLI runs it as it runs a core app: `brick dev src/app.ts`, `brick start src/app.ts`, `brick worker`, `brick schedules`, `brick build`, `brick gen client`, `brick gen openapi`, `brick info` and `brick lint` load the file's default export. `brick build` bundles the app into `server.js` with a `brick-ir.json` of its routes, and has no Elysia step to precompile. It bundles only the database driver you installed. `brick lint` follows the Effect API: `emitEvent` needs no `{ tx }`, an Effect that is never `yield*`ed is reported, and a plain action needs no `access` (see [Lint](/docs/brick-cli/lint)). You can still give it a server file of your own:
+`brick(...)` returns an app with `fetch`, `handle`, `listen`, `stop`, `runPromise`, `runFork` and `definition`. The CLI runs it: `brick dev src/app.ts`, `brick start src/app.ts`, `brick worker`, `brick schedules`, `brick build`, `brick gen client`, `brick gen openapi`, `brick info` and `brick lint` load the file's default export. `brick build` bundles the app into `server.js` with a `brick-ir.json` of its routes,, with no precompile step and no `--no-aot` flag. It bundles only the database driver you installed. `brick lint` follows the Effect API: `emitEvent` needs no `{ tx }`, an Effect that is never `yield*`ed is reported, and a plain action needs no `access` (see [Lint](/docs/brick-cli/lint)). You can still give it a server file of your own:
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -2107,7 +2107,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Tooling**
 
-- **`brick db` loads `@brickkit/core` and drizzle-orm 0.45.** Every other command runs an Effect app without core, but `generate`, `migrate` and `push` open the database through core's drivers and write drizzle-kit 0.31's migration folder, so in a tree with drizzle-orm 1.0 and no 0.45 they stop with a message that core could not be loaded. Run them where core and drizzle-orm 0.45 are installed.
+- **`brick db` needs drizzle-kit 0.31 beside drizzle-orm 1.0.** The CLI opens the database with Bun's own SQLite or SQL client and applies the migration folder itself, so it needs neither `@brickkit/core` nor drizzle-orm 0.45. It reads your tables from the `defineDatabase` schema by their shape, and it has not been run against every drizzle-orm 1.0 release candidate.
 - **`brick db` writes drizzle-kit 0.31's migration folder**, with `meta/_journal.json`, as for core. The package's own `migrateDatabase` reads drizzle 1.0's layout and refuses that folder, so a layer that migrates at startup needs a folder from drizzle-kit 1.0, and `brick db migrate` needs the CLI's.
 - **The dashboard's Workflows view is read-only.** It lists runs, filters them by status and workflow, and shows one with its payload, result or error, its activity attempts, deferreds and clocks, following it while it runs. It cannot cancel, replay or wake a run, and a run waiting on a `DurableDeferred` or `DurableClock` is shown by what has been saved, not as a wait. An attempt's start is the end of the one before it. It reads every `execution/` row of the state table on each call, which retention keeps to a few days of runs, and is slow for a table with many thousands of them.
 - **`declared-events` scans string event names only.** `emitEvent(ctx, "name", ...)` and an action's `emits` are checked against the catalog. An event passed as a reference cannot be undeclared, so it is not scanned.

@@ -3,7 +3,7 @@ import {
   DASHBOARD_IDENTITY_HEADER,
   dashboardUser,
   signDashboardIdentity,
-} from "@brickkit/core";
+} from "@brickkit/effect";
 import {
   cpSync,
   existsSync,
@@ -247,11 +247,11 @@ describe("the extension build", () => {
   });
 
   it("brick build writes it beside the server", async () => {
-    // In the package, where the server bundle finds @brickkit/core.
+    // In the package, where the server bundle finds @brickkit/effect.
     const outdir = join(import.meta.dir, "fixtures", ".dashboard-build");
     try {
       const result = await buildApplication({
-        entry: join(import.meta.dir, "fixtures/compiler-app.ts"),
+        entry: join(import.meta.dir, "fixtures/effect-app.ts"),
         outdir,
         dashboard: { extension: entry },
       });
@@ -262,7 +262,7 @@ describe("the extension build", () => {
       expect(existsSync(join(outdir, "dashboard/extension.css"))).toBe(true);
       await expect(
         buildApplication({
-          entry: join(import.meta.dir, "fixtures/compiler-app.ts"),
+          entry: join(import.meta.dir, "fixtures/effect-app.ts"),
           outdir,
           dashboard: { theme: { light: { nope: "red" } } },
         }),

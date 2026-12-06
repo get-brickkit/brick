@@ -1,4 +1,4 @@
-import type { ScheduleState } from "@brickkit/core";
+import type { ScheduleState } from "@brickkit/effect";
 import { loadBrickApp } from "./app-entry";
 import { ConfigError } from "./config";
 import { describeSchedule } from "./dashboard-protocol";

@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { resetGlobalRegistry } from "@brickkit/core";
 import { startDevApplication } from "../src/dev-application";
 import { startProdServer, startWorker } from "../src/runner";
 import { freePort, waitFor, waitForOutput } from "./helpers";
@@ -35,7 +34,6 @@ afterEach(async () => {
 
 describe("event delivery in the runner", () => {
   it("brick start delivers an event after an HTTP write, and exits after finishing deliveries", async () => {
-    resetGlobalRegistry();
     const port = freePort();
     const app: any = await startProdServer({
       entry: fixture("events-prod"),
@@ -61,6 +59,8 @@ describe("event delivery in the runner", () => {
       process.emit("SIGTERM");
       await waitFor(() => exit.mock.calls.length > 0);
       expect(exit).toHaveBeenCalledWith(0);
+      // The signal shut it down; an app cannot be stopped twice.
+      apps.splice(apps.indexOf(app), 1);
       expect(handlers("SIGTERM")).toHaveLength(before.term.length + 1);
     } finally {
       exit.mockRestore();
@@ -68,12 +68,13 @@ describe("event delivery in the runner", () => {
   });
 
   it("brick start delivers events that were already pending when it booted", async () => {
-    resetGlobalRegistry();
-    const { seedPending, received } = await import(fixture("events-prod"));
+    const { seedPending, received } = await import(
+      fixture("events-prod-pending")
+    );
     seedPending();
     const port = freePort();
     const app: any = await startProdServer({
-      entry: fixture("events-prod"),
+      entry: fixture("events-prod-pending"),
       port,
     });
     apps.push(app);
@@ -81,7 +82,6 @@ describe("event delivery in the runner", () => {
   });
 
   it("brick worker delivers pending events without listening on a port", async () => {
-    resetGlobalRegistry();
     const { seedPending, received } = await import(fixture("events-worker"));
     seedPending();
     const app: any = await startWorker({ entry: fixture("events-worker") });
@@ -92,14 +92,12 @@ describe("event delivery in the runner", () => {
   });
 
   it("brick worker refuses an app that only records events, or has none", async () => {
-    resetGlobalRegistry();
     await expect(
       startWorker({ entry: fixture("events-record-only") }),
     ).rejects.toThrow("only records events");
   });
 
   it("brick dev delivers events that were already pending when it booted", async () => {
-    resetGlobalRegistry();
     const { seedPending, received } = await import(fixture("events-dev"));
     seedPending();
     const port = freePort();
@@ -112,16 +110,15 @@ describe("event delivery in the runner", () => {
   });
 
   it("brick dev delivers an event after an HTTP write", async () => {
-    resetGlobalRegistry();
     const port = freePort();
     const app: any = await startDevApplication({
-      entry: fixture("events-dev"),
+      entry: fixture("events-dev-http"),
       port,
     });
     apps.push(app);
-    const { received } = await import(fixture("events-dev"));
+    const { received } = await import(fixture("events-dev-http"));
 
-    const response = await createNote(port, "events_dev_service");
+    const response = await createNote(port, "events_dev_http_service");
     expect(response.status).toBe(200);
     await waitFor(() => received.some((payload: any) => payload.row));
     expect(received.find((payload: any) => payload.row)).toMatchObject({

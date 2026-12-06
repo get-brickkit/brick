@@ -1,14 +1,12 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { join, resolve } from "node:path";
-import type { DashboardIdentity, DashboardMcpCaller } from "@brickkit/core";
+import type { DashboardIdentity, DashboardMcpCaller } from "@brickkit/effect";
 
 // What the CLI shares with a running app by name: the `Symbol.for` keys, the
-// header the dashboard signs, the route of its MCP endpoint, the bundle the
-// workflow builder writes. `@brickkit/core` and `@brickkit/effect` each hold
-// the same, and the app may be either. The CLI keeps its own copy, so it never
-// loads `@brickkit/core` for an Effect app: core's entry imports drizzle-orm
-// 0.45 code that a drizzle 1.0 tree does not have. test/protocol.test.ts holds
-// each copy to the other two.
+// header the dashboard signs, the route of its MCP endpoint. `@brickkit/effect`
+// holds the same. The CLI keeps its own
+// copy, so it loads no app package: an app's tree may hold a different copy of
+// drizzle-orm than the CLI's. test/protocol.test.ts holds the copy to the
+// package's.
 
 /** `Symbol.for` names shared through globalThis with the app. */
 export const GLOBAL_SYMBOL = {
@@ -95,22 +93,4 @@ export function isCrudEvent(
     ["create", "update", "delete"].includes(name.slice(dot + 1)) &&
     resources.includes(name.slice(0, dot))
   );
-}
-
-/** The workflow bundle the builder writes and the app reads: its directory under the project root, and its files. */
-export const WORKFLOW_BUNDLE = {
-  dir: ".well-known/workflow/v1",
-  flow: "flow.mjs",
-  steps: "__step_registrations.mjs",
-  webhook: "webhook.mjs",
-  manifest: "manifest.json",
-} as const;
-
-/** Where the workflow bundle is built: absolute `root` (default the working directory) and `dir`. */
-export function resolveWorkflowPaths(options: { root?: string } = {}): {
-  root: string;
-  dir: string;
-} {
-  const root = resolve(options.root ?? process.cwd());
-  return { root, dir: join(root, WORKFLOW_BUNDLE.dir) };
 }

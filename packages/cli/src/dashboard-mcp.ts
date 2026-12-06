@@ -1,10 +1,14 @@
 import type {
   DashboardIdentity,
   DashboardMcpCaller,
-  McpRegistry,
   McpToolDefinition,
-} from "@brickkit/core";
-import { createMcpHandler, UnknownToolError, WRAP_RESULT } from "./mcp-handler";
+} from "@brickkit/effect";
+import {
+  createMcpHandler,
+  UnknownToolError,
+  WRAP_RESULT,
+  type McpRegistry,
+} from "./mcp-handler";
 import {
   DASHBOARD_IDENTITY_HEADER,
   DASHBOARD_MCP_ROUTE,
@@ -566,10 +570,8 @@ export function createDashboardMcpRegistry(options: McpSources): McpRegistry {
             access: action.accessPolicy,
             emits: action.emits,
           })),
-          tools: service.tools?.map((tool) => tool.name),
           sockets: service.sockets?.map((socket) => socket.name),
           events: service.events?.map((event) => event.name),
-          resources: service.resources?.map((resource) => resource.name),
         })),
         listeners: events?.listeners,
         schedules: events?.schedules,

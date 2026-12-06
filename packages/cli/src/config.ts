@@ -1,14 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  Type as t,
-  type Static,
-  type TOptional,
-  type TSchema,
-} from "@sinclair/typebox";
-import { Value, ValueErrorType } from "@sinclair/typebox/value";
-
 import type {
   DashboardExtensionOptions,
   DashboardTheme,
@@ -35,110 +27,144 @@ export const PROJECT_DEFAULTS = {
 export const CONTRACT_FILE = "contract.ts";
 const CONFIG_FILE = "brick.config.ts";
 
-const path = (message: string) => t.String({ minLength: 1, message });
-const port = t.Integer({
-  minimum: 1,
-  maximum: 65535,
-  message: "must be a port number",
+/**
+ * What a part of the config may hold. `message` says what is expected, and is
+ * what an error names, at the deepest part that has one.
+ */
+type Spec =
+  | { kind: "value"; message: string; is: (value: unknown) => boolean }
+  | {
+      kind: "object";
+      message?: string;
+      fields: Record<string, Spec>;
+      or?: false;
+    }
+  | {
+      kind: "list" | "map";
+      message: string;
+      item: (value: unknown) => boolean;
+    };
+
+const isString = (value: unknown) => typeof value === "string";
+const value = (message: string, is: (value: unknown) => boolean): Spec => ({
+  kind: "value",
+  message,
+  is,
 });
-const flag = t.Boolean({ message: "must be true or false" });
-const shape = <T extends Record<string, TSchema>>(properties: T) =>
-  t.Optional(t.Object(properties, { additionalProperties: false }));
-const optional = <T extends Record<string, TSchema>>(properties: T) =>
-  Object.fromEntries(
-    Object.entries(properties).map(([key, value]) => [key, t.Optional(value)]),
-  ) as { [K in keyof T]: TOptional<T[K]> };
-const tokens = t.Record(t.String(), t.String(), {
+const path = (message: string) =>
+  value(message, (v) => isString(v) && (v as string).length > 0);
+const whole = (min: number, max: number) => (v: unknown) =>
+  Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
+const port = value("must be a port number", whole(1, 65535));
+const flag = value("must be true or false", (v) => typeof v === "boolean");
+const shape = (fields: Record<string, Spec>): Spec => ({
+  kind: "object",
+  fields,
+});
+const tokens: Spec = {
+  kind: "map",
   message: "must map token names to values",
-});
+  item: isString,
+};
 
 /**
  * Project and tooling settings read by the `brick` CLI and its lint rules.
  * Paths are relative to the folder that holds `brick.config.ts`. Runtime
  * behaviour (prefix, docs, telemetry, events, sockets) stays in `brick()`.
  */
-const BrickConfigSchema = t.Object(
-  optional({
-    /** App entry whose default export is the BrickApp (default `src/app.ts`). */
+const BrickConfigSpec: Spec = {
+  kind: "object",
+  message: "must default-export defineConfig({ ... })",
+  fields: {
     entry: path("must be a file path"),
-    /** Folder scanned for definition files (default `src/services`). */
     services: path("must be a folder path"),
-    /** Folder for `services.gen.ts` and the default contract (default `_brick`). */
     generated: path("must be a folder path"),
-    client: shape(optional({ output: path("must be a file path") })),
-    openapi: shape(optional({ output: path("must be a file path") })),
-    dev: shape(
-      optional({
-        port,
-        /** Frontend command, started once the client contract exists. Needs `client.output`. */
-        frontend: path("must be a command"),
-        dashboard: t.Union(
-          [
-            t.Literal(false),
-            t.Object(
-              optional({
-                port,
-                historyDays: t.Integer({
-                  minimum: 0,
-                  maximum: Number.MAX_SAFE_INTEGER,
-                  message: "must be a whole number of days, or 0 for none",
-                }),
-              }),
-              { additionalProperties: false },
-            ),
-          ],
-          { message: "must be an object or false" },
-        ),
-      }),
-    ),
-    build: shape(
-      optional({
-        outdir: path("must be a folder path"),
-        aot: flag,
-        requestLogging: flag,
-      }),
-    ),
-    dashboard: shape(
-      optional({
-        extension: path("must be a file path"),
-        theme: shape(
-          optional({
-            light: tokens,
-            dark: tokens,
-            radius: path("must be a CSS length"),
-            fonts: shape(
-              optional({
-                sans: path("must be a font-family value"),
-                mono: path("must be a font-family value"),
-              }),
-            ),
-          }),
-        ),
-      }),
-    ),
-    lint: shape(
-      optional({
-        presets: t.Array(t.Union(PRESET_NAMES.map((name) => t.Literal(name))), {
-          message: `must list presets from ${PRESET_NAMES.join(", ")}`,
-        }),
-        rules: t.Record(
-          t.String(),
-          t.Union(SEVERITIES.map((severity) => t.Literal(severity))),
-          { message: 'must map rule names to "error", "warn" or "off"' },
-        ),
-        ignore: t.Array(t.String({ minLength: 1 }), {
-          message: "must be a list of glob patterns",
+    client: shape({ output: path("must be a file path") }),
+    openapi: shape({ output: path("must be a file path") }),
+    dev: shape({
+      port,
+      frontend: path("must be a command"),
+      dashboard: {
+        kind: "object",
+        message: "must be an object or false",
+        or: false,
+        fields: {
+          port,
+          historyDays: value(
+            "must be a whole number of days, or 0 for none",
+            whole(0, Number.MAX_SAFE_INTEGER),
+          ),
+        },
+      },
+    }),
+    build: shape({
+      outdir: path("must be a folder path"),
+      requestLogging: flag,
+    }),
+    dashboard: shape({
+      extension: path("must be a file path"),
+      theme: shape({
+        light: tokens,
+        dark: tokens,
+        radius: path("must be a CSS length"),
+        fonts: shape({
+          sans: path("must be a font-family value"),
+          mono: path("must be a font-family value"),
         }),
       }),
-    ),
-  }),
-  {
-    additionalProperties: false,
-    message: "must default-export defineConfig({ ... })",
+    }),
+    lint: shape({
+      presets: {
+        kind: "list",
+        message: `must list presets from ${PRESET_NAMES.join(", ")}`,
+        item: (v) => PRESET_NAMES.includes(v as LintPreset),
+      },
+      rules: {
+        kind: "map",
+        message: 'must map rule names to "error", "warn" or "off"',
+        item: (v) => SEVERITIES.includes(v as LintSeverity),
+      },
+      ignore: {
+        kind: "list",
+        message: "must be a list of glob patterns",
+        item: (v) => isString(v) && (v as string).length > 0,
+      },
+    }),
   },
-);
+};
 
-export type BrickConfig = Static<typeof BrickConfigSchema>;
+/** The settings of `brick.config.ts`: every key is optional. */
+export interface BrickConfig {
+  /** App entry whose default export is the BrickApp (default `src/app.ts`). */
+  entry?: string;
+  /** Folder scanned for definition files (default `src/services`). */
+  services?: string;
+  /** Folder for `services.gen.ts` and the default contract (default `_brick`). */
+  generated?: string;
+  client?: { output?: string };
+  openapi?: { output?: string };
+  dev?: {
+    port?: number;
+    /** Frontend command, started once the client contract exists. Needs `client.output`. */
+    frontend?: string;
+    dashboard?: false | { port?: number; historyDays?: number };
+  };
+  build?: { outdir?: string; requestLogging?: boolean };
+  dashboard?: {
+    extension?: string;
+    theme?: {
+      light?: Record<string, string>;
+      dark?: Record<string, string>;
+      radius?: string;
+      fonts?: { sans?: string; mono?: string };
+    };
+  };
+  lint?: {
+    presets?: LintPreset[];
+    rules?: Record<string, LintSeverity>;
+    ignore?: string[];
+  };
+}
 
 /** Types the config file in the editor; the CLI validates it at load. */
 export function defineConfig(config: BrickConfig): BrickConfig {
@@ -288,18 +314,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The schema of `key` inside `schema`, looking into the object of a union. */
-function child(schema: TSchema, key: string): TSchema | undefined {
-  const object: TSchema =
-    schema.anyOf?.find((s: TSchema) => s.type === "object") ?? schema;
-  return (
-    object.properties?.[key] ??
-    (object.patternProperties &&
-      (Object.values(object.patternProperties)[0] as TSchema)) ??
-    object.items
-  );
-}
-
 /** Throws on an unknown key, a bad type, or `dev.frontend` without `client.output`. */
 export function validateConfig(
   config: unknown,
@@ -308,31 +322,43 @@ export function validateConfig(
   const fail = (message: string): never => {
     throw new ConfigError(`${label}: ${message}`);
   };
-  let error = Value.Errors(BrickConfigSchema, config).First();
-  const keys: string[] = [];
-  // `false` or an object: given an object, report what is wrong inside it.
-  while (error?.schema.anyOf && isPlainObject(error.value)) {
-    const object = error.schema.anyOf.find((s: TSchema) => s.type === "object");
-    if (!object) break;
-    keys.push(...error.path.split("/").slice(1));
-    error = Value.Errors(object, error.value).First();
-  }
-  if (error) {
-    keys.push(...error.path.split("/").slice(1));
-    if (error.type === ValueErrorType.ObjectAdditionalProperties)
-      fail(`unknown key ${keys.join(".")}`);
-    // The message of the deepest schema that has one, at that schema's path.
-    let schema: TSchema | undefined = BrickConfigSchema;
-    let message: string = schema.message;
-    let at = 0;
-    keys.forEach((key, index) => {
-      schema = schema && child(schema, key);
-      if (schema?.message) [message, at] = [schema.message, index + 1];
-      else if (schema?.type === "object" && index === keys.length - 1)
-        [message, at] = ["must be an object", index + 1];
-    });
-    fail(at ? `${keys.slice(0, at).join(".")} ${message}` : message);
-  }
+  /** `at` names the deepest part with a message, which is what the error reports. */
+  const check = (
+    spec: Spec,
+    found: unknown,
+    keys: string[],
+    at: { keys: string[]; message: string },
+  ): void => {
+    const where = spec.message ? { keys, message: spec.message } : at;
+    const wrong = () =>
+      fail(
+        where.keys.length
+          ? `${where.keys.join(".")} ${where.message}`
+          : where.message,
+      );
+    if (spec.kind === "value") {
+      if (!spec.is(found)) wrong();
+    } else if (spec.kind === "object") {
+      if (spec.or !== undefined && found === spec.or) return;
+      if (!isPlainObject(found))
+        return keys.length && !spec.message
+          ? fail(`${keys.join(".")} must be an object`)
+          : wrong();
+      for (const [key, child] of Object.entries(found)) {
+        const field = spec.fields[key];
+        if (!field) fail(`unknown key ${[...keys, key].join(".")}`);
+        else if (child !== undefined)
+          check(field, child, [...keys, key], where);
+      }
+    } else {
+      const items =
+        spec.kind === "list"
+          ? Array.isArray(found) && found
+          : isPlainObject(found) && Object.values(found);
+      if (!items || !items.every(spec.item)) wrong();
+    }
+  };
+  check(BrickConfigSpec, config, [], { keys: [], message: "" });
   const typed = config as BrickConfig;
   if (typed.dev?.frontend && !typed.client?.output)
     fail("dev.frontend requires client.output");

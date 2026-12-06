@@ -7,7 +7,7 @@ const root = resolve(import.meta.dir, "../../..");
 const entry = join(import.meta.dir, "fixtures/socket-app.ts");
 const bin = join(root, "packages/cli/src/bin.ts");
 
-for (const mode of ["dev", "start", "build", "build-runtime"] as const)
+for (const mode of ["dev", "start", "build"] as const)
   it(`serves typed sockets through brick ${mode}`, async () => {
     const port = freePort();
     const dir = await tempProject("socket-startup");
@@ -25,7 +25,6 @@ for (const mode of ["dev", "start", "build", "build-runtime"] as const)
             dir,
             "--port",
             String(port),
-            ...(mode === "build-runtime" ? ["--no-aot"] : []),
           ],
           { cwd: root, stdout: "pipe", stderr: "pipe" },
         );

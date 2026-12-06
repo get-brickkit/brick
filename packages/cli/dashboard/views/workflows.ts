@@ -58,7 +58,7 @@ const WorkflowsViewDef = Html.component({
   props: Schema.Struct({
     /** The run in the address, `#/workflows/<id>`. */
     runId: Schema.optionalKey(Schema.String),
-    /** Whether the app has served its runs since the page loaded; it stops while the app restarts. Nothing is read before it does, so an app that never does (a classic one) is not asked every three seconds. */
+    /** Whether the app has served its runs since the page loaded; it stops while the app restarts. Nothing is read before it does, so an app that never does is not asked every three seconds. */
     served: Schema.Boolean,
   }),
   model: Schema.Struct({
@@ -281,7 +281,7 @@ export const WorkflowsViewNoDeps = WorkflowsViewDef.make({
       return Empty(
         h,
         "No workflow runs to show",
-        "This view shows the runs of an @brickkit/effect app with a workflowEngine. A classic @brickkit/core app has no Workflows view: classic retires in 0.17. If this is an Effect app, its runs show once it is up.",
+        "This view shows the runs of an @brickkit/effect app with a workflowEngine. If it has one, its runs show once it is up.",
       );
     const restarting = dashboard.inspector
       ? null

@@ -11,39 +11,60 @@ afterEach(async () => {
 });
 
 const S = "src/services";
-const BASE: Record<string, string> = {
-  "src/app.ts": `import { brick } from "@brickkit/core";
-import "../_brick/services.gen";
-import { orders } from "./services/orders/orders.service";
+// The app's tables come from the drizzle-orm that @brickkit/effect resolves.
+const SQLITE = resolve(
+  import.meta.dir,
+  "../../effect/node_modules/drizzle-orm/sqlite-core",
+);
+/** The app entry; each action file it imports registers itself with its service. */
+const app = (...actions: string[]) => `import { brick } from "@brickkit/effect";
+${actions.map((action) => `import "./services/${action}";\n`).join("")}import { orders } from "./services/orders/orders.service";
 import { billing } from "./services/billing/billing.service";
 
-export default brick({ services: [orders, billing] });
-`,
-  [`${S}/orders/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/core";
+export default brick({ services: [orders, billing], requestLogging: false });
+`;
+const SUMMARY = `${S}/orders/actions/get-summary.action.ts`;
+const COPY = `${S}/orders/actions/get-summary-copy.action.ts`;
+/** A second action whose name shares the URL segment of getSummary. */
+const copySource = `import { Effect } from "effect";
+import { orders } from "../orders.service";
+
+export default orders.action({
+  name: "get-summary",
+  execute: () => Effect.succeed(null),
+});
+`;
+const DUPLICATES = [
+  "orders/actions/get-summary.action",
+  "orders/actions/get-summary-copy.action",
+];
+const BASE: Record<string, string> = {
+  "src/app.ts": app(),
+  [`${S}/orders/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/effect";
 import { ordersTable } from "./tables/orders.table";
 
 export const orders = defineService("orders", {
-  database: defineDatabase({ tables: { ordersTable } }),
+  database: defineDatabase({ sqlite: ":memory:", tables: { ordersTable } }),
 });
 `,
-  [`${S}/orders/tables/orders.table.ts`]: `import { sqliteTable, text } from "@brickkit/core";
+  [`${S}/orders/tables/orders.table.ts`]: `import { sqliteTable, text } from "${SQLITE}";
 
 export const ordersTable = sqliteTable("orders", { id: text("id").primaryKey() });
 `,
   [`${S}/orders/schema.ts`]: `export { ordersTable } from "./tables/orders.table";\n`,
-  [`${S}/orders/actions/get-summary.action.ts`]: `import { t } from "@brickkit/core";
+  [SUMMARY]: `import { Effect, Schema } from "effect";
 import { orders } from "../orders.service";
 
 export default orders.action({
   name: "getSummary",
-  input: t.Object({}),
-  output: t.Object({ count: t.Number() }),
+  input: Schema.Struct({}),
+  output: Schema.Struct({ count: Schema.Number }),
   authorize: () => true,
-  execute: () => ({ count: 0 }),
+  execute: () => Effect.succeed({ count: 0 }),
 });
 `,
   [`${S}/orders/actions/get-summary.test.ts`]: "export {};\n",
-  [`${S}/billing/billing.service.ts`]: `import { defineService } from "@brickkit/core";
+  [`${S}/billing/billing.service.ts`]: `import { defineService } from "@brickkit/effect";
 
 export const billing = defineService("billing");
 `,
@@ -86,19 +107,30 @@ it("reports file and app rules with file:line, and fails on errors", async () =>
   const root = await project({
     ...BASE,
     "brick.config.ts": `export default { lint: { presets: ["recommended", "layout"], rules: { "brick/test-colocated": "warn" } } };\n`,
-    [`${S}/billing/actions/charge.action.ts`]: `import { t } from "@brickkit/core";
+    [`${S}/billing/actions/charge.action.ts`]: `import { Effect, Schema } from "effect";
 import { billing } from "../billing.service";
 import { ordersTable } from "../../orders/tables/orders.table";
 
 export default billing.action({
   name: "charge",
-  input: t.Object({}),
-  output: t.Object({}),
-  execute: () => ({ table: String(ordersTable) }),
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  execute: () => Effect.succeed({ table: String(ordersTable) }),
 });
 `,
+    // An Effect action without `authorize` is public, so only a command needs `access`.
+    [`${S}/billing/resources/invoice/commands/refund.command.ts`]: `import { Schema } from "effect";
+import { invoice } from "../invoice.resource";
+
+export default invoice.command("refund", {
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  authorize: () => true,
+});
+`,
+    [`${S}/billing/resources/invoice/commands/refund.test.ts`]: "export {};\n",
     [`${S}/billing/lib/report.ts`]: `import { ordersTable } from "../../orders/schema";\n\nexport const source = ordersTable;\n`,
-    "src/extra.ts": `import { brick } from "@brickkit/core";\n\nexport const second = brick({});\n`,
+    "src/extra.ts": `import { brick } from "@brickkit/effect";\n\nexport const second = brick({});\n`,
   });
   const result = await lint(root);
   expect(result.stderr).toBe("");
@@ -116,7 +148,10 @@ export default billing.action({
     `${S}/billing/actions/charge.action.ts:3:1`,
     "brick/no-cross-service-tables",
   );
-  has(`${S}/billing/actions/charge.action.ts:6:`, "brick/explicit-access");
+  has(
+    `${S}/billing/resources/invoice/commands/refund.command.ts:4:`,
+    "brick/explicit-access",
+  );
   has(
     `${S}/billing/actions/charge.action.ts:6:`,
     "brick/public-rate-limit",
@@ -147,16 +182,18 @@ it("declared-events checks emitted names against the service's catalog", async (
   const root = await project({
     ...BASE,
     "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/declared-events": "error" } } };\n`,
-    [`${S}/billing/billing.service.ts`]: `import { defineDatabase, defineService, sqliteTable, text, t } from "@brickkit/core";
+    [`${S}/billing/billing.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/effect";
+import { Schema } from "effect";
+import { sqliteTable, text } from "${SQLITE}";
 
 const invoices = sqliteTable("invoices", { id: text("id").primaryKey() });
 export const billing = defineService("billing", {
-  database: defineDatabase({ tables: { invoices } }),
-  events: { charged: t.Object({ id: t.String() }) },
+  database: defineDatabase({ sqlite: ":memory:", tables: { invoices } }),
+  events: { charged: Schema.Struct({ id: Schema.String }) },
 });
-billing.resource({ name: "invoice", table: invoices });
+billing.resource({ name: "invoice", table: invoices, id: invoices.id });
 `,
-    [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/core";
+    [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/effect";
 
 export const ok = (ctx: any) => emitEvent(ctx, "billing.charged", { id: "1" });
 export const bad = (ctx: any) => emitEvent(ctx, "billing.refunded", {});
@@ -180,10 +217,8 @@ it("unique-names reports two declarations that share a URL segment", async () =>
   const root = await project({
     ...BASE,
     "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/unique-names": "error" } } };\n`,
-    [`${S}/orders/actions/get-summary-copy.action.ts`]: `import { orders } from "../orders.service";
-
-export default orders.action({ name: "get-summary", execute: () => null });
-`,
+    [COPY]: copySource,
+    "src/app.ts": app(...DUPLICATES),
   });
   const result = await lint(root);
   expect(result.code).toBe(1);
@@ -195,10 +230,8 @@ it("fails an app with duplicate names even when unique-names is off", async () =
   const root = await project({
     ...BASE,
     "brick.config.ts": `export default { lint: { presets: [] } };\n`,
-    [`${S}/orders/actions/get-summary-copy.action.ts`]: `import { orders } from "../orders.service";
-
-export default orders.action({ name: "get-summary", execute: () => null });
-`,
+    [COPY]: copySource,
+    "src/app.ts": app(...DUPLICATES),
   });
   const result = await lint(root);
   expect(result.code).toBe(1);
@@ -209,10 +242,8 @@ it("fails an app with duplicate names when unique-names is only a warning", asyn
   const root = await project({
     ...BASE,
     "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/unique-names": "warn" } } };\n`,
-    [`${S}/orders/actions/get-summary-copy.action.ts`]: `import { orders } from "../orders.service";
-
-export default orders.action({ name: "get-summary", execute: () => null });
-`,
+    [COPY]: copySource,
+    "src/app.ts": app(...DUPLICATES),
   });
   const result = await lint(root);
   expect(result.code).toBe(1);

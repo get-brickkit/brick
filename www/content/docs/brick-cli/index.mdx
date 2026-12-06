@@ -3,31 +3,31 @@ title: brick CLI Overview
 description: Command-line developer and build tooling for Brick-TS applications.
 ---
 
-The `brick` CLI ships with `@brickkit/cli` to provide development live reload, production servers, ahead-of-time compilation, and code generation tooling.
+The `brick` CLI ships with `@brickkit/cli` to provide development live reload, production servers, bundling, and code generation tooling.
 
 ## Installation
 
-Install `@brickkit/cli` alongside `@brickkit/core`. An app on `@brickkit/effect` needs no `@brickkit/core`: the CLI loads it only for a core app (see [Migrate to Effect](/docs/migrate-to-effect)).
+Install `@brickkit/cli` alongside `@brickkit/effect`. The CLI runs apps made with [`@brickkit/effect`](/docs/migrate-to-effect) only.
 
 <Tabs items={["bun", "pnpm", "npm"]}>
   <Tab value="bun">
 
 ```bash
-bun add @brickkit/cli @brickkit/core
+bun add @brickkit/cli @brickkit/effect
 ```
 
   </Tab>
   <Tab value="pnpm">
 
 ```bash
-pnpm add @brickkit/cli @brickkit/core
+pnpm add @brickkit/cli @brickkit/effect
 ```
 
   </Tab>
   <Tab value="npm">
 
 ```bash
-npm install @brickkit/cli @brickkit/core
+npm install @brickkit/cli @brickkit/effect
 ```
 
   </Tab>
@@ -54,7 +54,7 @@ Run commands with `bunx brick` or add them to your `package.json` scripts:
 | :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------- |
 | `brick dev`                     | `[entry] [--port <number>] [--dashboard-port <number>] [--history-days <number>] [--no-dashboard] [--client <file>] [--frontend <command>]` | Start local development server with file watching, live reload, and a local dashboard.             |
 | `brick start`                   | `[entry] [--port <number>]`                                                                                                                 | Start production server without file watchers.                                                     |
-| `brick build`                   | `<entry> [--outdir <dir>] [--port <number>] [--no-aot]`                                                                                     | Compile a default-exported `BrickApp` into a standalone Bun server bundle.                         |
+| `brick build`                   | `<entry> [--outdir <dir>] [--port <number>]`                                                                                                | Bundle a default-exported `BrickApp` into a standalone Bun server.                                 |
 | `brick gen openapi`             | `<entry> [--output <file>]`                                                                                                                 | Generate OpenAPI 3.1 JSON specification from services.                                             |
 | `brick gen client`              | `<entry> [--output <file>]`                                                                                                                 | Generate typed browser client contract file (`_brick/contract.ts`).                                |
 | `brick gen manifest`            | `[--config <path>]`                                                                                                                         | Write `_brick/services.gen.ts`, which imports every definition file.                               |
@@ -65,9 +65,9 @@ Run commands with `bunx brick` or add them to your `package.json` scripts:
 | `brick lint`                    | `[entry] [--config <path>]`                                                                                                                 | Check the project against the Brick lint file and app rules.                                       |
 | `brick info` / `brick services` | `<entry>`                                                                                                                                   | Export the complete runtime architecture JSON schema (`ArchitectureSchema`).                       |
 
-### Effect apps
+### Effect apps only
 
-Every command above loads an app made by `brick()` of [`@brickkit/effect`](/docs/migrate-to-effect) as well as one from `@brickkit/core`: `dev`, `start`, `worker`, `build`, `schedules`, `gen openapi`, `gen client`, `info` and `lint`, and `db generate`, `db migrate` and `db push`. They need no flag or setting. The dashboard shows an Effect app's requests, traces, logs, services, sockets and schedules, and its MCP offers the app's `dashboard: true` tools. Where an Effect app differs (no Elysia step in `build`, a Workflows view that only shows runs), the command's page says so, and [the migration guide](/docs/migrate-to-effect#not-at-parity-yet) lists what is left.
+Every command above loads an app made by `brick()` of [`@brickkit/effect`](/docs/migrate-to-effect): `dev`, `start`, `worker`, `build`, `schedules`, `gen openapi`, `gen client`, `info` and `lint`, and `db generate`, `db migrate` and `db push`. Any other default export is refused with a message that says what the entry must export. The dashboard shows the app's requests, traces, logs, services, sockets, schedules and workflow runs, and its MCP offers the app's `dashboard: true` tools.
 
 Every command takes `--config <path>`. With a [`brick.config.ts`](/docs/brick-cli/config), the entry and most flags come from the config file, so the scripts become `brick dev`, `brick build`, `brick gen` and `brick lint`.
 

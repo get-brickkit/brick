@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 // The browser client's own checker, which core does not export.
 import { socketChecker } from "../../core/src/client/socket-check";
 import { createBrickClient } from "@brickkit/core/client";
@@ -21,7 +21,7 @@ import {
 } from "../src/dashboard-protocol";
 import { RunDetail, RunPage } from "../dashboard/workflows";
 import { Effect, Schema } from "effect";
-import { isBrickApp, isEffectApp, requireBrickApp } from "../src/app-guard";
+import { isBrickApp, requireBrickApp } from "../src/app-guard";
 import { optionalDriversAtRunTime } from "../src/optional-drivers";
 import { generateClientContract } from "../src/client-contract";
 import { jsonToSocketSchema } from "../src/effect-schema";
@@ -35,7 +35,7 @@ import {
   waitForOutput,
 } from "./helpers";
 
-// The CLI's commands against an `@brickkit/effect` app, as against a core one.
+// The CLI's commands against an `@brickkit/effect` app.
 const fixture = join(import.meta.dir, "fixtures/effect-app.ts");
 const schedulesFixture = join(
   import.meta.dir,
@@ -84,15 +84,13 @@ const up = async (port: number) => {
 };
 
 describe("loading an Effect app", () => {
-  it("is told apart from a core app by what it offers", async () => {
+  it("is told from other values by what it offers", async () => {
     const app = effectBrick({ services: [], requestLogging: false });
-    expect(isEffectApp(app)).toBe(true);
     expect(isBrickApp(app)).toBe(true);
     expect(requireBrickApp(app)).toBe(app);
-    expect(isEffectApp({ fetch() {}, listen() {}, definition: {} })).toBe(
-      false,
-    );
+    expect(isBrickApp({ fetch() {}, listen() {}, definition: {} })).toBe(false);
     expect(isBrickApp({})).toBe(false);
+    expect(() => requireBrickApp({})).toThrow("@brickkit/effect");
     await app.stop();
   });
 
@@ -154,6 +152,10 @@ export default brick({ services: [], requestLogging: false });
   it("brick lint checks an Effect service's event catalog and tables", async () => {
     const root = await project("effect-lint-rules");
     const S = "src/services";
+    const SQLITE = resolve(
+      import.meta.dir,
+      "../../effect/node_modules/drizzle-orm/sqlite-core",
+    );
     const files: Record<string, string> = {
       "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/declared-events": "error" } } };\n`,
       "src/app.ts": `import { brick } from "@brickkit/effect";
@@ -169,15 +171,15 @@ export const orders = defineService("orders", {
   database: defineDatabase({ sqlite: ":memory:", tables: { ordersTable } }),
 });
 `,
-      // Tables are core's here: lint compares them by identity, and drizzle 1.0 is not resolvable from this folder.
-      [`${S}/orders/tables/orders.table.ts`]: `import { sqliteTable, text } from "@brickkit/core";
+      // Lint compares tables by identity, so they come from the drizzle-orm that @brickkit/effect resolves, which this folder does not.
+      [`${S}/orders/tables/orders.table.ts`]: `import { sqliteTable, text } from "${SQLITE}";
 
 export const ordersTable = sqliteTable("orders", { id: text("id").primaryKey() });
 `,
       [`${S}/orders/schema.ts`]: `export { ordersTable } from "./tables/orders.table";\n`,
       [`${S}/billing/billing.service.ts`]: `import { Effect, Schema } from "effect";
 import { defineDatabase, defineService } from "@brickkit/effect";
-import { sqliteTable, text } from "@brickkit/core";
+import { sqliteTable, text } from "${SQLITE}";
 
 const invoices = sqliteTable("invoices", { id: text("id").primaryKey() });
 export const billing = defineService("billing", {
@@ -309,7 +311,7 @@ describe("socket schemas from JSON Schema", () => {
     return socketChecker(jsonToSocketSchema({ ...root, $defs: definitions }));
   };
 
-  it("checks what the server sends, as the TypeBox schema of a core socket does", () => {
+  it("checks what the server sends", () => {
     const check = checker(
       Schema.Struct({
         id: Schema.Int,
@@ -440,8 +442,6 @@ describe("running an Effect app", () => {
   it("brick build bundles it, and the built server serves", async () => {
     const root = await project("effect-build");
     const outdir = join(root, "dist");
-    // Left by an earlier build of a classic app.
-    await Bun.write(join(outdir, "routes.js"), "export const stale = true;\n");
     const built = await runCli(["build", fixture, "--outdir", outdir], {
       cwd: root,
     });
@@ -450,7 +450,6 @@ describe("running an Effect app", () => {
     expect(built.stdout).toContain("Compiled 1 services / 1 routes");
     const ir = await Bun.file(join(outdir, "brick-ir.json")).json();
     expect(ir).toMatchObject({ target: "bun-effect", services: ["hello"] });
-    expect(await Bun.file(join(outdir, "routes.js")).exists()).toBe(false);
 
     const port = freePort();
     const { child, read } = spawn([], { cwd: root });

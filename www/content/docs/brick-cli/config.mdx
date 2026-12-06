@@ -30,7 +30,6 @@ export default defineConfig({
 
   build: {
     outdir: "dist/brick",
-    aot: true,
   },
 
   dashboard: {
@@ -74,7 +73,6 @@ Paths are relative to the folder that holds `brick.config.ts`.
 | `dev.frontend`         | none              | `dev --frontend` (requires `client.output`)            | dev                                                                                                       |
 | `dev.dashboard`        | `{}` (on)         | `--dashboard-port`, `--history-days`, `--no-dashboard` | dev; `false` turns the dashboard off                                                                      |
 | `build.outdir`         | `dist/brick`      | `build --outdir`                                       | build                                                                                                     |
-| `build.aot`            | `true`            | `build --no-aot`                                       | build                                                                                                     |
 | `build.requestLogging` | `true`            | `build --no-request-logging`                           | build; only `true` is accepted, set `requestLogging` in `brick()`                                         |
 | `dashboard.extension`  | none              | new                                                    | dev, build: the dashboard extension entry                                                                 |
 | `dashboard.theme`      | built-in tokens   | new                                                    | dashboard colours, radius (`radius`) and fonts (`fonts.sans`, `fonts.mono`), per scheme (`light`, `dark`) |
@@ -84,7 +82,7 @@ Paths are relative to the folder that holds `brick.config.ts`.
 
 ## Rules for the file
 
-**Precedence.** A CLI flag wins over an environment variable (`PORT`), which wins over the config file, which wins over the default. Existing scripts keep working unchanged: `brick dev src/app.ts --port 5000` still serves `src/app.ts` on 5000. Flags that can only switch something off, such as `--no-aot` and `--no-dashboard`, win when given; otherwise the config decides. A `--dashboard-port` or `--history-days` flag turns the dashboard back on when the config sets `dev.dashboard: false`.
+**Precedence.** A CLI flag wins over an environment variable (`PORT`), which wins over the config file, which wins over the default. Existing scripts keep working unchanged: `brick dev src/app.ts --port 5000` still serves `src/app.ts` on 5000. Flags that can only switch something off, such as `--no-dashboard`, win when given; otherwise the config decides. A `--dashboard-port` or `--history-days` flag turns the dashboard back on when the config sets `dev.dashboard: false`.
 
 **Location.** Brick looks for `brick.config.ts` in the working directory and its parents. In a monorepo, `--config path/to/brick.config.ts` picks one explicitly; every command takes it. With a config file, a bare `brick` runs `brick dev`, and a bare `brick gen` writes the services manifest, then the client contract and OpenAPI document when `client.output` and `openapi.output` are set.
 

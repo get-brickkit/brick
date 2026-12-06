@@ -4,14 +4,20 @@ import {
   definePlugin,
   defineService,
   outboxTable,
+} from "@brickkit/effect";
+import {
+  pgTable,
+  text as pgText,
+} from "../../../effect/node_modules/drizzle-orm/pg-core";
+import {
   sqliteTable,
   text as sqliteText,
-} from "@brickkit/core";
-import { pgTable, text as pgText } from "@brickkit/core/pg";
+} from "../../../effect/node_modules/drizzle-orm/sqlite-core";
 
 // `brick db` fixture: Postgres when BRICK_DB_URL is set, else a SQLite file.
-// BRICK_DB_V2 adds a column, for a second migration. BRICK_DB_BILLING adds a
-// second SQLite database at that path.
+// BRICK_DB_V2 adds a column, for a second migration. BRICK_DB_NAME names the
+// database (the folder of its migrations). BRICK_DB_BILLING adds a second
+// SQLite database at that path.
 const url = process.env.BRICK_DB_URL;
 const table = (url ? pgTable : sqliteTable) as typeof sqliteTable;
 const text = (url ? pgText : sqliteText) as typeof sqliteText;
@@ -33,14 +39,17 @@ const audit = definePlugin({
   resource: () => ({}),
 });
 
+const name = process.env.BRICK_DB_NAME;
+const tables = { notes, outbox };
 const database = url
-  ? defineDatabase({ engine: "postgres", url, tables: { notes, outbox } })
+  ? defineDatabase({ postgres: url, tables, ...(name && { name }) })
   : defineDatabase({
-      path: process.env.BRICK_DB_FILE ?? ":memory:",
-      tables: { notes, outbox },
+      sqlite: process.env.BRICK_DB_FILE ?? ":memory:",
+      tables,
+      ...(name && { name }),
     });
 
-const service = defineService("notes", { database });
+const service = defineService("notes", { database: database as any });
 service.resource({ name: "tag", table: tags, id: tags.id }).use(audit());
 
 const billingFile = process.env.BRICK_DB_BILLING;
@@ -49,7 +58,7 @@ const billing = billingFile
       defineService("billing", {
         database: defineDatabase({
           name: "billing",
-          path: billingFile,
+          sqlite: billingFile,
           tables: {
             invoices: sqliteTable("invoices", {
               id: sqliteText("id").primaryKey(),

@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, spyOn } from "bun:test";
-import { brick, defineService, resetGlobalRegistry } from "@brickkit/core";
+import { describe, it, expect, spyOn } from "bun:test";
+import { Effect } from "effect";
+import { brick, defineService } from "@brickkit/effect";
 import { startDevServer } from "../src/runner";
 import { printBanner } from "../src/serve";
 import { mkdtempSync, rmSync } from "fs";
@@ -8,20 +9,10 @@ import path from "path";
 import { freePort } from "./helpers";
 
 describe("startDevServer", () => {
-  beforeEach(() => {
-    resetGlobalRegistry();
-  });
-
-  it("serves the registered services in this process without an entry", async () => {
-    const port = freePort();
-    const app = await startDevServer({ port });
-    try {
-      expect((await fetch(`http://localhost:${port}/_health`)).status).toBe(
-        200,
-      );
-    } finally {
-      await (app as { shutdown(): Promise<void> }).shutdown();
-    }
+  it("needs an entry", async () => {
+    await expect(startDevServer({ port: freePort() })).rejects.toThrow(
+      "brick dev needs an app entry",
+    );
   });
 
   it("should fail when entry is provided but not found", async () => {
@@ -71,11 +62,15 @@ describe("startDevServer", () => {
   });
 });
 
-it("the banner lists the routes the server mounts, not shadowed ones", () => {
-  resetGlobalRegistry();
+it("the banner lists the routes the server mounts, not shadowed ones", async () => {
   const service = defineService("banner");
   for (const name of ["first", "shadowed"])
-    service.action({ name, method: "GET", path: "/same", execute: () => name });
+    service.action({
+      name,
+      method: "GET",
+      path: "/same",
+      execute: () => Effect.succeed(name),
+    });
   const app = brick({ services: [service], requestLogging: false });
   const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation((line) => {
@@ -85,6 +80,7 @@ it("the banner lists the routes the server mounts, not shadowed ones", () => {
     printBanner(app, { label: "Test", port: 4000 });
   } finally {
     log.mockRestore();
+    await app.stop();
   }
   expect(lines.filter((line) => line.includes("/same"))).toEqual([
     "     -> GET    /api/banner/same",

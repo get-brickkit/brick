@@ -277,44 +277,4 @@ export const layoutRules: Record<string, Rule> = {
       });
     },
   ),
-
-  "workflow-directive": rule(
-    'Workflow files use "use workflow", step files "use step", and the directives appear nowhere else.',
-    (context) => {
-      const info = fileInfo(context);
-      if (info.exempt) return {};
-      const found: Node[] = [];
-      return {
-        ExpressionStatement(node: Node) {
-          if (
-            node.directive === "use workflow" ||
-            node.directive === "use step"
-          )
-            found.push(node);
-        },
-        "Program:exit"(program: Node) {
-          const own =
-            info.kind === "workflow"
-              ? "use workflow"
-              : info.kind === "step"
-                ? "use step"
-                : undefined;
-          for (const node of found)
-            if (node.directive !== own)
-              context.report({
-                node,
-                message: `"${node.directive}" belongs in a *.${node.directive === "use step" ? "step" : "workflow"}.ts file.`,
-              });
-          if (own && !found.some((node) => node.directive === own))
-            context.report({
-              node: program,
-              message: `${info.base} must start with "${own}".`,
-              fix: (fixer) =>
-                fixer.insertTextBeforeRange([0, 0], `"${own}";\n\n`),
-            });
-        },
-      };
-    },
-    "code",
-  ),
 };

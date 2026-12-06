@@ -19,7 +19,7 @@ When running `brick dev`:
 
 1. **Entry File Loading**: The CLI resolves the application entry file. If an entry file path is provided but does not exist, the CLI exits immediately with an error.
 2. **Watch Directories**: The CLI monitors `src/`, `app/`, and the parent folder of the entry file for changes (excluding `node_modules`). With a [`brick.config.ts`](/docs/brick-cli/config), it also watches the `services` folder and rewrites [`services.gen.ts`](/docs/project-structure#the-services-manifest) before the restart, so an added or removed definition file is registered.
-3. **Fresh Application Process**: After a short debounce, `brick dev` stops the application process and starts a new one. The entry and all its dependencies run again with a fresh service registry and module graph. Default-exported `BrickApp` options (including the route prefix) are preserved; the CLI port takes precedence. For the programmatic `startDevServer({ prefix })` option, the exported app’s prefix takes precedence and the runner prints a warning.
+3. **Fresh Application Process**: After a short debounce, `brick dev` stops the application process and starts a new one. The entry and all its dependencies run again with a fresh service registry and module graph. Default-exported `BrickApp` options (including the route prefix) are preserved; the CLI port takes precedence.
 
 ### Generate contracts before frontend startup
 
@@ -166,8 +166,6 @@ The list shows each run's workflow, id, status (running, completed or failed), w
 
 The tab only shows runs: it cannot cancel, replay or wake one. It has the same access as the rest of the dashboard, and the runs' payloads and results are shown to anyone it lets in, so leave [`inspector`](#schedules-and-workflows-in-production) on in production only where everyone who can sign in may read them.
 
-A classic `@brickkit/core` app has no Workflows tab: the tab says runs are shown for `@brickkit/effect` apps, since classic retires in 0.17. Its schedules, requests, traces, logs, services and sockets are the same.
-
 ### Developer Docs
 
 Set `documentation` on the app and the dashboard gains a Docs tab that shows a folder of pages, so the notes about how your backend works live beside the app and its requests. The folder follows Fumadocs' layout: `.md` and `.mdx` files with frontmatter (`title`, `description`), and `meta.json` files for the order of pages and folders. `fumadocs-core` builds the page tree and search.
@@ -273,7 +271,7 @@ Or pass the port via environment variable:
 PORT=8080 brick start src/server.ts
 ```
 
-If the entry file default-exports its app (`export default brick({ ... })`), `brick start` serves that app with the options it was built with, as `brick dev` does.
+The entry file must default-export its app (`export default brick({ ... })`). `brick start` serves that app with the options it was built with, as `brick dev` does, and `brick dev` and `brick start` refuse to run without an entry.
 
 ### Monitoring Dashboard
 

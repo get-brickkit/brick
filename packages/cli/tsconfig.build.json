@@ -7,10 +7,7 @@
     "declarationMap": false,
     "resolveJsonModule": true,
     "sourceMap": false,
-    "paths": {
-      "@brickkit/core": ["../core/dist/index.d.ts"],
-      "@brickkit/core/pg": ["../core/dist/pg.d.ts"]
-    }
+    "paths": {}
   },
   "include": ["src"]
 }

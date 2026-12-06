@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { trace } from "@opentelemetry/api";
-import { createLogger } from "../../core/src/logger";
+import { Effect, Schema } from "effect";
+import { brick, defineService, resetGlobalRegistry } from "@brickkit/effect";
 import {
   collectLogs,
   countLevels,
@@ -236,25 +237,28 @@ describe("from ctx.logger to the dashboard", () => {
     const records: TelemetryRecord[] = [];
     // The same call the dev worker makes: it also turns log capture on.
     expect(installTracing((batch) => records.push(...batch))).toBe(true);
-    const logger = createLogger("[users:create]");
-    const tracer = trace.getTracer("test");
-    tracer.startActiveSpan(
-      "POST /api/users/create",
-      {
-        attributes: {
-          "http.request.method": "POST",
-          "http.route": "/api/users/create",
-        },
-      },
-      (root) => {
-        tracer.startActiveSpan("action users.create", (action) => {
-          logger.info("created", { id: 7 });
-          logger.warn("slow mail");
-          action.end();
-        });
-        root.end();
-      },
+    resetGlobalRegistry();
+    const users = defineService("users");
+    users.action({
+      name: "create",
+      method: "POST",
+      output: Schema.Struct({ ok: Schema.Boolean }),
+      execute: ({ ctx }) =>
+        Effect.sync(() => {
+          ctx.logger.info("created", { id: 7 });
+          ctx.logger.warn("slow mail");
+          return { ok: true };
+        }),
+    });
+    const app = brick({
+      services: [users],
+      requestLogging: false,
+      telemetry: true,
+    });
+    const response = await app.fetch(
+      new Request("http://localhost/api/users/create", { method: "POST" }),
     );
+    expect(response.status).toBe(200);
     await waitFor(() =>
       records.some(
         (record) =>
@@ -264,7 +268,10 @@ describe("from ctx.logger to the dashboard", () => {
 
     const store = new DevTelemetryStore();
     store.ingest(records, 1);
-    const [summary] = store.snapshot().traces;
+    // Other test files' dev workers may have left spans of their own in the feed.
+    const summary = store
+      .snapshot()
+      .traces.find((trace) => trace.name === "POST /api/users/create");
     const { entries } = logsOfTrace(summary!);
     expect(entries.map((entry) => [entry.level, entry.message])).toEqual([
       ["info", "created { id: 7 }"],

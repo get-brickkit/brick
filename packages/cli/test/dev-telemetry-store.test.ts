@@ -85,6 +85,53 @@ describe("DevTelemetryStore", () => {
     });
   });
 
+  it("lists one failure for a request whose action and request spans both carry the error, with the request's route", () => {
+    const store = new DevTelemetryStore();
+    const failed = {
+      "brick.error.code": "INTERNAL_SERVER_ERROR",
+      "brick.error.status": 500,
+      "brick.error.message": "Internal Server Error",
+    };
+    store.ingest(
+      [
+        start("t", "action", "action hello.fail", 1001, {
+          parentSpanId: "root",
+        }),
+        end("t", "action", "action hello.fail", 1002, {
+          status: "error",
+          attributes: {
+            ...failed,
+            "brick.service": "hello",
+            "brick.action": "fail",
+          },
+          events: [
+            {
+              name: "exception",
+              timeMs: 1002,
+              attributes: { "exception.message": "boom" },
+            },
+          ],
+        }),
+        start("t", "root", "POST /api/hello/fail", 1000, {
+          attributes: { ...rootAttributes, "http.route": "/api/hello/fail" },
+        }),
+        end("t", "root", "POST /api/hello/fail", 1004, {
+          status: "error",
+          attributes: { ...failed, "http.response.status_code": 500 },
+        }),
+      ],
+      1,
+    );
+    const { failures } = store.snapshot();
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "boom",
+      action: "fail",
+      route: "/api/hello/fail",
+    });
+  });
+
   it("does not list a trace whose root is not an HTTP request, nor a static asset", () => {
     const store = new DevTelemetryStore();
     store.ingest(

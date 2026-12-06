@@ -7,35 +7,6 @@ async function fixture() {
   return { directory: await tempProject("dev-supervisor"), port: freePort() };
 }
 
-test("exported app prefix takes precedence with a warning", async () => {
-  const { directory, port } = await fixture();
-  const entry = join(directory, "main.ts");
-  await writeFile(
-    entry,
-    'import { brick } from "@brickkit/core"; export default brick({ prefix: "/custom" });',
-  );
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      resolve(import.meta.dir, "../src/dev-worker.ts"),
-      JSON.stringify({ entry, port, prefix: "/override", telemetry: false }),
-    ],
-    { cwd: directory, stdout: "pipe", stderr: "pipe" },
-  );
-  const logs = capture(child);
-  try {
-    await waitFor(() =>
-      logs.read().includes("exported BrickApp prefix /custom takes precedence"),
-    );
-    expect(logs.read()).toContain("Ignoring prefix /override");
-  } finally {
-    child.kill();
-    await child.exited;
-    await logs.finished;
-    await rm(directory, { recursive: true, force: true });
-  }
-}, 10000);
-
 test("worker exits are reported and edits recover without intentional-exit warnings", async () => {
   const { directory, port } = await fixture();
   const entry = join(directory, "main.ts");
@@ -60,7 +31,7 @@ test("worker exits are reported and edits recover without intentional-exit warni
     expect(child.exitCode).toBeNull();
     await writeFile(
       entry,
-      'import { brick } from "@brickkit/core"; export default brick();',
+      'import { brick } from "@brickkit/effect"; export default brick({ services: [] });',
     );
     await waitFor(async () => {
       try {
@@ -92,14 +63,15 @@ test("dev generates before frontend startup, watches imported files, and recover
   const actionSource = (
     result: string,
     extra = "",
-  ) => `import { defineService, t } from "@brickkit/core";
+  ) => `import { Effect, Schema } from "effect";
+import { defineService } from "@brickkit/effect";
 const service = defineService("supervised");
-service.action({ name: "value", input: t.Object({ id: t.String()${extra} }), output: t.String(), execute: () => ${JSON.stringify(result)} });
+service.action({ name: "value", input: Schema.Struct({ id: Schema.String${extra} }), output: Schema.String, execute: () => Effect.succeed(${JSON.stringify(result)}) });
 export default service;`;
   await writeFile(dependency, actionSource("first"));
   await writeFile(
     entry,
-    `import { brick } from "@brickkit/core"; import service from ${JSON.stringify(dependency)}; export default brick({ services: [service], requestLogging: false });`,
+    `import { brick } from "@brickkit/effect"; import service from ${JSON.stringify(dependency)}; export default brick({ services: [service], requestLogging: false });`,
   );
   await writeFile(
     join(directory, "frontend.ts"),
@@ -141,7 +113,10 @@ setInterval(() => {}, 1000);`,
       logs.read().includes("Application process exited with code 1"),
     );
     expect(await Bun.file(output).text()).toBe(first);
-    await writeFile(dependency, actionSource("fixed", ", locale: t.String()"));
+    await writeFile(
+      dependency,
+      actionSource("fixed", ", locale: Schema.String"),
+    );
     await waitFor(async () =>
       (await Bun.file(output).text()).includes('"locale": string'),
     );
@@ -167,7 +142,7 @@ for (const mode of ["programmatic", "SIGTERM"] as const) {
     const marker = join(directory, "descendant.txt");
     await writeFile(
       entry,
-      'import { brick } from "@brickkit/core"; export default brick({ services: [], requestLogging: false });',
+      'import { brick } from "@brickkit/effect"; export default brick({ services: [], requestLogging: false });',
     );
     await writeFile(
       join(directory, "descendant.ts"),
@@ -236,7 +211,7 @@ test("recovers when an external dependency has invalid syntax on initial startup
   await writeFile(dependency, "export default { broken syntax");
   await writeFile(
     entry,
-    `import { brick } from "@brickkit/core"; import service from ${JSON.stringify(dependency)}; export default brick({ services: [service], requestLogging: false });`,
+    `import { brick } from "@brickkit/effect"; import service from ${JSON.stringify(dependency)}; export default brick({ services: [service], requestLogging: false });`,
   );
   const child = Bun.spawn(
     [
@@ -260,7 +235,7 @@ test("recovers when an external dependency has invalid syntax on initial startup
     expect(await Bun.file(output).exists()).toBe(false);
     await writeFile(
       dependency,
-      'import { defineService, t } from "@brickkit/core"; const service = defineService("initialRecovery"); service.action({ name: "ping", output: t.String(), execute: () => "pong" }); export default service;',
+      'import { Effect, Schema } from "effect"; import { defineService } from "@brickkit/effect"; const service = defineService("initialRecovery"); service.action({ name: "ping", output: Schema.String, execute: () => Effect.succeed("pong") }); export default service;',
     );
     await waitFor(() => Bun.file(output).exists());
     expect(await Bun.file(output).text()).toContain('"ping"');
@@ -276,10 +251,10 @@ test("recovers when an external dependency has invalid syntax on initial startup
 test("a worker whose app throws while it starts reports a startup error", async () => {
   const { directory, port } = await fixture();
   const entry = join(directory, "main.ts");
-  // No default export, so the worker's own brick() runs and finds the secret missing.
+  // brick() resolves the secrets while the entry loads, and finds this one missing.
   await writeFile(
     entry,
-    'import { defineSecret } from "@brickkit/core"; defineSecret("STARTUP_REPORT_SECRET");',
+    'import { brick, defineSecret } from "@brickkit/effect"; defineSecret("STARTUP_REPORT_SECRET"); export default brick({ services: [] });',
   );
   const messages: { type: string; phase?: string }[] = [];
   const child = Bun.spawn(

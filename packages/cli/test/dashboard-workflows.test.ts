@@ -295,7 +295,11 @@ describe("WorkflowsView", () => {
           );
           scene.expect(Locator.text("No workflow runs to show")).toExist();
           scene
-            .expect(Locator.text("classic retires in 0.17", { exact: false }))
+            .expect(
+              Locator.text("an @brickkit/effect app with a workflowEngine", {
+                exact: false,
+              }),
+            )
             .toExist();
         }),
       ),

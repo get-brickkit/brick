@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { ATTR, SPAN } from "@brickkit/core";
+import { ATTR, SPAN } from "@brickkit/core/client";
 import { HtmlScene } from "@effect/ui/html/testing";
 import { Locator } from "@effect/ui/testing";
 import { Effect } from "effect";

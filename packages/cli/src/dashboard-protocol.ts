@@ -1,5 +1,9 @@
 import type { Attributes } from "@opentelemetry/api";
-import type { ArchitectureSchema } from "@brickkit/core";
+import type {
+  ArchitectureSchema as AppArchitecture,
+  EventsDefinition,
+  InstalledPlugin,
+} from "@brickkit/effect";
 
 /*
  * What the dashboard server and its page agree on: the routes, headers, event
@@ -442,6 +446,21 @@ export interface ReloadSummary {
   generation: number;
   detail?: string;
 }
+
+type Mutable<T> =
+  T extends ReadonlyArray<infer U>
+    ? Mutable<U>[]
+    : T extends object
+      ? { -readonly [K in keyof T]: Mutable<T[K]> }
+      : T;
+
+/** `app.architecture()`, whose `events` and `plugins` the app package types loosely, as it holds them. */
+export type ArchitectureSchema = Mutable<
+  Omit<AppArchitecture, "events" | "plugins"> & {
+    events?: EventsDefinition;
+    plugins?: InstalledPlugin[];
+  }
+>;
 
 /** Services, actions, and routes of the application as last started. */
 export interface ArchitectureSnapshot {

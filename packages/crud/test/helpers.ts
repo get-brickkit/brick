@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { defineDatabase, defineService, syncSchema } from "@brickkit/core";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
-import { generateClientContract } from "../../cli/src/client-contract";
+import { generateClientContract } from "./classic-contract";
 
 let sequence = 0;
 

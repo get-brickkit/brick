@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import * as core from "@brickkit/core";
+import * as effect from "@brickkit/effect";
 import { DEFINE_FUNCTIONS } from "../../src/lint/ast";
 import { rules } from "../../src/lint/presets";
 import { lintCases, type Case } from "./helpers";
 
 const S = "src/services";
 const action = (name: string, extra = "") =>
-  `import { orders } from "../orders.service";\nexport default orders.action({ name: "${name}", input: t.Object({}), output: t.Object({})${extra}, execute: () => ({}) });\n`;
+  `import { orders } from "../orders.service";\nexport default orders.action({ name: "${name}", input: Schema.Struct({}), output: Schema.Struct({})${extra}, execute: () => Effect.succeed({}) });\n`;
 
 const CASES: Record<string, Case[]> = {
   "one-action-per-file": [
@@ -59,12 +59,12 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: `${S}/orders/webhooks/stripe.webhook.ts`,
-      code: `orders.webhook({ name: "stripe", verify, input: t.Object({}), execute: () => ({}) });\n`,
+      code: `orders.webhook({ name: "stripe", verify, input: Schema.Struct({}), execute: () => Effect.succeed({}) });\n`,
       errors: 0,
     },
     {
       file: "src/hooks.ts",
-      code: `orders.webhook({ name: "stripe", verify, input: t.Object({}), execute: () => ({}) });\n`,
+      code: `orders.webhook({ name: "stripe", verify, input: Schema.Struct({}), execute: () => Effect.succeed({}) });\n`,
       errors: 1,
     },
   ],
@@ -206,24 +206,6 @@ const CASES: Record<string, Case[]> = {
       errors: 1,
     },
   ],
-  "workflow-directive": [
-    {
-      file: `${S}/orders/workflows/fulfil-order.workflow.ts`,
-      code: `export async function fulfil() {\n  "use workflow";\n}\n`,
-      errors: 0,
-    },
-    {
-      file: `${S}/orders/workflows/book.step.ts`,
-      code: `export async function book() {}\n`,
-      errors: 1,
-      output: `"use step";\n\nexport async function book() {}\n`,
-    },
-    {
-      file: `${S}/orders/actions/x.action.ts`,
-      code: `async function f() {\n  "use workflow";\n}\n`,
-      errors: 1,
-    },
-  ],
   "no-server-in-client": [
     {
       file: "web/main.ts",
@@ -232,7 +214,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "web/bad.ts",
-      code: `import { brick } from "@brickkit/core";\nimport { orders } from "../src/services/orders/orders.service";\nimport "../_brick/services.gen";\n`,
+      code: `import { brick } from "@brickkit/effect";\nimport { orders } from "../src/services/orders/orders.service";\nimport "../_brick/services.gen";\n`,
       errors: 3,
     },
   ],
@@ -325,12 +307,12 @@ const CASES: Record<string, Case[]> = {
   "path-params-in-input": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", path: "/:id/summary", input: t.Object({ id: t.String() }) });\no.action({ name: "b", path: "/:id/x", record: true, input: t.Object({}) });\n`,
+      code: `s.action({ name: "a", path: "/:id/summary", input: Schema.Struct({ id: Schema.String }) });\no.action({ name: "b", path: "/:id/x", record: true, input: Schema.Struct({}) });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.action({ name: "a", path: "/:id/:slug", input: t.Object({ id: t.String() }) });\n`,
+      code: `s.action({ name: "a", path: "/:id/:slug", input: Schema.Struct({ id: Schema.String }) });\n`,
       errors: 1,
     },
   ],
@@ -344,43 +326,6 @@ const CASES: Record<string, Case[]> = {
       file: "src/b.ts",
       code: `s.action({ name: "a", method: "GET", execute: async ({ ctx }) => { await ctx.db.insert(x).values({}); await emitEvent(ctx, "a.b", {}); } });\n`,
       errors: 2,
-    },
-  ],
-  "emit-in-transaction": [
-    {
-      file: "src/a.ts",
-      code: `await db.transaction(async (tx) => { await emitEvent(ctx, "o.p", p, { tx }); live.emit("doc:1", "updated", c, { after: tx }); });\nlive.emit("doc:1", "updated", c);\n`,
-      errors: 0,
-    },
-    {
-      file: "src/b.ts",
-      code: `await db.transaction(async (tx) => {\n  live.emit("doc:1", "updated", c);\n});\n`,
-      errors: 1,
-      output: `await db.transaction(async (tx) => {\n  live.emit("doc:1", "updated", c, { after: tx });\n});\n`,
-    },
-    {
-      file: "src/core.ts",
-      code: `import { emitEvent } from "@brickkit/core";\nawait db.transaction(async (tx) => {\n  await emitEvent(ctx, "o.p", p);\n});\n`,
-      errors: 1,
-      output: `import { emitEvent } from "@brickkit/core";\nawait db.transaction(async (tx) => {\n  await emitEvent(ctx, "o.p", p, { tx: tx });\n});\n`,
-    },
-    {
-      // @brickkit/effect's emitEvent joins the transaction; its live.emit still sends at once without { after }.
-      file: "src/effect.ts",
-      code: `import { emitEvent } from "@brickkit/effect";\ndb.transaction((tx) => Effect.gen(function* () {\n  yield* emitEvent(ctx, "o.p", p);\n  yield* live.emit("doc:1", "updated", c);\n}));\n`,
-      errors: 1,
-    },
-  ],
-  "deterministic-workflow": [
-    {
-      file: "src/a.workflow.ts",
-      code: `export async function w() {\n  "use workflow";\n  await step();\n}\nasync function step() {\n  "use step";\n  return fetch(Date.now());\n}\n`,
-      errors: 0,
-    },
-    {
-      file: "src/b.workflow.ts",
-      code: `export async function w(ctx) {\n  "use workflow";\n  const a = Date.now() + Math.random();\n  await fetch("x");\n  return ctx.db;\n}\n`,
-      errors: 4,
     },
   ],
   "idempotent-listener": [
@@ -398,62 +343,56 @@ const CASES: Record<string, Case[]> = {
   "socket-schemas": [
     {
       file: "src/a.ts",
-      code: `s.socket({ name: "live", input: { typing: t.Object({ doc: t.String() }) }, output: {} });\n`,
+      code: `s.socket({ name: "live", input: { typing: Schema.Struct({ doc: Schema.String }) }, output: {} });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.socket({ name: "live", input: { $join: t.Object({}), at: t.String({ format: "date-time" }) }, output: { $left: t.Object({}) } });\n`,
+      code: `s.socket({ name: "live", input: { $join: Schema.Struct({}), at: t.String({ format: "date-time" }) }, output: { $left: Schema.Struct({}) } });\n`,
       errors: 3,
-    },
-  ],
-  "no-unregistered-format": [
-    {
-      file: "src/a.ts",
-      code: `FormatRegistry.Set("slug", (v) => true);\nconst A = t.String({ format: "slug" });\n`,
-      errors: 0,
-    },
-    {
-      file: "src/b.ts",
-      code: `const A = t.String({ format: "email" });\n`,
-      errors: 1,
     },
   ],
   "no-floating-calls": [
     {
       file: "src/a.ts",
-      code: `const billing = useService(b, { from: "orders" });\nasync function f() { await billing.charge({}); void emitEvent(ctx, "a.b", {}); }\n`,
+      code: `const billing = useService(b, { from: "orders" });\nconst f = () => Effect.gen(function* () { yield* billing.charge({}); yield* emitEvent(ctx, "a.b", {}); });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `const billing = useService(b);\nasync function f() {\n  billing.charge({});\n}\n`,
-      errors: 1,
-      output: `const billing = useService(b);\nasync function f() {\n  await billing.charge({});\n}\n`,
-    },
-    {
-      file: "src/effect.ts",
       code: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  billing.charge({});\n  emitEvent(ctx, "a.b", {});\n});\n`,
       errors: 2,
       output: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  yield* billing.charge({});\n  yield* emitEvent(ctx, "a.b", {});\n});\n`,
+    },
+    {
+      // Outside a generator there is nothing to yield* from, so it is reported without a fix.
+      file: "src/c.ts",
+      code: `const billing = useService(b);\nasync function f() {\n  billing.charge({});\n}\n`,
+      errors: 1,
     },
   ],
   "explicit-access": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", authorize: () => true });\ns.action({ name: "b", access: "public" });\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, access: "public" });\nr.command("d", { access: { scope } });\ns.webhook({ name: "w", verify, input: t.Object({}) });\n`,
+      code: `s.action({ name: "a", authorize: () => true });\ns.action({ name: "b", access: "public" });\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, access: "public" });\nr.command("d", { access: { scope } });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.action({ name: "a" });\nr.use(crud({ fields: {} }));\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, authorize: () => true });\nr.command("d", { authorize: () => true });\n`,
-      errors: 4,
+      code: `r.use(crud({ fields: {} }));\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, authorize: () => true });\nr.command("d", { authorize: () => true });\n`,
+      errors: 3,
+    },
+    {
+      // An Effect action has no access option: without authorize it is public.
+      file: "src/c.ts",
+      code: `s.action({ name: "a" });\n`,
+      errors: 0,
     },
   ],
   "public-rate-limit": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", authorize: () => true });\ns.action({ name: "b", rateLimit: { per: "ip", max: 5, windowMs: 60_000 } });\nr.action({ name: "c", record: true, access: { scope } });\nr.command("d", { access: "public", rateLimit: [{ per: "ip", max: 5, windowMs: 60_000 }] });\ns.tool({ name: "e", authorize: () => true });\ns.action({ name: "f", dashboard: true });\ns.webhook({ name: "w", verify, input: t.Object({}) });\ns.action({ name: "g", ...secured });\n`,
+      code: `s.action({ name: "a", authorize: () => true });\ns.action({ name: "b", rateLimit: { per: "ip", max: 5, windowMs: 60_000 } });\nr.action({ name: "c", record: true, access: { scope } });\nr.command("d", { access: "public", rateLimit: [{ per: "ip", max: 5, windowMs: 60_000 }] });\ns.tool({ name: "e", authorize: () => true });\ns.action({ name: "f", dashboard: true });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\ns.action({ name: "g", ...secured });\n`,
       errors: 0,
     },
     {
@@ -486,28 +425,15 @@ const CASES: Record<string, Case[]> = {
       errors: 2,
     },
   ],
-  "strict-input": [
-    {
-      file: "src/a.ts",
-      code: `s.action({ name: "a", input: t.Object({}, { additionalProperties: false }) });\n`,
-      errors: 0,
-    },
-    {
-      file: "src/b.ts",
-      code: `s.action({ name: "a", input: t.Object({ id: t.String() }) });\n`,
-      errors: 1,
-      output: `s.action({ name: "a", input: t.Object({ id: t.String() }, { additionalProperties: false }) });\n`,
-    },
-  ],
   "description-required": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", description: "A" });\ndefineService("o", { events: { placed: t.Object({}, { description: "Placed" }) } });\n`,
+      code: `s.action({ name: "a", description: "A" });\ndefineService("o", { events: { placed: Schema.Struct({}).annotate({ description: "Placed" }) } });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.socket({ name: "a" });\ndefineService("o", { events: { placed: t.Object({}) } });\n`,
+      code: `s.socket({ name: "a" });\ndefineService("o", { events: { placed: Schema.Struct({}) } });\n`,
       errors: 2,
     },
     {
@@ -543,7 +469,7 @@ const CASES: Record<string, Case[]> = {
   "plugin-manifest": [
     {
       file: "src/a.ts",
-      code: `definePlugin({ name: "@acme/brick-comments", brick: ">=0.10.0", options: t.Object({ maxLength: t.Integer({ default: 2000, description: "Longest comment" }) }), app: ({ on }) => { let client; on("start", async () => { client = new RedisClient(); await client.connect(); }); } });\n`,
+      code: `definePlugin({ name: "@acme/brick-comments", brick: ">=0.10.0", options: Schema.Struct({ maxLength: Schema.Number.annotate({ description: "Longest comment" }) }), app: ({ on }) => { let client; on("start", async () => { client = new RedisClient(); await client.connect(); }); } });\n`,
       errors: 0,
     },
     {
@@ -553,7 +479,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/c.ts",
-      code: `definePlugin({ name: "@acme/brick-cache", brick: ">=0.10.0", options: t.Object({ ttl: t.Integer({ default: 60 }) }), tables: async () => ({}), app: () => { const client = createClient(); } });\n`,
+      code: `definePlugin({ name: "@acme/brick-cache", brick: ">=0.10.0", options: Schema.Struct({ ttl: Schema.Number }), tables: async () => ({}), app: () => { const client = createClient(); } });\n`,
       errors: 3,
     },
   ],
@@ -580,56 +506,6 @@ describe("lint file rules", () => {
       }
     });
 
-  it("applies core's rules to an @brickkit/effect project as its API allows", () => {
-    const pkg = {
-      file: "package.json",
-      code: JSON.stringify({ dependencies: { "@brickkit/effect": "^0.16.0" } }),
-      errors: 0,
-    };
-    // Its files import the service, not @brickkit/effect.
-    const emit = lintCases("emit-in-transaction", [
-      pkg,
-      {
-        file: "src/a.ts",
-        code: `import { emitEvent } from "./events";\ndb.transaction((tx) => Effect.gen(function* () { yield* emitEvent(ctx, "o.p", p); }));\n`,
-        errors: 0,
-      },
-    ]);
-    expect(emit.messages).toEqual([]);
-    // A plain action has no access option, so it is public without authorize; a record action still needs access.
-    const access = lintCases("explicit-access", [
-      pkg,
-      {
-        file: "src/a.ts",
-        code: `s.action({ name: "a" });\nr.action({ name: "c", record: true });\n`,
-        errors: 1,
-      },
-      {
-        // A core file in the same project still needs access.
-        file: "src/b.ts",
-        code: `import { defineService } from "@brickkit/core";\ns.action({ name: "a" });\n`,
-        errors: 1,
-      },
-    ]);
-    expect(access.count("src/a.ts")).toBe(1);
-    expect(access.count("src/b.ts")).toBe(1);
-  });
-
-  it("takes the formats option of no-unregistered-format", () => {
-    const result = lintCases(
-      "no-unregistered-format",
-      [
-        {
-          file: "src/a.ts",
-          code: `const A = t.String({ format: "email" });\n`,
-          errors: 0,
-        },
-      ],
-      { ruleOptions: { formats: ["email"] } },
-    );
-    expect(result.messages).toEqual([]);
-  });
-
   it("points no-global-context at deps", () => {
     const result = lintCases("no-global-context", [
       {
@@ -642,17 +518,18 @@ describe("lint file rules", () => {
     expect(result.messages[0]?.message).toContain("useDeps()");
   });
 
-  it("maps every define* export of @brickkit/core, or ignores it on purpose", () => {
-    // Not definitions the rules check: values, errors and low-level plugin builders.
+  it("maps every define* export of @brickkit/effect, or ignores it on purpose", () => {
+    // Not definitions the rules check: values, catalogs, patches and low-level plugin builders.
     const ignored = [
       "defineDatabase",
-      "defineError",
+      "defineEvents",
+      "definePatch",
       "defineSecret",
       "defineServicePlugin",
       "defineStorage",
       "defineResourcePlugin",
     ];
-    for (const name of Object.keys(core).filter((key) =>
+    for (const name of Object.keys(effect).filter((key) =>
       key.startsWith("define"),
     ))
       expect([

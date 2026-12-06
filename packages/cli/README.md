@@ -1,24 +1,19 @@
 # @brickkit/cli
 
 CLI and server engine for the Brick-TS framework. Mounts services,
-actions, and resources as a typed HTTP API (Elysia) with OpenAPI 3.1,
+actions, and resources as a typed HTTP API with OpenAPI 3.1,
 Scalar/Swagger docs, request logging, and MCP routes.
 
 You need Bun 1.2 or later.
 
 ```sh
-bun add @brickkit/cli @brickkit/core
+bun add @brickkit/cli @brickkit/effect
 ```
 
-An app on `@brickkit/effect` needs no `@brickkit/core`: the CLI loads it only
-for a core app, so a tree with drizzle-orm 1.0 and no core runs `brick dev`,
-`start` and `build`.
-
 ```ts
-import { brick } from "@brickkit/core";
+import { brick } from "@brickkit/effect";
 
-const app = brick({ title: "Pages API", version: "1.0.0" });
-app.listen(3333);
+export default brick({ title: "Pages API", version: "1.0.0", services: [] });
 ```
 
 ## Commands
@@ -29,29 +24,28 @@ whose default export is a `BrickApp` that does not call `.listen()`.
 ```sh
 brick dev [entry] [--port 4000] [--dashboard-port 9400] [--history-days 90] [--no-dashboard]
 brick start [entry] [--port 4000]
-brick build <entry> [--outdir dist/brick] [--port <number>] [--no-aot]
+brick build <entry> [--outdir dist/brick] [--port <number>]
 brick worker <entry>
 brick gen openapi <entry> [--output openapi.json]
 brick gen client <entry> [--output _brick/contract.ts]
 brick info <entry>
 ```
 
-An entry may export an app made by `brick()` of `@brickkit/effect` instead:
-every command above loads it, and the dashboard shows its requests, traces,
-logs, services, sockets and schedules. `brick build` bundles it with no Elysia
-step, and `brick db generate`, `migrate` and `push` work on its databases
-through a connection of their own.
+Every command loads an app made by `brick()` of `@brickkit/effect`. The dashboard
+shows its requests, traces, logs, services, sockets and schedules, and
+`brick db generate`, `migrate` and `push` work on its databases through a
+connection of their own.
 
 Build the backend directly from registered services:
 
 ```ts
-import { brick } from "@brickkit/core";
+import { brick } from "@brickkit/effect";
 import { pagesService, billingService } from "./services";
 
 const app = brick({ services: [pagesService, billingService] });
 ```
 
-The typed HTTP client is available from `@brickkit/core/client`. See the
+The typed HTTP client is available from `@brickkit/core/client`, which works against an Effect app. See the
 [typed client guide](https://brickkit.dev/docs/typed-client) for routing and
 error handling.
 
@@ -147,8 +141,7 @@ For an `@brickkit/effect` app with a `workflowEngine`, a Workflows tab lists the
 engine's runs and opens each with its payload, result or error, activity attempts,
 deferreds and clocks. The app serves them as JSON on a loopback port of its own
 (`app.workflowRuns()`) and the dashboard passes requests to it at `/api/workflows`.
-It only reads. A classic `@brickkit/core` app has no Workflows tab: classic
-retires in 0.17.
+It only reads.
 
 The Logs tab lists what actions, tools, and endpoints log with `ctx.logger`, and
 what they print with `console.log`, `info`, `warn`, `error`, and `debug`, newest
@@ -284,28 +277,18 @@ with `get`, `list`, `find`, or `read` no longer add a GET alias. Custom paths no
 longer expose default action aliases or an additional method. Resource CRUD
 routes keep their REST methods.
 
-## Compiler
+## Build
 
-The server compiles specialized JavaScript handlers for all resource CRUD and
-custom actions at startup, pre-renders documentation, and caches OpenAPI and
-architecture JSON with definition/endpoint invalidation. Health retains live
-uptime and timestamps. Build a
-module whose default export is a `BrickApp` into a runnable Bun server with:
+Build a module whose default export is a `BrickApp` into a runnable Bun server with:
 
 ```sh
 brick build src/app.ts --outdir dist/brick
 bun dist/brick/server.js
 ```
 
-Use the same app entry as `brick gen client`. The build preserves its selected
-services, prefix, docs settings, endpoints, and Elysia hooks. Keep `.listen()`
-in a separate server bootstrap.
-
-This beta branch pins Elysia `2.0.0-beta.29`. `brick build` also precompiles
-Elysia's HTTP handlers with its Bun AOT plugin and removes the runtime HTTP
-compiler. Use `brick build src/app.ts --no-aot` for a regular bundle.
-Development and direct `brick()` calls still use runtime HTTP compilation;
-both modes share the same services and Brick handlers.
+Use the same app entry as `brick gen client`. The build bundles the app with
+its services, prefix, docs settings and endpoints, and writes `brick-ir.json`
+with its routes. Keep `.listen()` in a separate server bootstrap.
 
 ## Automatic typed client with Vite
 
@@ -315,7 +298,7 @@ whose default export is a `BrickApp`; construct the app without calling
 
 ```ts
 // src/api/app.ts
-import { brick } from "@brickkit/core";
+import { brick } from "@brickkit/effect";
 import { pagesService } from "./services";
 
 export default brick({ prefix: "/v2", services: [pagesService] });
