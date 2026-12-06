@@ -48,6 +48,13 @@ export function SiteHeader() {
         >
           Blog
         </Link>
+        <Link
+          to="/manifesto"
+          className={navLink}
+          data-current={pathname.startsWith("/manifesto") || undefined}
+        >
+          Manifesto
+        </Link>
       </nav>
       <div className="header-actions ml-auto flex items-center gap-2">
         <Link

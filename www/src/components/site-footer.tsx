@@ -84,6 +84,7 @@ export function SiteFooter() {
           >
             Issues
           </a>
+          <Link to="/manifesto">Manifesto</Link>
           <Link to="/brand">Brand assets</Link>
         </nav>
       </div>
