@@ -16,7 +16,7 @@ import { asFailure } from "../src/errors";
 import {
   ActionExecutionError,
   ValidationError as CoreValidation,
-} from "@brickkit/core";
+} from "./classic-errors";
 import { postJson, track } from "./helpers";
 
 it("keeps the statuses of core's standard errors", () => {
@@ -261,7 +261,7 @@ it("recognises core's errors in a minified bundle, where class names are renamed
     const entry = join(dir, "app.ts");
     writeFileSync(
       entry,
-      `export { ActionExecutionError, ValidationError } from ${JSON.stringify(join(import.meta.dir, "../../core/src/types"))};`,
+      `export { ActionExecutionError, ValidationError } from ${JSON.stringify(join(import.meta.dir, "classic-errors"))};`,
     );
     const built = await Bun.build({
       entrypoints: [entry],

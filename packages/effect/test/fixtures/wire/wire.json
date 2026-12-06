@@ -1,0 +1,2927 @@
+{
+  "wire/body [\"/api/probe/any\",\"application/json\",\"null\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/any\",\"application/json\",\"{\\\"a\\\":\\\"x\\\"}\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/any\",\"application/json\",null,\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/go\",\"Application/JSON\",\"\",\"http\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"Application/JSON\",\"{\\\"a\\\":\\\"x\\\"}\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/go\",\"Application/JSON\",null,\"http\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"application/json\",\"\",\"http\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"application/json\",\"null\",\"handle\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"application/json\",null,\"http\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"application/octet-stream\",\"{\\\"a\\\":\\\"x\\\"}\",\"http\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"application/x-www-form-urlencoded\",\"%%%\",\"handle\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"application/x-www-form-urlencoded\",\"a=x\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/go\",\"application/xml\",\"{\\\"a\\\":\\\"x\\\"}\",\"http\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"image/png\",\"{\\\"a\\\":\\\"x\\\"}\",\"http\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"text/plain\",\"{\\\"a\\\":\\\"x\\\"}\",\"handle\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected object",
+          "path": ""
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",\"text/plain\",\"{bad\",\"handle\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected object",
+          "path": ""
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",null,\"\",\"handle\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/go\",null,\"{bad\",\"handle\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/noin\",\"Application/JSON\",\"\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/noin\",\"Application/JSON\",null,\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/noin\",\"application/json\",\"\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/noin\",\"application/json\",\"{bad\",\"handle\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Body is not valid JSON",
+          "path": ""
+        }
+      ],
+      "message": "Validation failed for action 'noin' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/noin\",\"application/json\",null,\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"Application/JSON\",\"\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"Application/JSON\",\"{\\\"a\\\":\\\"x\\\"}\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"Application/JSON\",null,\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"application/json\",\"\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"application/json\",\"null\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"application/json\",null,\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"application/octet-stream\",\"{\\\"a\\\":\\\"x\\\"}\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"application/x-www-form-urlencoded\",\"%%%\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"application/x-www-form-urlencoded\",\"a=x\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"application/xml\",\"{\\\"a\\\":\\\"x\\\"}\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"image/png\",\"{\\\"a\\\":\\\"x\\\"}\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",\"text/plain\",\"{\\\"a\\\":\\\"x\\\"}\",\"handle\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected object",
+          "path": ""
+        }
+      ],
+      "message": "Validation failed for action 'opt' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/opt\",\"text/plain\",\"{bad\",\"handle\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected object",
+          "path": ""
+        }
+      ],
+      "message": "Validation failed for action 'opt' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body [\"/api/probe/opt\",null,\"\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/api/probe/opt\",null,\"{bad\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"Application/JSON\",\"\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"Application/JSON\",\"{\\\"a\\\":\\\"x\\\"}\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"Application/JSON\",null,\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"application/json\",\"\",\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"application/json\",\"null\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"application/json\",null,\"http\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"application/x-www-form-urlencoded\",\"%%%\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"application/x-www-form-urlencoded\",\"a=x\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"text/plain\",\"{\\\"a\\\":\\\"x\\\"}\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",\"text/plain\",\"{bad\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",null,\"\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body [\"/raw\",null,\"{bad\",\"handle\"]": {
+    "body": {},
+    "status": 200
+  },
+  "wire/body-form [\"a=x\"]": {
+    "errors": [
+      {
+        "message": "Expected array",
+        "path": "/a"
+      }
+    ],
+    "input": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected array",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'many' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/body-form [\"a=x&a=y\"]": {
+    "input": {
+      "a": [
+        "x",
+        "y"
+      ]
+    },
+    "status": 200
+  },
+  "wire/body-limit [{\"request\":[\"POST\",\"http://localhost/api/hooks/signed\",[[\"content-type\",\"application/json\"],[\"x-signature\",\"3cd237062768f7b2729e3ad5beefb10eaba8e39c894e023b39e1d3d905f29f9c\"]],\"{\\\"action\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\"]}]": {
+    "body": {
+      "ok": true
+    },
+    "ids": [
+      true,
+      true
+    ],
+    "status": 200
+  },
+  "wire/body-limit [{\"request\":[\"POST\",\"http://localhost/api/hooks/signed\",[[\"content-type\",\"application/json\"],[\"x-signature\",\"caa8f75e2c3f854e0f4701f5fd45d65f7e76047fcd8f7202130976e6f3c81787\"]],\"{\\\"action\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\"]}]": {
+    "body": {
+      "code": "PAYLOAD_TOO_LARGE",
+      "message": "Request body exceeds 100 bytes",
+      "name": "ActionExecutionError",
+      "status": 413
+    },
+    "ids": [
+      true,
+      true
+    ],
+    "status": 413
+  },
+  "wire/body-limit [{\"request\":[\"POST\",\"http://localhost/api/hooks/signed\",[[\"content-type\",\"application/json\"],[\"x-signature\",\"dd51cf63f6343344cdf114e2f4a639c46e0e3fd6f9b23f49e7070de056cf7a36\"]],\"{\\\"action\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\"]}]": {
+    "body": {
+      "ok": true
+    },
+    "ids": [
+      true,
+      true
+    ],
+    "status": 200
+  },
+  "wire/body-limit [{\"request\":[\"POST\",\"http://localhost/api/hooks/signed\",[[\"content-type\",\"application/json\"],[\"x-signature\",\"e996a5f45353d4b51d2a2636beb7f533f86a9efbb0cb0fac711af26220b388d3\"]],\"{\\\"action\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\"]}]": {
+    "body": {
+      "code": "PAYLOAD_TOO_LARGE",
+      "message": "Request body exceeds 100 bytes",
+      "name": "ActionExecutionError",
+      "status": 413
+    },
+    "ids": [
+      true,
+      true
+    ],
+    "status": 413
+  },
+  "wire/body-limit [{\"request\":[\"POST\",\"http://localhost/raw\",[[\"content-type\",\"application/json\"],[\"x-signature\",\"3cd237062768f7b2729e3ad5beefb10eaba8e39c894e023b39e1d3d905f29f9c\"]],\"{\\\"action\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\"]}]": {
+    "body": {
+      "got": 99
+    },
+    "ids": [
+      true,
+      true
+    ],
+    "status": 200
+  },
+  "wire/body-limit [{\"request\":[\"POST\",\"http://localhost/raw\",[[\"content-type\",\"application/json\"],[\"x-signature\",\"caa8f75e2c3f854e0f4701f5fd45d65f7e76047fcd8f7202130976e6f3c81787\"]],\"{\\\"action\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\"]}]": {
+    "body": {
+      "code": "PAYLOAD_TOO_LARGE",
+      "message": "Request body exceeds 100 bytes",
+      "name": "ActionExecutionError",
+      "status": 413
+    },
+    "ids": [
+      true,
+      true
+    ],
+    "status": 413
+  },
+  "wire/body-limit [{\"request\":[\"POST\",\"http://localhost/raw\",[[\"content-type\",\"application/json\"],[\"x-signature\",\"dd51cf63f6343344cdf114e2f4a639c46e0e3fd6f9b23f49e7070de056cf7a36\"]],\"{\\\"action\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\"]}]": {
+    "body": {
+      "got": 100
+    },
+    "ids": [
+      true,
+      true
+    ],
+    "status": 200
+  },
+  "wire/body-limit [{\"request\":[\"POST\",\"http://localhost/raw\",[[\"content-type\",\"application/json\"],[\"x-signature\",\"e996a5f45353d4b51d2a2636beb7f533f86a9efbb0cb0fac711af26220b388d3\"]],\"{\\\"action\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\"]}]": {
+    "body": {
+      "code": "PAYLOAD_TOO_LARGE",
+      "message": "Request body exceeds 100 bytes",
+      "name": "ActionExecutionError",
+      "status": 413
+    },
+    "ids": [
+      true,
+      true
+    ],
+    "status": 413
+  },
+  "wire/errors [\"code-only\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"conflict\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "CLASH",
+          "details": {
+            "id": "a",
+            "n": [
+              1,
+              2
+            ]
+          },
+          "message": "Clash",
+          "name": "ActionExecutionError",
+          "status": 409
+        },
+        "status": 409
+      },
+      "lines": 0,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "CLASH",
+          "details": {
+            "id": "a",
+            "n": [
+              1,
+              2
+            ]
+          },
+          "message": "Clash",
+          "name": "ActionExecutionError",
+          "status": 409
+        },
+        "status": 409
+      },
+      "lines": 0,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"internal-with-cause\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "db failed",
+          "name": "ActionExecutionError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": true
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "db failed",
+          "name": "ActionExecutionError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": true
+    }
+  },
+  "wire/errors [\"library-404\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"library-500\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"lookalike\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"no-details\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "FORBIDDEN",
+          "message": "Nope",
+          "name": "ActionExecutionError",
+          "status": 403
+        },
+        "status": 403
+      },
+      "lines": 0,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "FORBIDDEN",
+          "message": "Nope",
+          "name": "ActionExecutionError",
+          "status": 403
+        },
+        "status": 403
+      },
+      "lines": 0,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"not-found\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "NOT_FOUND",
+          "message": "No such row",
+          "name": "ActionExecutionError",
+          "status": 404
+        },
+        "status": 404
+      },
+      "lines": 0,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "NOT_FOUND",
+          "message": "No such row",
+          "name": "ActionExecutionError",
+          "status": 404
+        },
+        "status": 404
+      },
+      "lines": 0,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"plain\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"renamed-4xx\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "TEAPOT",
+          "message": "Short",
+          "name": "TeapotError",
+          "status": 418
+        },
+        "status": 418
+      },
+      "lines": 0,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "TEAPOT",
+          "message": "Short",
+          "name": "TeapotError",
+          "status": 418
+        },
+        "status": 418
+      },
+      "lines": 0,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"renamed-internal\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "boom",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "boom",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"renamed-validation\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "VALIDATION_FAILED",
+          "message": "Bad output",
+          "name": "OutputError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "VALIDATION_FAILED",
+          "message": "Bad output",
+          "name": "OutputError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"string\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal Server Error",
+          "name": "InternalServerError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"subclass\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "LOCKED",
+          "message": "Locked",
+          "name": "ActionExecutionError",
+          "status": 423
+        },
+        "status": 423
+      },
+      "lines": 0,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "LOCKED",
+          "message": "Locked",
+          "name": "ActionExecutionError",
+          "status": 423
+        },
+        "status": 423
+      },
+      "lines": 0,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"upstream\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "UPSTREAM",
+          "details": {
+            "a": 1
+          },
+          "message": "Bad gateway: x",
+          "name": "ActionExecutionError",
+          "status": 502
+        },
+        "status": 502
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "UPSTREAM",
+          "details": {
+            "a": 1
+          },
+          "message": "Bad gateway: x",
+          "name": "ActionExecutionError",
+          "status": 502
+        },
+        "status": 502
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"validation\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "VALIDATION_FAILED",
+          "errors": [
+            {
+              "message": "required",
+              "path": "/a",
+              "type": 45
+            },
+            {
+              "message": "too long",
+              "path": "/b"
+            }
+          ],
+          "message": "Bad input",
+          "name": "ValidationError",
+          "status": 400
+        },
+        "status": 400
+      },
+      "lines": 0,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "VALIDATION_FAILED",
+          "errors": [
+            {
+              "message": "required",
+              "path": "/a",
+              "type": 45
+            },
+            {
+              "message": "too long",
+              "path": "/b"
+            }
+          ],
+          "message": "Bad input",
+          "name": "ValidationError",
+          "status": 400
+        },
+        "status": 400
+      },
+      "lines": 0,
+      "rootCause": false
+    }
+  },
+  "wire/errors [\"validation-500\"]": {
+    "reject": {
+      "answered": {
+        "body": {
+          "code": "VALIDATION_FAILED",
+          "message": "Bad output",
+          "name": "ValidationError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    },
+    "throw": {
+      "answered": {
+        "body": {
+          "code": "VALIDATION_FAILED",
+          "message": "Bad output",
+          "name": "ValidationError",
+          "status": 500
+        },
+        "status": 500
+      },
+      "lines": 1,
+      "rootCause": false
+    }
+  },
+  "wire/errors-mcp [\"code-only\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Internal Server Error",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"conflict\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Clash",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"internal-with-cause\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "db failed",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"library-404\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Internal Server Error",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"library-500\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Internal Server Error",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"lookalike\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Internal Server Error",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"no-details\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Nope",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"not-found\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "No such row",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"plain\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Internal Server Error",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"renamed-4xx\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Short",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"renamed-internal\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "boom",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"renamed-validation\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Bad output",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"string\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Internal Server Error",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"subclass\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Locked",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"upstream\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Bad gateway: x",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"validation\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Bad input",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/errors-mcp [\"validation-500\"]": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Bad output",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "wire/hooks []": {
+    "reported": [
+      "/api/hooks/boom secret"
+    ],
+    "responses": {
+      "action": {
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "vary",
+            "Cookie"
+          ],
+          [
+            "x-frame-options",
+            "DENY"
+          ]
+        ],
+        "status": 200
+      },
+      "cors": {
+        "headers": [
+          [
+            "access-control-allow-origin",
+            "https://app.example.com"
+          ],
+          [
+            "access-control-expose-headers",
+            "Retry-After"
+          ],
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "vary",
+            "Origin, Cookie"
+          ],
+          [
+            "x-frame-options",
+            "DENY"
+          ]
+        ],
+        "status": 200
+      },
+      "docs": {
+        "headers": [
+          [
+            "content-type",
+            "text/html"
+          ],
+          [
+            "vary",
+            "Cookie"
+          ],
+          [
+            "x-frame-options",
+            "DENY"
+          ]
+        ],
+        "status": 200
+      },
+      "failed": {
+        "headers": [
+          [
+            "cache-control",
+            "no-store"
+          ],
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "vary",
+            "Cookie"
+          ],
+          [
+            "x-frame-options",
+            "DENY"
+          ]
+        ],
+        "status": 500
+      },
+      "health": {
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "vary",
+            "Cookie"
+          ],
+          [
+            "x-frame-options",
+            "DENY"
+          ]
+        ],
+        "status": 200
+      },
+      "invalid": {
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "vary",
+            "Cookie"
+          ],
+          [
+            "x-frame-options",
+            "DENY"
+          ]
+        ],
+        "status": 400
+      },
+      "not found": {
+        "headers": [
+          [
+            "content-type",
+            "application/problem+json"
+          ],
+          [
+            "vary",
+            "Cookie"
+          ],
+          [
+            "x-frame-options",
+            "DENY"
+          ]
+        ],
+        "status": 404
+      },
+      "openapi": {
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ],
+          [
+            "vary",
+            "Cookie"
+          ],
+          [
+            "x-frame-options",
+            "DENY"
+          ]
+        ],
+        "status": 200
+      },
+      "preflight": {
+        "headers": [
+          [
+            "access-control-allow-methods",
+            "GET, POST, PUT, PATCH, DELETE"
+          ],
+          [
+            "access-control-allow-origin",
+            "https://app.example.com"
+          ],
+          [
+            "access-control-expose-headers",
+            "Retry-After"
+          ],
+          [
+            "vary",
+            "Origin, Cookie"
+          ],
+          [
+            "x-frame-options",
+            "DENY"
+          ]
+        ],
+        "status": 204
+      }
+    }
+  },
+  "wire/http [{\"request\":[\"DELETE\",\"http://localhost/api/files/upload\",[],null]}]": {
+    "body": "{\"type\":\"not-found\",\"code\":\"not-found\",\"status\":404,\"title\":\"Not Found\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/problem+json"
+      ]
+    ],
+    "status": 404
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/api-docs\",[],null]}]": {
+    "body": "<!doctype html>\n<html>\n  <head>\n    <title>Wire API — API Reference</title>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n    <link rel=\"icon\" type=\"image/svg+xml\" href=\"https://scalar.com/favicon.svg\" />\n    <style>\n      body { margin: 0; padding: 0; height: 100vh; }\n    </style>\n  </head>\n  <body>\n    <script\n      id=\"api-reference\"\n      data-url=\"/spec.json\"\n      data-configuration='{\"theme\": \"purple\", \"layout\": \"modern\"}'\n      src=\"https://cdn.jsdelivr.net/npm/@scalar/api-reference\">\n    </script>\n  </body>\n</html>",
+    "headers": [
+      [
+        "content-type",
+        "text/html; charset=utf-8"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/api/files/upload\",[],null]}]": {
+    "body": "{\"type\":\"not-found\",\"code\":\"not-found\",\"status\":404,\"title\":\"Not Found\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/problem+json"
+      ]
+    ],
+    "status": 404
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/nope\",[[\"origin\",\"https://app.example.com\"]],null]}]": {
+    "body": "{\"type\":\"not-found\",\"code\":\"not-found\",\"status\":404,\"title\":\"Not Found\"}",
+    "headers": [
+      [
+        "access-control-allow-credentials",
+        "true"
+      ],
+      [
+        "access-control-allow-origin",
+        "https://app.example.com"
+      ],
+      [
+        "access-control-expose-headers",
+        "Retry-After"
+      ],
+      [
+        "content-type",
+        "application/problem+json"
+      ],
+      [
+        "vary",
+        "Origin"
+      ]
+    ],
+    "status": 404
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/nope\",[],null]}]": {
+    "body": "{\"type\":\"not-found\",\"code\":\"not-found\",\"status\":404,\"title\":\"Not Found\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/problem+json"
+      ]
+    ],
+    "status": 404
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/p/hello\",[[\"origin\",\"https://app.example.com\"]],null]}]": {
+    "body": "<h1>hello</h1>",
+    "headers": [
+      [
+        "access-control-allow-credentials",
+        "true"
+      ],
+      [
+        "access-control-allow-origin",
+        "https://app.example.com"
+      ],
+      [
+        "access-control-expose-headers",
+        "Retry-After"
+      ],
+      [
+        "content-type",
+        "text/html; charset=utf-8"
+      ],
+      [
+        "vary",
+        "Origin"
+      ],
+      [
+        "x-request-id",
+        "req_0"
+      ],
+      [
+        "x-trace-id",
+        "tr_1"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/p/hello\",[[\"origin\",\"https://evil.example.com\"]],null]}]": {
+    "body": "<h1>hello</h1>",
+    "headers": [
+      [
+        "content-type",
+        "text/html; charset=utf-8"
+      ],
+      [
+        "vary",
+        "Origin"
+      ],
+      [
+        "x-request-id",
+        "req_0"
+      ],
+      [
+        "x-trace-id",
+        "tr_1"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/p/hello\",[],null]}]": {
+    "body": "<h1>hello</h1>",
+    "headers": [
+      [
+        "content-type",
+        "text/html; charset=utf-8"
+      ],
+      [
+        "x-request-id",
+        "req_0"
+      ],
+      [
+        "x-trace-id",
+        "tr_1"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/p/nope\",[],null]}]": {
+    "body": "<h1>nope</h1>",
+    "headers": [
+      [
+        "content-type",
+        "text/html; charset=utf-8"
+      ],
+      [
+        "x-request-id",
+        "req_0"
+      ],
+      [
+        "x-trace-id",
+        "tr_1"
+      ]
+    ],
+    "status": 404
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/reference\",[],null]}]": {
+    "body": "<!doctype html>\n<html>\n  <head>\n    <title>Wire API — API Reference</title>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n    <link rel=\"icon\" type=\"image/svg+xml\" href=\"https://scalar.com/favicon.svg\" />\n    <style>\n      body { margin: 0; padding: 0; height: 100vh; }\n    </style>\n  </head>\n  <body>\n    <script\n      id=\"api-reference\"\n      data-url=\"/spec.json\"\n      data-configuration='{\"theme\": \"purple\", \"layout\": \"modern\"}'\n      src=\"https://cdn.jsdelivr.net/npm/@scalar/api-reference\">\n    </script>\n  </body>\n</html>",
+    "headers": [
+      [
+        "content-type",
+        "text/html; charset=utf-8"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/spec.json\",[],null]}]": {
+    "body": "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Wire API\",\"version\":\"1.0.0\",\"description\":\"Automated OpenAPI 3.1.0 specification for Brick-TS modular service mesh.\"},\"paths\":{\"/api/files/upload\":{\"post\":{\"operationId\":\"files_upload_post\",\"summary\":\"files.upload\",\"description\":\"Execute action 'upload' on service 'files'\",\"tags\":[\"files\"],\"responses\":{\"200\":{\"description\":\"Successful response\",\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\",\"required\":[\"text\"],\"properties\":{\"text\":{\"type\":\"string\"}}}}}},\"400\":{\"description\":\"Validation error\",\"content\":{\"application/json\":{\"schema\":{\"oneOf\":[{\"allOf\":[{\"$ref\":\"#/components/schemas/ErrorEnvelope\"},{\"type\":\"object\",\"properties\":{\"code\":{\"const\":\"VALIDATION_FAILED\"},\"status\":{\"const\":400}}}]}]}}}},\"500\":{\"description\":\"Internal server error; Output validation error\",\"content\":{\"application/json\":{\"schema\":{\"oneOf\":[{\"allOf\":[{\"$ref\":\"#/components/schemas/ErrorEnvelope\"},{\"type\":\"object\",\"properties\":{\"code\":{\"const\":\"INTERNAL_SERVER_ERROR\"},\"status\":{\"const\":500}}}]},{\"allOf\":[{\"$ref\":\"#/components/schemas/ErrorEnvelope\"},{\"type\":\"object\",\"properties\":{\"code\":{\"const\":\"VALIDATION_FAILED\"},\"status\":{\"const\":500}}}]}]}}}}},\"requestBody\":{\"required\":true,\"content\":{\"multipart/form-data\":{\"schema\":{\"type\":\"object\",\"required\":[\"file\",\"copies\"],\"properties\":{\"file\":{\"type\":\"string\",\"format\":\"binary\",\"maxSize\":16},\"copies\":{\"type\":\"number\"}}}}}}}},\"/p/{slug}\":{\"get\":{\"parameters\":[{\"in\":\"path\",\"name\":\"slug\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"200\":{\"description\":\"Successful response\"}}}}},\"tags\":[{\"name\":\"files\",\"description\":\"Actions exposed by 'files' service\"}],\"components\":{\"schemas\":{\"ErrorEnvelope\":{\"type\":\"object\",\"required\":[\"name\",\"code\",\"message\",\"status\",\"requestId\"],\"properties\":{\"name\":{\"type\":\"string\"},\"code\":{\"type\":\"string\"},\"message\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"requestId\":{\"type\":\"string\"},\"details\":{},\"errors\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"path\",\"message\"],\"properties\":{\"path\":{\"type\":\"string\"},\"message\":{\"type\":\"string\"}}}}}}}}}",
+    "headers": [
+      [
+        "content-type",
+        "application/json;charset=utf-8"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/http [{\"request\":[\"GET\",\"http://localhost/ui\",[],null]}]": {
+    "body": "<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\">\n    <title>Wire API — Swagger UI</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css\" />\n    <style>\n      html { box-sizing: border-box; overflow: -moz-scrollbars-vertical; overflow-y: scroll; }\n      *, *:before, *:after { box-sizing: inherit; }\n      body { margin:0; background: #fafafa; }\n    </style>\n  </head>\n  <body>\n    <div id=\"swagger-ui\"></div>\n    <script src=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js\" charset=\"UTF-8\"></script>\n    <script src=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-standalone-preset.js\" charset=\"UTF-8\"></script>\n    <script>\n    window.onload = function() {\n      SwaggerUIBundle({\n        url: \"/spec.json\",\n        dom_id: '#swagger-ui',\n        deepLinking: true,\n        presets: [\n          SwaggerUIBundle.presets.apis,\n          SwaggerUIStandalonePreset\n        ],\n        plugins: [\n          SwaggerUIBundle.plugins.DownloadUrl\n        ],\n        layout: \"StandaloneLayout\"\n      });\n    };\n    </script>\n  </body>\n</html>",
+    "headers": [
+      [
+        "content-type",
+        "text/html; charset=utf-8"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/http [{\"request\":[\"OPTIONS\",\"http://localhost/api/files/upload\",[[\"access-control-request-headers\",\"content-type\"],[\"access-control-request-method\",\"POST\"],[\"origin\",\"https://app.example.com\"]],null]}]": {
+    "body": "",
+    "headers": [
+      [
+        "access-control-allow-credentials",
+        "true"
+      ],
+      [
+        "access-control-allow-headers",
+        "content-type"
+      ],
+      [
+        "access-control-allow-methods",
+        "GET, POST, PUT, PATCH, DELETE"
+      ],
+      [
+        "access-control-allow-origin",
+        "https://app.example.com"
+      ],
+      [
+        "access-control-expose-headers",
+        "Retry-After"
+      ],
+      [
+        "vary",
+        "Origin"
+      ]
+    ],
+    "status": 204
+  },
+  "wire/http [{\"request\":[\"OPTIONS\",\"http://localhost/api/files/upload\",[[\"access-control-request-headers\",\"content-type\"],[\"access-control-request-method\",\"POST\"],[\"origin\",\"https://evil.example.com\"]],null]}]": {
+    "body": "",
+    "headers": [
+      [
+        "vary",
+        "Origin"
+      ]
+    ],
+    "status": 204
+  },
+  "wire/http [{\"request\":[\"POST\",\"http://localhost/api/files/upload\",[[\"content-length\",\"2097152\"],[\"content-type\",\"multipart/form-data; boundary=BOUNDARY\"]],\"never read\"]}]": {
+    "body": "{\"name\":\"ActionExecutionError\",\"code\":\"PAYLOAD_TOO_LARGE\",\"message\":\"Request body exceeds 1048592 bytes\",\"status\":413,\"requestId\":\"req_0\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/json;charset=utf-8"
+      ],
+      [
+        "x-request-id",
+        "req_0"
+      ],
+      [
+        "x-trace-id",
+        "tr_1"
+      ]
+    ],
+    "status": 413
+  },
+  "wire/http [{\"request\":[\"POST\",\"http://localhost/api/files/upload\",[[\"content-type\",\"multipart/form-data; boundary=BOUNDARY\"]],\"--BOUNDARY\\r\\nContent-Disposition: form-data; name=\\\"copies\\\"\\r\\n\\r\\n2\\r\\n--BOUNDARY--\\r\\n\"]}]": {
+    "body": "{\"name\":\"ValidationError\",\"code\":\"VALIDATION_FAILED\",\"message\":\"Validation failed for action 'upload' input\",\"status\":400,\"errors\":[{\"path\":\"/file\",\"message\":\"Expected required property\"},{\"path\":\"/file\",\"message\":\"Expected kind 'File'\"}],\"requestId\":\"req_0\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/json;charset=utf-8"
+      ],
+      [
+        "x-request-id",
+        "req_0"
+      ],
+      [
+        "x-trace-id",
+        "tr_1"
+      ]
+    ],
+    "status": 400
+  },
+  "wire/http [{\"request\":[\"POST\",\"http://localhost/api/files/upload\",[[\"content-type\",\"multipart/form-data; boundary=BOUNDARY\"]],\"--BOUNDARY\\r\\nContent-Disposition: form-data; name=\\\"file\\\"; filename=\\\"a.txt\\\"\\r\\nContent-Type: application/octet-stream\\r\\n\\r\\nhello\\r\\n--BOUNDARY\\r\\nContent-Disposition: form-data; name=\\\"copies\\\"\\r\\n\\r\\n2\\r\\n--BOUNDARY--\\r\\n\"]}]": {
+    "body": "{\"text\":\"a.txt:hellox2\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/json;charset=utf-8"
+      ],
+      [
+        "x-request-id",
+        "req_0"
+      ],
+      [
+        "x-trace-id",
+        "tr_1"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/http [{\"request\":[\"POST\",\"http://localhost/api/files/upload\",[[\"content-type\",\"multipart/form-data; boundary=BOUNDARY\"]],\"--BOUNDARY\\r\\nContent-Disposition: form-data; name=\\\"file\\\"; filename=\\\"big.txt\\\"\\r\\nContent-Type: application/octet-stream\\r\\n\\r\\nxxxxxxxxxxxxxxxxx\\r\\n--BOUNDARY\\r\\nContent-Disposition: form-data; name=\\\"copies\\\"\\r\\n\\r\\n2\\r\\n--BOUNDARY--\\r\\n\"]}]": {
+    "body": "{\"name\":\"ValidationError\",\"code\":\"VALIDATION_FAILED\",\"message\":\"Validation failed for action 'upload' input\",\"status\":400,\"errors\":[{\"path\":\"/file\",\"message\":\"Expected kind 'File'\"}],\"requestId\":\"req_0\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/json;charset=utf-8"
+      ],
+      [
+        "x-request-id",
+        "req_0"
+      ],
+      [
+        "x-trace-id",
+        "tr_1"
+      ]
+    ],
+    "status": 400
+  },
+  "wire/http [{\"request\":[\"POST\",\"http://localhost/api/files/upload/extra\",[],null]}]": {
+    "body": "{\"type\":\"not-found\",\"code\":\"not-found\",\"status\":404,\"title\":\"Not Found\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/problem+json"
+      ]
+    ],
+    "status": 404
+  },
+  "wire/http [{\"request\":[\"POST\",\"http://localhost/api/nope\",[],null]}]": {
+    "body": "{\"type\":\"not-found\",\"code\":\"not-found\",\"status\":404,\"title\":\"Not Found\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/problem+json"
+      ]
+    ],
+    "status": 404
+  },
+  "wire/not-json [\"/api/probe/go\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Body is not valid JSON",
+          "path": ""
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "requestId": "req_mine",
+      "status": 400
+    },
+    "ids": [
+      true,
+      "req_mine"
+    ],
+    "status": 400,
+    "type": "application/json"
+  },
+  "wire/not-json [\"/raw\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Body is not valid JSON",
+          "path": ""
+        }
+      ],
+      "message": "Validation failed for action 'endpoint' input",
+      "name": "ValidationError",
+      "requestId": "req_mine",
+      "status": 400
+    },
+    "ids": [
+      true,
+      "req_mine"
+    ],
+    "status": 400,
+    "type": "application/json"
+  },
+  "wire/raw-sockets []": {
+    "authed": "in hello",
+    "badAuth": 1008,
+    "binary": 1003,
+    "browser": 403,
+    "draining": [
+      503,
+      "1"
+    ],
+    "echoes": [
+      "echo 123",
+      "echo { \"a\" :  1 }",
+      "echo plain"
+    ],
+    "goingAway": 1001,
+    "health": 200,
+    "invalid": 1007,
+    "noAuth": 1008,
+    "noToken": 403,
+    "over": [
+      503,
+      "1"
+    ],
+    "protocol": "",
+    "stillEchoing": "echo late",
+    "tooLarge": 1009,
+    "typed": "n 7"
+  },
+  "wire/raw-sockets-generated []": {
+    "leaks": [
+      false,
+      false
+    ],
+    "routes": [
+      "/api/calls/feed",
+      "/api/calls/typed",
+      "/api/calls/small",
+      "/api/calls/gated"
+    ],
+    "sockets": []
+  },
+  "wire/socket-failure []": {
+    "code": "DOWN",
+    "logged": 0,
+    "status": 503
+  },
+  "wire/strict [\"deep\",{\"n\":{\"b\":\"y\",\"extra\":1}},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unexpected property",
+          "path": "/n/extra"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/strict [\"default\",{\"a\":\"x\",\"n\":{\"b\":\"y\",\"extra\":1},\"l\":[{\"b\":\"y\",\"extra\":1}],\"o\":{\"b\":\"y\",\"extra\":1}},null]": {
+    "body": {
+      "a": "x",
+      "l": [
+        {
+          "b": "y",
+          "extra": 1
+        }
+      ],
+      "n": {
+        "b": "y",
+        "extra": 1
+      },
+      "o": {
+        "b": "y",
+        "extra": 1
+      }
+    },
+    "status": 200
+  },
+  "wire/strict [\"default\",{\"a\":\"x\",\"n\":{\"b\":\"y\",\"extra\":1},\"l\":[{\"b\":\"y\"}],\"z\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unexpected property",
+          "path": "/z"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/strict [\"default\",{\"a\":\"x\",\"n\":{\"b\":\"y\"},\"l\":[{\"b\":\"y\"}],\"z\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unexpected property",
+          "path": "/z"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/strict [\"default\",{\"a\":\"x\",\"n\":{\"b\":1,\"extra\":1},\"l\":[{\"b\":\"y\"}],\"z\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unexpected property",
+          "path": "/z"
+        },
+        {
+          "message": "Expected string",
+          "path": "/n/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/strict [\"nullable\",{\"a\":1,\"n\":{\"b\":\"y\",\"extra\":1}},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/strict [\"query\",{\"a\":\"x\",\"b\":\"1\"},\"GET\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unexpected property",
+          "path": "/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/strict [\"query\",{\"a\":\"x\"},\"GET\"]": {
+    "body": {
+      "a": "x"
+    },
+    "status": 200
+  },
+  "wire/strict [\"union\",{\"n\":{\"b\":\"y\",\"extra\":1},\"u\":{\"b\":\"y\",\"extra\":1},\"z\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unexpected property",
+          "path": "/z"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400
+  },
+  "wire/strict [\"union\",{\"n\":{\"b\":\"y\",\"extra\":1},\"u\":{\"b\":\"y\",\"extra\":1}},null]": {
+    "body": {
+      "n": {
+        "b": "y",
+        "extra": 1
+      },
+      "u": {
+        "b": "y",
+        "extra": 1
+      }
+    },
+    "status": 200
+  },
+  "wire/test-fetch []": [
+    [
+      200,
+      "{\"id\":\"a\"}"
+    ],
+    [
+      200,
+      "{\"id\":\"b\"}"
+    ],
+    [
+      200,
+      "{\"id\":\"c\"}"
+    ],
+    [
+      200,
+      "{\"id\":\"d\"}"
+    ],
+    [
+      404,
+      "{\"type\":\"not-found\",\"code\":\"not-found\",\"status\":404,\"title\":\"Not Found\"}"
+    ]
+  ],
+  "wire/undefined [\"a nested object and an array of objects\"]": [
+    200,
+    "{\"a\":{},\"list\":[{},{\"c\":1}]}"
+  ],
+  "wire/undefined [\"an explicit null\"]": [
+    200,
+    "{\"a\":null,\"b\":null}"
+  ],
+  "wire/undefined [\"an optional field\"]": [
+    200,
+    "{\"name\":\"a\"}"
+  ],
+  "wire/undefined [\"an optionalKey field\"]": [
+    200,
+    "{}"
+  ],
+  "wire/undefined [\"no output schema\"]": [
+    200,
+    "{\"list\":[{}]}"
+  ],
+  "wire/validation [\"a body that is not an object\",[1],null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected object",
+          "path": ""
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a body that is null\",null,null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected required property",
+          "path": "/b"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        },
+        {
+          "message": "Expected number",
+          "path": "/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a decimal sent to an integer with a maximum\",{\"a\":2.5},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected integer",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a decimal sent to an integer with a minimum\",{\"a\":1.5},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected integer",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a decimal sent to an integer with a multipleOf\",{\"a\":1.5},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected integer",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a literal and a union of literals\",{\"a\":\"z\",\"b\":\"z\"},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected 'x'",
+          "path": "/a"
+        },
+        {
+          "message": "Expected union value",
+          "path": "/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a missing key in an array item\",{\"a\":[{\"c\":1},{}]},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a/1/c"
+        },
+        {
+          "message": "Expected number",
+          "path": "/a/1/c"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a missing key: the absent value, then its type\",{},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a number sent as a string\",{\"a\":\"1\",\"b\":1.5},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected number",
+          "path": "/a"
+        },
+        {
+          "message": "Expected integer",
+          "path": "/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a query that is missing, not a number, not a boolean and not a list of numbers\",{\"a\":\"abc\",\"b\":\"maybe\",\"c\":[\"1\",\"x\"]},\"GET\"]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/d"
+        },
+        {
+          "message": "Expected number",
+          "path": "/a"
+        },
+        {
+          "message": "Expected boolean",
+          "path": "/b"
+        },
+        {
+          "message": "Expected number",
+          "path": "/c/1"
+        },
+        {
+          "message": "Expected string",
+          "path": "/d"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a string pattern\",{\"a\":\"x\"},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected string to match '^a'",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a tuple that is not an array\",{\"a\":\"x\"},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected tuple",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a tuple that is too long\",{\"a\":[\"x\",1]},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected tuple to have 1 elements",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a tuple that is too short\",{\"a\":[\"x\"]},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected tuple to have 2 elements",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a union and a nullable\",{\"a\":true,\"b\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected union value",
+          "path": "/a"
+        },
+        {
+          "message": "Expected union value",
+          "path": "/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a union of three objects that nearly matched one\",{\"a\":{\"k\":\"x\",\"v\":1}},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected union value",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a union of two objects that nearly matched one\",{\"a\":{\"k\":\"x\",\"v\":1}},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected union value",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a union that nearly matched an array member\",{\"a\":[\"x\",1]},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected union value",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"a union that nearly matched an object member\",{\"a\":{\"v\":1}},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected union value",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"absent keys, then extra keys, then the other failures\",{\"a\":1,\"x\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected required property",
+          "path": "/b"
+        },
+        {
+          "message": "Expected required property",
+          "path": "/c"
+        },
+        {
+          "message": "Unexpected property",
+          "path": "/x"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a"
+        },
+        {
+          "message": "Expected number",
+          "path": "/b"
+        },
+        {
+          "message": "Expected string",
+          "path": "/c"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"an array too long whose items fail\",{\"a\":[1,2]},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected array length to be less or equal to 1",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a/0"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a/1"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"an array too short whose items fail\",{\"a\":[1]},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected array length to be greater or equal to 3",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a/0"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"an array with a bad item and a duplicate\",{\"a\":[\"x\",\"x\",1]},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected array length to be greater or equal to 4",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a/2"
+        },
+        {
+          "message": "Expected array elements to be unique",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"an extra key at the root next to a nested failure\",{\"a\":{\"b\":1,\"extra\":1},\"z\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unexpected property",
+          "path": "/z"
+        },
+        {
+          "message": "Expected string",
+          "path": "/a/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"an extra key at the root, beside nested objects that are fine\",{\"a\":{\"b\":\"x\",\"extra\":1},\"l\":[{\"c\":1,\"extra\":1}],\"z\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unexpected property",
+          "path": "/z"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"an extra key on a strict object\",{\"a\":\"x\",\"b\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unexpected property",
+          "path": "/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"an optional field of the wrong type, and a nested object\",{\"a\":1,\"b\":{\"c\":\"x\"}},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected string",
+          "path": "/a"
+        },
+        {
+          "message": "Expected number",
+          "path": "/b/c"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"array items under a filter that reads them\",{\"a\":[null]},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected string",
+          "path": "/a/0"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"array items, length and uniqueness\",{\"a\":[\"x\",1],\"b\":[\"x\"],\"c\":[\"x\",\"y\"],\"d\":[\"x\",\"x\"],\"e\":\"x\"},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected string",
+          "path": "/a/1"
+        },
+        {
+          "message": "Expected array length to be greater or equal to 2",
+          "path": "/b"
+        },
+        {
+          "message": "Expected array length to be less or equal to 1",
+          "path": "/c"
+        },
+        {
+          "message": "Expected array elements to be unique",
+          "path": "/d"
+        },
+        {
+          "message": "Expected array",
+          "path": "/e"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"format\",{\"a\":\"x\"},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Unknown format 'uuid'",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"integer bounds\",{\"a\":1},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected integer to be greater or equal to 3",
+          "path": "/a"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"number bounds\",{\"a\":1,\"b\":5,\"c\":1,\"d\":5,\"e\":3},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected number to be greater or equal to 3",
+          "path": "/a"
+        },
+        {
+          "message": "Expected number to be less or equal to 3",
+          "path": "/b"
+        },
+        {
+          "message": "Expected number to be greater than 3",
+          "path": "/c"
+        },
+        {
+          "message": "Expected number to be less than 3",
+          "path": "/d"
+        },
+        {
+          "message": "Expected number to be a multiple of 5",
+          "path": "/e"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"record keys with a slash and a tilde\",{\"a\":{\"x/y\":\"s\",\"m~n\":\"s\"}},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected number",
+          "path": "/a/x~1y"
+        },
+        {
+          "message": "Expected number",
+          "path": "/a/m~0n"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"string length\",{\"a\":\"x\",\"b\":\"xx\"},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected string length greater or equal to 3",
+          "path": "/a"
+        },
+        {
+          "message": "Expected string length less or equal to 1",
+          "path": "/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation [\"the wrong type\",{\"a\":1,\"b\":\"x\"},null]": {
+    "body": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "Expected string",
+          "path": "/a"
+        },
+        {
+          "message": "Expected boolean",
+          "path": "/b"
+        }
+      ],
+      "message": "Validation failed for action 'go' input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "status": 400,
+    "traced": [
+      true,
+      true
+    ],
+    "type": "application/json"
+  },
+  "wire/validation-output [\"a tuple of the wrong length\",{\"a\":[\"x\",1]}]": {
+    "errors": [
+      {
+        "message": "Expected tuple to have 1 elements",
+        "path": "/a"
+      }
+    ],
+    "status": 500
+  },
+  "wire/validation-output [\"array items of the wrong type under a length bound\",{\"a\":[1,2]}]": {
+    "errors": [
+      {
+        "message": "Expected array length to be less or equal to 1",
+        "path": "/a"
+      },
+      {
+        "message": "Expected string",
+        "path": "/a/0"
+      },
+      {
+        "message": "Expected string",
+        "path": "/a/1"
+      }
+    ],
+    "status": 500
+  }
+}

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Clock, Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
-import { ActionExecutionError } from "@brickkit/core";
+import { ActionExecutionError } from "./classic-errors";
 import {
   brick,
   defineDatabase,

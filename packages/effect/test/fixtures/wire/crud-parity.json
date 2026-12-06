@@ -1,0 +1,561 @@
+{
+  "crud-parity/bulk-hook [\"core\"]": {
+    "answer": {
+      "code": "FORBIDDEN",
+      "details": {
+        "code": "FORBIDDEN",
+        "index": 1,
+        "message": "nope"
+      },
+      "message": "Item 1: nope",
+      "name": "ActionExecutionError",
+      "status": 403
+    },
+    "lines": 0,
+    "rootCause": false,
+    "status": 403
+  },
+  "crud-parity/bulk-hook [\"core-500-cause\"]": {
+    "answer": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "details": {
+        "code": "INTERNAL_SERVER_ERROR",
+        "index": 1,
+        "message": "db failed"
+      },
+      "message": "Item 1: db failed",
+      "name": "ActionExecutionError",
+      "status": 500
+    },
+    "lines": 1,
+    "rootCause": true,
+    "status": 500
+  },
+  "crud-parity/bulk-hook [\"core-502\"]": {
+    "answer": {
+      "code": "UPSTREAM",
+      "details": {
+        "code": "UPSTREAM",
+        "index": 1,
+        "message": "down"
+      },
+      "message": "Item 1: down",
+      "name": "ActionExecutionError",
+      "status": 502
+    },
+    "lines": 1,
+    "rootCause": false,
+    "status": 502
+  },
+  "crud-parity/bulk-hook [\"plain\"]": {
+    "answer": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "message": "Internal Server Error",
+      "name": "InternalServerError",
+      "status": 500
+    },
+    "lines": 1,
+    "rootCause": false,
+    "status": 500
+  },
+  "crud-parity/bulk-hook [\"validation\"]": {
+    "answer": {
+      "code": "VALIDATION_FAILED",
+      "errors": [
+        {
+          "message": "required",
+          "path": "/a"
+        }
+      ],
+      "message": "Bad input",
+      "name": "ValidationError",
+      "status": 400
+    },
+    "lines": 0,
+    "rootCause": false,
+    "status": 400
+  },
+  "crud-parity/bulk-hook-action [\"core-500-cause\"]": {
+    "answer": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "details": {
+        "code": "INTERNAL_SERVER_ERROR",
+        "index": 1,
+        "message": "db failed"
+      },
+      "message": "Item 1: db failed",
+      "name": "ActionExecutionError",
+      "status": 500
+    },
+    "lines": [
+      "Server action error"
+    ],
+    "status": 500
+  },
+  "crud-parity/bulk-hook-action [\"plain\"]": {
+    "answer": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "details": {
+        "code": "INTERNAL_SERVER_ERROR",
+        "index": 1,
+        "message": "Internal Server Error"
+      },
+      "message": "Item 1: Internal Server Error",
+      "name": "ActionExecutionError",
+      "status": 500
+    },
+    "lines": [
+      "Unexpected action error",
+      "Server action error"
+    ],
+    "status": 500
+  },
+  "crud-parity/openapi-id []": "{\"type\":\"number\"}",
+  "crud-parity/script []": [
+    {
+      "body": {
+        "id": 1,
+        "name": "alpha",
+        "note": "n",
+        "rank": 3
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "id": 2,
+        "name": "beta",
+        "note": null,
+        "rank": 1
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "items": [
+          {
+            "id": 3,
+            "name": "gamma",
+            "note": null,
+            "rank": 0
+          },
+          {
+            "id": 4,
+            "name": "delta",
+            "note": null,
+            "rank": 0
+          }
+        ]
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "id": 1,
+        "name": "alpha",
+        "note": "n",
+        "rank": 3
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "name": "alpha",
+        "rank": 3
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "id": 2,
+        "name": "beta2",
+        "note": "x",
+        "rank": 1
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "items": [
+          {
+            "id": 1,
+            "name": "alpha",
+            "note": "n",
+            "rank": 3
+          },
+          {
+            "id": 2,
+            "name": "beta2",
+            "note": "x",
+            "rank": 1
+          },
+          {
+            "id": 3,
+            "name": "gamma",
+            "note": null,
+            "rank": 0
+          },
+          {
+            "id": 4,
+            "name": "delta",
+            "note": null,
+            "rank": 0
+          }
+        ],
+        "limit": 20,
+        "offset": 0
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "items": [
+          {
+            "id": 2,
+            "name": "beta2",
+            "note": "x",
+            "rank": 1
+          },
+          {
+            "id": 3,
+            "name": "gamma",
+            "note": null,
+            "rank": 0
+          }
+        ],
+        "limit": 2,
+        "offset": 1,
+        "total": 4
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "items": [
+          {
+            "id": 1,
+            "name": "alpha",
+            "note": "n",
+            "rank": 3
+          },
+          {
+            "id": 2,
+            "name": "beta2",
+            "note": "x",
+            "rank": 1
+          },
+          {
+            "id": 3,
+            "name": "gamma",
+            "note": null,
+            "rank": 0
+          },
+          {
+            "id": 4,
+            "name": "delta",
+            "note": null,
+            "rank": 0
+          }
+        ],
+        "limit": 20,
+        "offset": 0
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "items": [
+          {
+            "id": 3
+          },
+          {
+            "id": 4
+          }
+        ],
+        "limit": 20,
+        "offset": 0
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "items": [
+          {
+            "id": 1,
+            "name": "alpha",
+            "note": "n",
+            "rank": 3
+          },
+          {
+            "id": 2,
+            "name": "beta2",
+            "note": "x",
+            "rank": 1
+          }
+        ],
+        "limit": 2,
+        "nextCursor": "WyIiLFsyXV0",
+        "offset": 0
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "items": [
+          {
+            "id": 1,
+            "name": "alpha",
+            "note": "n",
+            "rank": 3
+          },
+          {
+            "id": 2,
+            "name": "beta2",
+            "note": "x",
+            "rank": 1
+          },
+          {
+            "id": 3,
+            "name": "gamma",
+            "note": null,
+            "rank": 0
+          },
+          {
+            "id": 4,
+            "name": "delta",
+            "note": null,
+            "rank": 0
+          }
+        ],
+        "limit": 20,
+        "offset": 0
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "id": 3,
+        "name": "gamma",
+        "note": null,
+        "rank": 0
+      },
+      "status": 200
+    },
+    {
+      "body": null,
+      "status": 200
+    },
+    {
+      "body": {
+        "count": 2
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "exists": true
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "success": true
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "count": 1
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "items": [
+          {
+            "id": 1,
+            "name": "alpha",
+            "note": "n",
+            "rank": 3
+          },
+          {
+            "id": 2,
+            "name": "beta2",
+            "note": "x",
+            "rank": 1
+          }
+        ],
+        "limit": 20,
+        "offset": 0
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "code": "CONFLICT"
+      },
+      "status": 409
+    },
+    {
+      "body": {
+        "code": "VALIDATION_FAILED"
+      },
+      "status": 400
+    },
+    {
+      "body": {
+        "code": "VALIDATION_FAILED"
+      },
+      "status": 400
+    },
+    {
+      "body": {
+        "code": "NOT_FOUND"
+      },
+      "status": 404
+    },
+    {
+      "body": {
+        "code": "NOT_FOUND"
+      },
+      "status": 404
+    },
+    {
+      "body": {
+        "code": "BAD_REQUEST"
+      },
+      "status": 400
+    },
+    {
+      "body": {
+        "code": "VALIDATION_FAILED"
+      },
+      "status": 400
+    },
+    {
+      "body": {
+        "code": "VALIDATION_FAILED"
+      },
+      "status": 400
+    },
+    {
+      "body": {
+        "code": "VALIDATION_FAILED"
+      },
+      "status": 400
+    },
+    {
+      "body": {
+        "code": "VALIDATION_FAILED"
+      },
+      "status": 400
+    },
+    {
+      "body": {
+        "code": "BAD_REQUEST"
+      },
+      "status": 400
+    },
+    {
+      "body": {
+        "code": "VALIDATION_FAILED"
+      },
+      "status": 400
+    },
+    {
+      "body": {
+        "code": "NOT_FOUND",
+        "details": {
+          "code": "NOT_FOUND",
+          "index": 1,
+          "message": "Resource not found"
+        }
+      },
+      "status": 404
+    },
+    {
+      "body": {
+        "code": "NOT_FOUND"
+      },
+      "status": 404
+    },
+    {
+      "body": {
+        "code": "NOT_FOUND"
+      },
+      "status": 404
+    }
+  ],
+  "crud-parity/select-include []": [
+    {
+      "body": {
+        "id": 1,
+        "name": "alpha",
+        "note": null,
+        "rank": 3
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "id": 1,
+        "name": "alpha",
+        "note": null,
+        "rank": 3
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "name": "alpha"
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "id": 1,
+        "name": "alpha",
+        "note": null,
+        "rank": 3,
+        "tag": "#1"
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "name": "alpha",
+        "tag": "#1"
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "items": [
+          {
+            "id": 1,
+            "note": null,
+            "tag": "#1"
+          }
+        ],
+        "limit": 20,
+        "offset": 0
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "rank": 3
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "id": 1,
+        "name": "beta",
+        "note": null,
+        "rank": 3
+      },
+      "status": 200
+    }
+  ]
+}

@@ -4,7 +4,7 @@ import {
   createBrickClient,
   type BrickClientSocket,
 } from "@brickkit/core/client";
-import { ActionExecutionError } from "@brickkit/core";
+import { ActionExecutionError } from "./classic-errors";
 import { Context, Effect, Layer, Schema } from "effect";
 import {
   BrickError,

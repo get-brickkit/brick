@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { ActionExecutionError } from "@brickkit/core";
+import { ActionExecutionError } from "./classic-errors";
 import { Effect, Layer, Context } from "effect";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";

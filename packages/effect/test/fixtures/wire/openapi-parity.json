@@ -1,0 +1,84 @@
+{
+  "openapi-parity/grouping []": {
+    "operations": {
+      "delete /api/shop/article/{id}": {
+        "resource": "article",
+        "tags": [
+          "shop · article"
+        ]
+      },
+      "get /api/shop/article/{id}": {
+        "resource": "article",
+        "tags": [
+          "shop · article"
+        ]
+      },
+      "get /api/shop/ping": {
+        "tags": [
+          "shop"
+        ]
+      },
+      "patch /api/shop/article/{id}": {
+        "resource": "article",
+        "tags": [
+          "shop · article"
+        ]
+      },
+      "post /api/other/ping": {
+        "tags": [
+          "other"
+        ]
+      },
+      "post /api/shop/article": {
+        "resource": "article",
+        "tags": [
+          "shop · article"
+        ]
+      },
+      "post /api/shop/article/count": {
+        "resource": "article",
+        "tags": [
+          "shop · article"
+        ]
+      },
+      "post /api/shop/article/exists": {
+        "resource": "article",
+        "tags": [
+          "shop · article"
+        ]
+      },
+      "post /api/shop/article/find-one": {
+        "resource": "article",
+        "tags": [
+          "shop · article"
+        ]
+      },
+      "post /api/shop/article/query": {
+        "resource": "article",
+        "tags": [
+          "shop · article"
+        ]
+      },
+      "post /api/shop/article/{id}/archive": {
+        "resource": "article",
+        "tags": [
+          "shop · article"
+        ]
+      }
+    },
+    "tags": [
+      [
+        "shop",
+        "Actions exposed by 'shop' service"
+      ],
+      [
+        "shop · article",
+        "Routes of resource 'article' in service 'shop'"
+      ],
+      [
+        "other",
+        "Actions exposed by 'other' service"
+      ]
+    ]
+  }
+}
