@@ -44,7 +44,25 @@ The repository includes a [Brick skill](https://github.com/get-brickkit/brick/bl
 npx skills add get-brickkit/brick --skill brick
 ```
 
-Choose your agent and project scope in the installer. The skill covers documentation lookup, service registration, schemas, authorization, typed clients, and MCP tools.
+Choose your agent and project scope in the installer. The skill covers documentation lookup, service registration, schemas, authorization, typed clients, and MCP tools. It is the latest version from the repository, so it can describe an API newer than the one you have installed.
+
+### Sync the skill with your installed version
+
+`@brickkit/effect` carries the skill in its package (`dist/skills/brick`), so the [`skills` CLI](https://github.com/vercel-labs/skills) can link the copy that matches the version in your `node_modules`. Add the CLI and run it from `prepare`, so every install keeps the link current:
+
+```bash
+bun add -d skills
+```
+
+```json title="package.json"
+{
+  "scripts": {
+    "prepare": "skills sync -y"
+  }
+}
+```
+
+Run `bunx skills sync -y` once to create the link at `.agents/skills/brick`, and add `.agents/` to `.gitignore` if you don't commit it. When you upgrade Brick, the next install points the link at the new version's skill. The skill ships from `@brickkit/effect` only, and moves to `@brickkit/core` when that package becomes Effect-only (0.17), so the link name stays `brick`.
 
 ## Add project instructions
 

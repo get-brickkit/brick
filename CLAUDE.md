@@ -34,6 +34,7 @@ If you can only do one side now, say so in the PR and add the gap to `parity.jso
 - **Global `Symbol.for` keys** use the `brickkit.effect.*` namespace. Both packages can load in one process, as in the repo's test run, and a shared key makes them clobber each other. The only keys shared on purpose are the CLI protocol keys in `GLOBAL_SYMBOL`: logs capture and record, dashboard key, events started. Keep those identical in both, and chain rather than overwrite a global function.
 - **Verify Effect APIs** against the d.ts in `packages/effect/node_modules/effect` and its `ai-docs`; never write them from memory. Effect 4 differs from 3: `Context.Service`, `effect/Schema`, `effect/http`.
 - **Polling loops** use the unref clock and catch defects as well as failures, so one throw never stops them.
+- **The agent skill** is `skills/brick/SKILL.md`, and the `@brickkit/effect` build copies it into `dist/skills/brick`. A change to the public Effect API updates it in the same PR.
 
 ## Checks
 
