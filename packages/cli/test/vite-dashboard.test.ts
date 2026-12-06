@@ -101,12 +101,17 @@ it("serves the dashboard for the app's requests during vite dev", async () => {
         fetch(
           `http://127.0.0.1:${port}/api/history/traces?from=0&to=${Date.now() + 1000}`,
         ).then((r) => r.json()),
-      (value) => value.total > 0,
+      // Other tests in this process make traced fetches too; wait for this app's request.
+      (value) =>
+        value.traces.some(
+          (t: { endpoint: string }) => t.endpoint === "POST /api/dash/echo",
+        ),
     );
-    expect(kept.traces[0]).toMatchObject({
-      endpoint: "POST /api/dash/echo",
-      status: "ok",
-    });
+    expect(
+      kept.traces.find(
+        (t: { endpoint: string }) => t.endpoint === "POST /api/dash/echo",
+      ),
+    ).toMatchObject({ status: "ok" });
     expect(existsSync(join(root, ".brick", "telemetry.sqlite"))).toBe(true);
   } finally {
     await server.close();
