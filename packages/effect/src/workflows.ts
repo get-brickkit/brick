@@ -711,6 +711,8 @@ export function workflowEngine(
           );
           if (ids.length === 0) break;
           yield* store.remove(ids);
+          // SQLite runs each statement on this thread: let the renewal and the rest of the process in between batches.
+          yield* Effect.yieldNow;
         }
     });
 
