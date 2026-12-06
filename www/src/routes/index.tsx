@@ -8,6 +8,7 @@ import { HomeWalkthrough } from "@/components/home-walkthrough";
 import { InstallCommand, InstallOptions } from "@/components/install-command";
 import { DitherCanvas, type Field } from "@/components/pixel-field";
 import { SourceCode } from "@/components/source-code";
+import { manifesto } from "@/lib/manifesto";
 import { site } from "@/lib/site";
 import usersSource from "../../../examples/showcase/src/services/users.ts?raw";
 
@@ -395,6 +396,33 @@ function Home() {
             <ArrowRightIcon className="size-3.5" aria-hidden="true" />
           </Link>
         </div>
+      </section>
+
+      <section id="manifesto" className="home-section home-split">
+        <div>
+          <div className="home-section-heading">
+            <h2>
+              What Brick believes,
+              <br />
+              and what it refuses.
+            </h2>
+          </div>
+          <p className="section-description">
+            One definition per feature. One way to write it. A wire that stays
+            put, and no shims.
+          </p>
+          <Link to="/manifesto" className="capability-link">
+            Read the manifesto
+            <ArrowRightIcon className="size-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+        <ul className="home-beliefs">
+          {manifesto.beliefs
+            .filter((_, i) => [2, 3, 5, 10].includes(i))
+            .map((belief) => (
+              <li key={belief.title}>{belief.title}</li>
+            ))}
+        </ul>
       </section>
 
       <section className="home-final">

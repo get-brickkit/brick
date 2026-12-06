@@ -2,6 +2,11 @@ import { site } from "./site";
 
 export const marketingPages = {
   "/": { title: site.title, description: site.description },
+  "/manifesto": {
+    title: "The Brick manifesto: what Brick believes and refuses",
+    description:
+      "Eleven short statements about how Brick is built: one definition per feature, Effect only, a stable wire, declared errors, events written with the data, and no shims.",
+  },
   "/brand": {
     title: "Brick logo and brand assets",
     description:

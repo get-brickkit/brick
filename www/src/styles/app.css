@@ -1415,3 +1415,224 @@ html > body[data-scroll-locked] {
     padding: 16px;
   }
 }
+
+/* Manifesto: a thesis, a diagram, a contents list, then statements ruled like the landing feature index. */
+.manifesto-intro {
+  padding: 96px 0 56px;
+}
+.manifesto-intro h1 {
+  font-size: clamp(34px, 5.2vw, 68px);
+  font-weight: 600;
+  letter-spacing: -0.05em;
+  line-height: 1.05;
+}
+.manifesto-intro h1 span {
+  text-wrap: balance;
+}
+.manifesto-lead {
+  max-width: 560px;
+  margin-top: 24px;
+  font-size: 16px;
+  line-height: 1.7;
+  color: var(--muted-foreground);
+}
+.manifesto-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 28px;
+}
+.manifesto-tags li {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 13px;
+}
+.manifesto-diagram {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  margin-top: 48px;
+  padding: 40px 32px 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.manifesto-dither {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  opacity: 0;
+  transition: opacity 400ms ease-out;
+}
+.manifesto-dither[data-ready] {
+  opacity: 1;
+}
+.diagram-source {
+  width: min(260px, 60%);
+  margin-inline: auto;
+}
+.diagram-lines {
+  display: block;
+  width: 100%;
+  height: 64px;
+}
+.diagram-lines path {
+  fill: none;
+  stroke: var(--foreground);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 6;
+}
+.manifesto-diagram[data-motion] .diagram-lines path {
+  animation: diagram-flow 1.2s linear infinite;
+}
+@keyframes diagram-flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+.diagram-surfaces {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  padding-bottom: 28px;
+}
+.manifesto-diagram figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-inline: -32px;
+  padding: 12px 32px;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.manifesto-diagram figcaption button {
+  cursor: pointer;
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.manifesto-toc ol {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 56px;
+  padding-bottom: 72px;
+}
+.manifesto-toc a {
+  display: flex;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  font-size: 15px;
+  transition: color 160ms;
+}
+.manifesto-toc a span {
+  min-width: 24px;
+  font: 13px var(--font-mono);
+  color: var(--muted-foreground);
+}
+.manifesto-toc a:hover {
+  color: var(--gopher-ink);
+}
+.manifesto-list section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 56px;
+  padding: 36px 0 40px;
+  border-top: 1px solid var(--border);
+}
+.manifesto-list h2 {
+  font-size: clamp(22px, 2.4vw, 30px);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+.manifesto-list p {
+  max-width: 560px;
+  font-size: 16px;
+  line-height: 1.75;
+  color: var(--muted-foreground);
+}
+.manifesto-list code {
+  padding: 1px 4px;
+  background: var(--code);
+  color: var(--foreground);
+  font: 13px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.manifesto-sign {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 88px 0 112px;
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+.manifesto-sign h2 {
+  font-size: clamp(36px, 4vw, 52px);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+}
+.manifesto-sign .section-description {
+  margin-top: 12px;
+}
+.manifesto-signature {
+  margin-top: 40px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.home-beliefs li {
+  padding: 18px 0;
+  border-top: 1px solid var(--border);
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.home-beliefs li:last-child {
+  border-bottom: 1px solid var(--border);
+}
+@media (max-width: 900px) {
+  .manifesto-list section {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .manifesto-toc ol {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 639px) {
+  .manifesto-intro {
+    padding: 56px 0 40px;
+  }
+  .manifesto-diagram {
+    padding: 24px 16px 0;
+  }
+  .manifesto-diagram figcaption {
+    margin-inline: -16px;
+    padding-inline: 16px;
+  }
+  .diagram-source {
+    width: 55%;
+  }
+  .diagram-lines {
+    display: none;
+  }
+  .diagram-surfaces {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 20px;
+    gap: 20px 12px;
+  }
+  .manifesto-list section {
+    padding: 28px 0 32px;
+  }
+  .manifesto-sign {
+    padding: 64px 0 80px;
+  }
+}
