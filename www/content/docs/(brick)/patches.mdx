@@ -88,13 +88,12 @@ Then pass `Patched` to `brick({ layer })`.
 ```ts
 const rows = definePatch({
   name: "2026-12-07 sync after the sheet is ready",
-  run: (tx) =>
-    Effect.gen(function* () {
-      const ready = yield* sheetIsReady;
-      if (!ready) return Patch.incomplete("the sheet is not published yet");
-      yield* tx.insert(pages).values(sheetRows);
-      yield* onTransactionCommit(Effect.log("pages synced"));
-    }),
+  run: function* (tx) {
+    const ready = yield* sheetIsReady;
+    if (!ready) return Patch.incomplete("the sheet is not published yet");
+    yield* tx.insert(pages).values(sheetRows);
+    yield* onTransactionCommit(Effect.log("pages synced"));
+  },
 });
 ```
 

@@ -1,6 +1,7 @@
 import { inspect } from "node:util";
 import { Cause, Context, Effect, Schema, SchemaAST } from "effect";
 import type { Stage } from "./action";
+import { handler } from "./handler";
 import type { Logger } from "./context";
 import { BrickError, redactedCopy, toFailure, ValidationError } from "./errors";
 
@@ -219,8 +220,8 @@ function omit(
 
 /**
  * Whether the call may see a sensitive output field: `true` for every one, or
- * an Effect per field, given its JSON pointer. Anything but `true`, and a
- * failure, removes the field.
+ * an Effect (or a generator that yields them) per field, given its JSON
+ * pointer. Anything but `true`, and a failure, removes the field.
  */
 export type Reveal<TInput = unknown, TCtx = any> =
   | boolean
@@ -228,7 +229,9 @@ export type Reveal<TInput = unknown, TCtx = any> =
       field: string;
       input: TInput;
       ctx: TCtx;
-    }) => Effect.Effect<boolean, any, never>);
+    }) =>
+      | Effect.Effect<boolean, any, never>
+      | Generator<Effect.Effect<any, any, never>, boolean, never>);
 
 const values = (value: unknown, paths: SensitivePath[]) => {
   const all: unknown[] = [];
@@ -522,8 +525,12 @@ export function sensitiveStage(
     reveal?: Reveal<any> | undefined;
   },
   owner: string,
+  /** The span of a generator `reveal`. */
+  span = `${owner}.reveal`,
 ): Stage | undefined {
   const { input, output, reveal = false } = config;
+  const check =
+    typeof reveal === "function" ? handler(span, reveal) : undefined;
   const inputs = input && analyze(Schema.toType(input).ast);
   const outputs = output && analyze(Schema.toType(output).ast);
   for (const [kind, analysis] of [
@@ -585,8 +592,8 @@ export function sensitiveStage(
           const allowed = yield* Effect.forEach(
             fields,
             (field) =>
-              typeof reveal === "function"
-                ? reveal({ field, input: call.input, ctx: call.ctx }).pipe(
+              check
+                ? check({ field, input: call.input, ctx: call.ctx }).pipe(
                     Effect.catchCause(() => Effect.succeed(false)),
                   )
                 : Effect.succeed(false),

@@ -14,6 +14,7 @@ import {
   type ErrorDefinitions,
 } from "./action";
 import { baseContext } from "./context";
+import type { Yielded } from "./handler";
 import type { ActionFeatures } from "./service";
 
 const BOUND = Symbol.for("brickkit.effect.action.service");
@@ -100,10 +101,23 @@ export function defineAction<
   E = never,
   R = never,
   RA = never,
+  G extends Yielded = never,
+  GA extends Yielded = never,
 >(
-  config: AuthorizedActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, RA> &
+  config: AuthorizedActionConfig<
+    TInput,
+    TOutput,
+    TErrors,
+    TCtx,
+    A,
+    E,
+    R,
+    RA,
+    G,
+    GA
+  > &
     ActionFeatures<TInput, TOutput, TCtx>,
-): Action<TInput, TOutput, TErrors, A, R | RA>;
+): Action<TInput, TOutput, TErrors, A, R | RA | Effect.Services<G | GA>>;
 export function defineAction<
   TInput extends AnySchema | undefined = undefined,
   TOutput extends AnySchema | undefined = undefined,
@@ -112,10 +126,11 @@ export function defineAction<
   A = never,
   E = never,
   R = never,
+  G extends Yielded = never,
 >(
-  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R> &
+  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G> &
     ActionFeatures<TInput, TOutput, TCtx>,
-): Action<TInput, TOutput, TErrors, A, R>;
+): Action<TInput, TOutput, TErrors, A, R | Effect.Services<G>>;
 export function defineAction(config: AnyActionConfig): AnyAction {
   return standaloneAction(config);
 }

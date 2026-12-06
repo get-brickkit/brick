@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import { handler, type AnyHandled } from "../handler";
 import {
   checkTimeZone,
   nextCron,
@@ -72,9 +73,9 @@ export type ScheduleConfig = When & {
     | {
         /**
          * Runs in the process that claims the due time, with the services of the
-         * app's layer. Failing retries it.
+         * app's layer. Failing retries it. An Effect, or a generator that yields them.
          */
-        run: (run: ScheduleRun) => Effect.Effect<void, unknown, any>;
+        run: (run: ScheduleRun) => AnyHandled<void>;
         workflow?: false;
       }
     | {
@@ -86,7 +87,7 @@ export type ScheduleConfig = When & {
          * logged and does not retry the due time.
          */
         workflow: true;
-        run: (run: WorkflowScheduleRun) => Effect.Effect<void, unknown, any>;
+        run: (run: WorkflowScheduleRun) => AnyHandled<void>;
       }
   );
 
@@ -195,7 +196,7 @@ export function defineSchedule(config: ScheduleConfig): Schedule {
     backoffMs: optionalDuration(config.backoff, 60_000),
     jitterMs: optionalDuration(config.jitter, 0),
     enabled: config.enabled ?? true,
-    run: config.run as Schedule["run"],
+    run: handler(`schedule ${name}.run`, config.run) as Schedule["run"],
     workflow: config.workflow === true,
   });
 }

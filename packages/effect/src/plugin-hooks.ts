@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import type { AnyHandled } from "./handler";
 import type { AnyResource } from "./resource";
 
 /** Where `hooks.*` stores a plugin's hooks on its host; `crud` runs them. */
@@ -38,7 +39,7 @@ export type HookResult = Effect.Effect<unknown, any, any>;
  */
 export type PluginHooks<C = any> = {
   [K in keyof PluginHookArgs<C>]: (
-    hook: (args: PluginHookArgs<C>[K]) => HookResult,
+    hook: (args: PluginHookArgs<C>[K]) => AnyHandled<unknown>,
   ) => void;
 };
 

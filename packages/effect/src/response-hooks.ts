@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type { AnyHandled } from "./handler";
 
 /** What `brick({ onResponse })` receives for every response. */
 export interface ResponseHookContext {
@@ -17,12 +17,10 @@ export interface ErrorHookContext {
   response: Response;
 }
 
-export type OnResponse = (
-  context: ResponseHookContext,
-) => Effect.Effect<unknown, unknown, any>;
+export type OnResponse = (context: ResponseHookContext) => AnyHandled<unknown>;
 export type OnError = (
   context: ErrorHookContext,
-) => Effect.Effect<Response | void, unknown, any>;
+) => AnyHandled<Response | void>;
 
 /** The same response with other headers. */
 export const withHeaders = (response: Response, headers: Headers) =>

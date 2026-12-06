@@ -1,0 +1,49 @@
+import { Effect } from "effect";
+
+/** What a generator handler may `yield*`. */
+export type Yielded = Effect.Effect<any, any, any>;
+
+/**
+ * What a callback returns: an Effect, or a generator that yields Effects. Brick
+ * runs a generator under `Effect.fn`, so the call gets a span named after it.
+ * `G` is what the generator yields, so its requirements reach the type of the
+ * action. A literal in a result is not checked against the output schema, in
+ * either form: write `as const` or `satisfies typeof Output.Type` on it.
+ */
+export type Handled<A, E, R, G extends Yielded = never> =
+  | Effect.Effect<A, E, R>
+  | Generator<G, A, never>;
+
+/** `Handled` for a callback whose errors and requirements are not tracked. */
+export type AnyHandled<A = unknown> =
+  | Effect.Effect<A, unknown, any>
+  | Generator<Yielded, A, never>;
+
+/** What running a callback gives: its Effect, or a generator's as an Effect. */
+export type Run<T> =
+  T extends Effect.Effect<any, any, any>
+    ? T
+    : T extends Generator<infer Y extends Yielded, infer A, any>
+      ? Effect.Effect<A, Effect.Error<Y>, Effect.Services<Y>>
+      : never;
+
+/**
+ * Makes a callback that may be a generator function return an Effect. A
+ * generator runs under `Effect.fn(name)`: one span per call. A callback that
+ * returns an Effect is called as it is.
+ */
+export function handler<F extends (...args: any[]) => unknown>(
+  name: string,
+  fn: F,
+): (...args: Parameters<F>) => Run<ReturnType<F>> {
+  let traced: ((iterator: unknown) => unknown) | undefined;
+  return (...args) => {
+    const result = fn(...args);
+    if (Effect.isEffect(result)) return result as never;
+    // `Effect.fn` runs any iterator its body returns, as it does a generator's.
+    traced ??= Effect.fn(name)(
+      ((iterator: unknown) => iterator) as never,
+    ) as never;
+    return traced!(result) as never;
+  };
+}

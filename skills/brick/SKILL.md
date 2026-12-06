@@ -32,27 +32,26 @@ export const ship = ordersService.action({
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({ status: Schema.String }),
   errors: { ALREADY_SHIPPED: { status: 409, message: "Already shipped" } },
-  execute: ({ input, ctx, error }) =>
-    Effect.gen(function* () {
-      const [order] = yield* ctx.db
-        .select()
-        .from(orders)
-        .where(eq(orders.id, input.id));
-      if (!order) return yield* error.NOT_FOUND("No such order");
-      if (order.status === "shipped") return yield* error.ALREADY_SHIPPED();
-      yield* ctx.db
-        .update(orders)
-        .set({ status: "shipped" })
-        .where(eq(orders.id, input.id));
-      return { status: "shipped" };
-    }),
+  execute: function* ({ input, ctx, error }) {
+    const [order] = yield* ctx.db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, input.id));
+    if (!order) return yield* error.NOT_FOUND("No such order");
+    if (order.status === "shipped") return yield* error.ALREADY_SHIPPED();
+    yield* ctx.db
+      .update(orders)
+      .set({ status: "shipped" })
+      .where(eq(orders.id, input.id));
+    return { status: "shipped" };
+  },
 });
 
 export default brick({ services: [ordersService] });
 ```
 
-- **Callbacks return Effects**: `execute`, `authorize`, `context`, `identity`, CRUD `scope` and hooks, listeners, schedules, webhooks, socket handlers, tools. `yield*` every Effect: one you drop never runs, and `brick lint` reports it. Never `await` inside one, never `throw`.
-- **Schemas** are `effect/Schema`, not `t`: `Schema.Struct`, `Schema.optional`, `Schema.Literals(["a", "b"])`, `Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))`, `Schema.Json`, `Schema.Date`. The type is `typeof X.Type`. Input is decoded and output is encoded, so a `Date` travels as an ISO string. A struct drops unknown keys: set `strict: true` on the action to reject them (`"deep"` for nested objects). Path parameters are strings: use `Schema.NumberFromString`. Add `Sensitive(schema)` for secrets in output, with `reveal` to allow them, and `UploadedFile({ maxSize })` or `UploadedFiles({ maxItems })` as top-level fields for `multipart/form-data` (tools can't take files).
+- **Callbacks return Effects, or are generator functions**: `execute`, `authorize`, `context`, `identity`, CRUD `scope` and hooks, listeners, schedules, webhooks, socket handlers, tools, patches. Write `execute: function* ({ input }) { ... }`: Brick runs it under `Effect.fn`, one span per call. A generator's literal return is not checked against the output's literal types, so use `as const` or `satisfies typeof Output.Type`; for a callback with nothing to `yield*` write `() => Effect.succeed(x)` (a generator without `yield` trips the `require-yield` lint rule). `yield*` every Effect: one you drop never runs, and `brick lint` reports it. Never `await` inside one, never `throw`.
+- **Schemas** are `effect/Schema`, not `t`: `Schema.Struct`, `Schema.optional`, `Schema.Literals(["a", "b"])`, `Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))`, `Schema.Json`, `Schema.Date`. The type is `typeof X.Type`. Input is decoded and output is encoded, so a `Date` travels as an ISO string. Unknown input keys are rejected (`strict` is on by default); set `strict: false` on the action to drop them, or `"deep"` to reject them in nested objects too. Path parameters are strings: use `Schema.NumberFromString`. Add `Sensitive(schema)` for secrets in output, with `reveal` to allow them, and `UploadedFile({ maxSize })` or `UploadedFiles({ maxItems })` as top-level fields for `multipart/form-data` (tools can't take files).
 - **Errors**: `return yield* error.CODE(message?, details?)` for the standard codes (`NOT_FOUND`, `FORBIDDEN`, ...) and the ones in `errors`. Failures are `BrickError` (`Effect.catchTag("BrickError", ...)`) or `ValidationError`; any other failure or defect answers 500 and is logged. Don't throw or return an error value.
 - **Context and identity**: a service's `context` adds fields to `ctx`, and `identity` returns the user (`{ id, label?, tenant?, ...your fields }` or `null`), which becomes `ctx.user`. Put authorization in `authorize` (it returns `Effect<boolean>`: `false` is 401 without a user and 403 with one) and read `ctx.user`. A service with an audit table must declare `identity`.
 - **Services and layers**: model dependencies as `Context.Service` classes, build them in a `Layer` and pass it as `brick({ layer })`. Plain values go in the service's `deps` (`ctx.deps`). A service an Effect needs but the layer lacks is a 500 at run time, not a compile error, so test it.

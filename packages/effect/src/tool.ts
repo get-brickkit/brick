@@ -1,3 +1,5 @@
+import type { Effect } from "effect";
+import type { Yielded } from "./handler";
 import {
   type Action,
   type ActionConfig,
@@ -71,10 +73,23 @@ export function defineTool<
   E = never,
   R = never,
   RA = never,
+  G extends Yielded = never,
+  GA extends Yielded = never,
 >(
-  config: AuthorizedActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, RA> &
+  config: AuthorizedActionConfig<
+    TInput,
+    TOutput,
+    TErrors,
+    TCtx,
+    A,
+    E,
+    R,
+    RA,
+    G,
+    GA
+  > &
     ToolOptions,
-): Tool<TInput, TOutput, TErrors, A, R | RA>;
+): Tool<TInput, TOutput, TErrors, A, R | RA | Effect.Services<G | GA>>;
 export function defineTool<
   TInput extends AnySchema | undefined = undefined,
   TOutput extends AnySchema | undefined = undefined,
@@ -83,9 +98,11 @@ export function defineTool<
   A = never,
   E = never,
   R = never,
+  G extends Yielded = never,
 >(
-  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R> & ToolOptions,
-): Tool<TInput, TOutput, TErrors, A, R>;
+  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G> &
+    ToolOptions,
+): Tool<TInput, TOutput, TErrors, A, R | Effect.Services<G>>;
 export function defineTool(config: any): AnyTool {
   if (config.input && !isObjectSchema(config.input))
     throw new Error(`Tool '${config.name}' input must be an object schema`);

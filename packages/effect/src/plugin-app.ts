@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { handler } from "./handler";
 import type {
   PluginInstallOptions,
   PluginInstance,
@@ -133,13 +134,14 @@ export function setupAppPlugins(
     const own = { start: [] as Hook[], stop: [] as Hook[] };
     manifest.app({
       ...lifecycle,
-      on(event, handler) {
+      // A generator hook runs as `Effect.fn("<plugin>.<hook>")`.
+      on(event, hook) {
         if (event !== "start" && event !== "stop")
           throw new Error(`${manifest.name}: on() takes "start" or "stop"`);
-        own[event].push(handler);
+        own[event].push(handler(`${manifest.name}.${event}`, hook));
       },
-      middleware(handler) {
-        middleware.push(handler);
+      middleware(hook) {
+        middleware.push(handler(`${manifest.name}.middleware`, hook));
       },
       listeners(...items) {
         // `useDeps()` in a plugin's listener, and its workflow, returns the plugin's deps.
@@ -149,7 +151,7 @@ export function setupAppPlugins(
       },
     });
     const run = (hooks: Hook[]) =>
-      Effect.forEach(hooks, (handler) => handler(lifecycle), {
+      Effect.forEach(hooks, (hook) => hook(lifecycle), {
         discard: true,
       });
     lifecycles.push({ start: run(own.start), stop: run(own.stop) });

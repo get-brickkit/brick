@@ -1,5 +1,6 @@
 import type { Effect } from "effect";
 import type { AnySchema, ErrorDefinitions, ErrorHelpers } from "./action";
+import type { AnyHandled } from "./handler";
 
 /** The events of one direction of a socket, each with the Schema of its payload. Payloads travel as JSON. */
 export type SocketSchemas = Record<string, AnySchema>;
@@ -37,7 +38,7 @@ export interface SocketReplay {
   maxAgeMs: number;
 }
 
-/** The declaration of `service.socket`. Every callback returns an Effect, and may need the services of the app's `layer`. */
+/** The declaration of `service.socket`. Every callback returns an Effect, or is a generator that yields them, and may need the services of the app's `layer`. */
 export interface SocketConfig<
   I extends SocketSchemas,
   O extends SocketSchemas,
@@ -56,18 +57,11 @@ export interface SocketConfig<
   readonly allowedOrigins?: readonly string[];
   readonly allowMissingOrigin?: boolean;
   /** `false` refuses the upgrade (403), and any later message (close 1008). */
-  readonly authorize?: (params: {
-    ctx: Ctx;
-  }) => Effect.Effect<boolean, unknown, any>;
+  readonly authorize?: (params: { ctx: Ctx }) => AnyHandled<boolean>;
   /** Rooms the connection is put in when it opens. */
-  readonly rooms?: (params: {
-    ctx: Ctx;
-  }) => Effect.Effect<readonly string[], unknown, any>;
+  readonly rooms?: (params: { ctx: Ctx }) => AnyHandled<readonly string[]>;
   /** Decides each room a client asks to join. Without it, client joins are refused. */
-  readonly join?: (params: {
-    ctx: Ctx;
-    room: string;
-  }) => Effect.Effect<boolean, unknown, any>;
+  readonly join?: (params: { ctx: Ctx; room: string }) => AnyHandled<boolean>;
   /** Rooms one connection can be in at once (default 100). */
   readonly maxRooms?: number;
   /** Keep recent emits per room so a reconnecting client gets what it missed. Off by default. */
@@ -85,18 +79,18 @@ export interface SocketConfig<
       ctx: Ctx;
       socket: BrickSocketSender<SocketPayloads<O>>;
       error: ErrorHelpers<TErrors>;
-    }) => Effect.Effect<void, unknown, any>;
+    }) => AnyHandled<void>;
   };
   readonly open?: (params: {
     ctx: Ctx;
     socket: BrickSocketSender<SocketPayloads<O>>;
-  }) => Effect.Effect<void, unknown, any>;
+  }) => AnyHandled<void>;
   readonly close?: (params: {
     ctx: Ctx;
     socket: BrickSocketSender<SocketPayloads<O>>;
     code: number;
     reason: string;
-  }) => Effect.Effect<void, unknown, any>;
+  }) => AnyHandled<void>;
 }
 
 /** Returned by `service.socket()`. Emits and kicks reach every process through the app's broker. */

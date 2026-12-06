@@ -58,6 +58,43 @@ Remove `postgres` too if you only used it for Brick's driver. Keep `@brickkit/cl
 - Table definitions (`sqliteTable`, `pgTable`, columns) keep their shape. Import them from `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core`. `@brickkit/core` re-exported them, and `@brickkit/effect` does not.
 - Queries are Effects: `yield* db.select().from(orders)` instead of `await`.
 
+## What changes in 0.17
+
+### Generator handlers
+
+Every callback that returns an Effect also takes a generator function, so a handler needs no `Effect.gen` wrapper:
+
+```ts
+service.action({
+  name: "charge",
+  input: Charge,
+  output: Receipt,
+  authorize: function* ({ ctx }) {
+    const policy = yield* Policy;
+    return yield* policy.canCharge(ctx.user);
+  },
+  execute: function* ({ input }) {
+    const gateway = yield* Gateway;
+    return yield* gateway.charge(input);
+  },
+});
+```
+
+The `() => Effect` form keeps working, and the two mix freely. Types are inferred as before: the requirements of what the generator yields join the action's requirements, and its errors are tracked.
+
+Brick runs a generator under `Effect.fn`, so each call is one span named after where it sits: `<service>.<action>` for `execute`, and `.authorize`, `.scope`, `.context`, `.identity`, `<resource>.<field>.scrub`, `<resource>.beforeCreate`, `listener <name>`, `schedule <name>.run`, `patch <name>` and so on. The spans show up in Brick's telemetry (`telemetry: true`). An Effect you return is not wrapped.
+
+This covers action `execute` and `authorize`, `context` and `identity`, CRUD `access`, field `scrub` and `resolve`, CRUD and plugin hooks, record actions and commands, listeners, schedules, webhook `verify`, `eventId` and `execute`, tools, socket handlers, raw sockets, endpoints, `onError` and `onResponse`, plugin endpoints and app hooks, `reveal`, and patches. `twilioSignature({ url })` returns an Effect and keeps doing so.
+
+Two limits of TypeScript apply to a generator:
+
+- **A literal return is not checked against the output's literal types.** `return { kind: "a" }` is typed `{ kind: string }`, so it fails against `Schema.Literal("a")`. Write `return { kind: "a" } as const`, or `satisfies typeof Output.Type`. The Effect form widens the same way.
+- **A generator with no `yield` trips the `require-yield` lint rule.** Write `execute: () => Effect.succeed(value)` for those.
+
+### Extra keys are rejected by default
+
+`strict` is now on: an action whose input carries a key its schema does not declare answers 400 `ValidationError` (`Unexpected property`), where 0.16 dropped the key. This reaches `GET` actions too, so a query string with an extra parameter is rejected. Set `strict: false` on an action to drop extra keys as before, and keep `strict: "deep"` to reject them at every depth. Webhook actions stay non-strict, since a provider adds fields to its payload.
+
 ## Checklist
 
 Work through the app in this order. Each step has a before and after below.
@@ -68,7 +105,7 @@ Work through the app in this order. Each step has a before and after below.
 4. Replace `defineDatabase` options (`sqlite` or `postgres` instead of `engine` and `filename` or `url`). `syncSchema` and `migrateDatabase` stay, as Effects.
 5. Keep each service's `deps` for plain values, or move them into Effect services and give `brick({ layer })` the layer that builds them.
 6. Rewrite `context` and `identity` to return Effects. Note that `identity` now sets `ctx.user`.
-7. Rewrite each action: `async` becomes `Effect.gen`, `throw error.X()` becomes `return yield* error.X()`, and `await` of a query becomes `yield*`.
+7. Rewrite each action: `async` becomes a generator function (or `Effect.gen`), `throw error.X()` becomes `return yield* error.X()`, and `await` of a query becomes `yield*`.
 8. Replace `resource(...).use(crud(...))` with `crud(service, { name, table, ... })`. Rewrite record actions and commands with `resource.action` and `resource.command`.
 9. Rewrite listeners, schedules and event emits.
 10. Rewrite webhooks, rate limits, audit and sensitive fields.
@@ -112,7 +149,7 @@ TypeBox's `t` becomes `effect/Schema`. A schema is not a JSON Schema object any 
 
 `Schema.Json` and `Schema.MutableJson` are a recursive JSON value in the generated client, the OpenAPI document and the MCP tool schemas, as `t.Json()` is: a `Json` type that refers to itself, not `unknown`. A function or a `Date` is not one. Decoding is unchanged. A client names the type after the schema (`BrickJson`) where core numbers it (`BrickT0`), and one `Schema.Json` shared by several fields is one type where core's `t.Json()` is one per use; the types are the same.
 
-A struct drops keys it does not declare, at every depth. Core keeps them: its input reaches `execute` as it came. Set `strict: true` on an action to reject extra keys at the root of the input instead. That is what `additionalProperties: false` on the root of a TypeBox schema does; an extra key inside a nested object, an array item or an optional object is still accepted, and dropped. Core closes a nested object only when its own schema says so, and the same goes for `strict: "deep"`, which rejects an extra key in every object. `Schema.optional` accepts a missing key and `undefined`. Use `Schema.optionalKey` when only a missing key is allowed. An output key that holds `undefined`, as in `{ domain: row.domain ?? undefined }`, is left out of the response, an event payload and a socket message, as `JSON.stringify` does in core; an explicit `null` stays `null`. A schema alone would encode it as `null`, which is still what a key declared `Schema.UndefinedOr` (required, not optional) gets.
+A struct drops keys it does not declare, at every depth. Core keeps them: its input reaches `execute` as it came. An action rejects extra keys at the root of the input by default (`strict` is on since 0.17; set `strict: false` to drop them instead). That is what `additionalProperties: false` on the root of a TypeBox schema does; an extra key inside a nested object, an array item or an optional object is still accepted, and dropped. Core closes a nested object only when its own schema says so, and the same goes for `strict: "deep"`, which rejects an extra key in every object. `Schema.optional` accepts a missing key and `undefined`. Use `Schema.optionalKey` when only a missing key is allowed. An output key that holds `undefined`, as in `{ domain: row.domain ?? undefined }`, is left out of the response, an event payload and a socket message, as `JSON.stringify` does in core; an explicit `null` stays `null`. A schema alone would encode it as `null`, which is still what a key declared `Schema.UndefinedOr` (required, not optional) gets.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -580,7 +617,7 @@ What else changes on an action:
 
 The standard codes and their statuses are the same: `BAD_REQUEST` 400, `UNAUTHORIZED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFLICT` 409, `RATE_LIMITED` 429 and `INTERNAL_SERVER_ERROR` 500. Declared codes in `errors` work the same too, and `error.CODE(message?, details?)` takes the same arguments.
 
-A failed input check words its `errors` as core does, so a client or a test that reads the messages sees no change. An absent key is `Expected required property` followed by the type it lacks (`Expected string`), and an extra key on a `strict` action (at the root, or at any depth with `"deep"`) is `Unexpected property`. A wrong type, string and array lengths, patterns, number bounds, `multipleOf`, literals, unions (`Expected union value`) and array items use TypeBox's text, with the same paths and the same order: absent keys, then extra keys, then the other failures. Some checks have no TypeBox wording, and a message you set yourself with the `message` annotation always wins:
+A failed input check words its `errors` as core does, so a client or a test that reads the messages sees no change. An absent key is `Expected required property` followed by the type it lacks (`Expected string`), and an extra key on a strict action (the default, at the root, or at any depth with `"deep"`) is `Unexpected property`. A wrong type, string and array lengths, patterns, number bounds, `multipleOf`, literals, unions (`Expected union value`) and array items use TypeBox's text, with the same paths and the same order: absent keys, then extra keys, then the other failures. Some checks have no TypeBox wording, and a message you set yourself with the `message` annotation always wins:
 
 - **A format.** `Schema.isUUID()` says `Expected string to match 'uuid' format`. Core says `Unknown format 'uuid'` for a `format` it has no checker for. Effect's other string checks (`isPattern`, which is how you write an email) say `Expected string to match '<pattern>'`.
 - **Checks without a TypeBox twin** (`Schema.isBetween`, `Schema.Finite`, `isTrimmed`, a custom `Schema.makeFilter`) keep Effect's text, such as `Expected a value between 1 and 2`.
@@ -2079,7 +2116,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **HTTP and app**
 
-- **Strictness is per action, not per object.** Core closes the objects whose schema sets `additionalProperties: false`, so a root can be closed with a nested object open, or the reverse. `strict: true` closes the root only and `strict: "deep"` closes every object; closing one nested object and no other is not possible. Extra keys that an open object accepts are dropped from `input`, where core passes them through to `execute`.
+- **Strictness is per action, not per object.** Core closes the objects whose schema sets `additionalProperties: false`, so a root can be closed with a nested object open, or the reverse. `strict: true` (the default) closes the root only and `strict: "deep"` closes every object; closing one nested object and no other is not possible. Extra keys that an open object accepts are dropped from `input`, where core passes them through to `execute`.
 - **File fields** must be top-level fields of a `Schema.Struct`, optional or not: a form has no nesting.
 - **A JSON body accepts `null` for a `Schema.optional` field.** Effect decodes a JSON body with its JSON codec, which reads `null` as `undefined`, so `{ "a": null }` passes for `Schema.optional(Schema.String)` where core answers 400. The generated client, the OpenAPI document and the MCP tool schemas say what core's say: the key may be left out, and `null` only where the schema is `Schema.NullOr`. A response never carries `null` for an optional key, because a key holding `undefined` is left out.
 

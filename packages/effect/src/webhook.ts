@@ -15,6 +15,7 @@ import {
   type Stage,
 } from "./action";
 import { defaultLogger, type CallContext } from "./context";
+import { handler, type Handled, type Yielded } from "./handler";
 import { checkBodyLimit, payloadTooLarge, readCapped } from "./body-limit";
 import { BrickError, normalizeFailures } from "./errors";
 import { requireStorage, storageKey } from "./storage";
@@ -46,6 +47,18 @@ export type WebhookVerifier = ((
   signsBody?: true;
 };
 
+/** What `verify` takes: a `WebhookVerifier`, or a generator function with the same result. */
+export type WebhookVerifierInput =
+  | WebhookVerifier
+  | (((
+      request: WebhookRequest,
+    ) => Generator<
+      Effect.Effect<any, unknown>,
+      boolean | { eventId: string | number },
+      never
+    >) &
+      Pick<WebhookVerifier, "suppliesEventId" | "signsBody">);
+
 type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
 
 /** What `service.webhook` takes. */
@@ -56,6 +69,7 @@ export interface WebhookConfig<
   A,
   E,
   R,
+  G extends Yielded = never,
 > extends Pick<
   ActionConfigBase<TInput, undefined, TErrors>,
   "description" | "path" | "tags" | "errors"
@@ -65,7 +79,7 @@ export interface WebhookConfig<
   /** Default `"POST"`. With `"GET"` the input is the query string. */
   readonly method?: "POST" | "GET";
   /** Runs first, on the raw body. Nothing else runs until it accepts. */
-  readonly verify: WebhookVerifier;
+  readonly verify: WebhookVerifierInput;
   /** The payload: JSON, or a form (`application/x-www-form-urlencoded`). Properties it does not declare are dropped. */
   readonly input: TInput;
   /**
@@ -78,7 +92,7 @@ export interface WebhookConfig<
     headers: Headers;
     url: string;
     method: string;
-  }) => Effect.Effect<string | number | undefined>;
+  }) => Handled<string | number | undefined, never, never, Effect.Effect<any>>;
   /** `false` runs every delivery, with no check for repeats. Else `ttlMs` is how long a handled id is remembered (default 7 days); the service's or the app's key-value storage remembers it. */
   readonly replay?: false | { readonly ttlMs?: number };
   /** Largest body accepted, in bytes (default 1 MiB). */
@@ -93,7 +107,7 @@ export interface WebhookConfig<
       /** `undefined` when `replay` is `false` and the delivery has no id. */
       readonly eventId: string | undefined;
     },
-  ) => Effect.Effect<A, E, R>;
+  ) => Handled<A, E, R, G>;
 }
 
 /** Whether an action was declared with `service.webhook`. */
@@ -205,19 +219,19 @@ export function createWebhook(
   config: {
     name: string;
     method?: "POST" | "GET";
-    verify: WebhookVerifier;
+    verify: WebhookVerifierInput;
     eventId?: WebhookConfig<any, any, any, any, any, any>["eventId"];
     replay?: false | { ttlMs?: number };
     maxBodyBytes?: number;
     errors?: ErrorDefinitions;
-    execute: (params: any) => Effect.Effect<any, any, any>;
+    execute: AnyActionConfig["execute"];
   } & Pick<AnyActionConfig, "input" | "rateLimit" | "audit">,
 ): AnyAction {
   const hasReplay = config.replay !== false;
   check(host.name, config, hasReplay);
   const {
-    verify,
-    eventId: eventIdOf,
+    verify: verifyConfig,
+    eventId: eventIdConfig,
     replay,
     maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
     ...declared
@@ -227,6 +241,8 @@ export function createWebhook(
   const actionConfig = {
     ...declared,
     method: config.method ?? "POST",
+    // A provider's payload carries fields the webhook does not declare: they are dropped, not refused.
+    strict: false,
   } as AnyActionConfig;
   const base = createAction(host, actionConfig);
   const stages = stagesOf(actionConfig, host);
@@ -235,6 +251,9 @@ export function createWebhook(
   const rest = stages.slice(inputAt + 1);
   const error = errorHelpers(config.errors);
   const { name } = config;
+  const verify = handler(`${host.name}.${name}.verify`, verifyConfig);
+  const eventIdOf =
+    eventIdConfig && handler(`${host.name}.${name}.eventId`, eventIdConfig);
 
   const verified = (request: WebhookRequest, call: CallContext) =>
     verify(request).pipe(

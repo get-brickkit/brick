@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type { Handled, Yielded } from "./handler";
 import type { HttpMethod } from "./action";
 import type { Logger } from "./context";
 import type { AnyDatabaseHandle } from "./db";
@@ -27,10 +27,10 @@ export interface EndpointContext {
 /**
  * A plain route beside the actions: a page, a redirect, a webhook receiver for
  * a provider Brick has no verifier for. Mount it with `brick({ endpoints })` or
- * `app.endpoint()`. Its handler returns an Effect, which may need the services
+ * `app.endpoint()`. Its handler returns an Effect, or a generator that yields them, which may need the services
  * of the app's `layer`; a failure becomes the same error JSON as an action's.
  */
-export interface EndpointDefinition<E = any, R = any> {
+export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
   method: EndpointMethod;
   /** Path with `:name` parameters, such as `/p/:slug`. */
   path: string;
@@ -38,7 +38,7 @@ export interface EndpointDefinition<E = any, R = any> {
    * Its value is the response: a `Response`, text, or JSON; `undefined` is an
    * empty 200. `ctx.set` changes the status and headers of the other kinds.
    */
-  handler: (ctx: EndpointContext) => Effect.Effect<unknown, E, R>;
+  handler: (ctx: EndpointContext) => Handled<unknown, E, R, G>;
   /** Where `ctx.db` comes from: a service, or its name. Defaults to the first service with a database. */
   service?: AnyService | string;
   /** An explicit database, independent of a service. */
