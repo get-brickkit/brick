@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { asc, eq, sql } from "drizzle-orm";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
 import {
   auditTable,
   defineDatabase,
@@ -107,12 +107,13 @@ const as = (session?: string) => ({
   }),
 });
 
-const logger = (errors: unknown[][]) => ({
-  info() {},
-  warn() {},
-  debug() {},
-  error: (...args: unknown[]) => void errors.push(args),
-});
+/** A logger layer that collects what the call logs, each line as the arguments it was given. */
+const spyLogs = (lines: unknown[][]) =>
+  Logger.layer([
+    Logger.make(({ message }) => {
+      lines.push(Array.isArray(message) ? message : [message]);
+    }),
+  ]);
 
 suite("audit log on Postgres", () => {
   it("records a plain action, and meta as JSON", async () => {
@@ -258,7 +259,7 @@ suite("audit log on Postgres", () => {
     const errors: unknown[][] = [];
     expect(
       await made.run(
-        act.run(undefined, { ...as("u1"), logger: logger(errors) }),
+        act.run(undefined, as("u1")).pipe(Effect.provide(spyLogs(errors))),
       ),
     ).toBe("kept");
     expect(errors).toHaveLength(1);
@@ -293,10 +294,15 @@ suite("audit log on Postgres", () => {
     const runtime = ManagedRuntime.make(restricted.layer);
     runtimes.push(runtime);
     const errors: unknown[][] = [];
-    const ctx = { logger: logger(errors) } as never;
     const call = () =>
       runtime.runPromise(
-        act.run(undefined, ctx) as Effect.Effect<any, any, never>,
+        act
+          .run(undefined)
+          .pipe(Effect.provide(spyLogs(errors))) as Effect.Effect<
+          any,
+          any,
+          never
+        >,
       );
 
     await made.sqlRun(`grant insert, select on "${made.auditName}" to ${role}`);

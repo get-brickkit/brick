@@ -104,7 +104,7 @@ async function setup(engine: "sqlite" | "postgres") {
   await hub.start();
   const run = (effect: Effect.Effect<any, any, any>): Promise<any> =>
     runtime.runPromise(effect);
-  return { db, hub, run, items, heard, ctx: { db, traceId: "tr_app" } };
+  return { db, hub, run, items, heard };
 }
 
 /** What the dispatcher logged: other suites in the process write to `console.error` too. */
@@ -121,14 +121,14 @@ for (const [engine, enabled] of engines)
     `emitEvent in a transaction the app opened (${engine})`,
     () => {
       it("delivers after the commit, promptly, and not before it", async () => {
-        const { db, run, items, heard, ctx } = await setup(engine);
+        const { db, run, items, heard } = await setup(engine);
         const error = spyOn(console, "error").mockImplementation(() => {});
         try {
           await run(
             db.transaction((tx: any) =>
               Effect.gen(function* () {
                 yield* tx.insert(items).values({ label: "kept" });
-                yield* emitEvent(ctx, "item.refunded", { id: 1 });
+                yield* emitEvent("item.refunded", { id: 1 });
                 // Longer than any wake-up takes: a premature delivery would be here by now.
                 yield* Effect.sleep("400 millis");
                 expect(heard).toHaveLength(0);
@@ -137,7 +137,6 @@ for (const [engine, enabled] of engines)
           );
           await waitFor(() => heard.length === 1, 3_000);
           expect(heard[0]!.payload).toEqual({ id: 1 });
-          expect(heard[0]!.traceId).toBe("tr_app");
           expect(brickErrors(error)).toEqual([]);
         } finally {
           error.mockRestore();
@@ -145,7 +144,7 @@ for (const [engine, enabled] of engines)
       });
 
       it("never delivers an event whose transaction rolled back", async () => {
-        const { db, run, items, heard, ctx } = await setup(engine);
+        const { db, run, items, heard } = await setup(engine);
         const error = spyOn(console, "error").mockImplementation(() => {});
         try {
           await expect(
@@ -153,7 +152,7 @@ for (const [engine, enabled] of engines)
               db.transaction((tx: any) =>
                 Effect.gen(function* () {
                   yield* tx.insert(items).values({ label: "gone" });
-                  yield* emitEvent(ctx, "item.refunded", { id: 2 });
+                  yield* emitEvent("item.refunded", { id: 2 });
                   yield* Effect.sleep("100 millis");
                   return yield* Effect.fail(new Error("rolled back"));
                 }),
@@ -170,7 +169,7 @@ for (const [engine, enabled] of engines)
       });
 
       it("waits for the outermost commit when Brick's own transaction is nested in the app's", async () => {
-        const { db, run, items, heard, ctx } = await setup(engine);
+        const { db, run, items, heard } = await setup(engine);
         const error = spyOn(console, "error").mockImplementation(() => {});
         try {
           await run(
@@ -179,7 +178,7 @@ for (const [engine, enabled] of engines)
                 yield* runInTransaction(tx, (inner) =>
                   Effect.gen(function* () {
                     yield* inner.insert(items).values({ label: "kept" });
-                    yield* emitEvent(ctx, "item.refunded", { id: 3 });
+                    yield* emitEvent("item.refunded", { id: 3 });
                   }),
                 );
                 yield* Effect.sleep("400 millis");
@@ -195,7 +194,7 @@ for (const [engine, enabled] of engines)
       });
 
       it("does not let the wake-up of a transaction that ended fail on its connection", async () => {
-        const { db, run, items, heard, ctx } = await setup(engine);
+        const { db, run, items, heard } = await setup(engine);
         const error = spyOn(console, "error").mockImplementation(() => {});
         try {
           for (let id = 10; id < 15; id++)
@@ -203,7 +202,7 @@ for (const [engine, enabled] of engines)
               db.transaction((tx: any) =>
                 Effect.gen(function* () {
                   yield* tx.insert(items).values({ label: `n${id}` });
-                  yield* emitEvent(ctx, "item.refunded", { id });
+                  yield* emitEvent("item.refunded", { id });
                 }),
               ),
             );

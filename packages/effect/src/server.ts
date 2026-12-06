@@ -3,6 +3,7 @@ import {
   Effect,
   type Fiber,
   Layer,
+  Logger,
   ManagedRuntime,
   Option,
   Result,
@@ -17,7 +18,7 @@ import {
   type ArchitectureSchema,
 } from "./architecture";
 import { describeClientContract, type ClientContractSource } from "./contract";
-import { createLogger, requestIds } from "./context";
+import { defaultLogger, requestIds } from "./context";
 import { corsHook, type CorsOptions } from "./cors";
 import {
   keepTraceIds,
@@ -68,10 +69,11 @@ import {
 } from "./errors";
 import {
   LOCAL_FILES_ROUTE,
-  checkFileStorages,
   localFileDirs,
   localFilesRoute,
+  type FileStorage,
 } from "./file-storage";
+import { brickLogger } from "./logger";
 import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
 import { getGlobalRegistry } from "./registry";
 import { loggerOf, type RequestLoggingOptions } from "./request-logger";
@@ -91,7 +93,7 @@ import {
   installedPlugins,
   type PluginEndpoint,
 } from "./plugin";
-import { pluginDepsOf, pluginLifecycle, setupAppPlugins } from "./plugin-app";
+import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
 import { checkRecordAccess } from "./resource";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
@@ -126,6 +128,12 @@ export interface BrickOptions {
    * with the services' databases, once, on the first request, and released when the app stops.
    */
   layer?: Layer.Layer<never, any, never>;
+  /**
+   * The file storages whose local directory (`s3({ local })`) the app serves
+   * signed links from, at `/_brick/files`. Only these are served. Provide each
+   * one to the callbacks as a service from `layer`.
+   */
+  files?: readonly FileStorage[];
   /** The route prefix of actions (default `/api`). */
   prefix?: string;
   /** `title`, `version` and `description` go in the OpenAPI document. */
@@ -286,12 +294,7 @@ export interface BrickApp {
    * soon as the app is built, as `fetch` does, and rejects after `stop()`.
    * @example
    * const queueEmail = (to: string) =>
-   *   app.runPromise(
-   *     Effect.gen(function* () {
-   *       const db = yield* database.Database;
-   *       yield* emitEvent({ db }, "email.queued", { to });
-   *     }),
-   *   );
+   *   app.runPromise(emitEvent("email.queued", { to }));
    */
   runPromise<A, E>(effect: Effect.Effect<A, E, any>): Promise<A>;
   /** `runPromise` for a fiber you control: interrupt it, or join it later. Throws after `stop()`. */
@@ -560,16 +563,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
     services.flatMap((service) => installedPlugins(service)),
     options.plugins ?? [],
   );
-  // Files are kept per tenant, so a service with file storage needs an identity.
-  for (const service of services)
-    checkFileStorages(service, [
-      service.deps,
-      ...installedPlugins(service).map(pluginDepsOf),
-    ]);
-  const localDirs = localFileDirs([
-    ...services.map((service) => service.deps),
-    ...plugins.deps,
-  ]);
+  const localDirs = localFileDirs(options.files ?? []);
 
   // Routes the app serves, by key; `true` marks a plugin's. Built-ins first, so nothing shadows them.
   const claimed = new Map<string, boolean>();
@@ -614,7 +608,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
   /** The endpoints a route serves: a refused one is not described in OpenAPI. */
   const served = new Set<EndpointDefinition>();
   let endpointRevision = 0;
-  const logger = createLogger();
+  const logger = defaultLogger;
   const pluginEndpoint = (endpoint: PluginEndpoint): EndpointDefinition => ({
     method: endpoint.method,
     path: endpoint.path,
@@ -712,6 +706,8 @@ export function brick(options: BrickOptions = {}): BrickApp {
     ),
   ]);
   const layers = [
+    // First, so a logger the app's own layer provides replaces it.
+    Logger.layer([brickLogger]),
     ...(options.layer ? [options.layer] : []),
     ...databases,
     ...[...storages].map((storage) => storage.layer),
@@ -872,7 +868,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
       serve(
         ({ traceId, requestId }, web) =>
           Effect.gen(function* () {
-            const call = { request: web, logger, traceId, requestId };
+            const call = { request: web, traceId, requestId };
             const run = action.deliver
               ? action.deliver(web, call)
               : action.execute({
@@ -915,7 +911,6 @@ export function brick(options: BrickOptions = {}): BrickApp {
                 request: web,
                 set,
                 db,
-                logger,
                 traceId,
                 requestId,
               });

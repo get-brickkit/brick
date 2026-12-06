@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
 import {
   GLOBAL_SYMBOL,
   brick,
@@ -602,27 +602,31 @@ describe("raw sockets", () => {
     });
   });
 
-  it("runs a plugin's raw socket with the plugin's deps", async () => {
+  it("runs a plugin's raw socket with the services of the app's layer", async () => {
+    class Mailer extends Context.Service<Mailer, { from: string }>()(
+      "test/raw-socket/Mailer",
+    ) {}
     const seen: string[] = [];
     const live = definePlugin({
       name: "@acme/live",
-      deps: { mailer: {} as { from: string } },
       service: ({ service }) => {
         service.rawSocket({
           name: "feed",
-          authorize: ({ ctx }) =>
-            Effect.succeed(Object.keys(ctx.deps).join() === "mailer"),
-          message: ({ ctx }) => log(seen, (ctx.deps as any).mailer.from),
+          message: function* () {
+            seen.push((yield* Mailer).from);
+          },
         });
       },
     });
-    const service = defineService("calls", { deps: { carrier: "host" } });
-    service.use(live({}, { deps: { mailer: { from: "plugin" } } }));
-    const { url } = start(service);
+    const service = defineService("calls");
+    service.use(live());
+    const { url } = start(service, {
+      layer: Layer.succeed(Mailer, { from: "app" }),
+    });
     const ws = await open(`${url}/api/calls/feed`);
     ws.send("hi");
     await waitFor(() => seen.length === 1);
-    expect(seen).toEqual(["plugin"]);
+    expect(seen).toEqual(["app"]);
   });
 
   describe("visibility", () => {
@@ -728,7 +732,7 @@ describe("raw socket telemetry", () => {
     const service = defineService("calls");
     service.rawSocket({
       name: "feed",
-      message: ({ data, ctx, socket }) =>
+      message: ({ data, socket }) =>
         Effect.gen(function* () {
           // What the CLI's console capture calls for `console.log`.
           (
@@ -737,7 +741,7 @@ describe("raw socket telemetry", () => {
               (level: string, args: unknown[]) => void
             >
           )[RECORD]!("info", ["made in message", data]);
-          ctx.logger.info("logged in message");
+          yield* Effect.log("logged in message");
           if (data === "link") {
             yield* socket.link(`00-${"c".repeat(32)}-${"d".repeat(16)}-01`);
             const span = yield* Effect.currentSpan;

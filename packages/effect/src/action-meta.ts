@@ -46,8 +46,6 @@ export interface ActionMeta {
   access?: ActionAccessInfo;
   /** How the audit log records the action, when a plugin says so with `setActionAudit`. */
   audit?: "inline" | "none";
-  /** The deps of the plugin install that created the action, and when they were bound. */
-  deps?: { values: Readonly<Record<string, unknown>>; at: number };
 }
 
 /** The slot of an action's `ActionMeta`. Process-global, so a second copy of this package reads what the first wrote. */

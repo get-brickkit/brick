@@ -120,7 +120,7 @@ export interface RawSocketConfig<
     code: number;
     reason: string;
   }) => Callback<void, Run>;
-  /** A callback failed. Default: log with `ctx.logger` and close 1011. Succeed with `"continue"` to stay open. */
+  /** A callback failed. Default: log it and close 1011. Succeed with `"continue"` to stay open. */
   readonly error?: (params: {
     ctx: Ctx;
     socket: RawSocket<State>;
@@ -155,8 +155,6 @@ export interface RegisteredRawSocket {
   readonly decode:
     | ((value: unknown) => { value: unknown } | undefined)
     | undefined;
-  /** The deps of the plugin that declared the route, when one did. */
-  deps?: Readonly<Record<string, unknown>>;
   resolve(request: Request): Effect.Effect<any, unknown, any>;
 }
 
@@ -418,7 +416,7 @@ export function mountRawSockets(options: {
     ) => {
       const error = thrown(cause);
       conn.failure ??= { error };
-      const logger = conn.ctx?.logger ?? fallbackLogger;
+      const logger = fallbackLogger;
       let outcome: unknown;
       try {
         if (config.error) {
@@ -665,11 +663,7 @@ export function mountRawSockets(options: {
       else {
         const error = thrown(exit.cause);
         conn.failure = { error };
-        (conn.ctx?.logger ?? fallbackLogger).error({
-          error,
-          service,
-          socket: name,
-        });
+        fallbackLogger.error({ error, service, socket: name });
         status = 500;
       }
       if (status === undefined)

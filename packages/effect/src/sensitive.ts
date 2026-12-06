@@ -1,8 +1,8 @@
 import { inspect } from "node:util";
-import { Cause, Context, Effect, Schema, SchemaAST } from "effect";
+import { Cause, Context, Effect, Logger, Schema, SchemaAST } from "effect";
 import type { Stage } from "./action";
 import { handler } from "./handler";
-import type { Logger } from "./context";
+import { defaultLogger } from "./context";
 import { BrickError, redactedCopy, toFailure, ValidationError } from "./errors";
 
 const MARK = "brickSensitive";
@@ -329,7 +329,7 @@ function register(set: Redactions, value: unknown, seen: Set<object>): void {
 }
 
 /**
- * Keep a secret out of what the rest of the call logs: its logger and its
+ * Keep a secret out of what the rest of the call logs: its log lines and its
  * error responses replace it with `[REDACTED]`. Call it as soon as `execute`
  * loads a secret, before it can be logged. It takes each string and number in
  * the value, as a `Sensitive` field's value is taken: booleans, and numbers
@@ -492,26 +492,42 @@ export function redactDetails(set: Redactions, details: unknown): unknown {
   }
 }
 
-const redactingLoggers = new WeakMap<Logger, Redactions>();
+/** Where the failures of a call with sensitive fields are logged: the framework's logger, with the secrets replaced. */
+const redactingLogger = (set: Redactions) => ({
+  error: (...args: unknown[]) =>
+    defaultLogger.error(...args.map((arg) => redactValues(set, arg))),
+});
 
-function redactingLogger(logger: Logger, set: Redactions): Logger {
-  const wrap =
-    (level: keyof Logger) =>
-    (...args: unknown[]) =>
-      logger[level](...args.map((arg) => redactValues(set, arg)));
-  const wrapped: Logger = {
-    info: wrap("info"),
-    warn: wrap("warn"),
-    error: wrap("error"),
-    debug: wrap("debug"),
-  };
-  redactingLoggers.set(wrapped, set);
-  return wrapped;
-}
+/**
+ * `loggers`, each replacing the secrets in what it is given, whichever loggers
+ * the app runs with. A cause is logged as the text of it, so a secret in an
+ * error message is replaced too.
+ */
+const redactingLoggers = (
+  loggers: ReadonlySet<Logger.Logger<unknown, any>>,
+  set: Redactions,
+): ReadonlySet<Logger.Logger<unknown, any>> =>
+  new Set(
+    [...loggers].map((logger) =>
+      Logger.make((options) => {
+        const message = Array.isArray(options.message)
+          ? [...options.message]
+          : [options.message];
+        if (options.cause.reasons.length)
+          message.push(Cause.pretty(options.cause));
+        return logger.log({
+          ...options,
+          message: message.map((part) => redactValues(set, part)),
+          cause: Cause.empty,
+        });
+      }),
+    ),
+  );
 
 /**
  * The stage of an action whose input or output has sensitive fields: it
- * redacts the input's values, runs the rest with a redacting logger and
+ * redacts the input's values, runs the rest with `brickLogger` replacing them
+ * in every log line, and
  * redacted failures, and removes the output's sensitive fields unless
  * `reveal` allows them. It wraps everything after it, so it sits right
  * after the input check.
@@ -555,13 +571,11 @@ export function sensitiveStage(
         if (inputs)
           for (const value of values(call.input, inputs.paths))
             register(set, value, new Set());
-        if (redactingLoggers.get(call.ctx.logger) !== set)
-          call.ctx.logger = redactingLogger(call.ctx.logger, set);
         const result = yield* next(call).pipe(
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
             const failure = toFailure(cause, {
-              logger: call.ctx.logger,
+              logger: redactingLogger(set),
               requestId: call.ctx.requestId,
             });
             return Effect.fail(
@@ -577,6 +591,9 @@ export function sensitiveStage(
                 : failure,
             );
           }),
+          Effect.updateService(Logger.CurrentLoggers, (loggers) =>
+            redactingLoggers(loggers, set),
+          ),
           Effect.provideService(Redactions, set),
         );
         const paths = (call.wire ? wireOutputs : outputs)?.paths;

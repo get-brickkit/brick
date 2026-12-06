@@ -242,13 +242,13 @@ export function auditStage(
             .where(inArray(table.id, mine.inTransaction))
             .pipe(
               Effect.catch((error) =>
-                Effect.sync(() => {
-                  ctx.logger?.error?.(
+                Effect.as(
+                  Effect.logError(
                     `audit: could not tell whether the audit rows of '${config.name}' committed, so none is added`,
                     error,
-                  );
-                  return undefined;
-                }),
+                  ),
+                  undefined,
+                ),
               ),
             );
           // A read that failed says nothing: adding a row now could record the call twice.
@@ -267,12 +267,10 @@ export function auditStage(
           yield* ctx.db.insert(table).values(row);
         }).pipe(
           Effect.catchCause((cause) =>
-            Effect.sync(() =>
-              ctx.logger?.error?.(
-                `audit: '${config.name}' ran but its audit row was not written`,
-                row,
-                cause,
-              ),
+            Effect.logError(
+              `audit: '${config.name}' ran but its audit row was not written`,
+              row,
+              cause,
             ),
           ),
         );

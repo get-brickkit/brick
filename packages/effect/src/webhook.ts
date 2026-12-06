@@ -14,7 +14,7 @@ import {
   type ErrorDefinitions,
   type Stage,
 } from "./action";
-import { defaultLogger, type CallContext } from "./context";
+import { defaultLogger, inCall, type CallContext } from "./context";
 import { handler, type Handled, type Yielded } from "./handler";
 import { checkBodyLimit, payloadTooLarge, readCapped } from "./body-limit";
 import { BrickError, normalizeFailures } from "./errors";
@@ -255,22 +255,22 @@ export function createWebhook(
   const eventIdOf =
     eventIdConfig && handler(`${host.name}.${name}.eventId`, eventIdConfig);
 
-  const verified = (request: WebhookRequest, call: CallContext) =>
+  const verified = (request: WebhookRequest) =>
     verify(request).pipe(
       Effect.catchCause((cause) =>
-        Effect.sync(() => {
-          if (!Cause.hasInterruptsOnly(cause))
-            (call.logger ?? defaultLogger).warn(
-              "A webhook verifier threw, so its delivery was refused",
-              {
-                service: host.name,
-                webhook: name,
-                error: Cause.squash(cause)?.constructor?.name ?? "unknown",
-                requestId: call.requestId,
-              },
-            );
-          return false as const;
-        }),
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.succeed(false as const)
+          : Effect.as(
+              Effect.logWarning(
+                "A webhook verifier threw, so its delivery was refused",
+                {
+                  service: host.name,
+                  webhook: name,
+                  error: Cause.squash(cause)?.constructor?.name ?? "unknown",
+                },
+              ),
+              false as const,
+            ),
       ),
     );
 
@@ -362,12 +362,9 @@ export function createWebhook(
             .put(key, HANDLED, ttlMs)
             .pipe(
               Effect.catchCause((cause) =>
-                Effect.sync(() =>
-                  (callContext.logger ?? defaultLogger).warn(
-                    "Webhook handled, but its id was not recorded; a retry may run it again",
-                    { requestId: callContext.requestId },
-                    Cause.pretty(cause),
-                  ),
+                Effect.logWarning(
+                  "Webhook handled, but its id was not recorded; a retry may run it again",
+                  Cause.pretty(cause),
                 ),
               ),
             );
@@ -385,15 +382,12 @@ export function createWebhook(
         delivery.outcome = "too_large";
         return yield* payloadTooLarge(maxBodyBytes);
       }
-      const verdict = yield* verified(
-        {
-          rawBody,
-          headers: request.headers,
-          url: request.url,
-          method: request.method,
-        },
-        callContext,
-      );
+      const verdict = yield* verified({
+        rawBody,
+        headers: request.headers,
+        url: request.url,
+        method: request.method,
+      });
       const given = eventIdFrom(
         typeof verdict === "object" ? verdict.eventId : undefined,
       );
@@ -436,8 +430,9 @@ export function createWebhook(
             : "processed";
       return result === undefined ? { ok: true } : result;
     }).pipe(
+      (effect) => inCall(callContext, effect),
       normalizeFailures({
-        logger: callContext.logger ?? defaultLogger,
+        logger: defaultLogger,
         requestId: callContext.requestId,
       }),
       Effect.ensuring(

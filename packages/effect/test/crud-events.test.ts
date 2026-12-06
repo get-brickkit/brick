@@ -380,6 +380,48 @@ describe("what does not emit", () => {
     expect(await rows()).toHaveLength(0);
   });
 
+  it("emitEvent in a hook is recorded, delivered and committed with the write", async () => {
+    const {
+      resource,
+      run,
+      hub,
+      seen,
+      rows,
+      people: all,
+    } = fixture({
+      crud: {
+        hooks: {
+          afterCreate: ({ row }: any) =>
+            Effect.gen(function* () {
+              yield* emitEvent("person.welcomed", { name: row.name });
+              if (row.name === "Bad")
+                return yield* Effect.die("after the event");
+            }),
+        },
+      },
+    });
+    await run(resource.create.run({ name: "Ada" }));
+    await hub!.drain();
+    expect(seen.map((delivery) => delivery.name).sort()).toEqual([
+      "person.create",
+      "person.welcomed",
+    ]);
+    expect(seen.find((d) => d.name === "person.welcomed")?.payload).toEqual({
+      name: "Ada",
+    });
+    // A hook that fails after emitting undoes the write and its event.
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(run(resource.create.run({ name: "Bad" }))).rejects.toThrow();
+    } finally {
+      log.mockRestore();
+    }
+    await hub!.drain();
+    expect(await rows()).toHaveLength(2);
+    expect(await all()).toHaveLength(1);
+    expect(seen).toHaveLength(2);
+  });
+
   it("updating or deleting a row that is not there records no event", async () => {
     const { resource, run, rows } = fixture();
     await expect(
@@ -541,16 +583,12 @@ describe("the event catalog of a service", () => {
   });
 
   it("records only declared events, besides the CRUD events of its resources", async () => {
-    const { service, resource, run, rows, database } = fixture({
+    const { service, resource, run, rows } = fixture({
       catalog,
       on: ["*"],
     });
     const emit = (name: string | any, payload: unknown) =>
-      run(
-        Effect.flatMap(database.Database, (db: any) =>
-          emitEvent({ db }, name, payload),
-        ),
-      );
+      run(emitEvent(name, payload));
     await emit(service.events.shipped, { id: "o1" });
     await emit(`${service.name}.shipped`, { id: "o2" });
     await run(resource.create.run({ name: "Ada" }));
@@ -571,12 +609,8 @@ describe("the event catalog of a service", () => {
   });
 
   it("lets a service without a catalog record any name", async () => {
-    const { run, rows, database } = fixture({ on: ["*"] });
-    await run(
-      Effect.flatMap(database.Database, (db: any) =>
-        emitEvent({ db }, "anything.goes", { a: 1 }),
-      ),
-    );
+    const { run, rows } = fixture({ on: ["*"] });
+    await run(emitEvent("anything.goes", { a: 1 }));
     expect(await rows()).toHaveLength(1);
   });
 

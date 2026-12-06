@@ -92,11 +92,7 @@ describe("plugin events", () => {
     );
     try {
       const emit = (payload: unknown) =>
-        runtime.runPromise(
-          Effect.flatMap(database.Database, (db: any) =>
-            emitEvent({ db }, api.noteEvents.added, payload as never),
-          ) as Effect.Effect<void>,
-        );
+        runtime.runPromise(emitEvent(api.noteEvents.added, payload as never));
       await expect(emit({ id: 1 })).rejects.toThrow(
         'Event "pages_events.notes.added" payload does not match its schema',
       );

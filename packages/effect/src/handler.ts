@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { inCall } from "./context";
 
 /** What a generator handler may `yield*`. */
 export type Yielded = Effect.Effect<any, any, any>;
@@ -30,7 +31,9 @@ export type Run<T> =
 /**
  * Makes a callback that may be a generator function return an Effect. A
  * generator runs under `Effect.fn(name)`: one span per call. A callback that
- * returns an Effect is called as it is.
+ * returns an Effect is called as it is. A callback that receives a call's `ctx`
+ * (as its argument, or as its argument's `ctx`) runs as part of that call, so
+ * `emitEvent` and `Effect.log` know it.
  */
 export function handler<F extends (...args: any[]) => unknown>(
   name: string,
@@ -39,11 +42,12 @@ export function handler<F extends (...args: any[]) => unknown>(
   let traced: ((iterator: unknown) => unknown) | undefined;
   return (...args) => {
     const result = fn(...args);
-    if (Effect.isEffect(result)) return result as never;
+    const ctx = args[0]?.ctx ?? args[0];
+    if (Effect.isEffect(result)) return inCall(ctx, result) as never;
     // `Effect.fn` runs any iterator its body returns, as it does a generator's.
     traced ??= Effect.fn(name)(
       ((iterator: unknown) => iterator) as never,
     ) as never;
-    return traced!(result) as never;
+    return inCall(ctx, traced!(result) as Effect.Effect<unknown>) as never;
   };
 }

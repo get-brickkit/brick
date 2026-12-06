@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect } from "effect";
+import { Effect, Logger } from "effect";
 import { crud, generateOpenApiSpec } from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
@@ -132,9 +132,13 @@ test("an afterCommit failure is logged and does not fail the committed write", a
       afterCommit: () => Effect.fail(new Error("cache down")),
     },
   });
-  const logger = { error: (...args: unknown[]) => logged.push(args) };
+  const logs = Logger.layer([
+    Logger.make(({ message }) => void logged.push(message)),
+  ]);
   expect(
-    await f.run(f.resource.create.run({ name: "a" }, { logger } as any)),
+    await f.run(
+      f.resource.create.run({ name: "a" }).pipe(Effect.provide(logs)),
+    ),
   ).toEqual({ id: 1, name: "a" });
   expect(await f.names()).toEqual(["a"]);
   expect(logged).toHaveLength(1);

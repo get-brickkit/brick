@@ -23,7 +23,7 @@ type Bound = { service?: ActionHost };
 /**
  * An action no service owns yet: it runs with a bare `ctx` until
  * `service.action(action)` (or `service.tool`) gives it the service's database,
- * context, identity and deps. Its stages are built when it is first called.
+ * context and identity. Its stages are built when it is first called.
  */
 export function standaloneAction(config: AnyActionConfig): AnyAction {
   const bound: Bound = {};

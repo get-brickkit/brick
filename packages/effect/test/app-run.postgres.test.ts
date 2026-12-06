@@ -66,9 +66,7 @@ suite("app.runPromise on Postgres", () => {
           runInTransaction(db, (tx) =>
             Effect.gen(function* () {
               yield* tx.insert(items).values({ label });
-              yield* emitEvent({ db }, "mail.queued", {
-                label,
-              });
+              yield* emitEvent("mail.queued", { label });
               if (fail) return yield* Effect.fail(new Error("boom"));
             }),
           ),

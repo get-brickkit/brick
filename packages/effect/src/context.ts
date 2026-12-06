@@ -1,10 +1,11 @@
+import { Context, Effect } from "effect";
 import {
   dashboardIdentity,
   type DashboardIdentity,
 } from "./dashboard-identity";
 import { recordLog } from "./telemetry";
 
-/** The logger of an action's `ctx`. */
+/** What Brick's own code logs through, where it has no Effect to log in. Apps log with `Effect.log`. */
 export interface Logger {
   info: (...args: any[]) => void;
   warn: (...args: any[]) => void;
@@ -34,7 +35,6 @@ export function createLogger(): Logger {
 /** The fields every action's `ctx` has. */
 export interface BaseContext {
   request: Request;
-  logger: Logger;
   traceId: string;
   requestId: string;
   /** The name of the service that called this one through `useService(service, { from })`. With `from`, a `caller` in the call's own context is ignored. In-process code that calls `action.run(input, { caller })` or `useService` without `from` sets it freely, as in core: an HTTP request never does, so trust it only for calls from your own code. */
@@ -43,17 +43,11 @@ export interface BaseContext {
   dashboard?: DashboardIdentity;
 }
 
-/**
- * What a caller of `action.run` may carry into the call's `ctx`. `deps` replaces
- * some of the service's own for this call, such as a fake in a test.
- */
-export type CallContext = Partial<BaseContext> & {
-  user?: unknown;
-  deps?: Readonly<Record<string, unknown>>;
-};
+/** What a caller of `action.run` may carry into the call's `ctx`. */
+export type CallContext = Partial<BaseContext> & { user?: unknown };
 
 const DEFAULT_REQUEST = new Request("http://localhost");
-/** What `ctx.logger` is when the caller gives none. */
+/** The logger of Brick's own code, which `brickLogger` writes through. */
 export const defaultLogger = createLogger();
 const newId = (kind: "tr" | "req") => `${kind}_${crypto.randomUUID()}`;
 
@@ -80,10 +74,41 @@ export function baseContext(fields: CallContext = {}): BaseContext {
   const dashboard = fields.dashboard ?? dashboardIdentity(request);
   return {
     request,
-    logger: fields.logger ?? defaultLogger,
     traceId: fields.traceId ?? newId("tr"),
     requestId: fields.requestId ?? newId("req"),
     ...(fields.caller !== undefined && { caller: fields.caller }),
     ...(dashboard && { dashboard }),
   };
 }
+
+/** What a running call carries for code that has no `ctx`: `emitEvent` takes the database and trace id from it, and log lines the two ids. */
+export interface CurrentCallValue {
+  readonly db?: unknown;
+  readonly traceId: string;
+  readonly requestId: string;
+}
+
+/** The call whose callback is running. `undefined` in a listener or a schedule. */
+export const CurrentCall = Context.Reference<CurrentCallValue | undefined>(
+  "@brickkit/effect/CurrentCall",
+  { defaultValue: () => undefined },
+);
+
+/**
+ * Runs `effect` as part of the call `ctx` belongs to: `emitEvent` uses its
+ * database and trace id, and every `Effect.log` line carries its `requestId`
+ * and `traceId`. Anything without both ids is not a call's `ctx` and changes
+ * nothing.
+ */
+export const inCall = <A, E, R>(
+  ctx: unknown,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => {
+  const { db, traceId, requestId } = (ctx ?? {}) as Partial<CurrentCallValue>;
+  return typeof traceId === "string" && typeof requestId === "string"
+    ? effect.pipe(
+        Effect.provideService(CurrentCall, { db, traceId, requestId }),
+        Effect.annotateLogs({ requestId, traceId }),
+      )
+    : effect;
+};

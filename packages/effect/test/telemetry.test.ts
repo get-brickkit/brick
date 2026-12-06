@@ -504,15 +504,15 @@ describe("the dashboard's feed", () => {
     expect(action).toMatchObject({ parentSpanId: start?.spanId });
   });
 
-  it("turns ctx.logger lines into span events while a dashboard collects logs", async () => {
+  it("turns Effect.log lines into span events while a dashboard collects logs", async () => {
     const key = Symbol.for(GLOBAL_SYMBOL.logsCapture);
     const chatty = defineService("chatty");
     chatty.action({
       name: "talk",
-      execute: ({ ctx }) =>
-        Effect.sync(() => {
-          ctx.logger.info("hello", { id: 7 });
-          ctx.logger.warn("careful");
+      execute: () =>
+        Effect.gen(function* () {
+          yield* Effect.log("hello", { id: 7 });
+          yield* Effect.logWarning("careful");
         }),
     });
     const app = track(
@@ -520,7 +520,12 @@ describe("the dashboard's feed", () => {
     );
     (globalThis as Record<symbol, unknown>)[key] = true;
     try {
-      await postJson(app, "/api/chatty/talk", {});
+      await postJson(
+        app,
+        "/api/chatty/talk",
+        {},
+        { "x-request-id": "req_mine", "x-trace-id": "tr_mine" },
+      );
     } finally {
       delete (globalThis as Record<symbol, unknown>)[key];
     }
@@ -528,8 +533,14 @@ describe("the dashboard's feed", () => {
       (event) => event.name === "log",
     );
     expect(logs.map((event) => event.attributes)).toEqual([
-      { "log.level": "info", "log.message": "hello { id: 7 }" },
-      { "log.level": "warn", "log.message": "careful" },
+      {
+        "log.level": "info",
+        "log.message": "hello { id: 7 }",
+      },
+      {
+        "log.level": "warn",
+        "log.message": "careful",
+      },
     ]);
   });
 });

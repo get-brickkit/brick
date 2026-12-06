@@ -22,7 +22,6 @@ import {
   type WorkflowStarter,
 } from "./workflow";
 import { validateListener } from "./listener";
-import { appDeps, listenerDeps, withAmbientDeps } from "../deps";
 import type { Schedule } from "../schedules/schedule";
 import {
   isOutboxTable,
@@ -73,6 +72,12 @@ export interface EventsHub {
   readonly wants: (name: string) => boolean;
   /** Whether `db` is the database of a service with an outbox table. */
   readonly records: (db: unknown) => boolean;
+  /**
+   * The database an event of this name is recorded in when no call names one:
+   * the only one with an outbox table, else that of the service whose name the
+   * event starts with. `undefined` when neither says.
+   */
+  readonly recorderFor: (name: string) => unknown;
   /**
    * Run `fn` in a database transaction on `db`. Events it records are committed
    * with whatever else it wrote, or not at all, and delivered after the commit.
@@ -204,24 +209,15 @@ export function createEvents(
   telemetry = false,
 ) {
   const byName = new Map<string, EventListener>();
-  const ambient = appDeps(services);
   for (const listener of options.listeners ?? []) {
     validateListener(listener);
     if (byName.has(listener.name))
       throw new DuplicateNameError(
         `Duplicate event listener '${listener.name}'`,
       );
-    // `useDeps()` in it returns the plugin's deps for a plugin's listener, else the app's.
-    const deps = listenerDeps(listener) ?? ambient;
-    byName.set(listener.name, {
-      ...listener,
-      run: (delivery) => withAmbientDeps(listener.run(delivery), deps),
-    });
+    byName.set(listener.name, listener);
   }
-  const schedules = (options.schedules ?? []).map((schedule): Schedule => ({
-    ...schedule,
-    run: (run) => withAmbientDeps(schedule.run(run), ambient),
-  }));
+  const schedules: readonly Schedule[] = options.schedules ?? [];
   const scheduleNames = new Set<string>();
   for (const schedule of schedules) {
     if (scheduleNames.has(schedule.name))
@@ -471,6 +467,12 @@ export function createEvents(
       const hub: EventsHub = {
         wants: (name) => matching(name).length > 0,
         records: (db) => recorders.has(db),
+        recorderFor: (name) =>
+          recorders.size === 1
+            ? recorders.keys().next().value
+            : [...recorders].find(([, { owners }]) =>
+                owners.some((owner) => name.startsWith(`${owner.name}.`)),
+              )?.[0],
         transaction: (db, eventContext, fn) =>
           Effect.suspend(() => {
             const recorder = recorders.get(db);

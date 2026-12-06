@@ -227,6 +227,8 @@ execute: async ({ input, ctx }) => {
 },
 ```
 
+In an `@brickkit/effect` app, `ctx` has no `logger`: write with `yield* Effect.log(...)`, `Effect.logWarning`, `Effect.logError`, or `Effect.logDebug` from any callback. A line written in a traced call shows up in the dashboard the same way. See [Log with `Effect.log`](/docs/migrate-to-effect#log-with-effectlog).
+
 Plain `console.log`, `console.info`, `console.warn`, `console.error`, and `console.debug` calls made while a request runs are captured the same way, so code and libraries that log with `console` need no change. This happens only while a dashboard is on: in `brick dev`, and under `brick start` when the app sets the [`dashboard` option](#monitoring-dashboard). Otherwise nothing is captured or changed, and `ctx.logger` and `console` print as usual.
 
 The Logs tab lists the lines from this run's requests, newest first, and is built for finding one line quickly:

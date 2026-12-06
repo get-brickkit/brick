@@ -1,6 +1,5 @@
 import type { Handled, Yielded } from "./handler";
 import type { HttpMethod } from "./action";
-import type { Logger } from "./context";
 import type { AnyDatabaseHandle } from "./db";
 import { pathParamNames, toOpenApiPath } from "./routes";
 import type { AnyService } from "./service";
@@ -19,7 +18,6 @@ export interface EndpointContext {
   set: { status?: number; headers: Record<string, string> };
   /** The database of `service` (or of the first service that has one); `undefined` when there is none. */
   db: any;
-  logger: Logger;
   traceId: string;
   requestId: string;
 }

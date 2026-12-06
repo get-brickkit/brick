@@ -567,11 +567,11 @@ hello.action({
   method: "GET",
   input: Schema.Struct({ name: Schema.String }),
   output: Schema.String,
-  execute: ({ input, ctx }) =>
-    Effect.sync(() => {
-      ctx.logger.warn("saw " + input.name);
-      return ${JSON.stringify(greeting)} + input.name;
-    }),
+  execute: ({ input }) =>
+    Effect.as(
+      Effect.logWarning("saw " + input.name),
+      ${JSON.stringify(greeting)} + input.name,
+    ),
 });
 export default brick({ services: [hello], requestLogging: false, telemetry: true });
 `;

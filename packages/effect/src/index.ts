@@ -20,12 +20,8 @@ export {
   runStages,
   stagesOf,
 } from "./action";
-export {
-  type BaseContext,
-  type CallContext,
-  type Logger,
-  createLogger,
-} from "./context";
+export { type BaseContext, type CallContext } from "./context";
+export { brickLogger } from "./logger";
 export {
   type AnyDatabaseHandle,
   type DatabaseConnection,
@@ -82,7 +78,6 @@ export {
   type UntypedServiceClient,
   useService,
 } from "./rpc";
-export { useDeps } from "./deps";
 export {
   type ServiceRegistry,
   getGlobalRegistry,
@@ -437,11 +432,8 @@ export {
   storageKey,
 } from "./storage";
 export {
-  type CallDeps,
-  type CallFiles,
   type FileDriver,
   type FileStorage,
-  type RawDeps,
   type S3StorageOptions,
   type ScopedFiles,
   type StoredFile,

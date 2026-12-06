@@ -56,8 +56,7 @@ function setup(stops = track) {
       docs: false,
     }),
   );
-  const emit = (name: string, payload: unknown) =>
-    Effect.flatMap(database.Database, (db) => emitEvent({ db }, name, payload));
+  const emit = (name: string, payload: unknown) => emitEvent(name, payload);
   return { app, database, heard, emit };
 }
 
@@ -66,7 +65,7 @@ describe("app.runPromise and app.runFork", () => {
     const { emit } = setup();
     await expect(
       Effect.runPromise(emit("mail.queued", { to: "a@x.test" }) as any),
-    ).rejects.toThrow();
+    ).rejects.toThrow("the app has no events");
   });
 
   it("emits from a timer callback, outside any request", async () => {

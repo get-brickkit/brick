@@ -23,7 +23,9 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
   - No platform package.
 - **App.**
   - `brick({ services, layer, prefix, title, version, docs, cors, endpoints, events, ... })` returns `{ fetch, handle, listen, stop, endpoint, listEndpoints, definition }`. Without `services` it serves the global registry, which `defineService` fills.
-  - A service's `deps` are plain values on `ctx.deps`. A file storage in them is scoped to the caller's tenant (`identity` returns it), and is the only file storage `/_brick/files` serves.
+  - A service has no `deps`: what its code uses is a `Context.Service` provided by `layer`, read with `yield*`. A file storage handle names the tenant on each call (`files.in(tenant)`), and `/_brick/files` serves only the storages passed as `brick({ files })`.
+  - Apps log with `Effect.log`, and `ctx` has no `logger`. `brick()` installs `brickLogger` in the runtime, so a line prints as `[LEVEL] message`, becomes a span event while a dashboard collects logs, and carries the call's `requestId` and `traceId` as annotations. A logger the app's `layer` provides replaces it.
+  - `emitEvent(event, payload)` takes no `ctx`: it reads the running call from the Effect context, and outside a call records in the app's only outbox database, or in that of the service whose name starts the event name.
   - File fields are Schemas (`UploadedFile`, `UploadedFiles`), read from `multipart/form-data` by the server.
   - `definition` matches core's `BrickApp.definition` shape, so the CLI and dashboard can read it.
   - The CLI holds no copy of `effect`, so it knows an Effect app by `architecture()` and `clientContract()` (JSON Schemas of what travels), and reads `events`, `serve`, `shutdown` and `referenceDocuments` as it does core's. `brick db migrate` and `push` open their own connection from the handle's `name` and `connection` (not enumerable, since the URL may hold a password). The dashboard's Workflows view reads `app.workflowRuns()`, a plain reader (`list`, `get`) over the `workflowEngine`'s state rows. Its tracer hears the spans through a `Set` of listeners under `brickkit.effect.telemetry.listeners`.
