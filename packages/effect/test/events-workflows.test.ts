@@ -298,6 +298,7 @@ describe("workflow listeners", () => {
     const file = newFile();
     const calls: string[] = [];
     let crash = true;
+    let charging = false;
     const listener = () =>
       defineListener({
         name: "fulfil",
@@ -312,7 +313,10 @@ describe("workflow listeners", () => {
             yield* Activity.make({
               name: "charge",
               execute: Effect.suspend(() => {
-                if (crash) return Effect.never;
+                if (crash) {
+                  charging = true;
+                  return Effect.never;
+                }
                 calls.push("charge");
                 return Effect.void;
               }),
@@ -323,7 +327,8 @@ describe("workflow listeners", () => {
     const first = process_(file, { listeners: [listener()] });
     await first.record();
     await first.hub.drain();
-    await waitFor(() => calls.includes("reserve"));
+    // Charge starts only once the reserve result is written: stopping sooner can rerun reserve.
+    await waitFor(() => charging);
     await first.runtime.dispose();
     expect(calls).toEqual(["reserve"]);
 

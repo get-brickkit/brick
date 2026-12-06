@@ -106,6 +106,7 @@ describe("workflowEngine", () => {
     const { file } = newDatabase();
     const calls: string[] = [];
     let crash = true;
+    let charging = false;
     const handler = (payload: { id: string }) =>
       Effect.gen(function* () {
         const reserved = yield* Activity.make({
@@ -120,7 +121,10 @@ describe("workflowEngine", () => {
           name: "charge",
           success: Schema.String,
           execute: Effect.suspend(() => {
-            if (crash) return Effect.never;
+            if (crash) {
+              charging = true;
+              return Effect.never;
+            }
             calls.push("charge");
             return Effect.succeed(`charged ${payload.id}`);
           }),
@@ -136,7 +140,8 @@ describe("workflowEngine", () => {
       process_(newDatabase(file).database, Order.toLayer(handler)),
     );
     await first.runPromise(Order.execute({ id: "o2" }, { discard: true }));
-    await waitFor(() => calls.includes("reserve"));
+    // Charge starts only once the reserve result is written: stopping sooner can rerun reserve.
+    await waitFor(() => charging);
     await first.dispose();
     expect(calls).toEqual(["reserve"]);
 
