@@ -5,7 +5,7 @@ export const marketingPages = {
   "/manifesto": {
     title: "The Brick manifesto: what Brick believes and refuses",
     description:
-      "Eleven short statements about how Brick is built: one definition per feature, Effect only, a stable wire, declared errors, events written with the data, and no shims.",
+      "Twelve short statements about how Brick is built: one definition per feature, one way to do each thing, a stable wire, declared errors, events written with the data, and no shims.",
   },
   "/brand": {
     title: "Brick logo and brand assets",

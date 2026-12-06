@@ -23,12 +23,12 @@ export const manifesto = {
       text: "an action is a typed unit of work. it is an HTTP route, a function you call in process, an OpenAPI entry and a call on the generated client. same input schema, same guards, same errors. call it from a test, from the browser or from another service, and the same validation and authorization run first. there is no second implementation to keep honest.",
     },
     {
-      title: "Effect is the only way.",
-      text: "Brick 0.17 removes the Promise and Elysia API. one package, `@brickkit/core`, written on Effect. TypeBox schemas and async callbacks give way to Effect schemas and generators. we pick Effect's ergonomics over compatibility. two ways to do each thing means two sets of docs, two sets of bugs, and an agent that guesses which one you meant. you migrate once.",
+      title: "one way to do each thing.",
+      text: "one way to define an action. one way to emit an event. one way to schedule a job. two ways to do each thing means two sets of docs, two sets of bugs, and an agent that guesses which one you meant. when a better way arrives, the old one goes. you learn the framework once, and every Brick codebase reads the same.",
     },
     {
       title: "the wire is a contract.",
-      text: "routes, methods, the error JSON, the `x-trace-id` header, the `brick.v1` socket protocol. they do not change under you. the typed client is generated from them, so an upgrade does not break a browser you already shipped. a test replays responses recorded from classic core. where one differs, the migration guide says so. we treat a wire change as a breaking change, whatever the types say.",
+      text: "routes, methods, the error JSON, the `x-trace-id` header, the `brick.v1` socket protocol. they do not change under you. the typed client is generated from them, so an upgrade does not break a browser you already shipped. a test checks every response against a recorded copy. we treat a wire change as a breaking change, whatever the types say.",
     },
     {
       title: "errors are declared.",
@@ -56,7 +56,7 @@ export const manifesto = {
     },
     {
       title: "delete before adding.",
-      text: "every feature costs reading time, test time and sync time. 0.17 removes about 65,000 lines: the classic API, its shims, its compatibility leftovers. `@brickkit/core` is the only package your code imports. no deprecated aliases. no flag that brings the old behavior back. when we port a feature, the tests go with it, or the guide lists the gap.",
+      text: "every feature costs reading time, test time and sync time. so before we add one, we look for one to remove. an API we replace is deleted, not kept beside the new one. no deprecated aliases. no flag that brings the old behavior back. the upgrade guide shows every change with code before and after, and you move once.",
     },
     {
       title: "agents build with Brick too.",
