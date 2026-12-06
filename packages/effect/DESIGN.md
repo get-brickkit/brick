@@ -11,7 +11,7 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
 - **Errors.**
   - An error is a `Schema.TaggedError` class with an `httpApiStatus` annotation. An action lists its own in `errors: [AlreadyShipped]` and fails with `return yield* new AlreadyShipped({ message })`.
   - The standard errors are classes too (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `RateLimited`, `InternalServerError`, `ValidationError`) with core's codes and statuses. The wire `code` is the tag in SCREAMING_SNAKE_CASE, or the class's `brickCode`.
-  - `execute` may fail only with the declared and the standard errors. A branded intersection on the handler's return type rejects anything else, and an `unknown` error channel, with a message that names the fix (`Effect.orDie`).
+  - `execute` may fail only with the declared errors, the standard ones, and Brick's own infrastructure errors (`InfrastructureError`: drizzle's Effect driver errors, `SqlError`, `StorageError`, `StorageUnavailableError`), which answer as a 500 with the generic message and are logged. A branded intersection on the handler's return type rejects anything else, and an `unknown` error channel, with a message that names the fix (`Effect.orDie`).
   - `BrickError` stays for what the framework refuses itself (a body over its limit, an unavailable store).
   - An unknown failure or a defect is a 500 `INTERNAL_SERVER_ERROR`, with the cause logged and not returned.
 - **The wire is identical to core.**

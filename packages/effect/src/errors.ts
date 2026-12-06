@@ -1,4 +1,12 @@
+import type {
+  EffectDrizzleError,
+  EffectDrizzleQueryError,
+  EffectTransactionRollbackError,
+  MigratorInitError,
+} from "drizzle-orm/effect-core";
 import { Cause, Data, Effect, Schema } from "effect";
+import type { SqlError } from "effect/sql/SqlError";
+import type { StorageError, StorageUnavailableError } from "./storage-errors";
 
 declare module "effect/Schema" {
   namespace Annotations {
@@ -130,9 +138,25 @@ export const isDeclaredOrStandard = (
       (failure instanceof BrickError && failure.code === classCode(cls)),
   );
 
-/** What an action may fail with: the errors it declares, and the standard ones. */
+/**
+ * What Brick's own infrastructure fails with: drizzle's Effect drivers, the SQL
+ * client, and the storages behind files, rate limits and the outbox. An action
+ * need not declare them. They are not part of the wire: each answers as a 500
+ * with the generic message, and is logged.
+ */
+export type InfrastructureError =
+  | EffectDrizzleError
+  | EffectDrizzleQueryError
+  | EffectTransactionRollbackError
+  | MigratorInitError
+  | SqlError
+  | StorageError
+  | StorageUnavailableError;
+
+/** What an action may fail with: the errors it declares, the standard ones, and the infrastructure's. */
 export type Allowed<TErrors extends ErrorClasses> =
   | StandardError
+  | InfrastructureError
   | InstanceType<TErrors[number]>;
 
 /** The sentence a rejected handler shows: the key of an object type the handler lacks. */

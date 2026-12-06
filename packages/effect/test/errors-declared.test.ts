@@ -1,7 +1,10 @@
 import { expect, it } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Cause, Effect, Schema } from "effect";
 import {
   NotFound,
+  StorageError,
+  StorageUnavailableError,
+  toErrorResponse,
   brick,
   defineService,
   resetGlobalRegistry,
@@ -130,4 +133,36 @@ it("answers each over HTTP with its status and wire JSON", async () => {
     404,
     expect.objectContaining({ code: "NOT_FOUND" }),
   ]);
+});
+
+it("answers an infrastructure error without declaring it as a 500 with the generic message, and logs it", () => {
+  const logged: unknown[][] = [];
+  const logger = { error: (...args: unknown[]) => void logged.push(args) };
+  for (const error of [
+    new StorageError({ message: "disk path /secret is full" }),
+    new StorageUnavailableError({ message: "redis down" }),
+  ])
+    expect(toErrorResponse(Cause.fail(error), { logger })).toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "Internal Server Error",
+      status: 500,
+    });
+  expect(logged).toHaveLength(2);
+});
+
+it("lets an action fail with a storage error without declaring it", async () => {
+  resetGlobalRegistry();
+  const service = defineService("infra");
+  service.action({
+    name: "put",
+    execute: () =>
+      Effect.fail(new StorageError({ message: "disk path /secret" })),
+  });
+  const instance = track(brick({ services: [service] }));
+  const response = await postJson(instance, "/api/infra/put", {});
+  expect(response.status).toBe(500);
+  expect(await response.json()).toMatchObject({
+    code: "INTERNAL_SERVER_ERROR",
+    message: "Internal Server Error",
+  });
 });

@@ -47,6 +47,7 @@ export { columnValue } from "./crud/codec";
 export {
   type Allowed,
   type ErrorCheck,
+  type InfrastructureError,
   type ErrorClass,
   type ErrorClasses,
   type ErrorEnvelope,

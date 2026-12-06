@@ -1,11 +1,16 @@
 // Compile-time checks for typed errors: `bun run typecheck` fails when the check regresses.
+import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import {
   Conflict,
   Forbidden,
   NotFound,
+  StorageError,
+  StorageUnavailableError,
   defineAction,
+  defineDatabase,
   defineService,
+  runInTransaction,
   type StandardError,
 } from "../src";
 
@@ -142,4 +147,35 @@ orders.webhook({
   input: Schema.Struct({ id: Schema.String }),
   // @ts-expect-error: Unlisted is not declared: add its class to errors: [...]
   execute: () => Effect.fail(new Unlisted({ message: "u" })),
+});
+
+// Brick's own infrastructure errors need no declaring: a query, a transaction, a storage.
+const items = sqliteTable("items", { id: integer("id").primaryKey() });
+const stored = defineService("typed_errors_db", {
+  database: defineDatabase({ tables: { items }, sqlite: ":memory:" }),
+});
+const query = stored.action({
+  name: "query",
+  execute: function* ({ ctx }) {
+    return yield* ctx.db.select().from(items);
+  },
+});
+stored.action({
+  name: "transaction",
+  execute: ({ ctx }) =>
+    runInTransaction(ctx.db, () => ctx.db.insert(items).values({ id: 1 })),
+});
+declare const storage: Effect.Effect<
+  void,
+  StorageError | StorageUnavailableError
+>;
+stored.action({ name: "storage", execute: () => storage });
+// A caller does not see them: they answer as InternalServerError.
+assert<Equal<Effect.Error<ReturnType<typeof query.run>>, StandardError>>();
+// A third-party error is still rejected, tagged or not.
+declare const foreign: Effect.Effect<void, { readonly _tag: "PgError" }>;
+stored.action({
+  name: "foreign",
+  // @ts-expect-error: PgError is not declared: add its class to errors: [...]
+  execute: () => foreign,
 });

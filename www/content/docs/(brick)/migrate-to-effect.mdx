@@ -280,17 +280,12 @@ export const ship = orders.action({
 What the rules are:
 
 - **A declared error is a `Schema.TaggedError` class with an `httpApiStatus`.** The status is the HTTP status. A class without one, or with a status outside 400 to 599, is refused when the action is declared.
-- **`execute` may fail only with the declared errors, the standard ones, or never.** The standard errors are `BadRequest` (400), `Unauthorized` (401), `Forbidden` (403), `NotFound` (404), `Conflict` (409), `RateLimited` (429), `InternalServerError` (500) and `ValidationError` (400). Anything else is a type error that names the fix: `Unlisted is not declared: add its class to errors: [...]`.
-- **A handler whose error channel is `unknown` or `any` is rejected**: `this handler can fail with an untyped error (E is unknown or any): handle it, or use Effect.orDie`. A database query, a storage call and most library calls fail with their own error types, so end them with `Effect.orDie` (a defect becomes a 500 and is logged, as before) or map them to an error you declared:
+- **`execute` may fail only with the declared errors, the standard ones, Brick's own infrastructure errors (below), or never.** The standard errors are `BadRequest` (400), `Unauthorized` (401), `Forbidden` (403), `NotFound` (404), `Conflict` (409), `RateLimited` (429), `InternalServerError` (500) and `ValidationError` (400). Any other tagged error is a type error that names the fix: `Unlisted is not declared: add its class to errors: [...]`.
+- **Brick's own infrastructure errors need no declaring.** A database query (`EffectDrizzleQueryError`, `SqlError` and the other errors of drizzle's Effect drivers), `runInTransaction`, file storage, the rate-limit store and the outbox (`StorageError`, `StorageUnavailableError`) fail as they always did: the call answers 500 with the generic message and the cause is logged. `yield*` a query as it is.
+- **A handler whose error channel is `unknown` or `any` is rejected**, and so is any other tagged error: `this handler can fail with an untyped error (E is unknown or any): handle it, or use Effect.orDie`. A third-party library's calls fail with its own error types, so end them with `Effect.orDie` (a defect becomes a 500 and is logged, as before) or map them to an error you declared:
 
   ```ts
-  const [order] =
-    yield *
-    ctx.db
-      .select()
-      .from(orders)
-      .where(eq(orders.id, input.id))
-      .pipe(Effect.orDie);
+  const charge = yield * stripe.charge(input).pipe(Effect.orDie);
   ```
 
 - **The wire does not change.** The JSON is still `name`, `code`, `message`, `status`, `details` and `errors`. The `code` is the tag in `SCREAMING_SNAKE_CASE` (`AlreadyShipped` is `ALREADY_SHIPPED`), unless the class sets `brickCode: "SHIPPED"` in its annotations. The `details` are the error's `details` field, or else its other fields (`{ orderId }` above).
@@ -310,7 +305,7 @@ Work through the app in this order. Each step has a before and after below.
 4. Replace `defineDatabase` options (`sqlite` or `postgres` instead of `engine` and `filename` or `url`). `syncSchema` and `migrateDatabase` stay, as Effects.
 5. Move each service's `deps` into Effect services, and give `brick({ layer })` the layer that builds them.
 6. Rewrite `context` and `identity` to return Effects. Note that `identity` now sets `ctx.user`.
-7. Rewrite each action: `async` becomes a generator function (or `Effect.gen`), `throw error.X()` becomes `return yield* new X({ message })` (declare an error class of your own for a code that is not standard), `await` of a query becomes `yield*` (ended with `Effect.orDie`), and `ctx.logger.info(...)` becomes `yield* Effect.log(...)`.
+7. Rewrite each action: `async` becomes a generator function (or `Effect.gen`), `throw error.X()` becomes `return yield* new X({ message })` (declare an error class of your own for a code that is not standard), `await` of a query becomes `yield*`, and `ctx.logger.info(...)` becomes `yield* Effect.log(...)`.
 8. Replace `resource(...).use(crud(...))` with `crud(service, { name, table, ... })`. Rewrite record actions and commands with `resource.action` and `resource.command`.
 9. Rewrite listeners, schedules and event emits.
 10. Rewrite webhooks, rate limits, audit and sensitive fields.
@@ -736,7 +731,7 @@ Plugins take no `deps`. A plugin that needs a client defines its own `Context.Se
 
 ### Actions
 
-`execute` returns an Effect, or is a generator function. `async` becomes a generator, `await` becomes `yield*`, and `throw error.X()` becomes `return yield* new X({ message })`: an error is a class (see [Typed errors](#typed-errors)), and `execute` may fail only with the ones the action declares and the standard ones.
+`execute` returns an Effect, or is a generator function. `async` becomes a generator, `await` becomes `yield*`, and `throw error.X()` becomes `return yield* new X({ message })`: an error is a class (see [Typed errors](#typed-errors)), and `execute` may fail only with the ones the action declares, the standard ones and Brick's own infrastructure errors.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -796,8 +791,7 @@ export const shipOrder = ordersService.action({
     const [order] = yield* ctx.db
       .select()
       .from(orders)
-      .where(eq(orders.id, input.id))
-      .pipe(Effect.orDie);
+      .where(eq(orders.id, input.id));
     if (!order) return yield* new NotFound({ message: "No such order" });
     if (order.status === "shipped")
       return yield* new AlreadyShipped({ message: "Already shipped" });
@@ -806,8 +800,7 @@ export const shipOrder = ordersService.action({
     yield* ctx.db
       .update(orders)
       .set({ status: "shipped" })
-      .where(eq(orders.id, order.id))
-      .pipe(Effect.orDie);
+      .where(eq(orders.id, order.id));
     return { trackingId };
   },
 });
