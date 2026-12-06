@@ -70,5 +70,5 @@ export const manifesto = {
     title: "lay the first brick.",
     text: "install, define an action, and run it on Bun.",
   },
-  signature: "Chandra Prakash, maintainer",
+  signature: "Chandraprakash Darji, maintainer",
 };
