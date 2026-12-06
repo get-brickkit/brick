@@ -43,7 +43,7 @@ export interface DashboardAuth {
  * dashboard, set by command line options, and ignores this.
  *
  * Setting it turns on `telemetry`, since the dashboard shows what is traced.
- * While it is on, `ctx.logger` and `console` lines written during a request
+ * While it is on, `Effect.log` and `console` lines written during a request
  * go to the dashboard instead of the console.
  */
 export interface DashboardOptions {

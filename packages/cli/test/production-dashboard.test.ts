@@ -375,9 +375,9 @@ describe("startProductionDashboard", () => {
       name: "echo",
       input: Schema.Struct({ message: Schema.String }),
       output: Schema.Struct({ message: Schema.String }),
-      execute: ({ input, ctx }) =>
-        Effect.sync(() => {
-          ctx.logger.info("echoing", { length: input.message.length });
+      execute: ({ input }) =>
+        Effect.gen(function* () {
+          yield* Effect.log("echoing", { length: input.message.length });
           console.log("also with console", input.message);
           return { message: input.message };
         }),
@@ -397,7 +397,7 @@ describe("startProductionDashboard", () => {
     );
   });
 
-  it("carries what ctx.logger and console write during a request to the dashboard, not the console", async () => {
+  it("carries what Effect.log and console write during a request to the dashboard, not the console", async () => {
     const log = spyOn(console, "log").mockImplementation(() => {});
     const port = await freePort();
     const app = appWith({ port, auth: { token } });

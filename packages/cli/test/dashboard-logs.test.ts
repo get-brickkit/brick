@@ -215,7 +215,7 @@ describe("highlight", () => {
   });
 });
 
-describe("from ctx.logger to the dashboard", () => {
+describe("from Effect.log to the dashboard", () => {
   beforeAll(resetTracing);
   afterAll(resetTracing);
 
@@ -243,10 +243,10 @@ describe("from ctx.logger to the dashboard", () => {
       name: "create",
       method: "POST",
       output: Schema.Struct({ ok: Schema.Boolean }),
-      execute: ({ ctx }) =>
-        Effect.sync(() => {
-          ctx.logger.info("created", { id: 7 });
-          ctx.logger.warn("slow mail");
+      execute: () =>
+        Effect.gen(function* () {
+          yield* Effect.log("created", { id: 7 });
+          yield* Effect.logWarning("slow mail");
           return { ok: true };
         }),
     });

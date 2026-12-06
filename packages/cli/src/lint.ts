@@ -277,7 +277,7 @@ function declaredEvents(check: AppCheck, app: BrickApp, add: Add) {
     for (const file of folder ? sourceFiles(check, folder) : []) {
       const source = readFileSync(file, "utf8");
       for (const match of source.matchAll(
-        /emitEvent\s*\([^,]+,\s*["'`]([^"'`]+)["'`]/g,
+        /emitEvent\s*\(\s*["'`]([^"'`]+)["'`]/g,
       ))
         if (!declared(match[1]!))
           add(

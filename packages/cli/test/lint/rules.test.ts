@@ -324,7 +324,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/b.ts",
-      code: `s.action({ name: "a", method: "GET", execute: async ({ ctx }) => { await ctx.db.insert(x).values({}); await emitEvent(ctx, "a.b", {}); } });\n`,
+      code: `s.action({ name: "a", method: "GET", execute: async ({ ctx }) => { await ctx.db.insert(x).values({}); await emitEvent("a.b", {}); } });\n`,
       errors: 2,
     },
   ],
@@ -355,14 +355,14 @@ const CASES: Record<string, Case[]> = {
   "no-floating-calls": [
     {
       file: "src/a.ts",
-      code: `const billing = useService(b, { from: "orders" });\nconst f = () => Effect.gen(function* () { yield* billing.charge({}); yield* emitEvent(ctx, "a.b", {}); });\n`,
+      code: `const billing = useService(b, { from: "orders" });\nconst f = () => Effect.gen(function* () { yield* billing.charge({}); yield* emitEvent("a.b", {}); });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  billing.charge({});\n  emitEvent(ctx, "a.b", {});\n});\n`,
+      code: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  billing.charge({});\n  emitEvent("a.b", {});\n});\n`,
       errors: 2,
-      output: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  yield* billing.charge({});\n  yield* emitEvent(ctx, "a.b", {});\n});\n`,
+      output: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  yield* billing.charge({});\n  yield* emitEvent("a.b", {});\n});\n`,
     },
     {
       // Outside a generator there is nothing to yield* from, so it is reported without a fix.
@@ -445,19 +445,19 @@ const CASES: Record<string, Case[]> = {
   naming: [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "getUser" });\no.command("ship", {});\nawait emitEvent(ctx, "order.shipped", {});\nlive.emit(\`doc:\${id}\`, "updated", {});\ndefineService("o", { events: { itemAdded: x, sent: y } });\n`,
+      code: `s.action({ name: "getUser" });\no.command("ship", {});\nawait emitEvent("order.shipped", {});\nlive.emit(\`doc:\${id}\`, "updated", {});\ndefineService("o", { events: { itemAdded: x, sent: y } });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.action({ name: "user_get" });\nawait emitEvent(ctx, "ship-order", {});\nlive.emit("everyone", "updated", {});\ndefineService("o", { events: { place: x } });\n`,
+      code: `s.action({ name: "user_get" });\nawait emitEvent("ship-order", {});\nlive.emit("everyone", "updated", {});\ndefineService("o", { events: { place: x } });\n`,
       errors: 4,
     },
   ],
   "no-console": [
     {
       file: "src/a.ts",
-      code: `console.log("boot");\ns.action({ name: "a", execute: ({ ctx }) => ctx.logger.info("x") });\n`,
+      code: `console.log("boot");\ns.action({ name: "a", execute: ({ ctx }) => Effect.log("x") });\n`,
       errors: 0,
     },
     {
@@ -506,7 +506,7 @@ describe("lint file rules", () => {
       }
     });
 
-  it("points no-global-context at deps", () => {
+  it("points no-global-context at Layers", () => {
     const result = lintCases("no-global-context", [
       {
         file: `${S}/orders/context.ts`,
@@ -514,8 +514,8 @@ describe("lint file rules", () => {
         errors: 1,
       },
     ]);
-    expect(result.messages[0]?.message).toContain("ctx.deps");
-    expect(result.messages[0]?.message).toContain("useDeps()");
+    expect(result.messages[0]?.message).toContain("Layer");
+    expect(result.messages[0]?.message).toContain("yield*");
   });
 
   it("maps every define* export of @brickkit/effect, or ignores it on purpose", () => {

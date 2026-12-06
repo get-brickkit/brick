@@ -32,7 +32,7 @@ export interface ProductionDashboardOptions {
  * in the process that serves the app, until the scope closes. It listens on a
  * port of its own, so it stays up when the app's routes do not answer, and its
  * `/_health` tells an uptime monitor whether the app does. From here on
- * `ctx.logger` and `console` lines written during a request go to the
+ * `Effect.log` and `console` lines written during a request go to the
  * dashboard, not the console.
  *
  * With `dashboard.inspector`, which defaults to whether this process

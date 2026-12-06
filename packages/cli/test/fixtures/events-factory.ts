@@ -86,9 +86,9 @@ export function createEventsApp(
     method: "POST",
     input: Schema.Struct({ body: Schema.String }),
     output: Schema.Struct({ id: Schema.Number }),
-    execute: ({ input, ctx }) =>
+    execute: ({ input }) =>
       Effect.gen(function* () {
-        yield* emitEvent(ctx, "note.create", {
+        yield* emitEvent("note.create", {
           id: 1,
           row: { id: 1, body: input.body },
         });

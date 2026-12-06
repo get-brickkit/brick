@@ -123,7 +123,7 @@ export function logTools(sources: McpSources): BuiltInTool[] {
     {
       definition: {
         name: "search_logs",
-        description: `Log lines written with ctx.logger or console during requests, newest first: time, level, message, trace id, endpoint and the span that wrote it. Search by text and level, then open a trace id with get_trace for the whole request. The window is on when the request started (default: the last 24 hours). Text matching ignores case, for any letters. With history it searches the newest ${MAX_SCANNED_REQUESTS} requests of the window, and for text the newest ${MAX_SCANNED_LOG_LINES} lines of them, and says when it left some out.`,
+        description: `Log lines written with Effect.log or console during requests, newest first: time, level, message, trace id, endpoint and the span that wrote it. Search by text and level, then open a trace id with get_trace for the whole request. The window is on when the request started (default: the last 24 hours). Text matching ignores case, for any letters. With history it searches the newest ${MAX_SCANNED_REQUESTS} requests of the window, and for text the newest ${MAX_SCANNED_LOG_LINES} lines of them, and says when it left some out.`,
         inputSchema: {
           type: "object",
           properties: {

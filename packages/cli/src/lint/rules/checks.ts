@@ -138,7 +138,7 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "no-global-context": rule(
-    "No module-level mutable singletons for dependencies (the setOrdersContext pattern); use deps.",
+    "No module-level mutable singletons for dependencies (the setOrdersContext pattern); provide them as a Layer.",
     (context) => {
       if (skip(context)) return {};
       const mutable = new Set<string>();
@@ -165,7 +165,7 @@ export const checkRules: Record<string, Rule> = {
           reported.add(name);
           context.report({
             node,
-            message: `Module-level "${name}" is set from a function, a global context. Pass it in the service's deps (defineService({ deps })) and read ctx.deps, or useDeps() in listeners and workflow steps.`,
+            message: `Module-level "${name}" is set from a function, a global context. Provide it as a Layer (a Context.Service) and read it with yield* in the handler.`,
           });
         },
       };
@@ -615,14 +615,14 @@ export const checkRules: Record<string, Rule> = {
           }
           const kind = isEmit(node);
           if (kind === "emitEvent") {
-            const name = stringValue(node.arguments[1]);
+            const name = stringValue(node.arguments[0]);
             if (
               name !== undefined &&
               (!/^[a-z][a-zA-Z0-9]*\.[a-z][a-zA-Z0-9]*$/.test(name) ||
                 !isPastTense(lastWord(name)))
             )
               context.report({
-                node: node.arguments[1],
+                node: node.arguments[0],
                 message: `Event "${name}" should be service.pastTense, such as orders.shipped.`,
               });
           }
@@ -638,7 +638,7 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "no-console": rule(
-    "Handlers log through the request logger, so lines carry the request and trace ids.",
+    "Handlers log through Effect.log, so lines carry the request and trace ids.",
     (context) => {
       if (skip(context)) return {};
       return {
@@ -648,7 +648,7 @@ export const checkRules: Record<string, Rule> = {
           context.report({
             node,
             message:
-              "Log through ctx.logger, so the line carries the request and trace ids.",
+              "Log through Effect.log, so the line carries the request and trace ids.",
           });
         },
       };

@@ -131,7 +131,7 @@ A tool whose data is not there is left out of the list, not answered with an err
 
 `from` and `to` take an ISO 8601 time, epoch milliseconds, or a time ago such as `"30m"`, `"2h"` or `"7d"`. Without request history (`--history-days 0`), the tools read the last 200 requests in memory, as the Requests tab does for Live.
 
-A trace holds each span's name, when it started and how long it took (in milliseconds from the start of the request), its status and attributes, such as SQL statement text or an outbound call's URL and status, and its events. A log line written with `ctx.logger` or `console` during the request is an event named `log` with a level and a message, and an error comes with its type, message and stack. A trace is cut to about 50 KB: long strings are shortened and the spans, events and attributes beyond a limit are left out. The answer says what was cut. So are a workflow run, an OpenAPI operation and a docs page. `search_logs` finds lines in the stored requests with SQLite's JSON functions, and reads the newest 20,000 requests of its window (and, for a text search, the newest 100,000 lines of them), saying so when it leaves some out. Text matches in any case, for any letters, in history and in memory alike. A run's payload and results are shown as the Workflows tab shows them.
+A trace holds each span's name, when it started and how long it took (in milliseconds from the start of the request), its status and attributes, such as SQL statement text or an outbound call's URL and status, and its events. A log line written with `Effect.log` or `console` during the request is an event named `log` with a level and a message, and an error comes with its type, message and stack. A trace is cut to about 50 KB: long strings are shortened and the spans, events and attributes beyond a limit are left out. The answer says what was cut. So are a workflow run, an OpenAPI operation and a docs page. `search_logs` finds lines in the stored requests with SQLite's JSON functions, and reads the newest 20,000 requests of its window (and, for a text search, the newest 100,000 lines of them), saying so when it leaves some out. Text matches in any case, for any letters, in history and in memory alike. A run's payload and results are shown as the Workflows tab shows them.
 
 There is no live stream. MCP here is plain request and response, so an agent reads what is there when it asks, and asks again to see more.
 
@@ -218,18 +218,18 @@ A page that uses a component nobody provided, or that does not compile, shows wh
 
 ### Logs
 
-Call `ctx.logger.info()`, `.warn()`, `.error()`, or `.debug()` in an action, tool, or endpoint, and the line shows up in the dashboard instead of the terminal:
+Call `yield* Effect.log(...)`, `Effect.logWarning`, `Effect.logError` or `Effect.logDebug` in an action, tool, or endpoint, and the line shows up in the dashboard instead of the terminal:
 
 ```ts
-execute: async ({ input, ctx }) => {
-  ctx.logger.info("creating a user", { email: input.email });
+execute: function* ({ input }) {
+  yield* Effect.log("creating a user", { email: input.email });
   // ...
 },
 ```
 
-In an `@brickkit/effect` app, `ctx` has no `logger`: write with `yield* Effect.log(...)`, `Effect.logWarning`, `Effect.logError`, or `Effect.logDebug` from any callback. A line written in a traced call shows up in the dashboard the same way. See [Log with `Effect.log`](/docs/migrate-to-effect#log-with-effectlog).
+A line written in a traced call carries its request and trace ids. See [Log with `Effect.log`](/docs/migrate-to-effect#log-with-effectlog).
 
-Plain `console.log`, `console.info`, `console.warn`, `console.error`, and `console.debug` calls made while a request runs are captured the same way, so code and libraries that log with `console` need no change. This happens only while a dashboard is on: in `brick dev`, and under `brick start` when the app sets the [`dashboard` option](#monitoring-dashboard). Otherwise nothing is captured or changed, and `ctx.logger` and `console` print as usual.
+Plain `console.log`, `console.info`, `console.warn`, `console.error`, and `console.debug` calls made while a request runs are captured the same way, so code and libraries that log with `console` need no change. This happens only while a dashboard is on: in `brick dev`, and under `brick start` when the app sets the [`dashboard` option](#monitoring-dashboard). Otherwise nothing is captured or changed, and `Effect.log` and `console` print as usual.
 
 The Logs tab lists the lines from this run's requests, newest first, and is built for finding one line quickly:
 
@@ -332,7 +332,7 @@ authorize: async (request) => {
 
 **What it shows, and what it does not.** Requests, spans, errors, logs, and the shape of the service, from the time the process started. Restart, the APIs and Docs tabs, the API proxy, and OpenAPI documents are not served at all, so a signed-in viewer can look but not change or call anything. The Schedules and Workflows tabs are off too, unless you [turn them on](#schedules-and-workflows-in-production), which lets the users that `authorize` returns as `{ user }` make changes. The `/mcp` endpoint for coding agents is off unless you [turn it on](#coding-agents-mcp-in-production); the dashboard's own tools only read. Responses carry `Cache-Control: no-store`, a strict Content-Security-Policy, and `X-Frame-Options: DENY`. Serve it over HTTPS (terminate it at your proxy): a token sent over plain HTTP can be read on the way. There is no limit on failed sign-ins, so use long random tokens.
 
-**Logs go to the dashboard, not the console.** While the dashboard is on, `ctx.logger` and `console.log`, `info`, `warn`, `error`, and `debug` lines written during a request are kept for the dashboard and are not printed, so they stay out of the container's logs. Lines outside a request (startup, shutdown) and crashes still print. See [Logs](#logs).
+**Logs go to the dashboard, not the console.** While the dashboard is on, `Effect.log` and `console.log`, `info`, `warn`, `error`, and `debug` lines written during a request are kept for the dashboard and are not printed, so they stay out of the container's logs. Lines outside a request (startup, shutdown) and crashes still print. See [Logs](#logs).
 
 **Retention.** The dashboard keeps recent requests in memory, so they are gone when the process restarts. Set `historyDays` to keep finished requests on disk, in `.brick/` of the working folder, which then needs a volume that outlives the container.
 
