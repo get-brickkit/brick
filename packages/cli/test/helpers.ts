@@ -2,7 +2,7 @@ import { connect } from "node:net";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { context, propagation, trace } from "@opentelemetry/api";
-import { GLOBAL_SYMBOL } from "@brickkit/core";
+import { GLOBAL_SYMBOL } from "../src/protocol";
 import { captureConsole } from "../src/dev-telemetry";
 
 export const CLI = resolve(import.meta.dir, "../src/bin.ts");

@@ -8,7 +8,6 @@
     "bun",
     "cli",
     "dev-server",
-    "elysia",
     "openapi-generator",
     "typed-client",
     "vite-plugin",
@@ -27,10 +26,6 @@
     ".": {
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
-    },
-    "./compiler": {
-      "import": "./dist/compiler.js",
-      "types": "./dist/compiler.d.ts"
     },
     "./config": {
       "import": "./dist/config.js",
@@ -62,10 +57,6 @@
     },
     "./vite/client": {
       "types": "./vite-client.d.ts"
-    },
-    "./workflows": {
-      "import": "./dist/workflows.js",
-      "types": "./dist/workflows.d.ts"
     }
   },
   "publishConfig": {
@@ -96,10 +87,8 @@
     "@opentelemetry/context-async-hooks": "^3.1.1",
     "@opentelemetry/core": "^3.1.1",
     "@opentelemetry/sdk-trace": "^3.1.1",
-    "@sinclair/typebox": "^0.34.52",
     "drizzle-kit": "^0.31.11",
-    "effect": "^4.1.7",
-    "elysia": "2.0.0-rc.1"
+    "effect": "^4.1.7"
   },
   "devDependencies": {
     "@brickkit/core": "workspace:*",
@@ -111,7 +100,6 @@
     "@types/bun": "^1.4.4",
     "@ui-sdk/core": "0.1.0-beta.20",
     "@ui-sdk/web": "0.1.0-beta.20",
-    "@workflow/builders": "5.1.0",
     "fumadocs-core": "16.19.3",
     "geist": "^1.9.2",
     "lucide": "^1.84.0",
@@ -123,8 +111,7 @@
     "tsdown": "^0.23.7",
     "tw-animate-css": "^1.4.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8",
-    "workflow": "5.5.0"
+    "vite": "^8.3.8"
   },
   "peerDependencies": {
     "@effect/ui": "*",
@@ -136,7 +123,8 @@
     "tailwindcss": "^4.0.0",
     "eslint": ">=9.0.0",
     "oxlint": ">=1.88.0",
-    "@brickkit/core": "^0.16.0"
+    "@brickkit/core": "^0.16.0",
+    "@brickkit/effect": "^0.16.0"
   },
   "peerDependenciesMeta": {
     "@effect/ui": {

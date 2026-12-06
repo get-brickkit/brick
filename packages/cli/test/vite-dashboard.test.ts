@@ -26,23 +26,23 @@ async function eventually<T>(
 }
 
 async function writeApp(root: string, extraOptions = "", folder = "") {
-  const cli = "@brickkit/core";
   await Bun.write(
     join(root, folder, "actions.ts"),
-    `import { defineService, t } from "@brickkit/core";
+    `import { Effect, Schema } from "effect";
+import { defineService } from "@brickkit/effect";
 const service = defineService("dash");
 service.action({
   name: "echo",
-  input: t.Object({ text: t.String() }),
-  output: t.String(),
-  execute: ({ input }) => input.text,
+  input: Schema.Struct({ text: Schema.String }),
+  output: Schema.String,
+  execute: ({ input }) => Effect.succeed(input.text),
 });
 export default service;
 `,
   );
   await Bun.write(
     join(root, folder, "app.ts"),
-    `import { brick } from ${JSON.stringify(cli)};
+    `import { brick } from "@brickkit/effect";
 import service from "./actions";
 export default brick({ services: [service], requestLogging: false, telemetry: true${extraOptions} });
 `,

@@ -1,18 +1,5 @@
-import { brick } from "@brickkit/core";
-import { defineService, t } from "@brickkit/core";
-
-const jsonValue = t.Recursive(
-  (self) =>
-    t.Union([
-      t.Null(),
-      t.Boolean(),
-      t.Number(),
-      t.String(),
-      t.Array(self),
-      t.Record(t.String(), self),
-    ]),
-  { title: "JsonValue" },
-);
+import { Effect, Schema } from "effect";
+import { brick, defineService } from "@brickkit/effect";
 
 export const records = defineService("records");
 records.tool({
@@ -20,27 +7,31 @@ records.tool({
   http: true,
   path: "/:doctype/value",
   method: "POST",
-  input: t.Object({
-    doctype: t.Literal("CRMDeal"),
-    fields: t.Array(t.String()),
+  input: Schema.Struct({
+    doctype: Schema.Literal("CRMDeal"),
+    fields: Schema.Array(Schema.String),
   }),
-  output: t.String(),
+  output: Schema.String,
   errors: { MISSING: { status: 404, message: "Missing record" } },
-  execute: ({ input }) => `${input.doctype}:${input.fields.join(",")}`,
+  execute: ({ input }) =>
+    Effect.succeed(`${input.doctype}:${input.fields.join(",")}`),
 });
 records.tool({
   name: "search",
   http: true,
   method: "POST",
-  input: t.Object({
-    term: t.String(),
-    limit: t.Optional(t.Number()),
-    filters: t.Optional(jsonValue),
+  input: Schema.Struct({
+    term: Schema.String,
+    limit: Schema.optional(Schema.Number),
+    filters: Schema.optional(Schema.Json),
   }),
-  output: t.Array(t.String()),
-  execute: ({ input }) => [input.term],
+  output: Schema.Array(Schema.String),
+  execute: ({ input }) => Effect.succeed([input.term]),
 });
-records.tool({ name: "private_tool", execute: () => "__backend_only__" });
+records.tool({
+  name: "private_tool",
+  execute: () => Effect.succeed("__backend_only__"),
+});
 
 export const users = defineService("users");
 users.tool({
@@ -48,25 +39,32 @@ users.tool({
   http: true,
   path: "/:id",
   method: "GET",
-  input: t.Object({ id: t.String(), details: t.Optional(t.Boolean()) }),
-  output: t.Object({
-    id: t.String(),
-    roles: t.Array(t.Union([t.Literal("admin"), t.Literal("member")])),
+  input: Schema.Struct({
+    id: Schema.String,
+    details: Schema.optional(Schema.Boolean),
   }),
-  execute: ({ input }) => ({ id: input.id, roles: ["member"] }),
+  output: Schema.Struct({
+    id: Schema.String,
+    roles: Schema.Array(Schema.Literals(["admin", "member"])),
+  }),
+  execute: ({ input }) =>
+    Effect.succeed({ id: input.id, roles: ["member" as const] }),
 });
 users.tool({
   name: "update",
   http: true,
   path: "/update",
   method: "PATCH",
-  input: t.Object({ id: t.String(), name: t.String() }),
-  output: t.Boolean(),
-  execute: () => true,
+  input: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  output: Schema.Boolean,
+  execute: () => Effect.succeed(true),
 });
 
 const unselected = defineService("unselected");
-unselected.action({ name: "hidden", execute: () => "__unselected__" });
+unselected.action({
+  name: "hidden",
+  execute: () => Effect.succeed("__unselected__"),
+});
 export default brick({
   services: [records, users],
   prefix: "/v2",

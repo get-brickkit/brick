@@ -13,14 +13,14 @@ import {
 
 // `@brickkit/core`'s entry imports `relations` from drizzle-orm, which a
 // drizzle 1.0 tree does not have, so an Effect app there cannot load core. The
-// CLI loads core only for a core app (src/core.ts).
+// CLI runs Effect apps only and never loads core's root.
 const fixture = join(import.meta.dir, "fixtures/effect-app.ts");
 const preload = join(import.meta.dir, "fixtures/no-core-preload.ts");
 // Bun reads its options from this in every process it starts, `brick dev`'s worker included.
 const withoutCore = { BUN_OPTIONS: `--preload=${preload}` };
 
 describe("the CLI's source", () => {
-  it("imports @brickkit/core only through loadCore, except for types", () => {
+  it("imports only @brickkit/core/client and @brickkit/effect of the framework", () => {
     const sources = (dir: string): string[] =>
       readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
         entry.isDirectory()
@@ -29,12 +29,16 @@ describe("the CLI's source", () => {
             ? [join(dir, entry.name)]
             : [],
       );
-    // The entry `brick build` generates for a core server is text, not an import of the CLI.
-    const generated = 'import { loadCompiledBrickApp } from "@brickkit/core";';
-    const offenders = sources(join(import.meta.dir, "../src")).filter((file) =>
-      /^(?:import|export)\s+(?!type\b)[^;]*?\bfrom\s+"@brickkit\/(?:core|crud)"/ms.test(
-        readFileSync(file, "utf8").replace(generated, ""),
-      ),
+    const specifier = /\b(?:from|import)\s*\(?\s*"(@brickkit\/[^"]+)"/g;
+    const offenders = sources(join(import.meta.dir, "../src")).flatMap((file) =>
+      [...readFileSync(file, "utf8").matchAll(specifier)]
+        .map((match) => match[1]!)
+        .filter(
+          (name) =>
+            /^@brickkit\/(?:core|crud)(?:\/|$)/.test(name) &&
+            name !== "@brickkit/core/client",
+        )
+        .map((name) => `${file}: ${name}`),
     );
     expect(offenders).toEqual([]);
   });

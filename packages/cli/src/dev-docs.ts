@@ -10,7 +10,7 @@ import {
   resolve,
   sep,
 } from "node:path";
-import type { DocumentationOptions } from "@brickkit/core";
+import type { DocumentationOptions } from "@brickkit/effect";
 import { bundleComponents } from "./dashboard-extension";
 import {
   decode,

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { runCli, tempProject } from "./helpers";
 
 const entry = join(import.meta.dir, "fixtures/client-app.ts");
+const infoEntry = join(import.meta.dir, "fixtures/info-app.ts");
 
 const run = (cwd: string, ...args: string[]) => runCli(args, { cwd });
 
@@ -15,7 +16,7 @@ it("gen openapi loads app entry and generates OpenAPI spec", async () => {
     expect(result.stderr).toBe("");
     const spec = JSON.parse(result.stdout);
     expect(spec.openapi).toBe("3.1.0");
-    expect(spec.info.title).toBe("Brick-TS API Mesh");
+    expect(spec.info.title).toBe("Brick API");
     expect(spec.paths["/v2/records/search"]).toBeDefined();
     expect(spec.paths["/v2/users/{id}"]).toBeDefined();
   } finally {
@@ -24,12 +25,16 @@ it("gen openapi loads app entry and generates OpenAPI spec", async () => {
 });
 
 it("gen openapi writes the document the app serves at /openapi.json", async () => {
-  const app = join(import.meta.dir, "fixtures/compiler-app.ts");
-  const result = await run(import.meta.dir, "gen", "openapi", app);
+  const result = await run(import.meta.dir, "gen", "openapi", infoEntry);
   expect(result.code).toBe(0);
   const spec = JSON.parse(result.stdout);
   expect(spec.info).toMatchObject({ title: "Compiled app", version: "3.2.1" });
   expect(spec.paths["/raw"]).toBeDefined();
+  const app = (await import(infoEntry)).default;
+  const served = await (
+    await app.handle(new Request("http://localhost/openapi.json"))
+  ).json();
+  expect(spec).toEqual(served);
 });
 
 it("gen openapi writes to --output file", async () => {
@@ -78,9 +83,9 @@ it("info fails on an entry that does not exist", async () => {
   }
 });
 
-it("pages info exports effective routes matching the live server", async () => {
-  const cwd = resolve(import.meta.dir, "../../../examples/pages");
-  const result = await run(cwd, "info", "src/api/app.ts");
+it("info exports effective routes matching the live server", async () => {
+  const cwd = resolve(import.meta.dir, "..");
+  const result = await run(cwd, "info", infoEntry);
   expect(result.code).toBe(0);
   expect(result.stderr).toBe("");
   const architecture = JSON.parse(result.stdout);
@@ -89,35 +94,34 @@ it("pages info exports effective routes matching the live server", async () => {
   );
   expect(pages.options.database).toBeUndefined();
   expect(pages.databaseConfig).toMatchObject({
-    name: "pages",
-    engine: "postgres",
+    engine: "sqlite",
+    tables: ["pages"],
   });
   expect(
     pages.actions.find((action: any) => action.name === "get_public_page"),
-  ).toMatchObject({ method: "GET", path: "/api/pages/public/:slug" });
+  ).toMatchObject({ method: "GET", path: "/v1/pages/public/:slug" });
   expect(
     pages.actions.find((action: any) => action.name === "page.update"),
-  ).toMatchObject({ method: "PATCH", path: "/api/pages/page/:id" });
+  ).toMatchObject({ method: "PATCH", path: "/v1/pages/page/:id" });
 
-  // Use a separate process so the pages app's registry/secrets do not leak into other tests.
+  // Use a separate process so the app's registry and secrets do not leak into other tests.
   const child = Bun.spawn(
     [
       process.execPath,
       "-e",
       `
-    import app from "./src/api/app.ts";
-    import { brick, getGlobalRegistry } from "@brickkit/core";
-    const registry = getGlobalRegistry();
-    const original = registry.exportArchitecture(app.definition);
+    import app from ${JSON.stringify(infoEntry)};
+    import { brick } from "@brickkit/effect";
     const prefixed = brick({ services: [...app.definition.services], prefix: "/v9", requestLogging: false });
-    app.listen({ port: 0 });
-    prefixed.listen({ port: 0 });
+    const original = app.architecture();
+    const { port } = app.listen(0);
+    const { port: prefixedPort } = prefixed.listen(0);
     try {
-      const live = await fetch(app.server.url + "_brick/services").then(r => r.json());
-      const prefixedLive = await fetch(prefixed.server.url + "_brick/services").then(r => r.json());
-      console.log(JSON.stringify({ original, live, prefixedLive, current: registry.exportArchitecture(prefixed.definition),
-        routes: app.routes.map(({ method, path }) => ({ method, path })),
-        prefixedRoutes: prefixed.routes.map(({ method, path }) => ({ method, path })) }));
+      const live = await fetch("http://localhost:" + port + "/_brick/services").then(r => r.json());
+      const prefixedLive = await fetch("http://localhost:" + prefixedPort + "/_brick/services").then(r => r.json());
+      console.log(JSON.stringify({ original, live, prefixedLive, current: prefixed.architecture(),
+        routes: app.definition.routes.map(({ method, path }) => ({ method, path })),
+        prefixedRoutes: prefixed.definition.routes.map(({ method, path }) => ({ method, path })) }));
     } finally {
       await app.stop();
       await prefixed.stop();
@@ -131,8 +135,8 @@ it("pages info exports effective routes matching the live server", async () => {
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ]);
-  expect(code).toBe(0);
   expect(stderr).toBe("");
+  expect(code).toBe(0);
   const live = JSON.parse(stdout.trim().split("\n").at(-1)!);
   expect(live.original).toEqual(architecture);
   expect(live.live).toEqual(architecture);

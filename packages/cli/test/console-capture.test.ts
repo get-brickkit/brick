@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { trace } from "@opentelemetry/api";
-import { GLOBAL_SYMBOL } from "@brickkit/core";
+import { Effect } from "effect";
+import { brick, defineService } from "@brickkit/effect";
+import { GLOBAL_SYMBOL } from "../src/protocol";
 import { captureConsole, installTracing } from "../src/dev-telemetry";
 import type { SpanEndRecord, TelemetryRecord } from "../src/dashboard-protocol";
 import { resetTracing, waitFor } from "./helpers";
@@ -10,15 +11,27 @@ const CAPTURE = Symbol.for(GLOBAL_SYMBOL.logsCapture);
 beforeEach(resetTracing);
 afterEach(resetTracing);
 
-/** The log events of the spans a run of `work` produced. */
+/** The log events of the spans a request that runs `work` produced. */
 async function logsFrom(work: () => void) {
   const records: TelemetryRecord[] = [];
   installTracing((batch) => records.push(...batch));
-  trace.getTracer("test").startActiveSpan("work", (span) => {
-    work();
-    span.end();
+  const service = defineService("capture");
+  service.action({
+    name: "work",
+    method: "GET",
+    execute: () => Effect.sync(work),
   });
-  await waitFor(() => records.some((record) => record.phase === "end"));
+  const app = brick({
+    services: [service],
+    telemetry: true,
+    requestLogging: false,
+  });
+  try {
+    await app.fetch(new Request("http://localhost/api/capture/work"));
+    await waitFor(() => records.some((record) => record.phase === "end"));
+  } finally {
+    await app.stop();
+  }
   return records
     .filter((record): record is SpanEndRecord => record.phase === "end")
     .flatMap((record) => record.events)

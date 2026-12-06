@@ -5,8 +5,8 @@ import {
   defineService,
   resetGlobalRegistry,
   signDashboardIdentity,
-  t,
-} from "@brickkit/core";
+} from "@brickkit/effect";
+import { Effect, Schema } from "effect";
 import { DASHBOARD_TOOL_NAMES } from "../src/dashboard-mcp";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
@@ -28,8 +28,8 @@ const support = definePlugin({
       description: "Read the support note on an order",
       dashboard: true,
       annotations: { readOnlyHint: true },
-      input: t.Object({ orderId: t.String() }),
-      execute: ({ input }) => `note for ${input.orderId}`,
+      input: Schema.Struct({ orderId: Schema.String }),
+      execute: ({ input }) => Effect.succeed(`note for ${input.orderId}`),
     });
   },
 });
@@ -41,43 +41,48 @@ function appWithTools() {
     description: "Look an order up by id.",
     dashboard: true,
     annotations: { readOnlyHint: true },
-    input: t.Object({ id: t.String() }),
-    output: t.Object({ id: t.String(), totalCents: t.Number() }),
-    execute: ({ input }) => ({ id: input.id, totalCents: 1200 }),
+    input: Schema.Struct({ id: Schema.String }),
+    output: Schema.Struct({ id: Schema.String, totalCents: Schema.Number }),
+    execute: ({ input }) => Effect.succeed({ id: input.id, totalCents: 1200 }),
   });
   service.tool({
     name: "create_refund",
     description: "Refund an order.",
     dashboard: true,
-    input: t.Object({ orderId: t.String() }),
-    output: t.Object({ refunded: t.String() }),
-    execute: ({ input, ctx }) => {
-      refunds.push({ orderId: input.orderId, by: ctx.dashboard?.user?.id });
-      return { refunded: input.orderId };
-    },
+    input: Schema.Struct({ orderId: Schema.String }),
+    output: Schema.Struct({ refunded: Schema.String }),
+    execute: ({ input, ctx }) =>
+      Effect.sync(() => {
+        refunds.push({ orderId: input.orderId, by: ctx.dashboard?.user?.id });
+        return { refunded: input.orderId };
+      }),
   });
   service.tool({
     name: "close_account",
     description: "Close an account.",
     dashboard: true,
     annotations: { destructiveHint: false },
-    input: t.Object({ id: t.String() }),
-    execute: () => "closed",
+    input: Schema.Struct({ id: Schema.String }),
+    execute: () => Effect.succeed("closed"),
   });
   service.tool({
     name: "admin_refund",
     description: "Refund an order, for admins only.",
     dashboard: true,
-    input: t.Object({ orderId: t.String() }),
-    authorize: ({ ctx }) => ctx.dashboard?.user?.id === "admin",
-    execute: () => "refunded",
+    input: Schema.Struct({ orderId: Schema.String }),
+    authorize: ({ ctx }) => Effect.succeed(ctx.dashboard?.user?.id === "admin"),
+    execute: () => Effect.succeed("refunded"),
   });
   service.tool({
     name: "not_for_the_dashboard",
-    input: t.Object({}),
-    execute: () => "x",
+    input: Schema.Struct({}),
+    execute: () => Effect.succeed("x"),
   });
-  service.action({ name: "ping", dashboard: true, execute: () => "pong" });
+  service.action({
+    name: "ping",
+    dashboard: true,
+    execute: () => Effect.succeed("pong"),
+  });
   service.use(support());
   return brick({ services: [service], requestLogging: false });
 }

@@ -1,19 +1,27 @@
 import { beforeEach, expect, it } from "bun:test";
 import {
+  sqliteTable,
+  text,
+} from "../../effect/node_modules/drizzle-orm/sqlite-core";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sql } from "../../effect/node_modules/drizzle-orm";
+import { Effect, Schema } from "effect";
+import {
   defineService,
   defineDatabase,
   defineResourcePlugin,
-  sqliteTable,
-  text,
   defineServicePlugin,
   resetGlobalRegistry,
-  t,
-  compileBrickApplication,
   brick,
-} from "@brickkit/core";
+} from "@brickkit/effect";
 import { generateClientContract } from "../src/client-contract";
 
 beforeEach(resetGlobalRegistry);
+
+const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
+  Effect.runPromise(effect as Effect.Effect<A, E>);
 
 it("serves configured plugin routes and keeps hidden actions local", async () => {
   const service = defineService("discussion");
@@ -29,25 +37,27 @@ it("serves configured plugin routes and keeps hidden actions local", async () =>
           name: "list",
           method: "GET",
           path: "/comments",
-          output: t.Array(t.String()),
-          execute: () => ["local comment"],
+          output: Schema.Array(Schema.String),
+          execute: () => Effect.succeed(["local comment"]),
         });
         const count = routes.action({
           name: "count",
           method: "GET",
           path: "/comments/count",
-          input: t.Object({ minimum: t.Number() }),
-          output: t.Object({ count: t.Number() }),
-          execute: ({ input }) => ({ count: input.minimum + 1 }),
+          input: Schema.Struct({ minimum: Schema.NumberFromString }),
+          output: Schema.Struct({ count: Schema.Number }),
+          execute: ({ input }) => Effect.succeed({ count: input.minimum + 1 }),
         });
         routes.endpoint({
           name: "html",
           method: "GET",
           path: "/comments/html",
           handler: () =>
-            new Response("<p>Comments</p>", {
-              headers: { "content-type": "text/html" },
-            }),
+            Effect.succeed(
+              new Response("<p>Comments</p>", {
+                headers: { "content-type": "text/html" },
+              }),
+            ),
         });
         return { comments: { list, count } };
       },
@@ -58,7 +68,7 @@ it("serves configured plugin routes and keeps hidden actions local", async () =>
     prefix: "/v2",
     requestLogging: false,
   });
-  expect(await api.comments.list({})).toEqual(["local comment"]);
+  expect(await run(api.comments.list.run({}))).toEqual(["local comment"]);
   const count = await app.handle(
     new Request("http://localhost/v2/comments/count?minimum=2"),
   );
@@ -77,13 +87,6 @@ it("serves configured plugin routes and keeps hidden actions local", async () =>
     expect(
       (await app.handle(new Request(`http://localhost${path}`))).status,
     ).toBe(404);
-  const compilation = compileBrickApplication({
-    services: [service],
-    prefix: "/v2",
-  });
-  expect(compilation.ir.routes.map((route) => route.path)).toEqual([
-    "/v2/comments/count",
-  ]);
   const spec = await (
     await app.handle(new Request("http://localhost/openapi.json"))
   ).json();
@@ -110,23 +113,24 @@ it("disabling every plugin route also disables raw endpoints", async () => {
           name: "value",
           method: "GET",
           path: "/value",
-          execute: () => 42,
+          execute: () => Effect.succeed(42),
         });
         routes.endpoint({
           name: "html",
           method: "GET",
           path: "/html",
-          handler: () => "private",
+          handler: () => Effect.succeed("private"),
         });
         return { value };
       },
     }),
   );
   const app = brick({ services: [service], requestLogging: false });
-  expect(await api.value({})).toBe(42);
-  expect(compileBrickApplication({ services: [service] }).ir.routes).toEqual(
-    [],
-  );
+  expect(await run(api.value.run({}))).toBe(42);
+  const spec = await (
+    await app.handle(new Request("http://localhost/openapi.json"))
+  ).json();
+  expect(Object.keys(spec.paths)).toEqual([]);
   expect(app.listEndpoints()).toEqual([]);
   expect(generateClientContract(app)).not.toContain('"value"');
 });
@@ -137,7 +141,7 @@ it("rejects plugin routes that collide with ordinary actions or endpoints", () =
     name: "ordinary",
     method: "GET",
     path: "/comments/:id",
-    execute: () => 1,
+    execute: () => Effect.succeed(1),
   });
   service.use(
     defineServicePlugin({
@@ -148,8 +152,8 @@ it("rejects plugin routes that collide with ordinary actions or endpoints", () =
             name: "count",
             method: "GET",
             path: "/comments/:commentId",
-            input: t.Object({ commentId: t.String() }),
-            execute: () => 2,
+            input: Schema.Struct({ commentId: Schema.String }),
+            execute: () => Effect.succeed(2),
           }),
         };
       },
@@ -163,7 +167,11 @@ it("rejects plugin routes that collide with ordinary actions or endpoints", () =
 it("puts independently configured resource plugins in their browser namespaces", async () => {
   const pages = sqliteTable("plugin_pages", { id: text("id").primaryKey() });
   const posts = sqliteTable("plugin_posts", { id: text("id").primaryKey() });
-  const database = defineDatabase({ tables: { pages, posts } });
+  const dir = mkdtempSync(join(tmpdir(), "brick-plugins-"));
+  const database = defineDatabase({
+    tables: { pages, posts },
+    sqlite: join(dir, "app.db"),
+  });
   const service = defineService("content", { database });
   const comments = (count: number) =>
     defineResourcePlugin({
@@ -175,8 +183,8 @@ it("puts independently configured resource plugins in their browser namespaces",
               name: "count",
               method: "GET",
               path: "/comments/count",
-              output: t.Object({ count: t.Number() }),
-              execute: () => ({ count }),
+              output: Schema.Struct({ count: Schema.Number }),
+              execute: () => Effect.succeed({ count }),
             }),
           },
         };
@@ -206,9 +214,17 @@ it("puts independently configured resource plugins in their browser namespaces",
     "/api/content/post/comments/count",
   );
   expect(module.contract.content.comments).toBeUndefined();
-  expect(
-    database.getDb().all("SELECT name FROM sqlite_master WHERE type = 'table'"),
-  ).toEqual([]);
+  const tables = await run(
+    Effect.gen(function* () {
+      const db: any = yield* database.Database;
+      return yield* db.all(
+        sql`SELECT name FROM sqlite_master WHERE type = 'table'`,
+      );
+    }).pipe(Effect.provide(database.layer)),
+  );
+  expect(tables).toEqual([]);
+  await app.stop();
+  rmSync(dir, { recursive: true, force: true });
 });
 
 it("rejects raw plugin endpoint collisions during startup and later registration", () => {
@@ -221,7 +237,7 @@ it("rejects raw plugin endpoint collisions during startup and later registration
           name: "html",
           method: "GET",
           path: "/comments",
-          handler: () => "plugin",
+          handler: () => Effect.succeed("plugin"),
         });
         return {};
       },
@@ -234,7 +250,7 @@ it("rejects raw plugin endpoint collisions during startup and later registration
         {
           method: "GET",
           path: "/api/discussion/comments",
-          handler: () => "ordinary",
+          handler: () => Effect.succeed("ordinary"),
         },
       ],
     }),
@@ -244,7 +260,7 @@ it("rejects raw plugin endpoint collisions during startup and later registration
     app.endpoint({
       method: "GET",
       path: "/api/discussion/comments",
-      handler: () => "ordinary",
+      handler: () => Effect.succeed("ordinary"),
     }),
   ).toThrow("duplicate plugin route");
 });

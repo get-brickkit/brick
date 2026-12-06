@@ -1,39 +1,53 @@
 import { beforeEach, expect, it } from "bun:test";
 import {
+  brick,
+  crud,
   defineDatabase,
   defineService,
-  syncSchema,
+  resetGlobalRegistry,
+} from "@brickkit/effect";
+import { createBrickClient } from "@brickkit/core/client";
+import { Effect, Layer } from "effect";
+// The Effect package builds its tables with drizzle 1.0.
+import { sql } from "../../effect/node_modules/drizzle-orm";
+import {
   sqliteTable,
   text,
-  resetGlobalRegistry,
-  brick,
-} from "@brickkit/core";
-import { crud } from "@brickkit/crud";
-import { createBrickClient } from "@brickkit/core/client";
+} from "../../effect/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
+
 beforeEach(resetGlobalRegistry);
+
 it("uses generated metadata for CRUD routes, namespaced calls and disabled exposure", async () => {
   const table = sqliteTable("client_notes", {
     id: text("id").primaryKey(),
     title: text("title").notNull(),
   });
-  const database = defineDatabase({ tables: [table] }),
-    db = database.getDb();
-  syncSchema(database.tables, db);
+  const database = defineDatabase({ tables: { table }, sqlite: ":memory:" });
   const service = defineService("notes", { database });
-  const note = service.resource({ name: "note", table }).use(
-    crud({
-      access: "public",
-      fields: {
-        id: { read: true, create: true },
-        title: { read: true, create: true, update: true },
-      },
-      routes: { count: false, list: { path: "/search" } },
-    }),
-  );
+  const note = crud(service, {
+    name: "note",
+    table,
+    access: "public",
+    fields: {
+      id: { read: true, create: true },
+      title: { read: true, create: true, update: true },
+    },
+    routes: { count: false, list: { path: "/search" } },
+  });
+  const migrate = Layer.effectDiscard(
+    Effect.flatMap(database.Database, (db) =>
+      db.run(
+        sql.raw(
+          "create table client_notes (id text primary key, title text not null)",
+        ),
+      ),
+    ),
+  ).pipe(Layer.provide(database.layer));
   const app = brick({
     services: [service],
     prefix: "/v2",
+    layer: migrate,
     requestLogging: false,
   });
   const source = generateClientContract(app);
@@ -61,11 +75,12 @@ it("uses generated metadata for CRUD routes, namespaced calls and disabled expos
     expect(
       await api.notes.note.update({ id: "one", data: { title: "Edited" } }),
     ).toEqual({ id: "one", title: "Edited" });
-    expect(await note.count.run({})).toEqual({ count: 1 });
+    // The action is still there for code, and has no route.
+    expect(await app.runPromise(note.count.run({}))).toEqual({ count: 1 });
     expect(await api.notes.note.delete({ id: "one" })).toEqual({
       success: true,
     });
   } finally {
-    db.$client.close();
+    await app.stop();
   }
 });

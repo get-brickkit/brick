@@ -1,12 +1,12 @@
 /*
  * What the Schedules view works with: the schedule list as a Schema (the
- * server's `ScheduleState` of @brickkit/core, decoded where it arrives) and the
+ * server's `ScheduleState` of @brickkit/effect, decoded where it arrives) and the
  * pure text the view shows. Fetching is `queries/Schedules.ts`; running one is
  * the view's own Command.
  */
 import { Query } from "@effect/ui";
 import { Schema } from "effect";
-import type { ScheduleState as CoreScheduleState } from "@brickkit/core";
+import type { ScheduleState as AppScheduleState } from "@brickkit/effect";
 
 export const ScheduleRunRecord = Schema.Struct({
   slot: Schema.String,
@@ -43,9 +43,9 @@ type Mutable<T> =
       ? { -readonly [K in keyof T]: Mutable<T[K]> }
       : T;
 type Agree<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
-export const scheduleStateMatchesCore: Agree<
+export const scheduleStateMatchesApp: Agree<
   Mutable<ScheduleState>,
-  CoreScheduleState
+  AppScheduleState
 > = true;
 
 /** The tag every schedule query carries; running one invalidates it. */

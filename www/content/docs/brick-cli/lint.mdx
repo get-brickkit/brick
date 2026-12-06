@@ -15,11 +15,10 @@ Rules come in two kinds:
 - **File rules** need one file. They run in the editor through ESLint or oxlint, and in `brick lint`.
 - **App rules** need the whole app: which service owns which table, whether every emitted event is declared, whether a test exists. Only `brick lint` runs them. It loads the app the same way `brick gen client` does and checks the real service graph, instead of guessing from imports.
 
-For an `@brickkit/effect` app the file rules run as for any, and the app rules `single-app-entry`, `test-colocated`, `no-cross-service-tables` and `declared-events` too. They read an Effect service as a core one: `no-cross-service-tables` knows the tables of each service's `database` and of its resources, and `declared-events` checks the names an action lists in `emits`, and the string names in `emitEvent(ctx, "name", ...)` calls, against the service's `events` catalog (a service without one allows any name). An event passed as a reference (`emitEvent(ctx, service.events.shipped, ...)`) cannot be undeclared, so it is not scanned.
+The app rules `single-app-entry`, `test-colocated`, `no-cross-service-tables` and `declared-events` read the `@brickkit/effect` app: `no-cross-service-tables` knows the tables of each service's `database` and of its resources, and `declared-events` checks the names an action lists in `emits`, and the string names in `emitEvent(ctx, "name", ...)` calls, against the service's `events` catalog (a service without one allows any name). An event passed as a reference (`emitEvent(ctx, service.events.shipped, ...)`) cannot be undeclared, so it is not scanned.
 
-Three file rules follow the Effect API instead of core's. A rule knows code as Effect's by the package the file imports the name from (`emitEvent`, `useService`), else by the file's own imports of `@brickkit/effect` or `@brickkit/core`, else by whether the project's `package.json` depends on `@brickkit/effect`:
+Two file rules follow the Effect API:
 
-- `emit-in-transaction` leaves Effect's `emitEvent` alone: it joins the open transaction by itself and is delivered after the outermost commit. `live.emit` is still checked, since without `{ after: tx }` it sends before the commit.
 - `no-floating-calls` reports an `emitEvent` or service call that is never `yield*`ed, since the Effect never runs. Its fix adds `yield*` inside a generator.
 - `explicit-access` does not ask a plain action for `access`: an Effect action has no such option, and one without `authorize` is public. Record actions and commands still need `access`.
 
@@ -33,7 +32,7 @@ brick lint [entry] [--config <path>]
 
 ```text
 src/services/billing/actions/charge.action.ts:3:1  error  Service "billing" imports orders.table.ts from orders/; call that service's actions or listen to its events instead.  brick/no-cross-service-tables
-src/services/billing/actions/charge.action.ts:6:9  error  Set access on this action: authorize, or access: "public" when anyone may call it.  brick/explicit-access
+src/services/billing/actions/charge.action.ts:6:9  error  This Effect never runs: yield* it, or return it.  brick/no-floating-calls
 
 ✖ 2 problems (2 errors, 0 warnings)
 ```
@@ -65,17 +64,16 @@ export default defineConfig({
 
 ### Layout
 
-| Rule                  | Enforces                                                                                                                                                                                                       | Preset      | Kind |
-| :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
-| `one-action-per-file` | A `*.action.ts` file defines exactly one action, and actions are defined nowhere else.                                                                                                                         | layout      | file |
-| `file-suffixes`       | Each kind of definition goes in a file with its suffix: `.service`, `.action`, `.command`, `.tool`, `.webhook`, `.socket`, `.listener`, `.schedule`, `.resource`, `.table`.                                    | layout      | file |
-| `kind-folders`        | Files sit in their kind's folder: `actions/`, `tools/`, `sockets/`, `listeners/`, `workflows/`, `tables/` at service level; the resource and its table, `actions/` and `commands/` inside `resources/<name>/`. | layout      | file |
-| `resource-folder`     | Each `.resource.ts` is alone in `resources/<name>/`, named after the resource. Resource actions and commands attach to their folder's resource; commands exist only in a resource folder.                      | layout      | file |
-| `file-name-matches`   | The file name is the kebab-case of the definition's name, without its owner: `get-summary.action.ts` defines `getSummary`.                                                                                     | layout      | file |
-| `service-folder`      | One `defineService` per `*.service.ts`, inside `services/<name>/`, named after the service.                                                                                                                    | layout      | file |
-| `colocate-in-service` | Everything under `services/<name>/` attaches to that service or one of its resources.                                                                                                                          | layout      | file |
-| `single-app-entry`    | Exactly one `brick()` call, in the configured entry file.                                                                                                                                                      | layout      | app  |
-| `workflow-directive`  | `*.workflow.ts` files use `"use workflow"`, step files `"use step"`, and the directives appear nowhere else. Fix: inserts the directive.                                                                       | recommended | file |
+| Rule                  | Enforces                                                                                                                                                                                                       | Preset | Kind |
+| :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----- | :--- |
+| `one-action-per-file` | A `*.action.ts` file defines exactly one action, and actions are defined nowhere else.                                                                                                                         | layout | file |
+| `file-suffixes`       | Each kind of definition goes in a file with its suffix: `.service`, `.action`, `.command`, `.tool`, `.webhook`, `.socket`, `.listener`, `.schedule`, `.resource`, `.table`.                                    | layout | file |
+| `kind-folders`        | Files sit in their kind's folder: `actions/`, `tools/`, `sockets/`, `listeners/`, `workflows/`, `tables/` at service level; the resource and its table, `actions/` and `commands/` inside `resources/<name>/`. | layout | file |
+| `resource-folder`     | Each `.resource.ts` is alone in `resources/<name>/`, named after the resource. Resource actions and commands attach to their folder's resource; commands exist only in a resource folder.                      | layout | file |
+| `file-name-matches`   | The file name is the kebab-case of the definition's name, without its owner: `get-summary.action.ts` defines `getSummary`.                                                                                     | layout | file |
+| `service-folder`      | One `defineService` per `*.service.ts`, inside `services/<name>/`, named after the service.                                                                                                                    | layout | file |
+| `colocate-in-service` | Everything under `services/<name>/` attaches to that service or one of its resources.                                                                                                                          | layout | file |
+| `single-app-entry`    | Exactly one `brick()` call, in the configured entry file.                                                                                                                                                      | layout | app  |
 
 ### Boundaries
 
@@ -89,30 +87,26 @@ export default defineConfig({
 
 ### Correctness
 
-| Rule                     | Enforces                                                                                                                                   | Preset      | Kind |
-| :----------------------- | :----------------------------------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
-| `action-schemas`         | Every action, command and tool declares `input` and `output`.                                                                              | recommended | file |
-| `declared-errors`        | Every `error.X()` names an entry in that action's `errors` or a built-in error.                                                            | recommended | file |
-| `return-error`           | Error helpers are returned (`return error.NOT_FOUND()`). Fix: adds `return`.                                                               | recommended | file |
-| `path-params-in-input`   | Each `:param` in `path` is a field of `input`.                                                                                             | recommended | file |
-| `get-is-read-only`       | GET actions don't insert, update, delete or emit.                                                                                          | recommended | file |
-| `emit-in-transaction`    | `emitEvent` or `live.emit` inside a transaction callback passes `{ tx }` or `{ after: tx }`; Effect's `emitEvent` is exempt. Fix: adds it. | recommended | file |
-| `declared-events`        | Emitted event names exist in the service's event catalog.                                                                                  | recommended | app  |
-| `deterministic-workflow` | No `Date.now`, `new Date()`, `Math.random`, `fetch` or database access in a workflow function outside steps.                               | recommended | file |
-| `idempotent-listener`    | Listener writes use `deliveryId` or `onConflictDoNothing`, since delivery is at least once. Warning.                                       | recommended | file |
-| `socket-schemas`         | Socket schemas have no format or transforms, and event names don't start with `$`.                                                         | recommended | file |
-| `no-unregistered-format` | A TypeBox format is used only when registered with `FormatRegistry` in the file, or listed in the rule's `formats` option.                 | recommended | file |
-| `no-floating-calls`      | Promises from service calls (`useService`) and `emitEvent` are awaited, and their Effects `yield*`ed. Fix: adds `await` or `yield*`.       | recommended | file |
+| Rule                   | Enforces                                                                                                  | Preset      | Kind |
+| :--------------------- | :-------------------------------------------------------------------------------------------------------- | :---------- | :--- |
+| `action-schemas`       | Every action, command and tool declares `input` and `output`.                                             | recommended | file |
+| `declared-errors`      | Every `error.X()` names an entry in that action's `errors` or a built-in error.                           | recommended | file |
+| `return-error`         | Error helpers are returned (`return error.NOT_FOUND()`). Fix: adds `return`.                              | recommended | file |
+| `path-params-in-input` | Each `:param` in `path` is a field of `input`.                                                            | recommended | file |
+| `get-is-read-only`     | GET actions don't insert, update, delete or emit.                                                         | recommended | file |
+| `declared-events`      | Emitted event names exist in the service's event catalog.                                                 | recommended | app  |
+| `idempotent-listener`  | Listener writes use `deliveryId` or `onConflictDoNothing`, since delivery is at least once. Warning.      | recommended | file |
+| `socket-schemas`       | Socket schemas have no format or transforms, and event names don't start with `$`.                        | recommended | file |
+| `no-floating-calls`    | Effects from service calls (`useService`) and `emitEvent` are `yield*`ed or returned. Fix: adds `yield*`. | recommended | file |
 
 ### Security
 
 | Rule                  | Enforces                                                                                                                                                        | Preset      | Kind |
 | :-------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
-| `explicit-access`     | Every action sets `authorize` or `access` (not asked of an Effect action), every record action and command sets `access`, and every `crud()` sets `access`.     | recommended | file |
+| `explicit-access`     | Every record action and command sets `access`, and every `crud()` sets `access`.                                                                                | recommended | file |
 | `public-rate-limit`   | Warns on an action, command or tool anyone may call that has no [`rateLimit`](/docs/rate-limits). A [webhook](/docs/webhooks) is verified, so it is not public. | recommended | file |
 | `socket-authorize`    | Sockets declare `authorize` and `join`.                                                                                                                         | recommended | file |
 | `no-wildcard-origins` | No `"*"` in `allowedOrigins` or `trustedOrigins`.                                                                                                               | recommended | file |
-| `strict-input`        | Input objects set `additionalProperties: false`. Fix: adds it.                                                                                                  | strict      | file |
 
 ### Docs and style
 

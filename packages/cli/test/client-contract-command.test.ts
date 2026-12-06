@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brick as effectBrick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/effect";
 import {
   TEMPORARY_FILE_PREFIX,
   writeAppContract,
@@ -155,7 +155,7 @@ it("types useService from @brickkit/effect only in a file that can import it", a
   // Outside the repo, so no `node_modules` above the files resolves the package.
   const root = await mkdtemp(join(tmpdir(), "brick-contract-"));
   try {
-    const app = effectBrick({
+    const app = brick({
       services: [defineService("probe")],
       requestLogging: false,
     });

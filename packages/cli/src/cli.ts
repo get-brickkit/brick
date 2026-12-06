@@ -24,7 +24,6 @@ import { devServer, prodServer, worker as workerProgram } from "./runner";
 import { buildApplication } from "./build";
 import { writeClientContract } from "./client-contract-file";
 import { loadBrickApp } from "./app-entry";
-import { architectureOf } from "./app-guard";
 import {
   ConfigError,
   DEFAULT_DASHBOARD_PORT,
@@ -419,7 +418,6 @@ const build = Command.make(
       "Usage: brick build <app.ts> [--outdir <directory>]",
     ),
     port: port("port", "Default listening port"),
-    noAot: toggle("no-aot", "Disable ahead-of-time compilation"),
     dashboardExtension: optionalValue(
       "dashboard-extension",
       "file",
@@ -462,23 +460,18 @@ const build = Command.make(
         entry,
         outdir: Option.getOrUndefined(opts.outdir) ?? project.outdir,
         port: Option.getOrUndefined(opts.port),
-        // --no-aot can only switch it off, so otherwise the config decides.
-        aot: opts.noAot ? false : build?.aot,
         dashboard: configDashboard(
           project,
           Option.getOrUndefined(opts.dashboardExtension),
         ),
       }),
     );
-    for (const warning of result.ir.diagnostics)
-      console.warn(`[Brick compiler] ${warning}`);
     console.log(
       `Compiled ${result.ir.services.length} services / ${result.ir.routes.length} routes`,
     );
     console.log(`IR: ${result.outdir}/brick-ir.json`);
     if (result.dashboard)
       console.log(`Dashboard extension: ${result.dashboard}`);
-    if (result.workflows) console.log(`Workflows: ${result.workflows}`);
     console.log(`Run: bun ${result.entry}`);
     // The imported entry may hold timers or sockets open (#109).
     yield* exit(0);
@@ -688,7 +681,7 @@ const info = Command.make(
     const project = yield* projectOf;
     const entry = yield* requireEntry(path, entryArg, project);
     const app = yield* attempt(() => loadProjectApp(entry, project));
-    console.log(JSON.stringify(architectureOf(app), null, 2));
+    console.log(JSON.stringify(app.architecture(), null, 2));
   }),
 ).pipe(
   Command.withDescription("Export architecture JSON schema"),

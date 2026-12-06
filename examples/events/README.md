@@ -73,37 +73,12 @@ curl -s -X POST localhost:4000/api/orders/notification/query -H 'content-type: a
 
 ## Shipping as a workflow
 
-With `REDIS_URL` set, the `shipping` handler is replaced by `fulfilment`, a
-workflow (`src/workflows/fulfil-order.ts`) that the Workflow SDK runs on a Redis
-world. It books the carrier in a step, waits a second with a durable timer, and
-notifies the customer in a second step.
-
-```sh
-docker run -d -p 6379:6379 redis:7
-export WORKFLOW_QUEUE_AUTH_KEY=$(node -e "console.log(crypto.randomBytes(32).toString('base64url'))")
-REDIS_URL=redis://localhost:6379 bun run --cwd examples/events dev
-REDIS_URL=redis://localhost:6379 bun run --cwd examples/events test   # the workflow tests run on both worlds
-```
-
-The world refuses to start without `WORKFLOW_QUEUE_AUTH_KEY` (the tests set
-their own).
-
-`brick dev` and `brick start` build the workflow bundle into
-`.well-known/workflow/v1` before events start. What to look at:
-
-- With `CARRIER_FAILURES=2`, the booking step fails twice and the SDK retries it
-  after 100 ms. The delivery is not retried, and the carrier is booked once.
-- Stop the server with `kill -9` while an order is shipping and start it again.
-  The run resumes and the notification still arrives.
-- Delivering the same event again (reset its outbox row to `pending`) does not
-  start a second run.
-- `test/webhook.test.ts` runs a workflow that waits on `createWebhook`: a request
-  to its URL on the Brick server resumes it. The example lists `@workflow/utils`
-  so the SDK finds the port the server listens on.
-
-- `bunx brick dev src/app.ts` (without `--no-dashboard`) serves the dashboard on
-  9400; its Workflows tab is the SDK's inspector (it comes with the CLI) showing each
-  `fulfilOrder` run and its trace.
+This example is a classic `@brickkit/core` app, and `brick` now runs only apps
+made with `@brickkit/effect`. The Workflow SDK build the CLI used to run for it
+(`brick dev` with `REDIS_URL` set) is gone with the classic runtime, so its
+`fulfilment` workflow and the tests that ran it on a Redis world no longer run
+here. For durable workflows, use the `workflowEngine` of `@brickkit/effect`: see
+[Workflows](https://brickkit.dev/docs/migrate-to-effect#workflows).
 
 SQLite allows one process per database file, so this example delivers events in
 the same process that serves requests. With PostgreSQL, run the API with

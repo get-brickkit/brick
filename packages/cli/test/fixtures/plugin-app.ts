@@ -1,4 +1,4 @@
-import { brick, definePlugin, defineService } from "@brickkit/core";
+import { brick, definePlugin, defineService } from "@brickkit/effect";
 
 // A plugin that ships a dashboard extension, for `brick build`.
 const comments = definePlugin({

@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { Cause, Effect, Exit, FiberSet, Scope } from "effect";
-import { loadCore } from "./core";
 import { dashboardKey, DASHBOARD_KEY_ENV } from "./protocol";
 import { importEntry } from "./app-entry";
 import { isBrickApp } from "./app-guard";
@@ -17,7 +16,6 @@ import { dashboardHost } from "./dashboard-host";
 import { ROUTES } from "./dashboard-protocol";
 import { ownModule } from "./own-module";
 import type { DashboardExtensionOptions } from "./dashboard-extension";
-import { devApplication } from "./dev-application";
 import type { WorkerMessage, WorkerOptions } from "./dev-protocol";
 import {
   attempt,
@@ -28,16 +26,10 @@ import {
 } from "./lifecycle";
 import { writeServiceManifest } from "./manifest";
 import { printBanner, serve, shutdownOnRelease } from "./serve";
-import { buildAppWorkflows } from "./workflows";
 
 export interface DevServerOptions {
   port?: number;
   entry?: string;
-  /**
-   * @deprecated Only used without an `entry`; an exported app sets its own
-   * prefix in `brick({ prefix })`.
-   */
-  prefix?: string;
   /** Generate a browser contract before starting the backend and frontend. */
   clientOutput?: string;
   /** Frontend command, launched once after the first successful generation. */
@@ -76,16 +68,19 @@ export const prodServer = (options: {
       console.log(
         `[Brick-TS] Loading application entry: ${resolve(options.entry)}`,
       );
-      exported = yield* attempt(() =>
-        importEntry(options.entry!, { run: true }),
-      );
+      exported = yield* attempt(() => importEntry(options.entry!));
     }
     const port = yield* Effect.try({
       try: () => resolvePort(options.port),
       catch: (error) => error,
     });
-    const app = isBrickApp(exported) ? exported : loadCore().brick();
-    yield* attempt(() => buildAppWorkflows(app));
+    if (!isBrickApp(exported))
+      return yield* Effect.fail(
+        new ConfigError(
+          "Brick: brick start needs an entry that default-exports a BrickApp.",
+        ),
+      );
+    const app = exported;
     const dashboard = yield* serve(app, { port, dashboard: options.dashboard });
     yield* shutdownOnRelease(app);
     printBanner(app, { label: "Production", port, dashboard });
@@ -112,7 +107,7 @@ export const worker = (options: { entry: string }) =>
     console.log(
       `[Brick-TS] Loading application entry: ${resolve(options.entry)}`,
     );
-    const app = yield* attempt(() => importEntry(options.entry, { run: true }));
+    const app = yield* attempt(() => importEntry(options.entry));
     if (!isBrickApp(app))
       return yield* Effect.fail(
         new ConfigError(
@@ -132,7 +127,6 @@ export const worker = (options: { entry: string }) =>
           "Brick: this app only records events (events.dispatch is false), so a worker would deliver nothing. Enable dispatch for the worker process.",
         ),
       );
-    yield* attempt(() => buildAppWorkflows(app));
     yield* attempt(() => app.start());
     app.events.start();
     yield* shutdownOnRelease(app);
@@ -157,27 +151,28 @@ type Subprocess = ReturnType<typeof Bun.spawn>;
 
 /**
  * What `brick dev` runs: start the application, restart it when its files
- * change, and serve the dashboard beside it. With an `entry`, the app runs in
- * a worker process that restarts on every change to the entry or the files it
- * imports, and reports its requests to the dashboard; without one, a server
- * with the registered services starts in this process.
+ * change, and serve the dashboard beside it. The app runs in a worker process
+ * that restarts on every change to the entry or the files it imports, and
+ * reports its requests to the dashboard.
  *
- * Options: `entry`, `port` (else `PORT`, else 4000), `prefix`, `clientOutput`
+ * Options: `entry`, `port` (else `PORT`, else 4000), `clientOutput`
  * to regenerate the typed client's contract on each start, `frontend` to
  * launch a frontend command once, and `dashboard` (`port` and `historyDays`,
  * or `false`).
  *
- * Yields the application, when started in this process. Fails when `frontend`
- * is given without `clientOutput`, or the dashboard would use the app's port.
+ * Fails when there is no `entry`, `frontend` is given without `clientOutput`,
+ * or the dashboard would use the app's port.
  * Closing the scope stops the worker, the frontend, the watchers and the
  * dashboard.
  */
 export const devServer = (options: DevServerOptions = {}) =>
   Effect.gen(function* () {
     const entry = options.entry;
-    if (!entry && (options.clientOutput || options.frontend))
+    if (!entry)
       return yield* Effect.fail(
-        new ConfigError("Brick: --client and --frontend require an app entry."),
+        new ConfigError(
+          "Brick: brick dev needs an app entry: pass one, or set `entry` in brick.config.ts.",
+        ),
       );
     if (options.frontend && !options.clientOutput)
       return yield* Effect.fail(
@@ -187,7 +182,6 @@ export const devServer = (options: DevServerOptions = {}) =>
       try: () => resolvePort(options.port),
       catch: (error) => error,
     });
-    if (!entry) return yield* devApplication({ port, prefix: options.prefix });
     const resolvedEntry = resolve(entry);
     if (!existsSync(resolvedEntry))
       return yield* Effect.fail(
@@ -213,7 +207,6 @@ export const devServer = (options: DevServerOptions = {}) =>
     const workerOptions: WorkerOptions = {
       entry: resolvedEntry,
       port,
-      prefix: options.prefix,
       clientOutput: options.clientOutput && contract,
       telemetry: Boolean(options.dashboard),
     };

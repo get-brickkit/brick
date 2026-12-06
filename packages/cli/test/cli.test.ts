@@ -59,7 +59,7 @@ describe("brick CLI", () => {
       }
       const buildHelp = await run(root, ["build", "--help"]);
       expect(buildHelp.stdout).toContain("--outdir");
-      expect(buildHelp.stdout).toContain("--no-aot");
+      expect(buildHelp.stdout).not.toContain("--no-aot");
       expect(buildHelp.stdout).toContain("--port");
       const devHelp = await run(root, ["dev", "--help"]);
       expect(devHelp.stdout).toContain("--port");

@@ -1,4 +1,4 @@
-import type { DashboardPeer } from "@brickkit/core";
+import type { DashboardPeer } from "@brickkit/effect";
 import { Cause, Effect, Exit, Scope } from "effect";
 import {
   ConfigError,

@@ -1,11 +1,12 @@
-import { brick, defineService, t } from "@brickkit/core";
+import { Schema } from "effect";
+import { brick, defineService } from "@brickkit/effect";
 
 const service = defineService("socket_fixture");
 service.socket({
   name: "live",
   allowMissingOrigin: true,
-  input: { echo: t.String() },
-  output: { echoed: t.String() },
+  input: { echo: Schema.String },
+  output: { echoed: Schema.String },
   handlers: { echo: ({ input, socket }) => socket.send("echoed", input) },
 });
 export default brick({

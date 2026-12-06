@@ -1,10 +1,31 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { resetGlobalRegistry, type BrickApp } from "@brickkit/core";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "bun:test";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { BrickApp } from "@brickkit/effect";
 import { startWorker } from "../src/runner";
 import { formatSchedules, runSchedulesCommand } from "../src/schedules";
-import { waitFor } from "./helpers";
+import { tempProject, waitFor } from "./helpers";
 
-const entry = new URL("./fixtures/schedules-app.ts", import.meta.url).pathname;
+const entry = new URL("./fixtures/effect-schedules-app.ts", import.meta.url)
+  .pathname;
+// The fixture's own connection and the app's must share the schedule table.
+let root: string;
+beforeAll(async () => {
+  root = await tempProject("schedules");
+  process.env.EFFECT_SCHEDULES_DB = join(root, "schedules.db");
+});
+afterAll(async () => {
+  delete process.env.EFFECT_SCHEDULES_DB;
+  await rm(root, { recursive: true, force: true });
+});
 const apps: BrickApp[] = [];
 const signals = ["SIGINT", "SIGTERM"] as const;
 let before = signals.map((signal) => process.listeners(signal));
@@ -25,8 +46,7 @@ afterEach(async () => {
 
 describe("schedules in the CLI", () => {
   it("brick worker runs the schedules, and brick schedules lists and triggers them", async () => {
-    resetGlobalRegistry();
-    const app = (await startWorker({ entry })) as BrickApp;
+    const app = await startWorker({ entry });
     apps.push(app);
     const { ran } = await import(entry);
     await waitFor(() => ran.includes("warm-cache"));

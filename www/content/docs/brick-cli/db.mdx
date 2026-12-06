@@ -19,11 +19,11 @@ brick db push     [entry] [--force] [--config <path>]
 
 With a [`brick.config.ts`](/docs/brick-cli/config), the entry comes from the config file and the migrations folder defaults to `drizzle/` beside it. Each database writes to its own subfolder, named after `defineDatabase({ name })` or else the one service that uses it, such as `drizzle/pages/`. A handle that several services share needs a `name`.
 
-## Effect apps
+## Connections
 
-`brick db generate`, `migrate` and `push` load an [`@brickkit/effect`](/docs/migrate-to-effect) app too, and work on the tables of each service's `defineDatabase` and of its resources, with the outbox and plugin tables among them. An Effect `defineDatabase` takes the same `name` as core's, which names the migrations folder; without one the folder is named after the first service that uses the database, and a handle that several services share needs a `name`. These commands open the database through `@brickkit/core`, so an Effect app needs `@brickkit/core` and drizzle-orm 0.45 installed to run them; every other command runs an Effect app without core.
+`defineDatabase` takes a `name`, which names the migrations folder; without one the folder is named after the first service that uses the database, and a handle that several services share needs a `name`.
 
-`migrate` and `push` do not run the app's own Effect connection. They open one of their own from what `defineDatabase` was given (the SQLite file or Postgres URL, with `foreignKeys`, `wal`, `ssl`, `max` and `prepare`), through the drivers the CLI holds, and write the same folder layout as for a core app. That folder is drizzle-kit 0.31's, with `meta/_journal.json`, which the package's `migrateDatabase` refuses (it reads drizzle 1.0's layout): to migrate from code at startup, use `brick db migrate`, or write the migrations with `drizzle-kit` 1.0 and call `migrateDatabase`. A `DATABASE_URL` read in the app's entry is read again when the CLI loads it, so set it for the command too.
+`migrate` and `push` do not run the app's own connection. They open one of their own from what `defineDatabase` was given (the SQLite file or Postgres URL, with `foreignKeys`, `wal`, `ssl`, `max` and `prepare`), through Bun's built-in `bun:sqlite` and `SQL`, so the CLI needs no database driver of its own. `generate` and `push` use Drizzle Kit's programmatic API, which needs `drizzle-orm` installed beside it, as the app has it. The folder is drizzle-kit 0.31's, with `meta/_journal.json`, which the package's `migrateDatabase` refuses (it reads drizzle 1.0's layout): to migrate from code at startup, use `brick db migrate`, or write the migrations with `drizzle-kit` 1.0 and call `migrateDatabase`. A `DATABASE_URL` read in the app's entry is read again when the CLI loads it, so set it for the command too.
 
 ## Migrations for production
 
@@ -44,16 +44,9 @@ pages (postgres): wrote drizzle/pages/0001_add_title.sql
 pages (postgres): migrations in drizzle/pages applied
 ```
 
-`generate` writes the same folder layout as `drizzle-kit generate` (`0001_add_title.sql`, `meta/0001_snapshot.json` and `meta/_journal.json`), so the folder still works with Drizzle Kit and Drizzle's own migrator. Review the SQL before you commit it; edit it when you need a data migration. When a column looks renamed, Drizzle Kit asks whether it was renamed or replaced, so run `generate` in a terminal.
+`generate` writes the same folder layout as `drizzle-kit generate` (`0001_add_title.sql`, `meta/0001_snapshot.json` and `meta/_journal.json`), so the folder still works with Drizzle Kit. Review the SQL before you commit it; edit it when you need a data migration. When a column looks renamed, Drizzle Kit asks whether it was renamed or replaced, so run `generate` in a terminal.
 
-`migrate` records applied migrations in the database's `__drizzle_migrations` table, so it is safe to run on every deploy. To migrate from code instead, for example at server startup, call `migrateDatabase`:
-
-```ts title="src/migrate.ts"
-import { migrateDatabase } from "@brickkit/core";
-import { database } from "./database";
-
-await migrateDatabase(database, "./drizzle/pages");
-```
+`migrate` records applied migrations in the database's `__drizzle_migrations` table, so it is safe to run on every deploy. It runs a database's pending migrations in one transaction, with the app's `statementTimeout` lifted on Postgres.
 
 ## Push for development
 
@@ -71,15 +64,11 @@ Each `defineDatabase` handle is migrated on its own, in its own subfolder (`driz
 
 ## Tests and quick scripts
 
-For tests, `syncSchema` creates the tables that do not exist yet, without migration files. It never changes an existing table. On Postgres it uses Drizzle Kit, so install `drizzle-kit` (it comes with `@brickkit/cli`) and `await` it. `database.tables` holds only the tables given to `defineDatabase`; resource and plugin tables are in `service.tables`, so pass both:
+For tests, `syncSchema` creates the tables that do not exist yet, without migration files. It never changes an existing table. Give it the handle, and it returns an Effect:
 
 ```ts title="test/setup.ts"
-import { syncSchema } from "@brickkit/core";
+import { syncSchema } from "@brickkit/effect";
 import { database } from "../src/database";
-import { service } from "../src/service";
 
-await syncSchema(
-  [...Object.values(database.tables), ...service.tables.values()],
-  database.getDb(),
-);
+await app.runPromise(syncSchema(database));
 ```

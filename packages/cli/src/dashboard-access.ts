@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import type { DashboardAuth, DashboardIdentity } from "@brickkit/core";
+import type { DashboardAuth, DashboardIdentity } from "@brickkit/effect";
 
 export type Access =
   | { allowed: true; identity: DashboardIdentity }

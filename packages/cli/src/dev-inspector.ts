@@ -1,14 +1,17 @@
 import { randomBytes } from "node:crypto";
-import type { BrickApp, ScheduleControl } from "@brickkit/core";
+import type { BrickApp, ScheduleControl } from "@brickkit/effect";
 import { Effect } from "effect";
 import { attempt, detach } from "./lifecycle";
-import { isEffectApp, type WorkflowRunsSource } from "./app-guard";
 import {
   INSPECTOR_READ_ONLY_HEADER,
   INSPECTOR_TOKEN_HEADER,
   ROUTES,
   WORKFLOW_STATUSES,
 } from "./dashboard-protocol";
+
+/** The runs of the app's workflow engine, as the app reports them. */
+type WorkflowRuns = NonNullable<Awaited<ReturnType<BrickApp["workflowRuns"]>>>;
+type RunStatus = NonNullable<Parameters<WorkflowRuns["list"]>[0]>["status"];
 
 const READ_ONLY =
   "This sign-in can look but not change anything. To run a schedule, sign in as a user: dashboard.auth.authorize must return { user }.";
@@ -62,7 +65,7 @@ async function schedulesRoute(
  * narrow the list), `GET <path>/runs/<id>` shows one. Nothing here changes a run.
  */
 async function workflowsRoute(
-  runs: WorkflowRunsSource,
+  runs: WorkflowRuns,
   request: Request,
   url: URL,
 ): Promise<Response> {
@@ -72,7 +75,7 @@ async function workflowsRoute(
   try {
     if (rest === "/runs") {
       const { searchParams } = url;
-      const status = searchParams.get("status") || undefined;
+      const status = (searchParams.get("status") || undefined) as RunStatus;
       if (status && !WORKFLOW_STATUSES.includes(status as never))
         return new Response(
           `status must be one of: ${WORKFLOW_STATUSES.join(", ")}.`,
@@ -170,8 +173,7 @@ export const inspector = (app: BrickApp) =>
   });
 
 async function prepareInspector(app: BrickApp) {
-  // Only an Effect app's runs are shown: they are read from its engine's state.
-  const runs = isEffectApp(app) ? await app.workflowRuns() : undefined;
+  const runs = await app.workflowRuns();
   const schedules = app.events?.schedules;
   if (!runs && !schedules) return undefined;
   const names = new Set(

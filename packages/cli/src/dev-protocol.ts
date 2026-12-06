@@ -1,9 +1,6 @@
+import type { ApiDocument, DocumentationOptions } from "@brickkit/effect";
 import type {
-  ApiDocument,
   ArchitectureSchema,
-  DocumentationOptions,
-} from "@brickkit/core";
-import type {
   SerializedError,
   TelemetryRecord,
   WorkerErrorPhase,
@@ -21,7 +18,6 @@ export interface WorkerOptions {
   /** Absolute path of the app entry. */
   entry: string;
   port: number;
-  prefix?: string;
   /** Absolute path of the browser contract to write before serving. */
   clientOutput?: string;
   /** The supervisor serves the dashboard, so the worker reports its spans. */

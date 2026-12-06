@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
-import type { BrickApp, DatabaseHandle } from "@brickkit/core";
+import type { AnyDatabaseHandle, BrickApp } from "@brickkit/effect";
 import { isCrudEvent } from "./protocol";
 import { loadBrickApp } from "./app-entry";
 import type { LoadedConfig } from "./config";
@@ -152,9 +152,9 @@ function singleAppEntry(check: AppCheck, _app: BrickApp, add: Add) {
   let calls = 0;
   for (const file of sourceFiles(check)) {
     const source = readFileSync(file, "utf8");
-    // shortcut: a text search for brick( in files that import it from core or effect.
+    // shortcut: a text search for brick( in files that import it from @brickkit/effect.
     if (
-      !/import\s*\{[^}]*\bbrick\b[^}]*\}\s*from\s*["']@brickkit\/(?:core|effect)["']/.test(
+      !/import\s*\{[^}]*\bbrick\b[^}]*\}\s*from\s*["']@brickkit\/effect["']/.test(
         source,
       )
     )
@@ -175,15 +175,11 @@ function singleAppEntry(check: AppCheck, _app: BrickApp, add: Add) {
 /** Which service owns each table: its resources' and registered tables, or a database it alone uses. */
 function tableOwners(app: BrickApp) {
   const owners = new Map<unknown, string>();
-  const users = new Map<DatabaseHandle<unknown>, string[]>();
+  const users = new Map<AnyDatabaseHandle, string[]>();
   for (const service of app.definition.services) {
-    // An Effect service has no `tables` or `options`: its database is
-    // `service.database`, and the tables of its resources come from them.
-    const tables: Iterable<unknown> =
-      service.tables?.values() ??
-      service.listResources().map((resource) => resource.table);
-    for (const table of tables) owners.set(table, service.name);
-    const database = service.options?.database ?? (service as any).database;
+    for (const resource of service.listResources())
+      owners.set(resource.table, service.name);
+    const { database } = service;
     if (database)
       users.set(database, [...(users.get(database) ?? []), service.name]);
   }
@@ -262,8 +258,8 @@ async function noCrossServiceTables(check: AppCheck, app: BrickApp, add: Add) {
 
 function declaredEvents(check: AppCheck, app: BrickApp, add: Add) {
   for (const service of app.definition.services) {
-    // No catalog: any name goes. An Effect service says so with `hasCatalog`.
-    if (!(service.options?.events ?? (service as any).hasCatalog)) continue;
+    // No catalog: any name goes.
+    if (!service.hasCatalog) continue;
     const names = new Set(Object.values(service.events).map((e) => e.name));
     const resources = service.listResources().map((r) => r.name);
     const declared = (name: string) =>

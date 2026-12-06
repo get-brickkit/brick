@@ -137,11 +137,12 @@ async function setup(
         }),
     describe: () => ({ schedules: [{ name: "nightly" }] }),
   };
-  // A classic app has no runs to show.
+  // An app without workflows has no runs to show.
+  const app = effectApp(runs, events);
   const inspector = (await startInspector(
     options.workflows === false
-      ? ({ events } as never)
-      : effectApp(runs, events),
+      ? ({ ...(app as object), workflowRuns: async () => undefined } as never)
+      : app,
   )) as Inspector;
   const store = new DevTelemetryStore();
   if (options.inspector !== false)
@@ -226,7 +227,7 @@ describe("the workflow and schedule tools", () => {
     const both = await setup();
     expect(has(await both.names())).toEqual(WORKFLOW_TOOLS);
 
-    // Schedules only, as for a classic app: no workflow runs to list.
+    // Schedules only, as for an app without workflows: no runs to list.
     const schedulesOnly = await setup({ workflows: false });
     expect(has(await schedulesOnly.names())).toEqual(["list_schedules"]);
 

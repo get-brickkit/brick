@@ -6,8 +6,8 @@
  * server's types and the page's decoders cannot drift apart.
  */
 import { Schema } from "effect";
-import type { ArchitectureSchema } from "@brickkit/core";
 import type * as Protocol from "../src/dashboard-protocol";
+import type { ArchitectureSchema } from "../src/dashboard-protocol";
 import { VIEW_NAMES } from "../src/dashboard-protocol";
 
 const optional = Schema.optionalKey;
@@ -100,9 +100,9 @@ export const ReloadSummary = Schema.Struct({
 // The app's architecture, API documents, docs and extension
 
 /**
- * The architecture is the app's own schema (core's `ArchitectureSchema`, a
+ * The architecture is the app's own schema (`ArchitectureSchema`, a
  * large and open-ended tree). The page checks its envelope and reads the rest
- * through core's type.
+ * through that type.
  */
 export const Architecture = Schema.declare(
   (value: unknown): value is ArchitectureSchema =>

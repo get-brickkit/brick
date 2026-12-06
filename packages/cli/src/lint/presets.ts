@@ -21,7 +21,6 @@ export const APP_RULES = [
 export const ALWAYS_ERROR = "no-cross-service-tables";
 
 const RECOMMENDED: Record<string, Severity> = {
-  "workflow-directive": "error",
   "no-cross-service-tables": "error",
   "unique-names": "error",
   "no-server-in-client": "error",
@@ -30,12 +29,9 @@ const RECOMMENDED: Record<string, Severity> = {
   "return-error": "error",
   "path-params-in-input": "error",
   "get-is-read-only": "error",
-  "emit-in-transaction": "error",
   "declared-events": "error",
-  "deterministic-workflow": "error",
   "idempotent-listener": "warn",
   "socket-schemas": "error",
-  "no-unregistered-format": "error",
   "no-floating-calls": "error",
   "explicit-access": "error",
   "public-rate-limit": "warn",
@@ -60,7 +56,6 @@ export const PRESETS: Record<PresetName, Record<string, Severity>> = {
     ...RECOMMENDED,
     "no-global-context": "error",
     "no-env-outside-secrets": "error",
-    "strict-input": "error",
     "description-required": "error",
     naming: "error",
     "no-console": "error",

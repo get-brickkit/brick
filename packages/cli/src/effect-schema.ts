@@ -1,4 +1,4 @@
-/** `serializeSocketSchema(t.Json())` of `@brickkit/core`: any JSON value, under `$id`. test/protocol.test.ts holds it to core's. */
+/** Any JSON value, under `$id`, in the form `@brickkit/core/client` checks a socket's output against. */
 const jsonValue = ($id: string) => ({
   $id,
   anyOf: [

@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect, Schema } from "effect";
 import {
-  defineAction,
   defineDatabase,
   defineSchedule,
   defineService,
   resetGlobalRegistry,
   scheduleTable,
   syncSchema,
-  t,
   brick,
-} from "@brickkit/core";
+} from "@brickkit/effect";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { startInspector } from "../src/dev-inspector";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
@@ -23,6 +25,26 @@ beforeEach(() => {
   resetGlobalRegistry();
 });
 afterEach(resetTracing);
+
+const folders: string[] = [];
+afterEach(() => {
+  for (const folder of folders.splice(0))
+    rmSync(folder, { recursive: true, force: true });
+});
+
+/** A database with the schedule table, in a file the app opens as well: a memory database is one per connection. */
+async function schedulesDatabase() {
+  const folder = mkdtempSync(join(tmpdir(), "brick-production-"));
+  folders.push(folder);
+  const database = defineDatabase({
+    tables: { schedules: scheduleTable("sqlite") },
+    sqlite: join(folder, "app.db"),
+  });
+  await Effect.runPromise(
+    syncSchema(database).pipe(Effect.provide(database.layer)),
+  );
+  return database;
+}
 
 async function production(
   options: Partial<Parameters<typeof startDevDashboard>[0]> = {},
@@ -349,18 +371,17 @@ describe("the production dashboard with the inspector", () => {
 describe("startProductionDashboard", () => {
   function appWith(dashboard: object) {
     const service = defineService("pages", {});
-    service.action(
-      defineAction({
-        name: "echo",
-        input: t.Object({ message: t.String() }),
-        output: t.Object({ message: t.String() }),
-        execute: async ({ input, ctx }) => {
+    service.action({
+      name: "echo",
+      input: Schema.Struct({ message: Schema.String }),
+      output: Schema.Struct({ message: Schema.String }),
+      execute: ({ input, ctx }) =>
+        Effect.sync(() => {
           ctx.logger.info("echoing", { length: input.message.length });
           console.log("also with console", input.message);
           return { message: input.message };
-        },
-      }),
-    );
+        }),
+    });
     return brick({ services: [service], requestLogging: false, dashboard });
   }
 
@@ -427,16 +448,18 @@ describe("startProductionDashboard", () => {
   });
 
   it("serves the schedules of an app that asks for the inspector, until it stops", async () => {
-    const schedules = scheduleTable("sqlite");
-    const database = defineDatabase({ tables: { schedules } });
-    syncSchema([schedules], database.getDb());
+    const database = await schedulesDatabase();
     const port = await freePort();
     const serve = spyOn(Bun, "serve");
     const app = brick({
       services: [defineService("reports", { database })],
       events: {
         schedules: [
-          defineSchedule({ name: "nightly", every: "6h", run: () => {} }),
+          defineSchedule({
+            name: "nightly",
+            every: "6h",
+            run: () => Effect.void,
+          }),
         ],
       },
       requestLogging: false,
@@ -503,16 +526,18 @@ describe("startProductionDashboard", () => {
       dashboard: { inspector?: boolean },
       run: (base: string, warnings: string[]) => Promise<void>,
     ) {
-      const schedules = scheduleTable("sqlite");
-      const database = defineDatabase({ tables: { schedules } });
-      syncSchema([schedules], database.getDb());
+      const database = await schedulesDatabase();
       const port = await freePort();
       const app = brick({
         services: [defineService("reports", { database })],
         events: {
           ...events,
           schedules: [
-            defineSchedule({ name: "nightly", every: "6h", run: () => {} }),
+            defineSchedule({
+              name: "nightly",
+              every: "6h",
+              run: () => Effect.void,
+            }),
           ],
         },
         requestLogging: false,

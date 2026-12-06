@@ -1,8 +1,14 @@
-import type { McpRegistry } from "@brickkit/core";
+import type { McpToolDefinition } from "@brickkit/effect";
 
-// The dashboard's MCP endpoint, as `createMcpHandler` of the app packages
-// serves theirs, so the CLI does not load `@brickkit/core` for it (see
-// protocol.ts). test/protocol.test.ts holds it to core's.
+// The dashboard's MCP endpoint, as `createMcpHandler` of `@brickkit/effect`
+// serves the app's, kept here so the CLI loads no app package (see
+// protocol.ts). test/protocol.test.ts holds it to the package's.
+
+/** The tools the dashboard's MCP endpoint lists and calls. */
+export interface McpRegistry {
+  listTools(): McpToolDefinition[];
+  callTool(name: string, args?: Record<string, unknown>): Promise<unknown>;
+}
 
 export class UnknownToolError extends Error {
   constructor(name: string) {
@@ -88,7 +94,6 @@ export function createMcpHandler(options: McpHandlerOptions) {
           const value = await options.registry.callTool(
             params.name,
             params.arguments as Record<string, unknown> | undefined,
-            { request },
           );
           const schema = options.registry
             .listTools()

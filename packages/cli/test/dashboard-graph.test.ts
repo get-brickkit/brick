@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { ATTR, SPAN } from "@brickkit/core";
+import { ATTR, SPAN } from "@brickkit/core/client";
 import {
   buildServiceGraph,
   connectedNodes,
@@ -73,41 +73,34 @@ function architecture(
   services: Array<{
     name: string;
     routes?: boolean;
-    tools?: number;
     sockets?: ArchitectureSnapshot["schema"]["services"][number]["sockets"];
-    database?: { name?: string; engine?: "sqlite" | "postgres" };
+    database?: { engine?: "sqlite" | "postgres" };
   }>,
 ): ArchitectureSnapshot {
   return {
     generation: 1,
     schema: {
       version: "1",
-      services: services.map(
-        ({ name, routes = true, tools = 0, sockets, database }) => ({
-          name,
-          sockets,
-          options: {},
-          hasDatabase: database !== undefined,
-          databaseConfig: database && {
-            name: database.name,
-            engine: database.engine ?? "sqlite",
-            tables: ["a", "b"],
-          },
-          tools: Array.from({ length: tools }, (_, index) => ({
-            name: `tool${index}`,
-          })),
-          actions: [
-            routes
-              ? {
-                  name: "run",
-                  method: "POST",
-                  path: `/${name}`,
-                  hasAuthorize: false,
-                }
-              : { name: "run", hasAuthorize: false },
-          ],
-        }),
-      ),
+      services: services.map(({ name, routes = true, sockets, database }) => ({
+        name,
+        sockets,
+        options: {},
+        hasDatabase: database !== undefined,
+        databaseConfig: database && {
+          engine: database.engine ?? "sqlite",
+          tables: ["a", "b"],
+        },
+        actions: [
+          routes
+            ? {
+                name: "run",
+                method: "POST",
+                path: `/${name}`,
+                hasAuthorize: false,
+              }
+            : { name: "run", hasAuthorize: false },
+        ],
+      })),
     } as ArchitectureSnapshot["schema"],
   };
 }
@@ -191,7 +184,7 @@ describe("buildServiceGraph with sockets", () => {
           {
             name: "chat",
             sockets: [live, { ...live, name: "alerts" }],
-            database: { name: "chat history" },
+            database: {},
           },
         ]),
         [],
@@ -204,7 +197,7 @@ describe("buildServiceGraph with sockets", () => {
       "socket:chat/live": 1,
       "socket:chat/alerts": 1,
       "service:chat": 2,
-      "db:chat history": 3,
+      "db:chat db": 3,
     });
     const sockets = layout.nodes.filter((node) => node.kind === "socket");
     expect(Math.abs(sockets[0]!.y - sockets[1]!.y)).toBeGreaterThanOrEqual(
@@ -296,7 +289,7 @@ describe("buildServiceGraph", () => {
   it("draws the architecture before any traffic arrives", () => {
     const graph = buildServiceGraph(
       architecture([
-        { name: "notes", database: { name: "notes-db" } },
+        { name: "notes", database: {} },
         { name: "users", routes: false },
       ]),
       [],
@@ -305,7 +298,7 @@ describe("buildServiceGraph", () => {
       "client",
       "service:notes",
       "service:users",
-      "db:notes-db",
+      "db:notes db",
     ]);
     expect(graph.nodes.every((node) => node.health === "idle")).toBe(true);
     expect(
@@ -314,24 +307,24 @@ describe("buildServiceGraph", () => {
     // Only the service with an HTTP route is reachable from a client.
     expect(graph.edges.map((edge) => [edge.kind, edge.from, edge.to])).toEqual([
       ["request", "client", "service:notes"],
-      ["sql", "service:notes", "db:notes-db"],
+      ["sql", "service:notes", "db:notes db"],
     ]);
     expect(graph.edges.every((edge) => edge.calls === 0)).toBe(true);
   });
 
-  it("describes each service by its actions and tools and each database by its name", () => {
+  it("describes each service by its actions and each database by its engine and tables", () => {
     const graph = buildServiceGraph(
       architecture([
-        { name: "pages", tools: 11, database: { name: "pages-db" } },
+        { name: "pages", database: {} },
         { name: "users", routes: false },
       ]),
       [],
     );
     const node = (id: string) => graph.nodes.find((entry) => entry.id === id);
-    expect(node("service:pages")?.detail).toBe("1 action · 11 tools");
-    expect(node("service:users")?.detail).toBe("1 action · 0 tools");
-    expect(node("db:pages-db")).toMatchObject({
-      label: "pages-db",
+    expect(node("service:pages")?.detail).toBe("1 action");
+    expect(node("service:users")?.detail).toBe("1 action");
+    expect(node("db:pages db")).toMatchObject({
+      label: "pages db",
       detail: "sqlite · 2 tables",
     });
   });
@@ -339,8 +332,8 @@ describe("buildServiceGraph", () => {
   it("counts requests, service calls, and queries along each edge", () => {
     const graph = buildServiceGraph(
       architecture([
-        { name: "orders", database: { name: "orders-db" } },
-        { name: "users", routes: false, database: { name: "users-db" } },
+        { name: "orders", database: {} },
+        { name: "users", routes: false, database: {} },
       ]),
       [
         trace(1_000, [
@@ -373,13 +366,13 @@ describe("buildServiceGraph", () => {
       avgMs: 20,
     });
     // The query inside the rpc belongs to the callee's database.
-    expect(edge("service:orders", "db:orders-db")).toMatchObject({ calls: 1 });
-    expect(edge("service:users", "db:users-db")).toMatchObject({ calls: 1 });
+    expect(edge("service:orders", "db:orders db")).toMatchObject({ calls: 1 });
+    expect(edge("service:users", "db:users db")).toMatchObject({ calls: 1 });
 
     expect(node("client")).toMatchObject({ caption: "2 requests", calls: 2 });
     expect(node("service:orders")?.caption).toBe("2 calls");
     expect(node("service:users")?.caption).toBe("1 call");
-    expect(node("db:orders-db")?.caption).toBe("1 query");
+    expect(node("db:orders db")?.caption).toBe("1 query");
   });
 
   it("marks a node failing when its latest call failed and ok when it recovered", () => {
@@ -435,8 +428,8 @@ describe("layoutGraph", () => {
   const sample = () =>
     buildServiceGraph(
       architecture([
-        { name: "orders", database: { name: "orders-db" } },
-        { name: "users", routes: false, database: { name: "users-db" } },
+        { name: "orders", database: {} },
+        { name: "users", routes: false, database: {} },
       ]),
       [
         trace(1_000, [
@@ -453,8 +446,8 @@ describe("layoutGraph", () => {
     expect(column("client")).toBe(0);
     expect(column("service:orders")).toBe(1);
     expect(column("service:users")).toBe(2);
-    expect(column("db:orders-db")).toBe(2);
-    expect(column("db:users-db")).toBe(3);
+    expect(column("db:orders db")).toBe(2);
+    expect(column("db:users db")).toBe(3);
   });
 
   it("keeps nodes inside the canvas and apart from each other", () => {

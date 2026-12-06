@@ -1,69 +1,48 @@
 import { describe, expect, it } from "bun:test";
-import {
-  GLOBAL_SYMBOL as coreSymbols,
-  DASHBOARD_IDENTITY_HEADER as coreHeader,
-  DASHBOARD_KEY_ENV as coreKeyEnv,
-  DASHBOARD_MCP_ROUTE as coreRoute,
-  WORKFLOW_BUNDLE as coreBundle,
-  WRAP_RESULT as coreWrap,
-  createMcpHandler as coreHandler,
-  dashboardKey as coreKey,
-  isCrudEvent as coreIsCrudEvent,
-  resolveWorkflowPaths as coreWorkflowPaths,
-  serializeSocketSchema,
-  signDashboardIdentity as coreSignIdentity,
-  signDashboardMcp as coreSignMcp,
-  t,
-  type McpRegistry,
-} from "@brickkit/core";
+import { Effect } from "effect";
 import * as effect from "@brickkit/effect";
+import { WRAP_RESULT as effectWrap } from "../../effect/src/mcp";
 import { jsonToSocketSchema } from "../src/effect-schema";
 import {
   createMcpHandler,
   UnknownToolError,
   WRAP_RESULT,
+  type McpRegistry,
 } from "../src/mcp-handler";
 import * as protocol from "../src/protocol";
 
 // The CLI keeps its own copy of what it shares with an app by name, so it
-// never loads @brickkit/core for an Effect app (src/protocol.ts). Each copy
-// must stay the same as the two packages'.
+// never loads an app package (src/protocol.ts). Each copy must stay the same
+// as @brickkit/effect's.
 describe("what the CLI shares with the app", () => {
-  it("names the same keys, header, route and bundle", () => {
-    expect(protocol.GLOBAL_SYMBOL).toEqual(coreSymbols);
+  it("names the same keys, header and route", () => {
     // Effect adds the keys of its spans, which the CLI names where it reads them.
     expect(effect.GLOBAL_SYMBOL).toMatchObject(protocol.GLOBAL_SYMBOL);
-    for (const other of [coreHeader, effect.DASHBOARD_IDENTITY_HEADER])
-      expect(protocol.DASHBOARD_IDENTITY_HEADER).toBe(other);
-    for (const other of [coreKeyEnv, effect.DASHBOARD_KEY_ENV])
-      expect(protocol.DASHBOARD_KEY_ENV).toBe(other);
-    for (const other of [coreRoute, effect.DASHBOARD_MCP_ROUTE])
-      expect(protocol.DASHBOARD_MCP_ROUTE).toBe(other);
-    expect(protocol.WORKFLOW_BUNDLE).toEqual(coreBundle);
-    expect(WRAP_RESULT).toBe(coreWrap);
-    expect(protocol.resolveWorkflowPaths({ root: "/app" })).toEqual(
-      coreWorkflowPaths({ root: "/app" }),
+    expect(protocol.DASHBOARD_IDENTITY_HEADER).toBe(
+      effect.DASHBOARD_IDENTITY_HEADER,
     );
-    expect(protocol.resolveWorkflowPaths()).toEqual(coreWorkflowPaths());
+    expect(protocol.DASHBOARD_KEY_ENV).toBe(effect.DASHBOARD_KEY_ENV);
+    expect(protocol.DASHBOARD_MCP_ROUTE).toBe(effect.DASHBOARD_MCP_ROUTE);
+    expect(WRAP_RESULT).toBe(effectWrap);
   });
 
-  it("signs what either package verifies", () => {
+  it("signs what the package verifies", () => {
     const now = 1_700_000_000_000;
-    expect(protocol.dashboardKey()).toBe(coreKey());
     expect(protocol.dashboardKey()).toBe(effect.dashboardKey());
     const identity = { user: { id: "u1", name: "Una" } };
     const caller = { ...identity, write: true };
-    for (const other of [coreSignIdentity, effect.signDashboardIdentity]) {
-      expect(protocol.signDashboardIdentity(identity, now)).toBe(
-        other(identity, now),
-      );
-      expect(protocol.signDashboardIdentity({}, now)).toBe(other({}, now));
-    }
-    for (const other of [coreSignMcp, effect.signDashboardMcp])
-      expect(protocol.signDashboardMcp(caller, now)).toBe(other(caller, now));
+    expect(protocol.signDashboardIdentity(identity, now)).toBe(
+      effect.signDashboardIdentity(identity, now),
+    );
+    expect(protocol.signDashboardIdentity({}, now)).toBe(
+      effect.signDashboardIdentity({}, now),
+    );
+    expect(protocol.signDashboardMcp(caller, now)).toBe(
+      effect.signDashboardMcp(caller, now),
+    );
   });
 
-  it("tells the CRUD events of resources as the packages do", () => {
+  it("tells the CRUD events of resources as the package does", () => {
     for (const name of [
       "post.create",
       "post.update",
@@ -74,19 +53,34 @@ describe("what the CLI shares with the app", () => {
       "comment.create",
       "post.create.again",
     ])
-      for (const other of [coreIsCrudEvent, effect.isCrudEvent])
-        expect(protocol.isCrudEvent(name, ["post"])).toBe(
-          other(name, ["post"]),
-        );
+      expect(protocol.isCrudEvent(name, ["post"])).toBe(
+        effect.isCrudEvent(name, ["post"]),
+      );
   });
 
-  it("writes a socket's any-JSON schema as core serializes it", () => {
-    // TypeBox numbers its `$id`s as it makes them.
-    const core = serializeSocketSchema(t.Json());
-    const id = (core as { $id: string }).$id;
-    expect(jsonToSocketSchema(true)).toEqual(
-      JSON.parse(JSON.stringify(core).replaceAll(id, "Json0")),
-    );
+  it("writes a socket's any-JSON schema as a browser contract holds it", () => {
+    expect(jsonToSocketSchema(true)).toEqual({
+      $id: "Json0",
+      anyOf: [
+        { type: "null", __brick_kind: "Null" },
+        { type: "boolean", __brick_kind: "Boolean" },
+        { type: "number", __brick_kind: "Number" },
+        { type: "string", __brick_kind: "String" },
+        {
+          type: "array",
+          items: { $ref: "Json0", __brick_kind: "This" },
+          __brick_kind: "Array",
+        },
+        {
+          type: "object",
+          patternProperties: {
+            "^(.*)$": { $ref: "Json0", __brick_kind: "This" },
+          },
+          __brick_kind: "Record",
+        },
+      ],
+      __brick_kind: "Union",
+    });
   });
 
   it("stops the hubs any copy of the package started", async () => {
@@ -122,7 +116,7 @@ describe("the dashboard's MCP handler", () => {
         name: "number",
         description: "",
         inputSchema: {},
-        outputSchema: { type: "object", [coreWrap]: true },
+        outputSchema: { type: "object", [WRAP_RESULT]: true },
         annotations: {},
       },
       { name: "text", description: "", inputSchema: {}, annotations: {} },
@@ -145,22 +139,21 @@ describe("the dashboard's MCP handler", () => {
   const rpc = (method: string, params?: object, id: unknown = 1) =>
     post({ jsonrpc: "2.0", id, method, params });
 
-  it("answers as core's handler does", async () => {
+  it("answers as the package's handler does", async () => {
     const mine = createMcpHandler(options);
-    // Core's handler throws its own UnknownToolError, which this registry's is not.
-    const core = coreHandler({
+    // The package's registry answers with Effects, and fails with its own UnknownToolError.
+    const packaged = effect.createMcpHandler({
       ...options,
       registry: {
-        ...registry,
-        callTool: async (name, args, ctx) => {
-          try {
-            return await registry.callTool(name, args, ctx);
-          } catch (error) {
-            if (error instanceof UnknownToolError)
-              throw new (await import("@brickkit/core")).UnknownToolError(name);
-            throw error;
-          }
-        },
+        listTools: registry.listTools,
+        callTool: (name, args) =>
+          Effect.tryPromise({
+            try: () => registry.callTool(name, args),
+            catch: (error) =>
+              error instanceof UnknownToolError
+                ? new effect.UnknownToolError(name)
+                : (error as Error),
+          }) as never,
       },
     });
     const requests = () => [
@@ -188,7 +181,7 @@ describe("the dashboard's MCP handler", () => {
     const [a, b] = [requests(), requests()];
     for (const [index, request] of a.entries())
       expect(await answer(await mine(request))).toEqual(
-        await answer(await core(b[index]!)),
+        await answer(await Effect.runPromise(packaged(b[index]!))),
       );
   });
 

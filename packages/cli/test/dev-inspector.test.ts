@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { brick } from "@brickkit/core";
+import { brick } from "@brickkit/effect";
 import {
   INSPECTOR_READ_ONLY_HEADER,
   INSPECTOR_TOKEN_HEADER,
@@ -9,6 +9,10 @@ import {
 } from "../src/dashboard-protocol";
 import { startInspector } from "../src/dev-inspector";
 import { effectApp } from "./helpers";
+
+/** An app with the given events and no workflow engine, so no runs to show. */
+const withoutRuns = (events: object) =>
+  ({ workflowRuns: async () => undefined, events }) as never;
 
 const run = {
   id: "abc",
@@ -120,25 +124,21 @@ describe("startInspector", () => {
   });
 
   it("does nothing for an app that runs no workflows", async () => {
-    expect(
-      await startInspector(brick({ services: [], docs: false })),
-    ).toBeUndefined();
+    const app = brick({ services: [], docs: false });
+    try {
+      expect(await startInspector(app)).toBeUndefined();
+    } finally {
+      await app.stop();
+    }
   });
 
-  it("shows no runs for a classic app, though it runs workflows", async () => {
-    // Its world is not read: classic apps have no Workflows view.
-    expect(
-      await startInspector({
-        events: { workflows: { world: {} }, describe: () => ({}) },
-      } as never),
-    ).toBeUndefined();
-    const inspector = await startInspector({
-      events: {
-        workflows: { world: {} },
+  it("shows no runs for an app with schedules but no workflow engine", async () => {
+    const inspector = await startInspector(
+      withoutRuns({
         schedules: { list: async () => [{ name: "backup" }] },
         describe: () => ({ schedules: [{ name: "backup" }] }),
-      },
-    } as never);
+      }),
+    );
     try {
       expect(inspector!.workflows).toBe(false);
       const base = `http://127.0.0.1:${inspector!.port}`;
@@ -161,12 +161,12 @@ describe("startInspector", () => {
         return true;
       },
     };
-    const inspector = await startInspector({
-      events: {
+    const inspector = await startInspector(
+      withoutRuns({
         schedules,
         describe: () => ({ schedules: [{ name: "backup" }] }),
-      },
-    } as never);
+      }),
+    );
     try {
       expect(inspector!.workflows).toBe(false);
       const base = `http://127.0.0.1:${inspector!.port}${ROUTES.schedules.path}`;
@@ -237,15 +237,15 @@ describe("startInspector", () => {
 
   it("refuses to run a schedule, even for a signed-in user, in a process that does not dispatch", async () => {
     const triggered: string[] = [];
-    const inspector = await startInspector({
-      events: {
+    const inspector = await startInspector(
+      withoutRuns({
         schedules: {
           list: async () => [{ name: "backup" }],
           trigger: async (name: string) => triggered.push(name) > 0,
         },
         describe: () => ({ dispatch: false, schedules: [{ name: "backup" }] }),
-      },
-    } as never);
+      }),
+    );
     try {
       const base = `http://127.0.0.1:${inspector!.port}`;
       // No read-only header: the dashboard let in someone who may change things.
@@ -267,8 +267,8 @@ describe("startInspector", () => {
   });
 
   it("answers 500, not 404, when running a schedule fails for another reason", async () => {
-    const inspector = await startInspector({
-      events: {
+    const inspector = await startInspector(
+      withoutRuns({
         describe: () => ({ schedules: [{ name: "backup" }] }),
         schedules: {
           list: async () => [],
@@ -276,8 +276,8 @@ describe("startInspector", () => {
             throw new Error("connection refused");
           },
         },
-      },
-    } as never);
+      }),
+    );
     try {
       const response = await fetch(
         `http://127.0.0.1:${inspector!.port}${ROUTES.schedules.path}/backup`,

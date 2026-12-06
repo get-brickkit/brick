@@ -1,4 +1,4 @@
-import { brick, definePlugin, defineService } from "@brickkit/core";
+import { brick, definePlugin, defineService } from "@brickkit/effect";
 
 // A plugin whose dashboard extension does not build.
 const broken = definePlugin({

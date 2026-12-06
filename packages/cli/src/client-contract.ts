@@ -1,12 +1,9 @@
 import { createHash } from "node:crypto";
-import type { Service } from "@brickkit/core";
 import type {
   BrickClientAction,
   BrickClientSocket,
 } from "@brickkit/core/client";
-import type { BrickApp } from "@brickkit/core";
-import { isEffectApp } from "./app-guard";
-import { loadCore } from "./core";
+import type { BrickApp } from "@brickkit/effect";
 import { jsonToSocketSchema } from "./effect-schema";
 
 interface ContractAction {
@@ -17,7 +14,7 @@ interface ContractAction {
   readonly resource?: string;
   /** Where the typed client puts the action, when a plugin names it. */
   readonly clientPath?: readonly string[];
-  /** JSON Schema documents, or TypeBox schemas, which are the same. */
+  /** JSON Schema documents. */
   readonly input?: unknown;
   readonly output?: unknown;
   readonly errors: readonly string[];
@@ -29,8 +26,6 @@ interface ContractSocket {
   readonly input: Readonly<Record<string, unknown>>;
   readonly output: Readonly<Record<string, unknown>>;
   readonly errors: readonly string[];
-  /** A schema as the browser's contract holds it, to check what the server sends. */
-  readonly serialize: (schema: unknown) => unknown;
 }
 
 /** What a contract is generated from: each service's routes and sockets, with the schemas of what travels. */
@@ -45,80 +40,19 @@ interface ContractSource {
 /** What `app.clientContract()` of an Effect app returns: routes and sockets, flat, with JSON Schemas. */
 export interface ClientContractSource {
   readonly actions: readonly (ContractAction & { readonly service: string })[];
-  readonly sockets: readonly (Omit<ContractSocket, "serialize"> & {
+  readonly sockets: readonly (ContractSocket & {
     readonly service: string;
   })[];
 }
 
-/** The contract of a core app: the services' actions and sockets, as their TypeBox schemas hold them. */
-function classicSource(app: BrickApp): ContractSource {
-  const {
-    actionOwners,
-    getActionRoute,
-    getPluginActionRoute,
-    isWebhook,
-    serializeSocketSchema,
-  } = loadCore();
-  const { services, prefix } = app.definition;
-  return {
-    services: services.map((service: Service<any, any>) => ({
-      name: service.name,
-      actions: service.listActions().flatMap((action) => {
-        if (isWebhook(action)) return [];
-        const route = getActionRoute(action, prefix);
-        if (route === false) return [];
-        const pluginRoute = getPluginActionRoute(action, prefix) || undefined;
-        const { input, output, errors } = action.config;
-        return [
-          {
-            name: action.name,
-            method: route.method,
-            path: route.path,
-            ...actionOwners(action),
-            ...(pluginRoute?.clientPath && {
-              clientPath: pluginRoute.clientPath,
-            }),
-            input,
-            output,
-            errors: Object.keys(errors ?? {}),
-          },
-        ];
-      }),
-      sockets: service.listSockets().map((socket) => {
-        const route = app.definition.sockets.find(
-          (route) =>
-            route.service === service.name && route.name === socket.schema.name,
-        );
-        if (!route)
-          throw new Error(
-            `Brick client: missing socket route '${service.name}.${socket.schema.name}'`,
-          );
-        return {
-          name: socket.schema.name,
-          path: route.path,
-          input: socket.input,
-          output: socket.output,
-          errors: Object.keys(socket.errors ?? {}),
-          serialize: (schema: unknown) =>
-            serializeSocketSchema(schema as never),
-        };
-      }),
-    })),
-  };
-}
-
-/** The contract of an Effect app, which holds JSON Schemas and no TypeBox. */
-function effectSource(
-  app: BrickApp & { clientContract(): ClientContractSource },
-) {
+/** The contract of an app, which holds JSON Schemas. */
+function contractSource(app: BrickApp) {
   const { actions, sockets } = app.clientContract();
   return {
     services: app.definition.services.map((service) => ({
       name: service.name,
       actions: actions.filter((action) => action.service === service.name),
-      sockets: sockets
-        .filter((socket) => socket.service === service.name)
-        .map((socket) => ({ ...socket, serialize: jsonToSocketSchema })),
+      sockets: sockets.filter((socket) => socket.service === service.name),
     })),
   } satisfies ContractSource;
 }
@@ -151,19 +85,18 @@ function withoutFreeRest(node: any): any {
 /**
  * Generate browser metadata and transport types from the app's selected services.
  *
- * An Effect app's file also types `useService` from `@brickkit/effect`, which
- * a file that cannot import that package (a client-only package) must leave
- * out: `serverTypes: false` writes core's footer.
+ * The file also types `useService` from `@brickkit/effect`, which a file that
+ * cannot import that package (a client-only package) must leave out:
+ * `serverTypes: false` writes only the `@brickkit/core/client` footer.
  */
 export function generateClientContract(
   app: BrickApp,
   options: { serverTypes?: boolean } = {},
 ): string {
-  const source = isEffectApp(app) ? effectSource(app) : classicSource(app);
+  const source = contractSource(app);
   const contract: Record<string, any> = Object.create(null);
   const types: Record<string, any> = Object.create(null);
-  const effect = isEffectApp(app);
-  const schemas = new SchemaTypes(effect);
+  const schemas = new SchemaTypes();
   for (const service of source.services) {
     addServiceActions(service, contract, types, schemas);
     for (const socket of service.sockets) {
@@ -176,7 +109,7 @@ export function generateClientContract(
           output: Object.fromEntries(
             Object.entries(socket.output).map(([key, schema]) => [
               key,
-              socket.serialize(schema),
+              jsonToSocketSchema(schema),
             ]),
           ),
         };
@@ -184,7 +117,7 @@ export function generateClientContract(
           `{ ${Object.entries(map)
             .map(
               ([key, schema]) =>
-                `${JSON.stringify(key)}: ${schemas.generate(effect ? withoutFreeRest(schema) : schema)}`,
+                `${JSON.stringify(key)}: ${schemas.generate(withoutFreeRest(schema))}`,
             )
             .join("; ")} }`;
         insertAction(
@@ -213,7 +146,7 @@ declare module "@brickkit/core/client" {
   interface BrickServices extends AppContract {}
 }
 ${
-  isEffectApp(app) && options.serverTypes !== false
+  options.serverTypes !== false
     ? `// An augmented module has to be in the program, even where nothing imports it.
 import type {} from "@brickkit/effect";
 
@@ -323,9 +256,6 @@ function namespaceType(node: Record<string, any>): string {
 
 // Emit transport types from schemas, rather than importing backend callbacks or databases.
 class SchemaTypes {
-  /** @param nameDefinitions - Name an alias after its entry in `$defs`: an Effect app names them, a TypeBox one does not. */
-  constructor(private readonly nameDefinitions = false) {}
-
   private readonly aliases = new Map<string, string>();
   private readonly names = new Set([
     "AppContract",
@@ -439,10 +369,7 @@ class SchemaTypes {
           "definitions",
         ]) {
           for (const [name, child] of Object.entries(schema[key] ?? {})) {
-            if (
-              this.nameDefinitions &&
-              (key === "$defs" || key === "definitions")
-            )
+            if (key === "$defs" || key === "definitions")
               definitionNames.set(child, name);
             visit(child, currentBase);
           }

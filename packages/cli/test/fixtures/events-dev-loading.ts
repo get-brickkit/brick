@@ -1,30 +1,27 @@
+import { Effect } from "effect";
 import {
   brick,
-  defineDatabase,
   defineListener,
   defineService,
   emitEvent,
-  outboxTable,
-  syncSchema,
-} from "@brickkit/core";
+} from "@brickkit/effect";
+import { eventsDatabase } from "./events-factory";
 
-const outbox = outboxTable("sqlite");
-const database = defineDatabase({ tables: { outbox } });
-syncSchema([outbox], database.getDb());
-const service = defineService("dev_loading", { database });
+const { database } = eventsDatabase();
 
 const app = brick({
-  services: [service],
+  services: [defineService("dev_loading", { database })],
   events: {
     listeners: [
       defineListener({
         name: "collector",
         on: "loading",
-        run: async () => {
-          console.log("delivery started");
-          await Bun.sleep(500);
-          console.log("delivery finished");
-        },
+        run: () =>
+          Effect.promise(async () => {
+            console.log("delivery started");
+            await Bun.sleep(500);
+            console.log("delivery finished");
+          }),
       }),
     ],
   },
@@ -33,7 +30,9 @@ const app = brick({
 });
 
 // The commit starts the hub while this entry is still loading.
-await emitEvent({ db: database.getDb() }, "loading", {});
+await app.runPromise(
+  Effect.flatMap(database.Database, (db) => emitEvent({ db }, "loading", {})),
+);
 await Bun.sleep(10_000);
 
 export default app;

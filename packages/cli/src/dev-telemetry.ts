@@ -24,9 +24,9 @@ import type {
 } from "./dashboard-protocol";
 import { sendToSupervisor } from "./dev-protocol";
 
-/** Read by @brickkit/core's logger; see `createLogger` there. */
+/** Read by @brickkit/effect's logger; see `createLogger` there. */
 const LOG_CAPTURE = Symbol.for(GLOBAL_SYMBOL.logsCapture);
-/** Core's function that records a line on the running span; see `recordActive` there. */
+/** The app's function that records a line on the running span; see `recordActive` there. */
 const LOG_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
 const CONSOLE_CAPTURED = Symbol.for("brickkit.console.captured");
 /**
@@ -68,8 +68,8 @@ export function installTracing(
   );
   propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   // From here the dashboard shows what actions and tools log, as span events,
-  // so @brickkit/core stops printing it. The key is shared by name because the
-  // app and the dev server may each hold their own copy of core.
+  // so @brickkit/effect stops printing it. The key is shared by name because the
+  // app and the dev server may each hold their own copy of it.
   if (registered) {
     (globalThis as Record<symbol, unknown>)[LOG_CAPTURE] = true;
     captureConsole();

@@ -1,6 +1,6 @@
 import { Cause, Effect, Exit, Scope } from "effect";
-import type { BrickApp } from "@brickkit/core";
 import { architectureOf } from "./app-guard";
+import type { BrickApp } from "@brickkit/effect";
 import type { DashboardExtensionOptions } from "./dashboard-extension";
 import { dashboardHost } from "./dashboard-host";
 import { inspector as startInspector } from "./dev-inspector";
