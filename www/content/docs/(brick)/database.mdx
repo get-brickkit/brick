@@ -146,6 +146,8 @@ brick db migrate
 
 It covers every table Brick knows on each database: the tables passed to `defineDatabase`, resource tables, plugin tables, the [outbox table](/docs/events) and the [audit table](/docs/audit-log). Each database gets a subfolder of the migrations folder (`drizzle/` by default), named after the database, in Drizzle Kit's layout, so `drizzle-kit` and Drizzle's migrator read it too. To apply migrations from code, call `migrateDatabase(database, "./drizzle/<name>")`. Migrations ignore the database's `statementTimeout`: on Postgres the pending migrations run in one transaction with `statement_timeout` at 0, so a slow one is not cut short, and the app keeps its timeout after.
 
+Migrations change the shape of tables. For a change to rows that must run once, such as a backfill, use a [patch](/docs/patches) (`@brickkit/effect`).
+
 On a development database, `brick db push` applies the changes directly without migration files, and refuses changes that drop data unless you pass `--force`.
 
 This workflow gives you full version control, rollback inspection, and zero runtime lock-in.

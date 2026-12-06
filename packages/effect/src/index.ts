@@ -216,6 +216,19 @@ export {
   outboxTable,
 } from "./events/outbox";
 export { onTransactionCommit, runInTransaction } from "./events/transaction";
+export {
+  type PatchIncomplete,
+  type RunPatchesOptions,
+  Patch,
+  definePatch,
+  runPatches,
+} from "./patches/patches";
+export {
+  type PatchTable,
+  type PostgresPatchTable,
+  type SQLitePatchTable,
+  patchTable,
+} from "./patches/table";
 export type {
   CrudEventPayload,
   DispatchOptions,

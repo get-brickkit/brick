@@ -43,6 +43,7 @@
     "dashboard-extensions",
     "migrate-dashboard-extension",
     "type-inference",
-    "database"
+    "database",
+    "patches"
   ]
 }
