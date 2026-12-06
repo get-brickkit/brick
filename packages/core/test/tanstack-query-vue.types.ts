@@ -2,7 +2,7 @@ import { QueryClient, queryOptions, useQuery } from "@tanstack/vue-query";
 import { computed, ref } from "vue";
 
 import type { BrickClientAction } from "../src/client";
-import { createBrickQueryClient } from "../src/tanstack-query";
+import { createBrickQueryClient } from "../src/client/tanstack-query";
 
 const get: BrickClientAction<{ id: string }, { id: string }> = {
   kind: "action",

@@ -1,22 +1,5 @@
 import { Kind, TransformKind, type TSchema } from "@sinclair/typebox";
-
-const kinds = new Set([
-  "Array",
-  "Boolean",
-  "Integer",
-  "Intersect",
-  "Literal",
-  "Never",
-  "Null",
-  "Number",
-  "Object",
-  "Ref",
-  "Record",
-  "String",
-  "This",
-  "Tuple",
-  "Union",
-]);
+import { SOCKET_SCHEMA_KINDS } from "./client/socket-check";
 
 /** Keep validators browser-safe and reject schemas whose behavior cannot cross JSON. */
 export function serializeSocketSchema(
@@ -34,7 +17,10 @@ export function serializeSocketSchema(
       visit(child, `${at}.${key}`),
     ]);
     if (Kind in value) {
-      if (typeof value[Kind] !== "string" || !kinds.has(value[Kind]))
+      if (
+        typeof value[Kind] !== "string" ||
+        !SOCKET_SCHEMA_KINDS.has(value[Kind])
+      )
         throw new Error(
           `Socket schemas must describe JSON values (got kind "${String(value[Kind])}" at ${at}); use t.Json() for any JSON value`,
         );
@@ -47,29 +33,4 @@ export function serializeSocketSchema(
     return Object.fromEntries(entries);
   };
   return visit(schema, path);
-}
-
-export function restoreSocketSchema(value: unknown): TSchema {
-  const visit = (node: unknown): unknown => {
-    if (Array.isArray(node)) return node.map(visit);
-    if (!node || typeof node !== "object") return node;
-    const kind =
-      "__brick_kind" in node &&
-      typeof node.__brick_kind === "string" &&
-      kinds.has(node.__brick_kind)
-        ? node.__brick_kind
-        : undefined;
-    const result = Object.fromEntries(
-      Object.entries(node)
-        .filter(([key]) => !kind || key !== "__brick_kind")
-        .map(([key, child]) => [key, visit(child)]),
-    );
-    if (kind) Object.defineProperty(result, Kind, { value: kind });
-    return result;
-  };
-  const schema = visit(value);
-  if (!schema || typeof schema !== "object" || !(Kind in schema))
-    throw new Error("Invalid socket contract schema");
-  // Only generated, checked schema descriptions reach this boundary.
-  return schema as TSchema;
 }

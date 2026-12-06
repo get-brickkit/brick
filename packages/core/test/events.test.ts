@@ -20,7 +20,7 @@ import {
   type EventDelivery,
   type EventsHub,
 } from "../src";
-import { GLOBAL_SYMBOL } from "../src/telemetry-names";
+import { GLOBAL_SYMBOL } from "../src/client/telemetry-names";
 import { track, waitFor } from "./helpers";
 
 const items = sqliteTable("items", {

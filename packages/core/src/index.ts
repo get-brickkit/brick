@@ -61,7 +61,7 @@ export {
   type RequestLoggingOptions,
 } from "./request-logger";
 export { traceRoute } from "./telemetry";
-export { SPAN, ATTR, GLOBAL_SYMBOL } from "./telemetry-names";
+export { SPAN, ATTR, GLOBAL_SYMBOL } from "./client/telemetry-names";
 export type {
   DashboardAuth,
   DashboardOptions,
@@ -140,7 +140,7 @@ export { serializeSocketSchema } from "./socket-schema";
 export { redisBroker, type RedisBrokerOptions } from "./socket-redis";
 export { getActionAccess, setActionAccess, setActionAudit } from "./access";
 export type { ActionAccessInfo } from "./access";
-export type { HttpMethod } from "./http";
+export type { HttpMethod } from "./client/http";
 export { defineAction, errorsOf, buildErrorHelpers } from "./action";
 export { defineResource, idSchema, loadRecord } from "./resource";
 export {
@@ -150,7 +150,7 @@ export {
   type ActionRoute,
   type ResourceActionInfo,
 } from "./routes";
-export { kebabCase } from "./kebab";
+export { kebabCase } from "./client/kebab";
 export {
   useService,
   type ServiceClient,

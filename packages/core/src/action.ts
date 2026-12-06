@@ -9,7 +9,7 @@ import {
   ActionExecutionError,
 } from "./types";
 import { normalizeActionError } from "./error-response";
-import { STANDARD_ERRORS } from "./protocol";
+import { STANDARD_ERRORS } from "./client/protocol";
 import { validateWithSchema } from "./typebox";
 import { actionMeta } from "./action-meta";
 import { baseContext } from "./context";

@@ -9,14 +9,14 @@ export default defineConfig({
   tsconfig: "tsconfig.build.json",
   fixedExtension: false,
   hash: false,
-  entry: [
-    "src/index.ts",
-    "src/client.ts",
-    "src/tanstack-query.ts",
-    "src/pg.ts",
-    "src/workflow.ts",
-    "src/testing.ts",
-  ],
+  entry: {
+    index: "src/index.ts",
+    client: "src/client/index.ts",
+    "tanstack-query": "src/client/tanstack-query.ts",
+    pg: "src/pg.ts",
+    workflow: "src/workflow.ts",
+    testing: "src/testing.ts",
+  },
   format: ["esm"],
   outDir: "dist",
   // Keep shared declaration chunks from colliding with public entry files.

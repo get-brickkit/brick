@@ -1,4 +1,4 @@
-import type { HttpMethod } from "./http";
+import type { HttpMethod } from "./client/http";
 import type { TSchema } from "@sinclair/typebox";
 import type {
   ActionAccessPolicy,

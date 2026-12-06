@@ -1,4 +1,4 @@
-import type { HttpMethod } from "./http";
+import type { HttpMethod } from "./client/http";
 import type { RouteIR } from "./compiler/ir";
 import type { Elysia } from "elysia";
 import type { Logger, Service } from "./types";

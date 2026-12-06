@@ -17,6 +17,9 @@
       "@/*": ["./src/*"],
       "@brickkit/crud": ["../../packages/crud/src/index.ts"],
       "@brickkit/core": ["../../packages/core/src/index.ts"],
+      "@brickkit/core/tanstack-query": [
+        "../../packages/core/src/client/tanstack-query.ts"
+      ],
       "@brickkit/core/*": ["../../packages/core/src/*"],
       "@brickkit/cli": ["../../packages/cli/src/index.ts"],
       "@brickkit/cli/compiler": ["../../packages/cli/src/compiler.ts"]

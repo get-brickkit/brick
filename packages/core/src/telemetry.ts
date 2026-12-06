@@ -1,4 +1,4 @@
-import { ATTR } from "./telemetry-names";
+import { ATTR } from "./client/telemetry-names";
 import { redactText, redacting } from "./sensitive";
 import {
   context,

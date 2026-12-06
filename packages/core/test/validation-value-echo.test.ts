@@ -6,7 +6,7 @@ import {
   t,
   type ValidationError,
 } from "@brickkit/core";
-import { decodeError } from "../src/protocol";
+import { decodeError } from "../src/client/protocol";
 
 const SECRET = "hunter2-SECRET-9f3a";
 

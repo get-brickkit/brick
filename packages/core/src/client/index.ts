@@ -1,11 +1,9 @@
 import type { HttpMethod } from "./http";
-import type { Static, TSchema } from "@sinclair/typebox";
-import type { Action, ActionErrorDefinition } from "./types";
-import type { ActionExecutionError } from "./types";
+import type { ActionExecutionError, ErrorDefinition } from "./errors";
 import { decodeError, type StandardErrorCode } from "./protocol";
-import { connectSocket } from "./socket-client";
+import { connectSocket } from "./socket";
 import { kebabCase } from "./kebab";
-import { DEFAULT_PREFIX, actionRoute, inputSource } from "./routes";
+import { DEFAULT_PREFIX, inputSource, routeOfServerAction } from "./routes";
 import type {
   BrickClientSocket,
   BrickSocketClient,
@@ -221,9 +219,10 @@ export type InferActionInput<A> =
   A extends BrickClientAction<infer I, any, any>
     ? I
     : A extends {
-          config: { input?: infer S extends TSchema };
+          // A schema's `static` is its TypeBox `Static` type.
+          config: { input?: { static: infer S } };
         }
-      ? Static<S>
+      ? S
       : A extends {
             execute(params: { input?: infer I; ctx?: any }): any;
           }
@@ -251,7 +250,7 @@ export type InferActionErrorCodes<A> =
     : A extends {
           config: { errors?: infer E };
         }
-      ? E extends Record<string, ActionErrorDefinition>
+      ? E extends Record<string, ErrorDefinition>
         ? Extract<keyof E, string>
         : never
       : never;
@@ -295,7 +294,7 @@ export type BrickClient<T> =
           options?: BrickSocketConnectOptions,
         ): BrickSocketClient<I, O, E>;
       }
-    : T extends BrickClientAction<any, any, any> | Action<any, any, any, any>
+    : T extends BrickClientAction<any, any, any>
       ? BrickActionCaller<T>
       : T extends (...args: any[]) => any
         ? BrickActionCaller<T>
@@ -365,10 +364,11 @@ interface PlannedRequest {
   hasBody: boolean;
 }
 
+/** A server-side action used as a contract value: a function carrying its config. */
 function isActionValue(value: unknown): value is {
   serviceName?: unknown;
   name?: unknown;
-  config: Action<any, any, any, any>["config"];
+  config: { method?: HttpMethod; path?: string };
 } & Function {
   return (
     typeof value === "function" &&
@@ -418,7 +418,7 @@ function planRequest(
       : path.slice(1).join(".");
   // A raw server action's path is relative to its service: route it as the server does.
   const route = isActionValue(actionTarget)
-    ? actionRoute(actionTarget as unknown as Action, service, prefix)
+    ? routeOfServerAction(actionTarget, service, prefix)
     : actionConfig;
   if (route === false)
     throw new Error(

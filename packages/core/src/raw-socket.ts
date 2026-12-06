@@ -5,8 +5,8 @@ import {
   SOCKET_BUFFER_BYTES,
   SOCKET_CLOSE,
   SOCKET_MAX_BYTES,
-} from "./protocol";
-import { ATTR, SPAN } from "./telemetry-names";
+} from "./client/protocol";
+import { ATTR, SPAN } from "./client/telemetry-names";
 import { startSocketSpan, type SocketSpan } from "./telemetry";
 
 /** Frames one connection may have waiting for its handlers. */

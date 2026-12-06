@@ -22,9 +22,9 @@ import {
 import { defineAction } from "./action";
 import { settle, withRuntime, type NotEffect, type Returns } from "./effect";
 import { actionMeta, type PluginRouteBinding } from "./action-meta";
-import { kebabCase } from "./kebab";
+import { kebabCase } from "./client/kebab";
 import { DEFAULT_PREFIX, pathParamNames, pluginRoutePath } from "./routes";
-import { HTTP_METHODS } from "./http";
+import { HTTP_METHODS } from "./client/http";
 import { sensitivity } from "./sensitive";
 import { portOf } from "./service-port";
 

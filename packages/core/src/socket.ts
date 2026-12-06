@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Elysia } from "elysia";
 import { createLogger } from "./logger";
-import { kebabCase } from "./kebab";
+import { kebabCase } from "./client/kebab";
 import { joinRoute, ownerPath } from "./routes";
 import { buildErrorHelpers } from "./action";
 import {
@@ -32,7 +32,7 @@ import {
   SOCKET_PROTOCOL,
   SOCKET_SIGNATURE_LENGTH,
   SOCKET_TOKEN_PROTOCOL,
-} from "./protocol";
+} from "./client/protocol";
 import { publicOrigin } from "./cors";
 import { sensitivePointer } from "./sensitive";
 import type {

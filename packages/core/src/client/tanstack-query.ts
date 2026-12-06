@@ -7,8 +7,7 @@ import {
   type BrickClientOptions,
   type InferActionInput,
   type InferActionOutput,
-} from "./client";
-import type { Action } from "./types";
+} from "./index";
 import { DEFAULT_PREFIX } from "./routes";
 
 type ActionKey = readonly [
@@ -55,7 +54,6 @@ export type BrickQueryAction<A> = BrickActionCaller<A> & {
 
 export type BrickQueryClient<T> = T extends
   | BrickClientAction<infer _I, infer _O, infer _E>
-  | Action<infer _AI, infer _AO, infer _AC, infer _AE>
   | ((...args: never[]) => unknown)
   ? BrickQueryAction<T>
   : { [K in keyof T]: BrickQueryClient<T[K]> };

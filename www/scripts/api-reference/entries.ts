@@ -24,7 +24,7 @@ export const ENTRY_POINTS: EntryPoint[] = [
   {
     slug: "core-client",
     specifier: "@brickkit/core/client",
-    file: "packages/core/src/client.ts",
+    file: "packages/core/src/client/index.ts",
     tsconfig: "packages/core/tsconfig.build.json",
     description:
       "The typed HTTP client a frontend uses to call a Brick application, inferred from its contract.",
@@ -32,7 +32,7 @@ export const ENTRY_POINTS: EntryPoint[] = [
   {
     slug: "core-tanstack-query",
     specifier: "@brickkit/core/tanstack-query",
-    file: "packages/core/src/tanstack-query.ts",
+    file: "packages/core/src/client/tanstack-query.ts",
     tsconfig: "packages/core/tsconfig.build.json",
     description:
       "TanStack Query options and keys for the typed client's actions.",

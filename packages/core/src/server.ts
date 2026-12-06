@@ -1,5 +1,5 @@
-import { ATTR, SPAN } from "./telemetry-names";
-import type { HttpMethod } from "./http";
+import { ATTR, SPAN } from "./client/telemetry-names";
+import type { HttpMethod } from "./client/http";
 import { Elysia, ParseError } from "elysia";
 import { websocket } from "elysia/websocket";
 import {
@@ -58,7 +58,7 @@ import { WEBHOOK_ROUTE } from "./events/workflows";
 import type { EventsOptions } from "./events/types";
 import { localBroker, mountSockets, socketPath } from "./socket";
 import { mountRawSockets } from "./raw-socket";
-import { SOCKET_BUFFER_BYTES, SOCKET_MAX_BYTES } from "./protocol";
+import { SOCKET_BUFFER_BYTES, SOCKET_MAX_BYTES } from "./client/protocol";
 import { DEFAULT_PREFIX, routeKey } from "./routes";
 import type { SocketBroker } from "./socket-types";
 import { corsHook, type CorsOptions } from "./cors";

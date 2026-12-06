@@ -1,4 +1,4 @@
-import type { HttpMethod } from "../http";
+import type { HttpMethod } from "../client/http";
 import { DuplicateNameError, type Service, type Action } from "../types";
 import { actionMeta } from "../action-meta";
 import {

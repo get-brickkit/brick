@@ -1,5 +1,4 @@
-import { Check } from "@sinclair/typebox/value";
-import { restoreSocketSchema } from "./socket-schema";
+import { socketChecker } from "./socket-check";
 import {
   byteLength,
   compareSocketSeq,
@@ -25,7 +24,7 @@ import {
   type BrickSocketHandlerError,
   type BrickSocketStatus,
 } from "./socket-types";
-import { ActionExecutionError } from "./types";
+import { ActionExecutionError } from "./errors";
 
 /** RFC 6455 subprotocols are RFC 7230 tokens. */
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
@@ -69,10 +68,10 @@ export function connectSocket(
     throw new Error(
       "Socket reconnect needs 0 <= minDelayMs <= maxDelayMs and jitter from 0 to 1",
     );
-  const schemas = new Map(
+  const checks = new Map(
     Object.entries(contract.output).map(([name, schema]) => [
       name,
-      restoreSocketSchema(schema),
+      socketChecker(schema),
     ]),
   );
   const events = new Map<string, Set<(value: unknown) => void>>();
@@ -397,9 +396,8 @@ export function connectSocket(
           throw new Error("Invalid control message");
         action = control(message.event, message.data);
       } else {
-        const schema = schemas.get(message.event);
-        if (!schema || !Check(schema, message.data))
-          throw new Error("Invalid socket output");
+        const check = checks.get(message.event);
+        if (!check?.(message.data)) throw new Error("Invalid socket output");
       }
     } catch (cause) {
       stop(

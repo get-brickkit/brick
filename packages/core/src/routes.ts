@@ -1,12 +1,15 @@
 import { DuplicateNameError, type Action, type Service } from "./types";
-import type { HttpMethod } from "./http";
+import type { HttpMethod } from "./client/http";
 import { actionMeta, type PluginRouteBinding } from "./action-meta";
-import { kebabCase } from "./kebab";
+import { kebabCase } from "./client/kebab";
+import {
+  DEFAULT_PREFIX,
+  inputSource,
+  setServerActionRoute,
+} from "./client/routes";
 
 export type { ResourceActionInfo } from "./action-meta";
-
-/** The route prefix of actions when the app sets none. */
-export const DEFAULT_PREFIX = "/api";
+export { DEFAULT_PREFIX, inputSource };
 
 const PATH_PARAM = /:([^/]+)/g;
 
@@ -140,6 +143,10 @@ export function actionRoute(
   };
 }
 
+setServerActionRoute((action, service, prefix) =>
+  actionRoute(action as Action, service, prefix),
+);
+
 /** The owning plugin and resource of an action, for OpenAPI, introspection and the client contract. */
 export function actionOwners(action: Action<any, any, any, any>): {
   plugin?: string;
@@ -164,11 +171,6 @@ export function isReadLike(method: HttpMethod, name: string): boolean {
     name.startsWith("find") ||
     name.startsWith("read")
   );
-}
-
-/** Where a caller sends an action's input (the server merges all sources). */
-export function inputSource(method: HttpMethod): "query" | "body" {
-  return method === "GET" || method === "DELETE" ? "query" : "body";
 }
 
 /** Two routes collide when their keys are equal: the same method and path, whatever the parameter names. */
