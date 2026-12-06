@@ -1,6 +1,6 @@
 // Type-level tests for useService typed from the generated contract. Checked by tsc (`bun run typecheck`), not run.
 import { Effect, Schema } from "effect";
-import { defineService, useService, type BrickError } from "../src";
+import { defineService, useService, type StandardError } from "../src";
 
 /** What `_brick/contract.ts` writes for an action: `BrickClientAction<Input, Output, Errors>`. */
 interface ContractAction<I, O> {
@@ -32,7 +32,7 @@ const billing = defineService("contract_billing");
 const client = useService(billing, { from: "orders" });
 
 // Typed from the service's name: no actions are named.
-const receipt: Effect.Effect<{ receipt: string }, BrickError | Error> =
+const receipt: Effect.Effect<{ receipt: string }, StandardError> =
   client.charge({ cents: 5 });
 void receipt;
 void client.charge({ cents: 5 }, { caller: "x" });

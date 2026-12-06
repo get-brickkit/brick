@@ -1,5 +1,6 @@
 import type { Effect } from "effect";
-import type { AnySchema, ErrorDefinitions, ErrorHelpers } from "./action";
+import type { AnySchema } from "./action";
+import type { ErrorClasses } from "./errors";
 import type { AnyHandled } from "./handler";
 
 /** The events of one direction of a socket, each with the Schema of its payload. Payloads travel as JSON. */
@@ -43,7 +44,7 @@ export interface SocketConfig<
   I extends SocketSchemas,
   O extends SocketSchemas,
   Ctx,
-  TErrors extends ErrorDefinitions = {},
+  TErrors extends ErrorClasses = readonly [],
 > {
   readonly name: string;
   /** Relative to the service's route, static: `/live`. Default: the kebab-cased `name`. */
@@ -67,8 +68,8 @@ export interface SocketConfig<
   /** Keep recent emits per room so a reconnecting client gets what it missed. Off by default. */
   readonly replay?: SocketReplay;
   /**
-   * Errors handlers may raise with `error.CODE()`, as an action declares them.
-   * A raised error, with a declared or standard code, reaches the client's
+   * Errors handlers may fail with besides the standard ones, as an action declares them.
+   * A declared or standard error reaches the client's
    * `onHandlerError` and the connection stays open; anything else a handler
    * fails with, or any failure deciding a join, closes it with `1011` and is logged.
    */
@@ -78,7 +79,6 @@ export interface SocketConfig<
       input: I[K]["Type"];
       ctx: Ctx;
       socket: BrickSocketSender<SocketPayloads<O>>;
-      error: ErrorHelpers<TErrors>;
     }) => AnyHandled<void>;
   };
   readonly open?: (params: {
@@ -183,7 +183,7 @@ export interface RegisteredSocket {
   readonly input: SocketSchemas;
   readonly output: SocketSchemas;
   /** The errors its handlers declare. */
-  readonly errors?: ErrorDefinitions | undefined;
+  readonly errors?: ErrorClasses | undefined;
   readonly allowedOrigins?: readonly string[] | undefined;
   readonly allowMissingOrigin?: boolean | undefined;
   readonly maxRooms: number;

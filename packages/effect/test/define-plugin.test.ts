@@ -213,7 +213,7 @@ describe("plugin tables", () => {
           });
           const [row] = yield* ctx.db.select().from(api.noteTables.notes);
           return row!.createdAt.getTime();
-        }),
+        }).pipe(Effect.orDie),
     });
     const app = track(
       brick({ services: [service], layer: migrate, requestLogging: false }),

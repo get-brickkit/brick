@@ -1,7 +1,13 @@
 import { afterEach } from "bun:test";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import { brick, defineDatabase, defineService, type BrickApp } from "../src";
+import {
+  brick,
+  defineDatabase,
+  defineService,
+  toWireError,
+  type BrickApp,
+} from "../src";
 
 const runtimes: { dispose(): Promise<void> }[] = [];
 const apps: BrickApp[] = [];
@@ -16,7 +22,7 @@ let sequence = 0;
 /**
  * A service over a fresh in-memory SQLite database holding `tables`, created
  * with `ddl`. `run` runs an effect on that database; `fails` returns the error
- * of an effect that must fail; `app` serves the service over HTTP, on its own
+ * of an effect that must fail, as the wire carries it (`code`, `status`, `message`, `details`) with its `_tag`; `app` serves the service over HTTP, on its own
  * database.
  */
 export function sqliteFixture<const TTables extends Record<string, unknown>>(
@@ -44,7 +50,11 @@ export function sqliteFixture<const TTables extends Record<string, unknown>>(
     runtime,
     run,
     fails: (effect: Effect.Effect<any, any, any>): Promise<any> =>
-      run(Effect.flip(effect)),
+      run(Effect.flip(effect)).then((failure) =>
+        typeof failure?._tag === "string"
+          ? { ...toWireError(failure), _tag: failure._tag }
+          : failure,
+      ),
     /** Query the database directly, as a test's own check. */
     db: (use: (db: any) => Effect.Effect<any, any, any>): Promise<any> =>
       run(Effect.flatMap(database.Database, use)),

@@ -13,6 +13,12 @@ const items = sqliteTable("typed_items", {
   qty: integer("qty").notNull(),
 });
 
+class NotPaid extends Schema.TaggedError<NotPaid>()(
+  "NotPaid",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
 const service = defineService("typed", {
   events: { shipped: Schema.Struct({ id: Schema.String }) },
 });
@@ -63,14 +69,14 @@ void importCsv.run({ csv: "a" });
 
 const ship = order.command("ship", {
   input: Schema.Struct({ trackingId: Schema.String }),
-  errors: { NOT_PAID: { status: 409, message: "Only paid orders can ship" } },
+  errors: [NotPaid],
   access: "public",
   load: { children: ["items"] },
-  decide: (row, input, { error }) => {
+  decide: (row, input) => {
     const quantity: number = row.items.reduce((sum, item) => sum + item.qty, 0);
     void quantity;
     return row.status !== "paid"
-      ? error.NOT_PAID()
+      ? new NotPaid({ message: "Only paid orders can ship" })
       : {
           set: { status: "shipped" },
           children: { items: { insert: [{ qty: 1 }] } },

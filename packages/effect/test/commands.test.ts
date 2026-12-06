@@ -7,7 +7,6 @@ import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import {
-  BrickError,
   auditTable,
   brick,
   defineDatabase,
@@ -16,9 +15,16 @@ import {
   emitEvent,
   generateOpenApiSpec,
   outboxTable,
+  toWireError,
   type EventDelivery,
 } from "../src";
 import { postJson, track } from "./helpers";
+
+class NotPaid extends Schema.TaggedError<NotPaid>()(
+  "NotPaid",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
 
 const orders = sqliteTable("orders", {
   id: text("id").primaryKey(),
@@ -83,11 +89,11 @@ function fixture(extra?: (order: any) => void) {
   };
   const ship = order.command("ship", {
     input: Schema.Struct({ trackingId: Schema.String }),
-    errors: { NOT_PAID: { status: 409, message: "Only paid orders can ship" } },
+    errors: [NotPaid],
     access,
-    decide: (row: any, input: any, { error }: any) =>
+    decide: (row: any, input: any) =>
       row.status !== "paid"
-        ? error.NOT_PAID()
+        ? new NotPaid({ message: "Only paid orders can ship" })
         : {
             set: { status: "shipped" },
             emit: { shipped: { id: row.id, trackingId: input.trackingId } },
@@ -172,8 +178,11 @@ describe("commands", () => {
       { id: "o2", owner: "ada", status: "placed", total: 0 },
       { id: "o2", trackingId: "t" },
     );
-    expect(rejected).toBeInstanceOf(BrickError);
-    expect(rejected).toMatchObject({ code: "NOT_PAID", status: 409 });
+    expect(rejected).toBeInstanceOf(NotPaid);
+    expect(toWireError(rejected as NotPaid)).toMatchObject({
+      code: "NOT_PAID",
+      status: 409,
+    });
     expect(
       ship.decide(
         { id: "o1", owner: "ada", status: "paid", total: 0 },

@@ -17,7 +17,13 @@ interface ContractAction {
   /** JSON Schema documents. */
   readonly input?: unknown;
   readonly output?: unknown;
-  readonly errors: readonly string[];
+  readonly errors: readonly ContractError[];
+}
+
+/** An error an action or socket declares: the `code` and HTTP `status` it answers with. */
+interface ContractError {
+  readonly code: string;
+  readonly status: number;
 }
 
 interface ContractSocket {
@@ -25,7 +31,7 @@ interface ContractSocket {
   readonly path: string;
   readonly input: Readonly<Record<string, unknown>>;
   readonly output: Readonly<Record<string, unknown>>;
-  readonly errors: readonly string[];
+  readonly errors: readonly ContractError[];
 }
 
 /** What a contract is generated from: each service's routes and sockets, with the schemas of what travels. */
@@ -234,15 +240,21 @@ function insertAction(
 function actionType(
   input: string,
   output: string,
-  errors: readonly string[],
+  errors: readonly ContractError[],
 ): string {
   return `BrickClientAction<${input}, ${output}, ${errorsType(errors)}>`;
 }
 
-function errorsType(codes: readonly string[]): string {
-  return codes.length
-    ? `Record<${codes.map((code) => JSON.stringify(code)).join(" | ")}, { message: string; status?: number }>`
-    : "{}";
+function errorsType(errors: readonly ContractError[]): string {
+  if (!errors.length) return "{}";
+  // One entry per code, so the client's error codes and the status each answers with are in the type.
+  const byCode = new Map(errors.map(({ code, status }) => [code, status]));
+  return `{ ${[...byCode]
+    .map(
+      ([code, status]) =>
+        `${JSON.stringify(code)}: { message: string; status: ${status} }`,
+    )
+    .join("; ")} }`;
 }
 
 function namespaceType(node: Record<string, any>): string {

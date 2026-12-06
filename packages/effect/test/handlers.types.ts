@@ -21,25 +21,35 @@ const service = defineService("typed", {
   identity: ({ origin }) => Effect.succeed(origin ? { id: "u" } : null),
 });
 
+class Taken extends Schema.TaggedError<Taken>()(
+  "Taken",
+  { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+  { httpApiStatus: 409 },
+) {}
+class Missing extends Schema.TaggedError<Missing>()(
+  "Missing",
+  { message: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
 // input, ctx and the result are inferred with no type arguments.
 const create = service.action({
   name: "create",
   input: Schema.Struct({ title: Schema.String, amount: Schema.Number }),
   output: Schema.Struct({ id: Schema.String }),
-  errors: { TAKEN: { message: "Taken", status: 409 } },
+  errors: [Taken],
   // oxlint-disable-next-line require-yield
   authorize: function* ({ ctx }) {
     return ctx.user !== null;
   },
-  execute: function* ({ input, ctx, error }) {
+  execute: function* ({ input, ctx }) {
     assert<
       Equal<typeof input, { readonly title: string; readonly amount: number }>
     >();
     assert<Equal<typeof ctx.user, { id: string }>>();
     assert<Equal<typeof ctx.origin, string>>();
-    void error.TAKEN("x", { any: 1 });
-    // @ts-expect-error only the standard and declared codes exist
-    void error.MISSING();
+    if (input.amount < 0)
+      return yield* new Taken({ message: "x", details: { any: 1 } });
     const mailer = yield* Mailer;
     yield* mailer.send(input.title);
     return { id: input.title };
@@ -50,6 +60,15 @@ assert<Equal<typeof created, { readonly id: string }>>();
 // What a generator yields becomes what the action requires.
 declare const createRequires: Effect.Services<ReturnType<typeof create.run>>;
 assert<Equal<typeof createRequires, Mailer>>();
+
+// A generator that yields an undeclared error is rejected.
+service.action({
+  name: "undeclared",
+  // @ts-expect-error only the standard and declared errors may fail an action
+  execute: function* () {
+    return yield* new Missing({ message: "x" });
+  },
+});
 
 // Every service a generator yields is required, authorize's included.
 const both = service.action({

@@ -19,7 +19,12 @@ Fetch `https://www.brickkit.dev/llms.txt` and follow the relevant markdown links
 ## Write Effect code
 
 ```ts
-import { brick, defineDatabase, defineService } from "@brickkit/effect";
+import {
+  brick,
+  defineDatabase,
+  defineService,
+  NotFound,
+} from "@brickkit/effect";
 import { eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { orders } from "./schema"; // drizzle-orm/sqlite-core or pg-core tables
@@ -27,22 +32,31 @@ import { orders } from "./schema"; // drizzle-orm/sqlite-core or pg-core tables
 const database = defineDatabase({ tables: { orders }, sqlite: "./app.db" });
 export const ordersService = defineService("orders", { database });
 
+class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
+  "AlreadyShipped",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
 export const ship = ordersService.action({
   name: "ship",
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({ status: Schema.String }),
-  errors: { ALREADY_SHIPPED: { status: 409, message: "Already shipped" } },
-  execute: function* ({ input, ctx, error }) {
+  errors: [AlreadyShipped],
+  execute: function* ({ input, ctx }) {
     const [order] = yield* ctx.db
       .select()
       .from(orders)
-      .where(eq(orders.id, input.id));
-    if (!order) return yield* error.NOT_FOUND("No such order");
-    if (order.status === "shipped") return yield* error.ALREADY_SHIPPED();
+      .where(eq(orders.id, input.id))
+      .pipe(Effect.orDie);
+    if (!order) return yield* new NotFound({ message: "No such order" });
+    if (order.status === "shipped")
+      return yield* new AlreadyShipped({ message: "Already shipped" });
     yield* ctx.db
       .update(orders)
       .set({ status: "shipped" })
-      .where(eq(orders.id, input.id));
+      .where(eq(orders.id, input.id))
+      .pipe(Effect.orDie);
     return { status: "shipped" };
   },
 });
@@ -52,7 +66,7 @@ export default brick({ services: [ordersService] });
 
 - **Callbacks return Effects, or are generator functions**: `execute`, `authorize`, `context`, `identity`, CRUD `scope` and hooks, listeners, schedules, webhooks, socket handlers, tools, patches. Write `execute: function* ({ input }) { ... }`: Brick runs it under `Effect.fn`, one span per call. A generator's literal return is not checked against the output's literal types, so use `as const` or `satisfies typeof Output.Type`; for a callback with nothing to `yield*` write `() => Effect.succeed(x)` (a generator without `yield` trips the `require-yield` lint rule). `yield*` every Effect: one you drop never runs, and `brick lint` reports it. Never `await` inside one, never `throw`.
 - **Schemas** are `effect/Schema`, not `t`: `Schema.Struct`, `Schema.optional`, `Schema.Literals(["a", "b"])`, `Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))`, `Schema.Json`, `Schema.Date`. The type is `typeof X.Type`. Input is decoded and output is encoded, so a `Date` travels as an ISO string. Unknown input keys are rejected (`strict` is on by default); set `strict: false` on the action to drop them, or `"deep"` to reject them in nested objects too. Path parameters are strings: use `Schema.NumberFromString`. Add `Sensitive(schema)` for secrets in output, with `reveal` to allow them, and `UploadedFile({ maxSize })` or `UploadedFiles({ maxItems })` as top-level fields for `multipart/form-data` (tools can't take files).
-- **Errors**: `return yield* error.CODE(message?, details?)` for the standard codes (`NOT_FOUND`, `FORBIDDEN`, ...) and the ones in `errors`. Failures are `BrickError` (`Effect.catchTag("BrickError", ...)`) or `ValidationError`; any other failure or defect answers 500 and is logged. Don't throw or return an error value.
+- **Errors** are classes. Declare each as a `Schema.TaggedError` with an `httpApiStatus` annotation, list it in `errors: [AlreadyShipped]`, and fail with `return yield* new AlreadyShipped({ message })`. The standard ones are `BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `RateLimited` and `InternalServerError` (`{ message?, details? }`, imported from `@brickkit/effect`), and `ValidationError` for input. `execute` may fail only with the declared and the standard ones: anything else is a type error, so an `unknown` error channel (a database query, storage, a library) ends in `Effect.orDie` (a defect answers 500 and is logged) or is mapped to a declared error. The wire `code` is the tag in SCREAMING_SNAKE_CASE (`brickCode` in the annotations overrides it), and `details` are the error's fields. Callers see the union of the declared and standard errors in the Effect's error type, so `Effect.catchTag("AlreadyShipped", ...)` works. There is no `error` helper, `error.CODE()`, `defineError` or `errors: { CODE: ... }` map. Don't throw.
 - **Context and identity**: a service's `context` adds fields to `ctx`, and `identity` returns the user (`{ id, label?, tenant?, ...your fields }` or `null`), which becomes `ctx.user`. Put authorization in `authorize` (it returns `Effect<boolean>`: `false` is 401 without a user and 403 with one) and read `ctx.user`. A service with an audit table must declare `identity`.
 - **Services and layers**: model dependencies as `Context.Service` classes, build them in a `Layer` and pass it as `brick({ layer })`. There is no `deps` or `useDeps`: read a service with `const carrier = yield* Carrier` in any callback, and replace it in a test by providing another layer. A service an Effect needs but the layer lacks is a 500 at run time, not a compile error, so test it.
 - **Database**: tables come from `drizzle-orm/sqlite-core` or `pg-core` (Brick does not re-export them) and need `drizzle-orm@1.0.0-rc.6`. `defineDatabase({ tables, sqlite | postgres, name })` returns a handle with a `Database` service (`yield* database.Database` outside an action). Queries are Effects. Use `syncSchema(database)` in tests and `migrateDatabase(database, folder)` in a layer for production. `outboxTable`, `scheduleTable` and `auditTable` come from `@brickkit/effect`. A raw `execute` returns `{ rows }`, `Date`s and `bigint`s.
@@ -63,7 +77,7 @@ export default brick({ services: [ordersService] });
 ## Features
 
 - **CRUD**: `crud(service, { name, table, access, fields, hooks })` registers `list`, `get`, `create`, `update`, `delete` and `findOne`, `count` and `exists` (the bulk ones only when `operations` turns them on). `access` is required and denies by default: `"public"`, or `{ authorize, scope }` Effects (`scope` returns a SQL condition per row). Each `fields` entry opts in to `read`, `create`, `update`, `filter`, `sort`. Preserve these permissions. A `Sensitive` field cannot be `read`, `filter` or `sort`.
-- **Resources**: `service.resource({ name, table, children? })`. `resource.action({ name, record: true, access, execute })` works on one row (`id` joins the input, `row` reaches `execute`, 404 for rows the caller can't see). Every record action and command needs `access` (`"public"` or `{ scope }`). `resource.command(name, { access, input, errors, load, decide })` is a state change with rules: `decide(row, input, { error })` is pure and sync, returns `error.CODE()` to reject or `{ set, children, emit }`, and Brick writes it and the events in one transaction.
+- **Resources**: `service.resource({ name, table, children? })`. `resource.action({ name, record: true, access, execute })` works on one row (`id` joins the input, `row` reaches `execute`, 404 for rows the caller can't see). Every record action and command needs `access` (`"public"` or `{ scope }`). `resource.command(name, { access, input, errors, load, decide })` is a state change with rules: `decide(row, input)` is pure and sync, returns `new NotPaid({ message })` (a class from `errors`) to reject or `{ set, children, emit }`, and Brick writes it and the events in one transaction.
 - **Events**: declare payloads in `defineService(name, { events: { shipped: Schema.Struct(...) } })` (`service.events.shipped`) or `defineEvents`, emit with `yield* emitEvent(ref, payload)` (no `ctx`: it reads the running call, and outside one uses the outbox the event name belongs to), listen with `defineListener({ name, on, run })`, and pass them in `brick({ events: { listeners, schedules } })`. Recording needs an `outboxTable()` in the service's database. Delivery is at least once: use `deliveryId` to stay idempotent. Group writes and events with `runInTransaction(ctx.db, (tx) => ...)`. Outside a request, run effects with `app.runPromise`. Drive delivery in tests with `app.events?.drain()`.
 - **Schedules**: `defineSchedule({ name, cron, timeZone, run })` or `{ name, every: "6h", run }`, with `scheduleTable()` in one database. Never hand-write `setInterval` jobs: a schedule runs once per due time across processes, survives restarts and retries failures.
 - **Workflows**: put `workflowEngine(database)` in `brick({ layer })`, then give a listener or schedule `workflow: true` so `run` is durable (`Activity.make({ name, success, execute })` steps, `DurableClock`, `DurableDeferred`), or define one with `Workflow.make` and `.toLayer`. Finished activities don't rerun after a restart, so keep side effects inside activities.

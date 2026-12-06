@@ -1,9 +1,22 @@
 import type { AnySchema, HttpMethod } from "./action";
+import { classCode, classStatus, type ErrorClasses } from "./errors";
 import { actionMeta } from "./action-meta";
 import { toJsonSchemaDocument } from "./json-schema";
 import type { RouteIR } from "./routes";
 import type { AnyService } from "./service";
 import { socketPath } from "./socket";
+
+/** An error an action or socket declares, as the client sees it: the `code` and `status` it answers with. */
+export interface ContractError {
+  readonly code: string;
+  readonly status: number;
+}
+
+const contractErrors = (errors: ErrorClasses | undefined): ContractError[] =>
+  (errors ?? []).map((cls) => ({
+    code: classCode(cls),
+    status: classStatus(cls)!,
+  }));
 
 /** A JSON Schema document, as `toJsonSchemaDocument` writes it, with its definitions under `$defs`. */
 export type JsonSchema = Record<string, unknown>;
@@ -25,8 +38,8 @@ export interface ClientContractSource {
     readonly clientPath?: readonly string[];
     readonly input?: JsonSchema;
     readonly output?: JsonSchema;
-    /** The codes the action declares. */
-    readonly errors: readonly string[];
+    /** The errors the action declares. */
+    readonly errors: readonly ContractError[];
   }[];
   readonly sockets: readonly {
     readonly service: string;
@@ -34,7 +47,7 @@ export interface ClientContractSource {
     readonly path: string;
     readonly input: Readonly<Record<string, JsonSchema>>;
     readonly output: Readonly<Record<string, JsonSchema>>;
-    readonly errors: readonly string[];
+    readonly errors: readonly ContractError[];
   }[];
 }
 
@@ -89,7 +102,7 @@ export function describeClientContract(
             ...(bound?.clientPath && { clientPath: bound.clientPath }),
             ...(input && { input: jsonSchemaOf(input) }),
             ...(output && { output: jsonSchemaOf(output) }),
-            errors: Object.keys(errors ?? {}),
+            errors: contractErrors(errors),
           },
         ];
       }),
@@ -111,7 +124,7 @@ export function describeClientContract(
             jsonSchemaOf(schema),
           ]),
         ),
-        errors: Object.keys(socket.errors ?? {}),
+        errors: contractErrors(socket.errors),
       })),
     ),
   };

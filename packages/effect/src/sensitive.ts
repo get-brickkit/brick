@@ -3,7 +3,7 @@ import { Cause, Context, Effect, Logger, Schema, SchemaAST } from "effect";
 import type { Stage } from "./action";
 import { handler } from "./handler";
 import { defaultLogger } from "./context";
-import { BrickError, redactedCopy, toFailure, ValidationError } from "./errors";
+import { detailsOf, redactedCopy, toFailure } from "./errors";
 
 const MARK = "brickSensitive";
 
@@ -579,16 +579,10 @@ export function sensitiveStage(
               requestId: call.ctx.requestId,
             });
             return Effect.fail(
-              failure instanceof BrickError ||
-                failure instanceof ValidationError
-                ? redactedCopy(failure, {
-                    message: redactText(set, failure.message),
-                    details:
-                      failure instanceof BrickError
-                        ? redactDetails(set, failure.details)
-                        : undefined,
-                  })
-                : failure,
+              redactedCopy(failure, {
+                message: redactText(set, failure.message),
+                details: redactDetails(set, detailsOf(failure)),
+              }),
             );
           }),
           Effect.updateService(Logger.CurrentLoggers, (loggers) =>

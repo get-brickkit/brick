@@ -2,12 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Cause, Effect, Exit, Result } from "effect";
 import { createLogger } from "./context";
 import { publicOrigin } from "./cors";
-import {
-  BrickError,
-  STANDARD_ERRORS,
-  failureOfCause,
-  toWireError,
-} from "./errors";
+import { failureOfCause, isDeclaredOrStandard, toWireError } from "./errors";
 import type { AnyService } from "./service";
 import type { RawSocketMount } from "./raw-socket";
 import { SocketDenied, localBroker, socketPath } from "./socket";
@@ -420,8 +415,6 @@ function mountSocket(
       ...(seq !== undefined ? { seq } : {}),
     });
   };
-  // The codes a handler can raise with `error.CODE()`: declared plus standard.
-  const raisable = { ...STANDARD_ERRORS, ...definition.errors };
   const fail = (ws: Bun.ServerWebSocket<SocketData>, error: unknown) => {
     const denied = failureOf(error) instanceof SocketDenied;
     if (!denied) logger.error(where, describe(error));
@@ -555,10 +548,9 @@ function mountSocket(
           // also rejects the client's pending joins.
           const failure = failureOf(error);
           if (
-            failure instanceof BrickError &&
+            isDeclaredOrStandard(failure, definition.errors) &&
             !connection.closed &&
-            !isRoom &&
-            Object.hasOwn(raisable, failure.code)
+            !isRoom
           )
             try {
               const reply = encodeFrame(SOCKET_CONTROL.error, {

@@ -9,8 +9,10 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
 - **Callbacks return Effects.** `execute`, `authorize`, `context`, hooks, listener and schedule `run` all return Effects, and they may need the services the app's `layer` provides.
 - **Schemas are `effect/Schema`.** `input` and `output` are Schemas: input is decoded, and output is encoded and checked.
 - **Errors.**
-  - `error.CODE(message?, details?)` returns an Effect that fails with a `BrickError`, so you write `return yield* error.NOT_FOUND()`.
-  - The standard codes and their statuses are the same as core's `STANDARD_ERRORS`.
+  - An error is a `Schema.TaggedError` class with an `httpApiStatus` annotation. An action lists its own in `errors: [AlreadyShipped]` and fails with `return yield* new AlreadyShipped({ message })`.
+  - The standard errors are classes too (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `RateLimited`, `InternalServerError`, `ValidationError`) with core's codes and statuses. The wire `code` is the tag in SCREAMING_SNAKE_CASE, or the class's `brickCode`.
+  - `execute` may fail only with the declared and the standard errors. A branded intersection on the handler's return type rejects anything else, and an `unknown` error channel, with a message that names the fix (`Effect.orDie`).
+  - `BrickError` stays for what the framework refuses itself (a body over its limit, an unavailable store).
   - An unknown failure or a defect is a 500 `INTERNAL_SERVER_ERROR`, with the cause logged and not returned.
 - **The wire is identical to core.**
   - The same routes: `POST {prefix}/{service}/{action}` by default, `method` and `path` overrides, and `GET` input from the query string.

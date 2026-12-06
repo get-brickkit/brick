@@ -1,5 +1,5 @@
 import type { Schema } from "effect";
-import type { ErrorDefinition } from "./action";
+import { classCode, classDescription, classStatus } from "./errors";
 import { toJsonSchemaDocument } from "./json-schema";
 import { fileFields } from "./file-schema";
 import {
@@ -185,11 +185,8 @@ export function generateOpenApiSpec({
     }
     if (action.config.dashboard === true)
       addError("UNAUTHORIZED", 401, "Only for the dashboard");
-    for (const [code, definition] of Object.entries(errors ?? {}) as [
-      string,
-      ErrorDefinition,
-    ][])
-      addError(code, definition.status || 400, definition.message || code);
+    for (const cls of errors ?? [])
+      addError(classCode(cls), classStatus(cls)!, classDescription(cls));
     addError("INTERNAL_SERVER_ERROR", 500, "Internal server error");
     if (output) addError("VALIDATION_FAILED", 500, "Output validation error");
 

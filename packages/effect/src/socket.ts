@@ -1,5 +1,5 @@
+import type { ErrorClasses } from "./errors";
 import { Data, Effect } from "effect";
-import { errorHelpers } from "./action";
 import { handler } from "./handler";
 import { kebabCase } from "./routes";
 import { onTransactionCommit } from "./events/transaction";
@@ -107,7 +107,7 @@ export function defineServiceSocket<
   I extends SocketSchemas,
   O extends SocketSchemas,
   Ctx,
-  TErrors extends Record<string, { message: string; status?: number }>,
+  TErrors extends ErrorClasses,
 >(
   service: string,
   config: SocketConfig<I, O, Ctx, TErrors>,
@@ -184,7 +184,6 @@ export function defineServiceSocket<
       ),
     close: () => Effect.sync(() => wire.close()),
   });
-  const error = errorHelpers(config.errors);
   const context = (request: Request) =>
     Effect.gen(function* () {
       const ctx = yield* resolve(request);
@@ -253,7 +252,7 @@ export function defineServiceSocket<
     },
     input,
     output,
-    errors: config.errors && { ...config.errors },
+    errors: config.errors && [...config.errors],
     allowedOrigins: config.allowedOrigins && [...config.allowedOrigins],
     allowMissingOrigin: config.allowMissingOrigin,
     maxRooms,
@@ -287,7 +286,6 @@ export function defineServiceSocket<
                 input: payload,
                 ctx,
                 socket: typed(wire) as BrickSocketSender<SocketPayloads<O>>,
-                error,
               });
             }),
           join: (room) =>

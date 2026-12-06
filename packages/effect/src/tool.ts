@@ -1,3 +1,4 @@
+import type { ErrorClasses } from "./errors";
 import type { Effect } from "effect";
 import type { Yielded } from "./handler";
 import {
@@ -6,7 +7,6 @@ import {
   type ActionContext,
   type AnySchema,
   type AuthorizedActionConfig,
-  type ErrorDefinitions,
 } from "./action";
 import { fileFields } from "./file-schema";
 import { isObjectSchema } from "./routes";
@@ -37,7 +37,7 @@ export type ToolContext = ActionContext;
 export type Tool<
   TInput extends AnySchema | undefined = any,
   TOutput extends AnySchema | undefined = any,
-  TErrors extends ErrorDefinitions = any,
+  TErrors extends ErrorClasses = any,
   A = any,
   R = any,
 > = Action<TInput, TOutput, TErrors, A, R> & {
@@ -67,7 +67,7 @@ export type AnyTool = Tool<any, any, any, any, any>;
 export function defineTool<
   TInput extends AnySchema | undefined = undefined,
   TOutput extends AnySchema | undefined = undefined,
-  const TErrors extends ErrorDefinitions = {},
+  const TErrors extends ErrorClasses = readonly [],
   TCtx = ToolContext,
   A = never,
   E = never,
@@ -93,7 +93,7 @@ export function defineTool<
 export function defineTool<
   TInput extends AnySchema | undefined = undefined,
   TOutput extends AnySchema | undefined = undefined,
-  const TErrors extends ErrorDefinitions = {},
+  const TErrors extends ErrorClasses = readonly [],
   TCtx = ToolContext,
   A = never,
   E = never,

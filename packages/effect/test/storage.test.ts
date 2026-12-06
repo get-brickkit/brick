@@ -238,7 +238,7 @@ describe("defineStorage", () => {
         Effect.gen(function* () {
           yield* storage.put("otp:ada", "1234", 5000);
           return yield* storage.get("otp:ada");
-        }),
+        }).pipe(Effect.orDie),
     });
     const app = track(brick({ services: [otp], requestLogging: false }));
     const response = await app.handle(

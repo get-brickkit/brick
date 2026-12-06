@@ -8,6 +8,7 @@ import {
   defineDatabase,
   defineService,
   hmacSignature,
+  NotFound,
   recordWebhook,
   spanStore,
   telemetryLayer,
@@ -30,10 +31,10 @@ function buildApp(telemetry?: boolean) {
   const getUser = users.action({
     name: "getUser",
     input: Schema.Struct({ id: Schema.String }),
-    execute: ({ input, error }) =>
+    execute: ({ input }) =>
       Effect.gen(function* () {
         if (input.id !== "usr_42")
-          return yield* error.NOT_FOUND("User not found");
+          return yield* new NotFound({ message: "User not found" });
         return { id: input.id };
       }),
   });
@@ -241,7 +242,7 @@ describe("database spans", () => {
   const notes = defineService("notes", { database });
   notes.action({
     name: "count",
-    execute: ({ ctx }) => ctx.db.all(sql`select 1 as value`),
+    execute: ({ ctx }) => ctx.db.all(sql`select 1 as value`).pipe(Effect.orDie),
   });
 
   it("records sqlite statements as children of the action that ran them", async () => {

@@ -127,7 +127,9 @@ suite("audit log on Postgres", () => {
     const meta = made.service.action({
       name: "annotate",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { recordId: 7, meta: { reason: "late", n: 2 } }),
+        recordAudit(ctx, { recordId: 7, meta: { reason: "late", n: 2 } }).pipe(
+          Effect.orDie,
+        ),
     });
     await made.run(act.run({ id: "o1" }, as("u1")));
     await made.run(meta.run(undefined, as("u1")));
@@ -157,21 +159,25 @@ suite("audit log on Postgres", () => {
       made.service.action({
         name: fail ? "failing" : "refund",
         execute: ({ ctx }) =>
-          ctx.db.transaction((tx) =>
-            Effect.gen(function* () {
-              yield* tx
-                .update(made.orders)
-                .set({ status: "refunded" })
-                .where(eq(made.orders.id, "o1"));
-              yield* recordAudit(
-                ctx,
-                { resource: "order", recordId: "o1", meta: { why: "x" } },
-                { tx },
-              );
-              if (fail)
-                return yield* Effect.fail(new Error("after the audit insert"));
-            }),
-          ),
+          ctx.db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* tx
+                  .update(made.orders)
+                  .set({ status: "refunded" })
+                  .where(eq(made.orders.id, "o1"));
+                yield* recordAudit(
+                  ctx,
+                  { resource: "order", recordId: "o1", meta: { why: "x" } },
+                  { tx },
+                );
+                if (fail)
+                  return yield* Effect.fail(
+                    new Error("after the audit insert"),
+                  );
+              }),
+            )
+            .pipe(Effect.orDie),
       });
     await expect(
       made.run(make(true).run(undefined, as("u1"))),
@@ -234,12 +240,14 @@ suite("audit log on Postgres", () => {
     const outer = made.service.action({
       name: "outer",
       execute: ({ ctx }) =>
-        ctx.db.transaction(() =>
-          Effect.gen(function* () {
-            yield* inner.run(undefined, ctx);
-            yield* recordAudit(ctx, { action: "inside" });
-          }),
-        ),
+        ctx.db
+          .transaction(() =>
+            Effect.gen(function* () {
+              yield* inner.run(undefined, ctx);
+              yield* recordAudit(ctx, { action: "inside" });
+            }),
+          )
+          .pipe(Effect.orDie),
     });
     await made.run(outer.run(undefined, as("u1")));
     expect((await made.rows()).map((row) => row.action).sort()).toEqual([

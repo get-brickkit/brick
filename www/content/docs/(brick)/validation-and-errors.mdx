@@ -5,6 +5,14 @@ description: Validate inputs and outputs with TypeBox schemas and throw structur
 
 Brick-TS enforces strict runtime schema validation using TypeBox and provides structured error helpers for consistent error envelopes.
 
+<Callout type="info">
+  On [`@brickkit/effect`](/docs/migrate-to-effect#typed-errors) an error is a
+  class (`Schema.TaggedError` with an `httpApiStatus`), declared as `errors:
+  [Class]` and failed with `yield* new Class({message})`. There is no `error`
+  helper, and the type checker holds `execute` to the declared and standard
+  errors. The JSON an error answers with is the one described here.
+</Callout>
+
 ## Minimal Example
 
 Define an action with TypeBox schemas and use the injected `error` builder to return typed HTTP errors:

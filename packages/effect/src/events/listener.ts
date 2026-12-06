@@ -1,10 +1,6 @@
 import { Effect } from "effect";
 import { handler, type AnyHandled } from "../handler";
-import {
-  errorHelpers,
-  type ErrorDefinitions,
-  type ErrorHelpers,
-} from "../action";
+import type { ErrorClasses } from "../errors";
 import { decodePayload, isEventRef, type EventRef } from "./catalog";
 import type {
   EventDelivery,
@@ -25,30 +21,24 @@ type PayloadOf<O> =
 type ListenerConfig<
   TPayload,
   TOn = string | readonly string[],
-  TErrors extends ErrorDefinitions = {},
+  TErrors extends ErrorClasses = readonly [],
 > = {
   name: string;
   on: TOn;
   maxAttempts?: number;
-  /** Errors `run` may fail with through `error.CODE()`. */
+  /** The error classes `run` may fail with, so `retry` can tell them apart. */
   errors?: TErrors;
   /** Decides what a failure does next. Without it every failure retries until `maxAttempts`. */
   retry?: (error: ListenerFailure<TErrors>) => RetryDecision;
 } & (
   | {
-      run: (
-        delivery: EventDelivery<TPayload>,
-        helpers: { error: ErrorHelpers<TErrors> },
-      ) => AnyHandled<void>;
+      run: (delivery: EventDelivery<TPayload>) => AnyHandled<void>;
       workflow?: false;
     }
   | {
       /** `run` is a durable workflow: see `EventListener.workflow`. */
       workflow: true;
-      run: (
-        event: WorkflowEvent<TPayload>,
-        helpers: { error: ErrorHelpers<TErrors> },
-      ) => AnyHandled<void>;
+      run: (event: WorkflowEvent<TPayload>) => AnyHandled<void>;
     }
 );
 
@@ -70,9 +60,9 @@ type ListenerConfig<
  * is tried: the run is named after the delivery id. The workflow retries its
  * own steps, so a failure of `run` is logged and does not retry the delivery.
  *
- * A listener can declare `errors`, as an action does, and fail with them through
- * `error.CODE()`. `retry(error)` then picks `"retry"` or `"dead"` from the typed
- * `error.code`; anything not declared arrives as `{ code: "UNKNOWN", cause }`.
+ * A listener can declare `errors`, as an action does, and fail with them.
+ * `retry(error)` then picks `"retry"` or `"dead"` from the error, which it
+ * tells apart by `_tag`; anything not declared arrives as `{ _tag: "UnknownFailure", message, cause }`.
  *
  * @param config - `name` (unique; it is part of each delivery's id), `on` (a
  * declared event such as `orders.shipped`, which types the payload, or an event
@@ -93,13 +83,13 @@ type ListenerConfig<
  */
 export function defineListener<
   const TOn extends EventOn,
-  const TErrors extends ErrorDefinitions = {},
+  const TErrors extends ErrorClasses = readonly [],
 >(
   config: ListenerConfig<PayloadOf<TOn>, TOn, TErrors>,
 ): EventListener<PayloadOf<TOn>>;
 export function defineListener<
   TPayload = any,
-  const TErrors extends ErrorDefinitions = {},
+  const TErrors extends ErrorClasses = readonly [],
 >(
   config: ListenerConfig<
     TPayload,
@@ -119,7 +109,6 @@ export function defineListener(
   const refs = new Map(
     items.filter(isEventRef).map((ref) => [ref.name, ref] as const),
   );
-  const helpers = errorHelpers(config.errors);
   // A generator `run` runs as `Effect.fn("listener <name>")`.
   const run = handler(`listener ${config.name}`, config.run);
   return Object.freeze({
@@ -129,9 +118,9 @@ export function defineListener(
       const ref = refs.get(delivery.name);
       return ref
         ? Effect.flatMap(decodePayload(ref, delivery.payload), (payload) =>
-            run({ ...delivery, payload } as never, { error: helpers }),
+            run({ ...delivery, payload } as never),
           )
-        : run(delivery as never, { error: helpers });
+        : run(delivery as never);
     },
     ...(config.workflow ? { workflow: true } : {}),
     ...(config.errors ? { errors: config.errors } : {}),

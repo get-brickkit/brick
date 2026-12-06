@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { Context, Effect, Layer, Schema } from "effect";
-import { brick, defineService } from "../src";
+import { brick, Conflict, defineService } from "../src";
 import { get, postJson, track } from "./helpers";
 
 const Deal = Schema.Struct({
@@ -240,7 +240,7 @@ it("logs `METHOD path → status`, errors included", async () => {
   const service = defineService("items");
   service.action({
     name: "boom",
-    execute: ({ error }) => error.CONFLICT("kaput"),
+    execute: () => Effect.fail(new Conflict({ message: "kaput" })),
   });
   const app = track(
     brick({

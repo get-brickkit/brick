@@ -15,7 +15,7 @@ bun add @effect/sql-pg           # PostgreSQL
 ## Example
 
 ```ts
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService, NotFound } from "@brickkit/effect";
 import { Effect, Schema } from "effect";
 
 const pages = defineService("pages");
@@ -25,10 +25,10 @@ pages.action({
   method: "GET",
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({ id: Schema.String, title: Schema.String }),
-  execute: ({ input, error }) =>
+  execute: ({ input }) =>
     input.id === "home"
       ? Effect.succeed({ id: input.id, title: "Home" })
-      : error.NOT_FOUND("No such page"),
+      : Effect.fail(new NotFound({ message: "No such page" })),
 });
 
 const app = brick({ services: [pages] });

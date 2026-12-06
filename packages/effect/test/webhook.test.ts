@@ -950,9 +950,14 @@ describe("the payload", () => {
   it("answers what the handler returns, and maps what it fails with", async () => {
     const value = open({ execute: () => Effect.succeed({ done: 1 }) });
     expect(await (await post(value.app, body)).json()).toEqual({ done: 1 });
+    class Teapot extends Schema.TaggedError<Teapot>()(
+      "Teapot",
+      { message: Schema.String },
+      { httpApiStatus: 418 },
+    ) {}
     const failing = open({
-      errors: { TEAPOT: { message: "I'm a teapot", status: 418 } },
-      execute: ({ error }: any) => error.TEAPOT(),
+      errors: [Teapot],
+      execute: () => Effect.fail(new Teapot({ message: "I'm a teapot" })),
     });
     const response = await post(failing.app, body);
     expect(response.status).toBe(418);

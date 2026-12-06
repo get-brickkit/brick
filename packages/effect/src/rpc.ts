@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { AnyAction } from "./action";
 import type { CallContext } from "./context";
-import type { BrickError, ValidationError } from "./errors";
+import type { StandardError, TaggedFailure } from "./errors";
 import { carryClientRequest } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
 import { getPluginActionRoute } from "./plugin";
@@ -28,16 +28,23 @@ export type ServiceClient<T> = {
  */
 export interface BrickServices {}
 
+/**
+ * What a contract action fails with: the standard errors, and a `TaggedFailure`
+ * when it declares errors of its own. The contract holds their codes, not their
+ * classes, so name the actions (`useService<{ ship: typeof ship }>`) for the exact union.
+ */
+type ContractFailure<Types> =
+  | StandardError
+  | (Types extends { errors: infer Declared }
+      ? {} extends Declared
+        ? never
+        : TaggedFailure
+      : never);
+
 type ContractCaller<Types> = Types extends { input: infer I; output: infer O }
   ? undefined extends I
-    ? (
-        input?: I,
-        ctx?: CallContext,
-      ) => Effect.Effect<O, BrickError | ValidationError>
-    : (
-        input: I,
-        ctx?: CallContext,
-      ) => Effect.Effect<O, BrickError | ValidationError>
+    ? (input?: I, ctx?: CallContext) => Effect.Effect<O, ContractFailure<Types>>
+    : (input: I, ctx?: CallContext) => Effect.Effect<O, ContractFailure<Types>>
   : never;
 
 /**

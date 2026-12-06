@@ -227,7 +227,7 @@ test("a record action runs in-process with the id in its input", async () => {
         .pipe(Effect.provide(layer)) as Effect.Effect<unknown, never>,
     );
   expect(await run(1, "ada")).toEqual({ id: 1, reason: "r", secret: "s1" });
-  await expect(run(2, "ada")).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await expect(run(2, "ada")).rejects.toMatchObject({ _tag: "NotFound" });
 });
 
 test("a record action needs its own access, with or without crud", async () => {

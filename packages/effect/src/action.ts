@@ -6,11 +6,15 @@ import {
   type Yielded,
 } from "./handler";
 import {
-  BrickError,
-  STANDARD_ERRORS,
+  Forbidden,
+  Unauthorized,
   ValidationError,
+  checkErrorClasses,
   normalizeFailures,
-  type StandardErrorCode,
+  type BrickError,
+  type ErrorCheck,
+  type ErrorClasses,
+  type StandardError,
   type ValidationIssue,
 } from "./errors";
 import { actionMeta } from "./action-meta";
@@ -38,23 +42,6 @@ export type HttpMethod = (typeof HTTP_METHODS)[number];
 /** A schema that needs no services to decode or encode. */
 export type AnySchema = Schema.ConstraintCodec<any, any>;
 
-/** A declared error code: its default message and HTTP status. */
-export interface ErrorDefinition {
-  readonly message: string;
-  /** The HTTP status (default 400). */
-  readonly status?: number;
-}
-/** The `errors` of an action: a definition per code. */
-export type ErrorDefinitions = { readonly [code: string]: ErrorDefinition };
-
-/** One function per error code, standard ones included. `yield* error.NOT_FOUND()` fails the call with that code. */
-export type ErrorHelpers<TErrors extends ErrorDefinitions> = {
-  readonly [K in StandardErrorCode | Extract<keyof TErrors, string>]: (
-    message?: string,
-    details?: unknown,
-  ) => Effect.Effect<never, BrickError>;
-};
-
 type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
 type ResultOf<S, A> = S extends AnySchema ? S["Type"] : A;
 /** Where `authorize` is declared, `execute` can rely on `ctx.user`. */
@@ -63,10 +50,9 @@ type Narrow<TCtx> = TCtx extends { user: infer U }
   : TCtx;
 
 /** What `execute` and `authorize` receive. */
-export interface ActionParams<TInput, TCtx, TErrors extends ErrorDefinitions> {
+export interface ActionParams<TInput, TCtx> {
   readonly input: InputOf<TInput>;
   readonly ctx: TCtx;
-  readonly error: ErrorHelpers<TErrors>;
 }
 
 /** The `ctx` of an action defined outside a service (`defineAction`, `defineTool`), until a service takes it. */
@@ -76,7 +62,7 @@ export type ActionContext = BaseContext & { user: any; [key: string]: any };
 export interface ActionConfigBase<
   TInput extends AnySchema | undefined,
   TOutput extends AnySchema | undefined,
-  TErrors extends ErrorDefinitions,
+  TErrors extends ErrorClasses,
 > {
   readonly name: string;
   readonly description?: string;
@@ -91,7 +77,12 @@ export interface ActionConfigBase<
   readonly input?: TInput;
   /** The result is checked against it, and encoded for the response. */
   readonly output?: TOutput;
-  /** Error codes of its own, which `error.CODE()` raises and OpenAPI lists. */
+  /**
+   * The error classes `execute` may fail with besides the standard ones (`NotFound`,
+   * `Forbidden`...). Each is a `Schema.TaggedError` with an `httpApiStatus`; its wire
+   * `code` is its tag in SCREAMING_SNAKE_CASE unless a `brickCode` says otherwise.
+   * OpenAPI and the client contract list them.
+   */
   readonly errors?: TErrors;
   /**
    * Rejects keys the `input` schema does not declare (the default); `false` drops them instead.
@@ -111,7 +102,7 @@ export interface ActionConfigBase<
 export interface ActionConfig<
   TInput extends AnySchema | undefined,
   TOutput extends AnySchema | undefined,
-  TErrors extends ErrorDefinitions,
+  TErrors extends ErrorClasses,
   TCtx,
   A,
   E,
@@ -121,8 +112,9 @@ export interface ActionConfig<
   readonly authorize?: undefined;
   /** An Effect, or a generator that yields them: Brick runs it as `Effect.fn("<service>.<action>")`. */
   readonly execute: (
-    params: ActionParams<TInput, TCtx, TErrors>,
-  ) => Handled<ResultOf<TOutput, A>, E, R, G>;
+    params: ActionParams<TInput, TCtx>,
+  ) => Handled<ResultOf<TOutput, A>, E, R, G> &
+    ErrorCheck<E | Effect.Error<G>, TErrors>;
 }
 
 /**
@@ -133,7 +125,7 @@ export interface ActionConfig<
 export interface AuthorizedActionConfig<
   TInput extends AnySchema | undefined,
   TOutput extends AnySchema | undefined,
-  TErrors extends ErrorDefinitions,
+  TErrors extends ErrorClasses,
   TCtx,
   A,
   E,
@@ -143,11 +135,12 @@ export interface AuthorizedActionConfig<
   GA extends Yielded = never,
 > extends ActionConfigBase<TInput, TOutput, TErrors> {
   readonly authorize: (
-    params: ActionParams<TInput, TCtx, TErrors>,
+    params: ActionParams<TInput, TCtx>,
   ) => Handled<boolean, any, RA, GA>;
   readonly execute: (
-    params: ActionParams<TInput, Narrow<TCtx>, TErrors>,
-  ) => Handled<ResultOf<TOutput, A>, E, R, G>;
+    params: ActionParams<TInput, Narrow<TCtx>>,
+  ) => Handled<ResultOf<TOutput, A>, E, R, G> &
+    ErrorCheck<E | Effect.Error<G>, TErrors>;
 }
 
 /** What a plugin adds to the checks of the actions it registers. */
@@ -192,7 +185,7 @@ type RunArgs<TInput> = TInput extends AnySchema
 export interface Action<
   TInput extends AnySchema | undefined,
   TOutput extends AnySchema | undefined,
-  TErrors extends ErrorDefinitions,
+  TErrors extends ErrorClasses,
   A,
   R,
 > {
@@ -202,15 +195,24 @@ export interface Action<
     Pick<AnyActionConfig, "authorize" | "execute" | "rateLimit">;
   /**
    * Run the whole call in-process, as over HTTP: resolve the context, check the
-   * input, authorize, execute, check the output. Fails with a `BrickError` or a
-   * `ValidationError`; anything else that goes wrong is logged and becomes a 500.
+   * input, authorize, execute, check the output. Fails with one of the action's
+   * declared errors or a standard one; anything else that goes wrong is logged
+   * and becomes an `InternalServerError` (500).
    */
   run(
     ...args: RunArgs<TInput>
-  ): Effect.Effect<ResultOf<TOutput, A>, BrickError | ValidationError, R>;
+  ): Effect.Effect<
+    ResultOf<TOutput, A>,
+    InstanceType<TErrors[number]> | StandardError,
+    R
+  >;
   execute(
     params: ExecuteParams<TInput>,
-  ): Effect.Effect<ResultOf<TOutput, A>, BrickError | ValidationError, R>;
+  ): Effect.Effect<
+    ResultOf<TOutput, A>,
+    InstanceType<TErrors[number]> | StandardError,
+    R
+  >;
   /** Set on a webhook, for the server and OpenAPI. */
   readonly webhook?: {
     readonly maxBodyBytes: number;
@@ -220,32 +222,11 @@ export interface Action<
   readonly deliver?: (
     request: Request,
     ctx: CallContext,
-  ) => Effect.Effect<unknown, BrickError | ValidationError, R>;
+  ) => Effect.Effect<unknown, BrickError | StandardError, R>;
 }
 
 /** Any action, whatever its schemas. */
 export type AnyAction = Action<any, any, any, any, any>;
-
-/** The error helpers of an action: the standard codes, then its own. */
-export function errorHelpers<TErrors extends ErrorDefinitions>(
-  errors?: TErrors,
-): ErrorHelpers<TErrors> {
-  const helpers: Record<string, unknown> = {};
-  for (const [code, definition] of Object.entries({
-    ...STANDARD_ERRORS,
-    ...errors,
-  }) as [string, ErrorDefinition][])
-    helpers[code] = (message?: string, details?: unknown) =>
-      Effect.fail(
-        new BrickError({
-          code,
-          message: message || definition.message,
-          status: definition.status || 400,
-          details,
-        }),
-      );
-  return helpers as ErrorHelpers<TErrors>;
-}
 
 /** The error for input (400) or output (500) that fails its schema. */
 export function invalid(
@@ -261,20 +242,17 @@ export function invalid(
 }
 
 /** A refused `authorize`: 401 without a user, 403 with one. */
-export const deny = (action: string, user: unknown) =>
-  Effect.fail(
-    new BrickError({
-      code: user == null ? "UNAUTHORIZED" : "FORBIDDEN",
-      message: `Access denied for action '${action}'`,
-      status: user == null ? 401 : 403,
-    }),
+export const deny = (action: string, user: unknown) => {
+  const message = `Access denied for action '${action}'`;
+  return Effect.fail(
+    user == null ? new Unauthorized({ message }) : new Forbidden({ message }),
   );
+};
 
 /** What a stage sees of a call. `input` is raw until the `input` stage replaces it with the decoded one. */
 export interface Call {
   readonly input: unknown;
   readonly ctx: any;
-  readonly error: ErrorHelpers<ErrorDefinitions>;
   readonly wire?: Wire | undefined;
   /** The id of the delivery, in a webhook that remembers the events it has handled. */
   readonly eventId?: string | undefined;
@@ -390,10 +368,8 @@ export function stagesOf(
               call.ctx.dashboard
                 ? next(call)
                 : Effect.fail(
-                    new BrickError({
-                      code: "UNAUTHORIZED",
+                    new Unauthorized({
                       message: `Action '${name}' is only for the dashboard`,
-                      status: 401,
                     }),
                   ),
           } satisfies Stage,
@@ -493,9 +469,12 @@ export function createAction(
   config: AnyActionConfig,
   deferred = false,
 ): AnyAction {
+  checkErrorClasses(
+    `Service '${host.name}' action '${config.name}'`,
+    config.errors,
+  );
   const own = () => action;
   let built = deferred ? undefined : stagesOf(config, host, own);
-  const error = errorHelpers(config.errors);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
     Effect.flatMap(host.resolveContext(callContext), (ctx) => {
       const stages = (built ??= stagesOf(config, host, own));
@@ -503,7 +482,7 @@ export function createAction(
         host.name,
         config.name,
         wire !== undefined,
-        inCall(ctx, runStages(stages, { input, ctx, error, wire })),
+        inCall(ctx, runStages(stages, { input, ctx, wire })),
       );
     }).pipe(
       normalizeFailures({

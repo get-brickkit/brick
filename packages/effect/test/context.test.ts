@@ -45,8 +45,7 @@ it("narrows ctx.user to non-null where authorize is declared", async () => {
     Effect.flip(create.run({ title: "x" })),
   );
   expect(failure).toMatchObject({
-    code: "UNAUTHORIZED",
-    status: 401,
+    _tag: "Unauthorized",
     message: "Access denied for action 'createDoc'",
   });
   expect(
@@ -63,8 +62,7 @@ it("narrows ctx.user to non-null where authorize is declared", async () => {
     execute: () => Effect.void,
   });
   expect(await Effect.runPromise(Effect.flip(denied.run()))).toMatchObject({
-    code: "FORBIDDEN",
-    status: 403,
+    _tag: "Forbidden",
   });
 });
 

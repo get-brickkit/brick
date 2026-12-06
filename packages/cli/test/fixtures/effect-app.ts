@@ -1,6 +1,12 @@
 import { Effect, Schema } from "effect";
 import { brick, defineService } from "@brickkit/effect";
 
+class Rude extends Schema.TaggedError<Rude>()(
+  "Rude",
+  { message: Schema.String },
+  { httpApiStatus: 422 },
+) {}
+
 // An `@brickkit/effect` app for the CLI's commands: an action that logs, one
 // that fails, a socket, and a tool the dashboard's MCP offers. `EFFECT_DASHBOARD`
 // is `<port>:<token>`, and asks for the monitoring dashboard `brick start` serves.
@@ -12,10 +18,10 @@ hello.action({
   description: "Greet someone",
   input: Schema.Struct({ name: Schema.String }),
   output: Schema.Struct({ message: Schema.String, at: Schema.Date }),
-  errors: { RUDE: { message: "No manners", status: 422 } },
-  execute: ({ input, error }) =>
+  errors: [Rude],
+  execute: ({ input }) =>
     input.name === "rude"
-      ? error.RUDE()
+      ? Effect.fail(new Rude({ message: "No manners" }))
       : Effect.as(Effect.log(`greeting ${input.name}`), {
           message: `Hello, ${input.name}`,
           at: new Date(0),

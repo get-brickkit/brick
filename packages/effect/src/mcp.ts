@@ -2,7 +2,11 @@ import { Effect, Result } from "effect";
 import type { AnySchema } from "./action";
 import { toJsonSchemaDocument } from "./json-schema";
 import type { CallContext } from "./context";
-import { BrickError, DuplicateNameError, ValidationError } from "./errors";
+import {
+  DuplicateNameError,
+  type BrickError,
+  type StandardError,
+} from "./errors";
 import type { AnyService } from "./service";
 import type { AnyTool, ToolAnnotations } from "./tool";
 
@@ -31,7 +35,7 @@ export interface McpRegistry<R = any> {
     name: string,
     args?: Record<string, unknown>,
     ctx?: CallContext,
-  ): Effect.Effect<unknown, BrickError | ValidationError | UnknownToolError, R>;
+  ): Effect.Effect<unknown, BrickError | StandardError | UnknownToolError, R>;
 }
 
 export class UnknownToolError extends Error {

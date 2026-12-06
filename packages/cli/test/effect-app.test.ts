@@ -236,7 +236,7 @@ describe("the client contract of an Effect app", () => {
     expect(generated.code).toBe(0);
     const source = await Bun.file(output).text();
     expect(source).toContain(
-      'BrickClientAction<{ "name": string; }, { "message": string; "at": string; }, Record<"RUDE"',
+      'BrickClientAction<{ "name": string; }, { "message": string; "at": string; }, { "RUDE": { message: string; status: 422 } }',
     );
     expect(source).toContain("BrickClientSocket<");
 

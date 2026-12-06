@@ -81,7 +81,7 @@ describe("useService", () => {
       locked: typeof locked;
     }>(billing, { from: "orders" });
     const denied = await Effect.runPromise(Effect.flip(client.locked()));
-    expect(denied).toMatchObject({ code: "UNAUTHORIZED", status: 401 });
+    expect(denied).toMatchObject({ _tag: "Unauthorized" });
     // The target's identity hook decides who the user is, from its request: not the caller's.
     expect(
       await run(

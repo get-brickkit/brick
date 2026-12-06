@@ -19,7 +19,7 @@ import {
   type RuleContext,
   WEB_DIR,
 } from "../ast";
-import { isControlEvent, STANDARD_ERRORS } from "@brickkit/core/client";
+import { isControlEvent } from "@brickkit/core/client";
 import { MANIFEST_FILE } from "../../definitions";
 import { version } from "../../../package.json";
 
@@ -43,16 +43,12 @@ const OUTSIDE_ENDPOINTS: Definition["kind"][] = [
   "socket",
   "webhook",
 ];
-/** What gets the error helpers. */
-const ERROR_KINDS: Definition["kind"][] = [...OUTSIDE_ENDPOINTS, "crud"];
 /** What runs with a request or delivery context. */
-const CTX_KINDS: Definition["kind"][] = [...ERROR_KINDS, "listener"];
-const BUILT_IN_ERRORS = new Set(Object.keys(STANDARD_ERRORS));
-
-function errorHelper(node: Node): string | undefined {
-  const call = memberCall(node);
-  return call?.object === "error" ? call.property : undefined;
-}
+const CTX_KINDS: Definition["kind"][] = [
+  ...OUTSIDE_ENDPOINTS,
+  "crud",
+  "listener",
+];
 
 function isEmit(node: Node): "emitEvent" | "emit" | undefined {
   const call = memberCall(node);
@@ -221,52 +217,6 @@ export const checkRules: Record<string, Rule> = {
         },
       };
     },
-  ),
-
-  "declared-errors": rule(
-    "Every error.X() names an entry in that action's errors or a built-in error.",
-    (context) => {
-      if (skip(context)) return {};
-      return {
-        CallExpression(node: Node) {
-          const name = errorHelper(node);
-          if (!name) return;
-          const definition = enclosingDefinition(node, [
-            ...HANDLERS,
-            "webhook",
-          ]);
-          if (!definition) return;
-          const errors = getProperty(definition.config, "errors")?.value;
-          const declared = errors ? objectKeys(errors) : [];
-          if (declared === undefined) return; // errors built elsewhere: unknown
-          if (!BUILT_IN_ERRORS.has(name) && !declared.includes(name))
-            context.report({
-              node: node.callee.property,
-              message: `error.${name} is not in this ${definition.kind}'s errors or the built-in errors.`,
-            });
-        },
-      };
-    },
-  ),
-
-  "return-error": rule(
-    "Error helpers are returned (return error.NOT_FOUND()), so TypeScript narrows the value after them.",
-    (context) => {
-      if (skip(context)) return {};
-      return {
-        CallExpression(node: Node) {
-          const name = errorHelper(node);
-          if (!name || node.parent?.type !== "ExpressionStatement") return;
-          if (!enclosingDefinition(node, ERROR_KINDS)) return;
-          context.report({
-            node,
-            message: `Return the error: return error.${name}(...).`,
-            fix: (fixer) => fixer.insertTextBefore(node, "return "),
-          });
-        },
-      };
-    },
-    { fixable: "code" },
   ),
 
   "path-params-in-input": rule(

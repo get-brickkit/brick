@@ -60,7 +60,7 @@ function crm(name = "crm") {
     Effect.gen(function* () {
       const storage = yield* Files;
       return yield* use(storage.in(ctx.user!.tenant!));
-    });
+    }).pipe(Effect.orDie);
   service.action({
     name: "attach",
     input: Schema.Struct({ text: Schema.String }),

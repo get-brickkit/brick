@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, Schema } from "effect";
-import { brick, defineDatabase, defineService } from "../src";
+import { brick, defineDatabase, defineService, NotFound } from "../src";
 import { createTestApp } from "../src/testing";
 import { postJson, track } from "./helpers";
 
@@ -31,20 +31,21 @@ function notesService() {
       Effect.gen(function* () {
         const [row] = yield* ctx.db.insert(notes).values(input).returning();
         return row!;
-      }),
+      }).pipe(Effect.orDie),
   });
   const read = service.action({
     name: "read",
     method: "GET",
     input: Schema.Struct({ id: Schema.NumberFromString }),
     output: Schema.Struct({ id: Schema.Number, body: Schema.String }),
-    execute: ({ input, ctx, error }) =>
+    execute: ({ input, ctx }) =>
       Effect.gen(function* () {
         const [row] = yield* ctx.db
           .select()
           .from(notes)
-          .where(eq(notes.id, input.id));
-        return row ?? (yield* error.NOT_FOUND("No such note"));
+          .where(eq(notes.id, input.id))
+          .pipe(Effect.orDie);
+        return row ?? (yield* new NotFound({ message: "No such note" }));
       }),
   });
   return { service, add, read };

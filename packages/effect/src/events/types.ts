@@ -1,5 +1,5 @@
 import type { Effect } from "effect";
-import type { ErrorDefinitions } from "../action";
+import type { ErrorClasses } from "../errors";
 import type { Schedule } from "../schedules/schedule";
 
 /** An event, as it was recorded. It is the same for every listener of it. */
@@ -54,15 +54,9 @@ export type CrudEventPayload<TRow = Record<string, unknown>> =
  * What `retry` receives: one member per error the listener declares, or the
  * fallback for anything else it failed with.
  */
-export type ListenerFailure<TErrors extends ErrorDefinitions> =
-  | {
-      [K in keyof TErrors & string]: {
-        code: K;
-        message: string;
-        details: unknown;
-      };
-    }[keyof TErrors & string]
-  | { code: "UNKNOWN"; message: string; cause: unknown };
+export type ListenerFailure<TErrors extends ErrorClasses> =
+  | InstanceType<TErrors[number]>
+  | { _tag: "UnknownFailure"; message: string; cause: unknown };
 
 /** What a listener's `retry` decides: try again later, or park the delivery as dead now. */
 export type RetryDecision = "retry" | "dead";
@@ -91,7 +85,7 @@ export interface EventListener<TPayload = any> {
    */
   readonly workflow?: boolean;
   /** The typed errors `run` can fail with; `retry` receives them as a `ListenerFailure`. */
-  readonly errors?: ErrorDefinitions;
+  readonly errors?: ErrorClasses;
   /**
    * Decides what a failed delivery does next. Without it, every failure retries
    * until `maxAttempts`. It cannot extend the attempts: `"retry"` still parks the

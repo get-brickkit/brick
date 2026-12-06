@@ -8,6 +8,7 @@ import { ActionExecutionError } from "./classic-errors";
 import { Context, Effect, Layer, Schema } from "effect";
 import {
   BrickError,
+  Forbidden,
   brick,
   defineService,
   localBroker,
@@ -32,6 +33,12 @@ import { replayScenario } from "./socket-replay";
 class Prefix extends Context.Service<Prefix, string>()("test/Prefix") {
   static layer = Layer.succeed(Prefix)("layer:");
 }
+
+class TooLong extends Schema.TaggedError<TooLong>()(
+  "TooLong",
+  { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+  { httpApiStatus: 422 },
+) {}
 
 const contract = chatContract<{ say: string }>("/v2/chat/live");
 const startOne = (service: Service<any, any, any>) =>
@@ -87,13 +94,15 @@ it("sends a declared handler error to the client and keeps the connection open",
     input: { say: Schema.String },
     output: { message: Schema.String },
     allowMissingOrigin: true,
-    errors: { TOO_LONG: { message: "Too long", status: 422 } },
+    errors: [TooLong],
     handlers: {
-      say: ({ input, socket, error }) =>
+      say: ({ input, socket }) =>
         input === "crash"
           ? Effect.fail(new Error("private failure"))
           : input.length > 3
-            ? error.TOO_LONG(undefined, { max: 3 })
+            ? Effect.fail(
+                new TooLong({ message: "Too long", details: { max: 3 } }),
+              )
             : socket.send("message", input),
     },
   });
@@ -144,7 +153,7 @@ it("answers a core error as a declared one, failed or thrown, and closes on one 
     input: { say: Schema.String },
     output: { message: Schema.String },
     allowMissingOrigin: true,
-    errors: { TOO_LONG: { message: "Too long", status: 422 } },
+    errors: [TooLong],
     handlers: {
       say: ({ input }) => {
         const error = new ActionExecutionError(
@@ -204,9 +213,9 @@ it("closes on an error code the socket does not declare, and logs it", async () 
     output: { message: Schema.String },
     allowMissingOrigin: true,
     handlers: {
-      say: ({ input, error }) =>
+      say: ({ input }) =>
         input === "standard"
-          ? error.FORBIDDEN()
+          ? Effect.fail(new Forbidden())
           : // As a nested action's own code would arrive.
             Effect.fail(
               new BrickError({

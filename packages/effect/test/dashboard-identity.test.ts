@@ -186,7 +186,7 @@ describe("action({ dashboard: true })", () => {
       execute: ({ ctx }) => Effect.succeed(ctx.dashboard?.user?.id),
     });
     await expect(Effect.runPromise(whoami.run())).rejects.toMatchObject({
-      status: 401,
+      _tag: "Unauthorized",
     });
     expect(
       await Effect.runPromise(

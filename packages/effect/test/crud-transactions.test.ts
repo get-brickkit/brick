@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Logger } from "effect";
-import { crud, generateOpenApiSpec } from "../src";
+import { BadRequest, crud, generateOpenApiSpec } from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const records = sqliteTable("records", {
@@ -103,10 +103,11 @@ test("a failing before hook or write fires no afterCommit and keeps nothing", as
   const committed: string[] = [];
   const f = fixture({
     hooks: {
-      beforeUpdate: ({ tx, data, error }: any) =>
+      beforeUpdate: ({ tx, data }: any) =>
         Effect.gen(function* () {
           yield* tx.insert(audit).values({ note: "before" });
-          if (data.name === "refused") yield* error.BAD_REQUEST("refused");
+          if (data.name === "refused")
+            yield* new BadRequest({ message: "refused" });
         }),
       afterCommit: ({ operation }: any) =>
         Effect.sync(() => void committed.push(operation)),
@@ -168,7 +169,7 @@ test("inside the caller's transaction, afterCommit waits for its commit", async 
   await save("a", ["x", "y"]);
   expect(committed).toEqual([1]);
   // A failing parent keeps no children, and fires no afterCommit.
-  await expect(save("a", ["z"])).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save("a", ["z"])).rejects.toMatchObject({ _tag: "Conflict" });
   expect(await f.names()).toEqual(["a"]);
   expect(await f.notesWritten()).toEqual(["1:x", "1:y"]);
   expect(committed).toEqual([1]);

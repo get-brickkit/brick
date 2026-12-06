@@ -15,6 +15,12 @@ import { get, track } from "./helpers";
 
 afterEach(() => resetSecrets());
 
+class Gone extends Schema.TaggedError<Gone>()(
+  "Gone",
+  { message: Schema.String },
+  { httpApiStatus: 410 },
+) {}
+
 function pagesApp() {
   const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
   const pages = defineService("pages", { database });
@@ -25,7 +31,7 @@ function pagesApp() {
     tags: ["read"],
     input: Schema.Struct({ id: Schema.String }),
     output: Schema.Struct({ id: Schema.String, title: Schema.String }),
-    errors: { GONE: { message: "Page is gone", status: 410 } },
+    errors: [Gone],
     authorize: () => Effect.succeed(true),
     execute: ({ input }) => Effect.succeed({ id: input.id, title: "Home" }),
   });
@@ -62,7 +68,7 @@ describe("/_brick/services", () => {
       description: "Read one page",
       hasAuthorize: true,
       accessPolicy: "authorized",
-      errors: { GONE: { message: "Page is gone", status: 410 } },
+      errors: [{ tag: "Gone", code: "GONE", status: 410 }],
       tags: ["read"],
     });
     expect(getPage.inputSchema).toMatchObject({
@@ -92,6 +98,12 @@ describe("/_brick/services", () => {
 });
 
 describe("sockets and the client contract", () => {
+  class TooLong extends Schema.TaggedError<TooLong>()(
+    "TooLong",
+    { message: Schema.String },
+    { httpApiStatus: 422 },
+  ) {}
+
   function chatApp() {
     const chat = defineService("chat");
     chat.socket({
@@ -102,7 +114,7 @@ describe("sockets and the client contract", () => {
       output: {
         message: Schema.Struct({ text: Schema.String, at: Schema.Date }),
       },
-      errors: { TOO_LONG: { message: "Too long", status: 422 } },
+      errors: [TooLong],
       handlers: {
         say: ({ input, socket }) =>
           socket.send("message", { text: input, at: new Date(0) }),
@@ -113,7 +125,7 @@ describe("sockets and the client contract", () => {
       method: "GET",
       input: Schema.Struct({ room: Schema.String }),
       output: Schema.Array(Schema.String),
-      errors: { GONE: { message: "Gone", status: 410 } },
+      errors: [Gone],
       execute: () => Effect.succeed([]),
     });
     chat.action({ name: "ping", execute: () => Effect.succeed("pong") });
@@ -147,7 +159,7 @@ describe("sockets and the client contract", () => {
     ]);
     expect(contract.actions[0]).toMatchObject({
       input: { type: "object", properties: { room: { type: "string" } } },
-      errors: ["GONE"],
+      errors: [{ code: "GONE", status: 410 }],
     });
     expect(contract.actions[1]!.input).toBeUndefined();
     const [socket] = contract.sockets;
@@ -156,7 +168,7 @@ describe("sockets and the client contract", () => {
       name: "live",
       path: "/api/chat/live",
       input: { say: { type: "string" } },
-      errors: ["TOO_LONG"],
+      errors: [{ code: "TOO_LONG", status: 422 }],
     });
     // The JSON side: a Date travels as a string, and the object is not open.
     expect(socket!.output.message).toMatchObject({

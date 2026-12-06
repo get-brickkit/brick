@@ -15,7 +15,7 @@ import {
 import { createTestApp as effectTestApp } from "../src/testing";
 import { classic, classicResponse } from "./classic";
 import { ActionExecutionError, ValidationError } from "./classic-errors";
-import { track } from "./helpers";
+import { postJson, track } from "./helpers";
 import {
   APP,
   EVIL,
@@ -51,6 +51,17 @@ import {
   undefinedValues,
 } from "./wire-shared";
 
+class Shipped extends Schema.TaggedError<Shipped>()(
+  "Shipped",
+  { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+  { httpApiStatus: 409 },
+) {}
+class Down extends Schema.TaggedError<Down>()(
+  "Down",
+  { message: Schema.String },
+  { httpApiStatus: 503 },
+) {}
+
 const ErrorShape = { name: expect.any(String), code: expect.any(String) };
 
 function app() {
@@ -65,10 +76,15 @@ function app() {
       express: Schema.optional(Schema.Boolean),
     }),
     output: Schema.Struct({ tracking: Schema.String }),
-    errors: { SHIPPED: { status: 409, message: "Already shipped" } },
-    execute: ({ input, error }) =>
+    errors: [Shipped],
+    execute: ({ input }) =>
       input.id === "o1"
-        ? error.SHIPPED(undefined, { id: input.id })
+        ? Effect.fail(
+            new Shipped({
+              message: "Already shipped",
+              details: { id: input.id },
+            }),
+          )
         : Effect.succeed({ tracking: `trk_${input.id}` }),
   });
   service.action({
@@ -182,6 +198,37 @@ it("answers core's typed client: declared, validation, auth and unexpected error
   } finally {
     log.mockRestore();
   }
+});
+
+it("answers a declared error with fields and a brickCode in the JSON classic's declared error had", async () => {
+  resetEffectRegistry();
+  class OutOfStock extends Schema.TaggedError<OutOfStock>()(
+    "OutOfStock",
+    { message: Schema.String, sku: Schema.String, left: Schema.Number },
+    { httpApiStatus: 422, brickCode: "SOLD_OUT" },
+  ) {}
+  const service = defineService("stock");
+  service.action({
+    name: "take",
+    errors: [OutOfStock],
+    execute: () =>
+      Effect.fail(new OutOfStock({ message: "None left", sku: "a", left: 0 })),
+  });
+  const response = await postJson(
+    track(brick({ services: [service], requestLogging: false })),
+    "/api/stock/take",
+    {},
+    { "x-request-id": "r1" },
+  );
+  expect(response.status).toBe(422);
+  expect(await response.json()).toEqual({
+    name: "ActionExecutionError",
+    code: "SOLD_OUT",
+    message: "None left",
+    status: 422,
+    details: { sku: "a", left: 0 },
+    requestId: "r1",
+  });
 });
 
 it("echoes the trace and request ids the client sends", async () => {
@@ -429,7 +476,7 @@ describe("errors an action throws, against core", () => {
       for (const [form, run] of Object.entries(forms)) {
         effect.action({
           name: `${kind}-${form}`,
-          execute: () => run(make) as Effect.Effect<never, unknown>,
+          execute: () => run(make) as unknown as Effect.Effect<never>,
         });
         // The sensitive stage wraps every failure of an action with a Sensitive field.
         effect.action({
@@ -437,7 +484,7 @@ describe("errors an action throws, against core", () => {
           output: Schema.Struct({
             secret: Schema.optionalKey(Sensitive(Schema.String)),
           }),
-          execute: () => run(make) as Effect.Effect<never, unknown>,
+          execute: () => run(make) as unknown as Effect.Effect<never>,
         });
       }
     return track(brick({ services: [effect], requestLogging: false }));
@@ -630,7 +677,7 @@ describe("errors an action throws, against core", () => {
             name: `${kind}-${form}`,
             description: kind,
             input: Schema.Struct({}),
-            execute: () => run(make) as Effect.Effect<never, unknown>,
+            execute: () => run(make) as unknown as Effect.Effect<never>,
           });
       const effectHandler = createMcpHandler({
         registry: createMcpRegistry({ services: [effect] }),
@@ -669,14 +716,13 @@ describe("socket handler failures, against core", () => {
   it("answers a declared 5xx core error with an error frame and logs the same lines as core", async () => {
     resetEffectRegistry();
     const down = () => new ActionExecutionError("DOWN", "Down", 503);
-    const errors = { DOWN: { message: "Down", status: 503 } };
     const effect = defineService("chat");
     effect.socket({
       name: "live",
       input: { say: Schema.String },
       output: { message: Schema.String },
       allowMissingOrigin: true,
-      errors,
+      errors: [Down],
       handlers: { say: () => Effect.die(down()) },
     });
     const fromCore = await classic("wire/socket-failure");

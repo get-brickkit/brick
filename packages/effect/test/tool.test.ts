@@ -99,7 +99,7 @@ describe("tools", () => {
     ).toMatchObject({ _tag: "ValidationError", status: 400 });
     expect(
       await run(Effect.flip(registry.callTool("echo", { message: "hello" }))),
-    ).toMatchObject({ code: "UNAUTHORIZED", status: 401 });
+    ).toMatchObject({ _tag: "Unauthorized" });
     expect(await run(Effect.flip(registry.callTool("missing")))).toMatchObject({
       message: "unknown tool: missing",
     });

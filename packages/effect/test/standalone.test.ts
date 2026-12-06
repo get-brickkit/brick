@@ -21,12 +21,19 @@ import {
   memory,
   setActionAccess,
   defineStorage,
+  toWireError,
 } from "../src";
 import { defineActionElsewhere } from "./fixtures/define-elsewhere";
 import { get, postJson, track } from "./helpers";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
+
+class PageGone extends Schema.TaggedError<PageGone>()(
+  "PageGone",
+  { message: Schema.String },
+  { httpApiStatus: 410 },
+) {}
 
 describe("defineAction", () => {
   const getPage = defineAction({
@@ -37,10 +44,10 @@ describe("defineAction", () => {
       id: Schema.String,
       owner: Schema.NullOr(Schema.String),
     }),
-    errors: { PAGE_GONE: { message: "That page was removed", status: 410 } },
-    execute: ({ input, ctx, error }) =>
+    errors: [PageGone],
+    execute: ({ input, ctx }) =>
       input.id === "gone"
-        ? error.PAGE_GONE()
+        ? Effect.fail(new PageGone({ message: "That page was removed" }))
         : Effect.succeed({ id: input.id, owner: ctx.user?.id ?? null }),
   });
 
@@ -56,7 +63,9 @@ describe("defineAction", () => {
       },
     );
     expect(
-      await Effect.runPromise(Effect.flip(getPage.run({ id: "gone" }))),
+      toWireError(
+        await Effect.runPromise(Effect.flip(getPage.run({ id: "gone" }))),
+      ),
     ).toMatchObject({
       code: "PAGE_GONE",
       status: 410,

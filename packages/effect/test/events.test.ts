@@ -21,7 +21,7 @@ import {
   Sensitive,
   stopAllEvents,
   type AnyDatabaseHandle,
-  type ErrorDefinitions,
+  type ErrorClasses,
   type EventDelivery,
   type EventsOptions,
 } from "../src";
@@ -57,7 +57,7 @@ interface ListenerConfig {
   on: string | string[];
   run: (delivery: EventDelivery) => Effect.Effect<void, unknown, any>;
   maxAttempts?: number;
-  errors?: ErrorDefinitions;
+  errors?: ErrorClasses;
   retry?: (error: any) => "retry" | "dead";
 }
 
@@ -1157,12 +1157,15 @@ describe("emitEvent", () => {
 });
 
 describe("typed listener errors", () => {
-  const errors = {
-    CARD_DECLINED: { status: 402, message: "Card declined" },
-  } satisfies ErrorDefinitions;
+  class CardDeclined extends Schema.TaggedError<CardDeclined>()(
+    "CardDeclined",
+    { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+    { httpApiStatus: 402 },
+  ) {}
+  const errors = [CardDeclined];
 
   async function runWith(
-    run: (d: EventDelivery, helpers: any) => Effect.Effect<void, unknown>,
+    run: (d: EventDelivery) => Effect.Effect<void, unknown>,
     retry: (error: any) => "retry" | "dead",
     maxAttempts = 3,
   ) {
@@ -1202,38 +1205,41 @@ describe("typed listener errors", () => {
 
   it("parks at once when retry says dead for a declared code", async () => {
     const { hub, seen } = await runWith(
-      (_d, { error }) => error.CARD_DECLINED(undefined, { reason: "x" }),
-      (error) => (error.code === "CARD_DECLINED" ? "dead" : "retry"),
+      () =>
+        Effect.fail(
+          new CardDeclined({
+            message: "Card declined",
+            details: { reason: "x" },
+          }),
+        ),
+      (error) => (error._tag === "CardDeclined" ? "dead" : "retry"),
     );
-    expect(seen).toEqual([
-      {
-        code: "CARD_DECLINED",
-        message: "Card declined",
-        details: { reason: "x" },
-      },
-    ]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBeInstanceOf(CardDeclined);
+    expect(seen[0]).toMatchObject({
+      _tag: "CardDeclined",
+      message: "Card declined",
+      details: { reason: "x" },
+    });
     expect((await hub.counts()).dead).toBe(1);
   });
 
-  it("reads a core error, failed or thrown, as the declared code it carries", async () => {
+  it("hands retry a core error, failed or thrown, as an UnknownFailure with the error as its cause", async () => {
     for (const run of [Effect.fail, Effect.die]) {
-      const { hub, seen } = await runWith(
+      const { seen } = await runWith(
         () =>
           run(
             new ActionExecutionError("CARD_DECLINED", "Card declined", 402, {
               reason: "x",
             }),
           ),
-        (error) => (error.code === "CARD_DECLINED" ? "dead" : "retry"),
+        (error) => (error._tag === "CardDeclined" ? "dead" : "retry"),
       );
-      expect(seen).toEqual([
-        {
-          code: "CARD_DECLINED",
-          message: "Card declined",
-          details: { reason: "x" },
-        },
-      ]);
-      expect((await hub.counts()).dead).toBe(1);
+      expect(seen[0]).toMatchObject({
+        _tag: "UnknownFailure",
+        message: "Card declined",
+      });
+      expect((seen[0] as any).cause).toBeInstanceOf(ActionExecutionError);
     }
   });
 
@@ -1242,7 +1248,7 @@ describe("typed listener errors", () => {
       () => Effect.fail(new Error("boom")),
       () => "retry",
     );
-    expect(seen[0]).toMatchObject({ code: "UNKNOWN", message: "boom" });
+    expect(seen[0]).toMatchObject({ _tag: "UnknownFailure", message: "boom" });
     expect((await hub.counts()).pending).toBe(1);
   });
 

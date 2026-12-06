@@ -25,8 +25,6 @@ const RECOMMENDED: Record<string, Severity> = {
   "unique-names": "error",
   "no-server-in-client": "error",
   "action-schemas": "error",
-  "declared-errors": "error",
-  "return-error": "error",
   "path-params-in-input": "error",
   "get-is-read-only": "error",
   "declared-events": "error",

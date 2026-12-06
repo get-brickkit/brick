@@ -3,8 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Cause, Effect, Schema } from "effect";
 import {
+  BadRequest,
   BrickError,
-  STANDARD_ERRORS,
+  Conflict,
+  Forbidden,
+  InternalServerError,
+  NotFound,
+  RateLimited,
+  Unauthorized,
   ValidationError,
   brick,
   defineService,
@@ -12,29 +18,57 @@ import {
   toErrorResponse,
   toWireError,
 } from "../src";
-import { asFailure } from "../src/errors";
+import { asFailure, checkErrorClasses } from "../src/errors";
 import {
   ActionExecutionError,
   ValidationError as CoreValidation,
 } from "./classic-errors";
 import { postJson, track } from "./helpers";
 
-it("keeps the statuses of core's standard errors", () => {
-  expect(
-    Object.fromEntries(
-      Object.entries(STANDARD_ERRORS).map(([code, { status }]) => [
-        code,
-        status,
-      ]),
-    ),
-  ).toEqual({
-    BAD_REQUEST: 400,
-    UNAUTHORIZED: 401,
-    FORBIDDEN: 403,
-    NOT_FOUND: 404,
-    CONFLICT: 409,
-    RATE_LIMITED: 429,
-    INTERNAL_SERVER_ERROR: 500,
+class Taken extends Schema.TaggedError<Taken>()(
+  "Taken",
+  { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+  { httpApiStatus: 409 },
+) {}
+class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
+  "AlreadyShipped",
+  { message: Schema.String, orderId: Schema.String, carrier: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+class OutOfStock extends Schema.TaggedError<OutOfStock>()(
+  "OutOfStock",
+  { message: Schema.String },
+  { httpApiStatus: 422, brickCode: "SOLD_OUT" },
+) {}
+class HTTPTimeout extends Schema.TaggedError<HTTPTimeout>()(
+  "HTTPTimeout",
+  { message: Schema.String },
+  { httpApiStatus: 504 },
+) {}
+
+it("answers each standard error with core's code, status and default message", () => {
+  const answers = Object.fromEntries(
+    [
+      new BadRequest(),
+      new Unauthorized(),
+      new Forbidden(),
+      new NotFound(),
+      new Conflict(),
+      new RateLimited(),
+      new InternalServerError(),
+    ].map((error) => {
+      const { code, status, message } = toWireError(error);
+      return [code, { status, message }];
+    }),
+  );
+  expect(answers).toEqual({
+    BAD_REQUEST: { status: 400, message: "Bad Request" },
+    UNAUTHORIZED: { status: 401, message: "Unauthorized" },
+    FORBIDDEN: { status: 403, message: "Forbidden" },
+    NOT_FOUND: { status: 404, message: "Not Found" },
+    CONFLICT: { status: 409, message: "Conflict" },
+    RATE_LIMITED: { status: 429, message: "Too Many Requests" },
+    INTERNAL_SERVER_ERROR: { status: 500, message: "Internal Server Error" },
   });
 });
 
@@ -59,7 +93,6 @@ it("writes failures as wire errors", () => {
     toWireError(
       new ValidationError({
         message: "bad",
-        status: 400,
         errors: [{ path: "/a", message: "m" }],
       }),
     ),
@@ -70,6 +103,77 @@ it("writes failures as wire errors", () => {
     status: 400,
     errors: [{ path: "/a", message: "m" }],
   });
+});
+
+it("answers a declared error with its annotation's status and the code of its tag", () => {
+  expect(
+    toWireError(new Taken({ message: "Taken", details: { id: 1 } })),
+  ).toEqual({
+    name: "ActionExecutionError",
+    code: "TAKEN",
+    message: "Taken",
+    status: 409,
+    details: { id: 1 },
+  });
+  // The code is the tag in SCREAMING_SNAKE_CASE, acronyms kept whole.
+  expect(toWireError(new HTTPTimeout({ message: "slow" }))).toMatchObject({
+    code: "HTTP_TIMEOUT",
+    status: 504,
+  });
+  expect(
+    toWireError(
+      new AlreadyShipped({ message: "x", orderId: "o", carrier: "c" }),
+    ).code,
+  ).toBe("ALREADY_SHIPPED");
+});
+
+it("lets brickCode override the code", () => {
+  expect(toWireError(new OutOfStock({ message: "none left" }))).toMatchObject({
+    code: "SOLD_OUT",
+    status: 422,
+  });
+});
+
+it("takes details from the error's fields when it has no details field", () => {
+  expect(
+    toWireError(
+      new AlreadyShipped({ message: "sent", orderId: "o1", carrier: "UPS" }),
+    ),
+  ).toEqual({
+    name: "ActionExecutionError",
+    code: "ALREADY_SHIPPED",
+    message: "sent",
+    status: 409,
+    details: { orderId: "o1", carrier: "UPS" },
+  });
+  expect(
+    toWireError(new OutOfStock({ message: "none" })).details,
+  ).toBeUndefined();
+});
+
+it("refuses a declared class that answers with no valid status or twice", () => {
+  class NoStatus extends Schema.TaggedError<NoStatus>()("NoStatus", {
+    message: Schema.String,
+  }) {}
+  class Teapot extends Schema.TaggedError<Teapot>()(
+    "Teapot",
+    { message: Schema.String },
+    { httpApiStatus: 200 },
+  ) {}
+  expect(() => checkErrorClasses("a", [Taken, OutOfStock])).not.toThrow();
+  expect(() => checkErrorClasses("a", [NoStatus])).toThrow(
+    /NoStatus.*httpApiStatus/,
+  );
+  expect(() => checkErrorClasses("a", [Teapot])).toThrow(/httpApiStatus/);
+  expect(() => checkErrorClasses("a", [Taken, Taken])).toThrow(/twice/);
+  const service = defineService("errors_declared_twice");
+  expect(() =>
+    service.action({
+      name: "bad",
+      errors: [NoStatus],
+      execute: () => Effect.void,
+    }),
+  ).toThrow(/NoStatus/);
 });
 
 for (const scenario of [
@@ -87,12 +191,12 @@ for (const scenario of [
     const action = service.action({
       name: "fail",
       input: Schema.Struct({ value: Schema.String }),
-      errors: { TAKEN: { message: "Taken", status: 409 } },
+      errors: [Taken],
       authorize: () =>
         Effect.succeed(scenario !== "anonymous" && scenario !== "signed-in"),
-      execute: ({ error }) =>
+      execute: () =>
         scenario === "declared"
-          ? error.TAKEN()
+          ? Effect.fail(new Taken({ message: "Taken" }))
           : Effect.die(new Error("private database password")),
     });
     const input = { value: scenario === "validation" ? 1 : "ok" };
@@ -111,7 +215,7 @@ for (const scenario of [
       const local = await Effect.runPromise(
         Effect.flip(action.run(input as never)),
       );
-      expect(local).toMatchObject(expected);
+      expect(toWireError(local as never)).toMatchObject(expected);
       const response = await postJson(
         track(brick({ services: [service], requestLogging: false })),
         `/api/${service.name}/fail`,
@@ -162,7 +266,8 @@ it("carries details on a declared error and keeps the cause out of the body", as
   const service = defineService("details");
   service.action({
     name: "conflict",
-    execute: ({ error }) => error.CONFLICT("taken", { id: 1 }),
+    execute: () =>
+      Effect.fail(new Conflict({ message: "taken", details: { id: 1 } })),
   });
   const response = await postJson(
     track(brick({ services: [service], requestLogging: false })),
@@ -201,14 +306,21 @@ it("does not echo a rejected input value in the 400 body", async () => {
 });
 
 it("groups declared errors in OpenAPI under shared envelopes", () => {
+  class First extends Schema.TaggedError<First>()(
+    "First",
+    { message: Schema.String },
+    { httpApiStatus: 409 },
+  ) {}
+  class Second extends Schema.TaggedError<Second>()(
+    "Second",
+    { message: Schema.String },
+    { httpApiStatus: 409 },
+  ) {}
   const service = defineService("spec_errors");
   service.action({
     name: "fail",
     authorize: () => Effect.succeed(false),
-    errors: {
-      FIRST: { status: 409, message: "First" },
-      SECOND: { status: 409, message: "Second" },
-    },
+    errors: [First, Second],
     execute: () => Effect.void,
   });
   const spec = generateOpenApiSpec({ services: [service] });
@@ -218,6 +330,12 @@ it("groups declared errors in OpenAPI under shared envelopes", () => {
   expect(responses[409].content["application/json"].schema.oneOf).toHaveLength(
     2,
   );
+  // Each declared error is listed with its code and status.
+  expect(
+    responses[409].content["application/json"].schema.oneOf.map(
+      (one: any) => one.allOf[1].properties.code.const,
+    ),
+  ).toEqual(["FIRST", "SECOND"]);
 });
 
 it("recognises core's errors by their class and shape, and nothing else", () => {
