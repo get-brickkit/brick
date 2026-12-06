@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { handler, type Handled, type Yielded } from "./handler";
 import {
   createAction,
   type Action,
@@ -88,6 +89,8 @@ export interface ServiceOptions<
   RI,
   TDeps = {},
   TEvents = {},
+  GC extends Yielded = never,
+  GI extends Yielded = never,
 > {
   /** From `defineDatabase`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any>;
@@ -105,11 +108,11 @@ export interface ServiceOptions<
   /** Adds fields, such as the request's session, to the `ctx` of every action. It sees the request and `db`. */
   readonly context?: (
     ctx: BaseContext & DbPart<TDb> & DepsPart<RawDeps<TDeps>>,
-  ) => Effect.Effect<TExtra, any, RC>;
+  ) => Handled<TExtra, any, RC, GC>;
   /** Who the caller is: the user, or `null`. It becomes `ctx.user`. It sees what `context` added. */
   readonly identity?: (
     ctx: BaseContext & DbPart<TDb> & DepsPart<RawDeps<TDeps>> & TExtra,
-  ) => Effect.Effect<TUser, any, RI>;
+  ) => Handled<TUser, any, RI, GI>;
   /**
    * The service's event catalog: a payload schema per event name. Each becomes
    * `service.events.<name>`, recorded as `<service>.<name>`. With a catalog, the
@@ -171,6 +174,8 @@ export interface Service<
     E = never,
     R = never,
     RA = never,
+    G extends Yielded = never,
+    GA extends Yielded = never,
   >(
     config: AuthorizedActionConfig<
       TInput,
@@ -180,10 +185,18 @@ export interface Service<
       A,
       E,
       R,
-      RA
+      RA,
+      G,
+      GA
     > &
       ActionFeatures<TInput, TOutput, TCtx>,
-  ): Action<TInput, TOutput, TErrors, A, R | RA | TRequirement>;
+  ): Action<
+    TInput,
+    TOutput,
+    TErrors,
+    A,
+    R | RA | Effect.Services<G | GA> | TRequirement
+  >;
   action<
     TInput extends AnySchema | undefined = undefined,
     TOutput extends AnySchema | undefined = undefined,
@@ -191,10 +204,11 @@ export interface Service<
     A = never,
     E = never,
     R = never,
+    G extends Yielded = never,
   >(
-    config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R> &
+    config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G> &
       ActionFeatures<TInput, TOutput, TCtx>,
-  ): Action<TInput, TOutput, TErrors, A, R | TRequirement>;
+  ): Action<TInput, TOutput, TErrors, A, R | Effect.Services<G> | TRequirement>;
   /**
    * Declare a webhook: a route a provider calls. `verify` checks the raw body
    * first and nothing else runs until it accepts; then the payload is checked
@@ -217,9 +231,16 @@ export interface Service<
     A = never,
     E = never,
     R = never,
+    G extends Yielded = never,
   >(
-    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R>,
-  ): Action<TInput, undefined, TErrors, A, R | TRequirement>;
+    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G>,
+  ): Action<
+    TInput,
+    undefined,
+    TErrors,
+    A,
+    R | Effect.Services<G> | TRequirement
+  >;
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
   /**
@@ -268,6 +289,8 @@ export interface Service<
     E = never,
     R = never,
     RA = never,
+    G extends Yielded = never,
+    GA extends Yielded = never,
   >(
     config: AuthorizedActionConfig<
       TInput,
@@ -277,10 +300,18 @@ export interface Service<
       A,
       E,
       R,
-      RA
+      RA,
+      G,
+      GA
     > &
       ToolOptions,
-  ): Tool<TInput, TOutput, TErrors, A, R | RA | TRequirement>;
+  ): Tool<
+    TInput,
+    TOutput,
+    TErrors,
+    A,
+    R | RA | Effect.Services<G | GA> | TRequirement
+  >;
   tool<
     TInput extends AnySchema | undefined = undefined,
     TOutput extends AnySchema | undefined = undefined,
@@ -288,9 +319,11 @@ export interface Service<
     A = never,
     E = never,
     R = never,
+    G extends Yielded = never,
   >(
-    config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R> & ToolOptions,
-  ): Tool<TInput, TOutput, TErrors, A, R | TRequirement>;
+    config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G> &
+      ToolOptions,
+  ): Tool<TInput, TOutput, TErrors, A, R | Effect.Services<G> | TRequirement>;
   /** Register a tool made with `defineTool`. */
   tool(tool: AnyTool): this;
   getTool(name: string): AnyTool | undefined;
@@ -347,13 +380,25 @@ export function defineService<
   RI = never,
   TDeps extends object = {},
   const TEvents extends Record<string, AnySchema> = {},
+  GC extends Yielded = never,
+  GI extends Yielded = never,
 >(
   name: TName,
-  options: ServiceOptions<TDb, TExtra, RC, TUser, RI, TDeps, TEvents> = {},
+  options: ServiceOptions<
+    TDb,
+    TExtra,
+    RC,
+    TUser,
+    RI,
+    TDeps,
+    TEvents,
+    GC,
+    GI
+  > = {},
 ): Service<
   TName,
   ServiceContext<TDb, TExtra, TUser, TDeps>,
-  DbRequirement<TDb> | RC | RI,
+  DbRequirement<TDb> | RC | RI | Effect.Services<GC | GI>,
   TDeps,
   TEvents
 > {
@@ -363,7 +408,12 @@ export function defineService<
   const tools = new Map<string, AnyTool>();
   const resources = new Map<string, AnyResource>();
   const resolved = new WeakSet<object>();
-  const { database, context, identity } = options;
+  const { database } = options;
+  // A generator hook runs as `Effect.fn("<service>.context")`.
+  const context =
+    options.context && handler(`${name}.context`, options.context);
+  const identity =
+    options.identity && handler(`${name}.identity`, options.identity);
   const deps = ownDeps(name, options.deps);
   const touch = () => getGlobalRegistry().touch();
   let events: Readonly<Record<string, EventRef>> = defineEvents(
@@ -472,8 +522,10 @@ export function defineService<
         throw new DuplicateNameError(
           `Brick: duplicate socket "${config.name}" in service "${name}"`,
         );
-      const socket: RegisteredRawSocket = defineRawSocket(config, (request) =>
-        resolveContext({ request }, socket.deps),
+      const socket: RegisteredRawSocket = defineRawSocket(
+        name,
+        config,
+        (request) => resolveContext({ request }, socket.deps),
       );
       rawSockets.set(config.name, socket);
       touch();

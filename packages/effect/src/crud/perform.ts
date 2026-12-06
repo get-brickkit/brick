@@ -12,6 +12,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { deny, errorHelpers } from "../action";
+import { handler } from "../handler";
 import { isInlineAudit, recordInline } from "../audit";
 import { crudEventName, crudEventSource } from "../events/catalog";
 import type { EventChecker } from "../events/catalog";
@@ -107,16 +108,52 @@ const attempt = <A>(build: () => A) =>
   Effect.try({ try: build, catch: (error) => error });
 
 export function operations(model: CrudModel) {
-  const { access, resource, fields, columns, readable } = model;
+  const { resource, columns, readable } = model;
+  // A generator callback runs as `Effect.fn("<service>.<resource>.<callback>")`.
+  const span = (callback: string) =>
+    `${model.service.name}.${resource.name}.${callback}`;
+  const access: "public" | CrudAccess<any, any> =
+    model.access === "public"
+      ? "public"
+      : {
+          ...model.access,
+          ...(model.access.authorize && {
+            authorize: handler(span("authorize"), model.access.authorize),
+          }),
+          ...(model.access.scope && {
+            scope: handler(span("scope"), model.access.scope),
+          }),
+        };
+  const fields = Object.fromEntries(
+    Object.entries(model.fields).map(([key, policy]) => [
+      key,
+      {
+        ...policy,
+        ...(policy.scrub && {
+          scrub: handler(span(`${key}.scrub`), policy.scrub),
+        }),
+        ...("resolve" in policy &&
+          policy.resolve && {
+            resolve: handler(span(`${key}.resolve`), policy.resolve),
+          }),
+      },
+    ]),
+  ) as Fields;
+  const ownHooks = Object.fromEntries(
+    Object.entries(model.hooks).map(([name, hook]) => [
+      name,
+      hook && handler(span(name), hook as (args: never) => unknown),
+    ]),
+  ) as CrudHooks<any>;
   /** The `crud` hooks, then those of plugins on the resource, then on the service. */
   const hooksOf = (): CrudHooks<any> => {
     const hosted = model.hostHooks();
-    if (!hosted.length) return model.hooks;
+    if (!hosted.length) return ownHooks;
     const merged: Record<string, (args: unknown) => Effect.Effect<unknown>> =
       {};
     for (const name of HOOK_NAMES) {
       const chain = [
-        model.hooks[name as keyof CrudHooks],
+        ownHooks[name as keyof CrudHooks],
         ...hosted.flatMap(({ hooks, resource: host }) =>
           (hooks[name] ?? []).map(
             (hook) => (args: any) =>
@@ -463,11 +500,18 @@ export function operations(model: CrudModel) {
   ): Effect.Effect<void, never, any> => {
     const { afterCommit } = hooksOf();
     if (!afterCommit) return Effect.void;
-    const hook = afterCommit({
-      ...args,
-      id: "row" in args ? args.row[resource.idField] : call.input.id,
-      ctx: call.ctx,
-    } as Parameters<typeof afterCommit>[0]).pipe(
+    // `hooksOf` has run a generator hook as an Effect.
+    const hook = (
+      afterCommit({
+        ...args,
+        id: "row" in args ? args.row[resource.idField] : call.input.id,
+        ctx: call.ctx,
+      } as Parameters<typeof afterCommit>[0]) as Effect.Effect<
+        unknown,
+        unknown,
+        any
+      >
+    ).pipe(
       Effect.catchCause((cause) =>
         Effect.sync(() =>
           // The write is committed: report the failure, keep the result.

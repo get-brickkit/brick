@@ -155,6 +155,8 @@ describe("rate limits", () => {
     for (const name of ["login", "login:0"])
       service.action({
         name,
+        // `login:0` reads `:0` as a path parameter, an input key that Login does not declare.
+        strict: false,
         input: Login,
         rateLimit: [
           { per, max: 1, windowMs: 60_000 },

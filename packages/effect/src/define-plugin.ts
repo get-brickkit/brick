@@ -1,10 +1,11 @@
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Effect, Schema, SchemaIssue } from "effect";
+import { Schema, SchemaIssue } from "effect";
 import { getTableName, type Table } from "drizzle-orm";
 import type { AnySchema } from "./action";
 import { actionMeta } from "./action-meta";
 import type { BaseContext } from "./context";
+import { handler, type AnyHandled } from "./handler";
 import { freezeAsBuiltDeps } from "./deps";
 import type { EventRef, EventRefs } from "./events/catalog";
 import type { EventListener } from "./events/types";
@@ -96,7 +97,7 @@ export interface PluginLifecycleContext<
   deps: Readonly<P>;
 }
 
-type AppHook<R = any> = Effect.Effect<void, unknown, R>;
+type AppHook = AnyHandled<void>;
 
 /** What `app` receives: the app-wide part of a plugin. */
 export interface PluginAppContext<
@@ -124,7 +125,7 @@ export interface PluginAppContext<
     handler: (context: {
       request: Request;
       set: { status?: number | string; headers: Record<string, string> };
-    }) => Effect.Effect<unknown, unknown, any>,
+    }) => AnyHandled<unknown>,
   ): void;
   /**
    * Event listeners to add to the app's `events`. `useDeps()` in their `run`,
@@ -461,8 +462,10 @@ export function definePlugin<
           (fn: (args: any) => unknown) => {
             if (typeof fn !== "function")
               throw new Error(`${name}: hooks.${hook} needs a function`);
+            // A generator hook runs as `Effect.fn("<plugin>.<hook>")`.
+            const run = handler(`${name}.${hook}`, fn);
             (added[hook] ??= []).push((args) =>
-              fn({ ...args, ctx: { ...args.ctx, deps } }),
+              run({ ...args, ctx: { ...args.ctx, deps } }),
             );
           },
         ]),

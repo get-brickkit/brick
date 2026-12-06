@@ -10,6 +10,7 @@ import {
 } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
+import { handler } from "./handler";
 import {
   exportArchitecture,
   type AppSocket,
@@ -887,6 +888,8 @@ export function brick(options: BrickOptions = {}): BrickApp {
   });
 
   const endpointRoute = (def: EndpointDefinition) => {
+    // A generator handler runs as `Effect.fn("endpoint <METHOD> <path>")`.
+    const run = handler(`endpoint ${def.method} ${def.path}`, def.handler);
     const database =
       def.database ?? resolveEndpointDatabase(def.service, services);
     return HttpRouter.route(
@@ -904,7 +907,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
             const body = yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
-              return yield* def.handler({
+              return yield* run({
                 params,
                 query: Object.fromEntries(new URL(web.url).searchParams),
                 body,
@@ -1159,21 +1162,25 @@ export function brick(options: BrickOptions = {}): BrickApp {
       logger.error(`The ${name} hook failed`, {}, error);
     }
   };
+  // A generator hook runs as `Effect.fn("onError")`.
+  const onError = options.onError && handler("onError", options.onError);
+  const onResponse =
+    options.onResponse && handler("onResponse", options.onResponse);
   /** `onError`, then `onResponse`, on what the app is about to send. */
   const hooked = async (request: Request, response: Response) => {
-    if (options.onError && response.status >= 500 && failures.has(request)) {
+    if (onError && response.status >= 500 && failures.has(request)) {
       const replacement = await runHook(
         "onError",
-        options.onError({ error: failures.get(request), request, response }),
+        onError({ error: failures.get(request), request, response }),
       );
       if (replacement?.value instanceof Response)
         response = keepTraceIds(replacement.value, response);
     }
-    if (!options.onResponse) return response;
+    if (!onResponse) return response;
     const headers = new Headers(response.headers);
     const done = await runHook(
       "onResponse",
-      options.onResponse({ request, status: response.status, headers }),
+      onResponse({ request, status: response.status, headers }),
     );
     // A hook that failed may have left `headers` half changed.
     return done ? withHeaders(response, headers) : response;

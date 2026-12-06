@@ -1,5 +1,11 @@
 import { Effect, Schema } from "effect";
 import {
+  handler,
+  type AnyHandled,
+  type Handled,
+  type Yielded,
+} from "./handler";
+import {
   BrickError,
   STANDARD_ERRORS,
   ValidationError,
@@ -84,7 +90,7 @@ export interface ActionConfigBase<
   /** Error codes of its own, which `error.CODE()` raises and OpenAPI lists. */
   readonly errors?: TErrors;
   /**
-   * Reject keys the `input` schema does not declare instead of dropping them.
+   * Rejects keys the `input` schema does not declare (the default); `false` drops them instead.
    * `true` checks the root object only, as core does with `additionalProperties: false` on the root:
    * extra keys inside nested objects are still dropped. `"deep"` checks every object.
    */
@@ -106,11 +112,13 @@ export interface ActionConfig<
   A,
   E,
   R,
+  G extends Yielded = never,
 > extends ActionConfigBase<TInput, TOutput, TErrors> {
   readonly authorize?: undefined;
+  /** An Effect, or a generator that yields them: Brick runs it as `Effect.fn("<service>.<action>")`. */
   readonly execute: (
     params: ActionParams<TInput, TCtx, TErrors>,
-  ) => Effect.Effect<ResultOf<TOutput, A>, E, R>;
+  ) => Handled<ResultOf<TOutput, A>, E, R, G>;
 }
 
 /**
@@ -127,13 +135,15 @@ export interface AuthorizedActionConfig<
   E,
   R,
   RA,
+  G extends Yielded = never,
+  GA extends Yielded = never,
 > extends ActionConfigBase<TInput, TOutput, TErrors> {
   readonly authorize: (
     params: ActionParams<TInput, TCtx, TErrors>,
-  ) => Effect.Effect<boolean, any, RA>;
+  ) => Handled<boolean, any, RA, GA>;
   readonly execute: (
     params: ActionParams<TInput, Narrow<TCtx>, TErrors>,
-  ) => Effect.Effect<ResultOf<TOutput, A>, E, R>;
+  ) => Handled<ResultOf<TOutput, A>, E, R, G>;
 }
 
 /** What a plugin adds to the checks of the actions it registers. */
@@ -149,8 +159,8 @@ export interface PluginActionChecks {
 /** The declaration of any action, as the pipeline sees it. */
 export type AnyActionConfig = ActionConfigBase<any, any, any> &
   PluginActionChecks & {
-    readonly authorize?: (params: any) => Effect.Effect<boolean, any, any>;
-    readonly execute: (params: any) => Effect.Effect<any, any, any>;
+    readonly authorize?: (params: any) => AnyHandled<boolean>;
+    readonly execute: (params: any) => AnyHandled<any>;
     /** At most `max` calls per `windowMs`, per key. */
     readonly rateLimit?: RateLimits | undefined;
     /** Whether a call may see the output's `Sensitive` fields. */
@@ -290,12 +300,19 @@ export function stagesOf(
   /** The action these stages run, so `setActionAudit` can change how it is recorded. */
   action?: () => object,
 ): readonly Stage[] {
-  const { name, input, authorize, execute, strict, checkInput, dashboard } =
-    config;
+  const { name, input, checkInput, dashboard } = config;
+  // Unknown input keys are rejected unless the action opts out with `strict: false`.
+  const strict = config.strict ?? true;
+  // A generator handler runs as `Effect.fn`: one span per call, named after the action.
+  const spanName = host.name ? `${host.name}.${name}` : name;
+  const execute = handler(spanName, config.execute);
+  const authorize =
+    config.authorize && handler(`${spanName}.authorize`, config.authorize);
   const output = config.runtimeOutput ?? config.output;
   const sensitive = sensitiveStage(
     { ...config, output },
     `Service '${host.name}' action '${name}'`,
+    `${spanName}.reveal`,
   );
   const rateLimit = rateLimitStage(config, host);
   const audit = auditStage(

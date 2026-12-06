@@ -2,6 +2,7 @@ import { getTableName, sql } from "drizzle-orm";
 import { Cause, Clock, Effect } from "effect";
 import type { Scope } from "effect";
 import { syncSchema } from "../db-schema";
+import { handler, type Handled, type Yielded } from "../handler";
 import type { AnyDatabaseHandle, DatabaseHandle, DatabaseService } from "../db";
 import { runInTransaction } from "../events/transaction";
 import { isPatchTable, patchTable, type PatchTable } from "./table";
@@ -58,17 +59,24 @@ export const Patch = {
  *   run: (tx) => tx.update(pages).set({ slug: sql`lower(title)` }).where(isNull(pages.slug)),
  * });
  */
-export function definePatch<R = never>(patch: {
+export function definePatch<R = never, G extends Yielded = never>(patch: {
   name: string;
-  run: (db: any) => Effect.Effect<unknown, unknown, R>;
+  /** An Effect, or a generator that yields them. */
+  run: (db: any) => Handled<unknown, unknown, R, G>;
   transaction?: boolean;
-}): Patch<unknown extends R ? never : R> {
+}): Patch<
+  unknown extends R | Effect.Services<G> ? never : R | Effect.Services<G>
+> {
   // `db` is `any`, so a query on it is `any`, which would make R `unknown`: no layer provides that.
   if (!patch.name || patch.name !== patch.name.trim())
     throw new Error(
       `definePatch: the name ${JSON.stringify(patch.name)} must be non-empty, with no space around it`,
     );
-  return { transaction: true, ...patch } as Patch<never>;
+  return {
+    transaction: true,
+    ...patch,
+    run: handler(`patch ${patch.name}`, patch.run),
+  } as Patch<never>;
 }
 
 export interface RunPatchesOptions {

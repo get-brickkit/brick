@@ -18,6 +18,12 @@ import {
 } from "./action";
 import { actionMeta } from "./action-meta";
 import {
+  handler,
+  type AnyHandled,
+  type Handled,
+  type Yielded,
+} from "./handler";
+import {
   inlineAuditOptions,
   isAuditTable,
   isInlineAudit,
@@ -89,7 +95,7 @@ type InsertOf<T> = T extends { $inferInsert: infer S } ? S : any;
 export type ResourceActionAccess<TCtx = any> =
   | "public"
   | {
-      scope: (args: { ctx: TCtx }) => Effect.Effect<SQL | undefined, any, any>;
+      scope: (args: { ctx: TCtx }) => AnyHandled<SQL | undefined>;
     };
 
 /** A record action's input: its own fields and the `id` from the path. */
@@ -123,6 +129,8 @@ export interface ResourceActionConfig<
   E,
   R,
   RA,
+  G extends Yielded = never,
+  GA extends Yielded = never,
 > {
   readonly name: string;
   readonly description?: string;
@@ -134,7 +142,7 @@ export interface ResourceActionConfig<
   readonly input?: TIn;
   readonly output?: TOut;
   readonly errors?: TErrors;
-  /** `true` rejects an extra key at the root of the input, as core's `additionalProperties: false`; `"deep"` at every depth. */
+  /** Rejects an extra key at the root of the input (the default); `false` drops it, `"deep"` rejects at every depth. */
   readonly strict?: boolean | "deep";
   readonly dashboard?: boolean;
   /**
@@ -162,14 +170,14 @@ export interface ResourceActionConfig<
     input: ResourceActionInput<TIn, TRecord>;
     ctx: TCtx;
     error: ErrorHelpers<TErrors>;
-  }) => Effect.Effect<boolean, any, RA>;
+  }) => Handled<boolean, any, RA, GA>;
   readonly execute: (params: {
     input: ResourceActionInput<TIn, TRecord>;
     ctx: TCtx;
     error: ErrorHelpers<TErrors>;
     /** The loaded row of a record action; `undefined` otherwise. */
     row: TRecord extends true ? TRow : undefined;
-  }) => Effect.Effect<ResultOf<TOut, A>, E, R>;
+  }) => Handled<ResultOf<TOut, A>, E, R, G>;
 }
 
 type ChildNames<TOptions> = TOptions extends {
@@ -244,6 +252,7 @@ export interface CommandConfig<
   TEvents extends Record<string, EventRef>,
   TLoad extends readonly string[],
   RA,
+  GA extends Yielded = never,
 > {
   readonly description?: string;
   readonly tags?: readonly string[];
@@ -276,7 +285,7 @@ export interface CommandConfig<
     input: ResourceActionInput<TIn, true>;
     ctx: TCtx;
     error: ErrorHelpers<TErrors>;
-  }) => Effect.Effect<boolean, any, RA>;
+  }) => Handled<boolean, any, RA, GA>;
   /**
    * The rules: a pure function of the loaded row and the input. Return
    * `error.CODE()` to reject (nothing is written), or the changes to make.
@@ -350,6 +359,8 @@ export interface Resource<
     E = never,
     R = never,
     RA = never,
+    G extends Yielded = never,
+    GA extends Yielded = never,
   >(
     config: ResourceActionConfig<
       TIn,
@@ -361,14 +372,16 @@ export interface Resource<
       A,
       E,
       R,
-      RA
+      RA,
+      G,
+      GA
     >,
   ): Action<
     ActionInputSchema<TIn, TRecord>,
     TOut,
     TErrors,
     A,
-    R | RA | TRequirement
+    R | RA | Effect.Services<G | GA> | TRequirement
   >;
   /**
    * Declare a command: a record action whose body is the pure `decide`. Brick
@@ -383,6 +396,7 @@ export interface Resource<
     const TLoad extends readonly ChildNames<TOptions>[] = [],
     TOut extends AnySchema | undefined = undefined,
     RA = never,
+    GA extends Yielded = never,
   >(
     name: string,
     config: CommandConfig<
@@ -394,14 +408,15 @@ export interface Resource<
       CommandChildren<TOptions>,
       TEvents,
       TLoad,
-      RA
+      RA,
+      GA
     >,
   ): Command<
     TIn,
     TOut,
     TErrors,
     never,
-    RA | TRequirement,
+    RA | Effect.Services<GA> | TRequirement,
     CommandRow<TTable, TOptions, TLoad[number]>,
     CommandChildren<TOptions>,
     TEvents
@@ -541,6 +556,8 @@ type CommandRun = (args: {
   input: any;
   ctx: any;
   error: any;
+  /** The command's `access`, with a generator `scope` already run as an Effect. */
+  access: ResourceActionAccess | undefined;
 }) => Effect.Effect<unknown, unknown, any>;
 
 function defineResourceAction(
@@ -550,10 +567,25 @@ function defineResourceAction(
   /** A command's body: it loads the row itself, in its transaction. */
   command?: CommandRun,
 ): AnyAction {
-  const { record = false, access, execute, ...rest } = config;
+  const {
+    record = false,
+    access: declaredAccess,
+    execute: declared,
+    ...rest
+  } = config;
   if (!config.name || /[./]/.test(config.name))
     throw new Error(`Invalid resource action name '${config.name}'`);
   const name = `${resource.name}.${config.name}`;
+  // A generator callback runs as `Effect.fn("<service>.<resource>.<action>")`.
+  const span = `${service.name}.${name}`;
+  const execute = declared && handler(span, declared);
+  const access: ResourceActionAccess | undefined =
+    declaredAccess && typeof declaredAccess === "object"
+      ? {
+          ...declaredAccess,
+          scope: handler(`${span}.scope`, declaredAccess.scope),
+        }
+      : declaredAccess;
   const segment = kebabCase(config.name);
   // A plugin route on this resource (crud's `/count`) owns its first segment.
   const claimant = segmentClaimant(service, resource, segment);
@@ -595,14 +627,14 @@ function defineResourceAction(
     audit,
     execute: ({ input, ctx, error }: any) =>
       command
-        ? command({ input, ctx, error })
+        ? command({ input, ctx, error, access })
         : Effect.gen(function* () {
             const row = record
               ? yield* loadRecord(resource, { id: input.id, ctx, access })
               : undefined;
             if (record && row === undefined)
               return yield* notFound(resource, input.id, error);
-            return yield* execute({ input, ctx, error, row });
+            return yield* execute!({ input, ctx, error, row });
           }),
   } as any) as AnyAction;
   actionMeta(action).resourceAction = {
@@ -643,7 +675,7 @@ function defineCommand(
   const decide = (row: any, input: any) =>
     config.decide(row, input, { error: rejections });
 
-  const run: CommandRun = ({ input, ctx, error: helpers }) =>
+  const run: CommandRun = ({ input, ctx, error: helpers, access }) =>
     Effect.gen(function* () {
       const db = ctx.db;
       if (!db)
@@ -664,7 +696,7 @@ function defineCommand(
             id: input.id,
             ctx,
             db: tx,
-            access: config.access,
+            access,
           });
           if (row === undefined)
             return yield* notFound(resource, input.id, helpers);

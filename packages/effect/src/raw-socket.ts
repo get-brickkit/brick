@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit, Result, Schema, Tracer } from "effect";
 import { createLogger } from "./context";
 import type { AnySchema } from "./action";
+import { handler, type AnyHandled } from "./handler";
 import { socketPath } from "./socket";
 import {
   SOCKET_BUFFER_BYTES,
@@ -55,15 +56,19 @@ export interface RawSocketHandle {
   readonly max?: number;
 }
 
-type Callback<A> = Effect.Effect<A, unknown, any>;
+/** What a callback returns: as declared, or once Brick has run a generator as an Effect. */
+type Callback<A, Run extends boolean> = Run extends true
+  ? Effect.Effect<A, unknown, any>
+  : AnyHandled<A>;
 
-/** The declaration of `service.rawSocket`. Every callback returns an Effect, and may need the services of the app's `layer`. */
+/** The declaration of `service.rawSocket`. Every callback returns an Effect, or is a generator that yields them, and may need the services of the app's `layer`. */
 export interface RawSocketConfig<
   Ctx,
   State,
   Msg,
   S extends AnySchema | undefined = undefined,
   Parsed = never,
+  Run extends boolean = false,
 > {
   readonly name: string;
   /** A static path relative to its service; default `/<kebab-name>`. */
@@ -73,9 +78,12 @@ export interface RawSocketConfig<
   readonly authorize?: (params: {
     ctx: Ctx;
     request: Request;
-  }) => Callback<boolean>;
+  }) => Callback<boolean, Run>;
   /** The initial per-connection `socket.state` (default `{}`). */
-  readonly state?: (params: { ctx: Ctx; request: Request }) => Callback<State>;
+  readonly state?: (params: {
+    ctx: Ctx;
+    request: Request;
+  }) => Callback<State, Run>;
   /**
    * Browser origins allowed. By default a request with an `Origin` header is
    * refused (403) and one without, as third-party servers send, is accepted.
@@ -97,28 +105,28 @@ export interface RawSocketConfig<
     readonly timeoutMs: number;
     readonly message: (
       params: RawSocketFrame<Msg> & { ctx: Ctx; socket: RawSocket<State> },
-    ) => Callback<void>;
+    ) => Callback<void, Run>;
   };
   readonly open?: (params: {
     ctx: Ctx;
     socket: RawSocket<State>;
-  }) => Callback<void>;
+  }) => Callback<void, Run>;
   readonly message: (
     params: RawSocketFrame<Msg> & { ctx: Ctx; socket: RawSocket<State> },
-  ) => Callback<void>;
+  ) => Callback<void, Run>;
   readonly close?: (params: {
     ctx: Ctx;
     socket: RawSocket<State>;
     code: number;
     reason: string;
-  }) => Callback<void>;
+  }) => Callback<void, Run>;
   /** A callback failed. Default: log with `ctx.logger` and close 1011. Succeed with `"continue"` to stay open. */
   readonly error?: (params: {
     ctx: Ctx;
     socket: RawSocket<State>;
     error: unknown;
     phase: RawSocketPhase;
-  }) => Callback<void | "continue" | "close">;
+  }) => Callback<void | "continue" | "close", Run>;
 }
 
 export interface RawSocketStats {
@@ -137,7 +145,7 @@ export interface RawSocketStats {
 export interface RegisteredRawSocket {
   /** `name` and `path` only: a raw route is not described to clients. */
   readonly schema: { name: string; path?: string | undefined };
-  readonly config: RawSocketConfig<any, any, any, any, any>;
+  readonly config: RawSocketConfig<any, any, any, any, any, true>;
   readonly maxPayloadBytes: number;
   readonly max?: number | undefined;
   /** One entry per app the route is mounted in. */
@@ -153,9 +161,32 @@ export interface RegisteredRawSocket {
 }
 
 export function defineRawSocket(
-  config: RawSocketConfig<any, any, any, any, any>,
+  service: string,
+  declared: RawSocketConfig<any, any, any, any, any>,
   resolve: (request: Request) => Effect.Effect<any, unknown, any>,
 ): RegisteredRawSocket {
+  // A generator callback runs as `Effect.fn("<service>.<socket>.<callback>")`.
+  const named = <F extends (...args: any[]) => unknown>(
+    callback: string,
+    fn: F,
+  ) => handler(`${service}.${declared.name}.${callback}`, fn);
+  const config: RawSocketConfig<any, any, any, any, any, true> = {
+    ...declared,
+    ...(declared.authorize && {
+      authorize: named("authorize", declared.authorize),
+    }),
+    ...(declared.state && { state: named("state", declared.state) }),
+    ...(declared.preAuth && {
+      preAuth: {
+        ...declared.preAuth,
+        message: named("preAuth.message", declared.preAuth.message),
+      },
+    }),
+    ...(declared.open && { open: named("open", declared.open) }),
+    message: named("message", declared.message),
+    ...(declared.close && { close: named("close", declared.close) }),
+    ...(declared.error && { error: named("error", declared.error) }),
+  } as unknown as RawSocketConfig<any, any, any, any, any, true>;
   if (
     !config.name ||
     config.name.split(".").some((part) => !/^[a-zA-Z_][\w-]*$/.test(part))

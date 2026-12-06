@@ -9,6 +9,7 @@ import type {
   PluginActionChecks,
 } from "./action";
 import type { PluginInstance } from "./define-plugin";
+import type { AnyHandled, Yielded } from "./handler";
 import type { AnyResource } from "./resource";
 import type { AnyService, Service } from "./service";
 
@@ -63,11 +64,19 @@ export interface PluginRouteRegistrar<
       E = never,
       R = never,
       RA = never,
+      G extends Yielded = never,
+      GA extends Yielded = never,
     >(
-      config: AuthorizedActionConfig<I, O, TErrors, C, A, E, R, RA> &
+      config: AuthorizedActionConfig<I, O, TErrors, C, A, E, R, RA, G, GA> &
         PluginActionChecks &
         PluginRouteOptions<S>,
-    ): Action<I, O, TErrors, A, R | RA | TRequirement>;
+    ): Action<
+      I,
+      O,
+      TErrors,
+      A,
+      R | RA | Effect.Services<G | GA> | TRequirement
+    >;
     <
       I extends AnySchema | undefined = undefined,
       O extends AnySchema | undefined = undefined,
@@ -75,23 +84,22 @@ export interface PluginRouteRegistrar<
       A = never,
       E = never,
       R = never,
+      G extends Yielded = never,
     >(
-      config: ActionConfig<I, O, TErrors, C, A, E, R> &
+      config: ActionConfig<I, O, TErrors, C, A, E, R, G> &
         PluginActionChecks &
         PluginRouteOptions<S>,
-    ): Action<I, O, TErrors, A, R | TRequirement>;
+    ): Action<I, O, TErrors, A, R | Effect.Services<G> | TRequirement>;
   };
   /**
    * Register a raw HTTP endpoint. Its Effect's result is the response: a
    * `Response` as it is, a string as text, `undefined` as an empty 200, and
    * anything else as JSON.
    */
-  endpoint<E = never, R = never>(
+  endpoint(
     config: PluginRouteOptions<S> & {
       name: string;
-      handler: (
-        context: PluginEndpointContext<C>,
-      ) => Effect.Effect<unknown, E, R>;
+      handler: (context: PluginEndpointContext<C>) => AnyHandled<unknown>;
       summary?: string;
       description?: string;
       tags?: string[];

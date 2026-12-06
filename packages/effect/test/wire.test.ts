@@ -947,7 +947,8 @@ describe("validation failures, against core", () => {
     service.action({
       name: "go",
       method,
-      strict,
+      // Core drops an extra key unless told to reject it; so does this probe.
+      strict: strict ?? false,
       input: effect,
       execute: () => Effect.succeed("ok"),
     });
@@ -1259,6 +1260,7 @@ describe("a body that is not JSON, against core", () => {
     const service = defineService("probe");
     service.action({
       name: "go",
+      strict: false,
       input: Schema.Struct({ a: Schema.String }),
       execute: () => Effect.succeed("ok"),
     });
@@ -1325,11 +1327,13 @@ describe("how a body is read, against core", () => {
     const service = defineService("probe");
     service.action({
       name: "go",
+      strict: false,
       input: Schema.Struct({ a: Schema.String }),
       execute: () => Effect.succeed("ok"),
     });
     service.action({
       name: "opt",
+      strict: false,
       input: Schema.Struct({ a: Schema.optional(Schema.String) }),
       execute: () => Effect.succeed("ok"),
     });

@@ -3,6 +3,7 @@ import { HTTP_METHODS, createAction, type AnyAction } from "./action";
 import { actionMeta, type PluginRouteBinding } from "./action-meta";
 import type { CallContext } from "./context";
 import { DuplicateNameError } from "./errors";
+import { handler } from "./handler";
 import {
   PLUGIN_COMMIT,
   PLUGIN_KIND,
@@ -419,7 +420,7 @@ export function installPlugin(
       const binding = bindingFor(config);
       state.endpoints.push({
         ...binding,
-        handler: config.handler,
+        handler: handler(`${descriptor.name}.${config.name}`, config.handler),
         summary: config.summary,
         description: config.description,
         tags: config.tags,

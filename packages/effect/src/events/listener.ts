@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { handler, type AnyHandled } from "../handler";
 import {
   errorHelpers,
   type ErrorDefinitions,
@@ -38,7 +39,7 @@ type ListenerConfig<
       run: (
         delivery: EventDelivery<TPayload>,
         helpers: { error: ErrorHelpers<TErrors> },
-      ) => Effect.Effect<void, unknown, any>;
+      ) => AnyHandled<void>;
       workflow?: false;
     }
   | {
@@ -47,7 +48,7 @@ type ListenerConfig<
       run: (
         event: WorkflowEvent<TPayload>,
         helpers: { error: ErrorHelpers<TErrors> },
-      ) => Effect.Effect<void, unknown, any>;
+      ) => AnyHandled<void>;
     }
 );
 
@@ -76,7 +77,7 @@ type ListenerConfig<
  * @param config - `name` (unique; it is part of each delivery's id), `on` (a
  * declared event such as `orders.shipped`, which types the payload, or an event
  * name; or a list of either; a trailing `*` matches a prefix, as in `user.*`),
- * `run`, and optionally `maxAttempts`, `errors` and `retry`.
+ * `run` (an Effect, or a generator that yields them), and optionally `maxAttempts`, `errors` and `retry`.
  * @returns The listener.
  * @throws When the name is empty or contains `:`, `on` is empty, or
  * `maxAttempts` is not a positive integer.
@@ -119,6 +120,8 @@ export function defineListener(
     items.filter(isEventRef).map((ref) => [ref.name, ref] as const),
   );
   const helpers = errorHelpers(config.errors);
+  // A generator `run` runs as `Effect.fn("listener <name>")`.
+  const run = handler(`listener ${config.name}`, config.run);
   return Object.freeze({
     name: config.name,
     on: Object.freeze(on),
@@ -126,9 +129,9 @@ export function defineListener(
       const ref = refs.get(delivery.name);
       return ref
         ? Effect.flatMap(decodePayload(ref, delivery.payload), (payload) =>
-            config.run({ ...delivery, payload } as never, { error: helpers }),
+            run({ ...delivery, payload } as never, { error: helpers }),
           )
-        : config.run(delivery as never, { error: helpers });
+        : run(delivery as never, { error: helpers });
     },
     ...(config.workflow ? { workflow: true } : {}),
     ...(config.errors ? { errors: config.errors } : {}),

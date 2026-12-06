@@ -1,5 +1,6 @@
 import { Data, Effect } from "effect";
 import { errorHelpers } from "./action";
+import { handler } from "./handler";
 import { kebabCase } from "./routes";
 import { onTransactionCommit } from "./events/transaction";
 import { socketCodecs } from "./socket-schema";
@@ -128,15 +129,34 @@ export function defineServiceSocket<
     );
   const input = Object.freeze({ ...config.input });
   const output = Object.freeze({ ...config.output });
-  const handlers = { ...config.handlers };
+  const declared: Record<string, unknown> = { ...config.handlers };
   if (
-    Object.keys(input).length !== Object.keys(handlers).length ||
+    Object.keys(input).length !== Object.keys(declared).length ||
     Object.keys(input).some(
       (key) =>
-        !Object.hasOwn(handlers, key) || typeof handlers[key] !== "function",
+        !Object.hasOwn(declared, key) || typeof declared[key] !== "function",
     )
   )
     throw new Error("Every socket input event needs exactly one handler");
+  // A generator callback runs as `Effect.fn("<service>.<socket>.<callback>")`.
+  const traced = <F extends (...args: any[]) => unknown>(
+    callback: string,
+    fn: F | undefined,
+  ) => fn && handler(`${service}.${config.name}.${callback}`, fn);
+  const handlers = Object.fromEntries(
+    Object.entries(declared).map(([event, fn]) => [
+      event,
+      traced(event, fn as (...args: any[]) => unknown)!,
+    ]),
+  ) as unknown as Record<
+    keyof I,
+    (params: any) => Effect.Effect<void, unknown, any>
+  >;
+  const authorize = traced("authorize", config.authorize);
+  const rooms = traced("rooms", config.rooms);
+  const join = traced("join", config.join);
+  const open = traced("open", config.open);
+  const close = traced("close", config.close);
   if ([...Object.keys(input), ...Object.keys(output)].some(isControlEvent))
     throw new Error("Socket event names starting with $ are reserved");
   const maxRooms = config.maxRooms ?? 100;
@@ -168,7 +188,7 @@ export function defineServiceSocket<
   const context = (request: Request) =>
     Effect.gen(function* () {
       const ctx = yield* resolve(request);
-      if (config.authorize && !(yield* config.authorize({ ctx })))
+      if (authorize && !(yield* authorize({ ctx })))
         return yield* new SocketDenied();
       return ctx;
     });
@@ -245,18 +265,16 @@ export function defineServiceSocket<
     connect: (request) =>
       Effect.gen(function* () {
         const initial = yield* context(request);
-        const rooms = [
-          ...new Set(config.rooms ? yield* config.rooms({ ctx: initial }) : []),
+        const initialRooms = [
+          ...new Set(rooms ? yield* rooms({ ctx: initial }) : []),
         ];
-        rooms.forEach(topic);
-        if (rooms.length > maxRooms)
+        initialRooms.forEach(topic);
+        if (initialRooms.length > maxRooms)
           return yield* Effect.die(new Error("Too many socket rooms"));
         return {
-          rooms,
+          rooms: initialRooms,
           open: (wire) =>
-            config.open
-              ? config.open({ ctx: initial, socket: typed(wire) })
-              : Effect.void,
+            open ? open({ ctx: initial, socket: typed(wire) }) : Effect.void,
           message: (event, data, wire) =>
             Effect.gen(function* () {
               const payload = yield* inputs
@@ -265,7 +283,7 @@ export function defineServiceSocket<
               const ctx = yield* context(request);
               if (!wire.isOpen) return;
               // The event was decoded above, so it has a handler.
-              yield* handlers[event as keyof I]!({
+              yield* handlers[event as keyof I]({
                 input: payload,
                 ctx,
                 socket: typed(wire) as BrickSocketSender<SocketPayloads<O>>,
@@ -275,11 +293,11 @@ export function defineServiceSocket<
           join: (room) =>
             Effect.gen(function* () {
               const ctx = yield* context(request);
-              return config.join ? yield* config.join({ ctx, room }) : false;
+              return join ? yield* join({ ctx, room }) : false;
             }),
           close: (wire, code, reason) =>
-            config.close
-              ? config.close({
+            close
+              ? close({
                   ctx: initial,
                   socket: typed(wire),
                   code,

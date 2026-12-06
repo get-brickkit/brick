@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import type { AnyHandled } from "../handler";
 import type {
   Column,
   GetColumnData,
@@ -26,7 +27,7 @@ export interface ColumnFieldPolicy<TCtx = any> {
   schema?: AnySchema;
   resolve?: never;
   /** Replaces the value a caller reads, per row. */
-  scrub?: (args: { value: any; ctx: TCtx }) => Effect.Effect<unknown, any, any>;
+  scrub?: (args: { value: any; ctx: TCtx }) => AnyHandled<unknown>;
 }
 
 /** A field with no column: computed for the authorized rows, and read only when `include` asks. */
@@ -37,7 +38,7 @@ export interface DerivedFieldPolicy<TCtx = any> {
   resolve: (args: {
     rows: readonly Readonly<Record<string, unknown>>[];
     ctx: TCtx;
-  }) => Effect.Effect<readonly unknown[], any, any>;
+  }) => AnyHandled<readonly unknown[]>;
   create?: false;
   update?: false;
   filter?: readonly [];
@@ -90,7 +91,7 @@ export type CrudCommitArgs<TCtx> = {
   | { operation: "delete"; row?: undefined }
 );
 
-type HookResult<R> = Effect.Effect<unknown, any, R>;
+type HookResult<R> = AnyHandled<unknown> | Effect.Effect<unknown, any, R>;
 
 /**
  * Write hooks run inside the operation's transaction, once per row (bulk
@@ -141,10 +142,8 @@ type FieldValue<T extends Table, F, K extends keyof F> = F[K] extends {
   schema: infer S extends AnySchema;
 }
   ? S["Type"]
-  : F[K] extends {
-        scrub: (...args: any[]) => Effect.Effect<infer V, any, any>;
-      }
-    ? V
+  : F[K] extends { scrub: (...args: any[]) => infer Ret }
+    ? ValueOf<Ret>
     : K extends keyof Row<T>
       ? JsonOf<Row<T>[K]>
       : never;
@@ -284,14 +283,12 @@ export type CrudAuthorizeArgs<F extends Fields = Fields, TCtx = any> = {
 
 /** Who may do what: `"public"`, or `authorize` (a call is refused unless it returns true) and `scope` (the rows a call can see). */
 export interface CrudAccess<F extends Fields = Fields, TCtx = any> {
-  authorize?: (
-    args: CrudAuthorizeArgs<F, TCtx>,
-  ) => Effect.Effect<boolean, any, any>;
+  authorize?: (args: CrudAuthorizeArgs<F, TCtx>) => AnyHandled<boolean>;
   /** A condition every statement of the call carries. A create takes none. */
   scope?: (args: {
     operation: Operation;
     ctx: TCtx;
-  }) => Effect.Effect<SQL | undefined, any, any>;
+  }) => AnyHandled<SQL | undefined>;
 }
 
 export interface CrudOptions<
@@ -333,11 +330,25 @@ export interface CrudOptions<
   events?: boolean;
 }
 
+type NotAny<R> = 0 extends 1 & R ? never : R;
+/** What an Effect, or a generator that yields Effects, succeeds with. */
+type ValueOf<Ret> =
+  Ret extends Effect.Effect<infer V, any, any>
+    ? V
+    : Ret extends Generator<any, infer V, any>
+      ? V
+      : never;
 /** The services a callback needs. A callback that was not given reads as `any` (the constraint), which needs none. */
-type Req<T> = T extends (...args: any[]) => Effect.Effect<any, any, infer R>
-  ? 0 extends 1 & R
-    ? never
-    : R
+type Req<T> = T extends (...args: any[]) => infer Ret
+  ? Ret extends Effect.Effect<any, any, infer R>
+    ? NotAny<R>
+    : Ret extends Generator<
+          infer Y extends Effect.Effect<any, any, any>,
+          any,
+          any
+        >
+      ? NotAny<Effect.Services<Y>>
+      : never
   : never;
 type CallbackReq<T> = {
   [K in keyof T]-?: Req<NonNullable<T[K]>>;

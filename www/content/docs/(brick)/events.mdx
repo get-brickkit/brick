@@ -73,13 +73,12 @@ declare module "@brickkit/core" {
 const welcome = defineListener({
   name: "welcome-email",
   on: "user.create",
-  run: ({ payload, deliveryId }) =>
-    Effect.gen(function* () {
-      const mailer = yield* Mailer;
-      yield* mailer.sendWelcome(payload.row.email, {
-        idempotencyKey: deliveryId,
-      });
-    }),
+  run: function* ({ payload, deliveryId }) {
+    const mailer = yield* Mailer;
+    yield* mailer.sendWelcome(payload.row.email, {
+      idempotencyKey: deliveryId,
+    });
+  },
 });
 
 const MailerLive = Layer.succeed(Mailer, {
