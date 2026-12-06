@@ -1,0 +1,282 @@
+import { getTableName, sql } from "drizzle-orm";
+import { Cause, Clock, Effect } from "effect";
+import type { Scope } from "effect";
+import { syncSchema } from "../db-schema";
+import type { AnyDatabaseHandle, DatabaseHandle, DatabaseService } from "../db";
+import { runInTransaction } from "../events/transaction";
+import { isPatchTable, patchTable, type PatchTable } from "./table";
+
+/** What `Patch.incomplete` returns: the patch did not finish and runs again next time. */
+export interface PatchIncomplete {
+  readonly _tag: "PatchIncomplete";
+  readonly reason: string;
+}
+
+/** A named, run-once data change, made by `definePatch`. */
+export interface Patch<R = never> {
+  readonly name: string;
+  /** Whether `runPatches` wraps `run` in a transaction (the default). */
+  readonly transaction: boolean;
+  readonly run: (db: any) => Effect.Effect<unknown, unknown, R>;
+}
+
+const incomplete = (reason: string): PatchIncomplete => ({
+  _tag: "PatchIncomplete",
+  reason,
+});
+
+const isIncomplete = (value: unknown): value is PatchIncomplete =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as { _tag?: unknown })._tag === "PatchIncomplete";
+
+/** Helpers for what a patch's `run` returns. */
+export const Patch = {
+  /**
+   * Return it from `run` when the patch cannot finish yet, such as a backfill
+   * that waits for another service. Nothing is recorded, so the patch runs
+   * again on the next `runPatches`. What the patch wrote before returning is
+   * kept, and the run goes on to the next patch.
+   */
+  incomplete,
+};
+
+/**
+ * Define a patch: a named data change that runs once per database, after the
+ * drizzle migrations. Use it for what a migration should not carry: backfills,
+ * installing records, one-off fixes. Table-shape changes stay in migrations.
+ *
+ * `name` is the patch's identity in the patch table: never rename a patch that
+ * has shipped. `run` gets the transaction (or, with `transaction: false`, the
+ * database) and returns an Effect. Queue work for after the commit with
+ * `onTransactionCommit`.
+ *
+ * @param patch - `name`; `run`; `transaction: false` when `run` opens its own transactions, as `create index concurrently` or a long batched backfill needs.
+ * @example
+ * export const backfillSlugs = definePatch({
+ *   name: "2026-12-07 backfill page slugs",
+ *   run: (tx) => tx.update(pages).set({ slug: sql`lower(title)` }).where(isNull(pages.slug)),
+ * });
+ */
+export function definePatch<R = never>(patch: {
+  name: string;
+  run: (db: any) => Effect.Effect<unknown, unknown, R>;
+  transaction?: boolean;
+}): Patch<unknown extends R ? never : R> {
+  // `db` is `any`, so a query on it is `any`, which would make R `unknown`: no layer provides that.
+  if (!patch.name || patch.name !== patch.name.trim())
+    throw new Error(
+      `definePatch: the name ${JSON.stringify(patch.name)} must be non-empty, with no space around it`,
+    );
+  return { transaction: true, ...patch } as Patch<never>;
+}
+
+export interface RunPatchesOptions {
+  /** Names of applied patches that are no longer in the list, on purpose. Any other applied name missing from the list fails the run. */
+  retired?: readonly string[];
+  /** List the pending patches and run nothing, not even creating the patch table. */
+  dryRun?: boolean;
+}
+
+/** The key of the Postgres advisory lock one runner holds while it runs patches. */
+const RUN_LOCK = 7_240_815_303;
+
+const tableOf = (database: AnyDatabaseHandle): PatchTable =>
+  (Object.values(database.tables).find(isPatchTable) as
+    | PatchTable
+    | undefined) ??
+  (database.engine === "postgres"
+    ? patchTable("postgres")
+    : patchTable("sqlite"));
+
+/** Holds the Postgres advisory lock on a connection of its own until the scope closes. */
+const lockRun = (db: any) =>
+  Effect.acquireRelease(
+    Effect.gen(function* () {
+      const connection = yield* db.$client.reserve;
+      yield* connection.executeUnprepared(
+        `select pg_advisory_lock(${RUN_LOCK})`,
+        [],
+        undefined,
+      );
+      return connection;
+    }),
+    (connection) =>
+      connection
+        .executeUnprepared(
+          `select pg_advisory_unlock(${RUN_LOCK})`,
+          [],
+          undefined,
+        )
+        .pipe(Effect.ignore),
+  ) as Effect.Effect<unknown, unknown, Scope.Scope>;
+
+const tableExists = (db: any, postgres: boolean, name: string) =>
+  postgres
+    ? (
+        db.execute(
+          sql`select 1 from information_schema.tables where table_schema = current_schema() and table_name = ${name}`,
+        ) as Effect.Effect<{ rows: unknown[] }>
+      ).pipe(Effect.map(({ rows }) => rows.length > 0))
+    : (
+        db.all(
+          sql`select 1 from sqlite_master where type = 'table' and name = ${name}`,
+        ) as Effect.Effect<unknown[]>
+      ).pipe(Effect.map((rows) => rows.length > 0));
+
+const appliedNames = (db: any, table: PatchTable) =>
+  (
+    db.select({ name: table.name }).from(table) as Effect.Effect<
+      { name: string }[]
+    >
+  ).pipe(Effect.map((rows) => new Set(rows.map((row) => row.name))));
+
+/** Runs one patch and records it, unless it returns `Patch.incomplete`. Resolves to whether it finished. */
+const apply = (
+  db: any,
+  table: PatchTable,
+  postgres: boolean,
+  patch: Patch<any>,
+) =>
+  Effect.gen(function* () {
+    const started = yield* Clock.currentTimeMillis;
+    const attempt = (handle: any) =>
+      Effect.gen(function* () {
+        const result = yield* patch.run(handle);
+        if (isIncomplete(result)) return result;
+        const ended = yield* Clock.currentTimeMillis;
+        yield* handle.insert(table).values({
+          name: patch.name,
+          appliedAt: new Date(ended),
+          durationMs: ended - started,
+        });
+        return undefined;
+      });
+    const result = patch.transaction
+      ? yield* runInTransaction(db, (tx) =>
+          Effect.andThen(
+            // The app's statement timeout would cut a long backfill short.
+            postgres
+              ? tx.execute(sql`set local statement_timeout = 0`)
+              : Effect.void,
+            attempt(tx),
+          ),
+        )
+      : yield* attempt(db);
+    if (isIncomplete(result)) {
+      yield* Effect.logWarning(
+        `patch ${patch.name}: incomplete, runs again next time: ${result.reason}`,
+      );
+      return false;
+    }
+    return true;
+  }) as Effect.Effect<boolean, unknown, any>;
+
+/**
+ * Run the patches that have not run on this database yet, in the order of the
+ * list, and record each in the patch table. Call it after `migrateDatabase`,
+ * from the same program that migrates (a deploy step, or the app's layer).
+ *
+ * - A patch runs in a transaction that also records it: a failure undoes both,
+ *   stops the run, and the patches after it do not run. With `transaction: false`
+ *   the patch manages its own transactions and is recorded after it returns.
+ * - `Patch.incomplete(reason)` records nothing, so the patch runs again next time.
+ * - On Postgres one runner at a time holds an advisory lock, so two deploys that
+ *   start together run each patch once. The lock takes one connection of the
+ *   pool besides the patch's own, so `max: 1` is refused. SQLite has one writer:
+ *   a second process that runs the same transactional patch fails when it
+ *   records it, and its work is undone. `transaction: false` patches have no
+ *   such guard on SQLite.
+ * - An applied name missing from the list fails the run: it is a renamed patch,
+ *   which would run again. List the name in `retired` to delete a patch on purpose.
+ *
+ * The list is explicit and ordered, with no scan of the filesystem, so it works
+ * from a bundle.
+ *
+ * @param database - A handle from `defineDatabase`. Its patch table (`patchTable`), or `brick_patches`, is created when missing.
+ * @param patches - The patches, in the order they run.
+ * @param options - `retired` and `dryRun`.
+ * @returns The names that ran, or with `dryRun` the names that would.
+ * @example
+ * yield* migrateDatabase(database, "./drizzle");
+ * yield* runPatches(database, [backfillSlugs, installRoles], { retired: ["2026-11-01 old fix"] });
+ */
+export const runPatches = <TDb, R = never>(
+  database: DatabaseHandle<TDb, any>,
+  patches: readonly Patch<R>[],
+  options: RunPatchesOptions = {},
+): Effect.Effect<string[], unknown, DatabaseService<TDb> | R> =>
+  Effect.gen(function* () {
+    const names = patches.map((patch) => patch.name);
+    const duplicate = names.find((name, at) => names.indexOf(name) !== at);
+    if (duplicate !== undefined)
+      return yield* Effect.fail(
+        new Error(
+          `runPatches: the patch ${JSON.stringify(duplicate)} is in the list twice`,
+        ),
+      );
+    const known = new Set([...names, ...(options.retired ?? [])]);
+    const postgres = database.engine === "postgres";
+    const table = tableOf(database);
+    const db: any = yield* database.Database;
+    const stray = (applied: Set<string>) => {
+      const unlisted = [...applied].filter((name) => !known.has(name));
+      return unlisted.length
+        ? Effect.fail(
+            new Error(
+              `runPatches: the database has applied patches that are not in the list: ${unlisted.join(", ")}. A renamed patch would run again: restore its name. Delete a patch on purpose by listing its name in \`retired\`.`,
+            ),
+          )
+        : Effect.void;
+    };
+
+    if (options.dryRun) {
+      const applied = (yield* tableExists(db, postgres, getTableName(table)))
+        ? yield* appliedNames(db, table)
+        : new Set<string>();
+      yield* stray(applied);
+      return names.filter((name) => !applied.has(name));
+    }
+
+    if (postgres && (database.connection as { max?: number }).max === 1)
+      return yield* Effect.fail(
+        new Error(
+          "runPatches: a Postgres pool of one connection cannot hold the run's lock and run a patch; set `max` to 2 or more",
+        ),
+      );
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        if (postgres) yield* lockRun(db);
+        // Under the lock, so two runners never race to create it.
+        yield* syncSchema([table], db);
+        const applied = yield* appliedNames(db, table);
+        yield* stray(applied);
+        const ran: string[] = [];
+        for (const patch of patches) {
+          if (applied.has(patch.name)) continue;
+          yield* Effect.log(`patch ${patch.name}: running`);
+          const finished = yield* apply(db, table, postgres, patch).pipe(
+            Effect.catchCause((cause) => {
+              if (Cause.hasInterruptsOnly(cause))
+                return Effect.failCause(cause);
+              const error = Cause.squash(cause);
+              return Effect.fail(
+                new Error(
+                  `patch ${JSON.stringify(patch.name)} failed and the patches after it did not run: ${error instanceof Error ? error.message : String(error)}`,
+                  { cause: error },
+                ),
+              );
+            }),
+            Effect.withSpan(`patch ${patch.name}`, {
+              attributes: { "brick.patch": patch.name },
+            }),
+          );
+          if (finished) {
+            yield* Effect.log(`patch ${patch.name}: done`);
+            ran.push(patch.name);
+          }
+        }
+        return ran;
+      }),
+    );
+  }) as Effect.Effect<string[], unknown, DatabaseService<TDb> | R>;
