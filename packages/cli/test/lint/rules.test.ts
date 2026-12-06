@@ -269,41 +269,6 @@ const CASES: Record<string, Case[]> = {
       errors: 3,
     },
   ],
-  "declared-errors": [
-    {
-      file: "src/a.ts",
-      code: `s.action({ name: "a", errors: { NOT_PAID: {} }, execute: ({ error }) => { if (x) return error.NOT_PAID(); return error.NOT_FOUND(); } });\n`,
-      errors: 0,
-    },
-    {
-      file: "src/b.ts",
-      code: `s.action({ name: "a", execute: ({ error }) => error.NOT_PAID() });\n`,
-      errors: 1,
-    },
-    {
-      file: "src/c.ts",
-      code: `s.webhook({ name: "a", errors: { NOT_PAID: {} }, execute: ({ error }) => { if (x) return error.NOT_PAID(); return error.NOT_FOUND(); } });\n`,
-      errors: 0,
-    },
-    {
-      file: "src/d.ts",
-      code: `s.webhook({ name: "a", execute: ({ error }) => error.NOT_PAID() });\n`,
-      errors: 1,
-    },
-  ],
-  "return-error": [
-    {
-      file: "src/a.ts",
-      code: `s.action({ name: "a", execute: ({ error }) => { if (x) return error.NOT_FOUND(); throw error.CONFLICT(); } });\n`,
-      errors: 0,
-    },
-    {
-      file: "src/b.ts",
-      code: `s.action({ name: "a", execute: ({ error }) => {\n  if (x) error.NOT_FOUND();\n} });\n`,
-      errors: 1,
-      output: `s.action({ name: "a", execute: ({ error }) => {\n  if (x) return error.NOT_FOUND();\n} });\n`,
-    },
-  ],
   "path-params-in-input": [
     {
       file: "src/a.ts",

@@ -1,10 +1,10 @@
+import type { ErrorClasses } from "./errors";
 import type { Effect } from "effect";
 import type {
   Action,
   ActionConfig,
   AnySchema,
   AuthorizedActionConfig,
-  ErrorDefinitions,
   HttpMethod,
   PluginActionChecks,
 } from "./action";
@@ -59,7 +59,7 @@ export interface PluginRouteRegistrar<
     <
       I extends AnySchema | undefined = undefined,
       O extends AnySchema | undefined = undefined,
-      const TErrors extends ErrorDefinitions = {},
+      const TErrors extends ErrorClasses = readonly [],
       A = never,
       E = never,
       R = never,
@@ -80,7 +80,7 @@ export interface PluginRouteRegistrar<
     <
       I extends AnySchema | undefined = undefined,
       O extends AnySchema | undefined = undefined,
-      const TErrors extends ErrorDefinitions = {},
+      const TErrors extends ErrorClasses = readonly [],
       A = never,
       E = never,
       R = never,

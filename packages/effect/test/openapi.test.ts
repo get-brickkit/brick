@@ -2,6 +2,37 @@ import { expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
 import { defineService, generateOpenApiSpec } from "../src";
 
+class SlugExists extends Schema.TaggedError<SlugExists>()(
+  "SlugExists",
+  { message: Schema.String },
+  { httpApiStatus: 409, description: "Slug is already taken" },
+) {}
+class Boom extends Schema.TaggedError<Boom>()(
+  "Boom",
+  { message: Schema.String },
+  { httpApiStatus: 500, brickCode: "INTERNAL_SERVER_ERROR" },
+) {}
+class Invalid extends Schema.TaggedError<Invalid>()(
+  "Invalid",
+  { message: Schema.String },
+  { httpApiStatus: 400, brickCode: "VALIDATION_FAILED" },
+) {}
+class SignIn extends Schema.TaggedError<SignIn>()(
+  "SignIn",
+  { message: Schema.String },
+  { httpApiStatus: 401, brickCode: "UNAUTHORIZED" },
+) {}
+class NoPermission extends Schema.TaggedError<NoPermission>()(
+  "NoPermission",
+  { message: Schema.String },
+  { httpApiStatus: 403, brickCode: "FORBIDDEN" },
+) {}
+class OtherFailure extends Schema.TaggedError<OtherFailure>()(
+  "OtherFailure",
+  { message: Schema.String },
+  { httpApiStatus: 500 },
+) {}
+
 it("generates a complete OpenAPI 3.1 document from the services", () => {
   const pages = defineService("pages");
   pages.action({
@@ -18,7 +49,7 @@ it("generates a complete OpenAPI 3.1 document from the services", () => {
       title: Schema.String,
       slug: Schema.String,
     }),
-    errors: { SLUG_EXISTS: { status: 409, message: "Slug is already taken" } },
+    errors: [SlugExists],
     authorize: () => Effect.succeed(true),
     execute: ({ input }) =>
       Effect.succeed({ id: "p_1", title: input.title, slug: input.slug }),
@@ -109,13 +140,7 @@ it("deduplicates declared and framework errors with the same code and status", (
     input: Schema.Struct({ value: Schema.String }),
     output: Schema.String,
     authorize: () => Effect.succeed(false),
-    errors: {
-      INTERNAL_SERVER_ERROR: { status: 500, message: "Declared failure" },
-      VALIDATION_FAILED: { status: 400, message: "Invalid value" },
-      UNAUTHORIZED: { status: 401, message: "Sign in" },
-      FORBIDDEN: { status: 403, message: "No permission" },
-      OTHER: { status: 500, message: "Other failure" },
-    },
+    errors: [Boom, Invalid, SignIn, NoPermission, OtherFailure],
     execute: () => Effect.succeed("ok"),
   });
   const responses = generateOpenApiSpec({ services: [service] }).paths[

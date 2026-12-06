@@ -2,6 +2,12 @@
 import { Effect, Schema } from "effect";
 import { defineService } from "../src";
 
+class TooLong extends Schema.TaggedError<TooLong>()(
+  "TooLong",
+  { message: Schema.String },
+  { httpApiStatus: 422 },
+) {}
+
 const service = defineService("chat", {
   context: () => Effect.succeed({ user: { id: "user" } }),
 });
@@ -9,14 +15,11 @@ const handle = service.socket({
   name: "live",
   input: { say: Schema.String, count: Schema.Number },
   output: { message: Schema.Struct({ text: Schema.String }) },
-  errors: { TOO_LONG: { message: "Too long" } },
+  errors: [TooLong],
   handlers: {
-    say({ input, ctx, socket, error }) {
+    say({ input, ctx, socket }) {
       const text: string = input;
       const id: string = ctx.user.id;
-      void error.TOO_LONG;
-      // @ts-expect-error Only declared and standard codes.
-      void error.UNKNOWN;
       // @ts-expect-error Output payloads are checked.
       socket.send("message", { text: 42 });
       // @ts-expect-error Direction is checked.

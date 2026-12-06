@@ -10,6 +10,12 @@ import {
 } from "../src";
 import { get, postJson, track } from "./helpers";
 
+class Boom extends Schema.TaggedError<Boom>()(
+  "Boom",
+  { message: Schema.String },
+  { httpApiStatus: 422 },
+) {}
+
 function makeService() {
   const svc = defineService("items");
   svc.action({
@@ -20,8 +26,8 @@ function makeService() {
   });
   svc.action({
     name: "boom",
-    errors: { BOOM: { message: "kaput", status: 422 } },
-    execute: ({ error }) => error.BOOM(),
+    errors: [Boom],
+    execute: () => Effect.fail(new Boom({ message: "kaput" })),
   });
   return svc;
 }

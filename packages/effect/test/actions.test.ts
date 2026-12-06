@@ -1,20 +1,23 @@
 import { expect, it, spyOn } from "bun:test";
 import { Effect, Schema } from "effect";
-import { BrickError, ValidationError, brick, defineService } from "../src";
+import { ValidationError, brick, defineService, toWireError } from "../src";
 import { postJson, track } from "./helpers";
 
 it("runs an action in-process: validates the input, maps declared errors, returns the output", async () => {
+  class DivisionByZero extends Schema.TaggedError<DivisionByZero>()(
+    "DivisionByZero",
+    { message: Schema.String },
+    { httpApiStatus: 400 },
+  ) {}
   const math = defineService("math");
   const divide = math.action({
     name: "divide",
     input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
     output: Schema.Struct({ result: Schema.Number }),
-    errors: {
-      DIVISION_BY_ZERO: { status: 400, message: "Cannot divide by zero" },
-    },
-    execute: ({ input, error }) =>
+    errors: [DivisionByZero],
+    execute: ({ input }) =>
       input.b === 0
-        ? error.DIVISION_BY_ZERO()
+        ? Effect.fail(new DivisionByZero({ message: "Cannot divide by zero" }))
         : Effect.succeed({ result: input.a / input.b }),
   });
 
@@ -34,8 +37,8 @@ it("runs an action in-process: validates the input, maps declared errors, return
   const declared = await Effect.runPromise(
     Effect.flip(divide.run({ a: 1, b: 0 })),
   );
-  expect(declared).toBeInstanceOf(BrickError);
-  expect(declared).toMatchObject({
+  expect(declared).toBeInstanceOf(DivisionByZero);
+  expect(toWireError(declared)).toMatchObject({
     code: "DIVISION_BY_ZERO",
     status: 400,
     message: "Cannot divide by zero",

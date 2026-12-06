@@ -1,6 +1,12 @@
 import { Effect, Schema } from "effect";
 import { brick, defineService } from "@brickkit/effect";
 
+class Missing extends Schema.TaggedError<Missing>()(
+  "Missing",
+  { message: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
 export const records = defineService("records");
 records.tool({
   name: "get_value",
@@ -12,7 +18,7 @@ records.tool({
     fields: Schema.Array(Schema.String),
   }),
   output: Schema.String,
-  errors: { MISSING: { status: 404, message: "Missing record" } },
+  errors: [Missing],
   execute: ({ input }) =>
     Effect.succeed(`${input.doctype}:${input.fields.join(",")}`),
 });

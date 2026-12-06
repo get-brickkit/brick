@@ -1,5 +1,6 @@
 import { Cause, Context, Effect, Exit, Option } from "effect";
 import type { SqlClient } from "effect/sql/SqlClient";
+import type { InfrastructureError } from "../errors";
 
 /** What the outermost `runInTransaction` of a fiber collects for after its commit. */
 class OpenTransaction extends Context.Service<
@@ -22,7 +23,7 @@ class OpenTransaction extends Context.Service<
 export const runInTransaction = <A, E, R>(
   db: any,
   fn: (tx: any) => Effect.Effect<A, E, R>,
-): Effect.Effect<A, E | unknown, R> =>
+): Effect.Effect<A, E | InfrastructureError, R> =>
   Effect.gen(function* () {
     const outer = yield* Effect.serviceOption(OpenTransaction);
     if (Option.isSome(outer)) {
@@ -52,7 +53,8 @@ export const runInTransaction = <A, E, R>(
         failures.reduce((all, cause) => Cause.combine(all, cause)),
       );
     return result;
-  });
+    // A commit callback's own failure is typed by whoever queued it, so it is not in E.
+  }) as Effect.Effect<A, E | InfrastructureError, R>;
 
 /**
  * Run `effect` once the transaction opened by `runInTransaction` has committed,

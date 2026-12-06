@@ -13,7 +13,7 @@ import {
 import { FetchHttpClient } from "effect/http";
 import { OtlpSerialization, OtlpTracer } from "effect/observability";
 import { Statement } from "effect/sql";
-import { failureOfCause } from "./errors";
+import { codeOf, failureOfCause, statusOf } from "./errors";
 import { ATTR, GLOBAL_SYMBOL, SPAN } from "./telemetry-names";
 
 const MAX_TEXT_LENGTH = 500;
@@ -237,10 +237,10 @@ class BrickSpan extends Tracer.NativeSpan {
     const found = Cause.findError(cause);
     const error = failureOfCause(cause);
     if (error) {
-      super.attribute(ATTR.errorCode, error.code);
-      super.attribute(ATTR.errorStatus, error.status);
+      super.attribute(ATTR.errorCode, codeOf(error));
+      super.attribute(ATTR.errorStatus, statusOf(error));
       super.attribute(ATTR.errorMessage, truncate(error.message));
-      if (error.status >= 500) this.#fail(error, endTime);
+      if (statusOf(error) >= 500) this.#fail(error, endTime);
       return;
     }
     const defect = Cause.findDefect(cause);

@@ -1,7 +1,7 @@
 import { Schema, SchemaTransformation } from "effect";
 import type { Column } from "drizzle-orm";
 import type { AnySchema } from "../action";
-import { BrickError, STANDARD_ERRORS } from "../errors";
+import { BadRequest, NotFound } from "../errors";
 import { NUMBER_IN_PATH, isJsonDeclaration } from "../json-schema";
 
 const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -10,8 +10,10 @@ const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 export const reject = (
   code: "BAD_REQUEST" | "NOT_FOUND",
   message: string,
-): BrickError =>
-  new BrickError({ code, message, status: STANDARD_ERRORS[code].status });
+): BadRequest | NotFound =>
+  code === "BAD_REQUEST"
+    ? new BadRequest({ message })
+    : new NotFound({ message });
 
 export const invalid = (message: string): never => {
   throw reject("BAD_REQUEST", message);

@@ -9,6 +9,12 @@ import { tempProject } from "./helpers";
 
 beforeEach(resetGlobalRegistry);
 
+class TooLong extends Schema.TaggedError<TooLong>()(
+  "TooLong",
+  { message: Schema.String },
+  { httpApiStatus: 422 },
+) {}
+
 it("generates and runs a typed, browser-safe socket contract alongside HTTP actions", async () => {
   const service = defineService("chat");
   service.action({
@@ -27,11 +33,11 @@ it("generates and runs a typed, browser-safe socket contract alongside HTTP acti
     input: { say: Schema.String },
     output: { message: output },
     allowMissingOrigin: true,
-    errors: { TOO_LONG: { message: "Too long", status: 422 } },
+    errors: [TooLong],
     handlers: {
-      say: ({ input, socket, error }) =>
+      say: ({ input, socket }) =>
         input.length > 10
-          ? error.TOO_LONG()
+          ? Effect.fail(new TooLong({ message: "Too long" }))
           : socket.send("message", { text: input, __brick_kind: "preserved" }),
     },
   });

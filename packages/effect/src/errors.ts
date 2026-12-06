@@ -1,17 +1,181 @@
-import { Cause, Data, Effect } from "effect";
+import type {
+  EffectDrizzleError,
+  EffectDrizzleQueryError,
+  EffectTransactionRollbackError,
+  MigratorInitError,
+} from "drizzle-orm/effect-core";
+import { Cause, Data, Effect, Schema } from "effect";
+import type { SqlError } from "effect/sql/SqlError";
+import type { StorageError, StorageUnavailableError } from "./storage-errors";
 
-/** The codes every action can raise, with their status and default message. The same as `@brickkit/core`. */
-export const STANDARD_ERRORS = {
-  BAD_REQUEST: { status: 400, message: "Bad Request" },
-  UNAUTHORIZED: { status: 401, message: "Unauthorized" },
-  FORBIDDEN: { status: 403, message: "Forbidden" },
-  NOT_FOUND: { status: 404, message: "Not Found" },
-  CONFLICT: { status: 409, message: "Conflict" },
-  RATE_LIMITED: { status: 429, message: "Too Many Requests" },
-  INTERNAL_SERVER_ERROR: { status: 500, message: "Internal Server Error" },
-} as const;
+declare module "effect/Schema" {
+  namespace Annotations {
+    interface Augment {
+      /** The HTTP status an error class answers with. */
+      readonly httpApiStatus?: number | undefined;
+      /** The `code` on the wire, when it is not the tag in SCREAMING_SNAKE_CASE. */
+      readonly brickCode?: string | undefined;
+    }
+  }
+}
 
-export type StandardErrorCode = keyof typeof STANDARD_ERRORS;
+/** Any error class made with `Schema.TaggedError`: what an action's `errors` lists. */
+export type ErrorClass = abstract new (...args: any) => {
+  readonly _tag: string;
+};
+
+/** The `errors` of an action: the classes it may fail with besides the standard ones. */
+export type ErrorClasses = readonly ErrorClass[];
+
+const messageField = (text: string) =>
+  Schema.String.pipe(Schema.withConstructorDefault(Effect.succeed(text)));
+const standardFields = (text: string) => ({
+  message: messageField(text),
+  details: Schema.optional(Schema.Unknown),
+});
+
+/** The request is not one the server can act on (400, `BAD_REQUEST`). */
+export class BadRequest extends Schema.TaggedError<BadRequest>()(
+  "BadRequest",
+  standardFields("Bad Request"),
+  { httpApiStatus: 400 },
+) {}
+/** The caller is not signed in (401, `UNAUTHORIZED`). */
+export class Unauthorized extends Schema.TaggedError<Unauthorized>()(
+  "Unauthorized",
+  standardFields("Unauthorized"),
+  { httpApiStatus: 401 },
+) {}
+/** The caller may not do this (403, `FORBIDDEN`). */
+export class Forbidden extends Schema.TaggedError<Forbidden>()(
+  "Forbidden",
+  standardFields("Forbidden"),
+  { httpApiStatus: 403 },
+) {}
+/** There is no such thing (404, `NOT_FOUND`). */
+export class NotFound extends Schema.TaggedError<NotFound>()(
+  "NotFound",
+  standardFields("Not Found"),
+  { httpApiStatus: 404 },
+) {}
+/** The call clashes with the current state (409, `CONFLICT`). */
+export class Conflict extends Schema.TaggedError<Conflict>()(
+  "Conflict",
+  standardFields("Conflict"),
+  { httpApiStatus: 409 },
+) {}
+/** Too many calls (429, `RATE_LIMITED`). `details.retryAfterSeconds` says when to retry. */
+export class RateLimited extends Schema.TaggedError<RateLimited>()(
+  "RateLimited",
+  standardFields("Too Many Requests"),
+  { httpApiStatus: 429 },
+) {}
+/** Something broke on the server (500, `INTERNAL_SERVER_ERROR`). A failure an action did not declare becomes one, with its cause kept out of the answer. */
+export class InternalServerError extends Schema.TaggedError<InternalServerError>()(
+  "InternalServerError",
+  standardFields("Internal Server Error"),
+  { httpApiStatus: 500 },
+) {}
+
+/** One reason an input or output failed its schema: a JSON pointer to the field, and a message that never carries the rejected value. */
+export interface ValidationIssue {
+  readonly path: string;
+  readonly message: string;
+}
+
+/** The input (400) or output (500) of an action did not match its schema. */
+export class ValidationError extends Schema.TaggedError<ValidationError>()(
+  "ValidationError",
+  {
+    message: Schema.String,
+    status: Schema.Number.pipe(
+      Schema.withConstructorDefault(Effect.succeed(400)),
+    ),
+    errors: Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        message: Schema.String,
+        type: Schema.optional(Schema.Number),
+      }),
+    ),
+  },
+  { httpApiStatus: 400, brickCode: "VALIDATION_FAILED" },
+) {}
+
+/** The errors every action may fail with, declared or not. */
+export type StandardError =
+  | BadRequest
+  | Unauthorized
+  | Forbidden
+  | NotFound
+  | Conflict
+  | RateLimited
+  | InternalServerError
+  | ValidationError;
+
+const STANDARD_CLASSES: ErrorClasses = [
+  BadRequest,
+  Unauthorized,
+  Forbidden,
+  NotFound,
+  Conflict,
+  RateLimited,
+  InternalServerError,
+];
+
+/**
+ * Whether `failure` is a standard error (validation apart) or an instance of
+ * one of the `declared` classes. An error of `@brickkit/core` counts when its
+ * code is one of theirs, as it did when `errors` was a map of codes.
+ */
+export const isDeclaredOrStandard = (
+  failure: unknown,
+  declared: ErrorClasses = [],
+): failure is Failure =>
+  [...STANDARD_CLASSES, ...declared].some(
+    (cls) =>
+      failure instanceof cls ||
+      (failure instanceof BrickError && failure.code === classCode(cls)),
+  );
+
+/**
+ * What Brick's own infrastructure fails with: drizzle's Effect drivers, the SQL
+ * client, and the storages behind files, rate limits and the outbox. An action
+ * need not declare them. They are not part of the wire: each answers as a 500
+ * with the generic message, and is logged.
+ */
+export type InfrastructureError =
+  | EffectDrizzleError
+  | EffectDrizzleQueryError
+  | EffectTransactionRollbackError
+  | MigratorInitError
+  | SqlError
+  | StorageError
+  | StorageUnavailableError;
+
+/** What an action may fail with: the errors it declares, the standard ones, and the infrastructure's. */
+export type Allowed<TErrors extends ErrorClasses> =
+  | StandardError
+  | InfrastructureError
+  | InstanceType<TErrors[number]>;
+
+/** The sentence a rejected handler shows: the key of an object type the handler lacks. */
+type Why<U> = unknown extends U
+  ? "this handler can fail with an untyped error (E is unknown or any): handle it, or use Effect.orDie"
+  : U extends { readonly _tag: infer T extends string }
+    ? `${T} is not declared: add its class to errors: [...]`
+    : "this handler can fail with a value that is not a Schema.TaggedError instance";
+
+/**
+ * What a handler's type is intersected with, so an undeclared error fails the
+ * call with a sentence that says what to do. A plain constraint on the error
+ * would blame the wrong type.
+ */
+export type ErrorCheck<E, TErrors extends ErrorClasses> = [
+  Exclude<E, Allowed<TErrors>>,
+] extends [never]
+  ? unknown
+  : { readonly [K in Why<Exclude<E, Allowed<TErrors>>>]: true };
 
 /** What a request answers when its work was interrupted and nothing failed: nginx's 499. Not a server fault, so it is not logged as one or counted as a 5xx. */
 const CLIENT_CLOSED_REQUEST = {
@@ -20,7 +184,11 @@ const CLIENT_CLOSED_REQUEST = {
   message: "Client Closed Request",
 } as const;
 
-/** A declared failure of an action: a `code`, an HTTP `status`, and optional `details`. */
+/**
+ * A failure with no class of its own: a body over its limit (413), a store that
+ * is down (503), or an error of `@brickkit/core`. It carries a free `code`, an
+ * HTTP `status` and optional `details`. An action does not fail with it.
+ */
 export class BrickError extends Data.TaggedError("BrickError")<{
   readonly code: string;
   readonly message: string;
@@ -30,22 +198,8 @@ export class BrickError extends Data.TaggedError("BrickError")<{
   readonly cause?: unknown;
 }> {}
 
-/** One reason an input or output failed its schema: a JSON pointer to the field, and a message that never carries the rejected value. */
-export interface ValidationIssue {
-  readonly path: string;
-  readonly message: string;
-}
-
-/** The input (400) or output (500) of an action did not match its schema. */
-export class ValidationError extends Data.TaggedError("ValidationError")<{
-  readonly message: string;
-  readonly status: number;
-  readonly errors: ReadonlyArray<ValidationIssue>;
-  /** The error this one stands for, kept for the log. */
-  readonly cause?: unknown;
-}> {
-  readonly code = "VALIDATION_FAILED";
-}
+/** An instance of a class made with `Schema.TaggedError` and an `httpApiStatus`: a failure an action declares. */
+export type TaggedFailure = Error & { readonly _tag: string };
 
 /** Two declarations claim one name or URL segment. */
 export class DuplicateNameError extends Error {
@@ -73,7 +227,123 @@ export interface FailureContext {
   readonly requestId?: string | undefined;
 }
 
-type Failure = BrickError | ValidationError;
+/** What `toWireError` and the pipeline treat as a known failure. */
+export type Failure = BrickError | TaggedFailure;
+
+interface ClassAnnotations {
+  readonly httpApiStatus?: number;
+  readonly brickCode?: string;
+  readonly description?: string;
+}
+
+const annotationsOf = (target: unknown): ClassAnnotations | undefined =>
+  (target as { ast?: { annotations?: ClassAnnotations } } | undefined)?.ast
+    ?.annotations;
+
+const isHttpStatus = (status: unknown): status is number =>
+  Number.isInteger(status) &&
+  (status as number) >= 400 &&
+  (status as number) < 600;
+
+/** The HTTP status of an error class, or `undefined` when it carries none. */
+export const classStatus = (cls: ErrorClass): number | undefined =>
+  annotationsOf(cls)?.httpApiStatus;
+
+/** The tag of an error class. */
+export const classTag = (cls: ErrorClass): string =>
+  String(
+    (cls as unknown as { fields?: { _tag?: { ast?: { literal?: unknown } } } })
+      .fields?._tag?.ast?.literal,
+  );
+
+/** What OpenAPI says of an error class: its `description` annotation, else its tag. */
+export const classDescription = (cls: ErrorClass): string =>
+  annotationsOf(cls)?.description ?? classTag(cls);
+
+/** `AlreadyShipped` is `ALREADY_SHIPPED`. */
+const screaming = (tag: string) =>
+  tag
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .replace(/[^A-Za-z0-9]+/g, "_")
+    .toUpperCase();
+
+/** The `code` an error class answers with: its `brickCode`, else its tag in SCREAMING_SNAKE_CASE. */
+export const classCode = (cls: ErrorClass): string =>
+  annotationsOf(cls)?.brickCode ?? screaming(classTag(cls));
+
+/**
+ * Throws when a declared error class would answer nothing sensible: it has no
+ * `httpApiStatus` of 400 to 599, or two classes share a tag.
+ */
+export function checkErrorClasses(
+  where: string,
+  errors: ErrorClasses | undefined,
+): void {
+  const tags = new Set<string>();
+  for (const cls of errors ?? []) {
+    const status = typeof cls === "function" ? classStatus(cls) : undefined;
+    const tag = typeof cls === "function" ? classTag(cls) : String(cls);
+    if (!isHttpStatus(status))
+      throw new Error(
+        `${where}: error '${tag}' needs an httpApiStatus from 400 to 599: Schema.TaggedError<${tag}>()("${tag}", fields, { httpApiStatus: 409 })`,
+      );
+    if (tags.has(tag))
+      throw new Error(`${where}: error '${tag}' is declared twice`);
+    tags.add(tag);
+  }
+}
+
+/** Whether `value` is an instance of an error class with an `httpApiStatus`. */
+export const isTagged = (value: unknown): value is TaggedFailure =>
+  value instanceof Error &&
+  typeof (value as { _tag?: unknown })._tag === "string" &&
+  typeof classStatus(value.constructor as ErrorClass) === "number";
+
+/** The HTTP status of a failure. */
+export const statusOf = (failure: Failure): number =>
+  failure instanceof ValidationError
+    ? failure.status
+    : failure instanceof BrickError
+      ? failure.status
+      : classStatus(failure.constructor as ErrorClass)!;
+
+/** The `code` of a failure on the wire. */
+export const codeOf = (failure: Failure): string =>
+  failure instanceof BrickError
+    ? failure.code
+    : classCode(failure.constructor as ErrorClass);
+
+/** The `details` of a failure: its `details` field, else its other fields. */
+export function detailsOf(failure: Failure): unknown {
+  if (failure instanceof BrickError) return failure.details;
+  if (failure instanceof ValidationError) return undefined;
+  const { _tag, details, ...rest } = failure as unknown as Record<
+    string,
+    unknown
+  >;
+  if (details !== undefined) return details;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
+/** The error a failure stands for, kept for the log: what a `cause` field or property holds. */
+export const causeOf = (failure: unknown): unknown =>
+  failure instanceof Error || failure instanceof BrickError
+    ? (failure as { cause?: unknown }).cause
+    : undefined;
+
+/** A copy of `error` that remembers `cause`, which stays out of the body. */
+function withCause<E extends Error>(error: E, cause: unknown): E {
+  if (cause !== undefined)
+    Object.defineProperty(error, "cause", { value: cause, configurable: true });
+  return error;
+}
+
+const isIssue = (item: unknown): item is ValidationIssue & { type?: number } =>
+  item !== null &&
+  typeof item === "object" &&
+  typeof (item as ValidationIssue).path === "string" &&
+  typeof (item as ValidationIssue).message === "string";
 
 /**
  * Whether `value` is an error of core's class `name`, or of a subclass: core's
@@ -95,29 +365,18 @@ const inheritsFrom = (value: object, name: string): boolean => {
   return false;
 };
 
-const isHttpStatus = (status: unknown): status is number =>
-  Number.isInteger(status) &&
-  (status as number) >= 400 &&
-  (status as number) < 600;
-
-const isIssue = (item: unknown): item is ValidationIssue & { type?: number } =>
-  item !== null &&
-  typeof item === "object" &&
-  typeof (item as ValidationIssue).path === "string" &&
-  typeof (item as ValidationIssue).message === "string";
-
 /** The `name` of the core error a failure stands for, as core answers the error's `name`. */
-const names = new WeakMap<Failure, string>();
+const names = new WeakMap<object, string>();
 
-function named<F extends Failure>(failure: F, core: object): F {
+function named<F extends object>(failure: F, core: object): F {
   const { name } = core as { name?: unknown };
   if (typeof name === "string") names.set(failure, name);
   return failure;
 }
 
 /**
- * The failure `value` stands for, or `undefined`. Besides this package's own
- * errors it takes an error of `@brickkit/core`, which core answers with its code,
+ * The failure `value` stands for, or `undefined`. It takes this package's own
+ * errors, and an error of `@brickkit/core`, which core answers with its code,
  * status and details wherever it came from: an `ActionExecutionError` (or a
  * subclass of it) with a string `code` and `message` and a 4xx or 5xx `status`,
  * and a `ValidationError` with its `errors`. Core checks the class and nothing
@@ -125,8 +384,7 @@ function named<F extends Failure>(failure: F, core: object): F {
  * error, a plain `Error`) is not one.
  */
 export function asFailure(value: unknown): Failure | undefined {
-  if (value instanceof BrickError || value instanceof ValidationError)
-    return value;
+  if (value instanceof BrickError || isTagged(value)) return value;
   if (value === null || typeof value !== "object") return undefined;
   const { code, message, status, details, errors } = value as Record<
     string,
@@ -145,16 +403,18 @@ export function asFailure(value: unknown): Failure | undefined {
     errors.every(isIssue)
   )
     return named(
-      new ValidationError({
-        cause: value,
-        message,
-        status,
-        errors: errors.map(({ path, message, type }) => ({
-          path,
+      withCause(
+        new ValidationError({
           message,
-          ...(typeof type === "number" && { type }),
-        })),
-      }),
+          status,
+          errors: errors.map(({ path, message, type }) => ({
+            path,
+            message,
+            ...(typeof type === "number" && { type }),
+          })),
+        }),
+        value,
+      ),
       value,
     );
   return undefined;
@@ -178,40 +438,54 @@ export function failureOfCause(
 }
 
 /** The 500s `toFailure` built: named `InternalServerError`, as core names its own. */
-const built = new WeakSet<Failure>();
+const built = new WeakSet<object>();
 
 /** The 5xx failures already logged, so they are logged once. */
-const logged = new WeakSet<Failure>();
+const logged = new WeakSet<object>();
 
 /**
  * A copy of `failure` with other `message` and `details`, which is the same
  * failure as far as its name and its logging go. The copy leaves out the
  * `cause`: it was logged with `failure`, and holds what the caller redacted.
  */
-export function redactedCopy<F extends BrickError | ValidationError>(
+export function redactedCopy<F extends Failure>(
   failure: F,
   { message, details }: { message: string; details: unknown },
 ): F {
-  // As core does, a validation failure's message is redacted and its issues are kept; the cause is left out, since it holds the secret.
-  const copy = (
-    failure instanceof ValidationError
-      ? new ValidationError({
-          message,
-          status: failure.status,
-          errors: failure.errors,
-        })
-      : new BrickError({
-          code: (failure as BrickError).code,
-          status: failure.status,
-          message,
-          details,
-        })
-  ) as F;
+  let copy: Failure;
+  if (failure instanceof BrickError)
+    copy = new BrickError({
+      code: failure.code,
+      status: failure.status,
+      message,
+      details,
+    });
+  else if (failure instanceof ValidationError)
+    // As core does, a validation failure's message is redacted and its issues are kept; the cause is left out, since it holds the secret.
+    copy = new ValidationError({
+      message,
+      status: failure.status,
+      errors: failure.errors,
+    });
+  else {
+    const {
+      _tag,
+      details: own,
+      ...rest
+    } = failure as unknown as Record<string, unknown>;
+    copy = new (failure.constructor as new (fields: object) => TaggedFailure)({
+      ...(own === undefined && details !== null && typeof details === "object"
+        ? details
+        : rest),
+      message,
+      ...(own !== undefined && { details }),
+    });
+  }
   const name = names.get(failure);
   if (name !== undefined) names.set(copy, name);
   if (built.has(failure)) built.add(copy);
   if (logged.has(failure)) logged.add(copy);
-  return copy;
+  return copy as F;
 }
 
 /**
@@ -219,10 +493,10 @@ export function redactedCopy<F extends BrickError | ValidationError>(
  * once, when it is answered, and the one it built after an unexpected throw twice, so only the first
  * carries its log over.
  */
-export function prefixedFailure(
-  failure: BrickError,
-  prefixed: BrickError,
-): BrickError {
+export function prefixedFailure<F extends Failure>(
+  failure: Failure,
+  prefixed: F,
+): F {
   if (logged.has(failure) && !built.has(failure)) logged.add(prefixed);
   return prefixed;
 }
@@ -233,7 +507,7 @@ function logServerFailure(
   cause: Cause.Cause<unknown>,
   { logger, requestId }: FailureContext,
 ): void {
-  if (failure.status < 500 || logged.has(failure)) return;
+  if (statusOf(failure) < 500 || logged.has(failure)) return;
   logged.add(failure);
   logger.error("Server action error", { requestId }, Cause.pretty(cause));
 }
@@ -243,19 +517,21 @@ export function toWireError(error: Failure): WireError {
   if (error instanceof ValidationError)
     return {
       name: names.get(error) ?? "ValidationError",
-      code: error.code,
+      code: codeOf(error),
       message: error.message,
       status: error.status,
-      ...(error.status < 500 && { errors: [...error.errors] }),
+      ...(error.status < 500 && {
+        errors: error.errors.map((issue) => ({ ...issue })),
+      }),
     };
   return {
     name:
       names.get(error) ??
       (built.has(error) ? "InternalServerError" : "ActionExecutionError"),
-    code: error.code,
+    code: codeOf(error),
     message: error.message,
-    status: error.status,
-    details: error.details,
+    status: statusOf(error),
+    details: detailsOf(error),
   };
 }
 
@@ -275,18 +551,14 @@ export function toFailure(
     return known;
   }
   logger.error("Unexpected action error", { requestId }, Cause.pretty(cause));
-  const failure = new BrickError({
-    ...STANDARD_ERRORS.INTERNAL_SERVER_ERROR,
-    code: "INTERNAL_SERVER_ERROR",
-    // For `brick({ onError })`; the answer never carries it.
-    cause: Cause.squash(cause),
-  });
+  // For `brick({ onError })`; the answer never carries the cause.
+  const failure = withCause(new InternalServerError(), Cause.squash(cause));
   built.add(failure);
   logged.add(failure);
   return failure;
 }
 
-/** Turns whatever fails in `self` into a declared failure, except interruption. */
+/** Turns whatever fails in `self` into a known failure, except interruption. */
 export const normalizeFailures =
   (context: FailureContext) =>
   <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, Failure, R> =>

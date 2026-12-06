@@ -63,8 +63,10 @@ import {
 import {
   BrickError,
   DuplicateNameError,
-  ValidationError,
+  Forbidden,
   asFailure,
+  causeOf,
+  isTagged,
   toErrorResponse,
 } from "./errors";
 import {
@@ -776,9 +778,9 @@ export function brick(options: BrickOptions = {}): BrickApp {
     // A failure keeps the error it stands for as `cause`.
     failures.set(
       request,
-      (error instanceof BrickError || error instanceof ValidationError) &&
-        error.cause !== undefined
-        ? error.cause
+      (error instanceof BrickError || isTagged(error)) &&
+        causeOf(error) !== undefined
+        ? causeOf(error)
         : error,
     );
   };
@@ -970,9 +972,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
       const tool = toolRegistry.listTools().find((item) => item.name === name);
       return tool && !write && !readsOnly(tool)
         ? Effect.fail(
-            new BrickError({
-              code: "FORBIDDEN",
-              status: 403,
+            new Forbidden({
               message: `${name} can change data, so only a signed-in user may call it: dashboard.auth.authorize must return { user }. A token, or authorize returning true, can only read.`,
             }),
           )

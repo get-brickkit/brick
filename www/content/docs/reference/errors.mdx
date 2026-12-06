@@ -68,6 +68,14 @@ Any other thrown value from an action becomes a `500` response with this body:
 
 Raw endpoints (`brick({ endpoints })`, `app.endpoint()`, plugin `routes.endpoint()`) serialize `ActionExecutionError` and `ValidationError` the same way. Any other error with a numeric `status` returns `{ "message", "status" }` with that status; everything else returns `{ "message", "status": 500 }` (no `name` field).
 
+<Callout type="info">
+  On [`@brickkit/effect`](/docs/migrate-to-effect#typed-errors) an error is a
+  class (`Schema.TaggedError` with an `httpApiStatus`), declared as `errors:
+  [Class]` and failed with `yield* new Class({message})`. There is no `error`
+  helper, and the type checker holds `execute` to the declared and standard
+  errors. The JSON an error answers with is the one described here.
+</Callout>
+
 ## Standard Error Codes Catalog
 
 The standard error helpers injected into `execute({ error })` and CRUD hooks throw an `ActionExecutionError` with the following codes and HTTP status codes. Each helper accepts an optional message override (defaulting to the standard message, e.g. `"Not Found"`) and optional `details`. Custom codes declared in an action's `errors` map get helpers too; their status defaults to `400` when `status` is omitted.

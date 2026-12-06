@@ -8,10 +8,10 @@ import type {
   SQL,
   Table,
 } from "drizzle-orm";
-import type { AnyAction, AnySchema, ErrorHelpers } from "../action";
+import type { AnyAction, AnySchema } from "../action";
 import type { CallContext } from "../context";
 import type { PluginRoutes } from "../plugin-types";
-import type { BrickError, ValidationError } from "../errors";
+import type { StandardError } from "../errors";
 import type { OPERATORS } from "./where";
 
 export type FilterOperator = keyof typeof OPERATORS;
@@ -76,7 +76,6 @@ export interface CrudResource {
 
 interface HookBase<TCtx> {
   ctx: TCtx;
-  error: ErrorHelpers<{}>;
   /** The write's open transaction: write other tables through it. */
   tx: any;
   resource: CrudResource;
@@ -364,7 +363,7 @@ export type CrudRequirements<F, A, H> =
   | (A extends object ? CallbackReq<A> : never)
   | (H extends object ? CallbackReq<H> : never);
 
-type Failure = BrickError | ValidationError;
+type Failure = StandardError;
 type CrudCall<I, O, R> = Omit<AnyAction, "run" | "execute"> & {
   run(input: I, ctx?: CallContext): Effect.Effect<O, Failure, R>;
   execute(params: {

@@ -322,7 +322,7 @@ describe("generated writes emit events", () => {
       run(
         resource.bulkCreate.run({ items: [{ name: "fresh" }, { name: "a2" }] }),
       ),
-    ).rejects.toMatchObject({ code: "CONFLICT" });
+    ).rejects.toMatchObject({ _tag: "Conflict" });
     expect(await rows()).toHaveLength(4);
     expect(await all()).toHaveLength(1);
     await hub!.drain();
@@ -353,7 +353,7 @@ describe("what does not emit", () => {
     await expect(
       run(resource.create.run({ name: "Ada" })),
     ).rejects.toMatchObject({
-      code: "CONFLICT",
+      _tag: "Conflict",
     });
     expect(await rows()).toHaveLength(1);
     expect(await all()).toHaveLength(1);
@@ -426,9 +426,9 @@ describe("what does not emit", () => {
     const { resource, run, rows } = fixture();
     await expect(
       run(resource.update.run({ id: 99, data: { name: "Nobody" } })),
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    ).rejects.toMatchObject({ _tag: "NotFound" });
     await expect(run(resource.delete.run({ id: 99 }))).rejects.toMatchObject({
-      code: "NOT_FOUND",
+      _tag: "NotFound",
     });
     expect(await rows()).toHaveLength(0);
   });
@@ -526,10 +526,10 @@ describe("with row scopes", () => {
           as("u2"),
         ),
       ),
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    ).rejects.toMatchObject({ _tag: "NotFound" });
     await expect(
       made.run(made.resource.delete.run({ id: 1 }, as("u2"))),
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    ).rejects.toMatchObject({ _tag: "NotFound" });
     expect((await made.people())[0].email).toBe("old");
     expect(await made.rows()).toHaveLength(0);
   });

@@ -5,6 +5,7 @@ import { Effect, Schema } from "effect";
 import {
   brick,
   defineService,
+  InternalServerError,
   defineServicePlugin,
   generateOpenApiSpec,
   redact,
@@ -278,18 +279,27 @@ it("keeps a sensitive input value out of logs and the error response", async () 
   expect(JSON.stringify(await response.json())).not.toContain(TOKEN);
 });
 
+class Bad extends Schema.TaggedError<Bad>()(
+  "Bad",
+  { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+  { httpApiStatus: 400 },
+) {}
+
 it("redacts a secret registered with redact() before execute logs it or fails with it", async () => {
   const service = defineService("secrets");
   service.action({
     name: "load",
     input: Schema.Struct({ password: Sensitive(Schema.String) }),
-    errors: { BAD: { message: "bad", status: 400 } },
-    execute: ({ error }) =>
+    errors: [Bad],
+    execute: () =>
       Effect.gen(function* () {
         const key = "loaded-secret-key-9876";
         yield* redact(key);
         yield* Effect.log(`using ${key}`);
-        return yield* error.BAD(`rejected ${key}`, { key, nested: [key] });
+        return yield* new Bad({
+          message: `rejected ${key}`,
+          details: { key, nested: [key] },
+        });
       }),
   });
   const app = track(
@@ -471,10 +481,12 @@ it("follows a Sensitive field into a Schema.Class, for its output and its input"
   service.action({
     name: "login",
     input: Login,
-    execute: ({ input, error }) =>
+    execute: ({ input }) =>
       Effect.gen(function* () {
         yield* Effect.log(`login with ${input.password}`);
-        return yield* error.INTERNAL_SERVER_ERROR(`bad ${input.password}`);
+        return yield* new InternalServerError({
+          message: `bad ${input.password}`,
+        });
       }),
   });
   const app = track(

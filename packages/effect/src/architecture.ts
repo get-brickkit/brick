@@ -1,4 +1,5 @@
-import type { AnySchema, ErrorDefinition, HttpMethod } from "./action";
+import type { AnySchema, HttpMethod } from "./action";
+import { classCode, classStatus, classTag, type ErrorClass } from "./errors";
 import { toJsonSchemaDocument } from "./json-schema";
 import { getActionAccess } from "./access";
 import type { ActionAccessPolicy } from "./action-meta";
@@ -8,6 +9,13 @@ import type { SocketSchema } from "./socket-types";
 
 /** A socket of the app, as `definition.sockets` lists it: its schema, its service and its path. */
 export type AppSocket = SocketSchema & { service: string; path: string };
+
+/** One error an action declares. */
+export interface ActionError {
+  readonly tag: string;
+  readonly code: string;
+  readonly status: number;
+}
 
 export interface ActionSchema {
   name: string;
@@ -24,7 +32,8 @@ export interface ActionSchema {
   /** The plugin that registered the action, and its resource. */
   plugin?: string;
   resource?: string;
-  errors?: Readonly<Record<string, ErrorDefinition>>;
+  /** The errors the action declares, with the `code` and `status` each answers with. */
+  errors?: readonly ActionError[];
   /** The events the action says it emits (documentation only). */
   emits?: readonly string[];
   tags?: readonly string[];
@@ -136,7 +145,13 @@ export function exportArchitecture(
             hasScope: access.hasScope,
             accessPolicy: access.policy,
             ...actionOwners(action),
-            errors: config.errors,
+            ...(config.errors?.length && {
+              errors: config.errors.map((cls: ErrorClass) => ({
+                tag: classTag(cls),
+                code: classCode(cls),
+                status: classStatus(cls)!,
+              })),
+            }),
             emits: config.emits,
             tags: config.tags,
           } satisfies ActionSchema;

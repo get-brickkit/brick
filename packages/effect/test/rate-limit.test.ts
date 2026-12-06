@@ -1,7 +1,9 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema } from "effect";
 import {
+  RateLimited,
   StorageUnavailableError,
+  toWireError,
   brick,
   clientAddress,
   defineService,
@@ -177,12 +179,12 @@ describe("rate limits", () => {
     expect((await login(app, "a:b")).status).toBe(429);
   });
 
-  it("an app can refuse a call itself with error.RATE_LIMITED", async () => {
+  it("an app can refuse a call itself with RateLimited", async () => {
     const service = defineService("auth");
     service.action({
       name: "login",
-      execute: ({ error }) =>
-        error.RATE_LIMITED(undefined, { retryAfterSeconds: 7 }),
+      execute: () =>
+        Effect.fail(new RateLimited({ details: { retryAfterSeconds: 7 } })),
     });
     const refused = await postJson(serve(service), "/api/auth/login");
     expect(refused.status).toBe(429);
@@ -202,7 +204,10 @@ describe("rate limits", () => {
         return yield* Effect.flip(action.run({ email: "a" }));
       }),
     );
-    expect(refused).toMatchObject({ code: "RATE_LIMITED", status: 429 });
+    expect(toWireError(refused)).toMatchObject({
+      code: "RATE_LIMITED",
+      status: 429,
+    });
   });
 });
 
@@ -363,10 +368,10 @@ describe('per: "actor"', () => {
         return { first, second, refused };
       }),
     );
-    expect(outcome).toMatchObject({
-      first: "ok",
-      second: "ok",
-      refused: { code: "RATE_LIMITED", status: 429 },
+    expect(outcome).toMatchObject({ first: "ok", second: "ok" });
+    expect(toWireError(outcome.refused)).toMatchObject({
+      code: "RATE_LIMITED",
+      status: 429,
     });
   });
 });

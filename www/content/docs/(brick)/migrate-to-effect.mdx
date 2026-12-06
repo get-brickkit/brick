@@ -225,6 +225,76 @@ export default brick({ services: [ordersService], layer: CarrierLive });
 - **File storage.** The handle of `defineStorage({ driver: s3(...) })` has only `in(tenant)`: `files.in(tenantId).put(blob)`. It no longer takes the tenant from the caller, so it needs no `identity`. Provide the handle as a layer service, and pass it to `brick({ files: [files] })` so the app serves its `s3({ local })` signed links at `/_brick/files`. The app serves only the storages in `files`.
 - **Types.** `ServiceOptions`, `Service` and `ServiceContext` lose their `TDeps` type parameter, and `PluginManifest`, `PluginFactory` and `PluginSetupContext` lose `P`. `CallDeps`, `CallFiles` and `RawDeps` are no longer exported.
 
+### Typed errors
+
+An action declares its errors as classes, and the type checker holds `execute` to them. The `errors: { CODE: { status, message } }` map and the `error.CODE()` helpers are gone, with no shim, and `execute`, `authorize`, `decide`, socket handlers, listeners and CRUD hooks no longer receive `error`.
+
+<Tabs items={["0.16", "0.17"]}>
+  <Tab value="0.16">
+
+```ts
+export const ship = orders.action({
+  name: "ship",
+  errors: { ALREADY_SHIPPED: { status: 409, message: "Already shipped" } },
+  execute: ({ input, ctx, error }) =>
+    Effect.gen(function* () {
+      const order = yield* load(ctx, input.id);
+      if (!order) return yield* error.NOT_FOUND("No such order");
+      if (order.shipped) return yield* error.ALREADY_SHIPPED();
+      return yield* book(order);
+    }),
+});
+```
+
+  </Tab>
+  <Tab value="0.17">
+
+```ts
+import { NotFound } from "@brickkit/effect";
+
+class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
+  "AlreadyShipped",
+  { message: Schema.String, orderId: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
+export const ship = orders.action({
+  name: "ship",
+  errors: [AlreadyShipped],
+  execute: function* ({ input, ctx }) {
+    const order = yield* load(ctx, input.id);
+    if (!order) return yield* new NotFound({ message: "No such order" });
+    if (order.shipped)
+      return yield* new AlreadyShipped({
+        message: "Already shipped",
+        orderId: order.id,
+      });
+    return yield* book(order);
+  },
+});
+```
+
+  </Tab>
+</Tabs>
+
+What the rules are:
+
+- **A declared error is a `Schema.TaggedError` class with an `httpApiStatus`.** The status is the HTTP status. A class without one, or with a status outside 400 to 599, is refused when the action is declared.
+- **`execute` may fail only with the declared errors, the standard ones, Brick's own infrastructure errors (below), or never.** The standard errors are `BadRequest` (400), `Unauthorized` (401), `Forbidden` (403), `NotFound` (404), `Conflict` (409), `RateLimited` (429), `InternalServerError` (500) and `ValidationError` (400). Any other tagged error is a type error that names the fix: `Unlisted is not declared: add its class to errors: [...]`.
+- **Brick's own infrastructure errors need no declaring.** A database query (`EffectDrizzleQueryError`, `SqlError` and the other errors of drizzle's Effect drivers), `runInTransaction`, file storage, the rate-limit store and the outbox (`StorageError`, `StorageUnavailableError`) fail as they always did: the call answers 500 with the generic message and the cause is logged. `yield*` a query as it is.
+- **A handler whose error channel is `unknown` or `any` is rejected**, and so is any other tagged error: `this handler can fail with an untyped error (E is unknown or any): handle it, or use Effect.orDie`. A third-party library's calls fail with its own error types, so end them with `Effect.orDie` (a defect becomes a 500 and is logged, as before) or map them to an error you declared:
+
+  ```ts
+  const charge = yield * stripe.charge(input).pipe(Effect.orDie);
+  ```
+
+- **The wire does not change.** The JSON is still `name`, `code`, `message`, `status`, `details` and `errors`. The `code` is the tag in `SCREAMING_SNAKE_CASE` (`AlreadyShipped` is `ALREADY_SHIPPED`), unless the class sets `brickCode: "SHIPPED"` in its annotations. The `details` are the error's `details` field, or else its other fields (`{ orderId }` above).
+- **The caller sees the errors.** `ship.run(input)` and a call through `useService<{ ship: typeof ship }>(orders)` fail with `AlreadyShipped | StandardError`, so `Effect.catchTag("AlreadyShipped", ...)` checks out and a missing case is a type error. A call typed from the generated contract (`useService(orders)` with no type arguments) fails with the standard errors, plus a tagged error when the action declares some, since the contract holds codes, not classes.
+- **OpenAPI and the client contract list them.** Each declared error is a response with its status and `code`, and `brick gen client` types `BrickClientAction`'s errors with the status each answers with (`{ "ALREADY_SHIPPED": { message: string; status: 409 } }`). `/_brick/services` lists each action's errors as `{ tag, code, status }`. A `description` annotation on the class is the response's description in OpenAPI.
+- **`BrickError` is for the framework.** It stays for a body over its limit (413), an unavailable store (503) and the errors of `@brickkit/core` that the app still recognises. An action cannot fail with it, so declare a class instead. `STANDARD_ERRORS` and `StandardErrorCode` are gone: the standard errors are the classes above.
+- **Commands, listeners and sockets use classes too.** `decide(row, input)` returns the error to reject (`return new NotPaid({ message })`), with no helpers argument. A listener's `errors: [Declined]` lets `retry(error)` match the error by `_tag`, and anything else arrives as `{ _tag: "UnknownFailure", message, cause }`. A socket's `errors: [TooLong]` lets a handler fail with `TooLong`, and the client gets the same error frame as before.
+- **The lint rules `declared-errors` and `return-error` are removed**, since the type checker enforces both.
+
 ## Checklist
 
 Work through the app in this order. Each step has a before and after below.
@@ -235,7 +305,7 @@ Work through the app in this order. Each step has a before and after below.
 4. Replace `defineDatabase` options (`sqlite` or `postgres` instead of `engine` and `filename` or `url`). `syncSchema` and `migrateDatabase` stay, as Effects.
 5. Move each service's `deps` into Effect services, and give `brick({ layer })` the layer that builds them.
 6. Rewrite `context` and `identity` to return Effects. Note that `identity` now sets `ctx.user`.
-7. Rewrite each action: `async` becomes a generator function (or `Effect.gen`), `throw error.X()` becomes `return yield* error.X()`, `await` of a query becomes `yield*`, and `ctx.logger.info(...)` becomes `yield* Effect.log(...)`.
+7. Rewrite each action: `async` becomes a generator function (or `Effect.gen`), `throw error.X()` becomes `return yield* new X({ message })` (declare an error class of your own for a code that is not standard), `await` of a query becomes `yield*`, and `ctx.logger.info(...)` becomes `yield* Effect.log(...)`.
 8. Replace `resource(...).use(crud(...))` with `crud(service, { name, table, ... })`. Rewrite record actions and commands with `resource.action` and `resource.command`.
 9. Rewrite listeners, schedules and event emits.
 10. Rewrite webhooks, rate limits, audit and sensitive fields.
@@ -661,7 +731,7 @@ Plugins take no `deps`. A plugin that needs a client defines its own `Context.Se
 
 ### Actions
 
-`execute` returns an Effect. `async` becomes `Effect.gen`, `await` becomes `yield*`, and `throw error.X()` becomes `return yield* error.X()`. An `error` helper no longer throws: it returns an Effect that fails with a `BrickError`.
+`execute` returns an Effect, or is a generator function. `async` becomes a generator, `await` becomes `yield*`, and `throw error.X()` becomes `return yield* new X({ message })`: an error is a class (see [Typed errors](#typed-errors)), and `execute` may fail only with the ones the action declares, the standard ones and Brick's own infrastructure errors.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -700,32 +770,39 @@ export const shipOrder = ordersService.action({
 ```ts title="src/actions/ship-order.ts"
 import { eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
+import { NotFound } from "@brickkit/effect";
 import { Carrier } from "../carrier";
 import { orders } from "../schema";
 import { ordersService } from "../services/orders";
+
+export class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
+  "AlreadyShipped",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
 
 export const shipOrder = ordersService.action({
   name: "ship",
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({ trackingId: Schema.String }),
-  errors: { ALREADY_SHIPPED: { status: 409, message: "Already shipped" } },
+  errors: [AlreadyShipped],
   authorize: ({ ctx }) => Effect.succeed(ctx.session !== null),
-  execute: ({ input, ctx, error }) =>
-    Effect.gen(function* () {
-      const [order] = yield* ctx.db
-        .select()
-        .from(orders)
-        .where(eq(orders.id, input.id));
-      if (!order) return yield* error.NOT_FOUND("No such order");
-      if (order.status === "shipped") return yield* error.ALREADY_SHIPPED();
-      const carrier = yield* Carrier;
-      const trackingId = yield* carrier.book(order.id);
-      yield* ctx.db
-        .update(orders)
-        .set({ status: "shipped" })
-        .where(eq(orders.id, order.id));
-      return { trackingId };
-    }),
+  execute: function* ({ input, ctx }) {
+    const [order] = yield* ctx.db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, input.id));
+    if (!order) return yield* new NotFound({ message: "No such order" });
+    if (order.status === "shipped")
+      return yield* new AlreadyShipped({ message: "Already shipped" });
+    const carrier = yield* Carrier;
+    const trackingId = yield* carrier.book(order.id);
+    yield* ctx.db
+      .update(orders)
+      .set({ status: "shipped" })
+      .where(eq(orders.id, order.id));
+    return { trackingId };
+  },
 });
 ```
 
@@ -743,7 +820,7 @@ What else changes on an action:
 
 ### Errors
 
-The standard codes and their statuses are the same: `BAD_REQUEST` 400, `UNAUTHORIZED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFLICT` 409, `RATE_LIMITED` 429 and `INTERNAL_SERVER_ERROR` 500. Declared codes in `errors` work the same too, and `error.CODE(message?, details?)` takes the same arguments.
+The standard codes and their statuses are the same: `BAD_REQUEST` 400, `UNAUTHORIZED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFLICT` 409, `RATE_LIMITED` 429 and `INTERNAL_SERVER_ERROR` 500. Each is a class now (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `RateLimited`, `InternalServerError`) that takes `{ message?, details? }`, and a declared code is a class of your own whose `code` is its tag in `SCREAMING_SNAKE_CASE` or its `brickCode`. See [Typed errors](#typed-errors).
 
 A failed input check words its `errors` as core does, so a client or a test that reads the messages sees no change. An absent key is `Expected required property` followed by the type it lacks (`Expected string`), and an extra key on a strict action (the default, at the root, or at any depth with `"deep"`) is `Unexpected property`. A wrong type, string and array lengths, patterns, number bounds, `multipleOf`, literals, unions (`Expected union value`) and array items use TypeBox's text, with the same paths and the same order: absent keys, then extra keys, then the other failures. Some checks have no TypeBox wording, and a message you set yourself with the `message` annotation always wins:
 
@@ -753,9 +830,9 @@ A failed input check words its `errors` as core does, so a client or a test that
 
 A body whose content type says JSON (it contains `json`, in any case) and is not JSON answers `Body is not valid JSON` as a 400 `ValidationError` with the trace headers, from both versions (core used to answer it with Elysia's own `application/problem+json` and no trace headers). An empty body, or none, is no body, so an input with only optional keys answers 200; over a real listener core does the same, and only an in-process request with an explicit `""` body still gets Elysia's own 400 from core. Any other body is read as core reads it: a form (`application/x-www-form-urlencoded`) as its fields, another type such as `text/plain` as the text itself (so an object input answers `Expected object`), and a request with no content type as no body. A JSON `null` counts as no body, so an object input reports its missing keys. One difference: an action with no `input` does not read its body at all, so a malformed JSON body is a 200 there, where core answers 400.
 
-What changes is what you catch. A failed call used to reject with an `ActionExecutionError`. Now an Effect fails with a `BrickError`, a tagged error you can match with `Effect.catchTag`, or a `ValidationError` for a bad input. Anything else (a database failure, a defect) becomes a 500 `INTERNAL_SERVER_ERROR` with the cause logged and not returned.
+What changes is what you catch. A failed call used to reject with an `ActionExecutionError`. Now an Effect fails with one of the action's declared errors or a standard one (`ValidationError` for a bad input), each a tagged error you match with `Effect.catchTag`, and the type of the Effect says which. Anything else (a database failure, a defect) becomes a 500 `INTERNAL_SERVER_ERROR` with the cause logged and not returned.
 
-Errors you already throw keep working while you migrate. A callback may still throw, reject, `Effect.die` or `Effect.fail` with an `ActionExecutionError` or a `ValidationError` from `@brickkit/core`, as your own `forbidden()` and `notFound()` helpers do, and the app answers it with the code, status, message and `details` core gives it. This holds for actions, webhooks, MCP tools, sockets (a handler's declared or standard code is sent, any other closes the connection), and a listener's `retry`. Core's rule is its class, so the check is the class and its shape: an `ActionExecutionError` (or a subclass) with a string `code` and `message` and a 4xx or 5xx `status`, and a `ValidationError` with its `errors`. `@brickkit/effect` cannot import core, so it knows the class by its name, which also survives a minified bundle: an `Error` whose `name` is `ActionExecutionError` and that has that shape is answered as one, where core would answer a 500. A status 500 or above keeps its message, as in core. Nothing else is trusted, because core does not: an error from another library that carries a `status`, or a plain `Error`, is a 500 `INTERNAL_SERVER_ERROR` with the cause logged. The one exception is a raw endpoint's handler, where a thrown `{ status }` of 400 to 499 answers as `HTTP_ERROR`, as in core. Prefer `BrickError` in new code: the type of a thrown value is not tracked, and you cannot `Effect.catchTag` it.
+Errors you already throw keep working while you migrate. A callback may still throw, reject, `Effect.die` or `Effect.fail` with an `ActionExecutionError` or a `ValidationError` from `@brickkit/core`, as your own `forbidden()` and `notFound()` helpers do, and the app answers it with the code, status, message and `details` core gives it. This holds for actions, webhooks, MCP tools, sockets (a handler's declared or standard code is sent, any other closes the connection), and a listener's `retry`. Core's rule is its class, so the check is the class and its shape: an `ActionExecutionError` (or a subclass) with a string `code` and `message` and a 4xx or 5xx `status`, and a `ValidationError` with its `errors`. `@brickkit/effect` cannot import core, so it knows the class by its name, which also survives a minified bundle: an `Error` whose `name` is `ActionExecutionError` and that has that shape is answered as one, where core would answer a 500. A status 500 or above keeps its message, as in core. Nothing else is trusted, because core does not: an error from another library that carries a `status`, or a plain `Error`, is a 500 `INTERNAL_SERVER_ERROR` with the cause logged. The one exception is a raw endpoint's handler, where a thrown `{ status }` of 400 to 499 answers as `HTTP_ERROR`, as in core. Prefer a declared error class in new code: the type of a thrown value is not tracked, and you cannot `Effect.catchTag` it.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -782,25 +859,18 @@ export async function shipOnce(id: string) {
   <Tab value="After">
 
 ```ts title="src/errors.ts"
-import { BrickError } from "@brickkit/effect";
+import { Conflict } from "@brickkit/effect";
 import { Effect } from "effect";
 import { shipOrder } from "./actions/ship-order";
 
+// `error` is typed: the action's AlreadyShipped, and the standard errors.
 export const shipOnce = (id: string) =>
   shipOrder
     .run({ id })
-    .pipe(
-      Effect.catchTag("BrickError", (error) =>
-        error.code === "ALREADY_SHIPPED"
-          ? Effect.succeed(null)
-          : Effect.fail(error),
-      ),
-    );
+    .pipe(Effect.catchTag("AlreadyShipped", () => Effect.succeed(null)));
 
-// Outside an action, fail with an error of your own.
-export const refuse = Effect.fail(
-  new BrickError({ code: "CONFLICT", message: "Try again later", status: 409 }),
-);
+// Outside an action, fail with a standard error or one of your own.
+export const refuse = Effect.fail(new Conflict({ message: "Try again later" }));
 ```
 
   </Tab>
@@ -1006,7 +1076,7 @@ The Effect `crud` is checked against core's by a parity test that sends the same
 
 A record action (`record: true`) puts `id` in its input, loads the row through its own `access` (`"public"`, or a `scope` that returns an Effect of a SQL condition), and answers 404 for a row that is missing or hidden. `crud`'s `access` never applies to it. Without `access`, `brick()` refuses the app. `loadRecord(resource, { id, ctx, access })` does the same load for your own code, and `idSchema(column)` is the schema of a resource's id.
 
-A command is a record action whose body is the pure function `decide(row, input, { error })`. Brick loads the row (and the child rows it asks for) in a transaction, runs `decide`, applies the `set`, `children` and `emit` it returns, records the events in the same transaction, writes the audit row, and commits. A rejection returned from `decide` (`error.NOT_PAID()`) writes nothing. `command.decide(row, input)` runs the rules alone, for a unit test.
+A command is a record action whose body is the pure function `decide(row, input)`. Brick loads the row (and the child rows it asks for) in a transaction, runs `decide`, applies the `set`, `children` and `emit` it returns, records the events in the same transaction, writes the audit row, and commits. A rejection returned from `decide` (`new NotPaid({ message })`) writes nothing. `command.decide(row, input)` runs the rules alone, for a unit test.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -1041,15 +1111,21 @@ import { Effect, Schema } from "effect";
 import { orders } from "../schema";
 import { ordersService } from "../services/orders";
 
+class NotPaid extends Schema.TaggedError<NotPaid>()(
+  "NotPaid",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
 const order = ordersService.resource({ name: "order", table: orders });
 
 export const ship = order.command("ship", {
   input: Schema.Struct({ trackingId: Schema.String }),
-  errors: { NOT_PAID: { status: 409, message: "Only paid orders can ship" } },
+  errors: [NotPaid],
   access: { scope: ({ ctx }) => Effect.succeed(eq(orders.owner, ctx.user.id)) },
-  decide: (row, input, { error }) =>
+  decide: (row, input) =>
     row.status !== "paid"
-      ? error.NOT_PAID()
+      ? new NotPaid({ message: "Only paid orders can ship" })
       : {
           set: { status: "shipped" },
           emit: { shipped: { id: row.id, trackingId: input.trackingId } },

@@ -416,10 +416,10 @@ export function crud<
             ? Effect.succeed(true)
             : authorize(operation as Operation, input, ctx),
       }),
-      execute: ({ input, ctx, error }: any) =>
+      execute: ({ input, ctx }: any) =>
         bulk
-          ? performBulk(operation as BulkOperation, input, ctx, error)
-          : perform(operation as Operation, input, ctx, error),
+          ? performBulk(operation as BulkOperation, input, ctx)
+          : perform(operation as Operation, input, ctx),
     } as any);
     actionMeta(action).route = binding;
     // As core: a create never runs row-scoped (a non-empty create scope is refused), so it reports authorized rather than scoped.

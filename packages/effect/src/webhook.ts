@@ -1,7 +1,7 @@
+import type { ErrorCheck, ErrorClasses } from "./errors";
 import { Cause, Effect, Schema } from "effect";
 import {
   createAction,
-  errorHelpers,
   invalid,
   runStages,
   stagesOf,
@@ -11,13 +11,18 @@ import {
   type AnyAction,
   type AnyActionConfig,
   type AnySchema,
-  type ErrorDefinitions,
   type Stage,
 } from "./action";
 import { defaultLogger, inCall, type CallContext } from "./context";
 import { handler, type Handled, type Yielded } from "./handler";
 import { checkBodyLimit, payloadTooLarge, readCapped } from "./body-limit";
-import { BrickError, normalizeFailures } from "./errors";
+import {
+  BadRequest,
+  BrickError,
+  Conflict,
+  Unauthorized,
+  normalizeFailures,
+} from "./errors";
 import { requireStorage, storageKey } from "./storage";
 import { recordWebhook } from "./telemetry";
 import type { AuditOptions } from "./audit";
@@ -64,7 +69,7 @@ type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
 /** What `service.webhook` takes. */
 export interface WebhookConfig<
   TInput extends AnySchema,
-  TErrors extends ErrorDefinitions,
+  TErrors extends ErrorClasses,
   TCtx,
   A,
   E,
@@ -103,11 +108,11 @@ export interface WebhookConfig<
   readonly audit?: false | AuditOptions<InputOf<TInput>, unknown>;
   /** What the provider is answered: the return value, which may be a `Response`; `{ ok: true }` for nothing. */
   readonly execute: (
-    params: ActionParams<TInput, TCtx, TErrors> & {
+    params: ActionParams<TInput, TCtx> & {
       /** `undefined` when `replay` is `false` and the delivery has no id. */
       readonly eventId: string | undefined;
     },
-  ) => Handled<A, E, R, G>;
+  ) => Handled<A, E, R, G> & ErrorCheck<E | Effect.Error<G>, TErrors>;
 }
 
 /** Whether an action was declared with `service.webhook`. */
@@ -132,9 +137,6 @@ interface Delivery {
   outcome: string;
   eventId: string | undefined;
 }
-
-const refuse = (code: string, message: string, status: number) =>
-  new BrickError({ code, message, status });
 
 function fieldsOf(params: URLSearchParams): Record<string, unknown> {
   const grouped = new Map<string, string[]>();
@@ -223,7 +225,7 @@ export function createWebhook(
     eventId?: WebhookConfig<any, any, any, any, any, any>["eventId"];
     replay?: false | { ttlMs?: number };
     maxBodyBytes?: number;
-    errors?: ErrorDefinitions;
+    errors?: ErrorClasses;
     execute: AnyActionConfig["execute"];
   } & Pick<AnyActionConfig, "input" | "rateLimit" | "audit">,
 ): AnyAction {
@@ -249,7 +251,6 @@ export function createWebhook(
   const inputAt = stages.findIndex((stage) => stage.name === "input");
   const beforeClaim = stages.slice(0, inputAt + 1);
   const rest = stages.slice(inputAt + 1);
-  const error = errorHelpers(config.errors);
   const { name } = config;
   const verify = handler(`${host.name}.${name}.verify`, verifyConfig);
   const eventIdOf =
@@ -304,11 +305,9 @@ export function createWebhook(
         );
         if (!eventId) {
           delivery.outcome = "no_event_id";
-          return yield* refuse(
-            "BAD_REQUEST",
-            "The delivery has no event id",
-            400,
-          );
+          return yield* new BadRequest({
+            message: "The delivery has no event id",
+          });
         }
         const key = storageKey("webhook", [host.name, name, eventId]);
         const mine = `pending:${crypto.randomUUID()}`;
@@ -339,11 +338,10 @@ export function createWebhook(
             return { duplicate: true };
           }
           delivery.outcome = "in_flight";
-          return yield* refuse(
-            "CONFLICT",
-            "Another delivery of this event is being handled; retry later",
-            409,
-          );
+          return yield* new Conflict({
+            message:
+              "Another delivery of this event is being handled; retry later",
+          });
         }
         // The marker expires, so renew it while the handler runs: a slow one must not lose its claim to a retry.
         const renew = Effect.forever(
@@ -393,11 +391,9 @@ export function createWebhook(
       );
       if (verdict !== true && !given) {
         delivery.outcome = "refused";
-        return yield* refuse(
-          "UNAUTHORIZED",
-          "Webhook verification failed",
-          401,
-        );
+        return yield* new Unauthorized({
+          message: "Webhook verification failed",
+        });
       }
       delivery.eventId = given;
       delivery.outcome = "invalid";
@@ -419,7 +415,6 @@ export function createWebhook(
           input:
             input === undefined && isObjectSchema(config.input) ? {} : input,
           ctx: undefined,
-          error,
           wire,
         },
       );

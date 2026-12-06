@@ -11,7 +11,7 @@ import {
   desc,
   sql,
 } from "drizzle-orm";
-import { deny, errorHelpers } from "../action";
+import { deny } from "../action";
 import { handler } from "../handler";
 import { isInlineAudit, recordInline } from "../audit";
 import { crudEventName, crudEventSource } from "../events/catalog";
@@ -19,7 +19,18 @@ import type { EventChecker } from "../events/catalog";
 import { Events, type EventRecorder } from "../events/hub";
 import { runInTransaction } from "../events/transaction";
 import type { CrudEventPayload } from "../events/types";
-import { BrickError, failureOfCause, prefixedFailure } from "../errors";
+import {
+  BrickError,
+  Conflict,
+  Forbidden,
+  NotFound,
+  codeOf,
+  failureOfCause,
+  isDeclaredOrStandard,
+  prefixedFailure,
+  statusOf,
+  type Failure,
+} from "../errors";
 import { HOOK_NAMES, type HostHooks } from "../plugin-hooks";
 import type { AnyResource } from "../resource";
 import {
@@ -103,7 +114,35 @@ interface Outer {
   record?: EventRecorder | undefined;
 }
 
-const fail = errorHelpers();
+/** `failure` for item `index` of a batch: the same status and code, a longer message, and the item in `details`. */
+function prefixItem(failure: Failure, index: number): Failure {
+  const message = `Item ${index}: ${failure.message}`;
+  const details = {
+    index,
+    code: codeOf(failure),
+    message: failure.message,
+  };
+  // Core passes the error it prefixes as the cause, so the log keeps the trail.
+  const cause = (failure as { cause?: unknown }).cause ?? failure;
+  if (failure instanceof BrickError)
+    return prefixedFailure(
+      failure,
+      new BrickError({
+        code: failure.code,
+        message,
+        status: statusOf(failure),
+        details,
+        cause,
+      }),
+    );
+  const copy = new (failure.constructor as new (fields: object) => Failure)({
+    message,
+    details,
+  });
+  Object.defineProperty(copy, "cause", { value: cause, configurable: true });
+  return prefixedFailure(failure, copy);
+}
+
 const attempt = <A>(build: () => A) =>
   Effect.try({ try: build, catch: (error) => error });
 
@@ -259,7 +298,6 @@ export function operations(model: CrudModel) {
   type Call = ReturnType<typeof begin> & {
     db: any;
     ctx: any;
-    error: any;
     outer?: Outer;
   };
 
@@ -428,7 +466,8 @@ export function operations(model: CrudModel) {
         more ? fetched.slice(0, rowsOf.limit) : fetched,
       );
       if (operation === "get") {
-        if (!rows[0]) return yield* fail.NOT_FOUND("Resource not found");
+        if (!rows[0])
+          return yield* new NotFound({ message: "Resource not found" });
         return yield* scrub(call, rows[0]);
       }
       if (operation === "findOne")
@@ -526,16 +565,17 @@ export function operations(model: CrudModel) {
 
   const remove = (call: Call) =>
     Effect.gen(function* () {
-      const { input, ctx, error, where } = call;
+      const { input, ctx, where } = call;
       yield* transaction(call, (tx, record) =>
         Effect.gen(function* () {
-          const args = { id: input.id, ctx, error, tx, resource };
+          const args = { id: input.id, ctx, tx, resource };
           yield* run("beforeDelete", args);
           const rows: Record<string, unknown>[] = yield* tx
             .delete(resource.table)
             .where(where)
             .returning(record ? columns : { id: idColumn });
-          if (!rows.length) return yield* fail.NOT_FOUND("Resource not found");
+          if (!rows.length)
+            return yield* new NotFound({ message: "Resource not found" });
           if (record)
             yield* record(crudEventName(resource.name, "delete"), {
               id: eventId(rows[0]!),
@@ -563,19 +603,19 @@ export function operations(model: CrudModel) {
 
   const write = (call: Call) =>
     Effect.gen(function* () {
-      const { input, ctx, error, where } = call;
+      const { input, ctx, where } = call;
       const operation = call.operation as "create" | "update";
       // Create scope cannot be enforced with INSERT WHERE: require explicit authorization.
       if (operation === "create" && call.scope)
-        return yield* fail.FORBIDDEN(
-          "Row-scoped creation requires an explicit create policy",
-        );
+        return yield* new Forbidden({
+          message: "Row-scoped creation requires an explicit create policy",
+        });
       const rows: Record<string, unknown>[] = yield* transaction(
         call,
         (tx, record) =>
           Effect.gen(function* () {
             const data = { ...(operation === "create" ? input : input.data) };
-            const args = { ctx, error, tx, resource };
+            const args = { ctx, tx, resource };
             if (operation === "create")
               yield* run("beforeCreate", { ...args, data });
             else yield* run("beforeUpdate", { ...args, id: input.id, data });
@@ -614,11 +654,12 @@ export function operations(model: CrudModel) {
             ).pipe(
               Effect.catch((cause: unknown) =>
                 uniqueViolation(cause)
-                  ? fail.CONFLICT("Resource already exists")
+                  ? new Conflict({ message: "Resource already exists" })
                   : Effect.fail(cause),
               ),
             );
-            if (!written[0]) return yield* fail.NOT_FOUND("Resource not found");
+            if (!written[0])
+              return yield* new NotFound({ message: "Resource not found" });
             if (record)
               yield* record(
                 crudEventName(resource.name, operation),
@@ -662,7 +703,6 @@ export function operations(model: CrudModel) {
     operation: Operation,
     input: any,
     ctx: any,
-    error: any,
     outer?: Outer,
   ): Effect.Effect<any, unknown, any> =>
     Effect.gen(function* () {
@@ -683,7 +723,6 @@ export function operations(model: CrudModel) {
         ...(yield* attempt(() => begin(operation, input, scope, outer))),
         db,
         ctx,
-        error,
         outer,
       };
       switch (operation) {
@@ -715,7 +754,6 @@ export function operations(model: CrudModel) {
     operation: BulkOperation,
     input: any,
     ctx: any,
-    error: any,
   ): Effect.Effect<any, unknown, any> =>
     Effect.gen(function* () {
       const single = bulkOperations[operation];
@@ -729,28 +767,13 @@ export function operations(model: CrudModel) {
         );
       const body = (tx: any, record?: EventRecorder) =>
         Effect.forEach(items, (item, index) =>
-          perform(single, item, ctx, error, { tx, record }).pipe(
+          perform(single, item, ctx, { tx, record }).pipe(
             // A core error thrown by a hook arrives as a defect; core prefixes it like a declared one.
             Effect.catchCause((cause) => {
               const failure = failureOfCause(cause);
-              return failure instanceof BrickError
-                ? Effect.fail(
-                    prefixedFailure(
-                      failure,
-                      new BrickError({
-                        code: failure.code,
-                        message: `Item ${index}: ${failure.message}`,
-                        status: failure.status,
-                        details: {
-                          index,
-                          code: failure.code,
-                          message: failure.message,
-                        },
-                        // Core passes the error it prefixes as the cause, so the log keeps the trail.
-                        cause: failure.cause ?? failure,
-                      }),
-                    ),
-                  )
+              return failure !== undefined &&
+                (failure instanceof BrickError || isDeclaredOrStandard(failure))
+                ? Effect.fail(prefixItem(failure, index))
                 : Effect.failCause(cause);
             }),
           ),

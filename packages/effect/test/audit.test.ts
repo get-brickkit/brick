@@ -113,7 +113,7 @@ function withRename(options: Parameters<typeof fixture>[0] = {}) {
           .set({ body: input.body })
           .where(eq(notes.id, input.id));
         return { id: input.id, body: input.body };
-      }),
+      }).pipe(Effect.orDie),
   });
   return { ...made, rename };
 }
@@ -349,7 +349,7 @@ describe("a plain action is recorded", () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       const failure = await run(made, Effect.flip(act.run()));
-      expect(failure).toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+      expect(failure).toMatchObject({ _tag: "InternalServerError" });
       expect(ran).toBe(false);
     } finally {
       log.mockRestore();
@@ -388,7 +388,7 @@ describe("setActionAudit", () => {
         Effect.gen(function* () {
           yield* ctx.db.update(notes).set({ status: "touched" });
           return "ok";
-        }),
+        }).pipe(Effect.orDie),
     });
   const count = async (made: ReturnType<typeof fixture>, as?: string) => {
     await run(
@@ -445,24 +445,26 @@ describe("recordAudit", () => {
       name: "refund",
       input: Schema.Struct({ id: Schema.Number }),
       execute: ({ input, ctx }) =>
-        ctx.db.transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx
-              .update(notes)
-              .set({ status: "refunded" })
-              .where(eq(notes.id, input.id));
-            yield* recordAudit(
-              ctx,
-              {
-                resource: "note",
-                recordId: input.id,
-                meta: { reason: "late" },
-              },
-              withTx ? { tx } : undefined,
-            );
-            return "ok";
-          }),
-        ),
+        ctx.db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx
+                .update(notes)
+                .set({ status: "refunded" })
+                .where(eq(notes.id, input.id));
+              yield* recordAudit(
+                ctx,
+                {
+                  resource: "note",
+                  recordId: input.id,
+                  meta: { reason: "late" },
+                },
+                withTx ? { tx } : undefined,
+              );
+              return "ok";
+            }),
+          )
+          .pipe(Effect.orDie),
     });
 
   it("with tx is the call's record, and the automatic row is not written", async () => {
@@ -522,7 +524,7 @@ describe("recordAudit", () => {
       name: "read",
       method: "GET",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { recordId: 1 }).pipe(Effect.as("x")),
+        recordAudit(ctx, { recordId: 1 }).pipe(Effect.as("x"), Effect.orDie),
     });
     const named = made.service.action({
       name: "named",
@@ -530,13 +532,14 @@ describe("recordAudit", () => {
       execute: ({ ctx }) =>
         recordAudit(ctx, { action: "export", recordId: 1 }).pipe(
           Effect.as("x"),
+          Effect.orDie,
         ),
     });
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(
         await run(made, Effect.flip(read.run(undefined, as("u1")))),
-      ).toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+      ).toMatchObject({ _tag: "InternalServerError" });
       await run(made, named.run(undefined, as("u1")));
     } finally {
       log.mockRestore();
@@ -547,12 +550,12 @@ describe("recordAudit", () => {
     const act = plain.service.action({
       name: "act",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { action: "x" }).pipe(Effect.as(1)),
+        recordAudit(ctx, { action: "x" }).pipe(Effect.as(1), Effect.orDie),
     });
     const log2 = spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(await run(plain, Effect.flip(act.run()))).toMatchObject({
-        code: "INTERNAL_SERVER_ERROR",
+        _tag: "InternalServerError",
       });
     } finally {
       log2.mockRestore();
@@ -565,12 +568,15 @@ describe("recordAudit", () => {
       name: "inner",
       method: "GET",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { recordId: 1 }).pipe(Effect.as("x")),
+        recordAudit(ctx, { recordId: 1 }).pipe(Effect.as("x"), Effect.orDie),
     });
     const outer = made.service.action({
       name: "outer",
       execute: ({ ctx }) =>
-        Effect.flip(inner.run(undefined, ctx)).pipe(Effect.as("ok")),
+        Effect.flip(inner.run(undefined, ctx)).pipe(
+          Effect.as("ok"),
+          Effect.orDie,
+        ),
     });
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -827,7 +833,7 @@ describe("crud writes record their row in their own transaction", () => {
     const made = withCrud();
     await expect(
       run(made, made.api.update.run({ id: 99, data: { body: "x" } }, as("u1"))),
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    ).rejects.toMatchObject({ _tag: "NotFound" });
     await expect(
       run(
         made,
@@ -841,7 +847,7 @@ describe("crud writes record their row in their own transaction", () => {
           as("u1"),
         ),
       ),
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    ).rejects.toMatchObject({ _tag: "NotFound" });
     expect(made.rows()).toEqual([]);
     expect(
       made.sqlite.query("select body from notes where id = 1").get(),
@@ -878,7 +884,7 @@ describe("the committed-row check", () => {
                 : Reflect.get(target, key),
           });
           return "ok";
-        }),
+        }).pipe(Effect.orDie),
     });
     const { lines, layer } = spyLogs();
     await run(made, act.run(undefined, as("u1")).pipe(Effect.provide(layer)));

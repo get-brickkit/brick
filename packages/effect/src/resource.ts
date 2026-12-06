@@ -1,3 +1,4 @@
+import type { ErrorCheck, ErrorClasses, StandardError } from "./errors";
 import {
   and,
   eq,
@@ -8,12 +9,9 @@ import {
 } from "drizzle-orm";
 import { Effect, Option, Schema } from "effect";
 import {
-  errorHelpers,
   type Action,
   type AnyAction,
   type AnySchema,
-  type ErrorDefinitions,
-  type ErrorHelpers,
   type HttpMethod,
 } from "./action";
 import { actionMeta } from "./action-meta";
@@ -35,7 +33,7 @@ import { crudEventSource } from "./events/catalog";
 import { Events } from "./events/hub";
 import { runInTransaction } from "./events/transaction";
 import { columnValue, idSchema as columnIdSchema } from "./crud/codec";
-import { BrickError, DuplicateNameError, asFailure } from "./errors";
+import { DuplicateNameError, NotFound } from "./errors";
 import { installPlugin, segmentClaimant } from "./plugin";
 import type { ResourcePlugin, ResourcePluginAPI } from "./plugin-types";
 import type { RateLimits } from "./rate-limit";
@@ -121,7 +119,7 @@ type ActionInputSchema<
 export interface ResourceActionConfig<
   TIn extends AnySchema | undefined,
   TOut extends AnySchema | undefined,
-  TErrors extends ErrorDefinitions,
+  TErrors extends ErrorClasses,
   TCtx,
   TRow,
   TRecord extends boolean,
@@ -169,15 +167,14 @@ export interface ResourceActionConfig<
   readonly authorize?: (params: {
     input: ResourceActionInput<TIn, TRecord>;
     ctx: TCtx;
-    error: ErrorHelpers<TErrors>;
   }) => Handled<boolean, any, RA, GA>;
   readonly execute: (params: {
     input: ResourceActionInput<TIn, TRecord>;
     ctx: TCtx;
-    error: ErrorHelpers<TErrors>;
     /** The loaded row of a record action; `undefined` otherwise. */
     row: TRecord extends true ? TRow : undefined;
-  }) => Handled<ResultOf<TOut, A>, E, R, G>;
+  }) => Handled<ResultOf<TOut, A>, E, R, G> &
+    ErrorCheck<E | Effect.Error<G>, TErrors>;
 }
 
 type ChildNames<TOptions> = TOptions extends {
@@ -230,22 +227,16 @@ export interface CommandDecision<
   emit?: { [K in keyof TEvents]?: PayloadOf<TEvents[K]> };
 }
 
-/**
- * The `error` helpers `decide` receives. Unlike an action's, they return the
- * rejection instead of failing with it, so `decide` stays a pure function.
- */
-export type CommandErrors<TErrors extends ErrorDefinitions> = {
-  [K in keyof ErrorHelpers<TErrors>]: (
-    message?: string,
-    details?: unknown,
-  ) => BrickError;
-};
+/** What `decide` returns to reject the command: a declared error or a standard one. Nothing is written. */
+export type CommandRejection<TErrors extends ErrorClasses> =
+  | InstanceType<TErrors[number]>
+  | StandardError;
 
 /** `resource.command(name, config)`. */
 export interface CommandConfig<
   TIn extends AnySchema | undefined,
   TOut extends AnySchema | undefined,
-  TErrors extends ErrorDefinitions,
+  TErrors extends ErrorClasses,
   TCtx,
   TRow,
   TChildren,
@@ -284,24 +275,22 @@ export interface CommandConfig<
   readonly authorize?: (params: {
     input: ResourceActionInput<TIn, true>;
     ctx: TCtx;
-    error: ErrorHelpers<TErrors>;
   }) => Handled<boolean, any, RA, GA>;
   /**
-   * The rules: a pure function of the loaded row and the input. Return
-   * `error.CODE()` to reject (nothing is written), or the changes to make.
+   * The rules: a pure function of the loaded row and the input. Return an
+   * error (`new OutOfStock()`) to reject (nothing is written), or the changes to make.
    */
   readonly decide: (
     row: TRow,
     input: ResourceActionInput<TIn, true>,
-    helpers: { error: CommandErrors<TErrors> },
-  ) => CommandDecision<TRow, TChildren, TEvents> | BrickError;
+  ) => CommandDecision<TRow, TChildren, TEvents> | CommandRejection<TErrors>;
 }
 
 /** A command: an action with its `decide`, callable without a database. */
 export type Command<
   TIn extends AnySchema | undefined,
   TOut extends AnySchema | undefined,
-  TErrors extends ErrorDefinitions,
+  TErrors extends ErrorClasses,
   A,
   R,
   TRow,
@@ -315,13 +304,12 @@ export type Command<
   R
 > & {
   /**
-   * Run the rules alone, with the standard and declared error helpers: for
-   * unit tests that need no database.
+   * Run the rules alone: for unit tests that need no database.
    */
   decide(
     row: TRow,
     input: ResourceActionInput<TIn, true>,
-  ): CommandDecision<TRow, TChildren, TEvents> | BrickError;
+  ): CommandDecision<TRow, TChildren, TEvents> | CommandRejection<TErrors>;
 };
 
 /**
@@ -353,7 +341,7 @@ export interface Resource<
   action<
     TIn extends AnySchema | undefined = undefined,
     TOut extends AnySchema | undefined = undefined,
-    const TErrors extends ErrorDefinitions = {},
+    const TErrors extends ErrorClasses = readonly [],
     const TRecord extends boolean = false,
     A = never,
     E = never,
@@ -392,7 +380,7 @@ export interface Resource<
    */
   command<
     TIn extends AnySchema | undefined = undefined,
-    const TErrors extends ErrorDefinitions = {},
+    const TErrors extends ErrorClasses = readonly [],
     const TLoad extends readonly ChildNames<TOptions>[] = [],
     TOut extends AnySchema | undefined = undefined,
     RA = never,
@@ -534,28 +522,12 @@ function childInfo(
   return { table: child.table, parent: child.parent, parentField, id, idField };
 }
 
-/** The `error` helpers of `decide`: they return the rejection, not fail with it. */
-function commandErrors(errors?: ErrorDefinitions) {
-  const failing = errorHelpers(errors) as Record<
-    string,
-    (message?: string, details?: unknown) => Effect.Effect<never, BrickError>
-  >;
-  return Object.fromEntries(
-    Object.entries(failing).map(([code, helper]) => [
-      code,
-      (message?: string, details?: unknown) =>
-        Effect.runSync(Effect.flip(helper(message, details))),
-    ]),
-  );
-}
-
-const notFound = (resource: AnyResource, id: unknown, error: any) =>
-  error.NOT_FOUND(`${resource.name} '${String(id)}' not found`);
+const notFound = (resource: AnyResource, id: unknown) =>
+  new NotFound({ message: `${resource.name} '${String(id)}' not found` });
 
 type CommandRun = (args: {
   input: any;
   ctx: any;
-  error: any;
   /** The command's `access`, with a generator `scope` already run as an Effect. */
   access: ResourceActionAccess | undefined;
 }) => Effect.Effect<unknown, unknown, any>;
@@ -625,16 +597,16 @@ function defineResourceAction(
     name,
     input,
     audit,
-    execute: ({ input, ctx, error }: any) =>
+    execute: ({ input, ctx }: any) =>
       command
-        ? command({ input, ctx, error, access })
+        ? command({ input, ctx, access })
         : Effect.gen(function* () {
             const row = record
               ? yield* loadRecord(resource, { id: input.id, ctx, access })
               : undefined;
             if (record && row === undefined)
-              return yield* notFound(resource, input.id, error);
-            return yield* execute!({ input, ctx, error, row });
+              return yield* notFound(resource, input.id);
+            return yield* execute!({ input, ctx, row });
           }),
   } as any) as AnyAction;
   actionMeta(action).resourceAction = {
@@ -671,11 +643,9 @@ function defineCommand(
       throw new Error(
         `${where} loads the child '${child}', which is also a column of '${resource.name}', so the rows would replace its value`,
       );
-  const rejections = commandErrors(config.errors);
-  const decide = (row: any, input: any) =>
-    config.decide(row, input, { error: rejections });
+  const decide = (row: any, input: any) => config.decide(row, input);
 
-  const run: CommandRun = ({ input, ctx, error: helpers, access }) =>
+  const run: CommandRun = ({ input, ctx, access }) =>
     Effect.gen(function* () {
       const db = ctx.db;
       if (!db)
@@ -698,8 +668,7 @@ function defineCommand(
             db: tx,
             access,
           });
-          if (row === undefined)
-            return yield* notFound(resource, input.id, helpers);
+          if (row === undefined) return yield* notFound(resource, input.id);
           const id = row[resource.idField];
           for (const child of loaded)
             row[child.name] = yield* tx
@@ -708,9 +677,7 @@ function defineCommand(
               .where(eq(child.parent, id));
 
           const decision = decide(row, input);
-          const rejected = asFailure(decision);
-          if (rejected instanceof BrickError)
-            return yield* Effect.fail(rejected);
+          if (decision instanceof Error) return yield* Effect.fail(decision);
           const { set, children, emit } = (decision ?? {}) as {
             set?: Record<string, unknown>;
             children?: Record<

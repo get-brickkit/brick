@@ -90,8 +90,6 @@ export default defineConfig({
 | Rule                   | Enforces                                                                                                  | Preset      | Kind |
 | :--------------------- | :-------------------------------------------------------------------------------------------------------- | :---------- | :--- |
 | `action-schemas`       | Every action, command and tool declares `input` and `output`.                                             | recommended | file |
-| `declared-errors`      | Every `error.X()` names an entry in that action's `errors` or a built-in error.                           | recommended | file |
-| `return-error`         | Error helpers are returned (`return error.NOT_FOUND()`). Fix: adds `return`.                              | recommended | file |
 | `path-params-in-input` | Each `:param` in `path` is a field of `input`.                                                            | recommended | file |
 | `get-is-read-only`     | GET actions don't insert, update, delete or emit.                                                         | recommended | file |
 | `declared-events`      | Emitted event names exist in the service's event catalog.                                                 | recommended | app  |

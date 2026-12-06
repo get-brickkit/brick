@@ -1,3 +1,4 @@
+import type { ErrorClasses } from "./errors";
 import { Effect } from "effect";
 import { handler, type Handled, type Yielded } from "./handler";
 import {
@@ -7,7 +8,6 @@ import {
   type AnyAction,
   type AnySchema,
   type AuthorizedActionConfig,
-  type ErrorDefinitions,
 } from "./action";
 import { baseContext, type BaseContext, type CallContext } from "./context";
 import type { DatabaseHandle, DatabaseService } from "./db";
@@ -151,7 +151,7 @@ export interface Service<
   action<
     TInput extends AnySchema | undefined = undefined,
     TOutput extends AnySchema | undefined = undefined,
-    const TErrors extends ErrorDefinitions = {},
+    const TErrors extends ErrorClasses = readonly [],
     A = never,
     E = never,
     R = never,
@@ -182,7 +182,7 @@ export interface Service<
   action<
     TInput extends AnySchema | undefined = undefined,
     TOutput extends AnySchema | undefined = undefined,
-    const TErrors extends ErrorDefinitions = {},
+    const TErrors extends ErrorClasses = readonly [],
     A = never,
     E = never,
     R = never,
@@ -209,7 +209,7 @@ export interface Service<
    */
   webhook<
     TInput extends AnySchema,
-    const TErrors extends ErrorDefinitions = {},
+    const TErrors extends ErrorClasses = readonly [],
     A = never,
     E = never,
     R = never,
@@ -233,7 +233,7 @@ export interface Service<
   socket<
     const I extends SocketSchemas,
     const O extends SocketSchemas,
-    const TErrors extends ErrorDefinitions = {},
+    const TErrors extends ErrorClasses = readonly [],
   >(
     config: SocketConfig<I, O, TCtx, TErrors>,
   ): BrickSocketHandle<SocketPayloads<O>>;
@@ -266,7 +266,7 @@ export interface Service<
   tool<
     TInput extends AnySchema | undefined = undefined,
     TOutput extends AnySchema | undefined = undefined,
-    const TErrors extends ErrorDefinitions = {},
+    const TErrors extends ErrorClasses = readonly [],
     A = never,
     E = never,
     R = never,
@@ -297,7 +297,7 @@ export interface Service<
   tool<
     TInput extends AnySchema | undefined = undefined,
     TOutput extends AnySchema | undefined = undefined,
-    const TErrors extends ErrorDefinitions = {},
+    const TErrors extends ErrorClasses = readonly [],
     A = never,
     E = never,
     R = never,

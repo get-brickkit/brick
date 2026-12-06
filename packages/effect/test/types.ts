@@ -1,6 +1,6 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { Effect, Schema } from "effect";
-import { defineDatabase, defineService } from "../src";
+import { NotFound, defineDatabase, defineService } from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -13,24 +13,42 @@ const service = defineService("typed", {
   identity: ({ origin }) => Effect.succeed(origin ? { id: "u" } : null),
 });
 
+class Taken extends Schema.TaggedError<Taken>()(
+  "Taken",
+  { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+  { httpApiStatus: 409 },
+) {}
+class Missing extends Schema.TaggedError<Missing>()(
+  "Missing",
+  { message: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
 const action = service.action({
   name: "create",
   input: Schema.Struct({ title: Schema.String, amount: Schema.Number }),
   output: Schema.Struct({ id: Schema.String }),
-  errors: { TAKEN: { message: "Taken", status: 409 } },
+  errors: [Taken],
   authorize: ({ ctx }) => Effect.succeed(ctx.user !== null),
-  execute: ({ input, ctx, error }) => {
+  execute: ({ input, ctx }) => {
     assert<
       Equal<typeof input, { readonly title: string; readonly amount: number }>
     >();
     assert<Equal<typeof ctx.user, { id: string }>>();
     assert<Equal<typeof ctx.origin, string>>();
-    void error.TAKEN("x", { any: 1 });
-    void error.NOT_FOUND();
-    // @ts-expect-error only the standard and declared codes exist
-    void error.MISSING();
-    return Effect.succeed({ id: input.title });
+    return Effect.gen(function* () {
+      if (input.amount < 0)
+        return yield* new Taken({ message: "x", details: { any: 1 } });
+      if (input.amount === 0) return yield* new NotFound();
+      return { id: input.title };
+    });
   },
+});
+
+service.action({
+  name: "undeclared",
+  // @ts-expect-error only the standard and declared errors may fail an action
+  execute: () => Effect.fail(new Missing({ message: "x" })),
 });
 
 // run takes the schema's type and returns the output's.

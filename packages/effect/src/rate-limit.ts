@@ -2,7 +2,7 @@ import { isIPv4, isIPv6 } from "node:net";
 import { Effect } from "effect";
 import type { Stage } from "./action";
 import { actorOf } from "./actor";
-import { BrickError } from "./errors";
+import { RateLimited } from "./errors";
 import {
   requireStorage,
   storageKey,
@@ -358,10 +358,8 @@ export function rateLimitStage(
               1,
               Math.ceil(expiresInMs / 1000),
             );
-            return yield* new BrickError({
-              code: "RATE_LIMITED",
+            return yield* new RateLimited({
               message: `Too many calls to '${config.name}'; retry in ${retryAfterSeconds} s`,
-              status: 429,
               details: { retryAfterSeconds },
             });
           }

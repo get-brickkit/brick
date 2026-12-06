@@ -1,3 +1,4 @@
+import type { ErrorClasses } from "./errors";
 import { Effect } from "effect";
 import {
   RESET_STAGES,
@@ -11,7 +12,6 @@ import {
   type AnyActionConfig,
   type AnySchema,
   type AuthorizedActionConfig,
-  type ErrorDefinitions,
 } from "./action";
 import { baseContext } from "./context";
 import type { Yielded } from "./handler";
@@ -95,7 +95,7 @@ export function bindAction(
 export function defineAction<
   TInput extends AnySchema | undefined = undefined,
   TOutput extends AnySchema | undefined = undefined,
-  const TErrors extends ErrorDefinitions = {},
+  const TErrors extends ErrorClasses = readonly [],
   TCtx = ActionContext,
   A = never,
   E = never,
@@ -121,7 +121,7 @@ export function defineAction<
 export function defineAction<
   TInput extends AnySchema | undefined = undefined,
   TOutput extends AnySchema | undefined = undefined,
-  const TErrors extends ErrorDefinitions = {},
+  const TErrors extends ErrorClasses = readonly [],
   TCtx = ActionContext,
   A = never,
   E = never,

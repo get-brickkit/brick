@@ -27,6 +27,12 @@ import {
   stepAnswer,
 } from "./resource-parity-shared";
 
+class NotPaid extends Schema.TaggedError<NotPaid>()(
+  "NotPaid",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
 // The same resource as classic core answered it: CRUD, a record action and a command.
 const DDL = [
   "create table orders (id integer primary key autoincrement, owner text not null, status text not null)",
@@ -79,11 +85,11 @@ function effectApp() {
       Effect.succeed({ id: row.id, status: row.status }),
   });
   order.command("ship", {
-    errors: { NOT_PAID: { status: 409, message: "Only paid orders can ship" } },
+    errors: [NotPaid],
     access: scope,
-    decide: (row: any, _input: unknown, { error }: any) =>
+    decide: (row: any, _input: unknown) =>
       row.status !== "paid"
-        ? error.NOT_PAID()
+        ? new NotPaid({ message: "Only paid orders can ship" })
         : { set: { status: "shipped" }, emit: { shipped: { id: row.id } } },
   });
   const app = track(

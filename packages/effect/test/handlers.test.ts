@@ -9,6 +9,7 @@ import {
   defineTool,
   hmacSignature,
   memory,
+  NotFound,
   spanStore,
   type AnyService,
 } from "../src";
@@ -68,9 +69,10 @@ describe("actions", () => {
         yield* Effect.void;
         return ctx.user !== null;
       },
-      execute: function* ({ input, ctx, error }) {
+      execute: function* ({ input, ctx }) {
         const outbox = yield* Mailer;
-        if (input.name === "nobody") return yield* error.NOT_FOUND("no one");
+        if (input.name === "nobody")
+          return yield* new NotFound({ message: "no one" });
         outbox.sent.push(`${ctx.origin}:${input.name}`);
         return { greeting: `hello ${input.name} from ${ctx.user.name}` };
       },
@@ -80,10 +82,11 @@ describe("actions", () => {
       input: Schema.Struct({ name: Schema.String }),
       output: Greeting,
       authorize: ({ ctx }) => Effect.succeed(ctx.user !== null),
-      execute: ({ input, ctx, error }) =>
+      execute: ({ input, ctx }) =>
         Effect.gen(function* () {
           const outbox = yield* Mailer;
-          if (input.name === "nobody") return yield* error.NOT_FOUND("no one");
+          if (input.name === "nobody")
+            return yield* new NotFound({ message: "no one" });
           outbox.sent.push(`${ctx.origin}:${input.name}`);
           return { greeting: `hello ${input.name} from ${ctx.user.name}` };
         }),
