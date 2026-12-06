@@ -1,6 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
 import { format } from "node:util";
-import { ActionExecutionError } from "@brickkit/core";
+import { ActionExecutionError } from "./classic-errors";
 import { Effect, Schema } from "effect";
 import {
   brick,

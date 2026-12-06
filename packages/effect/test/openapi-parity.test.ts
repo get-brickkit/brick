@@ -1,61 +1,17 @@
 import { expect, test } from "bun:test";
-import {
-  defineDatabase as coreDatabase,
-  defineService as coreService,
-  generateOpenApiSpec as coreOpenApi,
-  integer as coreInteger,
-  resetGlobalRegistry,
-  sqliteTable as coreSqliteTable,
-  text as coreText,
-} from "@brickkit/core";
-import { crud as coreCrud } from "@brickkit/crud";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import { crud, defineService, generateOpenApiSpec } from "../src";
+import { classic } from "./classic";
 import { sqliteFixture } from "./crud-helpers";
+import { grouping } from "./openapi-grouping";
 
 const articles = sqliteTable("articles", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull(),
 });
 
-/** What of a document groups its routes: the tags, and each operation's tags and resource. */
-const grouping = (document: any) => ({
-  tags: document.tags.map((tag: any) => [tag.name, tag.description]),
-  operations: Object.fromEntries(
-    Object.entries(document.paths).flatMap(([path, methods]: [string, any]) =>
-      Object.entries(methods).map(([method, operation]: [string, any]) => [
-        `${method} ${path}`,
-        { tags: operation.tags, resource: operation["x-brick-resource"] },
-      ]),
-    ),
-  ),
-});
-
-test("OpenAPI groups a resource's routes under `service · resource` and marks them, as core does", () => {
-  resetGlobalRegistry();
-  const table = coreSqliteTable("articles", {
-    id: coreInteger("id").primaryKey({ autoIncrement: true }),
-    name: coreText("name").notNull(),
-  });
-  const classic = coreService("shop", {
-    database: coreDatabase({ tables: [table] }),
-  });
-  const article = classic.resource({ name: "article", table, id: table.id });
-  article.use(
-    coreCrud({ access: "public", fields: { id: { read: true } } } as any),
-  );
-  article.action({
-    name: "archive",
-    record: true,
-    access: "public",
-    execute: () => null,
-  } as any);
-  classic.action({ name: "ping", method: "GET", execute: () => "pong" });
-  // Another service, to see each group stay after its own service's tag.
-  const classicOther = coreService("other");
-  classicOther.action({ name: "ping", execute: () => "pong" });
-
+test("OpenAPI groups a resource's routes under `service · resource` and marks them, as core does", async () => {
   const f = sqliteFixture({ articles }, [
     "create table articles (id integer primary key autoincrement, name text not null)",
   ]);
@@ -90,7 +46,9 @@ test("OpenAPI groups a resource's routes under `service · resource` and marks t
       ).replaceAll(f.service.name, "shop"),
     ),
   );
-  const theirs = grouping(coreOpenApi({ services: [classic, classicOther] }));
+  const theirs: ReturnType<typeof grouping> = await classic(
+    "openapi-parity/grouping",
+  );
   expect(ours.tags.map(([name]: string[]) => name)).toEqual([
     "shop",
     "shop · article",

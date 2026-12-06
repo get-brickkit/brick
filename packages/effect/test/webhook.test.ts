@@ -7,7 +7,7 @@ import {
   spyOn,
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { ActionExecutionError } from "@brickkit/core";
+import { ActionExecutionError } from "./classic-errors";
 import { Effect, Redacted, Schema } from "effect";
 import {
   Sensitive,
