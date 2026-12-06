@@ -8,7 +8,9 @@ import {
   defineService,
   syncSchema,
   type BrickApp,
+  toWireError,
 } from "../src";
+import { asFailure } from "../src/errors";
 
 /**
  * The URL of the Postgres a suite needs, or `undefined` to skip it. A skip is
@@ -105,7 +107,12 @@ export function postgresFixture<const TTables extends Record<string, unknown>>(
     runtime,
     run,
     fails: (effect: Effect.Effect<any, any, any>): Promise<any> =>
-      run(Effect.flip(effect)),
+      run(Effect.flip(effect)).then((failure) => {
+        const known = asFailure(failure);
+        return known
+          ? { ...toWireError(known), _tag: (known as { _tag: string })._tag }
+          : failure;
+      }),
     db: (use: (db: any) => Effect.Effect<any, any, any>): Promise<any> =>
       run(Effect.flatMap(database.Database, use)),
     app(): BrickApp {
