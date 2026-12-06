@@ -11,7 +11,6 @@
     "**/routeTree.gen.ts",
     "**/.output/**",
     "**/.tanstack/**",
-    "**/dashboard-dist/**",
-    "**/inspector-dist/**"
+    "**/dashboard-dist/**"
   ]
 }

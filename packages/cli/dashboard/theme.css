@@ -1,6 +1,5 @@
 /*
- * The dashboard's colors, type and radii. The workflow inspector, which the
- * dashboard shows in a frame, imports this file too, so the two look the same.
+ * The dashboard's colors, type and radii.
  * Fonts are not here: each stylesheet loads them from where it is served.
  */
 

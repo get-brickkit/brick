@@ -19,6 +19,9 @@ export const AppRoute = Route.union({
   Docs: Route.make("/docs"),
   DocsPath: Route.make("/docs/*"),
   Workflows: Route.make("/workflows"),
+  Workflow: Route.make("/workflows/:runId", {
+    params: { runId: Schema.String },
+  }),
   Schedules: Route.make("/schedules"),
   Errors: Route.make("/errors"),
   Reloads: Route.make("/reloads"),
@@ -57,6 +60,7 @@ const VIEW_OF: Record<AppRoute["_tag"], View> = {
   Docs: "docs",
   DocsPath: "docs",
   Workflows: "workflows",
+  Workflow: "workflows",
   Schedules: "schedules",
   Errors: "errors",
   Reloads: "reloads",

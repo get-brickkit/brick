@@ -111,7 +111,7 @@ import {
 import type { EventsOptions } from "./events/types";
 import { mountSockets, type SocketsOptions } from "./socket-server";
 import { mountRawSockets, type RawSocketStats } from "./raw-socket";
-import { workflowWorld, type WorkflowWorld } from "./workflow-world";
+import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
 import { WorkflowState } from "./workflows";
 import { socketPath } from "./socket";
 
@@ -314,11 +314,11 @@ export interface BrickApp {
   /** What the CLI generates the client contract from: each route and socket with the JSON Schemas of what travels. */
   clientContract(): ClientContractSource;
   /**
-   * The runs of the app's `workflowEngine`, as the part of a Workflow SDK world
-   * the dashboard's Workflows view reads. `undefined` when the app's layer has
-   * no engine. It builds the app's layer if nothing has yet.
+   * The runs of the app's `workflowEngine`, which the dashboard's Workflows
+   * view reads. `undefined` when the app's layer has no engine. It builds the
+   * app's layer if nothing has yet.
    */
-  workflowWorld(): Promise<WorkflowWorld | undefined>;
+  workflowRuns(): Promise<WorkflowRuns | undefined>;
   readonly definition: {
     readonly services: readonly AnyService[];
     readonly prefix: string;
@@ -1323,12 +1323,12 @@ export function brick(options: BrickOptions = {}): BrickApp {
     openApiDocument,
     architecture: () => JSON.parse(architectureJson()) as ArchitectureSchema,
     clientContract: () => describeClientContract(services, routes, prefix),
-    workflowWorld: async () => {
+    workflowRuns: async () => {
       const state = Option.getOrUndefined(
         await runtime.runPromise(Effect.serviceOption(WorkflowState)),
       );
       return (
-        state && workflowWorld(state, (effect) => runtime.runPromise(effect))
+        state && workflowRuns(state, (effect) => runtime.runPromise(effect))
       );
     },
     referenceDocuments: async () => {

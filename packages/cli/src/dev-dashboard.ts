@@ -84,12 +84,6 @@ const NOT_RETURNED = new Set([
 const PRODUCTION_POLICY =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
-// 'wasm-unsafe-eval': the inspector decodes zstd-compressed payloads with WebAssembly.
-const INSPECTOR_POLICY = `${PRODUCTION_POLICY.replace(
-  "script-src 'self' 'unsafe-inline'",
-  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
-)}; frame-ancestors 'self'`;
-
 const PRODUCTION_HEADERS = {
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
@@ -329,14 +323,7 @@ export function startDevDashboard(
     openapi: (_request, response) =>
       json(response, options.store.apiDocuments()),
     proxy,
-    workflows(request, response, url, identity) {
-      // Only the dashboard may frame it: framed by another site, a click could
-      // land on Cancel or Replay. The rest of the dashboard may be embedded.
-      frameOnlyHere(response);
-      if (production)
-        response.setHeader("content-security-policy", INSPECTOR_POLICY);
-      return inspector(request, response, url, identity);
-    },
+    workflows: inspector,
     schedules: inspector,
     mcp: mcpRoute,
     ingest,
@@ -510,11 +497,10 @@ export function startDevDashboard(
   }
 
   /**
-   * Pass a request to the workflow inspector, which the app serves on a port of
-   * its own, and stream its answer back (it follows a run's output as it
-   * grows). Anyone who can open the dashboard may look, but a change must come
-   * from the dashboard's own page: the inspector can cancel runs and resume
-   * hooks, and a page on another site could otherwise post to it.
+   * Pass a request to the inspector, which the app serves on a port of its own:
+   * the workflow runs and the schedules. Anyone who can open the dashboard may
+   * look, but a change must come from the dashboard's own page: a schedule can
+   * be run from it, and a page on another site could otherwise post to it.
    */
   async function inspector(
     request: IncomingMessage,
@@ -527,7 +513,7 @@ export function startDevDashboard(
       send(
         response,
         503,
-        "The workflow inspector and schedules are not being served. The app may be restarting, or it may have neither workflows nor schedules.",
+        "The workflow runs and schedules are not being served. The app may be restarting, or it may have neither a workflow engine nor schedules.",
         { "content-type": "text/plain; charset=utf-8" },
       );
       return;
@@ -545,7 +531,7 @@ export function startDevDashboard(
         if (!mayChange(identity)) headers.set(INSPECTOR_READ_ONLY_HEADER, "1");
         else headers.delete(INSPECTOR_READ_ONLY_HEADER);
       },
-      "Could not reach the workflow inspector.",
+      "Could not reach the workflow runs and schedules.",
     );
   }
 

@@ -201,7 +201,6 @@ const ShellModel = Schema.Struct({
   apisOpened: Schema.Boolean,
   /** The operation the address last named: the APIs link and other views name none, and the one that was open stays. */
   apisPath: Schema.Array(Schema.String),
-  workflowsOpened: Schema.Boolean,
 });
 
 const initialTheme = (): Theme => {
@@ -230,7 +229,6 @@ const ShellDef = Html.component({
     seenFailure: 0,
     apisOpened: viewOf($.props.route) === "apis",
     apisPath: viewOf($.props.route) === "apis" ? pathOf($.props.route) : [],
-    workflowsOpened: viewOf($.props.route) === "workflows",
   }),
   update: ($, message) => {
     const toggledSidebar = () =>
@@ -254,7 +252,6 @@ const ShellDef = Html.component({
             viewOf(route) === "apis" && pathOf(route).length > 0
               ? pathOf(route)
               : kept,
-          workflowsOpened: (opened) => opened || viewOf(route) === "workflows",
           // Failures that arrived while the Errors view was open were seen there.
           seenFailure: (seen) =>
             viewOf(route) === "errors" || viewOf($.model.route) === "errors"
@@ -346,7 +343,7 @@ const ShellDef = Html.component({
     const current = nav.find((item) => item.key === routeKey(context.route));
     const newest = state.failures[0]?.id ?? 0;
     const hasNewErrors = view !== "errors" && newest > model.seenFailure;
-    // Shown for any app that runs workflows, so the view can say how to turn the inspector on.
+    // Shown for any app that runs workflows, so the view can say which apps it shows runs for.
     const hasWorkflows =
       state.inspector ||
       (state.architecture?.schema.events?.listeners.some(
@@ -567,11 +564,7 @@ const ShellDef = Html.component({
       route._tag === "Extension" || route._tag === "ExtensionPath"
         ? current?.page
         : undefined;
-    const fills =
-      view === "apis" ||
-      view === "docs" ||
-      view === "workflows" ||
-      extensionPage?.url;
+    const fills = view === "apis" || view === "docs" || extensionPage?.url;
     const traceId = route._tag === "Request" ? route.params.traceId : undefined;
     const main = h.main
       .class("flex flex-col gap-4", fills ? "p-0" : "p-6 max-sm:p-4")
@@ -616,10 +609,15 @@ const ShellDef = Html.component({
               props: { path: model.apisPath, hidden: view !== "apis" },
             })
           : null,
-        model.workflowsOpened && shown("workflows")
+        view === "workflows" && shown("workflows")
           ? WorkflowsView(h, {
               key: "workflows",
-              props: { hidden: view !== "workflows" },
+              props: {
+                served: state.inspectorSeen,
+                ...(route._tag === "Workflow"
+                  ? { runId: route.params.runId }
+                  : {}),
+              },
             })
           : null,
         view === "schedules" && shown("schedules")

@@ -8,7 +8,7 @@ import {
 export interface DashboardState extends DashboardSnapshot {
   connected: boolean;
   loaded: boolean;
-  /** Whether the workflow inspector has run since the page loaded; it stops while the app restarts. */
+  /** Whether the app has served its workflow runs since the page loaded; it stops while the app restarts. */
   inspectorSeen: boolean;
 }
 

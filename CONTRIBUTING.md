@@ -19,7 +19,6 @@ bun install
 - `packages/crud/` is the opt-in CRUD plugin.
 - `packages/effect/` is `@brickkit/effect`, Brick rebuilt on Effect alone. A feature change goes to both it and core: see `CLAUDE.md`.
 - `packages/redis-world/` and `packages/bullmq-world/` are the Workflow SDK worlds that run workflow listeners. Their tests need Redis: `bun run test:worlds`.
-- `packages/workflow-inspector/` is the Workflow SDK's observability UI for the dev dashboard, a modified copy of `@workflow/web`. It is not published: `bun run --filter @brickkit/cli build` builds it and copies it into the CLI. See its README before changing upstream files.
 - `www/` is the docs site. Content lives in `www/content/docs`. The agent skill lives in `skills/brick/SKILL.md`.
 - `examples/events/` is the events and workflows example, with tests that run over both worlds.
 - `examples/pages/` is the full app: TanStack Start frontend with the Brick API mounted in process. It uses workspace packages, so no npm publish is needed to try a framework change.

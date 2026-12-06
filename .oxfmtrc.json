@@ -14,7 +14,6 @@
     "**/.tanstack/**",
     "bun.lock",
     "**/dashboard-dist/**",
-    "**/inspector-dist/**",
     "**/test/fixtures/wire/**"
   ]
 }

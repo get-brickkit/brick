@@ -16,7 +16,7 @@ export interface McpSources {
   /** Stored requests; absent when history is off. */
   history?: DevHistory;
   mode: "dev" | "production";
-  /** Whether this dashboard serves the workflow inspector and schedules: always in dev, in production with `dashboard.inspector`. */
+  /** Whether this dashboard serves the workflow runs and schedules: always in dev, in production with `dashboard.inspector`. */
   inspector: boolean;
   /** The app's developer documentation, when it has any, as of this call. */
   docs?: () => DevDocs | undefined;

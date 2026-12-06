@@ -36,7 +36,7 @@ export interface ProductionDashboardOptions {
  * dashboard, not the console.
  *
  * With `dashboard.inspector`, which defaults to whether this process
- * dispatches events, it also serves the workflow inspector and the schedules,
+ * dispatches events, it also serves the workflow runs and the schedules,
  * on a loopback port only the dashboard knows, for the Workflows and
  * Schedules views. An app with neither, or an inspector that cannot start,
  * costs those views and a warning, nothing else.
@@ -77,7 +77,7 @@ export const productionDashboard = (
           Effect.catchCause((cause) => {
             const error = Cause.squash(cause);
             warn(
-              `[Brick-TS] Could not start the workflow inspector, so the dashboard has no Schedules and Workflows views: ${error instanceof Error ? error.message : String(error)}`,
+              `[Brick-TS] Could not start the workflow runs and schedules, so the dashboard has no Schedules and Workflows views: ${error instanceof Error ? error.message : String(error)}`,
             );
             return Effect.succeed(undefined);
           }),

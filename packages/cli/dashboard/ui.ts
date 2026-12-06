@@ -46,7 +46,7 @@ export const Panel = <M>(h: Html.H<M>) =>
   );
 
 /** A panel's heading row: place it first among a panel's children. */
-export const PanelTitle = <M>(h: Html.H<M>, title: View.Input<M, unknown>) =>
+export const PanelTitle = <M>(h: Html.H<M>, title: View.Input<M>) =>
   h.div.class("border-b px-4 py-3 text-sm font-medium").children(title);
 
 export const Card = <M>(h: Html.H<M>) =>

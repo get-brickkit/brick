@@ -143,11 +143,12 @@ InlineTOC, Banner), and `components` names a module of your own Effect UI view f
 to add, which the dashboard bundles. Links between pages and local images work as
 they do on a docs site. See `packages/cli/dashboard/README.md`.
 
-For an app with workflow listeners, a Workflows tab shows the Workflow SDK's
-inspector, which comes with the CLI, for the world the app runs on. The app serves it on a
-loopback port of its own and the dashboard passes requests to it at `/workflows`.
-It can cancel runs, so only `brick dev` serves it, and only the dashboard's own
-page may change anything through it.
+For an `@brickkit/effect` app with a `workflowEngine`, a Workflows tab lists the
+engine's runs and opens each with its payload, result or error, activity attempts,
+deferreds and clocks. The app serves them as JSON on a loopback port of its own
+(`app.workflowRuns()`) and the dashboard passes requests to it at `/api/workflows`.
+It only reads. A classic `@brickkit/core` app has no Workflows tab: classic
+retires in 0.17.
 
 The Logs tab lists what actions, tools, and endpoints log with `ctx.logger`, and
 what they print with `console.log`, `info`, `warn`, `error`, and `debug`, newest
@@ -197,7 +198,7 @@ dashboard shows them under that trace id.
 for coding agents (Claude Code, Cursor, Codex) with read-only tools for every
 view: `summary`, `list_requests`, `get_trace`, `search_logs`, `list_errors`,
 `list_reloads` and `app_overview`; `list_schedules`, `list_runs` and `get_run`
-while the workflow inspector is served; and, under `brick dev` only,
+while the inspector is served; and, under `brick dev` only,
 `get_openapi`, `list_docs` and `read_doc`. A tool whose data is not there is left
 out of the list. It prints the address on start; connect with
 `claude mcp add --transport http brick http://127.0.0.1:9400/mcp`. They only
@@ -261,8 +262,7 @@ when `authorize` allows it.
 `GET /_health` on the dashboard's port needs no sign-in: 200 while the app answers
 its own `/_health`, 503 when it does not, for uptime monitors. Responses are
 `no-store`, with a strict Content-Security-Policy and `X-Frame-Options: DENY`
-(the Workflows page and an extension's `/app` pages may be framed by the
-dashboard itself);
+(an extension's `/app` pages may be framed by the dashboard itself);
 serve it over HTTPS. Failed sign-ins are not rate limited, so use long random
 tokens. The dashboard runs in the app's process: it survives errors in handlers,
 not the process dying. `brick dev` has its own dashboard and ignores the option.

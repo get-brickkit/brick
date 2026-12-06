@@ -14,7 +14,12 @@ import {
 } from "@brickkit/effect";
 import { Layer } from "effect";
 import { startInspector } from "../src/dev-inspector";
-import { INSPECTOR_TOKEN_HEADER } from "../src/dashboard-protocol";
+import {
+  INSPECTOR_TOKEN_HEADER,
+  workflowRunUrl,
+  workflowRunsUrl,
+} from "../src/dashboard-protocol";
+import { RunDetail, RunPage } from "../dashboard/workflows";
 import { Effect, Schema } from "effect";
 import { Check } from "@sinclair/typebox/value";
 import { Kind } from "@sinclair/typebox";
@@ -707,8 +712,8 @@ describe("schedules of an Effect app", () => {
   }, 60_000);
 });
 
-describe("the workflow inspector for an Effect app", () => {
-  it("shows the runs of its workflow engine, and changes none", async () => {
+describe("the workflow runs of an Effect app", () => {
+  it("shows the runs of its workflow engine, in the shape the dashboard decodes", async () => {
     const root = await project("effect-workflows");
     const Order = Workflow.make("Order", {
       payload: { id: Schema.String },
@@ -758,54 +763,47 @@ describe("the workflow inspector for an Effect app", () => {
       );
       expect(placed.status).toBe(200);
 
-      const base = `http://127.0.0.1:${inspector!.port}/workflows/api/rpc`;
-      const headers = {
-        [INSPECTOR_TOKEN_HEADER]: inspector!.token,
-        "content-type": "application/json",
-        accept: "application/json",
-      };
-      const rpc = async (method: string, params: object = {}, extra = {}) => {
-        const response = await fetch(base, {
-          method: "POST",
-          headers: { ...headers, ...extra },
-          body: JSON.stringify({ method, params }),
-        });
-        return {
-          status: response.status,
-          body: (await response.json()) as any,
-        };
-      };
-      const runs = await rpc("fetchRuns");
-      expect(runs.body.data.data).toMatchObject([
-        { workflowName: "workflow//effect//Order", status: "completed" },
-      ]);
-      const { runId } = runs.body.data.data[0];
-      const run = await rpc("fetchRun", { runId });
-      expect(run.body.data).toMatchObject({
+      const base = `http://127.0.0.1:${inspector!.port}`;
+      const headers = { [INSPECTOR_TOKEN_HEADER]: inspector!.token };
+      // What the dashboard's own Schemas make of the answers: the page reads these.
+      const page = Schema.decodeUnknownSync(RunPage)(
+        await (
+          await fetch(`${base}${workflowRunsUrl({})}`, { headers })
+        ).json(),
+      );
+      expect(page).toMatchObject({
+        runs: [{ workflow: "Order", status: "completed" }],
+        workflows: ["Order"],
+        cursor: null,
+      });
+      const run = Schema.decodeUnknownSync(RunDetail)(
+        await (
+          await fetch(`${base}${workflowRunUrl(page.runs[0]!.id)}`, { headers })
+        ).json(),
+      );
+      expect(run).toMatchObject({
         status: "completed",
-        input: { id: "o1" },
-        output: "reserved o1, charged",
+        payload: { id: "o1" },
+        result: "reserved o1, charged",
+        activities: [
+          {
+            name: "reserve",
+            attempt: 1,
+            status: "completed",
+            result: "reserved o1",
+          },
+        ],
+        deferreds: [],
+        clocks: [],
       });
-      const events = await rpc("fetchEvents", { runId, sortOrder: "asc" });
+      const failed = await fetch(
+        `${base}${workflowRunsUrl({ status: "failed" })}`,
+        { headers },
+      );
+      expect(((await failed.json()) as { runs: unknown[] }).runs).toEqual([]);
       expect(
-        events.body.data.data.map((event: any) => event.eventType),
-      ).toEqual([
-        "run_created",
-        "run_started",
-        "step_created",
-        "step_started",
-        "step_completed",
-        "run_completed",
-      ]);
-      const step = await rpc("fetchStep", { runId, stepId: "reserve:1" });
-      expect(step.body.data).toMatchObject({
-        stepName: "reserve",
-        output: "reserved o1",
-      });
-      // Read-only, with the reason named.
-      const cancel = await rpc("cancelRun", { runId });
-      expect(cancel.status).toBe(403);
-      expect(JSON.stringify(cancel.body)).toContain("not changed");
+        (await fetch(`${base}${workflowRunUrl("nope")}`, { headers })).status,
+      ).toBe(404);
     } finally {
       inspector?.stop();
       await app.stop();

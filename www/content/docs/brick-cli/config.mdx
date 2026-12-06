@@ -63,24 +63,24 @@ With this file, the scripts shrink to the command names:
 
 Paths are relative to the folder that holds `brick.config.ts`.
 
-| Key                    | Default           | Replaces                                               | Used by                                                                                                                          |
-| :--------------------- | :---------------- | :----------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
-| `entry`                | `src/app.ts`      | the `[entry]` argument                                 | dev, start, worker, build, gen, info, lint                                                                                       |
-| `services`             | `src/services`    | new                                                    | the [services manifest](/docs/project-structure#the-services-manifest), layout rules                                             |
-| `generated`            | `_brick`          | new                                                    | `services.gen.ts`, and the default `contract.ts` of `brick gen client`                                                           |
-| `client.output`        | none (no client)  | `dev --client`, `gen client --output`                  | dev, gen client                                                                                                                  |
-| `openapi.output`       | stdout            | `gen openapi --output`                                 | gen openapi                                                                                                                      |
-| `dev.port`             | `4000`            | `dev --port`                                           | dev                                                                                                                              |
-| `dev.frontend`         | none              | `dev --frontend` (requires `client.output`)            | dev                                                                                                                              |
-| `dev.dashboard`        | `{}` (on)         | `--dashboard-port`, `--history-days`, `--no-dashboard` | dev; `false` turns the dashboard off                                                                                             |
-| `build.outdir`         | `dist/brick`      | `build --outdir`                                       | build                                                                                                                            |
-| `build.aot`            | `true`            | `build --no-aot`                                       | build                                                                                                                            |
-| `build.requestLogging` | `true`            | `build --no-request-logging`                           | build; only `true` is accepted, set `requestLogging` in `brick()`                                                                |
-| `dashboard.extension`  | none              | new                                                    | dev, build: the dashboard extension entry                                                                                        |
-| `dashboard.theme`      | built-in tokens   | new                                                    | dashboard and workflow inspector colours, radius (`radius`) and fonts (`fonts.sans`, `fonts.mono`), per scheme (`light`, `dark`) |
-| `lint.presets`         | `["recommended"]` | new                                                    | `brick lint`, the ESLint and oxlint plugin                                                                                       |
-| `lint.rules`           | `{}`              | new                                                    | per-rule `"error"`, `"warn"` or `"off"`, except rules that are always errors                                                     |
-| `lint.ignore`          | `[]`              | new                                                    | glob patterns skipped by every rule                                                                                              |
+| Key                    | Default           | Replaces                                               | Used by                                                                                                   |
+| :--------------------- | :---------------- | :----------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
+| `entry`                | `src/app.ts`      | the `[entry]` argument                                 | dev, start, worker, build, gen, info, lint                                                                |
+| `services`             | `src/services`    | new                                                    | the [services manifest](/docs/project-structure#the-services-manifest), layout rules                      |
+| `generated`            | `_brick`          | new                                                    | `services.gen.ts`, and the default `contract.ts` of `brick gen client`                                    |
+| `client.output`        | none (no client)  | `dev --client`, `gen client --output`                  | dev, gen client                                                                                           |
+| `openapi.output`       | stdout            | `gen openapi --output`                                 | gen openapi                                                                                               |
+| `dev.port`             | `4000`            | `dev --port`                                           | dev                                                                                                       |
+| `dev.frontend`         | none              | `dev --frontend` (requires `client.output`)            | dev                                                                                                       |
+| `dev.dashboard`        | `{}` (on)         | `--dashboard-port`, `--history-days`, `--no-dashboard` | dev; `false` turns the dashboard off                                                                      |
+| `build.outdir`         | `dist/brick`      | `build --outdir`                                       | build                                                                                                     |
+| `build.aot`            | `true`            | `build --no-aot`                                       | build                                                                                                     |
+| `build.requestLogging` | `true`            | `build --no-request-logging`                           | build; only `true` is accepted, set `requestLogging` in `brick()`                                         |
+| `dashboard.extension`  | none              | new                                                    | dev, build: the dashboard extension entry                                                                 |
+| `dashboard.theme`      | built-in tokens   | new                                                    | dashboard colours, radius (`radius`) and fonts (`fonts.sans`, `fonts.mono`), per scheme (`light`, `dark`) |
+| `lint.presets`         | `["recommended"]` | new                                                    | `brick lint`, the ESLint and oxlint plugin                                                                |
+| `lint.rules`           | `{}`              | new                                                    | per-rule `"error"`, `"warn"` or `"off"`, except rules that are always errors                              |
+| `lint.ignore`          | `[]`              | new                                                    | glob patterns skipped by every rule                                                                       |
 
 ## Rules for the file
 

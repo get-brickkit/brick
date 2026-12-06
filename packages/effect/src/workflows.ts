@@ -57,7 +57,7 @@ export const decodeResult = (text: string) =>
  * The rows of the engine's state, which the dashboard reads for its Workflows
  * view. `workflowEngine` provides it beside the engine; `brick()` reads it from
  * the app's runtime. The keys are the engine's own, so it is read with
- * `workflowWorld` only.
+ * `workflowRuns` only.
  */
 export class WorkflowState extends Context.Service<
   WorkflowState,

@@ -1,68 +1,28 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BrickApp, ScheduleControl } from "@brickkit/core";
 import { Effect } from "effect";
-import type { CreateFetchHandler } from "../../workflow-inspector/server/handler";
 import { attempt, detach } from "./lifecycle";
-import { isEffectApp } from "./app-guard";
+import { isEffectApp, type WorkflowRunsSource } from "./app-guard";
 import {
   INSPECTOR_READ_ONLY_HEADER,
   INSPECTOR_TOKEN_HEADER,
   ROUTES,
+  WORKFLOW_STATUSES,
 } from "./dashboard-protocol";
 
-const INSPECTOR_PATH = ROUTES.workflows.path;
-
 const READ_ONLY =
-  "This sign-in can look but not change anything. To run a schedule or change a run, sign in as a user: dashboard.auth.authorize must return { user }.";
+  "This sign-in can look but not change anything. To run a schedule, sign in as a user: dashboard.auth.authorize must return { user }.";
 
 const ELSEWHERE =
-  "This process only records events (events.dispatch is false): another process runs these schedules and workflows, and only a process that dispatches can change them.";
-
-const EFFECT_READ_ONLY =
-  "An Effect app's workflow runs are shown, not changed: cancelling, replaying and waking a run, and hooks, are not supported for them yet.";
+  "This process only records events (events.dispatch is false): another process runs these schedules, and only a process that dispatches can change them.";
 
 export interface Inspector {
   readonly port: number;
-  /** Whether it serves the workflow inspector; it may serve only the schedules. */
+  /** Whether it serves the workflow runs; it may serve only the schedules. */
   readonly workflows: boolean;
   /** Every request must carry it in `INSPECTOR_TOKEN_HEADER`. */
   readonly token: string;
   stop(): void;
-}
-
-/** The built inspector, next to `src/` in the repo and next to `dist/` when published. */
-const INSPECTOR_DIRECTORY = fileURLToPath(
-  new URL("../inspector-dist/", import.meta.url),
-);
-
-/** Whether a path is a regular file; any failure to find out (not a directory, name too long) says no. */
-function isFile(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * A file of the inspector's browser build. Its names carry a hash of their
- * content, so a browser may keep them for good. Anything else under `assets/`
- * is a plain 404: the page would answer with HTML. `undefined` for requests
- * outside `assets/`, which are the page's to answer.
- */
-function browserAsset(request: Request, client: string): Response | undefined {
-  if (request.method !== "GET" && request.method !== "HEAD") return undefined;
-  const { pathname } = new URL(request.url);
-  if (!pathname.startsWith(`${INSPECTOR_PATH}/assets/`)) return undefined;
-  const file = resolve(client, pathname.slice(INSPECTOR_PATH.length + 1));
-  if (!file.startsWith(client + sep) || !isFile(file))
-    return new Response("Not found", { status: 404 });
-  return new Response(Bun.file(file), {
-    headers: { "cache-control": "public, max-age=31536000, immutable" },
-  });
 }
 
 /**
@@ -97,68 +57,104 @@ async function schedulesRoute(
 }
 
 /**
- * Serve the Workflow inspector (the Workflow SDK's observability UI, built into
- * this package) for the app's world, and the app's schedules, on a loopback
- * port of its own. The dashboard proxies them at `/workflows` and
- * `/api/schedules`; it is the only caller that knows the token. The UI can
- * cancel runs and resume hooks, and a schedule can be run from it, so nothing
- * else may reach it.
+ * The runs of the app's workflow engine, for the dashboard's Workflows view:
+ * `GET <path>/runs` lists them (`workflow`, `status`, `cursor` and `limit`
+ * narrow the list), `GET <path>/runs/<id>` shows one. Nothing here changes a run.
+ */
+async function workflowsRoute(
+  runs: WorkflowRunsSource,
+  request: Request,
+  url: URL,
+): Promise<Response> {
+  const rest = url.pathname.slice(ROUTES.workflows.path.length);
+  if (request.method !== "GET" || !rest.startsWith("/runs"))
+    return new Response("Not found", { status: 404 });
+  try {
+    if (rest === "/runs") {
+      const { searchParams } = url;
+      const status = searchParams.get("status") || undefined;
+      if (status && !WORKFLOW_STATUSES.includes(status as never))
+        return new Response(
+          `status must be one of: ${WORKFLOW_STATUSES.join(", ")}.`,
+          { status: 400 },
+        );
+      const limit = searchParams.get("limit");
+      if (limit !== null && !/^[1-9]\d*$/.test(limit))
+        return new Response("limit must be a positive integer.", {
+          status: 400,
+        });
+      return Response.json(
+        await runs.list({
+          workflow: searchParams.get("workflow") || undefined,
+          status,
+          cursor: searchParams.get("cursor") || undefined,
+          limit: limit === null ? undefined : Number(limit),
+        }),
+      );
+    }
+    if (!rest.startsWith("/runs/"))
+      return new Response("Not found", { status: 404 });
+    const id = decodeURIComponent(rest.slice("/runs/".length));
+    const found = await runs.get(id);
+    return found === undefined
+      ? new Response(`No workflow run '${id}'`, { status: 404 })
+      : Response.json(found);
+  } catch (error) {
+    return new Response((error as Error).message, {
+      status: error instanceof URIError ? 400 : 500,
+    });
+  }
+}
+
+/**
+ * Serve the app's workflow runs and schedules on a loopback port of its own.
+ * The dashboard proxies them at `/api/workflows` and `/api/schedules`; it is
+ * the only caller that knows the token. A schedule can be run from here, so
+ * nothing else may reach it. Runs are shown for `@brickkit/effect` apps, from
+ * their workflow engine's state.
  *
  * @param app - The loaded app, running in this process.
- * @param directory - The inspector's build; this package's own by default.
- * @returns The inspector, or `undefined` when the app runs no workflows and has no schedules.
- * @throws When the inspector's build is missing.
+ * @returns The inspector, or `undefined` when the app has no workflow engine and no schedules.
  */
 export async function startInspector(
   app: BrickApp,
-  directory = INSPECTOR_DIRECTORY,
 ): Promise<Inspector | undefined> {
-  return (await detach(inspector(app, directory))).value;
+  return (await detach(inspector(app))).value;
 }
 
 /** `startInspector`, serving until the scope closes. */
-export const inspector = (app: BrickApp, directory = INSPECTOR_DIRECTORY) =>
+export const inspector = (app: BrickApp) =>
   Effect.gen(function* () {
-    const prepared = yield* attempt(() => prepareInspector(app, directory));
+    const prepared = yield* attempt(() => prepareInspector(app));
     if (!prepared) return undefined;
-    const { effect, dispatching, schedules, workflows, names } = prepared;
+    const { dispatching, schedules, runs, names } = prepared;
     const token = randomBytes(16).toString("hex");
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
         Bun.serve({
           hostname: "127.0.0.1",
           port: 0,
-          // The UI streams a run's output and holds the connection open.
-          idleTimeout: 0,
           fetch: (request) => {
             if (request.headers.get(INSPECTOR_TOKEN_HEADER) !== token)
               return new Response("Forbidden", { status: 403 });
-            const { pathname } = new URL(request.url);
+            const url = new URL(request.url);
             // A process that does not dispatch must not act on another's work, whoever asks.
             const refusal = !dispatching
               ? ELSEWHERE
               : request.headers.has(INSPECTOR_READ_ONLY_HEADER)
                 ? READ_ONLY
                 : undefined;
-            if (schedules && pathname.startsWith(ROUTES.schedules.path))
+            if (schedules && url.pathname.startsWith(ROUTES.schedules.path))
               return schedulesRoute(
                 schedules,
                 names,
                 request,
-                pathname,
+                url.pathname,
                 refusal,
               );
-            if (!workflows) return new Response("Not found", { status: 404 });
-            return (
-              browserAsset(request, workflows.client) ??
-              workflows.page(request, {
-                readOnly: Boolean(refusal) || effect,
-                refusal:
-                  dispatching && effect
-                    ? EFFECT_READ_ONLY
-                    : (refusal ?? READ_ONLY),
-              })
-            );
+            if (runs && url.pathname.startsWith(ROUTES.workflows.path))
+              return workflowsRoute(runs, request, url);
+            return new Response("Not found", { status: 404 });
           },
         }),
       ),
@@ -166,50 +162,23 @@ export const inspector = (app: BrickApp, directory = INSPECTOR_DIRECTORY) =>
     );
     const started: Inspector = {
       port: server.port!,
-      workflows: Boolean(workflows),
+      workflows: Boolean(runs),
       token,
       stop: () => void server.stop(true),
     };
     return started;
   });
 
-async function prepareInspector(app: BrickApp, directory: string) {
-  // An Effect app's runs are read from its engine's state; core's from its world.
-  const effect = isEffectApp(app);
-  const world = effect
-    ? await app.workflowWorld()
-    : app.events?.workflows?.world;
+async function prepareInspector(app: BrickApp) {
+  // Only an Effect app's runs are shown: they are read from its engine's state.
+  const runs = isEffectApp(app) ? await app.workflowRuns() : undefined;
   const schedules = app.events?.schedules;
-  if (!world && !schedules) return undefined;
-  // An unbuilt inspector costs the Workflows view, not the schedules.
-  const workflows =
-    world &&
-    (await workflowsPage(world, directory).catch((error: unknown) => {
-      if (!schedules) throw error;
-      console.warn(`[Brick-TS] ${(error as Error).message}`);
-      return undefined;
-    }));
+  if (!runs && !schedules) return undefined;
   const names = new Set(
     schedules
       ? app.events!.describe().schedules?.map((schedule) => schedule.name)
       : [],
   );
   const dispatching = app.events?.describe().dispatch !== false;
-  return { effect, dispatching, schedules, workflows, names };
-}
-
-async function workflowsPage(world: object, directory: string) {
-  const entry = join(directory, "server", "index.js");
-  if (!existsSync(entry))
-    throw new Error(
-      "The workflow inspector is not built. Build it with: bun run --filter @brickkit/cli build",
-    );
-  const { createFetchHandler } = (await import(pathToFileURL(entry).href)) as {
-    createFetchHandler: CreateFetchHandler;
-  };
-  const page = createFetchHandler(INSPECTOR_PATH, {
-    // Core types only the parts of the world it calls; the world is a whole Workflow SDK World.
-    world: world as Parameters<CreateFetchHandler>[1]["world"],
-  });
-  return { page, client: join(directory, "client") };
+  return { dispatching, schedules, runs, names };
 }

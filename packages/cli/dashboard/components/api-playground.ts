@@ -11,7 +11,7 @@ import { Command, Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
 import { DashboardApi, ProxyRequest, ProxyResponse } from "../api";
-import { Button, Input, Panel, Select, Textarea } from "../ui";
+import { Button, Input, Panel, PanelTitle, Select, Textarea } from "../ui";
 import { statusColor } from "./api-detail";
 import { CODE_LANGUAGES, codeSample } from "./api-codegen";
 import {
@@ -216,8 +216,7 @@ export const ApiPlaygroundNoDeps = Html.component({
     )?.value;
 
     return Panel(h).children(
-      // Not `PanelTitle`: its `View.Input<M, unknown>` parameter leaks an `unknown` requirement into the component.
-      h.div.class("border-b px-4 py-3 text-sm font-medium").children("Try it"),
+      PanelTitle(h, "Try it"),
       h.div.class("flex flex-col gap-3 p-4").children(
         operation.servers.length > 1
           ? h.div.class(label).children(

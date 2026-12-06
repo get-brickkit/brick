@@ -1,106 +1,93 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-  inspectorRpc,
-  MAX_RUN_CHARS,
-  withoutHookTokens,
-} from "../src/dashboard-mcp-workflows";
+import { MAX_RUN_CHARS } from "../src/dashboard-mcp-workflows";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { startInspector, type Inspector } from "../src/dev-inspector";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
+import { effectApp } from "./helpers";
 
 const token = "0123456789abcdef-secret";
-const HOOK_TOKEN = "hook_token_that_resumes_a_hook";
 
 const rpc = (method: string, params?: unknown) =>
   JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
 
-const run = (index: number, extra: Record<string, unknown> = {}) => ({
-  runId: `wrun_${index}`,
+const NOW = Date.now();
+
+const summary = (index: number, extra: Record<string, unknown> = {}) => ({
+  id: `wrun_${index}`,
+  workflow: index % 2 ? "shipOrder" : "shipParcel",
   status: "completed",
-  workflowName: `workflow//./src/orders//ship${index % 2 ? "Order" : "Parcel"}`,
-  createdAt: new Date(Date.now() - index * 60_000).toISOString(),
-  startedAt: new Date(Date.now() - index * 60_000 + 100).toISOString(),
-  completedAt: new Date(Date.now() - index * 60_000 + 900).toISOString(),
+  startedAt: NOW - index * 60_000,
+  completedAt: NOW - index * 60_000 + 800,
   ...extra,
 });
 
-const event = (
-  eventType: string,
-  correlationId: string,
-  at: number,
-  eventData?: Record<string, unknown>,
-) => ({
-  eventId: `evt_${at}`,
-  runId: "wrun_1",
-  eventType,
-  correlationId,
-  createdAt: new Date(1_700_000_000_000 + at * 1000).toISOString(),
-  ...(eventData ? { eventData } : {}),
-});
-
-/** A world that records every call that would change something. */
-function stubWorld() {
-  const world = {
-    writes: [] as string[],
-    runs: {
-      list: async (options: {
-        status?: string;
-        pagination?: { limit?: number };
-      }) => {
-        const all = Array.from({ length: 6 }, (_, index) => {
-          const failed = index === 2 || index === 3;
-          return run(index + 1, {
-            status: failed ? "failed" : "completed",
-            ...(failed ? { error: { message: `step ${index} blew up` } } : {}),
-          });
-        }).filter((item) => !options.status || item.status === options.status);
-        return { data: all, cursor: null, hasMore: false };
+/** The engine's reader, with the runs it holds and the reads it served. */
+function stubRuns() {
+  const runs = {
+    reads: [] as object[],
+    all: Array.from({ length: 6 }, (_, index) => {
+      const failed = index === 2 || index === 3;
+      return summary(index + 1, {
+        status: failed ? "failed" : "completed",
+        ...(failed
+          ? { error: { name: "Error", message: `step ${index} blew up` } }
+          : {}),
+      });
+    }) as Record<string, unknown>[],
+    detail: {
+      ...summary(1, { status: "failed" }),
+      payload: { orderId: "o-1", card: "4242" },
+      error: {
+        name: "Error",
+        message: "carrier timeout",
+        stack: "Error: carrier timeout",
       },
-      get: async (runId: string) =>
-        run(1, {
-          runId,
-          status: "failed",
-          input: { orderId: "o-1", card: "4242" },
-          error: {
-            message: "carrier timeout",
-            stack: "Error: carrier timeout",
-          },
-        }),
-    },
-    events: {
-      list: async () => ({
-        data: world.events.rows,
-        cursor: null,
-        hasMore: false,
-      }),
-      create: async () => {
-        world.writes.push("events.create");
-      },
-      rows: [
-        event("run_created", "run", 1),
-        event("step_created", "step_a", 2, {
-          stepName: "step//./src/orders//charge",
-          input: { amount: 12 },
-        }),
-        event("step_started", "step_a", 3, { attempt: 1 }),
-        event("step_retrying", "step_a", 4, {
-          error: { message: "card declined" },
+      activities: [
+        {
+          name: "charge",
           attempt: 1,
-        }),
-        event("step_started", "step_a", 5, { attempt: 2 }),
-        event("step_completed", "step_a", 6, { result: { charged: true } }),
-        event("step_created", "step_b", 7, { stepName: "step//./src//ship" }),
-        event("step_started", "step_b", 8, { attempt: 1 }),
-        event("step_failed", "step_b", 9, { error: { message: "no carrier" } }),
-        event("hook_created", "hook_a", 10, { token: HOOK_TOKEN }),
-        event("hook_received", "hook_a", 11),
-      ] as Record<string, unknown>[],
+          status: "failed",
+          error: { name: "Error", message: "card declined" },
+          startedAt: NOW - 59_000,
+          completedAt: NOW - 58_000,
+        },
+        {
+          name: "charge",
+          attempt: 2,
+          status: "completed",
+          result: { charged: true },
+          startedAt: NOW - 58_000,
+          completedAt: NOW - 57_000,
+        },
+      ],
+      deferreds: [
+        { name: "approval", status: "completed", result: "approved" },
+      ],
+      clocks: [{ name: "cooldown", wakeAt: NOW + 600_000 }],
+    } as Record<string, unknown>,
+    list: async (options: {
+      status?: string;
+      workflow?: string;
+      cursor?: string;
+      limit?: number;
+    }) => {
+      runs.reads.push(options);
+      const matching = runs.all.filter(
+        (item) =>
+          (!options.status || item.status === options.status) &&
+          (!options.workflow || item.workflow === options.workflow),
+      );
+      const start = Number(options.cursor ?? 0);
+      const end = start + (options.limit ?? 50);
+      return {
+        runs: matching.slice(start, end),
+        workflows: ["shipOrder", "shipParcel"],
+        cursor: end < matching.length ? String(end) : null,
+      };
     },
-    hooks: {
-      get: async (hookId: string) => ({ hookId, token: HOOK_TOKEN }),
-    },
+    get: async (id: string) => (id === "wrun_1" ? runs.detail : undefined),
   };
-  return world;
+  return runs;
 }
 
 const schedule = {
@@ -130,29 +117,32 @@ afterEach(() => {
 
 async function setup(
   options: {
-    world?: ReturnType<typeof stubWorld>;
+    runs?: ReturnType<typeof stubRuns>;
     workflows?: boolean;
     schedules?: boolean;
     inspector?: boolean;
     mode?: "dev" | "production";
   } = {},
 ) {
-  const world = options.world ?? stubWorld();
+  const runs = options.runs ?? stubRuns();
   const triggered: string[] = [];
-  const inspector = (await startInspector({
-    events: {
-      ...(options.workflows === false ? {} : { workflows: { world } }),
-      ...(options.schedules === false
-        ? {}
-        : {
-            schedules: {
-              list: async () => [schedule],
-              trigger: async (name: string) => triggered.push(name) > 0,
-            },
-          }),
-      describe: () => ({ schedules: [{ name: "nightly" }] }),
-    },
-  } as never)) as Inspector;
+  const events = {
+    ...(options.schedules === false
+      ? {}
+      : {
+          schedules: {
+            list: async () => [schedule],
+            trigger: async (name: string) => triggered.push(name) > 0,
+          },
+        }),
+    describe: () => ({ schedules: [{ name: "nightly" }] }),
+  };
+  // A classic app has no runs to show.
+  const inspector = (await startInspector(
+    options.workflows === false
+      ? ({ events } as never)
+      : effectApp(runs, events),
+  )) as Inspector;
   const store = new DevTelemetryStore();
   if (options.inspector !== false)
     store.setInspector({
@@ -205,7 +195,7 @@ async function setup(
       body,
     });
   return {
-    world,
+    runs,
     triggered,
     inspector,
     async names() {
@@ -232,11 +222,11 @@ const has = (names: string[]) =>
   WORKFLOW_TOOLS.filter((name) => names.includes(name));
 
 describe("the workflow and schedule tools", () => {
-  it("are listed when the dashboard serves the inspector, and left out when it does not", async () => {
+  it("are listed when the dashboard serves the runs, and left out when it does not", async () => {
     const both = await setup();
     expect(has(await both.names())).toEqual(WORKFLOW_TOOLS);
 
-    // Schedules only: no workflow runs to list.
+    // Schedules only, as for a classic app: no workflow runs to list.
     const schedulesOnly = await setup({ workflows: false });
     expect(has(await schedulesOnly.names())).toEqual(["list_schedules"]);
 
@@ -244,7 +234,7 @@ describe("the workflow and schedule tools", () => {
     const workflowsOnly = await setup({ schedules: false });
     expect(has(await workflowsOnly.names())).toEqual(["list_runs", "get_run"]);
 
-    // No inspector at all.
+    // Nothing served at all.
     const none = await setup({ inspector: false });
     expect(has(await none.names())).toEqual([]);
     expect(await none.call("list_runs")).toMatchObject({ rpcError: {} });
@@ -287,6 +277,7 @@ describe("the workflow and schedule tools", () => {
       workflow: "shipOrder",
       status: "completed",
       durationMs: 800,
+      startedAt: new Date(NOW - 60_000).toISOString(),
     });
 
     const failed = (await call("list_runs", { status: "failed" })) as any;
@@ -318,58 +309,48 @@ describe("the workflow and schedule tools", () => {
     });
   });
 
-  it("show one run with its steps, and never a hook token", async () => {
-    const { call, world } = await setup();
-    const answer = (await call("get_run", { run_id: "wrun_1" })) as any;
-    expect(answer.text).not.toContain(HOOK_TOKEN);
-    const { data } = answer;
+  it("show one run with its activities, deferreds and clocks", async () => {
+    const { call } = await setup();
+    const { data } = (await call("get_run", { run_id: "wrun_1" })) as any;
     expect(data).toMatchObject({
       runId: "wrun_1",
       workflow: "shipOrder",
       status: "failed",
-      input: { orderId: "o-1", card: "4242" },
-      error: { message: "carrier timeout" },
+      payload: { orderId: "o-1", card: "4242" },
+      error: { name: "Error", message: "carrier timeout" },
     });
-    expect(data.steps).toHaveLength(2);
-    expect(data.steps[0]).toMatchObject({
-      stepId: "step_a",
-      name: "step//./src/orders//charge",
-      status: "completed",
-      attempts: 2,
-      input: { amount: 12 },
-      output: { charged: true },
-    });
-    expect(data.steps[0].retries).toEqual([
-      { attempt: 1, error: { message: "card declined" } },
-    ]);
-    expect(data.steps[1]).toMatchObject({
-      stepId: "step_b",
+    expect(data.activities).toHaveLength(2);
+    expect(data.activities[0]).toMatchObject({
+      name: "charge",
+      attempt: 1,
       status: "failed",
-      error: { message: "no carrier" },
+      durationMs: 1000,
+      error: { message: "card declined" },
     });
-    // Its hook is there, by id, with what happened to it.
-    expect(data.hooks).toEqual([
-      {
-        hookId: "hook_a",
-        createdAt: expect.any(String),
-        received: 1,
-        disposed: false,
-      },
+    expect(data.activities[1]).toMatchObject({
+      attempt: 2,
+      status: "completed",
+      result: { charged: true },
+    });
+    expect(data.deferreds).toEqual([
+      { name: "approval", status: "completed", result: "approved" },
     ]);
-    expect(world.writes).toEqual([]);
+    expect(data.clocks).toEqual([
+      { name: "cooldown", wakeAt: new Date(NOW + 600_000).toISOString() },
+    ]);
     expect(await call("get_run")).toMatchObject({ isError: true });
+    // The server's reason, not a bare status.
+    const missing = (await call("get_run", { run_id: "nope" })) as any;
+    expect(missing).toMatchObject({ isError: true });
+    expect(missing.text).toContain("No workflow run 'nope'");
   });
 
   it("say when a run list stopped before it had looked through every run", async () => {
-    const world = stubWorld();
-    world.runs.list = async () => ({
-      data: Array.from({ length: 100 }, (_, index) => run(index + 1)),
-      cursor: "more",
-      hasMore: true,
-    });
-    const { call } = await setup({ world });
-    // Nothing matches, and there are always more runs to read.
-    const none = (await call("list_runs", { workflow: "nothing" })) as any;
+    const runs = stubRuns();
+    runs.all = Array.from({ length: 1500 }, (_, index) => summary(index + 1));
+    const { call } = await setup({ runs });
+    // Nothing matches the window's limit of pages, and there are always more runs to read.
+    const none = (await call("list_runs", { to: "1d", limit: 5 })) as any;
     expect(none.data.runs).toEqual([]);
     expect(none.data.truncated).toBe(true);
     expect(none.data.note).toContain("newest 1000 runs");
@@ -379,94 +360,34 @@ describe("the workflow and schedule tools", () => {
     expect(full.data.truncated).toBeUndefined();
   });
 
-  it("cut a run with very many hooks to the cap, and say so", async () => {
-    const world = stubWorld();
-    world.events.rows = Array.from({ length: 5000 }, (_, index) =>
-      event("hook_created", `hook_${"h".repeat(60)}_${index}`, index, {
-        token: HOOK_TOKEN,
-      }),
-    );
-    const { call } = await setup({ world });
-    const answer = (await call("get_run", { run_id: "wrun_1" })) as any;
-    expect(answer.text.length).toBeLessThanOrEqual(MAX_RUN_CHARS);
-    expect(answer.text).not.toContain(HOOK_TOKEN);
-    expect(answer.data.hooks.length).toBeLessThan(5000);
-    expect(answer.data.note).toMatch(/\d+ hooks are left out/);
-  });
-
-  it("cut a run's long values and many steps to the cap, and say so", async () => {
-    const world = stubWorld();
-    world.runs.get = async (runId: string) =>
-      run(1, { runId, input: "x".repeat(200_000) });
-    const many = Array.from({ length: 400 }, (_, index) => [
-      event("step_created", `step_${index}`, 100 + index * 2, {
-        stepName: `step//./src//work${index}`,
-        input: "y".repeat(3000),
-      }),
-      event("step_completed", `step_${index}`, 101 + index * 2, {
+  it("cut a run's long values and many attempts to the cap, and say so", async () => {
+    const runs = stubRuns();
+    runs.detail = {
+      ...runs.detail,
+      payload: "x".repeat(200_000),
+      activities: Array.from({ length: 400 }, (_, index) => ({
+        name: `work${index}`,
+        attempt: 1,
+        status: "completed",
         result: "z".repeat(3000),
-      }),
-    ]).flat();
-    world.events.rows = many;
-    const { call } = await setup({ world });
+        startedAt: NOW - 50_000 + index,
+        completedAt: NOW - 50_000 + index + 1,
+      })),
+    };
+    const { call } = await setup({ runs });
     const answer = (await call("get_run", { run_id: "wrun_1" })) as any;
     expect(answer.text.length).toBeLessThanOrEqual(MAX_RUN_CHARS);
     expect(answer.data.note).toContain("Cut to fit");
-    expect(answer.data.note).toContain("steps are left out");
-    expect(answer.data.input.chars).toBe(200_002);
-    expect(answer.data.steps.length).toBeLessThan(400);
+    expect(answer.data.note).toContain("activity attempts are left out");
+    expect(answer.data.payload.chars).toBe(200_002);
+    expect(answer.data.activities.length).toBeLessThan(400);
   });
 
-  it("only read: no write method can be asked for, and none reaches the world", async () => {
-    const { call, world, inspector } = await setup();
+  it("only read: every read of the engine is a list or a get", async () => {
+    const { call, runs, triggered } = await setup();
     for (const name of WORKFLOW_TOOLS)
       await call(name, { run_id: "wrun_1", status: "failed" });
-    await call("get_run", { run_id: "wrun_1" });
-    expect(world.writes).toEqual([]);
-
-    const target = { port: inspector.port, token: inspector.token };
-    for (const method of [
-      "cancelRun",
-      "bulkCancelRuns",
-      "recreateRun",
-      "reenqueueRun",
-      "wakeUpRun",
-      "resumeHook",
-      "fetchHookToken",
-    ])
-      await expect(
-        inspectorRpc(target, method as never, { runId: "wrun_1" }),
-      ).rejects.toThrow("does not call");
-    expect(world.writes).toEqual([]);
-  });
-});
-
-describe("withoutHookTokens", () => {
-  it("takes the token out of a hook, wherever it sits, and leaves other tokens alone", () => {
-    const row = {
-      data: [
-        { hookId: "h1", token: "secret", runId: "r" },
-        {
-          eventType: "hook_created",
-          eventData: { token: "secret", isWebhook: true },
-        },
-        {
-          eventType: "step_completed",
-          eventData: { result: { token: "mine" } },
-        },
-      ],
-      nested: [{ deeper: { hookId: "h2", token: "secret" } }],
-    };
-    expect(withoutHookTokens(row)).toEqual({
-      data: [
-        { hookId: "h1", runId: "r" },
-        { eventType: "hook_created", eventData: { isWebhook: true } },
-        {
-          eventType: "step_completed",
-          eventData: { result: { token: "mine" } },
-        },
-      ],
-      nested: [{ deeper: { hookId: "h2" } }],
-    });
+    expect(runs.reads.length).toBeGreaterThan(0);
+    expect(triggered).toEqual([]);
   });
 });

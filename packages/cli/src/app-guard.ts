@@ -13,8 +13,19 @@ export interface EffectApp {
   architecture(): ArchitectureSchema;
   /** The routes and sockets with the JSON Schemas of what travels. */
   clientContract(): ClientContractSource;
-  /** The runs of its workflow engine, as the part of a Workflow SDK world the inspector reads; `undefined` without an engine. */
-  workflowWorld(): Promise<object | undefined>;
+  /** The runs of its workflow engine, which the dashboard's Workflows view shows; `undefined` without an engine. */
+  workflowRuns(): Promise<WorkflowRunsSource | undefined>;
+}
+
+/** What the CLI asks of an Effect app's runs; the dashboard decodes the answers. */
+export interface WorkflowRunsSource {
+  list(options: {
+    workflow?: string | undefined;
+    status?: string | undefined;
+    cursor?: string | undefined;
+    limit?: number | undefined;
+  }): Promise<unknown>;
+  get(id: string): Promise<unknown>;
 }
 
 /** Whether a value is an app made by `brick()` of `@brickkit/effect`. */

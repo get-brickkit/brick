@@ -212,7 +212,7 @@ Html.component({
 
 ## Calling the app
 
-The dashboard server passes `/app/*` to your app, as it passes `/workflows` to the workflow inspector. `/app/api/admin/queues` reaches `/api/admin/queues`, from the dashboard's own origin, so there are no cross-origin problems. Only the dashboard's own page may use it, and it refuses any path under `/_brick/`, Brick's own routes. The dashboard's cookies, and in production the credential you signed in to the dashboard with, aren't passed on: send your app's own `authorization` header in `headers` when it needs one.
+The dashboard server passes `/app/*` to your app, as it passes `/api/workflows` and `/api/schedules` to the app's inspector. `/app/api/admin/queues` reaches `/api/admin/queues`, from the dashboard's own origin, so there are no cross-origin problems. Only the dashboard's own page may use it, and it refuses any path under `/_brick/`, Brick's own routes. The dashboard's cookies, and in production the credential you signed in to the dashboard with, aren't passed on: send your app's own `authorization` header in `headers` when it needs one.
 
 All the page's I/O goes through the `DashboardApi` service, and a call is an Effect. Fetch data with an Effect UI `Query`, which caches it per arguments and refetches on request, and change data with a `Command`:
 
@@ -404,7 +404,7 @@ theme: {
 - `chart-1` to `chart-5`
 - `span-request`, `span-action`, `span-rpc`, `span-sql`, `span-fetch`, `span-event`, `span-other` (the waterfall's span colours)
 
-Any other name is an error when the dashboard starts or `brick build` runs. Fonts must be ones the browser can load. The workflow inspector uses the same tokens, so it follows the theme.
+Any other name is an error when the dashboard starts or `brick build` runs. Fonts must be ones the browser can load.
 
 ## Production
 

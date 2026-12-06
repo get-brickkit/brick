@@ -140,3 +140,25 @@ export function raw(port: number, host: string, extra = ""): Promise<string> {
     socket.on("error", reject);
   });
 }
+
+/**
+ * What the CLI takes for an app of `@brickkit/effect`, with the workflow runs
+ * its engine would show. The CLI holds no copy of that package, so it knows
+ * the app by what it offers.
+ */
+export const effectApp = (
+  runs: {
+    list: (options: object) => Promise<unknown>;
+    get: (id: string) => Promise<unknown>;
+  },
+  events?: object,
+) =>
+  ({
+    fetch: () => new Response(),
+    listen: () => {},
+    architecture: () => ({}),
+    clientContract: () => ({}),
+    definition: { services: [], prefix: "" },
+    workflowRuns: async () => runs,
+    ...(events ? { events } : {}),
+  }) as never;
