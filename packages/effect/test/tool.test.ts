@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import {
+  Unauthorized,
   brick,
   createMcpHandler,
   createMcpRegistry,
@@ -8,26 +9,32 @@ import {
   defineServicePlugin,
   defineTool,
   generateOpenApiSpec,
+  middleware,
 } from "../src";
 import { get, postJson, track } from "./helpers";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
 
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) =>
+    request.headers.get("authorization") === "Bearer alice"
+      ? Effect.succeed({ id: "alice" })
+      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+});
+const alice = {
+  request: new Request("http://localhost/mcp", {
+    headers: { authorization: "Bearer alice" },
+  }),
+};
+
 let serviceCount = 0;
 function setup() {
   const service = defineService(`tool_tests_${++serviceCount}`, {
-    identity: (ctx) => {
-      const claim = (ctx as { user?: unknown }).user;
-      return Effect.succeed(
-        typeof claim === "object" &&
-          claim !== null &&
-          "id" in claim &&
-          claim.id === "alice"
-          ? { id: claim.id as string }
-          : null,
-      );
-    },
+    middleware: [Authenticated],
   });
   const echo = service.tool({
     name: "echo",
@@ -36,9 +43,9 @@ function setup() {
     description: "Echo for the current user",
     input: Schema.Struct({ message: Schema.String }),
     output: Schema.String,
-    authorize: ({ ctx }) => Effect.succeed(ctx.user !== null),
-    execute: ({ input, ctx }) =>
-      Effect.succeed(`${input.message}:${ctx.user.id}`),
+    execute: function* ({ input }) {
+      return `${input.message}:${(yield* Actor).id}`;
+    },
   });
   const registry = createMcpRegistry({ services: [service] });
   const handler = createMcpHandler({
@@ -48,9 +55,17 @@ function setup() {
   return { service, echo, registry, handler };
 }
 
-function rpc(method: string, params?: unknown, id: unknown = 1) {
+const bearer = { authorization: "Bearer alice" };
+
+function rpc(
+  method: string,
+  params?: unknown,
+  id: unknown = 1,
+  headers: Record<string, string> = {},
+) {
   return new Request("http://localhost/mcp", {
     method: "POST",
+    headers,
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
   });
 }
@@ -86,13 +101,7 @@ describe("tools", () => {
   it("reuses validation, authorization and resolved service context", async () => {
     const { registry } = setup();
     expect(
-      await run(
-        registry.callTool(
-          "echo",
-          { message: "hello" },
-          { user: { id: "alice" } },
-        ),
-      ),
+      await run(registry.callTool("echo", { message: "hello" }, alice)),
     ).toBe("hello:alice");
     expect(
       await run(Effect.flip(registry.callTool("echo", { message: 1 }))),
@@ -103,6 +112,50 @@ describe("tools", () => {
     expect(await run(Effect.flip(registry.callTool("missing")))).toMatchObject({
       message: "unknown tool: missing",
     });
+  });
+
+  it("refuses a tool behind the middleware without a caller, and lets a public tool through", async () => {
+    const service = defineService(`tool_tests_${++serviceCount}`, {
+      middleware: [Authenticated],
+    });
+    service.tool({
+      name: "private",
+      execute: function* () {
+        return (yield* Actor).id;
+      },
+    });
+    service.tool({
+      name: "open",
+      public: true,
+      execute: () => Effect.succeed("hello"),
+    });
+    const handler = createMcpHandler({
+      registry: createMcpRegistry({ services: [service] }),
+      serverInfo: { name: "test", version: "1" },
+    });
+    const call = async (name: string, headers: Record<string, string> = {}) =>
+      (
+        await run(
+          handler(rpc("tools/call", { name, arguments: {} }, 1, headers)),
+        )
+      ).json();
+    const denied = await call("private");
+    expect(denied.result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: "Sign in" }],
+    });
+    expect((await call("private", bearer)).result.content[0].text).toBe(
+      "alice",
+    );
+    const open = await call("open");
+    expect(open.result.isError).toBeUndefined();
+    expect(open.result.content[0].text).toBe("hello");
+    const registry = createMcpRegistry({ services: [service] });
+    expect(await run(Effect.flip(registry.callTool("private")))).toMatchObject({
+      _tag: "Unauthorized",
+      message: "Sign in",
+    });
+    expect(await run(registry.callTool("open"))).toBe("hello");
   });
 
   it("registers HTTP only when explicitly requested", () => {
@@ -117,6 +170,7 @@ describe("tools", () => {
     const publicTool = service.tool({
       name: "public",
       http: true,
+      public: true,
       execute: () => Effect.succeed("ok"),
     });
     expect(service.listActions()).toContain(publicTool);
@@ -227,11 +281,15 @@ describe("tools", () => {
 
   it("separates tool failures from JSON-RPC errors", async () => {
     const { handler } = setup();
-    const call = async (request: Request, ctx?: object) =>
-      (await run(handler(request, ctx))).json();
+    const call = async (request: Request) =>
+      (await run(handler(request))).json();
     const success = await call(
-      rpc("tools/call", { name: "echo", arguments: { message: "hi" } }),
-      { user: { id: "alice" } },
+      rpc(
+        "tools/call",
+        { name: "echo", arguments: { message: "hi" } },
+        1,
+        bearer,
+      ),
     );
     expect(success.result.content).toEqual([
       { type: "text", text: "hi:alice" },
@@ -242,9 +300,7 @@ describe("tools", () => {
       rpc("tools/call", { name: "echo", arguments: { message: "hi" } }),
     );
     expect(denied.result.isError).toBe(true);
-    expect(denied.result.content[0].text).toBe(
-      "Access denied for action 'echo'",
-    );
+    expect(denied.result.content[0].text).toBe("Sign in");
     const invalid = await call(
       rpc("tools/call", { name: "echo", arguments: { message: 1 } }),
     );
@@ -320,16 +376,17 @@ describe("tools", () => {
             method: "POST",
             path: "/mcp",
             scope: "app",
-            handler: ({ request, ctx }) => handler(request, { user: ctx.user }),
+            handler: ({ request }) => handler(request),
           }),
       }),
     );
     const app = track(brick({ services: [service], requestLogging: false }));
-    const response = await postJson(app, "/api/mcp", {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/list",
-    });
+    const response = await postJson(
+      app,
+      "/api/mcp",
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      bearer,
+    );
     expect((await response.json()).result.tools[0].name).toBe("echo");
   });
 });
@@ -371,9 +428,10 @@ describe("tool http", () => {
 function _typeAssertions() {
   const { echo, service } = setup();
   const input: Parameters<typeof echo.run>[0] = { message: "hello" };
-  const output: Effect.Effect<string, unknown, unknown> = echo.run(input, {
-    user: { id: "alice" },
-  });
+  const output: Effect.Effect<string, unknown, unknown> = echo.run(
+    input,
+    alice,
+  );
   // @ts-expect-error Tool inputs must retain their schema type.
   echo.run({ message: 123 });
   // @ts-expect-error Tool outputs must retain their schema type.
@@ -382,18 +440,20 @@ function _typeAssertions() {
     name: "typed_context",
     input: Schema.Struct({ enabled: Schema.Boolean }),
     output: Schema.String,
-    authorize: ({ ctx }) => Effect.succeed(ctx.user !== null),
+    guard: function* () {
+      const actor = yield* Actor;
+      // @ts-expect-error The actor is typed.
+      void actor.missing;
+    },
     annotations: {
       title: "Typed",
       idempotentHint: true,
       destructiveHint: false,
     },
-    execute: ({ input, ctx }) => {
+    execute: function* ({ input }) {
       const enabled: boolean = input.enabled;
-      const userId: string = ctx.user.id;
-      // @ts-expect-error The context still has a typed user.
-      void ctx.user.missing;
-      return Effect.succeed(enabled ? userId : "disabled");
+      const userId: string = (yield* Actor).id;
+      return enabled ? userId : "disabled";
     },
   });
   return { output, wrongOutput };

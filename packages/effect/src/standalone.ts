@@ -11,7 +11,6 @@ import {
   type AnyAction,
   type AnyActionConfig,
   type AnySchema,
-  type AuthorizedActionConfig,
 } from "./action";
 import { baseContext } from "./context";
 import type { Yielded } from "./handler";
@@ -22,14 +21,17 @@ type Bound = { service?: ActionHost };
 
 /**
  * An action no service owns yet: it runs with a bare `ctx` until
- * `service.action(action)` (or `service.tool`) gives it the service's database,
- * context and identity. Its stages are built when it is first called.
+ * `service.action(action)` (or `service.tool`) gives it the service's database
+ * and middleware. Its stages are built when it is first called.
  */
 export function standaloneAction(config: AnyActionConfig): AnyAction {
   const bound: Bound = {};
   const host: ActionHost = {
     get name() {
       return bound.service?.name ?? "";
+    },
+    get middleware() {
+      return bound.service?.middleware ?? [];
     },
     get hasIdentity() {
       return bound.service?.hasIdentity ?? false;
@@ -43,7 +45,7 @@ export function standaloneAction(config: AnyActionConfig): AnyAction {
     resolveContext: (call) =>
       bound.service
         ? bound.service.resolveContext(call)
-        : Effect.succeed({ ...baseContext(call), user: call?.user ?? null }),
+        : Effect.succeed(baseContext(call)),
   };
   const action = createAction(host, config, true);
   Object.defineProperties(action, {
@@ -59,7 +61,7 @@ export const isStandalone = (action: object): boolean => BOUND in action;
 /**
  * Gives a standalone action the service it runs under.
  *
- * @throws When another service has it, or the service cannot run it (a rate limit per `"actor"` without an `identity`).
+ * @throws When another service has it, or the service cannot run it (a rate limit per `"actor"` and no middleware with an `identity`).
  */
 export function bindAction(
   action: AnyAction,
@@ -80,7 +82,7 @@ export function bindAction(
  * Define an action outside a service, to register with `service.action(action)`
  * or to share between apps. It takes the same configuration as
  * `service.action`; until a service takes it, `ctx` is only the request fields
- * and `user`. Call it directly with `action.run(input, ctx)`.
+ * and it runs behind no middleware. Call it directly with `action.run(input, ctx)`.
  *
  * @example
  * export const getPage = defineAction({
@@ -100,37 +102,14 @@ export function defineAction<
   A = never,
   E = never,
   R = never,
-  RA = never,
   G extends Yielded = never,
-  GA extends Yielded = never,
+  EG = never,
+  RG = never,
+  GG extends Yielded = never,
 >(
-  config: AuthorizedActionConfig<
-    TInput,
-    TOutput,
-    TErrors,
-    TCtx,
-    A,
-    E,
-    R,
-    RA,
-    G,
-    GA
-  > &
+  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G, EG, RG, GG> &
     ActionFeatures<TInput, TOutput, TCtx>,
-): Action<TInput, TOutput, TErrors, A, R | RA | Effect.Services<G | GA>>;
-export function defineAction<
-  TInput extends AnySchema | undefined = undefined,
-  TOutput extends AnySchema | undefined = undefined,
-  const TErrors extends ErrorClasses = readonly [],
-  TCtx = ActionContext,
-  A = never,
-  E = never,
-  R = never,
-  G extends Yielded = never,
->(
-  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G> &
-    ActionFeatures<TInput, TOutput, TCtx>,
-): Action<TInput, TOutput, TErrors, A, R | Effect.Services<G>>;
+): Action<TInput, TOutput, TErrors, A, R | RG | Effect.Services<G | GG>>;
 export function defineAction(config: AnyActionConfig): AnyAction {
   return standaloneAction(config);
 }

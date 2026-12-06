@@ -14,7 +14,7 @@ export interface PluginRouteBinding {
   clientPath?: string[];
 }
 
-/** How an action is protected: nothing checks the caller, `authorize` does, or it also limits the rows. */
+/** How an action is protected: nothing checks the caller, a `guard` or the middleware does, or it also limits the rows. */
 export type ActionAccessPolicy = "public" | "authorized" | "scoped";
 
 /** What `getActionAccess` says of an action. */

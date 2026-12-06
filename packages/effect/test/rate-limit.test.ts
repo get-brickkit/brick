@@ -1,8 +1,10 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import {
   RateLimited,
   StorageUnavailableError,
+  Unauthorized,
+  middleware,
   toWireError,
   brick,
   clientAddress,
@@ -13,6 +15,7 @@ import {
   type AnyService,
   type BrickApp,
   type RateLimits,
+  type StandardError,
 } from "../src";
 import { markAddressSource } from "../src/rate-limit";
 import { postJson, track } from "./helpers";
@@ -116,10 +119,10 @@ describe("rate limits", () => {
     expect((await login(app, long("a"))).status).toBe(429);
   });
 
-  it("does not count a malformed call, and counts one authorize refuses", async () => {
+  it("does not count a malformed call, and counts one a guard refuses", async () => {
     const { service } = limited(
       { per: () => "k", max: 2, windowMs: 60_000 },
-      { authorize: () => Effect.succeed(false) },
+      { guard: () => Effect.fail(new Unauthorized({ message: "no" })) },
     );
     const app = serve(service);
     for (let i = 0; i < 5; i++)
@@ -312,13 +315,20 @@ describe('per: "ip"', () => {
 });
 
 describe('per: "actor"', () => {
+  class Actor extends Context.Service<Actor, { id: string | null }>()(
+    "test/Actor",
+  ) {}
+  // An anonymous caller is an actor without an id, so it has no identity and counts by IP.
+  const Caller = middleware({
+    provides: Actor,
+    resolve: ({ request }) =>
+      Effect.succeed({ id: request.headers.get("x-user") }),
+    identity: (actor) => (actor.id ? { id: actor.id, tenant: "acme" } : null),
+  });
   const crm = (storage?: ReturnType<typeof memoryStorage>) =>
     defineService("crm", {
       ...(storage && { storage }),
-      identity: ({ request }) => {
-        const id = request.headers.get("x-user");
-        return Effect.succeed(id ? { id } : null);
-      },
+      middleware: [Caller],
     });
 
   it("counts each actor apart, and an anonymous caller by IP", async () => {
@@ -350,6 +360,43 @@ describe('per: "actor"', () => {
     expect((await call("127.0.0.1")).status).toBe(200);
   });
 
+  it("gives a per function the caller's identity, and null for an anonymous one", async () => {
+    const service = crm();
+    const seen: unknown[] = [];
+    service.action({
+      name: "export",
+      rateLimit: {
+        per: ({ identity }) => {
+          seen.push(identity);
+          return identity ? `${identity.tenant}:${identity.id}` : null;
+        },
+        max: 1,
+        windowMs: 60_000,
+      },
+      execute: () => Effect.succeed("ok"),
+    });
+    const app = track(
+      brick({
+        services: [service],
+        storage: memoryStorage(),
+        requestLogging: false,
+      }),
+    );
+    const call = (user?: string) =>
+      postJson(app, "/api/crm/export", {}, user ? { "x-user": user } : {});
+    expect((await call("u1")).status).toBe(200);
+    expect((await call("u1")).status).toBe(429);
+    // No identity: the function returned null, so the call is not limited.
+    expect((await call()).status).toBe(200);
+    expect((await call()).status).toBe(200);
+    expect(seen).toEqual([
+      { id: "u1", tenant: "acme" },
+      { id: "u1", tenant: "acme" },
+      null,
+      null,
+    ]);
+  });
+
   it("counts in-process calls by the ctx's user", async () => {
     const service = crm(memoryStorage());
     const exportAll = service.action({
@@ -360,11 +407,14 @@ describe('per: "actor"', () => {
     const ctx = {
       request: new Request("http://x", { headers: { "x-user": "u1" } }),
     };
+    // The middleware resolves the actor from ctx.request, so no Actor is needed in R.
+    const call = () =>
+      exportAll.run(undefined, ctx) as Effect.Effect<string, StandardError>;
     const outcome = await Effect.runPromise(
       Effect.gen(function* () {
-        const first = yield* exportAll.run(undefined, ctx);
-        const second = yield* exportAll.run(undefined, ctx);
-        const refused = yield* Effect.flip(exportAll.run(undefined, ctx));
+        const first = yield* call();
+        const second = yield* call();
+        const refused = yield* Effect.flip(call());
         return { first, second, refused };
       }),
     );
@@ -410,7 +460,7 @@ describe("rate limits at startup", () => {
         execute: () => Effect.succeed("ok"),
       }),
     ).toThrow(
-      `Service "anon": action 'export' limits per "actor", but the service declares no identity`,
+      `Service "anon": action 'export' limits per "actor", but no middleware of the service declares an identity`,
     );
   });
 

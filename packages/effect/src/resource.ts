@@ -129,6 +129,7 @@ export interface ResourceActionConfig<
   RA,
   G extends Yielded = never,
   GA extends Yielded = never,
+  EG = never,
 > {
   readonly name: string;
   readonly description?: string;
@@ -164,10 +165,13 @@ export interface ResourceActionConfig<
         ResourceActionInput<TIn, TRecord>,
         TOut extends AnySchema ? TOut["Type"] : any
       >;
-  readonly authorize?: (params: {
+  /** Fails to refuse the call (`Forbidden`, `Unauthorized`); runs after the middleware, before the row loads. */
+  readonly guard?: (params: {
     input: ResourceActionInput<TIn, TRecord>;
     ctx: TCtx;
-  }) => Handled<boolean, any, RA, GA>;
+  }) => Handled<void, EG, RA, GA> & ErrorCheck<EG | Effect.Error<GA>, TErrors>;
+  /** Skips the service's middleware: see `ActionConfigBase.public`. */
+  readonly public?: boolean;
   readonly execute: (params: {
     input: ResourceActionInput<TIn, TRecord>;
     ctx: TCtx;
@@ -244,6 +248,7 @@ export interface CommandConfig<
   TLoad extends readonly string[],
   RA,
   GA extends Yielded = never,
+  EG = never,
 > {
   readonly description?: string;
   readonly tags?: readonly string[];
@@ -272,10 +277,13 @@ export interface CommandConfig<
         ResourceActionInput<TIn, true>,
         TOut extends AnySchema ? TOut["Type"] : { id: string | number }
       >;
-  readonly authorize?: (params: {
+  /** Fails to refuse the call (`Forbidden`, `Unauthorized`); runs after the middleware, before the row loads. */
+  readonly guard?: (params: {
     input: ResourceActionInput<TIn, true>;
     ctx: TCtx;
-  }) => Handled<boolean, any, RA, GA>;
+  }) => Handled<void, EG, RA, GA> & ErrorCheck<EG | Effect.Error<GA>, TErrors>;
+  /** Skips the service's middleware: see `ActionConfigBase.public`. */
+  readonly public?: boolean;
   /**
    * The rules: a pure function of the loaded row and the input. Return an
    * error (`new OutOfStock()`) to reject (nothing is written), or the changes to make.
@@ -349,6 +357,7 @@ export interface Resource<
     RA = never,
     G extends Yielded = never,
     GA extends Yielded = never,
+    EG = never,
   >(
     config: ResourceActionConfig<
       TIn,
@@ -362,7 +371,8 @@ export interface Resource<
       R,
       RA,
       G,
-      GA
+      GA,
+      EG
     >,
   ): Action<
     ActionInputSchema<TIn, TRecord>,
@@ -385,6 +395,7 @@ export interface Resource<
     TOut extends AnySchema | undefined = undefined,
     RA = never,
     GA extends Yielded = never,
+    EG = never,
   >(
     name: string,
     config: CommandConfig<
@@ -397,7 +408,8 @@ export interface Resource<
       TEvents,
       TLoad,
       RA,
-      GA
+      GA,
+      EG
     >,
   ): Command<
     TIn,
@@ -803,7 +815,8 @@ function defineCommand(
       reveal: config.reveal,
       errors: config.errors,
       ...(config.access === undefined ? {} : { access: config.access }),
-      ...(config.authorize ? { authorize: config.authorize } : {}),
+      ...(config.guard ? { guard: config.guard } : {}),
+      ...(config.public ? { public: true } : {}),
       ...(config.rateLimit ? { rateLimit: config.rateLimit } : {}),
       audit:
         config.audit === false

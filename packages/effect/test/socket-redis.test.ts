@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { Effect, Schema } from "effect";
-import { brick, defineService, redisBroker } from "../src";
+import { Context, Effect, Schema } from "effect";
+import { brick, defineService, middleware, redisBroker } from "../src";
 import { heapStats } from "bun:jsc";
 import { connection, reconnectDelay } from "../src/socket-redis";
 import { redisReachable, requireService, track } from "./helpers";
@@ -11,18 +11,26 @@ const url = requireService("REDIS_URL", "redis broker");
 if (url && !(await redisReachable(url)))
   throw new Error(`REDIS_URL is set, but no Redis answers at ${url}`);
 
+class Actor extends Context.Service<Actor, { id: string }>()(
+  "test/socket-redis/Actor",
+) {}
+const Caller = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    Effect.succeed({ id: request.headers.get("x-user") ?? "" }),
+});
+
 /** One app with its own broker, as a separate process would have. */
 function process_() {
-  const service = defineService("chat", {
-    context: ({ request }) =>
-      Effect.succeed({ user: request.headers.get("x-user") ?? "" }),
-  });
+  const service = defineService("chat", { middleware: [Caller] });
   const live = service.socket({
     name: "live",
     input: {},
     output: { message: Schema.String },
     allowMissingOrigin: true,
-    rooms: ({ ctx }) => Effect.succeed([`user:${ctx.user}`]),
+    rooms: function* () {
+      return [`user:${(yield* Actor).id}`];
+    },
     join: () => Effect.succeed(true),
     handlers: {},
   });

@@ -36,6 +36,12 @@ export default integrations.webhook({
 
 There is no `authorize` (or `output`): verification is the authorization, and a webhook that declares either fails at startup. The service needs a [key-value storage](/docs/storage) for the check against repeats, below.
 
+<Callout type="info">
+  On `@brickkit/effect`, a webhook skips the service's middleware and refuses a
+  `guard`. It has no caller, so a webhook that runs a guarded action provides a
+  [system actor](/docs/access-control#calls-without-a-request).
+</Callout>
+
 ```ts title="src/services/integrations/integrations.service.ts"
 import { defineService, defineStorage, redis } from "@brickkit/core";
 

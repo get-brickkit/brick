@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import {
   auditTable,
   brick,
@@ -14,11 +14,26 @@ import {
   defineService,
   emitEvent,
   generateOpenApiSpec,
+  middleware,
   outboxTable,
   toWireError,
+  Unauthorized,
   type EventDelivery,
 } from "../src";
 import { postJson, track } from "./helpers";
+
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+const Signed = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user");
+    return id
+      ? Effect.succeed({ id })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+  identity: (actor) => ({ id: actor.id }),
+});
 
 class NotPaid extends Schema.TaggedError<NotPaid>()(
   "NotPaid",
@@ -69,10 +84,7 @@ function fixture(extra?: (order: any) => void) {
   });
   const service = defineService("orders", {
     database,
-    context: ({ request }) =>
-      Effect.succeed({ user: request.headers.get("x-user") }),
-    identity: ({ user }) =>
-      Effect.succeed(user === null ? null : { id: String(user) }),
+    middleware: [Signed],
     events: {
       shipped: Schema.Struct({ id: Schema.String, trackingId: Schema.String }),
       itemAdded: Schema.Struct({ id: Schema.String, code: Schema.String }),
@@ -84,8 +96,10 @@ function fixture(extra?: (order: any) => void) {
     children: { items: { table: items, parent: items.orderId } },
   });
   const access = {
-    scope: ({ ctx }: { ctx: { user: { id: string } | null } }) =>
-      Effect.succeed(eq(orders.owner, ctx.user?.id ?? "")),
+    scope: function* () {
+      const actor = yield* Actor;
+      return eq(orders.owner, actor.id);
+    },
   };
   const ship = order.command("ship", {
     input: Schema.Struct({ trackingId: Schema.String }),
@@ -433,7 +447,7 @@ describe("a command's declaration", () => {
     ).toThrow("has no child table 'nope'");
     const service = defineService("audited", {
       database: defineDatabase({ tables: { auditLog }, sqlite: ":memory:" }),
-      identity: () => Effect.succeed({ id: "u" }),
+      middleware: [Signed],
     });
     const log: any = service.resource({
       name: "log",

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { Cause, Effect, Exit, Schema } from "effect";
+import { Cause, Context, Effect, Exit, Schema } from "effect";
 import {
+  Unauthorized,
   brick,
   defineService,
   defineServicePlugin,
+  middleware,
   spanStore,
   useService,
 } from "../src";
@@ -14,32 +16,34 @@ import { postJson, track } from "./helpers";
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
 
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) =>
+    request.headers.get("authorization")
+      ? Effect.succeed({ id: "u1" })
+      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+});
+
 function billingService() {
-  const billing = defineService("billing", {
-    identity: ({ request }) =>
-      Effect.succeed(
-        request.headers.get("authorization") ? { id: "u1" } : null,
-      ),
-  });
+  const billing = defineService("billing", { middleware: [Authenticated] });
   const charge = billing.action({
     name: "charge",
+    public: true,
     input: Schema.Struct({ cents: Schema.Number }),
     output: Schema.Struct({
       cents: Schema.Number,
       caller: Schema.NullOr(Schema.String),
-      user: Schema.NullOr(Schema.String),
     }),
     execute: ({ input, ctx }) =>
-      Effect.succeed({
-        cents: input.cents,
-        caller: ctx.caller ?? null,
-        user: ctx.user?.id ?? null,
-      }),
+      Effect.succeed({ cents: input.cents, caller: ctx.caller ?? null }),
   });
   const locked = billing.action({
     name: "locked",
-    authorize: ({ ctx }) => Effect.succeed(ctx.user !== null),
-    execute: () => Effect.succeed("open"),
+    execute: function* () {
+      return (yield* Actor).id;
+    },
   });
   return { billing, charge, locked };
 }
@@ -53,7 +57,6 @@ describe("useService", () => {
     expect(await run(client.charge({ cents: 5 }))).toEqual({
       cents: 5,
       caller: "orders",
-      user: null,
     });
     // Without `from` there is no caller.
     expect(
@@ -74,27 +77,52 @@ describe("useService", () => {
     ).toMatchObject({ caller: "orders" });
   });
 
-  it("carries the caller's user, and runs the target's own authorization", async () => {
-    const { billing, charge, locked } = billingService();
-    const client = useService<{
-      charge: typeof charge;
-      locked: typeof locked;
-    }>(billing, { from: "orders" });
-    const denied = await Effect.runPromise(Effect.flip(client.locked()));
+  it("carries the caller's actor, and runs the target's own middleware", async () => {
+    const { billing, locked } = billingService();
+    const client = useService<{ locked: typeof locked }>(billing, {
+      from: "orders",
+    });
+    const denied = await run(Effect.flip(client.locked()));
     expect(denied).toMatchObject({ _tag: "Unauthorized" });
-    // The target's identity hook decides who the user is, from its request: not the caller's.
+    // An actor the caller provides is the one the target sees.
     expect(
       await run(
-        client.charge(
-          { cents: 2 },
-          {
-            request: new Request("http://localhost", {
-              headers: { authorization: "t" },
-            }),
-          },
-        ),
+        Effect.provideService(client.locked(), Actor, { id: "carried" }),
       ),
-    ).toMatchObject({ user: null });
+    ).toBe("carried");
+    // The caller's request does not cross: the target's middleware cannot resolve from it.
+    const request = new Request("http://localhost", {
+      headers: { authorization: "t" },
+    });
+    expect(
+      await run(Effect.flip(client.locked(undefined, { request }))),
+    ).toMatchObject({ _tag: "Unauthorized" });
+  });
+
+  it("gives a service that shares the caller's Actor the caller's actor, without resolving it again", async () => {
+    const { billing, locked } = billingService();
+    const orders = defineService("orders", { middleware: [Authenticated] });
+    orders.action({
+      name: "place",
+      execute: function* () {
+        return yield* useService<{ locked: typeof locked }>(billing, {
+          from: "orders",
+        }).locked();
+      },
+    });
+    const app = track(
+      brick({ services: [billing, orders], requestLogging: false }),
+    );
+    // Billing's middleware would refuse a request-less call: it succeeds because it takes the actor orders resolved.
+    const response = await postJson(
+      app,
+      "/api/orders/place",
+      {},
+      { authorization: "t" },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("u1");
+    expect((await postJson(app, "/api/orders/place", {})).status).toBe(401);
   });
 
   it("gives the target's own validation, with the errors of the call", async () => {
@@ -201,7 +229,7 @@ describe("useService", () => {
 });
 
 describe("the envelope of a call", () => {
-  it("carries who, the trace ids and the client address, and nothing of the caller's request", () => {
+  it("carries the caller, the trace ids and the client address, and nothing of the caller's request", () => {
     const request = new Request("http://localhost/");
     markAddressSource(request, { clientIp: () => "9.9.9.9" });
     const envelope = createRpcEnvelope(
@@ -209,14 +237,12 @@ describe("the envelope of a call", () => {
       { traceId: "tr_default" },
       {
         request,
-        user: { id: "u" },
         requestId: "req_1",
       },
     );
     expect(envelope).toMatchObject({
       caller: "orders",
       traceId: "tr_default",
-      user: { id: "u" },
       requestId: "req_1",
     });
     expect(envelope).not.toHaveProperty("request");

@@ -235,8 +235,9 @@ export function getPluginEndpoints(
       description: binding.description,
       tags: binding.tags,
       handler: (context, call) =>
-        Effect.flatMap(service.resolveContext(call), (ctx) =>
-          binding.handler({ ...context, ctx }),
+        Effect.flatMap(
+          service.resolveRequest({ ...call, request: context.request }),
+          (ctx) => binding.handler({ ...context, ctx }),
         ),
     }));
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Option, Schema } from "effect";
 import {
   auditTable,
   defineDatabase,
@@ -19,6 +19,7 @@ import {
   hmacSignature,
   isWebhook,
   memory,
+  middleware,
   setActionAccess,
   defineStorage,
   toWireError,
@@ -28,6 +29,14 @@ import { get, postJson, track } from "./helpers";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
+
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+// Everyone is alice; the identity is what a rate limit per "actor" and the audit log need.
+const Alice = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "alice" }),
+  identity: (actor) => ({ id: actor.id }),
+});
 
 class PageGone extends Schema.TaggedError<PageGone>()(
   "PageGone",
@@ -45,10 +54,15 @@ describe("defineAction", () => {
       owner: Schema.NullOr(Schema.String),
     }),
     errors: [PageGone],
-    execute: ({ input, ctx }) =>
-      input.id === "gone"
-        ? Effect.fail(new PageGone({ message: "That page was removed" }))
-        : Effect.succeed({ id: input.id, owner: ctx.user?.id ?? null }),
+    execute: function* ({ input }) {
+      if (input.id === "gone")
+        return yield* new PageGone({ message: "That page was removed" });
+      const actor = yield* Effect.serviceOption(Actor);
+      return {
+        id: input.id,
+        owner: Option.isSome(actor) ? actor.value.id : null,
+      };
+    },
   });
 
   it("runs on its own, with a bare ctx", async () => {
@@ -56,12 +70,14 @@ describe("defineAction", () => {
       id: "p1",
       owner: null,
     });
-    expect(await run(getPage.run({ id: "p1" }, { user: { id: "u" } }))).toEqual(
-      {
-        id: "p1",
-        owner: "u",
-      },
-    );
+    expect(
+      await run(
+        Effect.provideService(getPage.run({ id: "p1" }), Actor, { id: "u" }),
+      ),
+    ).toEqual({
+      id: "p1",
+      owner: "u",
+    });
     expect(
       toWireError(
         await Effect.runPromise(Effect.flip(getPage.run({ id: "gone" }))),
@@ -72,14 +88,14 @@ describe("defineAction", () => {
     });
   });
 
-  it("takes the service's context and identity once registered, and is served", async () => {
-    const pages = defineService("pages", {
-      identity: () => Effect.succeed({ id: "alice" }),
-    });
+  it("takes the service's middleware once registered, and is served", async () => {
+    const pages = defineService("pages", { middleware: [Alice] });
     const owned = defineAction({
       name: "owned",
       output: Schema.String,
-      execute: ({ ctx }: { ctx: any }) => Effect.succeed(`page:${ctx.user.id}`),
+      execute: function* () {
+        return `page:${(yield* Actor).id}`;
+      },
     });
     pages.action(owned);
     pages.action(getPage);
@@ -103,10 +119,10 @@ describe("defineAction", () => {
       execute: () => Effect.succeed("ok"),
     });
     expect(() => defineService("anonymous").action(limited)).toThrow(
-      'limits per "actor", but the service declares no identity',
+      'limits per "actor", but no middleware of the service declares an identity',
     );
     const signed = defineService("signed", {
-      identity: () => Effect.succeed({ id: "u" }),
+      middleware: [Alice],
       storage: defineStorage({ driver: memory() }),
     });
     expect(() => signed.action(limited)).not.toThrow();
@@ -140,7 +156,7 @@ describe("defineAction, bound late", () => {
     });
     const service = defineService("notes", {
       database,
-      identity: () => Effect.succeed({ id: "u" }),
+      middleware: [Alice],
     });
     const poke = defineAction({
       name: "poke",
@@ -249,11 +265,11 @@ describe("action access", () => {
   });
   const guarded = service.action({
     name: "guarded",
-    authorize: () => Effect.succeed(true),
+    guard: () => Effect.void,
     execute: () => Effect.succeed(1),
   });
 
-  it("reads the action's own authorize", () => {
+  it("reads the action's own guard", () => {
     expect(getActionAccess(open)).toEqual({
       hasAuthorize: false,
       hasScope: false,

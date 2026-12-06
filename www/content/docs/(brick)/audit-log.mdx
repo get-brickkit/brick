@@ -7,6 +7,13 @@ An audit log answers "who changed this record, when, and through which request".
 
 Brick does not own your users. The actor is whatever the service's [`identity`](/docs/context#identity) hook returns, stored as the opaque strings it gave. The same goes for the tenant.
 
+<Callout type="info">
+  On `@brickkit/effect`, the actor is what the service middleware's `identity`
+  returns, read from `CurrentIdentity`. A job that provides a [system
+  actor](/docs/access-control#calls-without-a-request) is recorded under it. See
+  [Context and middleware](/docs/context#identity).
+</Callout>
+
 ## Minimal Example
 
 ```ts title="src/services/orders.ts"

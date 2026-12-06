@@ -339,16 +339,16 @@ const CASES: Record<string, Case[]> = {
   "explicit-access": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", authorize: () => true });\ns.action({ name: "b", access: "public" });\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, access: "public" });\nr.command("d", { access: { scope } });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\n`,
+      code: `s.action({ name: "a", guard: () => Effect.void });\ns.action({ name: "b", public: true });\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, access: "public" });\nr.command("d", { access: { scope } });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `r.use(crud({ fields: {} }));\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, authorize: () => true });\nr.command("d", { authorize: () => true });\n`,
+      code: `r.use(crud({ fields: {} }));\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, guard: () => Effect.void });\nr.command("d", { guard: () => Effect.void });\n`,
       errors: 3,
     },
     {
-      // An Effect action has no access option: without authorize it is public.
+      // A plain action loads no row, so it needs no access option.
       file: "src/c.ts",
       code: `s.action({ name: "a" });\n`,
       errors: 0,
@@ -357,24 +357,36 @@ const CASES: Record<string, Case[]> = {
   "public-rate-limit": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", authorize: () => true });\ns.action({ name: "b", rateLimit: { per: "ip", max: 5, windowMs: 60_000 } });\nr.action({ name: "c", record: true, access: { scope } });\nr.command("d", { access: "public", rateLimit: [{ per: "ip", max: 5, windowMs: 60_000 }] });\ns.tool({ name: "e", authorize: () => true });\ns.action({ name: "f", dashboard: true });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\ns.action({ name: "g", ...secured });\n`,
+      code: `s.action({ name: "a", guard: () => Effect.void });\ns.action({ name: "b", rateLimit: { per: "ip", max: 5, windowMs: 60_000 } });\nr.action({ name: "c", record: true, access: { scope } });\nr.command("d", { access: "public", rateLimit: [{ per: "ip", max: 5, windowMs: 60_000 }] });\ns.tool({ name: "e", guard: () => Effect.void });\ns.action({ name: "f", dashboard: true });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\ns.action({ name: "g", ...secured });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.action({ name: "a" });\ns.action({ name: "b", access: "public" });\nr.command("d", { access: "public" });\ns.tool({ name: "e" });\ns.action({ name: "f", rateLimit: [] });\ns.action({ name: "g", dashboard: false });\n`,
+      code: `const s = defineService("s", {});\ns.action({ name: "a" });\ns.action({ name: "b", public: true });\nr.command("d", { public: true });\ns.tool({ name: "e" });\ns.action({ name: "f", rateLimit: [] });\ns.action({ name: "g", dashboard: false });\n`,
       errors: 6,
     },
+    {
+      // A service with middleware protects its actions; `public: true` opts one out.
+      file: "src/c.ts",
+      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.action({ name: "a" });\ns.tool({ name: "b" });\ns.action({ name: "c", public: true });\n`,
+      errors: 1,
+    },
+    {
+      // A service this file cannot see is not flagged.
+      file: "src/d.ts",
+      code: `import { s } from "./elsewhere";\ns.action({ name: "a" });\n`,
+      errors: 0,
+    },
   ],
-  "socket-authorize": [
+  "socket-guard": [
     {
       file: "src/a.ts",
-      code: `s.socket({ name: "a", authorize: () => true, join: () => true });\n`,
+      code: `s.socket({ name: "a", guard: () => Effect.void, join: () => true });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.socket({ name: "a", authorize: () => true });\ns.socket({ name: "b", public: true });\n`,
+      code: `s.socket({ name: "a", guard: () => Effect.void });\ns.socket({ name: "b", public: true });\n`,
       errors: 2,
     },
   ],

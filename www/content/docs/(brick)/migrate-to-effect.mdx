@@ -69,9 +69,9 @@ service.action({
   name: "charge",
   input: Charge,
   output: Receipt,
-  authorize: function* ({ ctx }) {
+  guard: function* () {
     const policy = yield* Policy;
-    return yield* policy.canCharge(ctx.user);
+    yield* policy.checkCharge(yield* Actor);
   },
   execute: function* ({ input }) {
     const gateway = yield* Gateway;
@@ -82,9 +82,9 @@ service.action({
 
 The `() => Effect` form keeps working, and the two mix freely. Types are inferred as before: the requirements of what the generator yields join the action's requirements, and its errors are tracked.
 
-Brick runs a generator under `Effect.fn`, so each call is one span named after where it sits: `<service>.<action>` for `execute`, and `.authorize`, `.scope`, `.context`, `.identity`, `<resource>.<field>.scrub`, `<resource>.beforeCreate`, `listener <name>`, `schedule <name>.run`, `patch <name>` and so on. The spans show up in Brick's telemetry (`telemetry: true`). An Effect you return is not wrapped.
+Brick runs a generator under `Effect.fn`, so each call is one span named after where it sits: `<service>.<action>` for `execute`, and `.guard`, `.scope`, `app/Actor.resolve` for the middleware that provides `app/Actor`, `<resource>.<field>.scrub`, `<resource>.beforeCreate`, `listener <name>`, `schedule <name>.run`, `patch <name>` and so on. The spans show up in Brick's telemetry (`telemetry: true`). An Effect you return is not wrapped.
 
-This covers action `execute` and `authorize`, `context` and `identity`, CRUD `access`, field `scrub` and `resolve`, CRUD and plugin hooks, record actions and commands, listeners, schedules, webhook `verify`, `eventId` and `execute`, tools, socket handlers, raw sockets, endpoints, `onError` and `onResponse`, plugin endpoints and app hooks, `reveal`, and patches. `twilioSignature({ url })` returns an Effect and keeps doing so.
+This covers action `execute` and `guard`, a middleware's `resolve`, CRUD `access`, field `scrub` and `resolve`, CRUD and plugin hooks, record actions and commands, listeners, schedules, webhook `verify`, `eventId` and `execute`, tools, socket handlers, raw sockets, endpoints, `onError` and `onResponse`, plugin endpoints and app hooks, `reveal`, and patches. `twilioSignature({ url })` returns an Effect and keeps doing so.
 
 Two limits of TypeScript apply to a generator:
 
@@ -295,6 +295,137 @@ What the rules are:
 - **Commands, listeners and sockets use classes too.** `decide(row, input)` returns the error to reject (`return new NotPaid({ message })`), with no helpers argument. A listener's `errors: [Declined]` lets `retry(error)` match the error by `_tag`, and anything else arrives as `{ _tag: "UnknownFailure", message, cause }`. A socket's `errors: [TooLong]` lets a handler fail with `TooLong`, and the client gets the same error frame as before.
 - **The lint rules `declared-errors` and `return-error` are removed**, since the type checker enforces both.
 
+### Auth is a middleware
+
+A service no longer has `context` or `identity`, and `ctx.user` is gone. A middleware resolves the caller from the request and provides it as an Effect service of your own, `Actor`. Actions read it with `yield* Actor`. `authorize` becomes `guard`, which fails to refuse a call instead of returning a boolean. An action anyone may call is `public: true`. These go with no shim.
+
+<Tabs items={["0.16", "0.17"]}>
+  <Tab value="0.16">
+
+```ts title="src/crm/service.ts"
+import { defineService } from "@brickkit/effect";
+import { Effect } from "effect";
+
+export const crmService = defineService("crm", {
+  database,
+  context: ({ request }) =>
+    Effect.gen(function* () {
+      const actor = yield* resolveActor(request).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      return { actor, activeTeam: actor && activeTeamOf(request, actor) };
+    }),
+  identity: ({ actor }) =>
+    Effect.succeed(
+      actor && { id: actor.id, label: actor.email, tenant: actor.teamId },
+    ),
+});
+
+export const createCheckoutSession = crmService.action({
+  name: "createCheckoutSession",
+  method: "POST",
+  path: "/billing/checkout-session",
+  input: CheckoutInput,
+  output: CheckoutOutput,
+  authorize: function* ({ ctx, input }) {
+    yield* requireTeamRole(ctx.actor, input.teamId, ["Owner"]);
+    return true;
+  },
+  execute: function* ({ input, ctx }) {
+    return yield* startCheckout({
+      actorEmail: ctx.user?.email ?? "",
+      teamId: ctx.activeTeam ?? "",
+      plan: input.plan,
+    });
+  },
+});
+```
+
+  </Tab>
+  <Tab value="0.17">
+
+```ts title="src/crm/service.ts"
+import { defineService, middleware } from "@brickkit/effect";
+import { Context, Effect } from "effect";
+
+export class Actor extends Context.Service<Actor, CrmActor>()("crm/Actor") {}
+export class ActiveTeam extends Context.Service<ActiveTeam, { id: string }>()(
+  "crm/ActiveTeam",
+) {}
+
+// Resolves the caller once per call, or fails with Unauthorized (401).
+export const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => resolveActor(request), // Effect<CrmActor, Unauthorized>
+  identity: (actor) => ({
+    id: actor.id,
+    label: actor.email,
+    tenant: actor.teamId,
+  }),
+});
+
+// A value derived from the request is another middleware. It reads the actor.
+export const TeamFromHeader = middleware({
+  provides: ActiveTeam,
+  resolve: function* ({ request }) {
+    return { id: activeTeamOf(request, yield* Actor) };
+  },
+});
+
+export const crmService = defineService("crm", {
+  database,
+  middleware: [Authenticated, TeamFromHeader],
+});
+
+// Effect<void, Forbidden, Actor>: it reads the actor itself.
+const ownerOf = (teamId: string) => requireTeamRole(teamId, ["Owner"]);
+
+export const createCheckoutSession = crmService.action({
+  name: "createCheckoutSession",
+  method: "POST",
+  path: "/billing/checkout-session",
+  input: CheckoutInput,
+  output: CheckoutOutput,
+  guard: ({ input }) => ownerOf(input.teamId),
+  execute: function* ({ input }) {
+    const actor = yield* Actor; // never null
+    const team = yield* ActiveTeam;
+    return yield* startCheckout({
+      actorEmail: actor.email,
+      teamId: team.id,
+      plan: input.plan,
+    });
+  },
+});
+
+export const health = crmService.action({
+  name: "health",
+  method: "GET",
+  public: true, // skips the middleware: `yield* Actor` here is a type error
+  execute: () => Effect.succeed({ ok: true }),
+});
+```
+
+  </Tab>
+</Tabs>
+
+What changes:
+
+- **Removed.** `context` and `identity` on `defineService`, `ctx.user` and every field `context` added to `ctx`, and `authorize` everywhere: actions, tools, resource actions and commands, CRUD `access`, sockets and raw sockets. So are the type that narrowed `ctx.user`, `deny()`, `NoIdentity`, the `Actor` interface, `actorOf`, `AuthorizedActionConfig` (use `ActionConfig`) and `action.run(input, { user })`.
+- **An anonymous caller stops at the middleware.** In 0.16, `ctx.user` was `null` and the action ran. Now an action behind the middleware never sees an anonymous caller. Mark each action that anonymous callers need `public: true`, or make the middleware provide an anonymous actor and refuse it in guards.
+- **`guard` fails, and succeeds with nothing.** `authorize: ({ ctx }) => Effect.succeed(cond)` becomes a guard that fails with `Forbidden` (403) or `Unauthorized` (401) when `cond` is false. Drop the trailing `return true`. A guard that succeeds with a value, such as an `authorize` renamed and nothing else, refuses the call with a 500 rather than let it through.
+- **The wire is the same.** A refusal is `ActionExecutionError` with `code` `UNAUTHORIZED` or `FORBIDDEN` and its `status`. The message is yours. A client that compares the old message fails the guard with `new Forbidden({ message: "Access denied for action '<name>'" })`.
+- **Helpers read the actor themselves.** A policy that took `ctx.actor` as an argument becomes an Effect that needs `Actor`. Rewriting those call sites needs type information, so do it by hand or with a script of your own. Renaming `authorize` to `guard` and dropping `return true` is mechanical.
+- **`action.run` needs the actor.** Over HTTP the middleware resolves from the request. In-process, `run` keeps an actor already in the Effect context and resolves a missing one from `ctx.request`. Its type requires what every middleware provides, so a test provides them: `createCheckoutSession.run(input).pipe(Effect.provideService(Actor, alice), Effect.provideService(ActiveTeam, { id: "t1" }))`. Or pass the request your middleware reads: `run(input, { request: new Request("http://x", { headers }) })`.
+- **Jobs provide a system actor.** Listeners, schedules, workflows and webhooks have no user, and Brick provides none, since it cannot build your type. Provide one where the job calls an action: `.pipe(Effect.provideService(Actor, systemActor("dodo-webhook")))`. Webhooks always skip the middleware, a webhook's `execute` cannot need `Actor`, and `guard` on a webhook is refused. See [Calls without a request](/docs/access-control#calls-without-a-request).
+- **Identity comes from the middleware.** Its `identity` feeds the audit log, `per: "actor"` rate limits and `yield* CurrentIdentity`. A service with an audit table, or a `per: "actor"` limit, needs a middleware that declares one. A `rateLimit` `per` function receives `{ input, ctx, identity }`, where `identity` is `Identity | null`.
+- **CRUD.** `access: { authorize, scope }` becomes `{ guard, scope }`. An access object without `guard` refuses every call with `FORBIDDEN` (403). In 0.16 that was 401 or 403, by whether `ctx.user` was set. `access: "public"` skips the middleware. `scope`, `scrub`, `resolve` and the hooks may `yield* Actor`.
+- **Sockets.** `guard` replaces `authorize`. It and the handlers run with what the middleware provided at the upgrade, resolved again before every message. A refusal answers 403 at the upgrade and closes with `1008` afterwards. A raw socket's `guard` answers 403.
+- **The dashboard.** `ctx.dashboard` stays, and `yield* DashboardIdentity` reads `{ user? }` in every callback of a dashboard call, public ones included. A dashboard tool that must not need your sign-in is `public: true`.
+- **Introspection keeps its names.** `service.hasContext` now says whether the service has a middleware, and `hasIdentity` whether one declares an `identity`. `hasAuthorize`, and `authorize` in a route's description, mean the action is guarded. `action.guarded` tells whether a guard or the service's middleware protects it.
+
+[Access Control](/docs/access-control) covers each of these, and [Context and middleware](/docs/context) covers `ctx` and in-process calls.
+
 ## Checklist
 
 Work through the app in this order. Each step has a before and after below.
@@ -304,7 +435,7 @@ Work through the app in this order. Each step has a before and after below.
 3. Rewrite schemas from `t.*` to `Schema.*`.
 4. Replace `defineDatabase` options (`sqlite` or `postgres` instead of `engine` and `filename` or `url`). `syncSchema` and `migrateDatabase` stay, as Effects.
 5. Move each service's `deps` into Effect services, and give `brick({ layer })` the layer that builds them.
-6. Rewrite `context` and `identity` to return Effects. Note that `identity` now sets `ctx.user`.
+6. Replace `context` and `identity` with a middleware that provides your actor, and one more for each value derived from the request. `authorize` becomes `guard`, `ctx.user` becomes `yield* Actor`, and jobs provide a system actor.
 7. Rewrite each action: `async` becomes a generator function (or `Effect.gen`), `throw error.X()` becomes `return yield* new X({ message })` (declare an error class of your own for a code that is not standard), `await` of a query becomes `yield*`, and `ctx.logger.info(...)` becomes `yield* Effect.log(...)`.
 8. Replace `resource(...).use(crud(...))` with `crud(service, { name, table, ... })`. Rewrite record actions and commands with `resource.action` and `resource.command`.
 9. Rewrite listeners, schedules and event emits.
@@ -623,14 +754,13 @@ export const calls = pgTable("calls", {
 });
 ```
 
-### Services, context and identity
+### Services and the auth middleware
 
-`context` and `identity` return Effects. Two details change:
+`context` and `identity` become a middleware (see [Auth is a middleware](#auth-is-a-middleware)):
 
-- **`identity` sets `ctx.user`.** In core, `identity` returned a narrow `{ id, label, tenant }` for rate limits and the audit log, and `ctx.user` was whatever `context` returned. In Effect, `ctx.user` is what `identity` returns. Return your whole user object, with a string `id` (and optionally `label` and `tenant`). Brick reads only those three for the audit log and keeps the rest on `ctx.user`.
-- **A service with an audit table must declare `identity`.** It throws when the service is defined otherwise.
-
-`authorize` no longer receives `user` at the top level. Read `ctx.user`.
+- **What `context` put on `ctx` is a service.** The middleware resolves it and provides it, and an action reads it with `yield* Actor`. `ctx.session` and `ctx.user` do not exist.
+- **`identity` moves onto the middleware.** Brick keeps the `id`, `label` and `tenant` it returns for rate limits and the audit log. A service with an audit table needs it, and throws when it is defined otherwise.
+- **A caller the middleware cannot resolve is refused with 401** before any action runs. An action anonymous callers need is `public: true`.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -661,26 +791,36 @@ export const ordersService = defineService("orders", {
   </Tab>
   <Tab value="After">
 
+```ts title="src/auth.ts"
+import { Unauthorized, middleware } from "@brickkit/effect";
+import { Context, Effect } from "effect";
+import { readSession, type Session } from "./session";
+
+export class Actor extends Context.Service<Actor, Session>()("orders/Actor") {}
+
+export const Authenticated = middleware({
+  provides: Actor,
+  resolve: function* ({ request }) {
+    const session = yield* Effect.promise(() => readSession(request));
+    if (!session) return yield* new Unauthorized({ message: "Sign in" });
+    return session;
+  },
+  identity: (session) => ({
+    id: session.userId,
+    label: session.email,
+    tenant: session.orgId,
+  }),
+});
+```
+
 ```ts title="src/services/orders.ts"
 import { defineService } from "@brickkit/effect";
-import { Effect } from "effect";
+import { Authenticated } from "../auth";
 import { database } from "../database";
-import { readSession } from "../session";
 
 export const ordersService = defineService("orders", {
   database,
-  context: ({ request }) =>
-    Effect.promise(() => readSession(request)).pipe(
-      Effect.map((session) => ({ session })),
-    ),
-  identity: ({ session }) =>
-    Effect.succeed(
-      session && {
-        id: session.userId,
-        label: session.email,
-        tenant: session.orgId,
-      },
-    ),
+  middleware: [Authenticated],
 });
 ```
 
@@ -786,7 +926,6 @@ export const shipOrder = ordersService.action({
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({ trackingId: Schema.String }),
   errors: [AlreadyShipped],
-  authorize: ({ ctx }) => Effect.succeed(ctx.session !== null),
   execute: function* ({ input, ctx }) {
     const [order] = yield* ctx.db
       .select()
@@ -811,7 +950,8 @@ export const shipOrder = ordersService.action({
 
 What else changes on an action:
 
-- **`action.run` returns an Effect**, not a Promise. `await shipOrder.run({ id })` becomes `yield* shipOrder.run({ id })` in an Effect, or `Effect.runPromise(...)` at the edge. The Effect needs the services the action uses, so provide the layer: `shipOrder.run({ id }).pipe(Effect.provide(CarrierLive))`. `action.execute` is an Effect too.
+- **`authorize` has no After line.** The service's middleware refuses a caller without a session, so `authorize: ({ ctx }) => ctx.session !== null` is gone. A check that depends on the caller or the input is a `guard` that fails with `Forbidden`: see [Auth is a middleware](#auth-is-a-middleware).
+- **`action.run` returns an Effect**, not a Promise. `await shipOrder.run({ id })` becomes `yield* shipOrder.run({ id })` in an Effect, or `Effect.runPromise(...)` at the edge. The Effect needs the services the action uses, so provide the layer, and the actor the middleware provides: `shipOrder.run({ id }).pipe(Effect.provide(CarrierLive), Effect.provideService(Actor, alice))`. `action.execute` is an Effect too.
 - **The input is decoded, the output is encoded.** The `output` schema checks what the Effect returns and encodes it for the wire. An output that does not match is a 500 `ValidationError`, as before.
 - **Path parameters** reach `input` as strings. Decode a number with `Schema.NumberFromString`.
 - **`emits` stays.** It is a list of event names for the architecture and the dashboard, and checks nothing.
@@ -977,13 +1117,13 @@ const billing = useService(billingService, { from: "orders" });
 
 The contract holds the JSON shape of each action's input and output, so a `Date` is a string in it, and until it describes the service the client is untyped. To type the methods without the contract, name the actions in the type argument: `useService<{ charge: typeof charge }>(billingService)`.
 
-`from` becomes `ctx.caller` in the target, and cannot be spoofed: a `caller` in the call's own context is ignored. The caller's `user`, trace ids and client address cross to the target, and nothing else of its `ctx`. The call shows as an `rpc` span inside a traced request. A service that is not registered, or an action it does not have, is a defect when the Effect runs. A resource's actions sit under its name, as in core.
+`from` becomes `ctx.caller` in the target, and cannot be spoofed: a `caller` in the call's own context is ignored. The caller's trace ids and client address cross to the target, and nothing else of its `ctx`. The caller's actor crosses when the target's middleware provides the same `Actor` service. A target with a middleware of its own resolves it from a request-less call. The call shows as an `rpc` span inside a traced request. A service that is not registered, or an action it does not have, is a defect when the Effect runs. A resource's actions sit under its name, as in core.
 
 ### CRUD
 
 CRUD reads on SQLite are prepared once and kept per database, as in core: a `list`, `get`, `find-one`, `count` or `exists` with the same shape (the same filters, sorts and selection) runs the kept statement with new values, so the SQL is not built again. A call with a `scope`, a write and a Postgres call build their statement each time.
 
-`crud` is a function of the service now, not a resource plugin. `crud(service, { name, table, ... })` registers the actions and returns them. `fields`, `access`, `operations`, `defaultLimit`, `maxLimit` and `maxBatchSize` have the same meaning, and so do the routes: `POST /api/orders/order/query`, `GET /api/orders/order/:id` and the rest. Callbacks return Effects: `authorize`, `scope`, `scrub`, `resolve` and the write hooks. A hook now also receives `resource`.
+`crud` is a function of the service now, not a resource plugin. `crud(service, { name, table, ... })` registers the actions and returns them. `fields`, `access`, `operations`, `defaultLimit`, `maxLimit` and `maxBatchSize` have the same meaning, and so do the routes: `POST /api/orders/order/query`, `GET /api/orders/order/:id` and the rest. Callbacks return Effects or are generators: `guard` (which replaces `authorize`), `scope`, `scrub`, `resolve` and the write hooks. Each may `yield* Actor`. A hook now also receives `resource`.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -1028,6 +1168,7 @@ export const order = ordersService
 import { crud } from "@brickkit/effect";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
+import { Actor } from "../auth";
 import { orders } from "../schema";
 import { ordersService } from "../services/orders";
 
@@ -1035,14 +1176,13 @@ export const order = crud(ordersService, {
   name: "order",
   table: orders,
   access: {
-    authorize: ({ ctx }) => Effect.succeed(ctx.user !== null),
+    // The middleware already refused callers without a session.
+    guard: () => Effect.void,
     // A create takes no scope.
-    scope: ({ operation, ctx }) =>
-      Effect.succeed(
-        operation !== "create" && ctx.user
-          ? eq(orders.customer, ctx.user.id)
-          : undefined,
-      ),
+    scope: function* ({ operation }) {
+      if (operation === "create") return undefined;
+      return eq(orders.customer, (yield* Actor).userId);
+    },
   },
   fields: {
     id: { read: true, filter: ["eq", "in"] },
@@ -1059,7 +1199,7 @@ export const order = crud(ordersService, {
   </Tab>
 </Tabs>
 
-In-process, the returned actions run as Effects: `yield* order.list.run({ limit: 10 })`. A hook that fails rolls the write back, and `afterCommit` failures are logged.
+An access object without `guard` refuses every call with 403, so keep one even when the middleware decides. In-process, the returned actions run as Effects: `yield* order.list.run({ limit: 10 })`. A hook that fails rolls the write back, and `afterCommit` failures are logged.
 
 The Effect `crud` is checked against core's by a parity test that sends the same requests to both and compares the responses. The rest of core's CRUD is here too:
 
@@ -1107,7 +1247,8 @@ export const ship = order.command("ship", {
 
 ```ts title="src/resources/order.ts"
 import { eq } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
+import { Actor } from "../auth";
 import { orders } from "../schema";
 import { ordersService } from "../services/orders";
 
@@ -1122,7 +1263,11 @@ const order = ordersService.resource({ name: "order", table: orders });
 export const ship = order.command("ship", {
   input: Schema.Struct({ trackingId: Schema.String }),
   errors: [NotPaid],
-  access: { scope: ({ ctx }) => Effect.succeed(eq(orders.owner, ctx.user.id)) },
+  access: {
+    scope: function* () {
+      return eq(orders.owner, (yield* Actor).userId);
+    },
+  },
   decide: (row, input) =>
     row.status !== "paid"
       ? new NotPaid({ message: "Only paid orders can ship" })
@@ -1138,7 +1283,7 @@ export const ship = order.command("ship", {
 
 `decide` stays synchronous and returns the rejection, so it needs no Effect. `emit` takes the names of the service's event catalog (`defineService("orders", { events })`), and every payload is checked before anything is written. A resource's `children` (`{ items: { table, parent } }`), `load: { children: ["items"] }` and the `insert`, `update` and `delete` of a child table work as in core, and change only the rows of this parent. `output` cuts the reply down to its fields, and without it the reply is `{ id }`. A command over the audit table is refused.
 
-A resource action takes the same options as a service action (`input`, `output`, `errors`, `authorize`, `rateLimit`, `reveal`, `audit`, `method`, `path`), and `execute` receives the loaded `row` of a record action. The name of an action cannot be one of `crud`'s route segments (`count`, `find-one`, `query`, the bulk ones) or one of its action names, in either order of declaration.
+A resource action takes the same options as a service action (`input`, `output`, `errors`, `guard`, `public`, `rateLimit`, `reveal`, `audit`, `method`, `path`), and `execute` receives the loaded `row` of a record action. The name of an action cannot be one of `crud`'s route segments (`count`, `find-one`, `query`, the bulk ones) or one of its action names, in either order of declaration.
 
 ### Events, listeners and the outbox
 
@@ -1302,9 +1447,10 @@ Pass listeners and schedules to `brick({ events: { listeners, schedules } })`, a
 
 ### Webhooks and verifiers
 
-`service.webhook` has the same options and the same steps: read the raw body up to `maxBodyBytes`, verify, decode, check for a repeat, then `execute`. The three verifiers (`hmacSignature`, `standardWebhooks`, `twilioSignature`) have the same options. One thing changes:
+`service.webhook` has the same options and the same steps: read the raw body up to `maxBodyBytes`, verify, decode, check for a repeat, then `execute`. The three verifiers (`hmacSignature`, `standardWebhooks`, `twilioSignature`) have the same options. What changes:
 
 - **`eventId` returns an Effect.**
+- **It skips the service's middleware.** `verify` is its check, so a webhook has no actor, its `execute` cannot need `Actor`, and a `guard` on it is refused at startup. A webhook that runs a guarded action provides a system actor: `markPaid.run(input).pipe(Effect.provideService(Actor, systemActor("billing-webhook")))`. See [Calls without a request](/docs/access-control#calls-without-a-request).
 - **A secret is a string, a `Redacted` or a `SecretRef`.** A `SecretRef` from `defineSecret` is read at each delivery, as in core, so a rotated secret takes effect without a restart. A list of them accepts any, to rotate.
 
 The repeat check needs a key-value storage, from the service or the app. See [Rate limits and storage](#rate-limits-and-storage).
@@ -1370,7 +1516,7 @@ The provider is answered with what `execute` returns, which may be a `Response`,
 
 ### Rate limits and storage
 
-`rateLimit` on an action has the same options (`per: "ip" | "actor" | fn`, `max`, `windowMs`) and the same 429 response with `Retry-After`. `clientAddress(ctx)` and `brick({ clientIp })` are the same too. What moves is where the counter lives. A storage was a service `dep`. Now it is the service's `storage` option, or the app's `storage` for every service that has none of its own. A `rateLimit` or a webhook with no storage fails the call at run time, with a message that says what to add.
+`rateLimit` on an action has the same options (`per: "ip" | "actor" | fn`, `max`, `windowMs`) and the same 429 response with `Retry-After`. `per: "actor"` counts by the `id` of the middleware's `identity`, and a `per` function receives `{ input, ctx, identity }`. `clientAddress(ctx)` and `brick({ clientIp })` are the same too. What moves is where the counter lives. A storage was a service `dep`. Now it is the service's `storage` option, or the app's `storage` for every service that has none of its own. A `rateLimit` or a webhook with no storage fails the call at run time, with a message that says what to add.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -1500,7 +1646,7 @@ export const createApiKey = ordersService.action({
   </Tab>
 </Tabs>
 
-The audit log has the same table, the same `audit: { resource, record }` option and the same `recordAudit`, which is an Effect now. Every action that is not a `GET` records a row when the service's database holds an `auditTable()`, and the service must declare `identity`.
+The audit log has the same table, the same `audit: { resource, record }` option and the same `recordAudit`, which is an Effect now. Every action that is not a `GET` records a row when the service's database holds an `auditTable()`, and a middleware of the service must declare an `identity`. The row's actor is the call's `CurrentIdentity`, so a job's writes carry the system actor it provided.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -1612,13 +1758,22 @@ export const announce = async (text: string) => {
   <Tab value="After">
 
 ```ts title="src/sockets/chat.ts"
-import { defineService } from "@brickkit/effect";
-import { Effect, Schema } from "effect";
+import { Unauthorized, defineService, middleware } from "@brickkit/effect";
+import { Context, Effect, Schema } from "effect";
 
-export const chat = defineService("chat", {
-  context: ({ request }) =>
-    Effect.succeed({ user: request.headers.get("x-user") }),
+class Caller extends Context.Service<Caller, { id: string }>()("chat/Caller") {}
+
+const FromHeader = middleware({
+  provides: Caller,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user");
+    return id
+      ? Effect.succeed({ id })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
 });
+
+export const chat = defineService("chat", { middleware: [FromHeader] });
 
 export const live = chat.socket({
   name: "live",
@@ -1626,8 +1781,9 @@ export const live = chat.socket({
     say: Schema.Struct({ text: Schema.String.check(Schema.isMinLength(1)) }),
   },
   output: { message: Schema.Struct({ text: Schema.String }) },
-  authorize: ({ ctx }) => Effect.succeed(ctx.user != null),
-  rooms: ({ ctx }) => Effect.succeed([`user:${ctx.user}`]),
+  rooms: function* () {
+    return [`user:${(yield* Caller).id}`];
+  },
   handlers: {
     say: ({ input, socket }) => socket.send("message", { text: input.text }),
   },
@@ -1639,6 +1795,8 @@ export const announce = (text: string) =>
 
   </Tab>
 </Tabs>
+
+The middleware takes the place of `authorize: ({ ctx }) => ctx.user != null`: it runs at the upgrade and before every message, and its refusal answers 403 at the upgrade and closes with `1008` afterwards. A check beyond it is a `guard` that fails with `Forbidden`. `rooms`, `join` and the handlers read the caller with `yield*`.
 
 `emit(rooms, event, payload, { after: tx })` still sends after a transaction commits, now with the `tx` of `runInTransaction`. Rooms, `join`, `maxRooms`, `replay`, `errors`, `allowedOrigins` and the `open` and `close` handlers are unchanged.
 
@@ -1658,7 +1816,7 @@ Sockets are served by `app.listen`, not by `app.fetch`.
 
 #### Raw sockets
 
-`service.rawSocket` is for a third party's WebSocket client, which sends its own frames and no `brick.v1` subprotocol. It is the same route as core's, with the same options, close codes, statuses and limits: see [Raw sockets](/docs/websockets#raw-sockets). What changes is the callbacks. Every callback returns an Effect (`authorize`, `state`, `open`, `message`, `close`, `preAuth.message`, and `error`, which succeeds with `"continue"` or `"close"` to say what happens next). `socket.send`, `socket.close`, `socket.authenticate` and `socket.link` are Effects too. `socket.state` stays a plain mutable property, and `socket.id`, `socket.request` and `socket.authenticated` stay plain values. `parse(raw)` is a plain function that throws when a frame is bad.
+`service.rawSocket` is for a third party's WebSocket client, which sends its own frames and no `brick.v1` subprotocol. It is the same route as core's, with the same options, close codes, statuses and limits: see [Raw sockets](/docs/websockets#raw-sockets). What changes is the callbacks. Every callback returns an Effect (`guard`, which replaces `authorize` and fails to answer 403, `state`, `open`, `message`, `close`, `preAuth.message`, and `error`, which succeeds with `"continue"` or `"close"` to say what happens next). `socket.send`, `socket.close`, `socket.authenticate` and `socket.link` are Effects too. `socket.state` stays a plain mutable property, and `socket.id`, `socket.request` and `socket.authenticated` stay plain values. `parse(raw)` is a plain function that throws when a frame is bad.
 
 `schema` is an Effect Schema, and the frame is decoded through its JSON codec, as a Brick socket's payloads are, so a `Schema.Date` field reaches `message` as a `Date`. Core's TypeBox schema only checks the JSON and passes it on as it is. A frame that does not decode closes `1007`, as in core.
 
@@ -1787,7 +1945,7 @@ ordersService.use(
         method: "POST",
         path: "/mcp",
         scope: "app",
-        handler: ({ request, ctx }) => handler(request, { user: ctx.user }),
+        handler: ({ request }) => handler(request),
       }),
   }),
 );
@@ -1798,7 +1956,7 @@ export const app = brick({ services: [ordersService] });
   </Tab>
 </Tabs>
 
-An `app` scope route is mounted under the prefix, so the endpoint is `POST /api/mcp`, not `/mcp`. Point your MCP clients at the new URL, or put a proxy rule in front. The handler does no authentication: use the `ctx` you pass it, or check the request first.
+An `app` scope route is mounted under the prefix, so the endpoint is `POST /api/mcp`, not `/mcp`. Point your MCP clients at the new URL, or put a proxy rule in front. The handler itself does no authentication, so `tools/list` answers anyone. Each `tools/call` runs the tool's service middleware against the MCP request, as an HTTP call would, so a tool behind it sees the caller of `/api/mcp`.
 
 A tool marked `dashboard: true` is served to the dashboard's MCP (`/mcp` of `brick dev`, and of the production dashboard with `dashboard.mcp`), as in core: the app answers `POST /_brick/dashboard/mcp` to a request the dashboard signed, and nothing else. A tool that does not set `readOnlyHint` is for a signed-in user only. Two tools of one name, or one named like the dashboard's own, fail at startup.
 
@@ -1887,7 +2045,7 @@ export default brick({
 });
 ```
 
-`ctx.dashboard` and `dashboard: true` actions work the same. So do `dashboard: true` tools, which the dashboard's own MCP offers beside its tools (see [Tools and MCP](#tools-and-mcp)).
+`ctx.dashboard` and `dashboard: true` actions work the same. `yield* DashboardIdentity` reads `ctx.dashboard` from any callback of a dashboard call, public actions included. A `dashboard: true` action still runs behind the service's middleware, so one that must not need your sign-in is `public: true` too. So do `dashboard: true` tools, which the dashboard's own MCP offers beside its tools (see [Tools and MCP](#tools-and-mcp)).
 
 ### Workflows
 
@@ -2215,13 +2373,13 @@ filesService.action({
 - **Docs pages.** `/docs` (Scalar), `/swagger` and the document move with `docsPath`, `swaggerPath` and `openApiPath`. `reference: true` adds a Scalar page at `/reference`, or `reference: { path, title, specUrl, documents }` for a page of your own and extra documents for the dashboard's APIs view. `documentation` is kept in `app.definition` for the dashboard.
 - **Logging and tracing raw routes.** `requestLoggingPlugin(options)` wraps a fetch handler of your own to log it as `brick` does (`requestLogging: { enabled, logger }` for `brick` itself), and `traceRoute(route, handler)` records a span for it.
 
-`defineAction(config)` defines an action outside a service: it runs with a bare `ctx` until `service.action(action)` gives it the service's database, context and identity, and it belongs to one service. `getActionRoute(action, prefix)`, `actionOwners(action)`, `getActionAccess(action)`, `setActionAccess(action, info)`, `setActionAudit(action, "inline" | "none")` and `isWebhook(action)` read and describe actions, as in core. `setActionAudit` tells the audit log that a plugin's action records its own row in its own transaction (`"inline"`), or never writes (`"none"`); without it a call that is not a `GET` is recorded after it runs, and `audit: false` stays unrecorded either way. An action's `emits` lists the events it records, for the architecture and the dashboard. It documents, and checks nothing.
+`defineAction(config)` defines an action outside a service: it runs with a bare `ctx` until `service.action(action)` gives it the service's database and middleware, and it belongs to one service. `getActionRoute(action, prefix)`, `actionOwners(action)`, `getActionAccess(action)`, `setActionAccess(action, info)`, `setActionAudit(action, "inline" | "none")` and `isWebhook(action)` read and describe actions, as in core. `setActionAudit` tells the audit log that a plugin's action records its own row in its own transaction (`"inline"`), or never writes (`"none"`); without it a call that is not a `GET` is recorded after it runs, and `audit: false` stays unrecorded either way. An action's `emits` lists the events it records, for the architecture and the dashboard. It documents, and checks nothing.
 
 ### Testing
 
 `createTestApp` comes from `@brickkit/effect/testing`. It takes `services`, `layer` and `prefix`, and returns `{ app, fetch, cleanup }`. `fetch` takes a path, a `URL` or a `Request`, as core's does. There is no `client` and no function form: `createTestApp(() => ...)` cleaned the registry for you, and now you call `resetGlobalRegistry()` yourself, in `beforeEach`, when tests define the same service names again. Give each test its own layer with fakes. A layer is the only way to replace a service: `ctx` takes no `deps`.
 
-Call an action in-process with `Effect.runPromise(action.run(input).pipe(Effect.provide(layer)))`. Your tests can keep `createBrickClient` from `@brickkit/core/client` and pass it the test app's `fetch`.
+Call an action in-process with `Effect.runPromise(action.run(input).pipe(Effect.provide(layer)))`. An action behind a middleware needs what it provides as well: add `Effect.provideService(Actor, alice)`, or pass the request the middleware reads, `action.run(input, { request: new Request("http://x", { headers }) })`. The type of `run` tells you when one is missing. Your tests can keep `createBrickClient` from `@brickkit/core/client` and pass it the test app's `fetch`.
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">

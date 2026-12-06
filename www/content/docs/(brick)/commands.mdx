@@ -28,6 +28,13 @@ export default order.command("ship", {
 
 `shipped` is an event of the service's [event catalog](/docs/events#event-catalog). The `emit` keys and payloads are type-checked against it.
 
+<Callout type="info">
+  On `@brickkit/effect`, a command runs the service's middleware and its own
+  `guard` in place of `authorize`, and `public: true` skips the middleware.
+  `access.scope` may read the caller with `yield* Actor`. See [Access
+  Control](/docs/access-control#crud-access).
+</Callout>
+
 ## What Brick does
 
 For each call, inside one database transaction:

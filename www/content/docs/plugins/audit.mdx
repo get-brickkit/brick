@@ -9,6 +9,8 @@ Some apps also need "what did it change". This recipe keeps that, in a table you
 
 The plugin does not record the actor. The audit log already does, by the service's `identity` hook, and the two rows of one call share a `trace_id`.
 
+On `@brickkit/effect`, the audit log takes the actor from the `identity` of the service's [middleware](/docs/context#identity).
+
 ## The plugin
 
 ```ts title="src/plugins/history/index.ts"

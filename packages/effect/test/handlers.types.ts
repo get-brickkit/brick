@@ -1,6 +1,13 @@
 // Compile-time checks for generator handlers: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
-import { defineAction, defineService, defineTool } from "../src";
+import {
+  Forbidden,
+  Unauthorized,
+  defineAction,
+  defineService,
+  defineTool,
+  middleware,
+} from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -16,9 +23,28 @@ class Clock2 extends Context.Service<Clock2, { now: Effect.Effect<number> }>()(
   "test/Clock2",
 ) {}
 
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+class Origin extends Context.Service<Origin, { url: string }>()(
+  "test/Origin",
+) {}
+// What a middleware provides is required to run a non-public action.
+type Provided = Actor | Origin;
+
+const Authenticated = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: function* ({ request }) {
+    yield* Effect.void;
+    if (!request.url) return yield* new Unauthorized({ message: "Sign in" });
+    return { id: "u" };
+  },
+});
+const FromRequest = middleware({
+  provides: Origin,
+  resolve: ({ request }) => Effect.succeed({ url: request.url }),
+});
 const service = defineService("typed", {
-  context: ({ request }) => Effect.succeed({ origin: request.url }),
-  identity: ({ origin }) => Effect.succeed(origin ? { id: "u" } : null),
+  middleware: [Authenticated, FromRequest],
 });
 
 class Taken extends Schema.TaggedError<Taken>()(
@@ -38,16 +64,18 @@ const create = service.action({
   input: Schema.Struct({ title: Schema.String, amount: Schema.Number }),
   output: Schema.Struct({ id: Schema.String }),
   errors: [Taken],
-  // oxlint-disable-next-line require-yield
-  authorize: function* ({ ctx }) {
-    return ctx.user !== null;
+  guard: function* () {
+    const actor = yield* Actor;
+    if (!actor.id) return yield* new Forbidden({ message: "x" });
   },
-  execute: function* ({ input, ctx }) {
+  execute: function* ({ input }) {
     assert<
       Equal<typeof input, { readonly title: string; readonly amount: number }>
     >();
-    assert<Equal<typeof ctx.user, { id: string }>>();
-    assert<Equal<typeof ctx.origin, string>>();
+    const actor = yield* Actor;
+    const origin = yield* Origin;
+    assert<Equal<typeof actor, { id: string }>>();
+    assert<Equal<typeof origin, { url: string }>>();
     if (input.amount < 0)
       return yield* new Taken({ message: "x", details: { any: 1 } });
     const mailer = yield* Mailer;
@@ -59,7 +87,7 @@ declare const created: Effect.Success<ReturnType<typeof create.run>>;
 assert<Equal<typeof created, { readonly id: string }>>();
 // What a generator yields becomes what the action requires.
 declare const createRequires: Effect.Services<ReturnType<typeof create.run>>;
-assert<Equal<typeof createRequires, Mailer>>();
+assert<Equal<typeof createRequires, Mailer | Provided>>();
 
 // A generator that yields an undeclared error is rejected.
 service.action({
@@ -70,12 +98,12 @@ service.action({
   },
 });
 
-// Every service a generator yields is required, authorize's included.
+// Every service a generator yields is required, the guard's included.
 const both = service.action({
   name: "both",
-  authorize: function* () {
+  guard: function* () {
     const clock = yield* Clock2;
-    return (yield* clock.now) > 0;
+    if ((yield* clock.now) <= 0) return yield* new Forbidden({ message: "x" });
   },
   execute: function* () {
     const mailer = yield* Mailer;
@@ -84,11 +112,12 @@ const both = service.action({
   },
 });
 declare const bothRequires: Effect.Services<ReturnType<typeof both.run>>;
-assert<Equal<typeof bothRequires, Mailer | Clock2>>();
+assert<Equal<typeof bothRequires, Mailer | Clock2 | Provided>>();
 
-// A generator that yields nothing needs nothing and keeps its result type.
+// A generator that yields nothing needs nothing (a public action skips the middleware) and keeps its result type.
 const plain = service.action({
   name: "plain",
+  public: true,
   input: Schema.Struct({ n: Schema.Number }),
   // oxlint-disable-next-line require-yield
   execute: function* ({ input }) {
@@ -110,7 +139,7 @@ const effect = service.action({
     ),
 });
 declare const effectRequires: Effect.Services<ReturnType<typeof effect.run>>;
-assert<Equal<typeof effectRequires, Mailer>>();
+assert<Equal<typeof effectRequires, Mailer | Provided>>();
 
 // The result is still checked against the output schema.
 service.action({

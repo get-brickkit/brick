@@ -33,7 +33,7 @@ const RECOMMENDED: Record<string, Severity> = {
   "no-floating-calls": "error",
   "explicit-access": "error",
   "public-rate-limit": "warn",
-  "socket-authorize": "error",
+  "socket-guard": "error",
   "no-wildcard-origins": "error",
 };
 

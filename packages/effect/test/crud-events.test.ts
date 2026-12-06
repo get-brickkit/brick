@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import {
   Sensitive,
   crud,
@@ -13,7 +13,10 @@ import {
   defineService,
   emitEvent,
   isCrudEvent,
+  middleware,
   outboxTable,
+  Unauthorized,
+  type AnyMiddleware,
   type EventDelivery,
 } from "../src";
 import type { AnySchema } from "../src/action";
@@ -36,7 +39,21 @@ afterEach(async () => {
 
 let serial = 0;
 
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+/** Resolves the caller from the `x-user` header. */
+const Signed = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user");
+    return id
+      ? Effect.succeed({ id })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+
 interface FixtureOptions {
+  middleware?: readonly AnyMiddleware[];
   crud?: Record<string, unknown>;
   on?: string[];
   /** `false`: the app has no `events`. */
@@ -53,6 +70,7 @@ function fixture(options: FixtureOptions = {}) {
   });
   const service = defineService(`crud_events_${++serial}`, {
     database,
+    ...(options.middleware ? { middleware: options.middleware } : {}),
     ...(options.catalog ? { events: options.catalog } : {}),
   });
   const resource: any = crud(service, {
@@ -482,19 +500,22 @@ describe("an app without events", () => {
 describe("with row scopes", () => {
   const scoped = () =>
     fixture({
+      middleware: [Signed],
       crud: {
         access: {
-          authorize: () => Effect.succeed(true),
-          scope: ({ operation, ctx }: any) =>
-            Effect.succeed(
-              operation === "create"
-                ? undefined
-                : eq(people.owner, ctx.user.id),
-            ),
+          guard: () => Effect.void,
+          scope: function* ({ operation }: any) {
+            if (operation === "create") return undefined;
+            const actor = yield* Actor;
+            return eq(people.owner, actor.id);
+          },
         },
       },
     });
-  const as = (id: string) => ({ user: { id } }) as any;
+  const as = (id: string) =>
+    ({
+      request: new Request("http://x", { headers: { "x-user": id } }),
+    }) as any;
   const seed = (made: ReturnType<typeof scoped>) =>
     made.run(
       Effect.flatMap(made.database.Database, (db: any) =>

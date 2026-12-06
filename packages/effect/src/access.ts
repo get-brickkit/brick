@@ -10,7 +10,7 @@ export type { ActionAccessInfo, ActionAccessPolicy };
 /**
  * Record how an action is protected, for tools that cannot read it from the
  * configuration: plugins such as `crud` enforce access inside `execute`, so the
- * action has no `authorize` to find. Introspection and the dashboard read what
+ * action has no `guard` to find. Introspection and the dashboard read what
  * is recorded here.
  *
  * @param action - The action to describe.
@@ -27,9 +27,9 @@ export function setActionAccess(action: object, info: ActionAccessInfo): void {
 
 /**
  * How an action is protected: `"public"` when nothing checks the caller,
- * `"authorized"` when an `authorize` does, and `"scoped"` when the action also
+ * `"authorized"` when a `guard` or the service's middleware does, and `"scoped"` when the action also
  * limits what rows the caller can reach. It reads what a plugin recorded with
- * `setActionAccess`, else the action's own `authorize`, and keeps the policy
+ * `setActionAccess`, else the action's own `guard` or middleware, and keeps the policy
  * consistent with the flags.
  *
  * @param action - An action, or any object a plugin described.
@@ -37,8 +37,7 @@ export function setActionAccess(action: object, info: ActionAccessInfo): void {
  */
 export function getActionAccess(action: AnyAction | object): ActionAccessInfo {
   const meta = actionMeta(action).access;
-  const configAuthorize =
-    typeof (action as Partial<AnyAction>).config?.authorize === "function";
+  const configAuthorize = (action as Partial<AnyAction>).guarded === true;
   if (!meta)
     return {
       hasAuthorize: configAuthorize,

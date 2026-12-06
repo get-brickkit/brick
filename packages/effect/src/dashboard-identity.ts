@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { Context } from "effect";
 import { GLOBAL_SYMBOL } from "./telemetry-names";
 
 /** The person `dashboard.auth.authorize` let in. */
@@ -15,6 +16,15 @@ export interface DashboardUser {
 export interface DashboardIdentity {
   user?: DashboardUser;
 }
+
+/**
+ * Who the dashboard says the call came from, read with `yield* DashboardIdentity`:
+ * `undefined` for a request that did not come through the dashboard's `/app/*`
+ * proxy. Every callback of such a call has it, a `public` action included.
+ */
+export const DashboardIdentity = Context.Reference<
+  DashboardIdentity | undefined
+>("@brickkit/effect/DashboardIdentity", { defaultValue: () => undefined });
 
 /** The header the dashboard's `/app/*` proxy signs the identity into. */
 export const DASHBOARD_IDENTITY_HEADER = "x-brick-dashboard";
@@ -130,7 +140,7 @@ export function dashboardMcpCaller(
  * The dashboard user a request came from, for an endpoint: the person
  * `dashboard.auth.authorize` let in, when the request arrived through the
  * dashboard's `/app/*` proxy. Undefined for any other request, and for one the
- * dashboard let in by token. Actions read it as `ctx.dashboard?.user`.
+ * dashboard let in by token. An action reads it with `yield* DashboardIdentity`.
  */
 export function dashboardUser(request: Request): DashboardUser | undefined {
   return dashboardIdentity(request)?.user;

@@ -1,7 +1,7 @@
 import { isIPv4, isIPv6 } from "node:net";
 import { Effect } from "effect";
 import type { Stage } from "./action";
-import { actorOf } from "./actor";
+import { CurrentIdentity, type Identity } from "./actor";
 import { RateLimited } from "./errors";
 import {
   requireStorage,
@@ -18,16 +18,20 @@ import {
  */
 export interface RateLimit<TInput = any, TCtx = any> {
   /**
-   * Whose calls count together: `"actor"` (the service's `identity`; an
-   * anonymous caller counts by IP), `"ip"` (the client address; skipped when
-   * there is none, as in-process), or a function of the validated input and
-   * the context. A function that returns `null` or `undefined` skips this
-   * limit for the call.
+   * Whose calls count together: `"actor"` (the `identity` of the service's
+   * middleware; an anonymous caller counts by IP), `"ip"` (the client address;
+   * skipped when there is none, as in-process), or a function of the validated
+   * input, the context and the identity (`null` when there is none). A
+   * function that returns `null` or `undefined` skips this limit for the call.
    */
   readonly per:
     | "actor"
     | "ip"
-    | ((args: { input: TInput; ctx: TCtx }) => string | null | undefined);
+    | ((args: {
+        input: TInput;
+        ctx: TCtx;
+        identity: Identity | null;
+      }) => string | null | undefined);
   /** Calls allowed per window. */
   readonly max: number;
   /** The window's length in milliseconds. */
@@ -284,12 +288,12 @@ function increment(
 
 function keyOf(
   limit: RateLimit,
-  service: string,
   input: unknown,
   ctx: any,
+  identity: Identity | null,
 ): string[] | undefined {
   if (typeof limit.per === "function") {
-    const key: unknown = limit.per({ input, ctx });
+    const key: unknown = limit.per({ input, ctx, identity });
     if (typeof (key as { then?: unknown } | null)?.then === "function") {
       Promise.resolve(key).catch(() => {});
       throw new Error(
@@ -299,8 +303,7 @@ function keyOf(
     return key == null ? undefined : ["key", String(key)];
   }
   if (limit.per === "actor") {
-    const actor = actorOf(service, ctx.user);
-    if (actor) return ["actor", actor.id];
+    if (identity) return ["actor", identity.id];
   }
   const ip = clientAddress(ctx);
   return ip === undefined ? undefined : ["ip", ip];
@@ -310,10 +313,10 @@ function keyOf(
  * The stage of an action with `rateLimit`: it counts the call in each limit's
  * window and refuses the call over `max` with `RATE_LIMITED` (429), whose
  * `details.retryAfterSeconds` the server sends as `Retry-After`. It sits
- * between the input check and `authorize`: a malformed call is not counted,
- * and one `authorize` refuses is.
+ * between the input check and `guard`: a malformed call is not counted,
+ * and one `guard` refuses is.
  *
- * @throws When a limit is not valid, or limits `per: "actor"` in a service without `identity`.
+ * @throws When a limit is not valid, or limits `per: "actor"` in a service whose middleware declares no `identity`.
  */
 export function rateLimitStage(
   config: { name: string; rateLimit?: RateLimits | undefined },
@@ -327,7 +330,7 @@ export function rateLimitStage(
   if (!limits) return undefined;
   if (limits.some(({ per }) => per === "actor") && !service.hasIdentity)
     throw new Error(
-      `Service "${service.name}": action '${config.name}' limits per "actor", but the service declares no identity. Add identity: ({ request }) => Effect.succeed(user && { id: user.id }) to defineService("${service.name}", { ... }).`,
+      `Service "${service.name}": action '${config.name}' limits per "actor", but no middleware of the service declares an identity. Add identity: (actor) => ({ id: actor.id }) to the middleware in defineService("${service.name}", { middleware: [...] }).`,
     );
   return {
     name: "rateLimit",
@@ -337,9 +340,10 @@ export function rateLimitStage(
           service,
           `Action '${config.name}' of service "${service.name}", which declares rateLimit,`,
         );
+        const identity = yield* CurrentIdentity;
         for (const [index, limit] of limits.entries()) {
           const key = yield* Effect.sync(() =>
-            keyOf(limit, service.name, call.input, call.ctx),
+            keyOf(limit, call.input, call.ctx, identity),
           );
           if (!key) continue;
           const { count, expiresInMs } = yield* increment(

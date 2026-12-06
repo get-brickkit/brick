@@ -192,7 +192,7 @@ function check(service: string, config: any, hasReplay: boolean): void {
     throw new Error(
       `${where}: method "GET" has no body, and this verifier signs the body, so it would accept one signature for every query. Use twilioSignature (it signs the URL) or a verifier of your own, or method "POST".`,
     );
-  for (const option of ["authorize", "output"])
+  for (const option of ["guard", "output"])
     if (config[option] !== undefined)
       throw new Error(
         `${where}: ${option} is not an option of a webhook, and would be ignored. verify is the check.`,
@@ -243,6 +243,8 @@ export function createWebhook(
   const actionConfig = {
     ...declared,
     method: config.method ?? "POST",
+    // verify is its check: the service's middleware never runs for a provider.
+    public: true,
     // A provider's payload carries fields the webhook does not declare: they are dropped, not refused.
     strict: false,
   } as AnyActionConfig;

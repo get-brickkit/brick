@@ -91,6 +91,12 @@ All hooks are declared inside the `hooks` configuration of `crud()`:
 
 Hooks run after input validation, `authorize`, and `scope`. Every hook except `afterCommit` runs inside the write's transaction and receives it as `tx`.
 
+<Callout type="info">
+  On `@brickkit/effect`, hooks run after the middleware, `guard` and `scope`,
+  and read the caller with `yield* Actor` in place of `ctx.user`. See [CRUD
+  access](/docs/access-control#crud-access).
+</Callout>
+
 | Hook           | Arguments                      | Timing                              | Common Use Cases                                       |
 | :------------- | :----------------------------- | :---------------------------------- | :----------------------------------------------------- |
 | `beforeCreate` | `{ data, ctx, error, tx }`     | Before `INSERT`, in the transaction | Normalizing input, naming, permission validation       |

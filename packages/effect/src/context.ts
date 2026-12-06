@@ -1,8 +1,5 @@
 import { Context, Effect } from "effect";
-import {
-  dashboardIdentity,
-  type DashboardIdentity,
-} from "./dashboard-identity";
+import { DashboardIdentity, dashboardIdentity } from "./dashboard-identity";
 import { recordLog } from "./telemetry";
 
 /** What Brick's own code logs through, where it has no Effect to log in. Apps log with `Effect.log`. */
@@ -39,12 +36,12 @@ export interface BaseContext {
   requestId: string;
   /** The name of the service that called this one through `useService(service, { from })`. With `from`, a `caller` in the call's own context is ignored. In-process code that calls `action.run(input, { caller })` or `useService` without `from` sets it freely, as in core: an HTTP request never does, so trust it only for calls from your own code. */
   caller?: string;
-  /** Set when the request came through the dashboard's `/app/*` proxy, signed by the dashboard: `user` is who `dashboard.auth.authorize` let in. */
+  /** Set when the request came through the dashboard's `/app/*` proxy, signed by the dashboard. Read it with `yield* DashboardIdentity`. */
   dashboard?: DashboardIdentity;
 }
 
 /** What a caller of `action.run` may carry into the call's `ctx`. */
-export type CallContext = Partial<BaseContext> & { user?: unknown };
+export type CallContext = Partial<BaseContext>;
 
 const DEFAULT_REQUEST = new Request("http://localhost");
 /** The logger of Brick's own code, which `brickLogger` writes through. */
@@ -94,6 +91,14 @@ export const CurrentCall = Context.Reference<CurrentCallValue | undefined>(
   { defaultValue: () => undefined },
 );
 
+const provisions = new WeakMap<object, Context.Context<never>>();
+
+/** What a call's middleware provided, kept for the callbacks that run later with its `ctx` (a socket's), so each runs with it. */
+export const provisionCall = (
+  ctx: object,
+  provided: Context.Context<never>,
+): void => void provisions.set(ctx, provided);
+
 /**
  * Runs `effect` as part of the call `ctx` belongs to: `emitEvent` uses its
  * database and trace id, and every `Effect.log` line carries its `requestId`
@@ -105,10 +110,17 @@ export const inCall = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> => {
   const { db, traceId, requestId } = (ctx ?? {}) as Partial<CurrentCallValue>;
-  return typeof traceId === "string" && typeof requestId === "string"
-    ? effect.pipe(
-        Effect.provideService(CurrentCall, { db, traceId, requestId }),
-        Effect.annotateLogs({ requestId, traceId }),
-      )
-    : effect;
+  const provided = provisions.get(ctx as object);
+  const inside =
+    typeof traceId === "string" && typeof requestId === "string"
+      ? effect.pipe(
+          Effect.provideService(CurrentCall, { db, traceId, requestId }),
+          Effect.provideService(
+            DashboardIdentity,
+            (ctx as Partial<BaseContext>).dashboard,
+          ),
+          Effect.annotateLogs({ requestId, traceId }),
+        )
+      : effect;
+  return provided ? Effect.provideContext(inside, provided) : inside;
 };

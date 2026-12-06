@@ -108,7 +108,8 @@ export function generateOpenApiSpec({
         `Routes of resource '${resource}' in service '${route.service}'`,
       );
     }
-    const { input, output, errors, authorize } = action.config;
+    const { input, output, errors } = action.config;
+    const authorize = action.guarded;
     const method = route.method.toLowerCase();
     const pathParams = pathParamNames(route.path);
     const responses: Json = {

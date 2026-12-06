@@ -551,10 +551,9 @@ describe("app part and lifecycle", () => {
       output: {},
       allowMissingOrigin: true,
       handlers: {},
-      authorize: () =>
+      guard: () =>
         Effect.sync(() => {
           seenAtUpgrade = started;
-          return true;
         }),
     });
     const app = track(

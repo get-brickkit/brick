@@ -32,6 +32,12 @@ export const getCredential = integrations.action({
 });
 ```
 
+<Callout type="info">
+  On `@brickkit/effect`, the action's `guard`, or its service's auth
+  [middleware](/docs/access-control), replaces `authorize`. `reveal` is the
+  same.
+</Callout>
+
 ## Output: removed unless revealed
 
 After the output is validated, each sensitive field is removed from the result unless `reveal` allows it for this call. This happens in the shared pipeline, so an HTTP call, an in-process call (`action.run`, `useService`) and an MCP tool call get the same result. The value `execute` returned is not changed.

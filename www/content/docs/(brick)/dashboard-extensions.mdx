@@ -293,6 +293,14 @@ const user = dashboardUser(request); // { id, name } or undefined
 - `ctx.dashboard.user` is the user `dashboard.auth.authorize` returned (see [Monitoring Dashboard](/docs/brick-cli/dev-and-start#monitoring-dashboard)). It is missing when the dashboard let the request in without one: by token, with `authorize` returning `true`, or with no `auth`, as in `brick dev`.
 - `dashboard: true` refuses with 401 any call without a valid `ctx.dashboard`, so an admin-only action can't be reached from the app's public port. Called in process (`action.run(input, ctx)`), it needs a `ctx.dashboard` from its caller.
 
+<Callout type="info">
+  On `@brickkit/effect`, read the same value with `yield* DashboardIdentity` in
+  any callback of a dashboard call, public actions included. A `dashboard: true`
+  action still runs behind its service's [auth
+  middleware](/docs/access-control#the-dashboard), so one that must not need
+  your app's sign-in is `public: true` as well.
+</Callout>
+
 The key is random per process. The production dashboard runs in the app's process, and `brick dev` hands it to the app process it starts, so there is nothing to configure.
 
 ## MCP tools
@@ -343,6 +351,13 @@ How it works:
 - **The app enforces it.** The dashboard signs each call with a claim of its own, which says whether the caller may write. Only `/mcp` makes it: a signature made for `/app` is not accepted there, and `/app` will not forward to it. The app lists and runs a write tool only when the claim allows.
 - **The same identity as `/app`.** The dashboard calls your app with its signed identity, so the tool sees `ctx.dashboard.user` as an extension page's call would. Its own `authorize`, `rateLimit`, sensitive-field removal and [audit](/docs/audit-log) apply unchanged, so the audit log records who made the change. A `per: "ip"` rate limit sees the dashboard's address, not the agent's, so count by user.
 - **Seen by the model.** What a tool returns goes to the agent's model provider. Return no more than the agent needs.
+
+<Callout type="info">
+  On `@brickkit/effect`, a tool's own check is a `guard`, which fails with
+  `Forbidden` to refuse, in place of `authorize`. A dashboard tool behind an
+  [auth middleware](/docs/access-control#the-dashboard) needs `public: true`
+  unless the dashboard's calls carry your app's sign-in.
+</Callout>
 
 A write tool is reachable by an agent that has read a log line with an injected instruction in it. `destructiveHint` makes agents ask, but only a person's approval stops a bad call, so keep write tools narrow and let `authorize` check the user.
 

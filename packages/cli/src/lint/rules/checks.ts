@@ -8,8 +8,10 @@ import {
   isFunction,
   isSchemaCall,
   schemaChain,
+  importSources,
   memberCall,
   objectKeys,
+  programOf,
   propertyName,
   resolveImport,
   stringValue,
@@ -20,6 +22,8 @@ import {
   WEB_DIR,
 } from "../ast";
 import { isControlEvent } from "@brickkit/core/client";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { MANIFEST_FILE } from "../../definitions";
 import { version } from "../../../package.json";
 
@@ -35,6 +39,55 @@ const rule = (
 
 /** Skip tests and generated files; local plugins are checked like app code. */
 const skip = (context: RuleContext) => fileInfo(context).ignored;
+
+/** The text of the call to `defineService(` that `source` assigns to `owner`, if it holds one. */
+function serviceDefinitionText(
+  source: string,
+  owner: string,
+): string | undefined {
+  const start = new RegExp(
+    `(?:const|let|var)\\s+${owner}\\b[^=]*=\\s*defineService\\(`,
+  ).exec(source);
+  if (!start) return undefined;
+  const open = start.index + start[0].length - 1;
+  let depth = 0;
+  // shortcut: counts brackets without reading strings or comments; upgrade if a service definition holds an unbalanced one.
+  for (let at = open; at < source.length; at++) {
+    if (source[at] === "(") depth++;
+    else if (source[at] === ")" && --depth === 0)
+      return source.slice(open, at + 1);
+  }
+  return undefined;
+}
+
+/**
+ * Whether the service an action attaches to is defined with `middleware`: read from this file, or from
+ * the relative module that exports it. `undefined` when the definition cannot be found.
+ */
+function serviceHasMiddleware(
+  context: RuleContext,
+  node: Node,
+  owner: string | undefined,
+): boolean | undefined {
+  if (!owner) return undefined;
+  const hasKey = (text: string) => /[{,\s]middleware\s*[:,}]/.test(text);
+  const local = serviceDefinitionText(context.sourceCode.getText(), owner);
+  if (local !== undefined) return hasKey(local);
+  const from = importSources(programOf(node)).get(owner);
+  if (!from?.startsWith(".")) return undefined;
+  const base = resolve(dirname(context.filename), from);
+  for (const path of [`${base}.ts`, `${base}/index.ts`, base]) {
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch {
+      continue;
+    }
+    const found = serviceDefinitionText(text, owner);
+    if (found !== undefined) return hasKey(found);
+  }
+  return undefined;
+}
 
 const HANDLERS: Definition["kind"][] = ["action", "command", "tool"];
 /** What outside callers reach, a client or a provider (a webhook): described in OpenAPI, MCP and the dashboard. */
@@ -398,7 +451,7 @@ export const checkRules: Record<string, Rule> = {
             context.report({
               node,
               message:
-                'Set access on this CRUD resource ({ authorize, scope } or "public").',
+                'Set access on this CRUD resource ({ guard, scope } or "public").',
             });
         },
       };
@@ -414,12 +467,16 @@ export const checkRules: Record<string, Rule> = {
           const definition = definitionOf(node);
           if (!definition || !HANDLERS.includes(definition.kind)) return;
           if (objectKeys(definition.config) === undefined) return;
-          const access = getProperty(definition.config, "access")?.value;
+          // `public: true` skips the middleware; otherwise a guard, the dashboard or a
+          // middleware on the service protects it. A service we cannot read is not flagged.
+          const explicitlyPublic =
+            getProperty(definition.config, "public")?.value?.value === true;
           const isPublic =
-            !getProperty(definition.config, "authorize") &&
-            getProperty(definition.config, "dashboard")?.value?.value !==
-              true &&
-            (!access || stringValue(access) === "public");
+            explicitlyPublic ||
+            (!getProperty(definition.config, "guard") &&
+              getProperty(definition.config, "dashboard")?.value?.value !==
+                true &&
+              serviceHasMiddleware(context, node, definition.owner) === false);
           const limit = getProperty(definition.config, "rateLimit")?.value;
           const limited =
             limit &&
@@ -427,20 +484,20 @@ export const checkRules: Record<string, Rule> = {
           if (isPublic && !limited)
             context.report({
               node: definition.nameNode ?? node,
-              message: `Anyone can call this ${definition.kind} as often as they like; add rateLimit: { per: "ip", max, windowMs }, or authorize.`,
+              message: `Anyone can call this ${definition.kind} as often as they like; add rateLimit: { per: "ip", max, windowMs }, or guard.`,
             });
         },
       };
     },
   ),
 
-  "socket-authorize": rule("Sockets declare authorize and join.", (context) => {
+  "socket-guard": rule("Sockets declare guard and join.", (context) => {
     if (skip(context)) return {};
     return {
       CallExpression(node: Node) {
         const definition = definitionOf(node);
         if (definition?.kind !== "socket") return;
-        const missing = ["authorize", "join"].filter(
+        const missing = ["guard", "join"].filter(
           (key) => !getProperty(definition.config, key),
         );
         if (missing.length)

@@ -1,6 +1,12 @@
 import { expect, it } from "bun:test";
-import { Effect, Schema } from "effect";
-import { defineService, generateOpenApiSpec } from "../src";
+import { Context, Effect, Schema } from "effect";
+import {
+  Forbidden,
+  Unauthorized,
+  defineService,
+  generateOpenApiSpec,
+  middleware,
+} from "../src";
 
 class SlugExists extends Schema.TaggedError<SlugExists>()(
   "SlugExists",
@@ -50,7 +56,7 @@ it("generates a complete OpenAPI 3.1 document from the services", () => {
       slug: Schema.String,
     }),
     errors: [SlugExists],
-    authorize: () => Effect.succeed(true),
+    guard: () => Effect.void,
     execute: ({ input }) =>
       Effect.succeed({ id: "p_1", title: input.title, slug: input.slug }),
   });
@@ -133,13 +139,42 @@ it("handles actions without inputs, outputs or authorization", () => {
   expect(spec.components.securitySchemes).toBeUndefined();
 });
 
+it("marks an action behind the middleware, or with a guard, as secured, and a public one as not", () => {
+  class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+  const Authenticated = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: () => Effect.succeed({ id: "u" }),
+  });
+  const secure = defineService("secure", { middleware: [Authenticated] });
+  secure.action({ name: "behind", execute: () => Effect.succeed("ok") });
+  secure.action({
+    name: "open",
+    public: true,
+    execute: () => Effect.succeed("ok"),
+  });
+  const plain = defineService("plain");
+  plain.action({
+    name: "guarded",
+    guard: () => Effect.void,
+    execute: () => Effect.succeed("ok"),
+  });
+  plain.action({ name: "bare", execute: () => Effect.succeed("ok") });
+  const spec = generateOpenApiSpec({ services: [secure, plain] });
+  const security = (path: string) => spec.paths[path].post.security;
+  expect(security("/api/secure/behind")).toEqual([{ bearerAuth: [] }]);
+  expect(security("/api/secure/open")).toBeUndefined();
+  expect(security("/api/plain/guarded")).toEqual([{ bearerAuth: [] }]);
+  expect(security("/api/plain/bare")).toBeUndefined();
+});
+
 it("deduplicates declared and framework errors with the same code and status", () => {
   const service = defineService("overrides");
   service.action({
     name: "fail",
     input: Schema.Struct({ value: Schema.String }),
     output: Schema.String,
-    authorize: () => Effect.succeed(false),
+    guard: () => Effect.fail(new Forbidden({ message: "no" })),
     errors: [Boom, Invalid, SignIn, NoPermission, OtherFailure],
     execute: () => Effect.succeed("ok"),
   });

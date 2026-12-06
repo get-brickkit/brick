@@ -98,7 +98,7 @@ const describe = (
   input: Boolean(action.config.input),
   output: Boolean(action.config.output),
   context: service.hasContext,
-  authorize: typeof action.config.authorize === "function",
+  authorize: action.guarded,
   inputSource: inputSource(method),
   ...(bodyLimitOf(action) !== undefined && { bodyLimit: bodyLimitOf(action)! }),
 });

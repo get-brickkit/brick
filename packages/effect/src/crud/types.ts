@@ -271,8 +271,8 @@ export type CrudInputs<F extends Fields = Fields> = {
   count: { where?: AuthorizeQuery<F>["where"] };
   exists: { where?: AuthorizeQuery<F>["where"] };
 };
-/** Narrow operation and input together in an `authorize` callback. */
-export type CrudAuthorizeArgs<F extends Fields = Fields, TCtx = any> = {
+/** Narrow operation and input together in a `guard` callback. */
+export type CrudGuardArgs<F extends Fields = Fields, TCtx = any> = {
   [K in Operation]: {
     operation: K;
     input: CrudInputs<F>[K];
@@ -280,9 +280,9 @@ export type CrudAuthorizeArgs<F extends Fields = Fields, TCtx = any> = {
   };
 }[Operation];
 
-/** Who may do what: `"public"`, or `authorize` (a call is refused unless it returns true) and `scope` (the rows a call can see). */
+/** Who may do what: `"public"`, or `guard` (a call is refused unless it succeeds: fail with `Forbidden` or `Unauthorized`) and `scope` (the rows a call can see). Both may read the service's middleware, such as `yield* Actor`. */
 export interface CrudAccess<F extends Fields = Fields, TCtx = any> {
-  authorize?: (args: CrudAuthorizeArgs<F, TCtx>) => AnyHandled<boolean>;
+  guard?: (args: CrudGuardArgs<F, TCtx>) => AnyHandled<void>;
   /** A condition every statement of the call carries. A create takes none. */
   scope?: (args: {
     operation: Operation;
@@ -311,7 +311,7 @@ export interface CrudOptions<
   maxLimit?: number;
   /** Most items one bulk call accepts. Default 100. */
   maxBatchSize?: number;
-  /** Deny by default: `"public"`, or an `authorize` that allows. */
+  /** Deny by default: `"public"`, or a `guard` that allows. */
   access: "public" | A;
   hooks?: H;
   /**

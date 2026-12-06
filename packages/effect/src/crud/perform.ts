@@ -11,7 +11,6 @@ import {
   desc,
   sql,
 } from "drizzle-orm";
-import { deny } from "../action";
 import { handler } from "../handler";
 import { isInlineAudit, recordInline } from "../audit";
 import { crudEventName, crudEventSource } from "../events/catalog";
@@ -156,8 +155,8 @@ export function operations(model: CrudModel) {
       ? "public"
       : {
           ...model.access,
-          ...(model.access.authorize && {
-            authorize: handler(span("authorize"), model.access.authorize),
+          ...(model.access.guard && {
+            guard: handler(span("guard"), model.access.guard),
           }),
           ...(model.access.scope && {
             scope: handler(span("scope"), model.access.scope),
@@ -692,12 +691,16 @@ export function operations(model: CrudModel) {
       return yield* scrub(call, (yield* resolveRows(call, rows))[0]!);
     });
 
-  /** Whether a call may go ahead: `access`' `authorize`, which is absent when nothing allows it. */
-  const authorize = (operation: Operation, input: any, ctx: any) =>
+  /** Whether a call may go ahead: `access`' `guard`, which is absent when nothing allows it. */
+  const guard = (operation: Operation, input: any, ctx: any) =>
     access === "public"
-      ? Effect.succeed(true)
-      : (access.authorize?.({ operation, input, ctx }) ??
-        Effect.succeed(false));
+      ? Effect.void
+      : (access.guard?.({ operation, input, ctx }) ??
+        Effect.fail(
+          new Forbidden({
+            message: `Access denied for action '${resource.name}.${operation}'`,
+          }),
+        ));
 
   const perform = (
     operation: Operation,
@@ -706,8 +709,7 @@ export function operations(model: CrudModel) {
     outer?: Outer,
   ): Effect.Effect<any, unknown, any> =>
     Effect.gen(function* () {
-      if (outer && !(yield* authorize(operation, input, ctx)))
-        return yield* deny(`${resource.name}.${operation}`, ctx.user);
+      if (outer) yield* guard(operation, input, ctx);
       const db = outer?.tx ?? ctx.db;
       if (!db)
         return yield* Effect.die(
@@ -749,7 +751,7 @@ export function operations(model: CrudModel) {
       }
     });
 
-  /** One transaction for the whole batch: every item goes through the single-row path (authorize, scope, hooks) or nothing is kept. */
+  /** One transaction for the whole batch: every item goes through the single-row path (guard, scope, hooks) or nothing is kept. */
   const performBulk = (
     operation: BulkOperation,
     input: any,
@@ -787,5 +789,5 @@ export function operations(model: CrudModel) {
         : { items: results };
     });
 
-  return { perform, performBulk, authorize };
+  return { perform, performBulk, guard };
 }

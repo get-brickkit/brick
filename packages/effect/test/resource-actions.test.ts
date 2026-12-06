@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
 import {
   brick,
   crud,
@@ -10,6 +10,8 @@ import {
   generateOpenApiSpec,
   idSchema,
   loadRecord,
+  middleware,
+  Unauthorized,
 } from "../src";
 import { json } from "./crud-helpers";
 import { track } from "./helpers";
@@ -48,22 +50,38 @@ function database<const T extends Record<string, unknown>>(
   return { handle, migrate };
 }
 
-const user = ({ request }: { request: Request }) =>
-  Effect.succeed({ user: request.headers.get("x-user") });
+class Actor extends Context.Service<Actor, { user: string }>()("test/Actor") {}
+/** The caller named by `x-user`; an anonymous request is refused. */
+const Signed = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    const user = request.headers.get("x-user");
+    return user
+      ? Effect.succeed({ user })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+/** The rows the caller owns. */
+const ownRows = () =>
+  Effect.gen(function* () {
+    const actor = yield* Actor;
+    return eq(orders.owner, actor.user);
+  });
 
 function fixture(extra?: (order: any) => void) {
   const { handle, migrate } = database({ orders }, ordersDdl);
   const service = defineService("orderBilling", {
     database: handle,
-    context: user,
+    middleware: [Signed],
   });
   const order: any = service.resource({ name: "order", table: orders });
   const api = crud(service, {
     name: "order",
     table: orders,
     access: {
-      authorize: ({ ctx }) => Effect.succeed(ctx.user != null),
-      scope: ({ ctx }) => Effect.succeed(eq(orders.owner, ctx.user as string)),
+      guard: () => Effect.void,
+      scope: ownRows,
     },
     fields: { id: { read: true }, status: { read: true } },
   });
@@ -71,10 +89,7 @@ function fixture(extra?: (order: any) => void) {
   const archive = order.action({
     name: "archive",
     record: true,
-    authorize: ({ ctx }: any) => Effect.succeed(ctx.user != null),
-    access: {
-      scope: ({ ctx }: any) => Effect.succeed(eq(orders.owner, ctx.user)),
-    },
+    access: { scope: ownRows },
     input: Schema.Struct({ reason: Schema.String }),
     output: Schema.Struct({
       id: Schema.Number,
@@ -179,7 +194,7 @@ test("a record action loads its row through its own access and answers 404 for h
     { reason: "x" },
   );
   expect(missing.status).toBe(404);
-  // The action's authorize refuses an anonymous caller before any row loads.
+  // The middleware refuses an anonymous caller before any row loads.
   const anonymous = await call(
     app,
     "POST",
@@ -258,14 +273,15 @@ test("a record action needs its own access, with or without crud", async () => {
     brick({ services: [withCrud], layer: migrate, docs: false }),
   ).toThrow(/needs `access`/);
 
-  const scoped = defineService("scoped", { database: handle, context: user });
+  const scoped = defineService("scoped", {
+    database: handle,
+    middleware: [Signed],
+  });
   (scoped.resource({ name: "order", table: orders }) as any).action({
     name: "ship",
     record: true,
     method: "GET",
-    access: {
-      scope: ({ ctx }: any) => Effect.succeed(eq(orders.owner, ctx.user)),
-    },
+    access: { scope: ownRows },
     output: Schema.Struct({ status: Schema.String }),
     execute: ({ row }: any) => Effect.succeed({ status: row.status }),
   });
@@ -283,6 +299,7 @@ test("crud's access does not affect how a record action loads its row", async ()
     order.action({
       name: "reopen",
       record: true,
+      public: true,
       access: "public",
       output: Schema.Struct({ owner: Schema.String }),
       execute: ({ row }: any) => Effect.succeed({ owner: row.owner }),
@@ -404,7 +421,7 @@ test("a record action finds a row whose id column holds dates, and refuses a dat
 
 test("loadRecord loads through access, and says so when there is none", async () => {
   const { handle, migrate } = database({ orders }, ordersDdl);
-  const service = defineService("loader", { database: handle, context: user });
+  const service = defineService("loader", { database: handle });
   const order: any = service.resource({ name: "order", table: orders });
   const run = <A>(effect: Effect.Effect<A, unknown, any>) =>
     Effect.runPromise(
@@ -418,19 +435,15 @@ test("loadRecord loads through access, and says so when there is none", async ()
         const db: any = yield* handle.Database;
         return yield* loadRecord(order, {
           id,
-          ctx: { db, user: owner },
+          ctx: { db },
           access,
-        });
+        }).pipe(Effect.provideService(Actor, { user: owner }));
       }),
     );
   expect(await through(1, "public")).toMatchObject({ owner: "ada" });
   expect(await through(99, "public")).toBeUndefined();
   expect(await through("x", "public")).toBeUndefined();
-  expect(
-    await through(2, {
-      scope: ({ ctx }: any) => Effect.succeed(eq(orders.owner, ctx.user)),
-    }),
-  ).toBeUndefined();
+  expect(await through(2, { scope: ownRows })).toBeUndefined();
   await expect(through(1, undefined)).rejects.toThrow(
     /has no access rule for loading records/,
   );

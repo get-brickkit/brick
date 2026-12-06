@@ -6,7 +6,6 @@ import {
   type Yielded,
 } from "./handler";
 import {
-  Forbidden,
   Unauthorized,
   ValidationError,
   checkErrorClasses,
@@ -27,6 +26,7 @@ import {
 import type { DatabaseHandle } from "./db";
 import type { KeyValueStorage } from "./storage";
 import { auditStage, type AuditOptions } from "./audit";
+import { withMiddleware, type AnyMiddleware } from "./middleware";
 import { formDecoder } from "./file-schema";
 import { rateLimitStage, type RateLimits } from "./rate-limit";
 import { omittingUndefined } from "./omit-undefined";
@@ -44,19 +44,14 @@ export type AnySchema = Schema.ConstraintCodec<any, any>;
 
 type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
 type ResultOf<S, A> = S extends AnySchema ? S["Type"] : A;
-/** Where `authorize` is declared, `execute` can rely on `ctx.user`. */
-type Narrow<TCtx> = TCtx extends { user: infer U }
-  ? Omit<TCtx, "user"> & { user: NonNullable<U> }
-  : TCtx;
-
-/** What `execute` and `authorize` receive. */
+/** What `execute` and `guard` receive. */
 export interface ActionParams<TInput, TCtx> {
   readonly input: InputOf<TInput>;
   readonly ctx: TCtx;
 }
 
 /** The `ctx` of an action defined outside a service (`defineAction`, `defineTool`), until a service takes it. */
-export type ActionContext = BaseContext & { user: any; [key: string]: any };
+export type ActionContext = BaseContext & { [key: string]: any };
 
 /** The declaration of an action, but for what it does with the call. */
 export interface ActionConfigBase<
@@ -71,6 +66,8 @@ export interface ActionConfigBase<
   /** Relative to the service's route: `/documents/:name`. Path parameters are strings: decode them with `Schema.NumberFromString` and the like. */
   readonly path?: string;
   readonly tags?: readonly string[];
+  /** Skips the service's middleware: anyone may call it, and it cannot read what the middleware provides (`yield* Actor` is a type error). A `guard` can still refuse the call. */
+  readonly public?: boolean;
   /** The events the action emits, for the architecture and the dashboard. It documents; it does not check what `execute` records. */
   readonly emits?: readonly string[];
   /** Decoded from the call: the JSON body, the query string, or the value `run` is given. */
@@ -98,7 +95,13 @@ export interface ActionConfigBase<
   readonly dashboard?: boolean;
 }
 
-/** An action that anyone may call. */
+/**
+ * The declaration of an action. `guard` runs after the service's middleware
+ * and the rate limit, before `execute`: it fails to refuse the call
+ * (`Unauthorized` answers 401, `Forbidden` 403) and succeeds with nothing to
+ * let it go ahead. Both may be a generator, which Brick runs as
+ * `Effect.fn("<service>.<action>")`, or an Effect.
+ */
 export interface ActionConfig<
   TInput extends AnySchema | undefined,
   TOutput extends AnySchema | undefined,
@@ -108,37 +111,15 @@ export interface ActionConfig<
   E,
   R,
   G extends Yielded = never,
+  EG = never,
+  RG = never,
+  GG extends Yielded = never,
 > extends ActionConfigBase<TInput, TOutput, TErrors> {
-  readonly authorize?: undefined;
-  /** An Effect, or a generator that yields them: Brick runs it as `Effect.fn("<service>.<action>")`. */
+  readonly guard?: (
+    params: ActionParams<TInput, TCtx>,
+  ) => Handled<void, EG, RG, GG> & ErrorCheck<EG | Effect.Error<GG>, TErrors>;
   readonly execute: (
     params: ActionParams<TInput, TCtx>,
-  ) => Handled<ResultOf<TOutput, A>, E, R, G> &
-    ErrorCheck<E | Effect.Error<G>, TErrors>;
-}
-
-/**
- * An action with an `authorize` step. It returns `false` to refuse the call:
- * `UNAUTHORIZED` (401) with no `ctx.user`, `FORBIDDEN` (403) with one. Where it
- * is given, `execute` can rely on `ctx.user`.
- */
-export interface AuthorizedActionConfig<
-  TInput extends AnySchema | undefined,
-  TOutput extends AnySchema | undefined,
-  TErrors extends ErrorClasses,
-  TCtx,
-  A,
-  E,
-  R,
-  RA,
-  G extends Yielded = never,
-  GA extends Yielded = never,
-> extends ActionConfigBase<TInput, TOutput, TErrors> {
-  readonly authorize: (
-    params: ActionParams<TInput, TCtx>,
-  ) => Handled<boolean, any, RA, GA>;
-  readonly execute: (
-    params: ActionParams<TInput, Narrow<TCtx>>,
   ) => Handled<ResultOf<TOutput, A>, E, R, G> &
     ErrorCheck<E | Effect.Error<G>, TErrors>;
 }
@@ -156,7 +137,7 @@ export interface PluginActionChecks {
 /** The declaration of any action, as the pipeline sees it. */
 export type AnyActionConfig = ActionConfigBase<any, any, any> &
   PluginActionChecks & {
-    readonly authorize?: (params: any) => AnyHandled<boolean>;
+    readonly guard?: (params: any) => AnyHandled<void>;
     readonly execute: (params: any) => AnyHandled<any>;
     /** At most `max` calls per `windowMs`, per key. */
     readonly rateLimit?: RateLimits | undefined;
@@ -192,10 +173,12 @@ export interface Action<
   readonly name: string;
   readonly serviceName: string;
   readonly config: ActionConfigBase<TInput, TOutput, TErrors> &
-    Pick<AnyActionConfig, "authorize" | "execute" | "rateLimit">;
+    Pick<AnyActionConfig, "guard" | "execute" | "rateLimit">;
+  /** Whether something other than `execute` checks the caller: a `guard`, or the service's middleware (unless the action is public). */
+  readonly guarded: boolean;
   /**
    * Run the whole call in-process, as over HTTP: resolve the context, check the
-   * input, authorize, execute, check the output. Fails with one of the action's
+   * middleware, input, guard, execute, check the output. Fails with one of the action's
    * declared errors or a standard one; anything else that goes wrong is logged
    * and becomes an `InternalServerError` (500).
    */
@@ -241,14 +224,6 @@ export function invalid(
   });
 }
 
-/** A refused `authorize`: 401 without a user, 403 with one. */
-export const deny = (action: string, user: unknown) => {
-  const message = `Access denied for action '${action}'`;
-  return Effect.fail(
-    user == null ? new Unauthorized({ message }) : new Forbidden({ message }),
-  );
-};
-
 /** What a stage sees of a call. `input` is raw until the `input` stage replaces it with the decoded one. */
 export interface Call {
   readonly input: unknown;
@@ -272,8 +247,8 @@ export interface Stage {
 
 /**
  * The stages of an action, outermost first: `dashboard` → `checkInput` →
- * `input` → `sensitive` → `rateLimit` → `authorize` → `audit` → `output` →
- * `execute`. This is where the order of a call is decided, as in core. A stage
+ * `input` → `middleware` → `sensitive` → `rateLimit` → `guard` → `audit` →
+ * `output` → `execute`. This is where the order of a call is decided, as in core. A stage
  * a call has no use for is left out.
  */
 export function stagesOf(
@@ -288,8 +263,9 @@ export function stagesOf(
   // A generator handler runs as `Effect.fn`: one span per call, named after the action.
   const spanName = host.name ? `${host.name}.${name}` : name;
   const execute = handler(spanName, config.execute);
-  const authorize =
-    config.authorize && handler(`${spanName}.authorize`, config.authorize);
+  const guard = config.guard && handler(`${spanName}.guard`, config.guard);
+  // A public action skips the middleware, so it never sees what it provides.
+  const middlewares = config.public ? [] : host.middleware;
   const output = config.runtimeOutput ?? config.output;
   const sensitive = sensitiveStage(
     { ...config, output },
@@ -399,16 +375,37 @@ export function stagesOf(
           } satisfies Stage,
         ]
       : []),
-    ...(sensitive ? [sensitive] : []),
-    ...(rateLimit ? [rateLimit] : []),
-    ...(authorize
+    ...(middlewares.length
       ? [
           {
-            name: "authorize",
+            name: "middleware",
             run: (call, next) =>
-              authorize(call).pipe(
-                Effect.flatMap((allowed) =>
-                  allowed ? next(call) : deny(name, call.ctx.user),
+              withMiddleware(
+                host.name,
+                middlewares,
+                call.ctx.request,
+                call.wire !== undefined,
+              )(next(call)),
+          } satisfies Stage,
+        ]
+      : []),
+    ...(sensitive ? [sensitive] : []),
+    ...(rateLimit ? [rateLimit] : []),
+    ...(guard
+      ? [
+          {
+            name: "guard",
+            run: (call, next) =>
+              guard(call).pipe(
+                Effect.flatMap((verdict: unknown) =>
+                  // An `authorize` carried over as it was: letting the call through would open what it closed.
+                  verdict === false
+                    ? Effect.die(
+                        new Error(
+                          `Action '${name}': guard returned false. A guard fails to refuse the call (yield* new Forbidden()); it does not return a boolean.`,
+                        ),
+                      )
+                    : next(call),
                 ),
               ),
           } satisfies Stage,
@@ -448,6 +445,9 @@ export const runStages = (stages: readonly Stage[], call: Call) =>
 /** What an action needs of the service it was declared on. */
 export interface ActionHost {
   readonly name: string;
+  /** What runs once per call, before the action's own stages. */
+  readonly middleware: readonly AnyMiddleware[];
+  /** Whether a middleware declares an `identity`, which `rateLimit` per `"actor"` and the audit log need. */
   readonly hasIdentity: boolean;
   readonly storage: KeyValueStorage | undefined;
   readonly database: DatabaseHandle<any, any> | undefined;
@@ -496,6 +496,12 @@ export function createAction(
     config,
     run: (input?: unknown, ctx?: CallContext) => execute({ input, ctx }),
     execute,
+    get guarded() {
+      return (
+        config.guard !== undefined ||
+        (!config.public && host.middleware.length > 0)
+      );
+    },
   } as AnyAction;
   // A deferred action that ran before a service took it built its stages without the service.
   Object.defineProperty(action, RESET_STAGES, {

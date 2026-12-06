@@ -7,6 +7,7 @@ import { inlineAuditOptions, isAuditTable } from "../audit";
 import { claimSegment, copyControls, validatePath } from "../plugin";
 import { getHostHooks } from "../plugin-hooks";
 import { hasSensitive } from "../sensitive";
+import type { AnyMiddleware, Needed, Provided } from "../middleware";
 import type { Service } from "../service";
 import {
   SORTABLE_TYPES,
@@ -86,7 +87,7 @@ const struct = (fields: Record<string, AnySchema>): AnySchema =>
  * @param service - A service with a database.
  * @param options - `fields` (per column: `read`, `create`, `update`, `filter`
  * operators, `sort`, and `schema`, `scrub` and `resolve`), `access` (`"public"`,
- * or `{ authorize, scope }`), `operations` to switch some off, `hooks` around
+ * or `{ guard, scope }`), `operations` to switch some off, `hooks` around
  * writes, and `defaultLimit`, `maxLimit` and `maxBatchSize`.
  * @returns The actions, which run in-process with `action.run`.
  * @throws When a field is unknown, a filter does not fit its column, or the
@@ -106,6 +107,7 @@ const struct = (fields: Record<string, AnySchema>): AnySchema =>
 export function crud<
   TCtx extends { db: any },
   TReq,
+  TMiddleware extends readonly AnyMiddleware[],
   T extends Table,
   const F extends Fields<TCtx>,
   // No defaults on these two: one would stand in for the constraint that types the callbacks.
@@ -114,9 +116,15 @@ export function crud<
   const O extends Operations = {},
   TId extends Column | undefined = undefined,
 >(
-  service: Service<string, TCtx, TReq>,
+  service: Service<string, TCtx, TReq, any, TMiddleware>,
   options: CrudOptions<T, TCtx, F, O, A, H, TId>,
-): CrudAPI<T, F, O, IdOf<TId>, TReq | CrudRequirements<F, A, H>> {
+): CrudAPI<
+  T,
+  F,
+  O,
+  IdOf<TId>,
+  TReq | Provided<TMiddleware> | Needed<TMiddleware> | CrudRequirements<F, A, H>
+> {
   const { name, table, access } = options;
   if (!name || name.includes("/") || name.includes("."))
     throw new Error(`Invalid resource name '${name}'`);
@@ -328,7 +336,7 @@ export function crud<
   const resource =
     service.getResource(name) ??
     service.resource({ name, table, id: idColumn } as any);
-  const { perform, performBulk, authorize } = operations({
+  const { perform, performBulk, guard } = operations({
     service,
     events: options.events !== false,
     access,
@@ -409,13 +417,13 @@ export function crud<
               },
             ]
           : undefined,
-      // A batch authorizes each of its items as the single operation.
-      ...(access !== "public" && {
-        authorize: ({ input, ctx }: any) =>
-          bulk
-            ? Effect.succeed(true)
-            : authorize(operation as Operation, input, ctx),
-      }),
+      // A batch guards each of its items as the single operation.
+      ...(access === "public"
+        ? { public: true }
+        : {
+            guard: ({ input, ctx }: any) =>
+              bulk ? Effect.void : guard(operation as Operation, input, ctx),
+          }),
       execute: ({ input, ctx }: any) =>
         bulk
           ? performBulk(operation as BulkOperation, input, ctx)

@@ -707,7 +707,7 @@ describe("the workflow runs of an Effect app", () => {
       method: "POST",
       input: Schema.Struct({ id: Schema.String }),
       output: Schema.String,
-      authorize: () => Effect.succeed(true),
+      guard: () => Effect.void,
       execute: ({ input }) => Order.execute({ id: input.id }) as never,
     });
     const app = effectBrick({

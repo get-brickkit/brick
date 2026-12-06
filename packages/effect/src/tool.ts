@@ -6,7 +6,6 @@ import {
   type ActionConfig,
   type ActionContext,
   type AnySchema,
-  type AuthorizedActionConfig,
 } from "./action";
 import { fileFields } from "./file-schema";
 import { isObjectSchema } from "./routes";
@@ -50,7 +49,7 @@ export type AnyTool = Tool<any, any, any, any, any>;
 
 /**
  * Define a tool: an action that AI agents can call through MCP. It takes the
- * same configuration as `service.action` (schemas, `authorize`, `errors`), plus
+ * same configuration as `service.action` (schemas, `guard`, `errors`), plus
  * `title`, `annotations` and `http`. It is not an HTTP route unless `http` is
  * set. Register it with `service.tool(tool)`.
  *
@@ -72,37 +71,14 @@ export function defineTool<
   A = never,
   E = never,
   R = never,
-  RA = never,
   G extends Yielded = never,
-  GA extends Yielded = never,
+  EG = never,
+  RG = never,
+  GG extends Yielded = never,
 >(
-  config: AuthorizedActionConfig<
-    TInput,
-    TOutput,
-    TErrors,
-    TCtx,
-    A,
-    E,
-    R,
-    RA,
-    G,
-    GA
-  > &
+  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G, EG, RG, GG> &
     ToolOptions,
-): Tool<TInput, TOutput, TErrors, A, R | RA | Effect.Services<G | GA>>;
-export function defineTool<
-  TInput extends AnySchema | undefined = undefined,
-  TOutput extends AnySchema | undefined = undefined,
-  const TErrors extends ErrorClasses = readonly [],
-  TCtx = ToolContext,
-  A = never,
-  E = never,
-  R = never,
-  G extends Yielded = never,
->(
-  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G> &
-    ToolOptions,
-): Tool<TInput, TOutput, TErrors, A, R | Effect.Services<G>>;
+): Tool<TInput, TOutput, TErrors, A, R | RG | Effect.Services<G | GG>>;
 export function defineTool(config: any): AnyTool {
   if (config.input && !isObjectSchema(config.input))
     throw new Error(`Tool '${config.name}' input must be an object schema`);

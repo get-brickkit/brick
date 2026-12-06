@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import {
   auditTable,
   brick,
@@ -13,6 +13,7 @@ import {
   defineDatabase,
   defineListener,
   defineService,
+  middleware,
   outboxTable,
 } from "../src";
 import { classic } from "./classic";
@@ -26,6 +27,17 @@ import {
   selectOutbox,
   stepAnswer,
 } from "./resource-parity-shared";
+
+// An anonymous caller is a caller with no user, as core's `context` gave: it reaches the action.
+class Actor extends Context.Service<Actor, { user: string | null }>()(
+  "test/Actor",
+) {}
+const Caller = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    Effect.succeed({ user: request.headers.get("x-user") }),
+  identity: (actor) => (actor.user ? { id: actor.user } : null),
+});
 
 class NotPaid extends Schema.TaggedError<NotPaid>()(
   "NotPaid",
@@ -59,22 +71,22 @@ function effectApp() {
   });
   const service = defineService("shop", {
     database,
-    context: ({ request }) =>
-      Effect.succeed({ user: request.headers.get("x-user") }),
-    identity: ({ user }) => Effect.succeed(user && { id: String(user) }),
+    middleware: [Caller],
     events: { shipped: Schema.Struct({ id: Schema.Number }) },
   });
   crud(service, {
     name: "order",
     table: orders,
-    access: "public",
+    access: { guard: () => Effect.void },
     fields: crudFields,
     routes: { count: { path: "/total" } },
   } as any);
   const order: any = service.getResource("order");
   const scope = {
-    scope: ({ ctx }: any) =>
-      Effect.succeed(eq(orders.owner, ctx.user?.id ?? "")),
+    scope: function* () {
+      const actor = yield* Actor;
+      return eq(orders.owner, actor.user ?? "");
+    },
   };
   order.action({
     name: "archive",

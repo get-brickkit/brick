@@ -154,6 +154,14 @@ export const blogService = defineService("blog", {
 });
 ```
 
+<Callout type="info">
+  This tutorial uses classic `@brickkit/core`. On `@brickkit/effect`, the
+  `context` resolver is an auth middleware that provides the caller, CRUD
+  `authorize` is a `guard` that fails to refuse, and code reads the caller with
+  `yield* Actor` in place of `ctx.user`. See [Access
+  Control](/docs/access-control).
+</Callout>
+
 ### Step 4: Add CRUD Resources with Access Policies
 
 Attach CRUD operations to `articles` with field policies, a before-create hook, and operation authorization in `src/resources.ts`. `authorId` has no `create` permission, so clients can't send it; the hook fills it in from the session:

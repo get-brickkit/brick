@@ -1,21 +1,27 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
-import { Effect, Schema } from "effect";
-import { defineService } from "../src";
+import { Context, Effect, Schema } from "effect";
+import { defineService, middleware } from "../src";
+
+class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 
 const service = defineService("calls", {
-  context: () => Effect.succeed({ user: { id: "user" } }),
+  middleware: [
+    middleware({
+      provides: Actor,
+      resolve: () => Effect.succeed({ id: "user" }),
+    }),
+  ],
 });
 
 // Neither schema nor parse: the frame as the client sent it.
 const handle = service.rawSocket({
   name: "plain",
-  message({ data, ctx }) {
+  *message({ data }) {
     const frame: string | Uint8Array = data;
-    const id: string = ctx.user.id;
+    const id: string = (yield* Actor).id;
     // @ts-expect-error A raw frame is not narrowed to text.
     const text: string = data;
     void [frame, id, text];
-    return Effect.void;
   },
 });
 const live: number = handle.live;

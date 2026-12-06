@@ -3,6 +3,7 @@ import {
   brick,
   definePlugin,
   defineService,
+  Forbidden,
   resetGlobalRegistry,
   signDashboardIdentity,
 } from "@brickkit/effect";
@@ -70,7 +71,10 @@ function appWithTools() {
     description: "Refund an order, for admins only.",
     dashboard: true,
     input: Schema.Struct({ orderId: Schema.String }),
-    authorize: ({ ctx }) => Effect.succeed(ctx.dashboard?.user?.id === "admin"),
+    guard: function* ({ ctx }) {
+      if (ctx.dashboard?.user?.id !== "admin")
+        return yield* new Forbidden({ message: "Admins only" });
+    },
     execute: () => Effect.succeed("refunded"),
   });
   service.tool({
@@ -221,7 +225,7 @@ describe("the app's tools on the dashboard's /mcp, in brick dev", () => {
     ).toBe("note for o1");
   });
 
-  it("validates a tool's input, and its own authorize still refuses", async () => {
+  it("validates a tool's input, and its own guard still refuses", async () => {
     const { base } = await setup();
     const invalid = await call(base, "find_order", {});
     expect(invalid.result.isError).toBe(true);
