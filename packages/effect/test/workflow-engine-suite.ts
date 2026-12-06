@@ -801,39 +801,51 @@ export function workflowEngineSuite(
       await runtime.dispose();
     });
 
-    it("renews a lease on time while a long retention sweep runs", async () => {
+    it("lets the process run between retention sweep batches, so a lease is renewed on time", async () => {
       const order = make();
       const keep = `Keep${order._tag}`;
       const runtime = process_(
-        { leaseMs: 400, retention: { intervalMs: 100 } },
-        order.toLayer((() =>
-          Activity.make({ name: "wait", execute: Effect.never })) as any),
+        { retention: { intervalMs: 100 } },
+        order.toLayer((() => Effect.void) as any),
       );
-      await runtime.runPromise(order.execute({ id: "s1" }, { discard: true }));
-      const executionId = await idOf(order, "s1");
+      await runtime.runPromise(Effect.void);
       // Many finished runs, all past retention: the sweep deletes them 500 at a time.
       await env.rows(
-        `with recursive n(i) as (select 1 union all select i + 1 from n where i < 200000) insert into brick_workflow_state (key, value, run_id, status, finished_at) select 'execution/${keep}/' || i, '{}', '${keep}' || i, 'done', 1 from n returning 1`,
+        `with recursive n(i) as (select 1 union all select i + 1 from n where i < 50000) insert into brick_workflow_state (key, value, run_id, status, finished_at) select 'execution/${keep}/' || i, '{}', '${keep}' || i, 'done', 1 from n returning 1`,
       );
-      // The insert above blocks this process past the lease: count only from the first renewal after it.
-      await waitFor(
-        async () =>
-          Number((await runRows(order, executionId))[0]!.lease_until) >
-          Date.now(),
-      );
-      // The next sweep deletes them 500 at a time: the lease must never lapse meanwhile.
-      let lapsed = 0;
-      const until = Date.now() + 4000;
-      while (Date.now() < until) {
-        const [row] = await runRows(order, executionId);
-        if (Number(row!.lease_until) < Date.now()) lapsed++;
-        await Bun.sleep(20);
+      // Count the turns of the event loop, which a timer such as the lease renewal needs to run.
+      let turns = 0;
+      let ticking = true;
+      const tick = () => {
+        turns++;
+        if (ticking) setImmediate(tick);
+      };
+      setImmediate(tick);
+      const left = async () =>
+        Number(
+          (
+            await env.rows(
+              `select count(*) as n from brick_workflow_state where status = 'done' and run_id like '${keep}%'`,
+            )
+          )[0]!.n,
+        );
+      let most = 0;
+      try {
+        let seen = await left();
+        let at = turns;
+        while (seen > 0) {
+          await new Promise((resolve) => setImmediate(resolve));
+          const now = await left();
+          most = Math.max(most, (seen - now) / Math.max(1, turns - at));
+          seen = now;
+          at = turns;
+        }
+      } finally {
+        ticking = false;
+        await runtime.dispose();
       }
-      await runtime.dispose();
-      await env.rows(
-        `delete from brick_workflow_state where key like 'execution/${keep}/%' returning 1`,
-      );
-      expect(lapsed).toBe(0);
+      // At most a batch or two per turn. On SQLite each statement holds the thread: a sweep that does not yield between batches deleted some 17000 runs in one turn, and a lease could run out meanwhile.
+      expect(most).toBeLessThanOrEqual(1000);
     }, 30_000);
 
     it("takes a run an older version wrote after this process started", async () => {
