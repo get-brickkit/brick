@@ -11,6 +11,7 @@ import { Context, Duration, Effect, Layer, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { componentsOf, type DocsComponents } from "./docs-runtime";
 import { ScheduleState } from "./schedules";
+import { RunDetail, RunPage } from "./workflows";
 import {
   CSRF_HEADER,
   CSRF_VALUE,
@@ -20,12 +21,15 @@ import {
   docsSearchUrl,
   historyTraceUrl,
   historyUrl,
+  workflowRunsUrl,
+  workflowRunUrl,
   type DocsInfo,
   type DocsSearchHit,
   type HistoryEndpoint,
   type HistoryInfo,
   type HistoryResponses,
   type TraceSummary,
+  type WorkflowStatus,
 } from "../src/dashboard-protocol";
 import {
   DashboardSnapshotCodec,
@@ -136,6 +140,16 @@ export interface DashboardApiShape {
   readonly runSchedule: (
     name: string,
   ) => Effect.Effect<{ readonly started: boolean }, ApiError>;
+  /** The runs of the app's workflow engine, newest first; an `@brickkit/effect` app only. */
+  readonly workflowRuns: (options: {
+    readonly workflow?: string;
+    readonly status?: WorkflowStatus;
+    readonly limit?: number;
+  }) => Effect.Effect<typeof RunPage.Type, ApiError>;
+  /** One run with what happened in it; fails with the server's reason ("No workflow run") when there is none. */
+  readonly workflowRun: (
+    id: string,
+  ) => Effect.Effect<typeof RunDetail.Type, ApiError>;
   readonly restart: Effect.Effect<void, ApiError>;
   /** A call to the app through the dashboard's `/app` proxy (`path` is the app's). */
   readonly app: (
@@ -185,6 +199,37 @@ export class DashboardApi extends Context.Service<
             Effect.flatMap(HttpClientResponse.schemaBodyJson(schema as never)),
             Effect.mapError(failed(url)),
           ) as Effect.Effect<S["Type"], ApiError>;
+
+      // Not `client`: a refusal carries the server's reason ("No workflow run 'x'") as its body, which the developer should read.
+      const jsonOrReason = <
+        S extends Schema.Constraint & { readonly DecodingServices: never },
+      >(
+        url: string,
+        schema: S,
+      ): Effect.Effect<S["Type"], ApiError> =>
+        unfiltered.execute(HttpClientRequest.get(url)).pipe(
+          Effect.flatMap(
+            (response): Effect.Effect<S["Type"], ApiError | Failure> =>
+              response.status >= 200 && response.status < 300
+                ? (HttpClientResponse.schemaBodyJson(schema as never)(
+                    response,
+                  ) as Effect.Effect<S["Type"], Failure>)
+                : response.text.pipe(
+                    Effect.flatMap((text) =>
+                      Effect.fail(
+                        new ApiError({
+                          url,
+                          status: response.status,
+                          message: text || `HTTP ${response.status}`,
+                        }),
+                      ),
+                    ),
+                  ),
+          ),
+          Effect.mapError((cause) =>
+            cause instanceof ApiError ? cause : failed(url)(cause),
+          ),
+        );
 
       const historySchema = {
         traces: Schema.Struct({
@@ -302,6 +347,9 @@ export class DashboardApi extends Context.Service<
             ),
           );
         },
+        workflowRuns: (options) =>
+          jsonOrReason(workflowRunsUrl(options), RunPage),
+        workflowRun: (id) => jsonOrReason(workflowRunUrl(id), RunDetail),
         restart: client
           .execute(
             HttpClientRequest.post(ROUTES.restart.path).pipe(

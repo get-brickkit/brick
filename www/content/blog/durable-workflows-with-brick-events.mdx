@@ -577,13 +577,7 @@ The workflow woke up, saw that the ticket was still open, retried the failing `a
 
 ## Inspect runs in the dev dashboard
 
-Open the dev dashboard at `http://127.0.0.1:9400` and click **Workflows**. This tab shows the Workflow SDK's own observability UI for the world your app runs on, inside the dashboard and in its theme.
-
-- **Runs:** every run in the world, with its workflow name (`escalateTicket`), run ID, status, and start and completion times. The run ID is derived from the delivery ID, which is how BrickKit starts one run per delivery.
-- **Run detail:** click a run to see a trace. It draws the workflow as one span with a bar for the `sleep` and a bar for each step that ran (`checkTicketStatus`, `alertOnCall`, `assignTier2`). The Events and Streams tabs show the run's event log and output.
-- **Controls:** a run can be replayed or cancelled from its page.
-
-The inspector can cancel runs and resume hooks, so it is a development tool: `brick start` does not serve it, and the dev dashboard only accepts changes made from its own page.
+The dev dashboard's **Workflows** tab lists runs for `@brickkit/effect` apps, read from the workflow engine's state. This example is a classic `@brickkit/core` app on a Workflow SDK world, which the tab does not show: classic retires in 0.17, and the tab says so. The dashboard's `list_runs` and `get_run` MCP tools need an `@brickkit/effect` app too.
 
 ## Survive a process restart
 

@@ -14,7 +14,7 @@ import { startDevDashboard } from "../src/dev-dashboard";
 import { startInspector } from "../src/dev-inspector";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
 import { startProductionDashboard } from "../src/production-dashboard";
-import { freePort, raw, resetTracing, waitFor } from "./helpers";
+import { effectApp, freePort, raw, resetTracing, waitFor } from "./helpers";
 
 const token = "0123456789abcdef-secret";
 const bearer = { authorization: `Bearer ${token}` };
@@ -72,7 +72,7 @@ describe("the production dashboard server", () => {
         "/api/openapi",
         "/api/docs",
         "/api/docs/search?q=x",
-        "/workflows/",
+        "/api/workflows/runs",
         "/api/schedules",
       ])
         expect(await answer(path)).toBe(404);
@@ -80,7 +80,7 @@ describe("the production dashboard server", () => {
         "/api/ingest",
         "/api/restart",
         "/api/proxy",
-        "/workflows/api/rpc",
+        "/api/workflows/runs",
         "/api/schedules/backup",
       ])
         expect(await answer(path, "POST")).toBe(404);
@@ -226,40 +226,27 @@ describe("the production dashboard with the inspector", () => {
   });
 
   async function withInspector(
-    run: (context: {
-      base: string;
-      triggered: string[];
-      cancelled: unknown[];
-    }) => Promise<void>,
+    run: (context: { base: string; triggered: string[] }) => Promise<void>,
   ) {
     const triggered: string[] = [];
-    const cancelled: unknown[] = [];
-    const inspector = await startInspector({
-      events: {
-        workflows: {
-          world: {
-            runs: {
-              list: async () => ({ data: [], cursor: null, hasMore: false }),
-              get: async () => ({ runId: "run_1", status: "running" }),
-            },
-            events: {
-              create: async (...event: unknown[]) => {
-                cancelled.push(event);
-                return {};
-              },
+    const inspector = await startInspector(
+      effectApp(
+        {
+          list: async () => ({ runs: [], workflows: [], cursor: null }),
+          get: async () => ({ id: "run_1", status: "running" }),
+        },
+        {
+          schedules: {
+            list: async () => [{ name: "backup" }],
+            trigger: async (name: string) => {
+              triggered.push(name);
+              return true;
             },
           },
+          describe: () => ({ schedules: [{ name: "backup" }] }),
         },
-        schedules: {
-          list: async () => [{ name: "backup" }],
-          trigger: async (name: string) => {
-            triggered.push(name);
-            return true;
-          },
-        },
-        describe: () => ({ schedules: [{ name: "backup" }] }),
-      },
-    } as never);
+      ),
+    );
     const { store, dashboard, base } = await production({
       inspector: true,
       auth: {
@@ -273,28 +260,17 @@ describe("the production dashboard with the inspector", () => {
     });
     store.setInspector(inspector!);
     try {
-      await run({ base, triggered, cancelled });
+      await run({ base, triggered });
     } finally {
       dashboard.stop();
       inspector!.stop();
     }
   }
 
-  const rpc = (base: string, method: string, headers: object) =>
-    fetch(`${base}/workflows/api/rpc`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...ownPage(base),
-        ...headers,
-      },
-      body: JSON.stringify({ method, params: { runId: "run_1" } }),
-    });
-
   it("shows the two views and lists the schedules to anyone it lets in, and to nobody else", async () => {
     await withInspector(async ({ base }) => {
       expect((await fetch(`${base}/api/schedules`)).status).toBe(401);
-      expect((await fetch(`${base}/workflows/`)).status).toBe(401);
+      expect((await fetch(`${base}/api/workflows/runs`)).status).toBe(401);
       for (const headers of [bearer, staff]) {
         const list = await fetch(`${base}/api/schedules`, { headers });
         expect(await list.json()).toEqual([{ name: "backup" }]);
@@ -307,29 +283,26 @@ describe("the production dashboard with the inspector", () => {
     });
   });
 
-  it("lets the dashboard, and nothing else, frame the inspector", async () => {
+  it("serves the runs to anyone it lets in, as the dashboard's own kind of page", async () => {
     await withInspector(async ({ base }) => {
-      for (const path of ["/workflows/", "/workflows/run/run_1"]) {
-        const frame = await fetch(`${base}${path}`, { headers: bearer });
-        expect(frame.status).toBe(200);
-        expect(frame.headers.get("content-type")).toContain("text/html");
-        expect(frame.headers.get("x-frame-options")).toBe("SAMEORIGIN");
-        const policy = frame.headers.get("content-security-policy") ?? "";
-        expect(policy).toContain("frame-ancestors 'self'");
-        expect(policy).toContain("default-src 'self'");
-        expect(policy).toContain("connect-src 'self'");
-        expect(policy).toContain(
-          "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval';",
+      for (const headers of [bearer, staff]) {
+        const list = await fetch(`${base}/api/workflows/runs`, { headers });
+        expect(list.status).toBe(200);
+        expect(await list.json()).toEqual({
+          runs: [],
+          workflows: [],
+          cursor: null,
+        });
+        // The same headers as the rest of the dashboard: nothing frames it.
+        expect(list.headers.get("x-frame-options")).toBe("DENY");
+        expect(list.headers.get("content-security-policy") ?? "").toContain(
+          "frame-ancestors 'none'",
         );
-        expect(frame.headers.get("x-content-type-options")).toBe("nosniff");
-        expect(frame.headers.get("cache-control")).toBe("no-store");
-      }
-      for (const path of ["/", "/api/state", "/api/schedules"]) {
-        const other = await fetch(`${base}${path}`, { headers: bearer });
-        expect(other.headers.get("x-frame-options")).toBe("DENY");
-        const policy = other.headers.get("content-security-policy") ?? "";
-        expect(policy).toContain("frame-ancestors 'none'");
-        expect(policy).not.toContain("wasm-unsafe-eval");
+        expect(list.headers.get("cache-control")).toBe("no-store");
+        const one = await fetch(`${base}/api/workflows/runs/run_1`, {
+          headers,
+        });
+        expect(await one.json()).toMatchObject({ id: "run_1" });
       }
     });
   });
@@ -358,21 +331,17 @@ describe("the production dashboard with the inspector", () => {
     });
   });
 
-  it("lets a token read runs, and only a signed-in user change one", async () => {
-    await withInspector(async ({ base, cancelled }) => {
-      expect((await rpc(base, "fetchRuns", bearer)).status).toBe(200);
-      for (const method of ["cancelRun", "recreateRun", "resumeHook"])
-        expect((await rpc(base, method, bearer)).status).toBe(403);
-      expect(cancelled).toEqual([]);
-      expect((await rpc(base, "cancelRun", staff)).status).toBe(200);
-      expect(cancelled).toHaveLength(1);
-      const foreign = await rpc(base, "cancelRun", {
-        ...staff,
-        origin: "https://evil.example",
-        "sec-fetch-site": "cross-site",
-      });
-      expect(foreign.status).toBe(403);
-      expect(cancelled).toHaveLength(1);
+  it("changes no run: even a signed-in user finds no route that does", async () => {
+    await withInspector(async ({ base }) => {
+      for (const method of ["POST", "PUT", "DELETE"])
+        expect(
+          (
+            await fetch(`${base}/api/workflows/runs/run_1`, {
+              method,
+              headers: { ...staff, ...ownPage(base) },
+            })
+          ).status,
+        ).toBe(404);
     });
   });
 });

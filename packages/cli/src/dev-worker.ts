@@ -109,7 +109,7 @@ const reportStarted = (app: BrickApp) =>
         Effect.catchCause((cause) =>
           Effect.sync(() =>
             console.warn(
-              `[Brick-TS] Could not start the workflow inspector: ${message(Cause.squash(cause))}`,
+              `[Brick-TS] Could not start the workflow runs and schedules: ${message(Cause.squash(cause))}`,
             ),
           ),
         ),

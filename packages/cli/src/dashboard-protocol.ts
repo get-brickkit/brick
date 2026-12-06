@@ -119,14 +119,15 @@ export const ROUTES = {
   },
   /** Try it in the APIs view; the app is another origin. */
   proxy: { path: "/api/proxy", production: false, view: "apis" },
-  /** The workflow inspector the app serves on a port of its own. */
+  /** The runs of the app's workflow engine, served on a port of its own: `/runs` lists them, `/runs/<id>` shows one. */
   workflows: {
-    path: "/workflows",
+    path: "/api/workflows",
     prefix: true,
+    methods: GET,
     production: "inspector",
     view: "workflows",
   },
-  /** The app's schedules, served beside the workflow inspector: list them, run one now. */
+  /** The app's schedules, served beside the workflow runs: list them, run one now. */
   schedules: {
     path: "/api/schedules",
     prefix: true,
@@ -278,7 +279,29 @@ export const isExternalHref = (href: string): boolean =>
 export const CSRF_HEADER = "x-brick-dashboard";
 export const CSRF_VALUE = "1";
 
-/** The header that proves a request to the workflow inspector comes from the dashboard. */
+/** The states a workflow run is shown in. */
+export const WORKFLOW_STATUSES = ["running", "completed", "failed"] as const;
+export type WorkflowStatus = (typeof WORKFLOW_STATUSES)[number];
+
+/** The address of the runs a filter picks, and of the page after `cursor`. */
+export const workflowRunsUrl = (options: {
+  workflow?: string | undefined;
+  status?: WorkflowStatus | undefined;
+  cursor?: string | undefined;
+  limit?: number | undefined;
+}): string => {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(options))
+    if (value !== undefined && value !== "") query.set(name, String(value));
+  const text = query.toString();
+  return `${ROUTES.workflows.path}/runs${text ? `?${text}` : ""}`;
+};
+
+/** The address of one run. */
+export const workflowRunUrl = (id: string): string =>
+  `${ROUTES.workflows.path}/runs/${encodeURIComponent(id)}`;
+
+/** The header that proves a request to the inspector (the workflow runs and the schedules) comes from the dashboard. */
 export const INSPECTOR_TOKEN_HEADER = "x-brick-inspector";
 
 export const INSPECTOR_READ_ONLY_HEADER = "x-brick-inspector-read-only";
@@ -476,7 +499,7 @@ export interface DevTelemetrySnapshot {
   api: ApiSnapshot | null;
   /** Null when the app has no `documentation`. */
   docs: DocsSnapshot | null;
-  /** Whether the app serves the workflow inspector the dashboard can show. */
+  /** Whether the app serves the workflow runs the dashboard can show. */
   inspector: boolean;
   /** The instances whose history it copies (`dashboard.peers`), and how that goes. */
   peers?: PeerSyncStatus[];

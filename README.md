@@ -71,8 +71,6 @@ The entry module must default-export the `BrickApp` and must not call `.listen()
 | `@brickkit/redis-world`  | `packages/redis-world/`  | A Redis world for the Workflow SDK, which runs workflow listeners durably.                                                   |
 | `@brickkit/bullmq-world` | `packages/bullmq-world/` | A Redis and BullMQ world for the Workflow SDK, the same interface as the Redis world.                                        |
 
-The dev dashboard's Workflows tab is the Workflow SDK's inspector. Its source is in `packages/workflow-inspector/`, which is not published: the CLI build copies it into `@brickkit/cli`.
-
 The events and workflows example is in `examples/events/`. The full app is in `examples/pages/`. It mounts the API in process with TanStack Start and uses workspace packages directly. The docs site is in `www/`, with content in `www/content/docs`.
 
 ## Develop and test

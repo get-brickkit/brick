@@ -1,85 +1,119 @@
-import { describe, expect, it, spyOn } from "bun:test";
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
 import { brick } from "@brickkit/core";
 import {
   INSPECTOR_READ_ONLY_HEADER,
   INSPECTOR_TOKEN_HEADER,
   ROUTES,
+  workflowRunUrl,
+  workflowRunsUrl,
 } from "../src/dashboard-protocol";
 import { startInspector } from "../src/dev-inspector";
+import { effectApp } from "./helpers";
 
-const built = join(import.meta.dir, "..", "inspector-dist");
+const run = {
+  id: "abc",
+  workflow: "Order",
+  status: "completed",
+  startedAt: 1_700_000_000_000,
+};
 
 describe("startInspector", () => {
-  it("serves the inspector for the app's own world, to the dashboard only", async () => {
-    // All the inspector reads of an app is its world.
-    const world = {
-      listed: 0,
-      runs: {
-        list: async () => {
-          world.listed++;
-          return { data: [], cursor: null, hasMore: false };
+  it("serves the runs of an Effect app's engine, to the dashboard only, and changes none", async () => {
+    const asked: object[] = [];
+    const inspector = await startInspector(
+      effectApp({
+        list: async (options) => {
+          asked.push(options);
+          return { runs: [run], workflows: ["Order"], cursor: null };
         },
-      },
-    };
-    const app = { events: { workflows: { world }, describe: () => ({}) } };
-    const inspector = await startInspector(app as never);
+        get: async (id) =>
+          id === "abc" ? { ...run, payload: {}, activities: [] } : undefined,
+      }),
+    );
     try {
-      expect(inspector).toBeDefined();
+      expect(inspector?.workflows).toBe(true);
       const base = `http://127.0.0.1:${inspector!.port}`;
       const headers = { [INSPECTOR_TOKEN_HEADER]: inspector!.token };
 
-      expect((await fetch(`${base}/workflows/`)).status).toBe(403);
-      expect((await fetch(`${base}/workflows/`, { headers })).status).toBe(200);
-
-      // The handler is given the app's own world.
-      const rpc = await fetch(`${base}/workflows/api/rpc`, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({ method: "fetchRuns", params: {} }),
+      expect((await fetch(`${base}${workflowRunsUrl({})}`)).status).toBe(403);
+      const list = await fetch(
+        `${base}${workflowRunsUrl({ workflow: "Order", status: "failed", cursor: "50", limit: 10 })}`,
+        { headers },
+      );
+      expect(await list.json()).toEqual({
+        runs: [run],
+        workflows: ["Order"],
+        cursor: null,
       });
-      expect(rpc.status).toBe(200);
-      expect(world.listed).toBe(1);
+      expect(asked).toEqual([
+        { workflow: "Order", status: "failed", cursor: "50", limit: 10 },
+      ]);
+
+      const one = await fetch(`${base}${workflowRunUrl("abc")}`, { headers });
+      expect(await one.json()).toMatchObject({ id: "abc", payload: {} });
+      const missing = await fetch(`${base}${workflowRunUrl("nope")}`, {
+        headers,
+      });
+      expect(missing.status).toBe(404);
+      expect(await missing.text()).toContain("nope");
+
+      // Only reads: a change is not a route, even from a caller that may change things.
+      for (const method of ["POST", "PUT", "DELETE"])
+        expect(
+          (
+            await fetch(`${base}${workflowRunUrl("abc")}`, {
+              method,
+              headers,
+            })
+          ).status,
+        ).toBe(404);
     } finally {
       inspector?.stop();
     }
   });
 
-  it("serves the page's scripts and styles from the build, to keep", async () => {
-    const inspector = await startInspector({
-      events: { workflows: { world: {} }, describe: () => ({}) },
-    } as never);
+  it("refuses a status or a limit it does not know, and an address it cannot read", async () => {
+    const inspector = await startInspector(
+      effectApp({
+        list: async () => ({ runs: [], workflows: [], cursor: null }),
+        get: async () => undefined,
+      }),
+    );
     try {
       const base = `http://127.0.0.1:${inspector!.port}`;
       const headers = { [INSPECTOR_TOKEN_HEADER]: inspector!.token };
-      const styles = readdirSync(join(built, "client", "assets")).find((name) =>
-        name.endsWith(".css"),
-      )!;
-
-      const asset = await fetch(`${base}/workflows/assets/${styles}`, {
-        headers,
-      });
-      expect(asset.status).toBe(200);
-      expect(asset.headers.get("content-type")).toContain("text/css");
-      expect(asset.headers.get("cache-control")).toContain("immutable");
-
-      // Nothing else under assets/ is a file: a name the build lacks, a folder,
-      // a path through a file, a name no file system takes. A plain 404, not the
-      // page (which answers HTML) and not a server error.
-      for (const path of [
-        "assets/missing.js",
-        "assets/",
-        `assets/${styles}/x`,
-        `assets/${"a".repeat(300)}`,
-      ]) {
-        const other = await fetch(`${base}/workflows/${path}`, { headers });
-        expect(other.status).toBe(404);
-        expect(await other.text()).toBe("Not found");
-        expect(other.headers.get("cache-control") ?? "").not.toContain(
-          "immutable",
-        );
+      const path = ROUTES.workflows.path;
+      for (const bad of ["?status=stuck", "?limit=0", "?limit=ten"]) {
+        const answer = await fetch(`${base}${path}/runs${bad}`, { headers });
+        expect(answer.status).toBe(400);
       }
+      expect((await fetch(`${base}${path}/runs/%E0`, { headers })).status).toBe(
+        400,
+      );
+      expect((await fetch(`${base}${path}/other`, { headers })).status).toBe(
+        404,
+      );
+    } finally {
+      inspector?.stop();
+    }
+  });
+
+  it("answers 500 with the reason when reading the engine fails", async () => {
+    const inspector = await startInspector(
+      effectApp({
+        list: async () => {
+          throw new Error("database is locked");
+        },
+        get: async () => undefined,
+      }),
+    );
+    try {
+      const answer = await fetch(
+        `http://127.0.0.1:${inspector!.port}${workflowRunsUrl({})}`,
+        { headers: { [INSPECTOR_TOKEN_HEADER]: inspector!.token } },
+      );
+      expect(answer.status).toBe(500);
+      expect(await answer.text()).toBe("database is locked");
     } finally {
       inspector?.stop();
     }
@@ -89,6 +123,32 @@ describe("startInspector", () => {
     expect(
       await startInspector(brick({ services: [], docs: false })),
     ).toBeUndefined();
+  });
+
+  it("shows no runs for a classic app, though it runs workflows", async () => {
+    // Its world is not read: classic apps have no Workflows view.
+    expect(
+      await startInspector({
+        events: { workflows: { world: {} }, describe: () => ({}) },
+      } as never),
+    ).toBeUndefined();
+    const inspector = await startInspector({
+      events: {
+        workflows: { world: {} },
+        schedules: { list: async () => [{ name: "backup" }] },
+        describe: () => ({ schedules: [{ name: "backup" }] }),
+      },
+    } as never);
+    try {
+      expect(inspector!.workflows).toBe(false);
+      const base = `http://127.0.0.1:${inspector!.port}`;
+      const headers = { [INSPECTOR_TOKEN_HEADER]: inspector!.token };
+      expect(
+        (await fetch(`${base}${workflowRunsUrl({})}`, { headers })).status,
+      ).toBe(404);
+    } finally {
+      inspector?.stop();
+    }
   });
 
   it("serves the app's schedules, without workflows: list them and run one", async () => {
@@ -123,53 +183,40 @@ describe("startInspector", () => {
       const malformed = await fetch(`${base}/%E0`, { method: "POST", headers });
       expect(malformed.status).toBe(400);
       expect(await malformed.text()).toContain("URI");
-      expect(
-        (
-          await fetch(`http://127.0.0.1:${inspector!.port}/workflows/`, {
-            headers,
-          })
-        ).status,
-      ).toBe(404);
     } finally {
       inspector?.stop();
     }
   });
 
-  it("lets a caller the dashboard marks read-only look, and change nothing", async () => {
+  it("lets a caller the dashboard marks read-only look at runs, and change no schedule", async () => {
     const triggered: string[] = [];
-    const inspector = await startInspector({
-      events: {
-        workflows: {
-          world: {
-            runs: {
-              list: async () => ({ data: [], cursor: null, hasMore: false }),
-            },
+    const inspector = await startInspector(
+      effectApp(
+        {
+          list: async () => ({ runs: [], workflows: [], cursor: null }),
+          get: async () => undefined,
+        },
+        {
+          schedules: {
+            list: async () => [{ name: "backup" }],
+            trigger: async (name: string) => triggered.push(name) > 0,
           },
+          describe: () => ({ schedules: [{ name: "backup" }] }),
         },
-        schedules: {
-          list: async () => [{ name: "backup" }],
-          trigger: async (name: string) => triggered.push(name) > 0,
-        },
-        describe: () => ({ schedules: [{ name: "backup" }] }),
-      },
-    } as never);
+      ),
+    );
     try {
       const base = `http://127.0.0.1:${inspector!.port}`;
       const headers = {
         [INSPECTOR_TOKEN_HEADER]: inspector!.token,
         [INSPECTOR_READ_ONLY_HEADER]: "1",
       };
-      const rpc = (method: string) =>
-        fetch(`${base}/workflows/api/rpc`, {
-          method: "POST",
-          headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify({ method, params: {} }),
-        });
 
+      expect(
+        (await fetch(`${base}${workflowRunsUrl({})}`, { headers })).status,
+      ).toBe(200);
       const list = await fetch(`${base}${ROUTES.schedules.path}`, { headers });
       expect(await list.json()).toEqual([{ name: "backup" }]);
-      expect((await fetch(`${base}/workflows/`, { headers })).status).toBe(200);
-      expect((await rpc("fetchRuns")).status).toBe(200);
 
       const run = await fetch(`${base}${ROUTES.schedules.path}/backup`, {
         method: "POST",
@@ -178,7 +225,6 @@ describe("startInspector", () => {
       expect(run.status).toBe(403);
       expect(await run.text()).toContain("sign in as a user");
       expect(triggered).toEqual([]);
-      expect((await rpc("cancelRun")).status).toBe(403);
       const missing = await fetch(`${base}${ROUTES.schedules.path}/nope`, {
         method: "POST",
         headers,
@@ -189,17 +235,10 @@ describe("startInspector", () => {
     }
   });
 
-  it("refuses every change, even from a signed-in user, in a process that does not dispatch", async () => {
+  it("refuses to run a schedule, even for a signed-in user, in a process that does not dispatch", async () => {
     const triggered: string[] = [];
     const inspector = await startInspector({
       events: {
-        workflows: {
-          world: {
-            runs: {
-              list: async () => ({ data: [], cursor: null, hasMore: false }),
-            },
-          },
-        },
         schedules: {
           list: async () => [{ name: "backup" }],
           trigger: async (name: string) => triggered.push(name) > 0,
@@ -211,16 +250,9 @@ describe("startInspector", () => {
       const base = `http://127.0.0.1:${inspector!.port}`;
       // No read-only header: the dashboard let in someone who may change things.
       const headers = { [INSPECTOR_TOKEN_HEADER]: inspector!.token };
-      const rpc = (method: string) =>
-        fetch(`${base}/workflows/api/rpc`, {
-          method: "POST",
-          headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify({ method, params: {} }),
-        });
 
       const list = await fetch(`${base}${ROUTES.schedules.path}`, { headers });
       expect(await list.json()).toEqual([{ name: "backup" }]);
-      expect((await rpc("fetchRuns")).status).toBe(200);
 
       const run = await fetch(`${base}${ROUTES.schedules.path}/backup`, {
         method: "POST",
@@ -229,8 +261,6 @@ describe("startInspector", () => {
       expect(run.status).toBe(403);
       expect(await run.text()).toContain("another process runs");
       expect(triggered).toEqual([]);
-      for (const method of ["cancelRun", "recreateRun", "resumeHook"])
-        expect((await rpc(method)).status).toBe(403);
     } finally {
       inspector?.stop();
     }
@@ -261,39 +291,5 @@ describe("startInspector", () => {
     } finally {
       inspector?.stop();
     }
-  });
-
-  it("still serves the schedules when the inspector build is missing", async () => {
-    const app = {
-      events: {
-        workflows: { world: {} },
-        schedules: { list: async () => [{ name: "backup" }] },
-        describe: () => ({ schedules: [{ name: "backup" }] }),
-      },
-    };
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    const inspector = await startInspector(
-      app as never,
-      join(built, "nowhere"),
-    );
-    try {
-      expect(inspector!.workflows).toBe(false);
-      expect(warn.mock.calls[0]![0]).toContain("not built");
-      const response = await fetch(
-        `http://127.0.0.1:${inspector!.port}${ROUTES.schedules.path}`,
-        { headers: { [INSPECTOR_TOKEN_HEADER]: inspector!.token } },
-      );
-      expect(await response.json()).toEqual([{ name: "backup" }]);
-    } finally {
-      inspector?.stop();
-      warn.mockRestore();
-    }
-  });
-
-  it("says how to build it when the build is missing", async () => {
-    const app = { events: { workflows: { world: {} } } };
-    await expect(
-      startInspector(app as never, join(built, "nowhere")),
-    ).rejects.toThrow("not built");
   });
 });

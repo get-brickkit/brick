@@ -275,14 +275,14 @@ dashboard: {
 },
 ```
 
-They are off by default because they do more than show data. **Run now** starts a schedule, and the workflow inspector can cancel, replay or wake a run and resume a hook. So the dashboard separates who can look from who can change things:
+They are off by default because they do more than show data. **Run now** starts a schedule, and the Workflows tab shows every run's payload and results. So the dashboard separates who can look from who can change things:
 
-- **Look**: anyone the dashboard lets in. That includes every run's input and output, so turn `inspector` on only where everyone who can sign in may read them.
+- **Look**: anyone the dashboard lets in. That includes every run's payload and results, so turn `inspector` on only where everyone who can sign in may read them.
 - **Change**: only a signed-in user, meaning `authorize` returned `{ user }`, acting from the dashboard's own page. A token, an `authorize` that returns `true`, and a loopback dashboard with no `auth` can only look. A change from any of them gets a 403 that says why.
 
 `authorize` can now return `{ user }` as well as `true`, `false` or a `Response`. That return is what allows someone to make changes.
 
-The inspector ships inside `@brickkit/cli`, so there is nothing else to install. The app serves it on a loopback port with a random token that only the dashboard holds. An app with schedules and no workflow world gets only the Schedules tab. An app with neither starts as usual and says so once. Each schedule run is one trace, `schedule <name>`, with its SQL and outbound `fetch` calls as child spans. See [Schedules and Workflows in production](/docs/brick-cli/dev-and-start#schedules-and-workflows-in-production).
+The app serves its schedules and workflow runs as JSON on a loopback port with a random token that only the dashboard holds, so there is nothing else to install. The Workflows tab shows the runs of an `@brickkit/effect` app's workflow engine, and a classic app gets only the Schedules tab. An app with neither starts as usual and says so once. Each schedule run is one trace, `schedule <name>`, with its SQL and outbound `fetch` calls as child spans. See [Schedules and Workflows in production](/docs/brick-cli/dev-and-start#schedules-and-workflows-in-production).
 
 ## 9. Connect a coding agent to the dashboard
 
@@ -349,7 +349,7 @@ A tool without `readOnlyHint: true` is a write tool. In production only a signed
 - **Same access as the dashboard.** A non-loopback dashboard still needs `auth`, and `/mcp` checks the same token or `authorize` as every other route.
 - **Browsers can't use it.** A request with an `Origin` header from another site gets a 403. The dashboard's local `Host` check is what stops DNS rebinding.
 - **Output is capped.** `get_trace`, `get_run`, `get_openapi` and `read_doc` cut a long answer to about 50 KB, shorten long strings, and say what they left out.
-- **Reads only, and no hook tokens.** The schedule and workflow tools read through the inspector as a caller that may look and not change, so they cannot run a schedule or touch a run, and a hook's token is never sent.
+- **Reads only, and no hook tokens.** The schedule and workflow tools read through the inspector as a caller that may look and not change, so they cannot run a schedule or touch a run.
 - **Without history it reads memory.** With `historyDays: 0` the request and log tools read the last 200 requests, as the Requests tab does for Live.
 
 Limits, honestly. A write tool can be reached by an agent that read an injected instruction in a log line. Agents are told the tool is destructive, so they ask first, but only a person's approval stops a bad call: keep write tools narrow. What the agent reads goes to its model provider: request paths, error messages, stacks, SQL text and log lines, which can include user input. Turn `mcp` on only where you are willing to send that. `list_errors` reads only the failures held in memory since the process started (the last 200), even when history is kept on disk, so older ones are found with `list_requests` and `outcome: "server"`. 4xx responses are in `list_requests`, not in `list_errors`. There is no live stream: MCP here is plain request and response, so an agent asks again to see what is new. In production, `get_openapi`, `list_docs` and `read_doc` are not listed, and the schedule and workflow tools only with `inspector: true`. There is no stdio bridge for agents that can't speak HTTP, and no OAuth: the token is the only way in. See [Coding agents (MCP)](/docs/brick-cli/dev-and-start#coding-agents-mcp).

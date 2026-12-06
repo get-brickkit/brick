@@ -39,7 +39,7 @@ const previous = git(
       ).test(candidate) && candidate !== tag,
   );
 
-// Private workspace packages a package depends on ship inside it (the inspector in the CLI).
+// Private workspace packages a package depends on ship inside it.
 const privateDirs = new Map(
   workspacePackages(root).flatMap((p) =>
     p.data.private === true ? [[p.data.name as string, p.dir]] : [],

@@ -576,37 +576,15 @@ describe("startDevDashboard", () => {
     });
   });
 
-  describe("workflow inspector", () => {
+  describe("workflow runs and schedules", () => {
     async function withInspector<T>(
-      run: (context: {
-        store: DevTelemetryStore;
-        base: string;
-        /** Lets the stream write its second piece. */
-        release: () => void;
-      }) => Promise<T>,
+      run: (context: { store: DevTelemetryStore; base: string }) => Promise<T>,
     ): Promise<T> {
       const token = "secret-token";
-      let release!: () => void;
-      const released = new Promise<void>((resolve) => {
-        release = resolve;
-      });
       const inspector = Bun.serve({
         port: 0,
         async fetch(request) {
           const url = new URL(request.url);
-          if (url.pathname === "/workflows/stream") {
-            // Written in pieces, as a run's output is.
-            return new Response(
-              new ReadableStream({
-                async start(controller) {
-                  controller.enqueue(new TextEncoder().encode("one,"));
-                  await released;
-                  controller.enqueue(new TextEncoder().encode("two"));
-                  controller.close();
-                },
-              }),
-            );
-          }
           return Response.json(
             {
               method: request.method,
@@ -622,14 +600,14 @@ describe("startDevDashboard", () => {
       const { store, dashboard, base } = await setup();
       store.setInspector({ port: inspector.port!, token, workflows: true });
       try {
-        return await run({ store, base, release });
+        return await run({ store, base });
       } finally {
         dashboard.stop();
         inspector.stop(true);
       }
     }
 
-    it("tells the page whether an inspector is running", async () => {
+    it("tells the page whether the runs are served", async () => {
       await withInspector(async ({ store, base }) => {
         const state = async () =>
           (
@@ -647,14 +625,17 @@ describe("startDevDashboard", () => {
 
     it("passes requests on with the token the dashboard holds, and never the page's cookies", async () => {
       await withInspector(async ({ base }) => {
-        const answer = await fetch(`${base}/workflows/run/abc?tab=events`, {
-          headers: { cookie: "session=mine", "x-brick-inspector": "guess" },
-        });
+        const answer = await fetch(
+          `${base}/api/workflows/runs/abc?status=failed`,
+          {
+            headers: { cookie: "session=mine", "x-brick-inspector": "guess" },
+          },
+        );
         expect(answer.status).toBe(201);
         expect(answer.headers.get("x-from-inspector")).toBe("yes");
         expect(await answer.json()).toEqual({
           method: "GET",
-          path: "/workflows/run/abc?tab=events",
+          path: "/api/workflows/runs/abc?status=failed",
           body: "",
           token: "secret-token",
           cookie: null,
@@ -662,40 +643,21 @@ describe("startDevDashboard", () => {
       });
     });
 
-    it("lets only the dashboard frame it, and leaves the dashboard's own page as it was", async () => {
+    it("serves the runs to read only: a change to them is no route", async () => {
       await withInspector(async ({ base }) => {
-        for (const path of ["/workflows/", "/workflows/run/abc"]) {
-          const answer = await fetch(`${base}${path}`);
-          expect(answer.headers.get("content-security-policy")).toBe(
-            "frame-ancestors 'self'",
-          );
-          expect(answer.headers.get("x-frame-options")).toBe("SAMEORIGIN");
-        }
-        const page = await fetch(`${base}/`);
-        expect(page.status).toBe(200);
-        expect(page.headers.get("content-security-policy")).toBeNull();
-        expect(page.headers.get("x-frame-options")).toBeNull();
-      });
-    });
-
-    it("streams what the inspector writes without waiting for the end", async () => {
-      await withInspector(async ({ base, release }) => {
-        const answer = await fetch(`${base}/workflows/stream`);
-        const reader = answer.body!.getReader();
-        // The rest is written only once the first piece came through.
-        const first = await reader.read();
-        expect(new TextDecoder().decode(first.value)).toBe("one,");
-        release();
-        const second = await reader.read();
-        expect(new TextDecoder().decode(second.value)).toBe("two");
+        const answer = await fetch(`${base}/api/workflows/runs/abc`, {
+          method: "POST",
+          headers: { origin: base, "sec-fetch-site": "same-origin" },
+        });
+        expect(answer.status).toBe(404);
       });
     });
 
     it("sends the body of a change that comes from the dashboard's own page", async () => {
       await withInspector(async ({ base }) => {
-        const answer = await fetch(`${base}/workflows/api/rpc`, {
+        const answer = await fetch(`${base}/api/schedules/backup`, {
           method: "POST",
-          body: '{"method":"cancelRun"}',
+          body: "{}",
           headers: {
             origin: base,
             "sec-fetch-site": "same-origin",
@@ -704,7 +666,8 @@ describe("startDevDashboard", () => {
         expect(answer.status).toBe(201);
         expect(await answer.json()).toMatchObject({
           method: "POST",
-          body: '{"method":"cancelRun"}',
+          path: "/api/schedules/backup",
+          body: "{}",
         });
       });
     });
@@ -712,9 +675,9 @@ describe("startDevDashboard", () => {
     it("takes the page's own changes behind a proxy that terminates TLS", async () => {
       await withInspector(async ({ base }) => {
         const post = (headers: Record<string, string>) =>
-          fetch(`${base}/workflows/api/rpc`, {
+          fetch(`${base}/api/schedules/backup`, {
             method: "POST",
-            body: '{"method":"cancelRun"}',
+            body: "{}",
             headers: { origin: base.replace(/^http:/, "https:"), ...headers },
           });
         expect((await post({ "x-forwarded-proto": "https" })).status).toBe(201);
@@ -732,16 +695,16 @@ describe("startDevDashboard", () => {
         ])
           expect(
             (
-              await fetch(`${base}/workflows/api/rpc`, {
+              await fetch(`${base}/api/schedules/backup`, {
                 method: "POST",
-                body: '{"method":"cancelRun"}',
+                body: "{}",
                 headers,
               })
             ).status,
           ).toBe(403);
         expect(
           (
-            await fetch(`${base}/workflows/`, {
+            await fetch(`${base}/api/workflows/runs`, {
               headers: { "sec-fetch-site": "cross-site" },
             })
           ).status,
@@ -749,10 +712,10 @@ describe("startDevDashboard", () => {
       });
     });
 
-    it("says so when there is no inspector, or it cannot be reached", async () => {
+    it("says so when nothing is served, or it cannot be reached", async () => {
       const { store, dashboard, base } = await setup();
       try {
-        const none = await fetch(`${base}/workflows/`);
+        const none = await fetch(`${base}/api/workflows/runs`);
         expect(none.status).toBe(503);
         expect(await none.text()).toContain("are not being served");
 
@@ -760,7 +723,7 @@ describe("startDevDashboard", () => {
         const port = closed.port!;
         closed.stop(true);
         store.setInspector({ port, token: "t", workflows: true });
-        expect((await fetch(`${base}/workflows/`)).status).toBe(502);
+        expect((await fetch(`${base}/api/workflows/runs`)).status).toBe(502);
       } finally {
         dashboard.stop();
       }

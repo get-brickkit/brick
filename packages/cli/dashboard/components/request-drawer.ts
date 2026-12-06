@@ -4,13 +4,7 @@
  * already knows, shown while the spans load. A live request (`live`) is
  * already here; a stored one is fetched.
  */
-import {
-  Command,
-  Component,
-  Subscription,
-  UiSchema,
-  type View,
-} from "@effect/ui";
+import { Command, Component, Subscription, UiSchema } from "@effect/ui";
 import { Html, HtmlSubscription } from "@effect/ui/html";
 import { Duration, Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -41,6 +35,7 @@ import {
 } from "../ui";
 import { LogLevelLabel } from "./log-level";
 import { routeLabel } from "./route-label";
+import { Fact, Step } from "./timeline";
 import { Waterfall } from "./waterfall";
 
 /** The built-in tab's value: an extension's tab ids are its own words, and this one cannot collide with a tab id that is a word. */
@@ -111,64 +106,6 @@ const RequestDrawerDef = Html.component({
   },
   restore: false,
 });
-
-const Fact = (
-  h: Html.H<Msg>,
-  options: {
-    label: string;
-    mono?: boolean;
-    content: View.Children<Msg, never>;
-  },
-) =>
-  h.div
-    .class(
-      "flex items-baseline justify-between gap-4 border-b px-3 py-2 text-sm last:border-b-0",
-    )
-    .children(
-      h.span.class("shrink-0 text-muted-foreground").children(options.label),
-      h.span
-        .class(
-          "min-w-0 text-right [overflow-wrap:anywhere]",
-          options.mono && "font-mono text-xs",
-        )
-        .children(options.content),
-    );
-
-/** One moment in the request, joined to the next by a line. */
-const Step = (
-  h: Html.H<Msg>,
-  options: {
-    tone: "muted" | "ok" | "failed";
-    title: string;
-    aside?: string | undefined;
-    content?: View.Children<Msg, never>;
-  },
-) =>
-  h.div
-    .class(
-      "relative pb-3 pl-6 last:pb-0 before:absolute before:top-3 before:bottom-0 before:left-[5px] before:w-px before:bg-border last:before:hidden",
-    )
-    .children(
-      h.i.class(
-        "absolute top-1.5 left-0 size-[11px] rounded-full border-2 bg-background",
-        options.tone === "ok" && "border-positive bg-positive",
-        options.tone === "failed" && "border-destructive bg-destructive",
-        options.tone === "muted" && "border-muted-foreground/60",
-      ),
-      h.div
-        .class("flex items-baseline justify-between gap-3 text-sm")
-        .children(
-          h.span.class("font-medium").children(options.title),
-          options.aside
-            ? h.span
-                .class("text-right text-xs text-muted-foreground tabular-nums")
-                .children(options.aside)
-            : null,
-        ),
-      options.content
-        ? h.div.class("mt-2 border bg-card").children(options.content)
-        : null,
-    );
 
 const CopyButton = (
   h: Html.H<Msg>,

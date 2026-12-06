@@ -57,9 +57,9 @@ How the page is put together:
   `routes.ts`: the data layer and routing above.
 - `queries/`: `Query.Service`s over `DashboardApi` (history, docs, OpenAPI,
   schedules).
-- `views/`: Requests, Overview, APIs, Docs, Workflows (a frame around the
-  inspector the dev server proxies at `/workflows`), Logs, Errors, Reloads,
-  Schedules.
+- `views/`: Requests, Overview, APIs, Docs, Workflows (the runs of an
+  `@brickkit/effect` app's engine, read from the inspector's JSON), Logs,
+  Errors, Reloads, Schedules.
 - `components/`: parts of the views (`request-log`, `request-drawer`,
   `waterfall`, `facet-panel`, `timeline-strip`, `time-range-picker`,
   `service-graph`, `log-row`, the API reference's `api-*`, and `docs/`).
@@ -207,7 +207,7 @@ site's `:root` and `.dark`.
   tools call the history store, or the in-memory store when history is off,
   with the rules in `dashboard-query.ts` (`search_logs` runs the same search in
   SQL over the stored spans and in memory, and a test keeps them in step); the
-  schedule and run tools read the workflow inspector with its read-only mark;
+  schedule and run tools read the inspector's JSON with its read-only mark;
   `get_openapi`, `list_docs` and `read_doc` are dev only. A tool is listed only
   while its data exists (`BuiltInTool.available`). It is served by
   `brick dev` and the Vite plugin; production serves it only with
@@ -272,7 +272,7 @@ site's `:root` and `.dark`.
   revision differs from the one it was served. `dashboard.theme` becomes
   `/assets/brick-theme.css`, token values on `:root:not(.dark)` and
   `:root.dark` (checked against `THEME_TOKENS`, which a test keeps equal to
-  `theme.css`); the Workflows view adds it to the inspector's frame. Fonts are
+  `theme.css`). Fonts are
   a plain `@theme` block in `theme.css`, not inline, so they stay variables the
   theme can set. The production dashboard shows only pages marked
   `production: true`.

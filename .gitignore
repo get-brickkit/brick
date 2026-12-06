@@ -63,9 +63,8 @@ docs/
 
 .openqodex/
 
-# Built dev dashboard and workflow inspector (packages/cli)
+# Built dev dashboard (packages/cli)
 dashboard-dist/
-inspector-dist/
 
 # Workflow SDK build output and SWC cache
 .well-known/workflow/

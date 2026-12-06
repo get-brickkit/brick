@@ -197,9 +197,9 @@ export class DevTelemetryStore {
   }
 
   /**
-   * Set where the app serves its workflow inspector and schedules, or
+   * Set where the app serves its workflow runs and schedules, or
    * `undefined` when it stops. The address stays here: the snapshot says only
-   * whether there is a workflow inspector.
+   * whether it serves workflow runs.
    */
   setInspector(
     target: { port: number; token: string; workflows: boolean } | undefined,
@@ -213,12 +213,12 @@ export class DevTelemetryStore {
     return this.#architecture;
   }
 
-  /** Whether the app serves the workflow inspector, not only the schedules. */
+  /** Whether the app serves the workflow runs, not only the schedules. */
   servesWorkflows(): boolean {
     return Boolean(this.#inspector?.workflows);
   }
 
-  /** Where the dashboard proxies the workflow inspector and schedules, when the app serves them. */
+  /** Where the dashboard proxies the workflow runs and schedules, when the app serves them. */
   inspectorTarget(): { port: number; token: string } | undefined {
     return this.#inspector;
   }

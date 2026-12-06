@@ -64,11 +64,11 @@ export interface DashboardOptions {
   historyDays?: number;
   /**
    * Show the Schedules and Workflows views, which `brick dev` always has: each
-   * schedule's next run and last runs, and the workflow inspector with every
-   * run's steps. A signed-in user (one `auth.authorize` returned as
-   * `{ user }`) can also run a schedule now, cancel or replay a run, and
-   * resume a hook; anyone else the dashboard lets in (by token, or by
-   * `authorize` returning `true`) can only look.
+   * schedule's next run and last runs, and, for an `@brickkit/effect` app, its
+   * workflow runs with each run's activities. A signed-in user (one
+   * `auth.authorize` returned as `{ user }`) can also run a schedule now;
+   * anyone else the dashboard lets in (by token, or by `authorize` returning
+   * `true`) can only look.
    *
    * Default: on when this process dispatches events (`events.dispatch` is not
    * false), off when it only records them, since another process runs its
