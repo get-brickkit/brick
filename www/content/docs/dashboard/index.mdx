@@ -53,7 +53,7 @@ The Overview view draws the app from what `GET /_brick/services` returns: client
 
 Hover over a node to follow its calls. Click a node to keep it highlighted.
 
-## Change the port, the history, or turn it off
+## Three flags set the port and the history
 
 `brick dev` takes three flags for the dashboard:
 
@@ -63,9 +63,9 @@ brick dev src/app.ts --history-days 30       # keep 30 days of requests on disk
 brick dev src/app.ts --no-dashboard          # no dashboard
 ```
 
-The same settings live in `brick.config.ts` as `dev.dashboard`, which takes `false` or `{ port, historyDays }`. A flag wins over the config. The Vite plugin starts the same dashboard and takes `dashboard: { port, historyDays }` or `dashboard: false`. See [`brick dev`](/docs/cli/dev) and [Vite](/docs/cli/vite).
+The same settings live in `brick.config.ts` as `dev.dashboard`, which takes `false` or `{ port, historyDays }`. A flag wins over the config. The Vite plugin starts the same dashboard and takes `dashboard: { port, historyDays }` or `dashboard: false`. See [`brick dev`](/docs/cli/dev) and [the Vite plugin](/docs/cli/vite).
 
-## Who can open it
+## Only your machine can open it
 
 Under `brick dev`, the dashboard listens on `127.0.0.1` and refuses a request whose `Host` header is not local. It has no sign-in. Anyone with access to your machine can read what it holds: error messages, stack traces, log lines, and SQL statement text. It never records request bodies or headers.
 

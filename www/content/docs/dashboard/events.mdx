@@ -4,7 +4,7 @@ description: Where the dashboard shows your events, their listeners, and the out
 snippets: checked
 ---
 
-The dashboard has no Events view of its own. It shows events in three places: the Overview view draws each event and its listeners, a request's trace shows the outbox write, and a workflow listener's runs appear in the Workflows view. Take this app with one event and two listeners:
+The dashboard has no Events view of its own. It shows events in three places. The Overview view draws each event and its listeners. A request's trace shows the outbox write. A workflow listener's runs appear in the Workflows view. Take this app with one event and two listeners:
 
 ```ts title="src/app.ts"
 import {
@@ -62,7 +62,7 @@ export default brick({
 });
 ```
 
-## The Overview draws the event flow
+## The Overview view draws the event flow
 
 The service graph on the Overview view has an **Events** node for the outbox and one node per listener. A dashed pink edge runs from each service that records events to the **Events** node, and from there to each listener. The **Events** node says how this process treats the outbox:
 
@@ -79,7 +79,7 @@ The graph shows the structure only. Brick does not time deliveries yet, so the e
 
 `emitEvent` writes one row per listener to the outbox table, in the same transaction as the action's other writes. Open the request in the Requests view and the trace has a `sql.transaction` span with the `INSERT` into `brick_outbox`. That row is the event: if the transaction rolls back, there is no event.
 
-## A workflow listener's runs are in Workflows
+## A workflow listener's runs are in the Workflows view
 
 A listener with `workflow: true` runs as a workflow named `BrickListener/<name>`, so its runs are in the [Workflows](/docs/dashboard/workflows) view. Each run's payload is the delivery: the event id and name, its payload, when it happened, the trace id of the request that recorded it, the listener, and the `deliveryId`.
 

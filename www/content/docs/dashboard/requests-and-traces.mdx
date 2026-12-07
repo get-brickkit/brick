@@ -47,7 +47,7 @@ Each row shows the time, the method and status, the route, the duration, and the
 
 The view leaves out requests for files under `/assets/` and for `/_health`. Work that does not start from an HTTP request is not listed either: a schedule run, a `background` loop, or a listener that runs later. A [raw socket](/docs/raw-sockets) connection is listed as one request, `socket <service>.<name>`, from its upgrade to its close.
 
-## One request, in full
+## A request opens in full beside the list
 
 Click a row to open the request beside the list. Its address is `#/requests/<traceId>`, so you can share a link to it. The drawer shows these parts, in order:
 
@@ -71,11 +71,11 @@ Live, the dashboard holds the last 200 requests in memory. A request cut off by 
 
 Stored requests include their spans, so the file holds SQL statement text, error messages, and stack traces. Treat `.brick/` like a log file. `--history-days 0` keeps nothing on disk, and deleting `.brick/` starts the history over.
 
-## Errors and reloads
+## Errors and reloads have views of their own
 
 The Errors view lists failed requests, startup failures, and crashes of the app process, newest first. Each entry has the error code, the HTTP status, the message, the route and action, the stack trace when there is one, and an **Open request** button that opens the request in the Requests view. The view holds the last 200 failures since the dashboard started.
 
-The Reloads view lists each time the app started, restarted, or exited, with the reason (such as `source changed`) and the process generation. When the app fails to start, the error and its stack are there, and the dashboard stays up so you can read them.
+The Reloads view lists each time the app started, restarted, or exited, with the reason (such as `source changed`) and the process generation. When the app fails to start, the error, and its stack are there, and the dashboard stays up so you can read them.
 
 ## Next
 

@@ -4,7 +4,7 @@ description: How one module of your own adds pages, sidebar links, slot contents
 snippets: checked
 ---
 
-The dashboard is a prebuilt [Effect UI](https://ui.effect.website) app. One module of your own extends it at run time with pages, sidebar links, contents for a fixed set of slots, and a root around the whole app. Brick bundles only your module. The dashboard itself is not rebuilt.
+The dashboard is a prebuilt [Effect UI](https://ui.effect.website) app. One module of your own extends it at run time with pages, sidebar links, contents for a fixed set of slots, and a root around the whole app. Brick bundles only your module and does not rebuild the dashboard.
 
 ```ts nocheck title="src/dashboard/index.ts"
 import {
@@ -77,7 +77,7 @@ export default defineDashboard({
 
 Every piece is an Effect UI component, made with `Html.component` from `@effect/ui/html`. There is no React. An extension written for the 0.16 React dashboard must be rewritten.
 
-## Point the dashboard at the module
+## The config points the dashboard at the module
 
 Set `dashboard.extension` in `brick.config.ts`. The same block takes the [theme](#a-theme-needs-no-code):
 
@@ -186,7 +186,7 @@ The dashboard server passes `/app/*` to your app. `/app/api/admin/queues` reache
 
 The dashboard does not pass its own cookies on. In production with `auth`, it also drops the `authorization` header, because that header can carry the dashboard's token. Your app learns who is calling from the signed identity below, not from a header.
 
-All I/O of a page goes through the `DashboardApi` service, and each call is an Effect:
+Every call a page makes to the app goes through the `DashboardApi` service, and each call is an Effect:
 
 | Export                                       | Is                                                                                                                                        |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -258,7 +258,7 @@ notes.action({
 
 The key is random per process. The production dashboard runs in the app's process, and `brick dev` hands the key to the app process it starts, so there is nothing to configure.
 
-## Use the dashboard's UI kit
+## The dashboard's UI kit makes pages match it
 
 `@brickkit/cli/dashboard` exports the dashboard's view helpers, so your pages match it. Each helper takes the `h` of your view and returns a builder you chain `.class(...)`, `.on(...)`, and `.children(...)` on:
 
@@ -305,11 +305,11 @@ theme: {
 
 Any other key is an error when the dashboard starts or when `brick build` runs. Fonts must be ones the browser can load.
 
-## Production and plugins
+## Extensions run in production and ship in plugins
 
 `brick build` builds the extension into `<outdir>/dashboard`, as `extension.js` and `extension.css`. The production dashboard of `brick start` takes either that folder or the source module, and needs no bundler for the folder.
 
-In production, only pages and links marked `production: true` appear, plugin pages included. Slots and the root still apply. Extension pages stay behind the dashboard's `auth`, and so does `/app`. The production dashboard serves `/app` only when it has an extension, the app's or a plugin's.
+In production, only pages, and links marked `production: true` appear, plugin pages included. Slots and the root still apply. Extension pages stay behind the dashboard's `auth`, and so does `/app`. The production dashboard serves `/app` only when it has an extension, the app's or a plugin's.
 
 A plugin ships its own extension with `definePlugin({ dashboard: "./dashboard.ts" })`. The dashboard builds each plugin's extension apart from the app's and merges them, under `brick dev` and in production:
 

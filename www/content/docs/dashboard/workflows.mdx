@@ -49,7 +49,7 @@ A workflow you define with `Workflow.make` is listed under its own name. A liste
 
 The list and an open run refresh every three seconds, so a run that is going shows each activity as it finishes.
 
-## One run, step by step
+## An open run shows each activity
 
 Click a run id to open the run at `#/workflows/<runId>`. The page has these sections:
 
@@ -62,11 +62,11 @@ Click a run id to open the run at `#/workflows/<runId>`. The page has these sect
 
 The data comes from the engine's `brick_workflow_state` table, read through `app.workflowRuns()`. There is nothing to install and no separate server.
 
-## The view only reads
+## The view only reads runs
 
 The Workflows view cannot cancel, replay, or wake a run.
 
-The view shows each run's payload and results to anyone who can open the dashboard. That matters in production: a token that your workflow puts in a payload or an activity result is shown with it. The production dashboard turns the view off by default in a process that does not dispatch events. See [Production dashboard](/docs/dashboard/production-dashboard#schedules-and-workflows).
+The view shows each run's payload and results to anyone who can open the dashboard. That matters in production: a token that your workflow puts in a payload or an activity result is shown with it. The production dashboard turns the view off by default in a process that does not dispatch events. See [Production dashboard](/docs/dashboard/production-dashboard#schedules-and-workflows-follow-event-dispatch).
 
 An agent connected over MCP reads the same runs with `list_runs` and `get_run`. Start with `list_runs` and `status: "failed"`.
 

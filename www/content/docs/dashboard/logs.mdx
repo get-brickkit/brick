@@ -4,7 +4,7 @@ description: Where log lines go while the dashboard runs, and how to find one in
 snippets: checked
 ---
 
-A line you write with `Effect.log` during a request goes to the dashboard instead of the terminal. It carries the request it belongs to, so the Logs view can show the route and the action next to the message, and the request's trace can show the line in order.
+A line you write with `Effect.log` during a request goes to the dashboard instead of the terminal. The line carries the request it belongs to. The Logs view shows the route and the action next to the message, and the request's trace shows the line in order.
 
 ```ts
 import { defineService, NotFound } from "@brickkit/core";
@@ -59,7 +59,7 @@ The level buttons (**Debug**, **Info**, **Warn**, **Error**) show how many lines
 
 Hover over a line to copy it, to show only the lines of its request, or to open its request. A long message folds to three lines until you click **Show more**.
 
-## Lines are cheap, and capped
+## Two caps limit the lines of a request
 
 A log line is an event on the running span: one context lookup and a small record. The dashboard receives nothing until the span ends. Two caps keep a chatty action from slowing a request or filling the dashboard:
 

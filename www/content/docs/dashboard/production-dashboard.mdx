@@ -35,7 +35,7 @@ An app that you start without the CLI can serve the same dashboard. `startProduc
 
 `host` defaults to `127.0.0.1`. On any other address, such as `0.0.0.0` in a container, the app does not start unless `dashboard.auth` is set. `auth` takes either or both of two checks:
 
-- `token` is one secret, or a list of secrets so you can rotate one while the other still works. Each is at least 16 characters. `openssl rand -base64 32` makes a good one. A browser asks for it in its sign-in prompt (any user name, the secret as the password). A monitor or a script sends `Authorization: Bearer <secret>`.
+- `token` is one secret, or a list of secrets so you can rotate one while the other still works. Each is at least 16 characters. `openssl rand -base64 32` makes a good one. A browser asks for it in its sign-in prompt, with any user name and the secret as the password. A monitor or a script sends `Authorization: Bearer <secret>`.
 - `authorize(request)` is your own check, which signs people in with the auth your app already has. It receives the request's method, URL, and headers, with no body. It returns `true` to let the request in, `{ user: { id, name } }` to let it in as that user, `false` to refuse with 401, or a `Response` to send instead, such as a redirect to your login page.
 
 A request gets in when it carries a valid `token`, or when `authorize` lets it in. If `authorize` throws or takes longer than five seconds, the request is refused with 503, so a broken check never lets anyone in.
@@ -77,7 +77,7 @@ The dashboard treats two kinds of caller differently:
 
 So `authorize` decides who may change things: return `{ user }` for those people, and `true` for people who should only look. A change from a viewer is answered 403 with a message that says why. A change must also come from the dashboard's own page, so a page on another site cannot make one for someone who is signed in.
 
-## What it keeps out
+## Restarts, the APIs view, and the Docs view stay out of production
 
 The production dashboard does not serve **Restart app**, the APIs and Docs views, the request form of the APIs view, or the OpenAPI documents. A signed-in user can look, and can change only what the sections below turn on.
 
@@ -89,9 +89,9 @@ While the dashboard is on, `Effect.log` and `console` lines written during a req
 
 By default the dashboard keeps recent requests in memory only, so a restart loses them. Set `historyDays` to keep finished requests on disk in `.brick/` of the working folder. That folder then needs a volume that outlives the container.
 
-To see the requests of several instances of the app in one place, give each instance a `name` and list the others in `peers`, each with its `name`, its dashboard `url`, and one of its `auth.token`. Every `peerSyncMinutes` (default 5), the dashboard copies each peer's request history into its own, and tags each request with its instance. Peers need `historyDays`. The live view, Errors, Schedules, and Workflows stay each instance's own.
+One dashboard can show the requests of several instances of the app. Give each instance a `name`, and list the others in `peers`, each with its `name`, its dashboard `url`, and one of its `auth.token`. Every `peerSyncMinutes` (default 5), the dashboard copies each peer's request history into its own, and tags each request with its instance. Peers need `historyDays`. The live view, Errors, Schedules, and Workflows stay each instance's own.
 
-## Schedules and workflows
+## Schedules and workflows follow event dispatch
 
 The Schedules view has **Run now**, and the Workflows view shows each run's payload and results. `inspector` turns both views on or off. By default they are on in a process that dispatches events and off in a process that only records them (`events: { dispatch: false }`), because another process runs the schedules and workflows.
 
@@ -105,13 +105,13 @@ const dashboard: DashboardOptions = {
 };
 ```
 
-Each view appears when the app has something for it: Schedules for an app with schedules, Workflows for an app with a `workflowEngine`. On a process that does not dispatch events, `inspector: true` shows both views read-only for everyone, with a note that another process runs them.
+Each view appears when the app has something for it: Schedules for an app with schedules, Workflows for an app with a `workflowEngine`. On a process that does not dispatch events, `inspector: true` shows both views read-only for everyone, with a message that another process runs them.
 
 Anyone the dashboard lets in can read the views, including each run's payload and results. A token that your workflow puts into a payload or an activity result is shown with it. Only a signed-in user can run a schedule.
 
 The app serves the runs and the schedules to the dashboard on a loopback port, with a random token that only the dashboard holds. Nothing else can reach them.
 
-## Agents in production
+## MCP is off in production until you turn it on
 
 `/mcp` is off in production. Turn it on with `mcp: true`:
 
@@ -125,7 +125,7 @@ const dashboard: DashboardOptions = {
 };
 ```
 
-Access does not change: the endpoint needs the same token or `authorize` as every other route. An agent sends the token as a Bearer header:
+Access does not change: `/mcp` needs the same token or `authorize` as every other route. An agent sends the token as a Bearer header:
 
 ```sh
 claude mcp add --transport http brick-prod https://dashboard.example.com/mcp \

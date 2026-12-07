@@ -38,7 +38,7 @@ The view needs the app to have schedules, which means a `scheduleTable()` in one
 - **When** is the cron expression or the interval. A cron schedule with a time zone other than UTC shows the zone after it.
 - **Next run** is the time the schedule is next due, in your browser's time zone. While a run is going it says `running`. After a failure it adds the try number, such as `retry 2`. A disabled schedule says `disabled`.
 - **Last success** is when a run last finished without a failure.
-- **Last runs** has one badge per run, newest first, up to five: `succeeded`, `failed` in red, or `skipped`. A slot is `skipped` when no process ran at its due time and the schedule does not catch up. Hover over a badge to read what started the run (the schedule or a manual run), the slot, the try number, the start and finish times, and the error of a failed run.
+- **Last runs** has one badge per run, newest first, up to five: `succeeded`, `failed` in red, or `skipped`. A slot is `skipped` when no process ran at its due time and the schedule does not catch up. Hover over a badge to read what started the run (the schedule or a manual run), the slot, the try number, the start, and finish times, and the error of a failed run.
 
 A schedule with `workflow: true` carries `· workflow` after its name. Its runs are workflow runs too, so they also appear in the [Workflows](/docs/dashboard/workflows) view.
 
@@ -52,9 +52,9 @@ From a terminal, `brick schedules src/app.ts` prints the same list, and `brick s
 
 ## A process that only records events can only look
 
-The Schedules view runs schedules through the process that serves the dashboard. When that process does not dispatch events (`events: { dispatch: false }`), another process runs the schedules. The view then shows a note that says so, and it has no **Run now** buttons.
+The Schedules view runs schedules through the process that serves the dashboard. When that process does not dispatch events (`events: { dispatch: false }`), another process runs the schedules. The view then says so, and it has no **Run now** buttons.
 
-Under `brick dev`, the view is always there when the app has schedules, and anyone who can open the dashboard may run one. In production the view is off by default in a process that does not dispatch events, and only a signed-in user may run a schedule. See [Production dashboard](/docs/dashboard/production-dashboard#schedules-and-workflows).
+Under `brick dev`, the view is always there when the app has schedules, and anyone who can open the dashboard may run one. In production the view is off by default in a process that does not dispatch events, and only a signed-in user may run a schedule. See [Production dashboard](/docs/dashboard/production-dashboard#schedules-and-workflows-follow-event-dispatch).
 
 ## Next
 
