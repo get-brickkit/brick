@@ -64,3 +64,33 @@ const { client } = createTestApp({
 ```
 
 To test a single action without an app, call `action.execute({ input, ctx })` instead; `ctx.deps` replaces the service's deps of the same name. For commands, see [Testing without a database](/docs/commands#testing-without-a-database).
+
+## With `@brickkit/effect`
+
+`@brickkit/effect` has no `createTestApp`. `TestApp.layer` from `@brickkit/effect/testing` provides the app as a layer, so a test is an Effect that calls actions with `yield*`. Merge in a `Layer.succeed` double for what a service's middleware provides, such as the actor:
+
+```ts title="src/services/orders/orders.test.ts"
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/effect/testing";
+import { Effect, Layer } from "effect";
+import { Actor } from "../actor";
+import { orders, ship } from "./orders";
+
+test("a member ships an order", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const result = yield* ship.run({ id: "o1" });
+      expect(result.tracking).toBe("trk_o1");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          TestApp.layer({ services: [orders] }),
+          Layer.succeed(Actor)({ id: "u1" }),
+        ),
+      ),
+    ),
+  );
+});
+```
+
+The layer runs on a `TestClock`, so `TestClock.adjust` moves `background` loops without waiting, and `yield* TestApp` gives `{ app, fetch }` for a request through the wire. [Testing](/docs/migrate-to-effect#testing) in the migration guide has the full example.

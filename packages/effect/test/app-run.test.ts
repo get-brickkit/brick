@@ -106,7 +106,9 @@ describe("app.runPromise and app.runFork", () => {
         Effect.flatMap(database.Database, (db: any) =>
           runInTransaction(db, (tx) =>
             Effect.gen(function* () {
-              yield* tx.insert(items).values({ label });
+              yield* tx
+                .insert(items)
+                .values({ label }) as Effect.Effect<unknown>;
               yield* emit("mail.queued", { label });
               if (fail) return yield* Effect.fail(new Error("boom"));
             }),
