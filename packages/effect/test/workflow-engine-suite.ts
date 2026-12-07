@@ -435,18 +435,73 @@ export function workflowEngineSuite(
         }),
       );
       await waitFor(async () => (await runRows(order))[0]?.status === "done");
-      // The row says done a moment before the run leaves process a, and until
-      // then a's poll reads the run's fiber, which has not ended yet.
-      const polled = () =>
-        a.runPromise(
-          Effect.map(order.poll(executionId), (found) =>
-            Option.map(found, (result) => result._tag),
+      expect(
+        await a.runPromise(
+          Effect.map(order.poll(executionId), (polled) =>
+            Option.map(polled, (result) => result._tag),
           ),
-        );
-      await waitFor(async () => Option.isSome(await polled()));
-      expect(await polled()).toEqual(Option.some("Complete"));
+        ),
+      ).toEqual(Option.some("Complete"));
       await a.dispose();
       await b.dispose();
+    });
+
+    it("polls a run as complete once its row says done, before the run has left the process", async () => {
+      const order = make();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      // A handle whose write that ends a run commits, then holds until `release`.
+      const holdingFinish = () => {
+        const handle = env.database();
+        const wrap = (db: any) =>
+          new Proxy(db, {
+            get: (target, key) =>
+              key === "update"
+                ? (table: unknown) => {
+                    const update = target.update(table);
+                    return {
+                      set: (values: { status?: string }) => {
+                        const query = update.set(values);
+                        if (values.status !== "done") return query;
+                        return {
+                          where: (...args: unknown[]) =>
+                            Effect.tap(query.where(...args), () =>
+                              Effect.promise(() => gate),
+                            ),
+                        };
+                      },
+                    };
+                  }
+                : Reflect.get(target, key),
+          });
+        return {
+          ...handle,
+          layer: Layer.effect(
+            handle.Database,
+            Effect.map(handle.Database, wrap),
+          ).pipe(Layer.provide(handle.layer)),
+        } as AnyDatabaseHandle;
+      };
+      const a = processOn(
+        holdingFinish,
+        slow,
+        order.toLayer((() => Effect.succeed("ok")) as any),
+      );
+      try {
+        await a.runPromise(order.execute({ id: "h1" }, { discard: true }));
+        const executionId = await idOf(order, "h1");
+        await waitFor(async () => (await runRows(order))[0]?.status === "done");
+        expect(
+          await a.runPromise(
+            Effect.map(order.poll(executionId), (polled) =>
+              Option.map(polled, (result) => result._tag),
+            ),
+          ),
+        ).toEqual(Option.some("Complete"));
+      } finally {
+        release();
+        await a.dispose();
+      }
     });
 
     it("stops running a run another process took, and runs it again when that lease runs out", async () => {
