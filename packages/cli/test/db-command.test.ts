@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readdir, readFile, rm } from "node:fs/promises";
+import { cp, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { SQL } from "bun";
 import {
@@ -272,6 +272,44 @@ describe("brick db on SQLite", () => {
     expect(db.query("SELECT * FROM other").all()).toEqual([{ id: 1 }]);
     db.query("SELECT * FROM notes_fts").all();
     db.close();
+  });
+});
+
+// fixtures/db-0.16 holds what Brick 0.16 (drizzle-kit 0.31) generated for the v1 fixture.
+describe("brick db on a migrations folder Brick 0.16 wrote", () => {
+  const copy = async (engine: string) => {
+    const out = join(await tempRoot(), "drizzle");
+    await cp(join(import.meta.dir, "fixtures/db-0.16", engine), out, {
+      recursive: true,
+    });
+    return out;
+  };
+
+  it("migrates it, pushes nothing, and generates only the change on SQLite", async () => {
+    const out = await copy("sqlite");
+    const env = { BRICK_DB_FILE: join(out, "..", "app.db") };
+    expect((await brick(["migrate", "--out", out], env)).code).toBe(0);
+    // 0.16 made `.unique()` a unique index; nothing may rebuild the table for it.
+    expect((await brick(["push"], env)).out).toContain("no schema changes");
+    const v2 = { ...env, BRICK_DB_V2: "1" };
+    expect((await brick(["generate", "--out", out], v2)).code).toBe(0);
+    expect(
+      await readFile(join(out, "notes", "0001_migration.sql"), "utf8"),
+    ).toBe("ALTER TABLE `notes` ADD `title` text;");
+    expect((await brick(["migrate", "--out", out], v2)).code).toBe(0);
+  });
+
+  it("generates only the change on Postgres", async () => {
+    const out = await copy("postgres");
+    // generate reads no database.
+    const env = {
+      BRICK_DB_URL: "postgres://localhost/unused",
+      BRICK_DB_V2: "1",
+    };
+    expect((await brick(["generate", "--out", out], env)).code).toBe(0);
+    expect(
+      await readFile(join(out, "notes", "0001_migration.sql"), "utf8"),
+    ).toBe('ALTER TABLE "notes" ADD COLUMN "title" text;');
   });
 });
 

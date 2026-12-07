@@ -62,8 +62,9 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      # package-skill.test.ts packs the built @brickkit/core, as CI's test jobs do after their build.
-      - run: bun run --cwd packages/core build
+      # package-skill.test.ts packs the built @brickkit/core, and packed-consumer.test.ts
+      # packs core and the CLI, as CI's test jobs do after their build.
+      - run: bun run build
       - name: Test release tooling
         run: bun test scripts
       - name: Stage candidate versions without committing

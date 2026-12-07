@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BrickApp } from "@brickkit/core";
+import type { Hint, MissingHint } from "drizzle-kit/api-postgres";
 
 /**
  * A drizzle table. The CLI holds no copy of drizzle-orm, so it reads a table by
@@ -13,6 +14,7 @@ const TABLE_NAME = Symbol.for("drizzle:Name");
 const TABLE_SCHEMA = Symbol.for("drizzle:Schema");
 const TABLE_COLUMNS = Symbol.for("drizzle:Columns");
 const ENTITY_KIND = Symbol.for("drizzle:entityKind");
+const EXTRA_CONFIG = Symbol.for("drizzle:ExtraConfigBuilder");
 
 interface Column {
   name: string;
@@ -65,14 +67,46 @@ const isTable = (value: unknown): value is Table =>
   typeof value === "object" && value !== null && TABLE_NAME in value;
 
 /**
- * drizzle 1.0 leaves a `.unique()` column unnamed until its own drizzle-kit
- * runs, where the 0.31 kit the CLI holds reads that name for the index it
- * writes. Name it as 0.31 would: `<table>_<column>_unique`.
+ * drizzle 1.0 leaves a `.unique()` column unnamed, and drizzle-kit 1.0 would
+ * name its Postgres constraint `<table>_<column>_key`. Name it as Brick 0.16's
+ * drizzle-kit did, `<table>_<column>_unique`, so a database it built sees no change.
  */
 function nameUniqueColumns(table: Table): void {
   for (const column of columnsOf(table))
     if (column.isUnique && !column.uniqueName)
       column.uniqueName = `${tableName(table)}_${column.name}_unique`;
+}
+
+/** drizzle's `uniqueIndex(name).on(column)`, by its entity kind, as the CLI holds no drizzle-orm. */
+class SqliteUniqueIndex {
+  static readonly [ENTITY_KIND] = "SQLiteIndexBuilder";
+  constructor(readonly column: Column) {}
+  build(table: Table) {
+    const { column } = this;
+    const config = { name: column.uniqueName, columns: [column], unique: true };
+    return { config: { ...config, table }, isNameExplicit: true };
+  }
+}
+
+/**
+ * Brick 0.16's drizzle-kit made a SQLite `.unique()` column a unique index, and
+ * drizzle-kit 1.0 makes it a table constraint: moving an index to a constraint
+ * rebuilds the table, then fails on a DROP INDEX. Hand drizzle-kit the index.
+ */
+function uniqueColumnsAsIndexes(table: Table): void {
+  const unique = columnsOf(table).filter((column) => column.isUnique);
+  if (!unique.length) return;
+  type Extra = (columns: unknown) => object | undefined;
+  const slots = table as Record<symbol, Extra | undefined>;
+  const extra = slots[EXTRA_CONFIG];
+  for (const column of unique) column.isUnique = false;
+  slots[EXTRA_CONFIG] = (columns) => {
+    const config = extra?.(columns) ?? [];
+    return [
+      ...(Array.isArray(config) ? config.flat(1) : Object.values(config)),
+      ...unique.map((column) => new SqliteUniqueIndex(column)),
+    ];
+  };
 }
 
 /**
@@ -111,6 +145,7 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
     for (const table of [...Object.values(database.tables), ...own]) {
       if (!isTable(table)) continue;
       nameUniqueColumns(table);
+      if (database.engine === "sqlite") uniqueColumnsAsIndexes(table);
       entry.tables.add(table);
     }
   }
@@ -256,7 +291,7 @@ async function open(connection: DatabaseConnection): Promise<Connection> {
 const BREAKPOINT = "--> statement-breakpoint";
 
 /**
- * Apply the migrations of a drizzle-kit 0.31 folder that have not run yet, in
+ * Apply the migrations of a Brick migrations folder that have not run yet, in
  * order, and record each in the database's `__drizzle_migrations` table, as
  * drizzle's own migrator does: a migration is new when its journal `when` is
  * later than the last one recorded.
@@ -299,8 +334,6 @@ async function migrate(
   ]);
 }
 
-const kit = () => import("drizzle-kit/api");
-
 type Snapshot = { id: string; version: string };
 type Journal = {
   version: string;
@@ -341,15 +374,14 @@ function drizzleSchema(tables: readonly Table[]): Record<string, unknown> {
 
 /**
  * Diff the tables against the folder's last snapshot with drizzle-kit and write
- * the SQL, snapshot and journal in drizzle-kit's layout, so drizzle-kit and
- * Drizzle's migrator read the folder too. Returns the SQL file, if any.
+ * the SQL, snapshot and journal in the layout of drizzle-kit 0.31, which Brick
+ * 0.16 wrote, so an app keeps its folder. Returns the SQL file, if any.
  */
 async function generate(
   entry: AppDatabase,
   folder: string,
   name = "migration",
 ): Promise<string | undefined> {
-  const { generateDrizzleJson, generateMigration, ...sqlite } = await kit();
   const postgres = entry.engine === "postgres";
   const meta = join(folder, "meta");
   const journalFile = join(meta, "_journal.json");
@@ -371,23 +403,18 @@ async function generate(
       )
     : undefined;
   const schema = drizzleSchema(entry.tables);
-  let cur: Snapshot;
-  let statements: string[];
-  if (postgres) {
-    const next = generateDrizzleJson(schema, prev?.id);
-    statements = await generateMigration(
-      (prev as never) ?? generateDrizzleJson({}),
-      next,
-    );
-    cur = next;
-  } else {
-    const next = await sqlite.generateSQLiteDrizzleJson(schema, prev?.id);
-    statements = await sqlite.generateSQLiteMigration(
-      (prev as never) ?? (await sqlite.generateSQLiteDrizzleJson({})),
-      next,
-    );
-    cur = next;
-  }
+  // drizzle-kit's generateMigration upgrades a 0.31 snapshot itself on Postgres, not on SQLite.
+  const kit = postgres
+    ? await import("drizzle-kit/api-postgres")
+    : await import("drizzle-kit/payload/sqlite");
+  const cur: Snapshot = await kit.generateDrizzleJson(schema, prev?.id);
+  const from =
+    prev && !postgres && prev.version === "6"
+      ? (kit as typeof import("drizzle-kit/payload/sqlite")).up(prev as never)
+      : (prev ?? (await kit.generateDrizzleJson({})));
+  const statements = await answering((hints) =>
+    kit.generateMigration(from as never, cur as never, { hints }),
+  );
   if (!statements.length) return undefined;
   const prefix = String(idx).padStart(4, "0");
   const tag = `${prefix}_${name}`;
@@ -409,10 +436,10 @@ async function generate(
   return file;
 }
 
-/** The SQL text of a drizzle `sql.raw(text)`, which is all drizzle-kit's push hands the database. */
+/** The SQL text of a drizzle `sql.raw(text)`, which is all drizzle-kit's Postgres push hands the database. */
 function rawText(query: unknown): string {
-  return (query as { queryChunks: { value?: string[] }[] }).queryChunks
-    .map((chunk) => chunk.value?.join("") ?? "")
+  return (query as { queryChunks: { value?: string }[] }).queryChunks
+    .map((chunk) => chunk.value ?? "")
     .join("");
 }
 
@@ -425,38 +452,102 @@ async function push(
   connection: Connection,
   force: boolean,
 ): Promise<number> {
-  const { pushSchema, pushSQLiteSchema } = await kit();
   const names = new Set(entry.tables.map(tableName));
   const schema = drizzleSchema(entry.tables);
-  const postgres = entry.engine === "postgres";
-  const result = postgres
-    ? await pushSchema(
-        schema,
-        // drizzle-kit reads `rows`, as node-postgres returns them.
-        {
-          execute: async (query: never) => ({
-            rows: await connection.rows(rawText(query)),
-          }),
-        } as never,
-        [
-          ...new Set(
-            entry.tables.map((table) => tableNamespace(table) ?? "public"),
-          ),
-        ],
-        [...names],
-      )
-    : await pushSQLiteSchema(schema, onlyTables(connection, names) as never);
-  const statements = result.statementsToExecute;
-  if (!statements.length) return 0;
-  for (const warning of result.warnings) console.log(warning);
-  if (result.hasDataLoss && !force)
-    throw new Error(
-      `Brick: pushing ${entry.name} would lose data (see above). Rerun with --force to apply it, or use \`brick db generate\` and edit the migration.`,
+  if (entry.engine === "postgres") {
+    const { pushSchema } = await import("drizzle-kit/api-postgres");
+    const result = await answering(
+      (hints) =>
+        pushSchema(
+          schema,
+          // drizzle-kit reads `rows`, as node-postgres returns them.
+          {
+            execute: async (query: unknown) => ({
+              rows: await connection.rows(rawText(query)),
+            }),
+          } as never,
+          {
+            schemas: [
+              ...new Set(
+                entry.tables.map((table) => tableNamespace(table) ?? "public"),
+              ),
+            ],
+            tables: [...names],
+            entities: undefined,
+            extensions: [],
+          },
+          undefined,
+          { hints },
+        ),
+      force,
+      entry.name,
     );
+    for (const { hint } of result.hints) console.log(hint);
+    const statements = [
+      ...result.hints.flatMap(({ statement }) => statement ?? []),
+      ...result.sqlStatements,
+    ];
+    if (statements.length) await connection.transaction(statements);
+    return result.sqlStatements.length;
+  }
+  const { pushSchema } = await import("drizzle-kit/payload/sqlite");
+  const result = await answering(
+    (hints) =>
+      pushSchema(schema, onlyTables(connection, names), undefined, { hints }),
+    force,
+    entry.name,
+  );
+  for (const { hint } of result.hints) console.log(hint);
   // drizzle-kit's SQLite statements turn `foreign_keys` off, which a transaction would ignore.
-  if (postgres) await connection.transaction(statements);
-  else await result.apply();
-  return statements.length;
+  if (result.sqlStatements.length) await result.apply();
+  return result.sqlStatements.length;
+}
+
+/**
+ * Run a drizzle-kit call and answer what it asks back: a table or column it
+ * cannot tell renamed from new is taken as new, and data loss goes ahead only
+ * with `force`.
+ */
+async function answering<T>(
+  run: (hints: Hint[]) => Promise<T>,
+  force = false,
+  database?: string,
+): Promise<T> {
+  const hints: Hint[] = [];
+  const asked = new Set<string>();
+  for (;;) {
+    try {
+      return await run(hints);
+    } catch (error) {
+      const missing =
+        (error as { missingHints?: MissingHint[] }).missingHints ?? [];
+      const keys = missing.map((hint) => JSON.stringify(hint));
+      // Asked the same again: drizzle-kit did not take the answer.
+      if (!keys.length || keys.some((key) => asked.has(key))) throw error;
+      for (const key of keys) asked.add(key);
+      const losses = missing.filter(
+        (hint) => hint.type === "confirm_data_loss",
+      );
+      if (losses.length && !force) {
+        for (const { kind, entity } of losses)
+          console.log(`${kind} ${entity.join(".")}: its data would be lost`);
+        throw new Error(
+          `Brick: pushing ${database} would lose data (see above). Rerun with --force to apply it, or use \`brick db generate\` and edit the migration.`,
+        );
+      }
+      for (const { type, kind, entity } of missing) {
+        if (type === "rename_or_create")
+          console.log(
+            `${kind} ${entity.join(".")}: taken as new, not as a rename; edit the SQL if it was renamed`,
+          );
+        hints.push({
+          type: type === "rename_or_create" ? "create" : "confirm_data_loss",
+          kind,
+          entity,
+        } as Hint);
+      }
+    }
+  }
 }
 
 /**
@@ -466,12 +557,15 @@ async function push(
  */
 function onlyTables(connection: Connection, names: Set<string>) {
   return {
-    all: async (query: unknown) =>
-      (await connection.rows(rawText(query))).filter((row) => {
-        const table =
-          row.tableName ?? row.tableFrom ?? row.tbl_name ?? row.view_name;
+    query: async <T>(query: string) =>
+      (await connection.rows(query)).filter((row) => {
+        // A column or index row names its table `table`, a view or sqlite_master row `name`.
+        const table = row.table ?? row.tableFrom ?? row.name;
         return table === undefined || names.has(table as string);
-      }),
-    run: (query: unknown) => connection.run(rawText(query)),
+      }) as T[],
+    run: (query: string) => connection.run(query),
+    batch: async (statements: string[]) => {
+      for (const statement of statements) await connection.run(statement);
+    },
   };
 }

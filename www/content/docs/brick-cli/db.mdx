@@ -23,7 +23,7 @@ With a [`brick.config.ts`](/docs/brick-cli/config), the entry comes from the con
 
 `defineDatabase` takes a `name`, which names the migrations folder; without one the folder is named after the first service that uses the database, and a handle that several services share needs a `name`.
 
-`migrate` and `push` do not run the app's own connection. They open one of their own from what `defineDatabase` was given (the SQLite file or Postgres URL, with `foreignKeys`, `wal`, `ssl`, `max` and `prepare`), through Bun's built-in `bun:sqlite` and `SQL`, so the CLI needs no database driver of its own. `generate` and `push` use Drizzle Kit's programmatic API, which needs `drizzle-orm` installed beside it, as the app has it. The folder is drizzle-kit 0.31's, with `meta/_journal.json`, which the package's `migrateDatabase` refuses (it reads drizzle 1.0's layout): to migrate from code at startup, use `brick db migrate`, or write the migrations with `drizzle-kit` 1.0 and call `migrateDatabase`. A `DATABASE_URL` read in the app's entry is read again when the CLI loads it, so set it for the command too.
+`migrate` and `push` do not run the app's own connection. They open one of their own from what `defineDatabase` was given (the SQLite file or Postgres URL, with `foreignKeys`, `wal`, `ssl`, `max` and `prepare`), through Bun's built-in `bun:sqlite` and `SQL`, so the CLI needs no database driver of its own. `generate` and `push` use the programmatic API of Drizzle Kit 1.0 rc, which the CLI installs, and read the app's own `drizzle-orm`. The folder is the one Brick 0.16 wrote, with `meta/_journal.json`, so `generate` adds to a folder 0.16 made. The package's `migrateDatabase` refuses it (it reads drizzle 1.0's layout): to migrate from code at startup, use `brick db migrate`, or write the migrations with `drizzle-kit` 1.0 and call `migrateDatabase`. A `DATABASE_URL` read in the app's entry is read again when the CLI loads it, so set it for the command too.
 
 ## Migrations for production
 
@@ -44,7 +44,7 @@ pages (postgres): wrote drizzle/pages/0001_add_title.sql
 pages (postgres): migrations in drizzle/pages applied
 ```
 
-`generate` writes the same folder layout as `drizzle-kit generate` (`0001_add_title.sql`, `meta/0001_snapshot.json` and `meta/_journal.json`), so the folder still works with Drizzle Kit. Review the SQL before you commit it; edit it when you need a data migration. When a column looks renamed, Drizzle Kit asks whether it was renamed or replaced, so run `generate` in a terminal.
+`generate` writes `0001_add_title.sql`, `meta/0001_snapshot.json` and `meta/_journal.json`. Review the SQL before you commit it; edit it when you need a data migration. When a table or column looks renamed, `generate` takes it as a new one, drops the old one in the SQL and says so: edit the SQL into a rename when it was one.
 
 `migrate` records applied migrations in the database's `__drizzle_migrations` table, so it is safe to run on every deploy. It runs a database's pending migrations in one transaction, with the app's `statementTimeout` lifted on Postgres.
 
