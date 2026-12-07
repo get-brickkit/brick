@@ -21,7 +21,7 @@ export function SiteHeader() {
       </Link>
       <nav className="order-3 flex w-full flex-wrap items-center gap-x-6 gap-y-3 text-sm sm:order-none sm:w-auto">
         <a
-          href={pathname === "/" ? "#platform" : "/#platform"}
+          href={pathname === "/" ? "#actions" : "/#actions"}
           className={navLink}
         >
           Platform

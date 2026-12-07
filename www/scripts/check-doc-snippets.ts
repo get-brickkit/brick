@@ -19,8 +19,7 @@ import matter from "gray-matter";
 import { remark } from "remark";
 import remarkMdx from "remark-mdx";
 import { visit } from "unist-util-visit";
-import { usersSource } from "../src/lib/hero-source";
-import { tourStops } from "../src/lib/home-tour-source";
+import { snippets as landingSnippets } from "../src/lib/landing-source";
 import { splitSetup } from "../src/lib/snippets";
 
 const wwwRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -153,20 +152,12 @@ if (import.meta.main) {
   }
   // The home page shows these without a docs page around them.
   const home = join(wwwRoot, "src/lib");
-  const hero = {
-    file: join(home, "hero-source.ts"),
-    line: 1,
-    setup: "",
-    code: usersSource,
-    ext: "ts",
-  } as const;
   snippets.push(
-    hero,
-    ...tourStops.map((stop) => ({
-      file: join(home, "home-tour-source.ts"),
+    ...landingSnippets.map((snippet) => ({
+      file: join(home, "landing-source.ts"),
       line: 1,
-      setup: stop.setup,
-      code: stop.code,
+      setup: snippet.setup ?? "",
+      code: snippet.code,
       ext: "ts" as const,
     })),
   );
