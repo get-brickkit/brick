@@ -8,6 +8,7 @@ import {
   defineService,
   toWireError,
   type BrickApp,
+  type BrickOptions,
 } from "../src";
 
 const runtimes: { dispose(): Promise<void> }[] = [];
@@ -59,12 +60,13 @@ export function sqliteFixture<const TTables extends Record<string, unknown>>(
     /** Query the database directly, as a test's own check. */
     db: (use: (db: any) => Effect.Effect<any, any, any>): Promise<any> =>
       run(Effect.flatMap(database.Database, use)),
-    app(): BrickApp {
+    app(options: { storage?: BrickOptions["storage"] } = {}): BrickApp {
       const app = brick({
         services: [service],
         layer: migrate,
         docs: false,
         requestLogging: false,
+        ...options,
       });
       apps.push(app);
       return app;

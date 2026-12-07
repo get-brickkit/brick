@@ -14,6 +14,7 @@ import {
 import { getHostHooks } from "../plugin-hooks";
 import { hasSensitive } from "../sensitive";
 import type { AnyMiddleware, Needed, Supplied } from "../middleware";
+import type { RateLimits } from "../rate-limit";
 import type { Service } from "../service";
 import {
   SORTABLE_TYPES,
@@ -29,6 +30,7 @@ import type {
   CrudAccess,
   CrudHooks,
   CrudOptions,
+  CrudRateLimits,
   CrudRequirements,
   Fields,
   IdOf,
@@ -62,6 +64,24 @@ const methods: Record<
 };
 
 const CRUD_PLUGIN = "@brickkit/core/crud";
+
+/** The limits each operation of a resource carries: the one `rateLimit` for all, or the map's entry for each. */
+function rateLimitsByOperation(
+  resource: string,
+  rateLimit: CrudRateLimits | undefined,
+): Partial<Record<Operation | BulkOperation, RateLimits>> {
+  if (rateLimit === undefined) return {};
+  if (Array.isArray(rateLimit) || "per" in rateLimit)
+    return Object.fromEntries(
+      Object.keys(methods).map((operation) => [operation, rateLimit]),
+    ) as Partial<Record<Operation | BulkOperation, RateLimits>>;
+  for (const key of Object.keys(rateLimit))
+    if (!(key in methods))
+      throw new Error(
+        `CRUD resource '${resource}': rateLimit names an unknown operation '${key}'`,
+      );
+  return rateLimit as Partial<Record<Operation | BulkOperation, RateLimits>>;
+}
 
 const writes = new Set<Operation | BulkOperation>([
   "create",
@@ -366,6 +386,7 @@ export function crud<
   for (const { path } of Object.values(methods))
     if (/^\/[a-z-]+$/.test(path))
       claimSegment(service, resource, path.slice(1), CRUD_PLUGIN);
+  const limits = rateLimitsByOperation(name, options.rateLimit);
   const api: Record<string, unknown> = {};
   const named = new Set<string>();
   const switches: Partial<Record<Operation | BulkOperation, boolean>> =
@@ -415,6 +436,7 @@ export function crud<
       audit: writes.has(operation)
         ? inlineAuditOptions({ resource: name })
         : false,
+      ...(limits[operation] && { rateLimit: limits[operation] }),
       // Rejects an over-nested `where` before decoding recurses into it.
       checkInput: (input: unknown) =>
         whereDepthExceeded(input)

@@ -13,6 +13,7 @@ import type { CallContext } from "../context";
 import type { PluginRoutes } from "../plugin-types";
 import type { StandardError } from "../errors";
 import type { Clean } from "../middleware";
+import type { RateLimits } from "../rate-limit";
 import type { OPERATORS } from "./where";
 
 export type FilterOperator = keyof typeof OPERATORS;
@@ -291,6 +292,15 @@ export interface CrudAccess<F extends Fields = Fields, TCtx = any> {
   }) => AnyHandled<SQL | undefined>;
 }
 
+/**
+ * The `rateLimit` of `crud()`: one limit or a list for every operation, or a
+ * map from operation name to its own limits. An operation the map leaves out
+ * is not limited. Each operation counts its own calls.
+ */
+export type CrudRateLimits<TCtx = any> =
+  | RateLimits<any, TCtx>
+  | { readonly [K in Operation | BulkOperation]?: RateLimits<any, TCtx> };
+
 export interface CrudOptions<
   T extends Table,
   TCtx,
@@ -314,6 +324,13 @@ export interface CrudOptions<
   maxBatchSize?: number;
   /** Deny by default: `"public"`, or a `guard` that allows. */
   access: "public" | A;
+  /**
+   * At most `max` calls per `windowMs`, per key, counted in the service's or the
+   * app's key-value storage, as an action's `rateLimit`. A list or one limit
+   * applies to every operation; `{ create: { per: "ip", max: 10, windowMs: 60_000 } }`
+   * limits only the operations it names.
+   */
+  rateLimit?: CrudRateLimits<TCtx>;
   hooks?: H;
   /**
    * Move or switch off routes, by operation name: `{ list: { path: "/search" },

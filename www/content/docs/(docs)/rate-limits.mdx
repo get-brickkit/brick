@@ -35,6 +35,36 @@ export default brick({
 
 Every limit in a list applies. Here a client gets 20 tries a minute from one address, and one email gets 5 tries in 15 minutes from anywhere.
 
+## A crud resource takes `rateLimit` too
+
+`crud` accepts the same option. One limit, or a list, applies to every operation of the resource, and each operation counts its own calls. A map from operation name limits only the operations it names:
+
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+const comments = sqliteTable("comments", {
+  id: text("id").primaryKey(),
+  body: text("body").notNull(),
+});
+const forum = defineService("forum", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { comments } }),
+});
+// ---cut---
+crud(forum, {
+  name: "comment",
+  table: comments,
+  access: "public",
+  rateLimit: { create: { per: "ip", max: 10, windowMs: 60_000 } },
+  fields: {
+    id: { read: true, create: true },
+    body: { read: true, create: true },
+  },
+});
+```
+
+A name that is not an operation, such as `make`, throws when `crud` runs. The bulk operations take an entry too.
+
 ## The counter lives in a storage
 
 Each limit is a fixed window. Brick counts it in a key-value storage, the service's own `storage` or else the app's. An action with `rateLimit` in an app with neither fails with a message that says to add one. Use `memory()` in tests and on one process, and `redis()` when several processes serve the app, so they share one count. See [Files and storage](/docs/files-and-storage#key-value-storage-holds-counters-and-markers).
