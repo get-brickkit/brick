@@ -19,7 +19,8 @@ I'll build it with [Brick](/docs) on Bun and SQLite. Every file is in this post.
 - A `postMessage` action that saves a message and answers `404 ROOM_NOT_FOUND` for an unknown room.
 - A `live` socket. A client joins a room on it and receives every message posted there.
 - A `history` action that pages back from the newest message with a cursor.
-- A typed client script, and two tests: one with real sockets, one for the pages.
+- A rate limit of 20 messages in 10 seconds per nickname.
+- A typed client script, and three tests: one with real sockets, one for the pages, one for the rate limit.
 
 You need [Bun](https://bun.sh) installed.
 
@@ -51,23 +52,26 @@ export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
 
 ## Know who is talking
 
-Every chat call needs a sender. A middleware reads it from the request and provides it to the code behind it as a `Chatter` service. Here the nickname is the bearer token, which keeps the post about chat. Swap `resolve` for your session lookup in a real app, because a nickname proves nothing.
+Every chat call needs a sender. A middleware reads it from the request and provides it to the code behind it as a `Chatter` service. Here the nickname is the bearer token, which keeps the post about chat.
 
 ```ts title="src/services/chat/chatter.ts"
 import { Forbidden, middleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
-const isNickname = Schema.is(
-  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32)),
-);
+// Letters, digits, `_` and `-`: it travels as a socket subprotocol token, which allows no space.
+const Nickname = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,32}$/));
+const isNickname = Schema.is(Nickname);
+
+const reservedNicknames = new Set(["admin", "system"]);
 
 export class Chatter extends Context.Service<
   Chatter,
   { readonly nickname: string }
 >()("chat/Chatter") {}
 
-// A nickname is a claim, not a credential: swap this for your session lookup.
-export const Participant = middleware({
+// Demo shortcut: a nickname is a claim, not a credential.
+// Swap resolve for your session lookup before you deploy.
+export const chatter = middleware({
   provides: Chatter,
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization") ?? "";
@@ -78,17 +82,21 @@ export const Participant = middleware({
       });
     return { nickname };
   },
+  // The rate limits count per identity.
+  identity: ({ nickname }) => ({ id: nickname }),
 });
 
 // The guard of every chat action and socket.
-export const allowChatter = Effect.gen(function* () {
-  const { nickname } = yield* Chatter;
-  if (nickname.toLowerCase() === "admin")
-    return yield* new Forbidden({ message: `"${nickname}" is reserved` });
-});
+export const allowChatter: Effect.Effect<void, Forbidden, Chatter> = Effect.gen(
+  function* () {
+    const { nickname } = yield* Chatter;
+    if (reservedNicknames.has(nickname.toLowerCase()))
+      return yield* new Forbidden({ message: `"${nickname}" is reserved` });
+  },
+);
 ```
 
-`allowChatter` is the guard that every action and the socket use. It refuses the nickname `admin`, so nobody can pose as one.
+The nickname pattern is strict on purpose. Browsers send the socket token as a subprotocol, and a subprotocol can't hold a space. `identity` names the caller for the rate limit on `postMessage` later. `allowChatter` is the guard that every action and the socket use. It refuses `admin` and `system`, so nobody can pose as either.
 
 ## Add the tables
 
@@ -108,16 +116,19 @@ export const rooms = sqliteTable("rooms", {
 });
 ```
 
-A message has an auto-increment id. That id is the cursor for history later, so it has to grow with time. The index on `(room_id, id)` makes "the newest messages in this room" one index walk:
+A message has an auto-increment id. That id is the cursor for history later, so it has to grow with time. `room_id` references the room, so the database refuses a message for a room that does not exist. The index on `(room_id, id)` makes "the newest messages in this room" one index walk:
 
 ```ts title="src/services/chat/tables/messages.table.ts"
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { rooms } from "../resources/room/rooms.table";
 
 export const messages = sqliteTable(
   "messages",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
-    roomId: text("room_id").notNull(),
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id),
     author: text("author").notNull(),
     text: text("text").notNull(),
     postedAt: integer("posted_at").notNull(),
@@ -136,19 +147,29 @@ export const outbox = outboxTable("sqlite");
 
 ## Define the chat service
 
+Room ids are UUIDs. One schema checks them everywhere a client sends one, so a malformed id answers `400` before any query runs:
+
+```ts title="src/services/chat/room-id.ts"
+import { Schema } from "effect";
+
+export const RoomId = Schema.String.check(Schema.isUUID());
+```
+
 A message has one schema, used for the HTTP response, the event and the socket payload:
 
 ```ts title="src/services/chat/message.ts"
 import { Schema } from "effect";
+import { RoomId } from "./room-id";
 
 export const MessageText = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(500),
+  Schema.isTrimmed(),
 );
 
 export const Message = Schema.Struct({
   id: Schema.Int,
-  roomId: Schema.String,
+  roomId: RoomId,
   author: Schema.String,
   text: Schema.String,
   postedAt: Schema.Int,
@@ -169,7 +190,7 @@ The service ties the database, the middleware and the events together. `name: "m
 import { defineDatabase, defineService } from "@brickkit/core";
 import { databasePath } from "../../secrets";
 import { chatEvents } from "./chat.events";
-import { Participant } from "./chatter";
+import { chatter } from "./chatter";
 import { rooms } from "./resources/room/rooms.table";
 import { messages } from "./tables/messages.table";
 import { outbox } from "./tables/outbox.table";
@@ -182,7 +203,7 @@ export const database = defineDatabase({
 
 export const chat = defineService("chat", {
   database,
-  middleware: [Participant],
+  middleware: [chatter],
   events: chatEvents,
 });
 ```
@@ -210,10 +231,10 @@ import "../src/services/chat/tables/outbox.table";
 export {};
 ```
 
-Replace `src/app.ts` for now. It applies the migrations when the app starts and exports its options for the tests:
+Replace `src/app.ts` for now. It applies the migrations when the app starts and exports its options for the tests. The storage holds the rate-limit counts:
 
 ```ts title="src/app.ts"
-import { brick, migrateDatabase } from "@brickkit/core";
+import { brick, defineStorage, memory, migrateDatabase } from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { chat, database } from "./services/chat/chat.service";
@@ -223,7 +244,12 @@ const Migrated = Layer.effectDiscard(
   migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 
-export const appOptions = { services: [chat], layer: Migrated };
+export const appOptions = {
+  services: [chat],
+  layer: Migrated,
+  // Counts the rate limits. Use redis() when several processes serve the app.
+  storage: defineStorage({ driver: memory() }),
+};
 
 export default brick(appOptions);
 ```
@@ -246,6 +272,12 @@ import { chat } from "../../chat.service";
 import { allowChatter } from "../../chatter";
 import { rooms } from "./rooms.table";
 
+const RoomName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(40),
+  Schema.isTrimmed(),
+);
+
 export const room = crud(chat, {
   name: "room",
   table: rooms,
@@ -253,14 +285,7 @@ export const room = crud(chat, {
   operations: { update: false, delete: false },
   fields: {
     id: { read: true },
-    name: {
-      read: true,
-      create: true,
-      schema: Schema.String.check(
-        Schema.isMinLength(1),
-        Schema.isMaxLength(40),
-      ),
-    },
+    name: { read: true, create: true, schema: RoomName },
     createdAt: { read: true, sort: true },
   },
 });
@@ -280,7 +305,7 @@ export class RoomNotFound extends Schema.TaggedError<RoomNotFound>()(
 ) {}
 ```
 
-The action checks the room, then saves the message and emits `messagePosted` in one transaction:
+The action checks the room, then saves the message and emits `messagePosted` in one transaction. Each nickname may post 20 messages in 10 seconds:
 
 ```ts title="src/services/chat/actions/post-message.action.ts"
 import { emitEvent, runInTransaction } from "@brickkit/core";
@@ -291,11 +316,13 @@ import { allowChatter, Chatter } from "../chatter";
 import { RoomNotFound } from "../errors";
 import { Message, MessageText } from "../message";
 import { rooms } from "../resources/room/rooms.table";
+import { RoomId } from "../room-id";
 import { messages } from "../tables/messages.table";
 
 export const postMessage = chat.action({
   name: "postMessage",
-  input: Schema.Struct({ roomId: Schema.String, text: MessageText }),
+  input: Schema.Struct({ roomId: RoomId, text: MessageText }),
+  rateLimit: { per: "actor", max: 20, windowMs: 10_000 },
   output: Message,
   errors: [RoomNotFound],
   guard: () => allowChatter,
@@ -330,7 +357,7 @@ export const postMessage = chat.action({
 });
 ```
 
-The author comes from `Chatter`, not from the body, so nobody posts in someone else's name. `returning()` hands back the row with its new id, and that row is both the response and the event. If the insert fails, the event is never recorded, so nothing is broadcast for a message that does not exist.
+The author comes from `Chatter`, not from the body, so nobody posts in someone else's name. `per: "actor"` counts by the `identity` the middleware returns, so one noisy client can't flood a room, and a 21st message within the window answers `429 RATE_LIMITED`. `returning()` hands back the row with its new id, and that row is both the response and the event. If the insert fails, the event is never recorded, so nothing is broadcast for a message that does not exist.
 
 ## Send it to everyone in the room
 
@@ -338,12 +365,17 @@ The socket declares what the server sends, `message`, and the rule for joining a
 
 ```ts title="src/services/chat/sockets/live.socket.ts"
 import { eq } from "drizzle-orm";
+import { Schema } from "effect";
 import { chat } from "../chat.service";
 import { allowChatter } from "../chatter";
 import { Message } from "../message";
 import { rooms } from "../resources/room/rooms.table";
+import { RoomId } from "../room-id";
 
-export const roomChannel = (roomId: string) => `room:${roomId}`;
+const ROOM_PREFIX = "room:";
+const isRoomId = Schema.is(RoomId);
+
+export const roomChannel = (roomId: string) => `${ROOM_PREFIX}${roomId}`;
 
 export const live = chat.socket({
   name: "live",
@@ -351,18 +383,19 @@ export const live = chat.socket({
   output: { message: Message },
   guard: () => allowChatter,
   join: function* ({ ctx, room }) {
-    if (!room.startsWith("room:")) return false;
+    const roomId = room.slice(ROOM_PREFIX.length);
+    if (!room.startsWith(ROOM_PREFIX) || !isRoomId(roomId)) return false;
     const [found] = yield* ctx.db
       .select({ id: rooms.id })
       .from(rooms)
-      .where(eq(rooms.id, room.slice("room:".length)));
+      .where(eq(rooms.id, roomId));
     return found !== undefined;
   },
   handlers: {},
 });
 ```
 
-A client joins `room:<id>`. `join` says yes only when that room exists. `input` is empty because clients only listen here, and Brick checks every outgoing `message` against its schema.
+A client joins `room:<id>`. `join` says yes only when the id is a UUID and that room exists. `input` is empty because clients only listen here, and Brick checks every outgoing `message` against its schema.
 
 A listener does the sending:
 
@@ -386,7 +419,7 @@ Delivery has two halves, and they differ. The listener runs at least once, becau
 The app has to run the listener, so `src/app.ts` gets an `events` entry:
 
 ```ts title="src/app.ts"
-import { brick, migrateDatabase } from "@brickkit/core";
+import { brick, defineStorage, memory, migrateDatabase } from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { chat, database } from "./services/chat/chat.service";
@@ -400,6 +433,8 @@ const Migrated = Layer.effectDiscard(
 export const appOptions = {
   services: [chat],
   layer: Migrated,
+  // Counts the rate limits. Use redis() when several processes serve the app.
+  storage: defineStorage({ driver: memory() }),
   events: { listeners: [broadcastMessage] },
 };
 
@@ -425,6 +460,7 @@ import { allowChatter } from "../chatter";
 import { RoomNotFound } from "../errors";
 import { Message } from "../message";
 import { rooms } from "../resources/room/rooms.table";
+import { RoomId } from "../room-id";
 import { messages } from "../tables/messages.table";
 
 // A query string holds text, so the numbers arrive as strings.
@@ -434,7 +470,7 @@ export const history = chat.action({
   name: "history",
   method: "GET",
   input: Schema.Struct({
-    roomId: Schema.String,
+    roomId: RoomId,
     before: Schema.optional(Count),
     limit: Schema.optional(
       Count.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
@@ -529,21 +565,21 @@ curl -s 'localhost:4000/api/chat/history?roomId=<room id>&limit=2' \
       "roomId": "<room id>",
       "author": "ada",
       "text": "three",
-      "postedAt": 1796679134535
+      "postedAt": 1796681336326
     },
     {
       "id": 2,
       "roomId": "<room id>",
       "author": "ada",
       "text": "two",
-      "postedAt": 1796679134455
+      "postedAt": 1796681336283
     }
   ],
   "nextBefore": 2
 }
 ```
 
-Send `&before=2` for the next page. A post to an unknown room answers:
+Send `&before=2` for the next page. A post to a room id that is a UUID but no room answers:
 
 ```json
 {
@@ -551,12 +587,12 @@ Send `&before=2` for the next page. A post to an unknown room answers:
   "code": "ROOM_NOT_FOUND",
   "message": "No such room",
   "status": 404,
-  "details": { "roomId": "nope" },
-  "requestId": "req_3f53c3bb-4994-4f0d-91e5-70d425f71893"
+  "details": { "roomId": "6f1c2a4e-8b0d-4e3a-9c5f-2d7e1b9a4c3f" },
+  "requestId": "req_d4bf47b1-59fa-4427-89c6-6bbf02fe24a9"
 }
 ```
 
-A call without the `authorization` header answers `401`.
+A room id that is not a UUID answers `400 VALIDATION_FAILED` before any query runs. A call without the `authorization` header answers `401`.
 
 ## Connect with the typed client
 
@@ -574,7 +610,7 @@ import { contract } from "../_brick/contract";
 
 const nickname = process.argv[2] ?? "ada";
 const api = createBrickClient({
-  baseUrl: process.env.CHAT_URL ?? "http://localhost:4000",
+  baseUrl: "http://localhost:4000",
   contract,
   headers: { authorization: `Bearer ${nickname}` },
 });
@@ -618,6 +654,7 @@ The socket test needs a real server, because a WebSocket can't go through an in-
 
 ```ts title="src/services/chat/sockets/live.test.ts" nocheck="imports _brick/contract.ts, which brick gen client writes"
 import { expect, test } from "bun:test";
+import { defineStorage, memory } from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect } from "effect";
@@ -627,6 +664,7 @@ import { roomChannel } from "./live.socket";
 
 const testApp = TestApp.layer({
   ...appOptions,
+  storage: defineStorage({ driver: memory() }),
   events: { ...appOptions.events, dispatch: { timer: false } },
 });
 
@@ -668,7 +706,8 @@ test("a posted message reaches everyone in the room, and only them", () =>
       ada.chat.postMessage({ roomId: lobby.id, text: "hi lobby" }),
     );
     // Deliver the messagePosted event, which runs the broadcast listener.
-    yield* Effect.promise(async () => app.events?.drain());
+    const events = yield* Effect.fromNullishOr(app.events);
+    yield* Effect.promise(() => events.drain());
     yield* Effect.promise(() => bobGotOne);
 
     expect(seen).toEqual({ bob: ["hi lobby"], carol: [] });
@@ -677,12 +716,13 @@ test("a posted message reaches everyone in the room, and only them", () =>
   }).pipe(Effect.provide(testApp), Effect.runPromise));
 ```
 
-`dispatch: { timer: false }` stops the app from delivering events on its own, and `app.events.drain()` delivers them when the test says so. That makes the order of events in the test fixed.
+Each test file gives its app a fresh `memory()` store. The tests run in one process, and a shared store would carry one file's rate-limit counts into the next. `dispatch: { timer: false }` stops the app from delivering events on its own, and `app.events.drain()` delivers them when the test says so. That makes the order of events in the test fixed.
 
 The history test calls the actions in process with `run`. There is no request, so the test provides the `Chatter` the middleware would:
 
 ```ts title="src/services/chat/actions/history.test.ts"
 import { expect, test } from "bun:test";
+import { defineStorage, memory } from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
 import { appOptions } from "../../../app";
@@ -693,7 +733,10 @@ import { postMessage } from "./post-message.action";
 
 // `run` has no request, so the test provides what the middleware would.
 const testApp = Layer.mergeAll(
-  TestApp.layer(appOptions),
+  TestApp.layer({
+    ...appOptions,
+    storage: defineStorage({ driver: memory() }),
+  }),
   Layer.succeed(Chatter)({ nickname: "ada" }),
 );
 
@@ -725,7 +768,51 @@ test("history pages back from the newest message", () =>
   }).pipe(Effect.provide(testApp), Effect.runPromise));
 ```
 
-Run both:
+The rate-limit test goes through HTTP, because the limit counts requests. `TestClock` starts the next window without a real 10-second wait:
+
+```ts title="src/services/chat/actions/post-message.test.ts"
+import { expect, test } from "bun:test";
+import { defineStorage, memory } from "@brickkit/core";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect } from "effect";
+import { TestClock } from "effect/testing";
+import { appOptions } from "../../../app";
+
+const testApp = TestApp.layer({
+  ...appOptions,
+  storage: defineStorage({ driver: memory() }),
+});
+
+test("the 21st message in 10 seconds answers 429", () =>
+  Effect.gen(function* () {
+    const { fetch } = yield* TestApp;
+    const call = (path: string, body: object) =>
+      Effect.promise(() =>
+        fetch(path, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer ada",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        }),
+      );
+    const created = yield* call("/api/chat/room", { name: "lobby" });
+    const lobby = yield* Effect.promise(() => created.json());
+    const post = () =>
+      call("/api/chat/post-message", { roomId: lobby.id, text: "hi" }).pipe(
+        Effect.map((response) => response.status),
+      );
+
+    for (let sent = 0; sent < 20; sent++) expect(yield* post()).toBe(200);
+    expect(yield* post()).toBe(429);
+
+    yield* TestClock.adjust("10 seconds");
+    expect(yield* post()).toBe(200);
+  }).pipe(Effect.provide(testApp), Effect.runPromise));
+```
+
+Run all three:
 
 ```sh
 bunx brick gen client src/app.ts
@@ -733,10 +820,10 @@ bun test
 ```
 
 ```txt
- 2 pass
+ 3 pass
  0 fail
- 5 expect() calls
-Ran 2 tests across 2 files.
+ 27 expect() calls
+Ran 3 tests across 3 files.
 ```
 
 ## Next steps

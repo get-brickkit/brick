@@ -7,16 +7,16 @@ author: Chandra Prakash
 snippets: checked
 ---
 
-A booking API in TypeScript comes down to three tables and two endpoints. Hosts and event types are plain CRUD. The `book` endpoint checks for an overlapping booking and inserts the new one in the same transaction, and answers `409` with a typed error when the slot is taken. The `availability` endpoint lists the start times of a day that are still free.
+A booking API in TypeScript comes down to three tables and two endpoints. Hosts and event types are plain CRUD behind an admin key. The `book` endpoint checks for an overlapping booking and inserts the new one in the same transaction, a unique index backs that check up, and a taken slot answers `409` with a typed error. The `availability` endpoint lists the start times of a day that are still free.
 
 I'll build it on Bun with [Brick](/docs), SQLite and Drizzle. Every file is in this post, so you can copy it step by step or paste the whole post into your coding agent.
 
 ## What you'll build
 
-- `host` and `eventType` resources with create, read, update and list endpoints.
+- `host` and `eventType` resources with create, read, update and list endpoints, open only to an admin key.
 - A `book` action that refuses a time outside the host's hours with a `400`, and a taken slot with a `409 SLOT_TAKEN`.
 - An `availability` action that returns the free slots of one day.
-- Two tests that pin the clock, so they pass on any day.
+- Three tests that read the test clock, so they pass on any day.
 
 You need [Bun](https://bun.sh) installed.
 
@@ -37,13 +37,24 @@ The template ships a `todos` service. Delete it and its migrations, because the 
 rm -rf src/services/todos drizzle
 ```
 
-The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there, and `.env.test` sets it to `:memory:` for tests:
+The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there, and `.env.test` sets it to `:memory:` for tests. Add an admin key next to it. Whoever holds it creates and edits hosts and event types:
 
 ```ts title="src/secrets.ts"
 import { defineSecret } from "@brickkit/core";
 
 // The only place that reads the environment. The app checks every secret at startup.
 export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+
+export const adminKey = defineSecret("ADMIN_KEY").validate(
+  (key) => key.length >= 32,
+);
+```
+
+`ADMIN_KEY` has no default, so `bun dev` and `bun start` refuse to boot without it. Put a random one in `.env`, which the template keeps out of git, and a fixed one in `.env.test` for the tests:
+
+```sh
+echo "ADMIN_KEY=$(openssl rand -hex 32)" >> .env
+echo "ADMIN_KEY=test-admin-key-test-admin-key-0000" >> .env.test
 ```
 
 ## Add the tables
@@ -66,12 +77,15 @@ export const hosts = sqliteTable("host", {
 
 ```ts title="src/services/scheduling/resources/event-type/event-type.table.ts"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { hosts } from "../host/host.table";
 
 export const eventTypes = sqliteTable("eventType", {
   id: text("id")
     .primaryKey()
     .$defaultFn(() => crypto.randomUUID()),
-  hostId: text("host_id").notNull(),
+  hostId: text("host_id")
+    .notNull()
+    .references(() => hosts.id),
   title: text("title").notNull(),
   durationMinutes: integer("duration_minutes").notNull(),
 });
@@ -80,26 +94,81 @@ export const eventTypes = sqliteTable("eventType", {
 A booking stores its start and its end. I store the end on purpose, so the overlap check needs no join and no math in SQL. A cancelled booking keeps its row with `status: "cancelled"`, so the history stays.
 
 ```ts title="src/services/scheduling/tables/booking.table.ts"
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import {
+  integer,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
+import { eventTypes } from "../resources/event-type/event-type.table";
+import { hosts } from "../resources/host/host.table";
 
-export const bookings = sqliteTable("booking", {
-  id: text("id").primaryKey(),
-  hostId: text("host_id").notNull(),
-  eventTypeId: text("event_type_id").notNull(),
-  guestEmail: text("guest_email").notNull(),
-  startsAt: integer("starts_at", { mode: "timestamp_ms" }).notNull(),
-  endsAt: integer("ends_at", { mode: "timestamp_ms" }).notNull(),
-  status: text("status", { enum: ["confirmed", "cancelled"] }).notNull(),
-});
+export const bookings = sqliteTable(
+  "booking",
+  {
+    id: text("id").primaryKey(),
+    hostId: text("host_id")
+      .notNull()
+      .references(() => hosts.id),
+    eventTypeId: text("event_type_id")
+      .notNull()
+      .references(() => eventTypes.id),
+    guestEmail: text("guest_email").notNull(),
+    startsAt: integer("starts_at", { mode: "timestamp_ms" }).notNull(),
+    endsAt: integer("ends_at", { mode: "timestamp_ms" }).notNull(),
+    status: text("status", { enum: ["confirmed", "cancelled"] }).notNull(),
+  },
+  (table) => [
+    // One confirmed booking per host and start time. It backs up the
+    // overlap check in book, and serves the availability query.
+    uniqueIndex("booking_host_start_confirmed")
+      .on(table.hostId, table.startsAt)
+      .where(sql`status = 'confirmed'`),
+  ],
+);
 ```
+
+The foreign keys make the database refuse a booking or an event type for a host that does not exist. The index is partial: it covers confirmed bookings only, so a cancelled booking frees its slot.
 
 ## Define the scheduling service
 
-A service is a named group of endpoints with its own database. The tables in `tables` are the ones Brick creates and migrates:
+Hosts and event types are the operator's data, so their endpoints need the admin key. A middleware checks it on every call to the service, except the calls marked public:
+
+```ts title="src/services/scheduling/admin.ts"
+import { createHash, timingSafeEqual } from "node:crypto";
+import { middleware, Unauthorized } from "@brickkit/core";
+import { Context } from "effect";
+import { adminKey } from "../../secrets";
+
+export class Admin extends Context.Service<Admin, { readonly id: string }>()(
+  "scheduling/Admin",
+) {}
+
+// Equal-length hashes, so the compare takes the same time whatever the caller sends.
+const digest = (value: string) => createHash("sha256").update(value).digest();
+
+export const admin = middleware({
+  provides: Admin,
+  resolve: function* ({ request }) {
+    const header = request.headers.get("authorization") ?? "";
+    const key = header.startsWith("Bearer ") ? header.slice(7) : "";
+    if (!timingSafeEqual(digest(key), digest(adminKey.require())))
+      return yield* new Unauthorized({
+        message: "Send the admin key as a bearer token",
+      });
+    return { id: "admin" };
+  },
+  identity: ({ id }) => ({ id }),
+});
+```
+
+A service is a named group of endpoints with its own database. The tables in `tables` are the ones Brick creates and migrates, and `middleware` runs before every endpoint that is not public:
 
 ```ts title="src/services/scheduling/scheduling.service.ts"
 import { defineDatabase, defineService } from "@brickkit/core";
 import { databasePath } from "../../secrets";
+import { admin } from "./admin";
 import { eventTypes } from "./resources/event-type/event-type.table";
 import { hosts } from "./resources/host/host.table";
 import { bookings } from "./tables/booking.table";
@@ -110,7 +179,10 @@ export const database = defineDatabase({
   tables: { hosts, eventTypes, bookings },
 });
 
-export const scheduling = defineService("scheduling", { database });
+export const scheduling = defineService("scheduling", {
+  database,
+  middleware: [admin],
+});
 ```
 
 `name: "main"` is the folder the migrations go to, `drizzle/main`.
@@ -178,25 +250,28 @@ Hosts and event types need nothing special, so I don't write their endpoints by 
 
 ```ts title="src/services/scheduling/resources/host/host.resource.ts"
 import { crud } from "@brickkit/core";
+import { Effect } from "effect";
 import { scheduling } from "../../scheduling.service";
 import { hosts } from "./host.table";
 
 export const host = crud(scheduling, {
   name: "host",
   table: hosts,
-  access: "public",
+  // The admin middleware has checked the key before the guard runs.
+  access: { guard: () => Effect.void },
   operations: { delete: false },
   fields: {
     id: { read: true },
     name: { read: true, create: true, update: true },
-    email: { read: true, create: true, update: true },
+    // Written, never read back: no endpoint returns a host's email.
+    email: { create: true, update: true },
   },
 });
 ```
 
 ```ts title="src/services/scheduling/resources/event-type/event-type.resource.ts"
 import { crud } from "@brickkit/core";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { scheduling } from "../../scheduling.service";
 import { eventTypes } from "./event-type.table";
 
@@ -207,7 +282,8 @@ const Minutes = Schema.Int.check(
 export const eventType = crud(scheduling, {
   name: "eventType",
   table: eventTypes,
-  access: "public",
+  // The admin middleware has checked the key before the guard runs.
+  access: { guard: () => Effect.void },
   operations: { delete: false },
   fields: {
     id: { read: true },
@@ -223,7 +299,7 @@ export const eventType = crud(scheduling, {
 });
 ```
 
-`durationMinutes` gets a schema, so a 3-minute or a 3-day event type is refused with a `400` before it reaches the database. `access: "public"` keeps the example short. In a real app, put a guard there so only the host edits their own event types.
+`durationMinutes` gets a schema, so a 3-minute or a 3-day event type is refused with a `400` before it reaches the database. Neither resource is public, so every call passes the `admin` middleware first, and a call without the key answers `401`. The guard has nothing left to check here. When hosts sign in themselves, swap `admin` for your session middleware and make the guard compare the host with the caller, so a host edits only their own event types.
 
 ## Work out the slots of a day
 
@@ -269,10 +345,15 @@ export class SlotTaken extends Schema.TaggedError<SlotTaken>()(
 ) {}
 ```
 
-The response of `book` is a booking, so it gets a schema too. Brick checks every response against it:
+The response of `book` is a booking, so it gets a schema too. Brick checks every response against it. The guest's email gets a format check, because the confirmation and the reminder go to it:
 
 ```ts title="src/services/scheduling/booking.schema.ts"
 import { Schema } from "effect";
+
+export const GuestEmail = Schema.String.check(
+  Schema.isMaxLength(254),
+  Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/),
+);
 
 export const Booking = Schema.Struct({
   id: Schema.String,
@@ -291,19 +372,21 @@ Now the action:
 import { BadRequest, NotFound, runInTransaction } from "@brickkit/core";
 import { and, eq, gt, lt } from "drizzle-orm";
 import { Clock, Effect, Schema } from "effect";
-import { Booking } from "../booking.schema";
+import { Booking, GuestEmail } from "../booking.schema";
 import { SlotTaken } from "../errors";
 import { eventTypes } from "../resources/event-type/event-type.table";
 import { scheduling } from "../scheduling.service";
 import { isSlot } from "../slots";
 import { bookings } from "../tables/booking.table";
 
+const HORIZON_MS = 90 * 24 * 60 * 60_000;
+
 export const book = scheduling.action({
   name: "book",
   input: Schema.Struct({
     eventTypeId: Schema.String,
     startsAt: Schema.Date,
-    guestEmail: Schema.String,
+    guestEmail: GuestEmail,
   }),
   output: Booking,
   errors: [SlotTaken],
@@ -319,21 +402,17 @@ export const book = scheduling.action({
 
     const now = yield* Clock.currentTimeMillis;
     const start = input.startsAt.getTime();
-    if (start <= now || !isSlot(start, eventType.durationMinutes))
+    const open = start > now && start <= now + HORIZON_MS;
+    if (!open || !isSlot(start, eventType.durationMinutes))
       return yield* new BadRequest({
-        message: "That time is not one of the host's open slots",
+        message: "Pick one of the host's open slots in the next 90 days",
       });
 
-    const booking = {
-      id: crypto.randomUUID(),
-      hostId: eventType.hostId,
-      eventTypeId: eventType.id,
-      guestEmail: input.guestEmail,
-      startsAt: input.startsAt,
-      endsAt: new Date(start + eventType.durationMinutes * 60_000),
-      status: "confirmed",
-    } as const;
-
+    const endsAt = new Date(start + eventType.durationMinutes * 60_000);
+    const taken = new SlotTaken({
+      message: "That slot is already booked",
+      startsAt: input.startsAt.toISOString(),
+    });
     return yield* runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         const clash = yield* tx
@@ -341,18 +420,28 @@ export const book = scheduling.action({
           .from(bookings)
           .where(
             and(
-              eq(bookings.hostId, booking.hostId),
+              eq(bookings.hostId, eventType.hostId),
               eq(bookings.status, "confirmed"),
-              lt(bookings.startsAt, booking.endsAt),
-              gt(bookings.endsAt, booking.startsAt),
+              lt(bookings.startsAt, endsAt),
+              gt(bookings.endsAt, input.startsAt),
             ),
           );
-        if (clash.length > 0)
-          return yield* new SlotTaken({
-            message: "That slot is already booked",
-            startsAt: booking.startsAt.toISOString(),
-          });
-        yield* tx.insert(bookings).values(booking);
+        if (clash.length > 0) return yield* taken;
+        const [booking] = yield* tx
+          .insert(bookings)
+          .values({
+            id: crypto.randomUUID(),
+            hostId: eventType.hostId,
+            eventTypeId: eventType.id,
+            guestEmail: input.guestEmail,
+            startsAt: input.startsAt,
+            endsAt,
+            status: "confirmed",
+          })
+          .onConflictDoNothing()
+          .returning();
+        // The unique index refused the row: another request took the slot.
+        if (!booking) return yield* taken;
         return booking;
       }),
     );
@@ -363,16 +452,32 @@ export const book = scheduling.action({
 It does three things in order:
 
 1. It loads the event type, and fails with the built-in `NotFound` when there is none.
-2. It refuses a start time in the past or one that is not a slot, with the built-in `BadRequest`. The time comes from `Clock`, not `Date.now()`, so a test can set it.
+2. It refuses a start time in the past, more than 90 days away, or not on a slot, with the built-in `BadRequest`. The time comes from `Clock`, not `Date.now()`, so a test can set it.
 3. Inside one transaction, it looks for a confirmed booking of the same host that overlaps the new one, and inserts the booking only when there is none.
 
 The overlap check is two comparisons. An existing booking clashes when it starts before the new one ends and ends after the new one starts. It runs per host, not per event type, so a 30-minute call cannot land in the middle of the same host's 60-minute call.
 
 `errors: [SlotTaken]` is a contract. The type checker refuses `execute` if it can fail with an error that is not on the list or built in, and the typed client and the OpenAPI document both show `SLOT_TAKEN` with its `409`.
 
-On SQLite, one write transaction runs at a time, so two requests for the same slot cannot both pass the check. I fired four at once in a test and got one `200` and three `409`s. On Postgres, two transactions can both read "no clash" under the default isolation. Add an exclusion constraint on the host and the time range there, or lock the host's row before the check.
+`rateLimit` caps each IP at 5 bookings a minute, because this endpoint is public and every call writes a row. Behind a proxy, every request comes from the proxy's address. [Rate limits](/docs/rate-limits) shows how to read the client's address from a header only when the request comes from a proxy you trust.
 
-`rateLimit` caps each IP at 5 bookings a minute, because this endpoint is public and every call writes a row.
+## Keep two requests from taking one slot
+
+On SQLite, one write transaction runs at a time, so two requests for the same slot cannot both pass the check. On Postgres, two transactions can both read "no clash" under the default isolation, and both insert.
+
+The unique index catches the common case, two requests for the same start time. The second insert hits it, `onConflictDoNothing()` skips the row, `returning()` comes back empty, and the action answers `SlotTaken`. No error to catch and no race left.
+
+The index does not catch two bookings of different lengths that overlap, like a 60-minute call at 10:00 and a 30-minute call at 10:30. On Postgres, an exclusion constraint does. Store `starts_at` and `ends_at` as `timestamptz` there, and add this to a migration:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+ALTER TABLE booking ADD CONSTRAINT booking_no_overlap
+  EXCLUDE USING gist (host_id WITH =, tstzrange(starts_at, ends_at) WITH &&)
+  WHERE (status = 'confirmed');
+```
+
+`onConflictDoNothing()` with no target covers exclusion constraints too, so `book` answers `SlotTaken` for that race without a code change. If you can't add an extension, lock the host's row at the start of the transaction instead, with `SELECT ... FROM host WHERE id = $1 FOR UPDATE`. Bookings for one host then go one at a time.
 
 Check it:
 
@@ -383,10 +488,10 @@ bunx tsc --noEmit
 
 ## List the free slots for a day
 
-`availability` is a `GET`, so its input comes from the query string. `Schema.Date` decodes `day=2026-12-10` into a `Date`:
+`availability` is a `GET`, so its input comes from the query string. `day` is a date like `2026-12-10`, and the pattern refuses anything else with a `400`. A full timestamp with a time zone offset could land on the day before, so the action takes no timestamp at all. Days and hours are UTC:
 
 ```ts title="src/services/scheduling/actions/availability.action.ts"
-import { NotFound } from "@brickkit/core";
+import { BadRequest, NotFound } from "@brickkit/core";
 import { and, eq, gt, lt } from "drizzle-orm";
 import { Clock, Schema } from "effect";
 import { eventTypes } from "../resources/event-type/event-type.table";
@@ -394,14 +499,23 @@ import { scheduling } from "../scheduling.service";
 import { daySlots } from "../slots";
 import { bookings } from "../tables/booking.table";
 
+const Day = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/));
+
 export const availability = scheduling.action({
   name: "availability",
   method: "GET",
-  input: Schema.Struct({ eventTypeId: Schema.String, day: Schema.Date }),
+  input: Schema.Struct({ eventTypeId: Schema.String, day: Day }),
   output: Schema.Struct({ slots: Schema.Array(Schema.Date) }),
   public: true,
   rateLimit: [{ per: "ip", max: 120, windowMs: 60_000 }],
   execute: function* ({ input, ctx }) {
+    const midnight = Date.parse(`${input.day}T00:00:00Z`);
+    // Date.parse refuses 2026-13-01 but turns 2026-02-31 into March 3rd.
+    const real =
+      !Number.isNaN(midnight) &&
+      new Date(midnight).toISOString().slice(0, 10) === input.day;
+    if (!real) return yield* new BadRequest({ message: "No such day" });
+
     const [eventType] = yield* ctx.db
       .select()
       .from(eventTypes)
@@ -410,7 +524,7 @@ export const availability = scheduling.action({
       return yield* new NotFound({ message: "No such event type" });
 
     const length = eventType.durationMinutes * 60_000;
-    const starts = daySlots(input.day.getTime(), eventType.durationMinutes);
+    const starts = daySlots(midnight, eventType.durationMinutes);
     const dayStart = new Date(starts[0] ?? 0);
     const dayEnd = new Date((starts.at(-1) ?? 0) + length);
     const taken = yield* ctx.db
@@ -442,7 +556,7 @@ export const availability = scheduling.action({
 });
 ```
 
-It reads the bookings of that host that touch the working day, in one query, and drops each slot that overlaps one of them. Slots in the past are dropped too. The overlap rule is the same one `book` uses, so a slot this endpoint shows is one `book` accepts, unless someone takes it first.
+It reads the bookings of that host that touch the working day, in one query that the partial index serves, and drops each slot that overlaps one of them. Slots in the past are dropped too. The overlap rule is the same one `book` uses, so a slot this endpoint shows is one `book` accepts, unless someone takes it first.
 
 Check it, then lint the project. The template turns on Brick's `recommended` and `layout` rules, which check things like a public endpoint without a rate limit and a file in the wrong folder:
 
@@ -462,17 +576,23 @@ Start the dev server:
 bun dev
 ```
 
-In a second terminal, create a host and a 60-minute event type. Each call answers with the new row and its `id`:
+In a second terminal, read the admin key from `.env`, then create a host and a 60-minute event type. Each call answers with the new row and its `id`:
 
 ```sh
+ADMIN_KEY=$(grep ADMIN_KEY .env | cut -d= -f2)
+
 curl -s localhost:4000/api/scheduling/host \
+  -H "authorization: Bearer $ADMIN_KEY" \
   -H 'content-type: application/json' \
   -d '{"name":"Ada","email":"ada@example.com"}'
 
 curl -s localhost:4000/api/scheduling/event-type \
+  -H "authorization: Bearer $ADMIN_KEY" \
   -H 'content-type: application/json' \
   -d '{"hostId":"<host id>","title":"Intro call","durationMinutes":60}'
 ```
+
+The host comes back as `{"id":"...","name":"Ada"}`, without the email. The same calls without the `authorization` header answer `401 UNAUTHORIZED`.
 
 Ask for the free slots of a day in the future. Replace the date with one after today:
 
@@ -512,110 +632,172 @@ The first call answers `200` with the booking. The second answers `409`:
   "message": "That slot is already booked",
   "status": 409,
   "details": { "startsAt": "2026-12-10T10:00:00.000Z" },
-  "requestId": "req_c83a08c3-030c-4d6a-916f-0a4b638f081b"
+  "requestId": "req_d7c33d5b-f077-4f33-a673-9cadf93ff81c"
 }
 ```
 
-Every error has this shape, so a client reads `code` and never parses the message. The response also has an `x-trace-id` header, and the dev dashboard at [127.0.0.1:9400](http://127.0.0.1:9400) shows the trace of that request. Ask for the slots again and 10:00 is gone. A `startsAt` of 10:30 answers `400 BAD_REQUEST`, because it is not a slot of a 60-minute call.
+Every error has this shape, so a client reads `code` and never parses the message. The response also has an `x-trace-id` header, and the dev dashboard at [127.0.0.1:9400](http://127.0.0.1:9400) shows the trace of that request. Ask for the slots again and 10:00 is gone. A `startsAt` of 10:30 answers `400 BAD_REQUEST`, because it is not a slot of a 60-minute call. A `day` with a time in it, like `2026-12-10T00:00:00Z`, answers `400 VALIDATION_FAILED`.
 
 ## Test it
 
-Tests sit next to the action they test. Each one sets the test clock to a fixed Monday, so "the future" means the same thing every day the test runs. `TestApp.layer(appOptions)` builds the whole app on an in-memory database, and each test gets a fresh one.
+Tests sit next to the code they test. `TestApp.layer(appOptions)` builds the whole app on an in-memory database, and each test gets a fresh one. Brick runs it on Effect's `TestClock`, so each test reads "now" from the clock and books 10:00 UTC on the next day. The future then means the same thing on every day the test runs.
 
-The first test books a slot, then sends the same booking over HTTP and checks the `409` body a client sees:
+The first test checks that host writes need the admin key, and that the email never comes back:
+
+```ts title="src/services/scheduling/resources/host/host.test.ts"
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect } from "effect";
+import { appOptions } from "../../../../app";
+import { adminKey } from "../../../../secrets";
+
+test("host writes need the admin key, and the email is never read", () =>
+  Effect.gen(function* () {
+    const { fetch } = yield* TestApp;
+    const create = (authorization?: string) =>
+      Effect.promise(() =>
+        fetch("/api/scheduling/host", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(authorization ? { authorization } : {}),
+          },
+          body: JSON.stringify({ name: "Ada", email: "ada@example.com" }),
+        }),
+      );
+
+    expect((yield* create()).status).toBe(401);
+    expect((yield* create("Bearer wrong-key")).status).toBe(401);
+    const created = yield* create(`Bearer ${adminKey.require()}`);
+    expect(created.status).toBe(200);
+    const body = yield* Effect.promise(() => created.json());
+    expect(body).toEqual({ id: expect.any(String), name: "Ada" });
+  }).pipe(Effect.provide(TestApp.layer(appOptions)), Effect.runPromise));
+```
+
+The second test books a slot, then sends the same booking over HTTP and checks the `409` body a client sees:
 
 ```ts title="src/services/scheduling/actions/book.test.ts"
 import { expect, test } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
-import { Effect } from "effect";
-import { TestClock } from "effect/testing";
+import { Clock, Effect, Layer } from "effect";
 import { appOptions } from "../../../app";
+import { Admin } from "../admin";
 import { eventType } from "../resources/event-type/event-type.resource";
 import { host } from "../resources/host/host.resource";
 import { book } from "./book.action";
 
-test("a second booking of the same slot answers 409 SLOT_TAKEN", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-01-05T08:00:00Z"));
-      const ada = yield* host.create.run({
-        name: "Ada",
-        email: "ada@example.com",
-      });
-      const call = yield* eventType.create.run({
-        hostId: ada.id,
-        title: "Intro call",
-        durationMinutes: 30,
-      });
-      const first = yield* book.run({
-        eventTypeId: call.id,
-        startsAt: new Date("2026-01-06T10:00:00Z"),
-        guestEmail: "bob@example.com",
-      });
-      expect(first.status).toBe("confirmed");
+const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
 
-      const { fetch } = yield* TestApp;
-      const response = yield* Effect.promise(() =>
-        fetch("/api/scheduling/book", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            eventTypeId: call.id,
-            startsAt: "2026-01-06T10:00:00.000Z",
-            guestEmail: "carol@example.com",
-          }),
+// `run` has no request, so the test provides what the middleware would.
+const testApp = Layer.mergeAll(
+  TestApp.layer(appOptions),
+  Layer.succeed(Admin)({ id: "admin" }),
+);
+
+test("a second booking of the same slot answers 409 SLOT_TAKEN", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const startsAt = new Date(now - (now % DAY) + DAY + 10 * HOUR);
+    const ada = yield* host.create.run({
+      name: "Ada",
+      email: "ada@example.com",
+    });
+    const call = yield* eventType.create.run({
+      hostId: ada.id,
+      title: "Intro call",
+      durationMinutes: 30,
+    });
+    const first = yield* book.run({
+      eventTypeId: call.id,
+      startsAt,
+      guestEmail: "bob@example.com",
+    });
+    expect(first.status).toBe("confirmed");
+
+    const { fetch } = yield* TestApp;
+    const response = yield* Effect.promise(() =>
+      fetch("/api/scheduling/book", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          eventTypeId: call.id,
+          startsAt: startsAt.toISOString(),
+          guestEmail: "carol@example.com",
         }),
-      );
-      expect(response.status).toBe(409);
-      expect(yield* Effect.promise(() => response.json())).toMatchObject({
-        code: "SLOT_TAKEN",
-        details: { startsAt: "2026-01-06T10:00:00.000Z" },
-      });
-    }).pipe(Effect.provide(TestApp.layer(appOptions))),
-  ));
+      }),
+    );
+    expect(response.status).toBe(409);
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      code: "SLOT_TAKEN",
+      details: { startsAt: startsAt.toISOString() },
+    });
+  }).pipe(Effect.provide(testApp), Effect.runPromise));
 ```
 
-The second test books 11:00 to 13:00 with a 2-hour call and checks that the day has three slots left:
+`host.create.run` calls the endpoint in process, without a request, so there is no bearer token to check. The test provides the `Admin` the middleware would. The first test covers the middleware itself over HTTP.
+
+The third file books 11:00 to 13:00 with a 2-hour call and checks that the day has three slots left. It also sends two bad days, one with a time and an offset and one that does not exist:
 
 ```ts title="src/services/scheduling/actions/availability.test.ts"
 import { expect, test } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
-import { Effect } from "effect";
-import { TestClock } from "effect/testing";
+import { Clock, Effect, Layer } from "effect";
 import { appOptions } from "../../../app";
+import { Admin } from "../admin";
 import { eventType } from "../resources/event-type/event-type.resource";
 import { host } from "../resources/host/host.resource";
-import { book } from "./book.action";
 import { availability } from "./availability.action";
+import { book } from "./book.action";
 
-const at = (time: string) => new Date(`2026-01-06T${time}:00.000Z`);
+const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
+
+// `run` has no request, so the test provides what the middleware would.
+const testApp = Layer.mergeAll(
+  TestApp.layer(appOptions),
+  Layer.succeed(Admin)({ id: "admin" }),
+);
 
 test("availability leaves out a booked slot", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-01-05T08:00:00Z"));
-      const ada = yield* host.create.run({
-        name: "Ada",
-        email: "ada@example.com",
-      });
-      const call = yield* eventType.create.run({
-        hostId: ada.id,
-        title: "Intro call",
-        durationMinutes: 120,
-      });
-      yield* book.run({
-        eventTypeId: call.id,
-        startsAt: at("11:00"),
-        guestEmail: "bob@example.com",
-      });
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const tomorrow = now - (now % DAY) + DAY;
+    const at = (hour: number) => new Date(tomorrow + hour * HOUR);
+    const ada = yield* host.create.run({
+      name: "Ada",
+      email: "ada@example.com",
+    });
+    const call = yield* eventType.create.run({
+      hostId: ada.id,
+      title: "Intro call",
+      durationMinutes: 120,
+    });
+    yield* book.run({
+      eventTypeId: call.id,
+      startsAt: at(11),
+      guestEmail: "bob@example.com",
+    });
 
-      const { slots } = yield* availability.run({
-        eventTypeId: call.id,
-        day: at("00:00"),
-      });
-      expect(slots).toEqual([at("09:00"), at("13:00"), at("15:00")]);
-    }).pipe(Effect.provide(TestApp.layer(appOptions))),
-  ));
+    const { slots } = yield* availability.run({
+      eventTypeId: call.id,
+      day: at(0).toISOString().slice(0, 10),
+    });
+    expect(slots).toEqual([at(9), at(13), at(15)]);
+  }).pipe(Effect.provide(testApp), Effect.runPromise));
+
+test("availability refuses a day that is not YYYY-MM-DD or not real", () =>
+  Effect.gen(function* () {
+    const { fetch } = yield* TestApp;
+    for (const day of ["2026-12-10T00:00:00+05:00", "2026-02-31"]) {
+      const query = new URLSearchParams({ eventTypeId: "any", day });
+      const response = yield* Effect.promise(() =>
+        fetch(`/api/scheduling/availability?${query}`),
+      );
+      expect(response.status).toBe(400);
+    }
+  }).pipe(Effect.provide(testApp), Effect.runPromise));
 ```
 
 Run them:
@@ -625,10 +807,10 @@ bun test
 ```
 
 ```txt
- 2 pass
+ 4 pass
  0 fail
- 4 expect() calls
-Ran 2 tests across 2 files.
+ 10 expect() calls
+Ran 4 tests across 3 files.
 ```
 
 ## Next steps
