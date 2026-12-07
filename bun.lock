@@ -12,6 +12,20 @@
         "typescript": "^7.0.2",
       },
     },
+    "examples/billing": {
+      "name": "brick-billing-example",
+      "dependencies": {
+        "@brickkit/cli": "workspace:*",
+        "@brickkit/core": "workspace:*",
+        "@effect/sql-sqlite-bun": "4.1.7",
+        "drizzle-orm": "1.0.0-rc.6",
+        "effect": "4.1.7",
+      },
+      "devDependencies": {
+        "oxfmt": "^0.78.0",
+        "oxlint": "^1.93.0",
+      },
+    },
     "examples/booking": {
       "name": "brick-booking-example",
       "dependencies": {
@@ -1007,6 +1021,8 @@
     "better-call": ["better-call@1.4.6", "", { "dependencies": { "@better-auth/utils": "^0.5.0", "@better-fetch/fetch": "^1.3.1", "rou3": "^0.9.1", "set-cookie-parser": "^3.1.2" }, "peerDependencies": { "zod": "^4.0.0" }, "optionalPeers": ["zod"] }, "sha512-tJ3lkMFeQProwiuZiQApwgVmYmBfXM4sAP7HxMsnAFtl4NWZhamG+RGoMNgHwGYkmcB+3eWyo3vgt4sWUUSdQA=="],
 
     "brace-expansion": ["brace-expansion@5.0.13", "", { "dependencies": { "balanced-match": "^4.0.2" } }, "sha512-Vh3dmFbc4wZeox7M9I/0L9GfFd83Su4+yCck/OF9Gi/P/dAHn0RT7X4K9R7gMNMhDck3DvhR6QXsnQdjjgwNvQ=="],
+
+    "brick-billing-example": ["brick-billing-example@workspace:examples/billing"],
 
     "brick-booking-example": ["brick-booking-example@workspace:examples/booking"],
 

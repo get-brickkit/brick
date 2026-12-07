@@ -1,0 +1,38 @@
+import { NotFound } from "@brickkit/core";
+import { desc, eq } from "drizzle-orm";
+import { Schema } from "effect";
+import { billing } from "../billing.service";
+import { SubscriptionStatus } from "../subscription-status";
+import { subscriptions } from "../tables/subscriptions.table";
+
+export const getSubscription = billing.action({
+  name: "getSubscription",
+  description: "The newest subscription of a customer: its plan and status.",
+  method: "GET",
+  input: Schema.Struct({ customerId: Schema.String }),
+  output: Schema.Struct({
+    id: Schema.String,
+    plan: Schema.String,
+    status: SubscriptionStatus,
+    currentPeriodEnd: Schema.NullOr(Schema.Date),
+  }),
+  rateLimit: { per: "ip", max: 60, windowMs: 60_000 },
+  execute: function* ({ input, ctx }) {
+    const [subscription] = yield* ctx.db
+      .select({
+        id: subscriptions.id,
+        plan: subscriptions.plan,
+        status: subscriptions.status,
+        currentPeriodEnd: subscriptions.currentPeriodEnd,
+      })
+      .from(subscriptions)
+      .where(eq(subscriptions.customerId, input.customerId))
+      .orderBy(desc(subscriptions.createdAt))
+      .limit(1);
+    if (!subscription)
+      return yield* new NotFound({
+        message: "No subscription for this customer",
+      });
+    return subscription;
+  },
+});

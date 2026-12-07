@@ -1,0 +1,19 @@
+{
+  "title": "Stripe billing webhooks",
+  "description": "A SaaS billing backend that verifies Stripe webhooks with stripeSignature, runs each event once, keeps customers and subscriptions in SQLite and emails the customer when a payment fails.",
+  "tags": ["Webhooks", "Stripe", "Events", "SQLite"],
+  "features": [
+    "A webhook verified with stripeSignature, with the signing secret read from the app's secrets",
+    "Stripe's retries run once: Brick remembers each event id, and an event that fails is retried",
+    "Event payloads checked with Effect Schema, and event types the app does not handle acknowledged",
+    "Checkout and subscription events that write customers and subscriptions in one transaction",
+    "A PaymentFailed event whose listener sends a dunning email through an Email service from the app layer",
+    "Tests that sign their own payloads, and a TestClock that moves a listener's retry"
+  ],
+  "entry": "src/app.ts",
+  "run": [
+    "cp examples/billing/.env.example examples/billing/.env",
+    "bun run --cwd examples/billing dev"
+  ],
+  "runNote": "The server listens on port 4400. Set STRIPE_WEBHOOK_SECRET in .env first."
+}
