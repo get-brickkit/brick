@@ -40,34 +40,7 @@ describe("brick CLI", () => {
     }
   });
 
-  it("shows per-command help for dev/start/build/gen/info", async () => {
-    const root = await tempProject("cli-test");
-    try {
-      for (const args of [
-        ["dev", "--help"],
-        ["start", "--help"],
-        ["worker", "--help"],
-        ["build", "--help"],
-        ["gen", "--help"],
-        ["gen", "openapi", "--help"],
-        ["gen", "client", "--help"],
-        ["info", "--help"],
-      ]) {
-        const result = await run(root, args);
-        expect(result.code).toBe(0);
-        expect(result.stdout).toContain("Usage:");
-      }
-      const buildHelp = await run(root, ["build", "--help"]);
-      expect(buildHelp.stdout).toContain("--outdir");
-      expect(buildHelp.stdout).not.toContain("--no-aot");
-      expect(buildHelp.stdout).toContain("--port");
-      const devHelp = await run(root, ["dev", "--help"]);
-      expect(devHelp.stdout).toContain("--port");
-      expect(devHelp.stdout).toContain("Port Resolution");
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+  // Each command's help: cli-golden.test.ts compares every `--help` output in full.
 
   it("validates --port: rejects non-integer, out-of-range, and missing values", async () => {
     const root = await tempProject("cli-test");

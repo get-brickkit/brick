@@ -12,6 +12,9 @@ export async function replayScenario(
   broker?: SocketBroker,
   exactTrim = !broker,
 ) {
+  // Unique rooms: the classic core suite replays on the same Redis at the same time.
+  const id = crypto.randomUUID();
+  const user = `user:${id}`;
   const service = defineService("chat");
   const live = service.socket({
     name: "live",
@@ -19,7 +22,7 @@ export async function replayScenario(
     output: { message: Schema.String },
     allowMissingOrigin: true,
     replay: { keep: 3, maxAgeMs: 60_000 },
-    rooms: () => Effect.succeed(["user:me"]),
+    rooms: () => Effect.succeed([user]),
     join: () => Effect.succeed(true),
     handlers: { crash: () => Effect.die(new Error("crash")) },
   });
@@ -37,14 +40,13 @@ export async function replayScenario(
   socket.onGap((room) => gaps.push(room));
   const log = spyOn(console, "error").mockImplementation(() => {});
   try {
-    const id = crypto.randomUUID();
     const [one, two] = [`doc:${id}-1`, `doc:${id}-2`];
     await socket.ready;
     await socket.join(one);
     await socket.join(two);
     await run(live.emit(one, "message", "a1"));
     await run(live.emit(two, "message", "b1"));
-    await run(live.emit("user:me", "message", "u1"));
+    await run(live.emit(user, "message", "u1"));
     await waitFor(() => received.length === 3);
     socket.onStatus((status) => {
       if (status !== "reconnecting") return;
@@ -66,7 +68,7 @@ export async function replayScenario(
     const missed = exactTrim
       ? ["a2", "a3"]
       : ["a2", "a3", "b2", "b3", "b4", "b5"];
-    const gapped = exactTrim ? [two, "user:me"].toSorted() : ["user:me"];
+    const gapped = exactTrim ? [two, user].toSorted() : [user];
     await waitFor(
       () =>
         received.length === 3 + missed.length && gaps.length === gapped.length,

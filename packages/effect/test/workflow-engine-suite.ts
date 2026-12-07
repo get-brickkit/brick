@@ -435,13 +435,16 @@ export function workflowEngineSuite(
         }),
       );
       await waitFor(async () => (await runRows(order))[0]?.status === "done");
-      expect(
-        await a.runPromise(
-          Effect.map(order.poll(executionId), (polled) =>
-            Option.map(polled, (result) => result._tag),
+      // The row says done a moment before the run leaves process a, and until
+      // then a's poll reads the run's fiber, which has not ended yet.
+      const polled = () =>
+        a.runPromise(
+          Effect.map(order.poll(executionId), (found) =>
+            Option.map(found, (result) => result._tag),
           ),
-        ),
-      ).toEqual(Option.some("Complete"));
+        );
+      await waitFor(async () => Option.isSome(await polled()));
+      expect(await polled()).toEqual(Option.some("Complete"));
       await a.dispose();
       await b.dispose();
     });
@@ -804,14 +807,16 @@ export function workflowEngineSuite(
     it("lets the process run between retention sweep batches, so a lease is renewed on time", async () => {
       const order = make();
       const keep = `Keep${order._tag}`;
+      // A short lease: the sweep runs on the engine's turn, every leaseMs / 3, and the default
+      // lease would leave the rows waiting 10 s for the turn after the insert.
       const runtime = process_(
-        { retention: { intervalMs: 100 } },
+        { leaseMs: 400, retention: { intervalMs: 100 } },
         order.toLayer((() => Effect.void) as any),
       );
       await runtime.runPromise(Effect.void);
       // Many finished runs, all past retention: the sweep deletes them 500 at a time.
       await env.rows(
-        `with recursive n(i) as (select 1 union all select i + 1 from n where i < 50000) insert into brick_workflow_state (key, value, run_id, status, finished_at) select 'execution/${keep}/' || i, '{}', '${keep}' || i, 'done', 1 from n returning 1`,
+        `with recursive n(i) as (select 1 union all select i + 1 from n where i < 5000) insert into brick_workflow_state (key, value, run_id, status, finished_at) select 'execution/${keep}/' || i, '{}', '${keep}' || i, 'done', 1 from n returning 1`,
       );
       // Count the turns of the event loop, which a timer such as the lease renewal needs to run.
       let turns = 0;

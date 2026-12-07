@@ -38,6 +38,6 @@ If you can only do one side now, say so in the PR and add the gap to `parity.jso
 
 ## Checks
 
-- **`bun run check` must pass from the root before you push.** It runs both versions' tests in one process, which catches cross-package global clashes that per-package runs miss.
+- **`bun run check` must pass from the root before you push.** It runs both versions' tests in one run, and the files that load both packages (such as `packages/effect/test/wire.test.ts`) catch cross-package global clashes that per-package runs miss. Test files run in parallel workers, each file in a fresh global, so a test must not rely on state another file left behind.
 - **Docs pages:** `bun run --cwd www docs:check`.
 - **Postgres paths:** run the Postgres suites with `TEST_DATABASE_URL` against a local database. CI runs SQLite only.
