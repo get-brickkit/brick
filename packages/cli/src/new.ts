@@ -330,6 +330,8 @@ export function resolveOptions(given: Given, yes: boolean) {
 async function run(what: string, command: string[], cwd: string) {
   const code = await Bun.spawn(command, {
     cwd,
+    // The current environment, so a GIT_* identity set at run time reaches git.
+    env: { ...process.env },
     stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
