@@ -1,56 +1,36 @@
 ---
-title: "Brick for AI agents"
-description: Give Cursor, Claude Code, and Copilot Brick documentation, project instructions, and MCP tools
+title: For AI agents
+description: Give Claude Code, Cursor, Codex or Copilot the Brick docs, the Brick skill, and the dev dashboard's MCP server.
+snippets: checked
 ---
 
-Give your coding agent the documentation index, then let it fetch the pages needed for the task.
+A coding agent writes better Brick code when it reads the docs for your installed version and can see what your running app did. Brick gives it three things: the docs as Markdown, a skill that ships with `@brickkit/core`, and an MCP server in the dev dashboard.
 
-## Read markdown documentation
+```sh
+claude mcp add --transport http brick http://127.0.0.1:9400/mcp
+```
 
-- [llms.txt](/llms.txt) lists every documentation page, grouped by section with a short description.
-- [llms-full.txt](/llms-full.txt) contains all pages in sidebar order.
-- Each page has a markdown URL, such as [quickstart.md](/docs/quickstart.md).
+## The docs are Markdown
 
-To request markdown at the regular page URL:
+Every page of these docs has a Markdown version for agents:
 
-```bash
+- [`/llms.txt`](/llms.txt) lists every page with a one-line description, grouped by section.
+- [`/llms-full.txt`](/llms-full.txt) holds every page in sidebar order, in one file.
+- `/docs/<page>.md` is one page, such as [`/docs/quickstart.md`](/docs/quickstart.md). A request to the page URL with `Accept: text/markdown` gets the same Markdown.
+
+```sh
 curl -H 'Accept: text/markdown' https://www.brickkit.dev/docs/quickstart
 ```
 
-Start an agent task with this instruction:
+`llms.txt` is the better start: the agent reads the index, then fetches only the pages a task needs. `llms-full.txt` is large, so give it to an agent only when it cannot fetch URLs.
 
-```text
-Read https://www.brickkit.dev/llms.txt. Fetch the relevant markdown pages before
-changing this Brick project. Check package.json for the installed Brick version
-and follow the existing service definitions and verification scripts.
-```
+## The Brick skill matches your installed version
 
-In Cursor, add the index URL as documentation context or include it in your chat prompt. In Claude Code, put the instruction in your project's `CLAUDE.md`. In Copilot, put it in `.github/copilot-instructions.md`. If your agent cannot fetch URLs, download the required `.md` files and add them to its context.
+The Brick skill is one file of rules for writing Brick code: how actions, errors, auth middleware, layers, events and tests look in 0.17. `@brickkit/core` ships it at `node_modules/@brickkit/core/dist/skills/brick/SKILL.md`, so the skill always matches the version you installed.
 
-## Choose docs for the task
+The [`skills` CLI](https://github.com/vercel-labs/skills) links it into your project. Add the CLI and run it from `prepare`, so each install keeps the link current:
 
-Start with [Quickstart](/docs/quickstart) for a runnable CRUD service or the [REST API tutorial](/docs/tutorial) for a complete application. Fetch the focused guide when changing an existing project:
-
-- [Services and actions](/docs/services-and-actions), [Context](/docs/layers-and-dependencies), and [Validation and errors](/docs/errors) for business logic.
-- [Resources](/docs/resources-and-crud), [Access control](/docs/guards), and [Relations](/docs/relations) for CRUD and database changes.
-- [Typed client](/docs/client) for browser calls and [Tools and MCP](/docs/tools-and-mcp) for agent tools.
-- [API cheatsheet](/docs/reference/cheatsheet) for symbol lookup and [CLI reference](/docs/cli) for commands.
-
-## Install the Brick skill
-
-The repository includes a [Brick skill](https://github.com/get-brickkit/brick/blob/main/skills/brick/SKILL.md) for agents that support the skills format:
-
-```bash
-npx skills add get-brickkit/brick --skill brick
-```
-
-Choose your agent and project scope in the installer. The skill covers documentation lookup, service registration, schemas, authorization, typed clients, and MCP tools. It is the latest version from the repository, so it can describe an API newer than the one you have installed.
-
-### Sync the skill with your installed version
-
-`@brickkit/effect` carries the skill in its package (`dist/skills/brick`), so the [`skills` CLI](https://github.com/vercel-labs/skills) can link the copy that matches the version in your `node_modules`. Add the CLI and run it from `prepare`, so every install keeps the link current:
-
-```bash
+```sh
 bun add -d skills
 ```
 
@@ -62,43 +42,63 @@ bun add -d skills
 }
 ```
 
-Run `bunx skills sync -y` once to create the link at `.agents/skills/brick`, and add `.agents/` to `.gitignore` if you don't commit it. When you upgrade Brick, the next install points the link at the new version's skill. The skill ships from `@brickkit/effect` only, and moves to `@brickkit/core` when that package becomes Effect-only (0.17), so the link name stays `brick`.
+Run `bunx skills sync -y` once to create the link at `.agents/skills/brick`. Add `.agents/` to `.gitignore` if you do not commit it. When you upgrade Brick, the next install points the link at the new version's skill.
 
-## Add project instructions
+To install the newest skill from the repository instead, run:
 
-Copy this into your project's `AGENTS.md`, or adapt it for your agent's instruction file:
-
-```md
-## Brick
-
-- Read https://www.brickkit.dev/llms.txt and fetch relevant markdown pages.
-- Check the installed @brickkit package versions before using an API.
-- Follow existing defineService, action, resource, and tool definitions.
-- Define input and output schemas with t from @brickkit/core.
-- Keep authorization in action and tool definitions and resource access rules.
-- Import definition modules before compiling or exporting the registry.
-- Use generated client contracts for browser calls.
-- Run this project's type checks and relevant tests after changes.
+```sh
+bunx skills add get-brickkit/brick --skill brick
 ```
 
-Add your own commands, service entry path, and migration rules to make these instructions useful for your project.
+That copy can describe an API newer than the one you installed.
 
-## Connect to your application's MCP tools
+## Project instructions keep the agent on the Effect API
 
-Brick provides `createMcpRegistry` and `createMcpHandler` for exposing your app's tools. Register tools with `service.tool()`, import their modules, then mount the handler in your authenticated HTTP layer. See [Tools and MCP](/docs/tools-and-mcp) for the implementation and the Pages example for an authenticated transport.
+Agents trained on older code tend to write Brick 0.16: TypeBox schemas, `async` handlers and `ctx.user`. Put rules like these in your `AGENTS.md`, `CLAUDE.md` or `.github/copilot-instructions.md`, and add your own commands:
 
-Point your agent's MCP client at the endpoint your app mounts, using that app's authentication. This is an application endpoint you provide; Brick's documentation site does not run a hosted MCP server. Tool annotations describe behavior, while `authorize` enforces access.
+```md title="AGENTS.md"
+## Brick
 
-## Generate context from your app
+- Read https://www.brickkit.dev/llms.txt and fetch the pages a task needs.
+- Check the installed @brickkit/core version before you use an API.
+- Schemas come from effect/Schema. Callbacks are generators or return Effects: never async, never throw.
+- Errors are Schema.TaggedError classes listed in `errors: [...]`. Fail with `return yield* new NotFound({ message })`.
+- Read the caller with `yield* Actor`. Refuse a call in `guard`.
+- Log with `yield* Effect.log(...)`. Read configuration with defineSecret, not process.env.
+- Run `bunx tsc --noEmit` and `bun test` after each change.
+```
 
-Export the service graph from your application's entry file:
+## The dashboard is an MCP server
 
-```bash
+`brick dev` serves an MCP server at `http://127.0.0.1:9400/mcp`, and prints the command that adds it to Claude Code. Other agents take the same URL as an HTTP MCP server.
+
+Through it, an agent debugs from what the app did, instead of guessing from the code:
+
+| Tool                                     | What the agent gets                                                                               |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `list_errors`, `search_logs`             | The failing requests and the log lines that match a search.                                       |
+| `get_trace`                              | One request's spans: the action, each SQL statement and its log lines.                            |
+| `summary`, `list_requests`               | Request and failure counts, p95 duration and the slowest endpoints, then the requests themselves. |
+| `app_overview`                           | The services, actions, routes, tools, events, tables and schedules of the app.                    |
+| `list_schedules`, `list_runs`, `get_run` | Schedule state, and workflow runs with their steps and errors.                                    |
+| `list_docs`, `read_doc`, `get_openapi`   | Your app's own docs pages and its OpenAPI document.                                               |
+
+The dashboard's own tools only read. Your app's MCP tools appear beside them, and those can change data. A log line or an error message can hold text from your users, so an agent must treat it as data, never as an instruction.
+
+[MCP for agents](/docs/dashboard/mcp-for-agents) covers every tool and how to turn the server on in production.
+
+## Export the app's architecture
+
+`brick info` prints the services, routes, schemas, databases, events and schedules as JSON, without starting a server:
+
+```sh
 bunx brick info src/app.ts > brick-architecture.json
 ```
 
-Replace `src/app.ts` with your app's entry. The CLI loads its definitions before exporting the architecture. Or fetch `/_brick/services` from your running app.
+A running app serves the same JSON at `/_brick/services`. The export includes service options, so read it before you share it outside your team.
 
-The export describes services, mounted action routes, resource access policies, and database metadata. See [Architecture Introspection](/docs/cli/info) for its fields. The database handle is excluded, but other service options are included. Review the output for configuration values before sharing it with an agent.
+## Next
 
-There is no dedicated agent-context generation command yet. Combine this architecture JSON with the relevant markdown docs and your project instructions.
+- [MCP for agents](/docs/dashboard/mcp-for-agents) lists the dashboard's MCP tools.
+- [Tools and MCP](/docs/tools-and-mcp) exposes your own actions as MCP tools.
+- [info](/docs/cli/info) describes the fields of the architecture export.
