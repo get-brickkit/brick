@@ -1,39 +1,27 @@
 ---
-title: "Build a plugin"
-description: Build plugins with definePlugin, a checked manifest and owned tables, lifecycle and host hooks.
+title: Build a plugin
+description: The parts of a definePlugin manifest, what each one adds to the host, and when Brick checks them.
+snippets: checked
 ---
 
-A plugin packages a capability so that one line installs it: `page.use(comments())`. Write it with `definePlugin`. It has a manifest that Brick checks when the plugin is installed, and one place for each thing the plugin brings: tables, events, routes, hooks into the host's CRUD writes, and an app-wide part with a start/stop lifecycle.
+`definePlugin` takes a manifest and returns a factory. The manifest has one field for each thing the plugin adds: options, tables, events, routes, CRUD hooks, and an app-wide part. This plugin adds notes to any resource.
 
-`defineServicePlugin` and `defineResourcePlugin` still work. They are covered [at the end of this page](#the-older-defineserviceplugin-and-defineresourceplugin).
+```ts title="src/index.ts"
+import { definePlugin, emitEvent } from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { Effect, Schema } from "effect";
 
-## A complete plugin
-
-```ts title="@acme/brick-comments/src/index.ts"
-import {
-  ActionExecutionError,
-  definePlugin,
-  defineSecret,
-  eq,
-  t,
-} from "@brickkit/core";
-import { crud } from "@brickkit/crud";
-
-export const comments = definePlugin({
-  name: "@acme/brick-comments",
-  description: "Comments on any resource.",
-  brick: "^0.11.0", // checked when the plugin is installed
-  requires: ["@brickkit/core/crud"], // must be installed on the same host first
-  options: t.Object({
-    maxLength: t.Integer({ default: 2000, description: "Longest comment." }),
+export const notes = definePlugin({
+  name: "@acme/brick-notes",
+  description: "Notes on any record.",
+  brick: "^0.17.0",
+  options: Schema.Struct({
+    maxLength: Schema.Int.pipe(
+      Schema.withDecodingDefault(Effect.succeed(2000)),
+    ).annotate({ description: "The longest note, in characters." }),
   }),
-  secrets: {
-    moderationKey: defineSecret("ACME_MODERATION_KEY", { default: "" }),
-  },
-
-  // Tables the plugin owns: created in the host service's database, for its engine.
   tables: ({ table, text, timestamp }) => ({
-    comments: table("comments", {
+    notes: table("notes", {
       id: text("id")
         .primaryKey()
         .$defaultFn(() => crypto.randomUUID()),
@@ -44,202 +32,155 @@ export const comments = definePlugin({
         .$defaultFn(() => new Date()),
     }),
   }),
-  // Joins the host's event catalog as `comments.added`.
-  events: { added: t.Object({ id: t.String(), targetId: t.String() }) },
-
-  // Installed with resource.use().
-  resource: ({ resource, service, tables, options, events, hooks }) => {
-    // The host's own CRUD writes, inside their transaction.
+  events: {
+    added: Schema.Struct({ id: Schema.String, targetId: Schema.String }),
+  },
+  resource: ({ routes, tables, options, events, hooks }) => {
     hooks.afterDelete(({ id, tx }) =>
-      tx
-        .delete(tables.comments)
-        .where(eq(tables.comments.targetId, String(id))),
+      tx.delete(tables.notes).where(eq(tables.notes.targetId, String(id))),
     );
-    const comment = service
-      .resource({
-        name: `${resource.name}Comment`,
-        table: tables.comments,
-        id: tables.comments.id,
-      })
-      .use(
-        crud({
-          access: "public",
-          fields: {
-            id: { read: true },
-            targetId: { read: true, create: true, filter: ["eq"] },
-            body: { read: true, create: true },
-          },
-          hooks: {
-            beforeCreate: ({ data }) => {
-              if (String(data.body).length > options.maxLength)
-                throw new ActionExecutionError(
-                  "BAD_REQUEST",
-                  "Comment is too long",
-                  400,
-                );
-            },
-          },
-        }),
-      );
-    return { comments: comment };
-  },
-
-  // The app-wide part: lifecycle, middleware and listeners.
-  app: ({ on }) => {
-    on("start", async ({ secrets }) => {
-      /* open a client with secrets.moderationKey.require() */
+    const addNote = routes.action({
+      name: "addNote",
+      description: "Add a note to a record.",
+      method: "POST",
+      path: "/:id/notes",
+      public: true,
+      input: Schema.Struct({
+        id: Schema.String,
+        body: Schema.String.check(Schema.isMaxLength(options.maxLength)),
+      }),
+      output: Schema.Struct({ id: Schema.String }),
+      execute: ({ input, ctx }) =>
+        Effect.gen(function* () {
+          const [note] = yield* ctx.db
+            .insert(tables.notes)
+            .values({ targetId: input.id, body: input.body })
+            .returning({ id: tables.notes.id });
+          yield* emitEvent(events.added, { id: note.id, targetId: input.id });
+          return { id: note.id as string };
+        }).pipe(Effect.orDie),
     });
-    on("stop", async () => {
-      /* close it */
-    });
+    return { notes: tables.notes, addNote };
   },
-
-  dashboard: "./dashboard.js", // a dashboard extension (Effect UI components), relative to this file
 });
 ```
 
-```ts title="src/services/pages/page.resource.ts"
-import { crud } from "@brickkit/crud";
-import { comments } from "@acme/brick-comments";
+On the `page` resource of the `cms` service, `page.use(notes())` adds the `page_notes` table, the `cms.notes.added` event, `POST /api/cms/page/:id/notes`, and a hook that deletes a page's notes with the page. The step-by-step versions of plugins like this one are in the guides: [Keep a change history](/docs/guides/change-history) and [Add comments to a resource](/docs/guides/comments).
 
-export const page = pages
-  .resource({ name: "page", table: pagesTable, id: pagesTable.id })
-  .use(crud({ access: "public", fields: { id: { read: true } } }))
-  .use(comments({ maxLength: 500 }));
+## Brick checks the manifest twice
 
-page.comments; // the pageComment resource, typed
-```
+`definePlugin` itself throws when the manifest cannot work: no `resource`, `service` or `app` part, or an event name that is not a plain word.
 
-`definePlugin` returns a factory. Calling it (`comments({ maxLength: 500 })`) checks the Brick version and the options and returns an instance to install.
+The factory checks the rest when the app calls it, before anything is installed:
 
-## Where it is installed
+- `brick` is a semver range for `@brickkit/core`. Outside it, the factory throws `@acme/brick-notes supports Brick ^0.17.0; this app runs 0.18.0`.
+- `options` is decoded with `Schema.decodeUnknownSync`. Defaults come from `Schema.withDecodingDefault`. A plugin without `options` refuses any option.
 
-Scope comes from the install site:
+`use()` checks the host: that the plugin has a part for it, that each name in `requires` is installed on the same resource or service first, and that the plugin's tables and returned keys do not clash. [Use a plugin](/docs/plugins/use-a-plugin) lists these errors.
 
-| Install                          | Runs            | Gets                                                     |
-| -------------------------------- | --------------- | -------------------------------------------------------- |
-| `resource.use(plugin())`         | `resource` part | `resource`, `service`, `tables`, `hooks` of the resource |
-| `service.use(plugin())`          | `service` part  | `service`, `tables`, `hooks` of every resource           |
-| `brick({ plugins: [plugin()] })` | `app` part only | lifecycle, middleware, listeners                         |
+### The version range
 
-The `app` part also runs for a plugin installed on a service or resource, once per instance, when `brick()` creates the app. A plugin that has no part for a host refuses it: `@acme/brick-comments cannot be installed on a service; use resource.use()`.
-
-## The manifest
-
-| Field       | What Brick does with it                                                                                                                                                                   |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`      | The npm package name. Labels the plugin's routes, tables and events in OpenAPI and the dashboard.                                                                                         |
-| `brick`     | A semver range checked against the running `@brickkit/core`: `@acme/brick-comments supports Brick ^0.11.0; this app runs 0.12.1`.                                                         |
-| `requires`  | Plugin names that must already be installed on the same host: `@acme/brick-comments requires @brickkit/crud, installed on resource "page" before it`.                                     |
-| `options`   | A TypeBox schema. Defaults fill what the user leaves out; the values are checked at install, with errors that name the plugin and the option. The factory's parameter type comes from it. |
-| `secrets`   | Secrets from `defineSecret`, so `brick()` checks them at boot and the dashboard and `brick lint` list what the plugin needs.                                                              |
-| `deps`      | What the plugin needs from the app, by name, with a placeholder of each type. The user passes the values at install. See below.                                                           |
-| `tables`    | Tables the plugin owns. See below.                                                                                                                                                        |
-| `events`    | Events the plugin emits. They join the host's catalog as `<plugin>.<event>`.                                                                                                              |
-| `dashboard` | A dashboard extension module that the dashboard merges with the app's own, in `brick dev` and in production.                                                                              |
-
-## Dependencies
-
-A plugin declares what it needs from the app by name, each with a placeholder of its type, such as `{} as Mailer`. Only the names and types are used: a value written there, even a real one, is never read. The user passes the values when installing, in the factory's second argument next to `prefix`:
+The `brick` range takes `^0.17.0`, `~0.17.2`, `>=0.17 <0.19`, `0.17.x`, `*`, and `||` between alternatives. Brick ignores prerelease tags, so `0.17.0-beta.2` is in `^0.17.0`. A partial version stands for its whole minor or major: `>0.17` means `>=0.18.0`. `satisfiesRange` is the same check, exported for scripts and tests:
 
 ```ts
-import { definePlugin, t } from "@brickkit/core";
+import { satisfiesRange } from "@brickkit/core";
 
-type Mailer = { send(to: string): Promise<void> };
+satisfiesRange("0.17.4", "^0.17.0"); // true
+satisfiesRange("0.18.0", "^0.17.0"); // false
+satisfiesRange("0.18.1", "^0.17.0 || ^0.18.0"); // true
+```
 
-export const notify = definePlugin({
-  name: "@acme/brick-notify",
-  brick: "^0.11.0",
-  deps: { mailer: {} as Mailer },
-  service: ({ service, deps }) => {
-    deps.mailer; // typed, in the resource, service and app parts
-    service.action({
-      name: "notifySend",
-      input: t.Object({ to: t.String() }),
-      execute: async ({ input, ctx }) => {
-        await ctx.deps.mailer.send(input.to); // the plugin's deps
-        return { ok: true };
-      },
-    });
+### Required plugins
+
+`requires` lists other plugins by name. Each one must be installed on the same host before this one. For `brick({ plugins })`, each must come earlier in the array. Requiring `@brickkit/core/crud` does not work in 0.17, because `crud()` records no install. [Built-in plugins](/docs/plugins/built-in) explains the workaround.
+
+## Tables are built for the host's engine
+
+`tables` receives column builders, not Drizzle imports, so one plugin works on SQLite and Postgres. The builders are `table`, `text`, `integer`, `real`, `boolean`, `timestamp` and `json`, plus `engine`, which is `"sqlite"` or `"postgres"`. The JavaScript values are the same on both: `timestamp` is a `Date`, stored as epoch milliseconds on SQLite and as `timestamptz` on Postgres.
+
+Brick prefixes the table names with the host's name and adds the tables to the service's database, where `brick db` finds them. `pluginOwner(table)` returns the plugin that owns a table.
+
+## Events join the host's catalog
+
+Each key of `events` is a plain name with a `Schema` payload. On the `cms` service, the `added` event of `@acme/brick-notes` is named `cms.notes.added`. Brick takes the middle part from the package name, without its scope and a `brick-` prefix or `-plugin` suffix. The same plugin on two resources of one service shares the event.
+
+The setup context hands the plugin the event references as `events`. Pass one to `emitEvent`, or to a listener's `on`. The payload is checked against the schema on emit. Emitting needs the app to have events and the service database to have an outbox table, or the call fails. [Events and listeners](/docs/events-and-listeners) covers both. A payload cannot hold a `Sensitive` field yet. Carry an id and load the secret in the listener.
+
+## Routes mount under the host
+
+`routes.action` registers an action at a route, with the same config as `service.action` plus `method` and `path`. On a resource, the action is named `<resource>.<name>`, such as `page.addNote`, and its route mounts under the resource. Set `scope: "service"` or `scope: "app"` to mount it under the service or under the app prefix instead.
+
+`routes.endpoint` registers a raw HTTP handler. It receives `params`, `query`, `body`, `headers` and `request`, and its result is the response: a `Response` as it is, a string as text, and anything else as JSON. With `public: true` it skips the service's middleware, so the handler decides who may call. Webhook receivers use this.
+
+`ctx` in a plugin's actions is the host service's context, typed loosely because a plugin works on any service. `ctx.db` is the host database. Its errors are untyped, so end the action with `Effect.orDie`, as the example does, or map them to a [Brick error](/docs/errors).
+
+## Hooks subscribe to the host's CRUD writes
+
+`hooks` has one method per write: `beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeDelete`, `afterDelete` and `afterCommit`. Each hook returns an Effect or is a generator.
+
+| Hook                          | Receives                              |
+| ----------------------------- | ------------------------------------- |
+| `beforeCreate`                | `data`, `ctx`, `tx`, `resource`       |
+| `afterCreate`                 | `row`, `ctx`, `tx`, `resource`        |
+| `beforeUpdate`                | `id`, `data`, `ctx`, `tx`, `resource` |
+| `afterUpdate`                 | `id`, `row`, `ctx`, `tx`, `resource`  |
+| `beforeDelete`, `afterDelete` | `id`, `ctx`, `tx`, `resource`         |
+| `afterCommit`                 | `operation`, `id`, `row`, `ctx`       |
+
+`tx` is the write's open transaction. Write your own rows through it, and they commit or roll back with the host's write. A hook that fails rolls the write back. `afterCommit` runs after the commit, so put email and other outside effects there. [Built-in plugins](/docs/plugins/built-in) gives the order in which the hooks run.
+
+## The return value becomes the host's API
+
+The `resource` part returns an object, and `resource.use()` copies its keys onto the resource. That is why `page.notes` and `page.addNote` exist after the install. A key that the resource already has, such as `name` or `table`, fails the install.
+
+The `service` part returns whatever `service.use()` should hand back. It can return nothing.
+
+## The app part runs with the app
+
+`app` receives `on`, `middleware` and `listeners`:
+
+- `on("start", handler)` and `on("stop", handler)` run when the app starts and stops. Open connections in `start` and close them in `stop`.
+- `middleware(handler)` runs before every request is routed. Succeed with a `Response` or a value to answer the request, or with nothing to let it through.
+- `listeners(...)` adds event listeners to the app.
+
+```ts
+import { definePlugin, defineSecret } from "@brickkit/core";
+import { Effect } from "effect";
+
+export const heartbeat = definePlugin({
+  name: "@acme/brick-heartbeat",
+  brick: "^0.17.0",
+  secrets: { url: defineSecret("ACME_HEARTBEAT_URL") },
+  app: ({ on }) => {
+    on("start", ({ secrets }) =>
+      Effect.promise(() => fetch(secrets.url.require(), { method: "POST" })),
+    );
   },
 });
-
-orders.use(notify({}, { deps: { mailer: createMailer() } }));
 ```
 
-- **Required.** When a plugin declares deps, the install options and every dep in them are required: `notify()` does not compile. A JavaScript caller gets `@acme/brick-notify needs deps.mailer; pass it when installing: notify(options, { deps: { mailer } })`.
-- **Exact.** A key the plugin does not declare is a compile error, and at install `@acme/brick-notify does not declare deps.extra; it takes mailer`. A plugin without `deps` takes none.
-- **`ctx.deps` is the plugin's.** In every action, socket, endpoint and host hook the plugin adds, `ctx.deps` holds exactly the values passed at install, typed by its declaration. That includes actions on resources it creates and `crud()` it installs inside its setup. It never holds the host service's own deps; a plugin without deps sees `{}`. Create actions inside the setup: one action object registered by two installs with different deps is refused. A test that calls a plugin's action directly with `ctx: { deps }` replaces the plugin's deps of those names for that action only.
-- **Setup and listeners.** Every part receives the values as `deps`, and `on("start")` and `on("stop")` handlers as `context.deps`. `useDeps()` in the `run` of a listener the plugin adds returns them too, and so does `useDeps()` in the steps of a workflow listener it adds.
-- **App plugins.** `brick({ plugins: [notify({}, { deps: { mailer } })] })` takes them the same way.
+Starts run in install order and stops in reverse order. When a start fails, Brick stops the plugins that already started, and the app does not serve.
 
-## Owned tables
+## Secrets and services come from the app
 
-`tables` receives engine-aware builders: `table`, `text`, `integer`, `real`, `boolean`, `timestamp` (a `Date`) and `json`. Brick passes the SQLite or the Postgres ones to match the host database, so one plugin works on both.
+`secrets` takes refs from `defineSecret`. Brick lists their names in `info.secrets`, and the app checks them at boot. A plugin never reads `process.env` itself.
 
-- **Names.** Each table is prefixed with the host and the plugin: `table("comments")` on resource `page` becomes `page_comments`; a table with another name becomes `page_comments_<name>`. The installer can choose the prefix instead: `comments({}, { prefix: "blog_" })` gives `blog_comments`. A name the service already has is refused.
-- **Database.** The tables are added to the host service's database (`database.tables`), so they belong to that service.
-- **Schema sync.** `syncSchema(service)` and `syncSchema(database.tables, db)` create them with the app's own tables.
-- **Migrations.** [`brick db generate`](/docs/cli/db) loads the app, so the plugin tables are in its migrations with the app's own tables; `brick db push` creates them on a development database. No schema file is needed.
+A plugin that needs a client, such as a mailer or a queue, declares a `Context.Service` and yields it in its actions, hooks and handlers. The app provides it in its `layer`. The plugin does not build the client, so tests can provide a fake one.
 
-## Host hooks
+## A dashboard part ships with the plugin
 
-`hooks.beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeDelete`, `afterDelete` and `afterCommit` subscribe to the host's CRUD writes (resources with `crud()`). They run after the host's own `crud()` hooks, inside the write's transaction, and receive it as `tx`: write through `tx` and the rows commit or roll back with the write. A hook that throws rolls the whole write back. `afterCommit` runs after the commit. On a service, the hooks see the writes of every resource in it. Declare `requires: ["@brickkit/core/crud"]` so the user installs crud first.
+`dashboard` is the path of a `defineDashboard` module, relative to the file that calls `definePlugin`. The dashboard merges it with the app's own extension. [Build a dashboard extension](/docs/dashboard/build-an-extension) explains the module.
 
-## Lifecycle, middleware and listeners
+## The factory describes itself
 
-The `app` part receives `on`, `middleware` and `listeners`:
+`notes.info` holds the manifest's `name`, `description`, `brick`, `requires`, `options`, the secret names, and `capabilities`: the parts the plugin has, out of `tables`, `events`, `resource`, `service`, `app` and `dashboard`. A script or a test reads it without installing the plugin.
 
-- `on("start", fn)` runs when the app starts, in install order; `on("stop", fn)` when it stops, in reverse order. Both may be async. `brick dev`, `brick start`, `brick worker` and a built server start the app before serving; `app.listen()` starts it too, and `app.stop()` stops it. In a test, `await app.start()` and `await app.stop()`. A start that throws stops the plugins already started and fails the start: `app.serve()` rejects, and `app.listen()` logs the error and stops the server.
-- `middleware(fn)` runs before every request is routed. Return a `Response` to answer it; return nothing to let it through. Headers it sets in `set.headers` are on the response either way (the response's own win). To change the headers of every response, or to report failures, use [`onResponse` and `onError`](/docs/reference/configuration#response-headers-and-errors) on `brick()`.
-- `listeners(...)` adds event listeners to the app's `events`: `run` listeners and [workflow listeners](/docs/events-and-listeners#workflows). The app needs an `events.world` for a workflow listener, as for its own.
+## Lower-level plugins
 
-Setup stays synchronous. Open connections in `on("start")`, never while the plugin installs.
+`defineServicePlugin` and `defineResourcePlugin` make a plugin from one `setup` function that receives `service`, `resource` and `routes`. They have no manifest, tables, events or hooks. They do have `routes` controls, which let the app move a route or switch it off by name. Use them for a plugin that only adds routes, such as an MCP endpoint at `routes.endpoint({ scope: "app", path: "/mcp" })`. Use `definePlugin` for everything else.
 
-The handlers of `on`, the hooks, `middleware` and a route `handler` may return an [Effect](/docs/services-and-actions). It can need the services your app's `layer` provides.
+## Next
 
-## Events
-
-`events: { added: t.Object({ ... }) }` adds `comments.added` to the host service's catalog. In the parts, `events.added` is the event reference, recorded as `<service>.comments.added`. Emit it with `emitEvent(ctx, events.added, payload, { tx })`; listeners take it with `defineListener({ on: events.added })`. Emitting needs `brick({ events })` and an outbox, so a plugin that should work without them checks `service.recorder` first.
-
-## Dashboard extension
-
-`dashboard: "./dashboard.js"` points at a module whose default export is `defineDashboard({ ... })` (see [Dashboard extensions](/docs/dashboard/build-an-extension)). The path is relative to the file that calls `definePlugin`. `brick dev` builds each plugin's extension apart from the app's and merges them: the app's comes first and keeps its slots, a page whose id is taken is skipped, and a plugin's pages without a place go under a section named after the plugin. One that fails to build or load is reported and the others still show.
-
-The production dashboard does the same. `brick build` writes each extension into `<outdir>/dashboard`, and a plugin's extension that fails to build fails the build, naming the plugin. As with the app's own pages, only a plugin's pages and links marked `production: true` show in production. See [Production](/docs/dashboard/build-an-extension#production).
-
-## What users see
-
-Every route, table and event a plugin contributes is labelled with its name: `x-brick-plugin` in OpenAPI, the plugin beside each route, table and event on the dashboard's overview, and `app.definition.plugins` lists every installation.
-
-## Local plugins
-
-A plugin that is not published lives in `src/plugins/<name>/` with the same layout as a package. Lint it with the `plugin` preset of [`brick lint`](/docs/cli/lint). To publish one, see the [plugin directory](/docs/plugins/directory).
-
-## The older `defineServicePlugin` and `defineResourcePlugin`
-
-Both keep working. They have no manifest, tables, hooks or lifecycle: a `setup` that registers routes and returns an API.
-
-```ts title="src/plugins/greeting.ts"
-import { defineServicePlugin, t } from "@brickkit/core";
-
-export const greeting = (salutation = "Hello") =>
-  defineServicePlugin({
-    name: "example/greeting",
-    setup({ routes }) {
-      const hello = routes.action({
-        name: "hello",
-        method: "GET",
-        path: "/hello", // GET /api/<service>/hello
-        input: t.Object({ name: t.String({ minLength: 1 }) }),
-        output: t.String(),
-        execute: ({ input }) => `${salutation}, ${input.name}!`,
-      });
-      return { hello };
-    },
-  });
-
-export const api = greeterService.use(greeting("Welcome"));
-```
-
-`routes` is the same registrar `definePlugin` parts get. Route paths are relative to the route's `scope`: service routes default to `service` (`${prefix}/${service}`), resource routes to `resource` (`${prefix}/${service}/${resource}`), and `app` mounts under `${prefix}`. See [URL Scheme](/docs/routes-and-http#plugin-route-scopes). `routes.endpoint()` registers a raw HTTP endpoint outside the JSON action mesh.
+- [Plugin best practices](/docs/plugins/best-practices) lists the rules that keep a plugin safe to install.
+- [Keep a change history](/docs/guides/change-history) builds a plugin with a table and an update hook.
+- [Test an action](/docs/guides/test-an-action) shows how to call a plugin's actions in a test.

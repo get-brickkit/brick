@@ -1,5 +1,143 @@
 ---
-title: "Use a plugin"
-description: "Add a plugin to an app."
-draft: true
+title: Use a plugin
+description: How options, install order and the install checks work when you add a plugin to an app.
+snippets: checked
 ---
+
+You call the plugin's factory with options, then pass the instance to `use()` on a resource or a service. The resource gets what the plugin returns, so you reach its actions and tables from the resource.
+
+```ts
+import {
+  crud,
+  defineDatabase,
+  definePlugin,
+  defineService,
+} from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Schema } from "effect";
+
+const notes = definePlugin({
+  name: "@acme/brick-notes",
+  options: Schema.Struct({
+    maxLength: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(
+      Schema.withDecodingDefault(Effect.succeed(2000)),
+    ),
+  }),
+  tables: ({ table, text }) => ({
+    notes: table("notes", {
+      id: text("id").primaryKey(),
+      body: text("body").notNull(),
+    }),
+  }),
+  resource: ({ tables }) => ({ notes: tables.notes }),
+});
+const pages = sqliteTable("pages", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+});
+// ---cut---
+const database = defineDatabase({ sqlite: "app.db", tables: { pages } });
+const cms = defineService("cms", { database });
+
+const page = cms
+  .resource({ name: "page", table: pages })
+  .use(notes({ maxLength: 500 }));
+
+crud(cms, {
+  name: "page",
+  table: pages,
+  access: "public",
+  fields: {
+    id: { read: true },
+    title: { read: true, create: true, update: true },
+  },
+});
+
+page.notes; // the plugin's table, named page_notes
+```
+
+`crud()` finds the `page` resource by name and adds its routes to it. The plugin's hooks run on those CRUD writes whatever order you call `use()` and `crud()` in.
+
+## Options are checked when you call the factory
+
+The plugin declares its options as a `Schema`. The factory decodes what you pass, fills the defaults, and throws on a bad value. The error names the plugin and the option, so the app fails at startup and not on the first request:
+
+```txt
+@acme/brick-notes: option "maxLength" Expected a value greater than or equal to 1
+```
+
+The factory also checks the plugin's `brick` range against the running `@brickkit/core`. Outside the range it throws `@acme/brick-notes supports Brick ^0.17.0; this app runs 0.18.0`.
+
+A plugin reads its credentials as secrets, not as options. Set them in the environment. [Configuration and secrets](/docs/configuration-and-secrets) explains how the app checks them at boot.
+
+## Install checks the host
+
+`use()` runs the plugin's part for that host and refuses the install when something does not fit. A refused install leaves the host as it was: no tables, events or hooks stay behind.
+
+| Install fails when                                      | Error starts with                                    |
+| ------------------------------------------------------- | ---------------------------------------------------- |
+| The plugin has no part for this kind of host.           | `@acme/brick-notes cannot be installed on a service` |
+| A plugin in `requires` is not on the same host first.   | `@acme/x requires @acme/y, installed on resource`    |
+| The plugin owns tables and the service has no database. | `@acme/brick-notes owns tables, so service`          |
+| A plugin table has the name of a table the service has. | `@acme/brick-notes table "page_notes" clashes`       |
+| The plugin returns a key the resource already has.      | `Resource plugin contribution 'name' collides`       |
+
+`requires` names other plugins installed on the same resource or service. Install those first.
+
+## Plugin tables join your database
+
+A plugin's tables are named after the host: `notes` on the `page` resource becomes `page_notes`. A second table of the same plugin gets the plugin name too, such as `page_notes_tags`. To pick the prefix yourself, pass it as the second argument:
+
+```ts
+import { definePlugin } from "@brickkit/core";
+
+const notes = definePlugin({
+  name: "@acme/brick-notes",
+  tables: ({ table, text }) => ({
+    notes: table("notes", { id: text("id").primaryKey() }),
+  }),
+  resource: () => ({}),
+});
+// ---cut---
+notes({}, { prefix: "blog_" }); // blog_notes
+notes({}, { prefix: "" }); // notes
+```
+
+The tables join the service database's `tables`, so [`brick db`](/docs/cli/db) generates and applies their migrations with yours. Brick builds them for the database's engine: SQLite on SQLite, Postgres on Postgres.
+
+## Services the plugin needs come from your layer
+
+A plugin does not open its own clients. When it needs one, such as a mailer, it declares a `Context.Service`, and its actions and hooks `yield*` it. You provide that service in the app's `layer`, the same way you provide your own. When the layer does not provide it, the call that needs it fails. [Layers and dependencies](/docs/layers-and-dependencies) covers the app layer.
+
+## Install on the app for app-wide parts
+
+A plugin with only an `app` part, such as request middleware or a start handler, goes in `brick({ plugins })`. Brick runs the `app` parts in install order when the app starts and stops them in reverse order. If a start handler fails, Brick stops the plugins that started and `listen` serves nothing.
+
+```ts
+import { brick, definePlugin } from "@brickkit/core";
+import { Effect } from "effect";
+
+const poweredBy = definePlugin({
+  name: "@acme/brick-powered-by",
+  app: ({ middleware }) =>
+    middleware(({ set }) =>
+      Effect.sync(() => {
+        set.headers["x-powered-by"] = "brick";
+      }),
+    ),
+});
+// ---cut---
+export const app = brick({ services: [], plugins: [poweredBy()] });
+```
+
+Do not also list a plugin in `brick({ plugins })` when a resource or service already installs it. Its `app` part already runs from that install, and `brick()` throws to stop it running twice.
+
+## See what is installed
+
+`app.definition.plugins` lists each install with the plugin's `name`, its `brick` range, its `scope` (`app`, `service` or `resource`), and the service and resource it is on. The dashboard labels each action and event with the plugin that added it.
+
+## Next
+
+- [Built-in plugins](/docs/plugins/built-in) covers the CRUD routes that ship with Brick.
+- [Plugin directory](/docs/plugins/directory) lists the plugins you can install today.
+- [Build a plugin](/docs/plugins/build-plugin) explains what each part of a plugin does.
