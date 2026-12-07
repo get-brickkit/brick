@@ -98,7 +98,7 @@ Every route follows the owner tree, with URL segments in kebab-case of the decla
 - Resource action `importCsv`: `POST /api/orders/order/import-csv`. Record action `archive`: `POST /api/orders/order/:id/archive`.
 - Socket `live`: `GET /api/orders/live`, client `api.orders.live.connect()`.
 
-An explicit `path` on an action, resource action or socket is relative to its owner (`path: "/:id/summary"` on `orders` is `/api/orders/:id/summary`). Never repeat the prefix. Names that share a URL segment in one service, or a resource action named after a CRUD segment (`query`, `count`, `findOne`, `list`, ...), fail at startup.
+An explicit `path` on an action, resource action or socket is relative to its owner (`path: "/:id/summary"` on `orders` is `/api/orders/:id/summary`). Never repeat the prefix. Names that share a URL segment in one service, two actions with the same method and path (parameter names aside), or a resource action named after a CRUD segment (`query`, `count`, `findOne`, `list`, ...), fail at startup.
 
 For browsers, use `createBrickClient` from `@brickkit/core/client` with the generated contract: `brick gen client src/app.ts` (default `_brick/contract.ts`) or the Vite plugin `brickClient` from `@brickkit/cli/vite`. Both entry points are safe to bundle for the browser. Keep server modules out of browser imports.
 

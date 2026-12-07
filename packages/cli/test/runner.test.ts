@@ -1,8 +1,5 @@
 import { describe, it, expect, spyOn } from "bun:test";
-import { Effect } from "effect";
-import { brick, defineService } from "@brickkit/core";
 import { startDevServer } from "../src/runner";
-import { printBanner } from "../src/serve";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
@@ -60,29 +57,4 @@ describe("startDevServer", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
-});
-
-it("the banner lists the routes the server mounts, not shadowed ones", async () => {
-  const service = defineService("banner");
-  for (const name of ["first", "shadowed"])
-    service.action({
-      name,
-      method: "GET",
-      path: "/same",
-      execute: () => Effect.succeed(name),
-    });
-  const app = brick({ services: [service], requestLogging: false });
-  const lines: string[] = [];
-  const log = spyOn(console, "log").mockImplementation((line) => {
-    lines.push(String(line));
-  });
-  try {
-    printBanner(app, { label: "Test", port: 4000 });
-  } finally {
-    log.mockRestore();
-    await app.stop();
-  }
-  expect(lines.filter((line) => line.includes("/same"))).toEqual([
-    "     -> GET    /api/banner/same",
-  ]);
 });

@@ -157,20 +157,24 @@ it("marks a route as authorized when the middleware or a guard protects it, and 
   });
 });
 
-it("names routes in kebab-case and leaves out an action whose route another holds", () => {
+it("names routes in kebab-case", () => {
   const service = defineService("billing");
   service.action({ name: "importCSV", execute: () => Effect.void });
-  service.action({ name: "b", path: "/same", execute: () => Effect.void });
-  service.action({ name: "a", path: "/same", execute: () => Effect.void });
   const app = track(brick({ services: [service], requestLogging: false }));
   expect(
     app.definition.routes.map(
       (route) => `${route.method} ${route.path} ${route.action}`,
     ),
-  ).toEqual([
-    "POST /api/billing/import-csv importCSV",
-    "POST /api/billing/same a",
-  ]);
+  ).toEqual(["POST /api/billing/import-csv importCSV"]);
+});
+
+it("refuses two actions with the same method and path", () => {
+  const service = defineService("billing");
+  service.action({ name: "b", path: "/same/:id", execute: () => Effect.void });
+  service.action({ name: "a", path: "/same/:key", execute: () => Effect.void });
+  expect(() => brick({ services: [service] })).toThrow(
+    "Brick: 'billing.b' and 'billing.a' both claim 'POST /api/billing/same/:param'",
+  );
 });
 
 it("refuses duplicate service names and actions that share a URL segment", () => {

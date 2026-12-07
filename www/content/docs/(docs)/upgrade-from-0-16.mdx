@@ -977,6 +977,7 @@ These differences stay after the move. Check them against your app before you de
 
 - **Strictness is per action.** `strict: true` closes the root object, and `"deep"` closes every object. You cannot close one nested object alone.
 - **A JSON body accepts `null` for a `Schema.optional` field.** 0.16 answered 400.
+- **Two actions with the same method and path fail at startup.** Before, the second one was not served.
 - **An action with no `input` does not read its body**, so a malformed JSON body answers 200 there.
 - **`syncSchema` creates missing tables and never alters one.** Use migrations in production.
 - **A Postgres migration with several commands and no `--> statement-breakpoint`** runs through `migrateDatabase`, except `SELECT ... INTO`. That one fails with a message that names `CREATE TABLE ... AS`.
