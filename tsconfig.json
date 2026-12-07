@@ -11,13 +11,12 @@
     "sourceMap": true,
     "types": ["bun"],
     "paths": {
-      "@brickkit/crud": ["./packages/crud/src"],
       "@brickkit/core": ["./packages/core/src"],
+      "@brickkit/core/client": ["./packages/core/src/client/index.ts"],
       "@brickkit/core/tanstack-query": [
         "./packages/core/src/client/tanstack-query.ts"
       ],
-      "@brickkit/core/*": ["./packages/core/src/*"],
-      "@brickkit/effect": ["./packages/effect/src"],
+      "@brickkit/core/testing": ["./packages/core/src/testing.ts"],
       "@brickkit/cli": ["./packages/cli/src"]
     }
   }

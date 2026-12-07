@@ -2,10 +2,9 @@ import { describe, expect, it } from "bun:test";
 import { split, testFiles } from "./test-shard";
 
 describe("test-shard", () => {
-  it("finds the root test files, this one among them, and none of the worlds'", () => {
+  it("finds the root test files, this one among them, and none under node_modules", () => {
     const files = testFiles();
     expect(files).toContain("scripts/test-shard.test.ts");
-    expect(files.some((file) => file.includes("-world/"))).toBe(false);
     expect(files.some((file) => file.includes("node_modules"))).toBe(false);
   });
 

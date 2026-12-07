@@ -1,16 +1,17 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
   brick,
+  crud,
   defineDatabase,
   defineSchedule,
   defineService,
-  desc,
-  eq,
+  middleware,
+  NotFound,
   syncSchema,
-  t,
+  Unauthorized,
 } from "@brickkit/core";
-import { crud } from "@brickkit/crud";
-import { Effect, type Layer } from "effect";
+import { desc, eq } from "drizzle-orm";
+import { Context, Effect, Layer, Schema } from "effect";
 import { liveProbe, Probe } from "./probe";
 import { checks, monitors, schedules } from "./schema";
 
@@ -23,6 +24,12 @@ export interface MonitorAppOptions {
   adminToken?: string;
 }
 
+/** Whether the request carries the admin token. A demo gate: a real app verifies a session or a signed token. */
+class AdminClaim extends Context.Service<
+  AdminClaim,
+  { readonly claimsAdmin: boolean }
+>()("uptime/AdminClaim") {}
+
 const publicUrl = (value: string) =>
   Effect.sync(() => {
     if (!URL.canParse(value)) return "";
@@ -31,55 +38,64 @@ const publicUrl = (value: string) =>
     return url.toString();
   });
 
+const Check = Schema.Struct({
+  ok: Schema.Boolean,
+  status: Schema.NullOr(Schema.Number),
+  latencyMs: Schema.NullOr(Schema.Number),
+  error: Schema.NullOr(Schema.String),
+});
+
 export function createMonitorApp(options: MonitorAppOptions) {
   const database = defineDatabase({
-    path: options.path,
+    sqlite: options.path,
     tables: { monitors, checks, schedules },
   });
-  const db = database.getDb();
-  syncSchema(database.tables, db);
+  const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+    Layer.provide(database.layer),
+  );
 
-  // A demo gate: a real app would verify a session or a signed token.
   const adminToken = options.adminToken ?? process.env.ADMIN_TOKEN;
   const digest = (value: string) => createHash("sha256").update(value).digest();
-  const service = defineService(options.serviceName ?? "uptime", {
-    database,
-    context: (ctx) =>
+  const Admin = middleware({
+    provides: AdminClaim,
+    resolve: ({ request }) =>
       Effect.sync(() => ({
         claimsAdmin:
           !!adminToken &&
           timingSafeEqual(
-            digest(ctx.request?.headers.get("x-admin-token") ?? ""),
+            digest(request.headers.get("x-admin-token") ?? ""),
             digest(adminToken),
           ),
       })),
   });
 
-  service.resource({ name: "monitor", table: monitors, id: monitors.id }).use(
-    crud({
-      access: "public",
-      operations: { update: false, delete: false },
-      fields: {
-        id: { read: true },
-        name: { read: true, create: true },
-        url: {
-          read: true,
-          create: true,
-          schema: t.String(),
-          scrub: ({ value }) => publicUrl(String(value)),
-        },
-      },
-    }),
-  );
+  const service = defineService(options.serviceName ?? "uptime", {
+    database,
+    middleware: [Admin],
+  });
 
-  const load = (id: string) =>
-    Effect.promise(() =>
-      db.select().from(monitors).where(eq(monitors.id, id)).limit(1),
-    ).pipe(Effect.map((rows) => rows[0]));
+  crud(service, {
+    name: "monitor",
+    table: monitors,
+    id: monitors.id,
+    access: "public",
+    operations: { update: false, delete: false },
+    fields: {
+      id: { read: true },
+      name: { read: true, create: true },
+      url: {
+        read: true,
+        create: true,
+        schema: Schema.String,
+        scrub: ({ value }) => publicUrl(String(value)),
+      },
+    },
+  });
 
   const probe = (monitor: typeof monitors.$inferSelect) =>
     Effect.gen(function* () {
       const { get } = yield* Probe;
+      const db = yield* database.Database;
       const outcome = yield* get(monitor.url).pipe(
         Effect.map((answer) => ({
           ok: answer.status < 400,
@@ -96,76 +112,73 @@ export function createMonitorApp(options: MonitorAppOptions) {
           }),
         ),
       );
-      yield* Effect.promise(() =>
-        db.insert(checks).values({
-          monitorId: monitor.id,
-          checkedAt: Date.now(),
-          ...outcome,
-        }),
-      );
+      yield* db.insert(checks).values({
+        monitorId: monitor.id,
+        checkedAt: Date.now(),
+        ...outcome,
+      });
       return outcome;
     });
 
   service.action({
     name: "check",
-    input: t.Object({ id: t.String() }),
-    output: t.Object({
-      ok: t.Boolean(),
-      status: t.Union([t.Number(), t.Null()]),
-      latencyMs: t.Union([t.Number(), t.Null()]),
-      error: t.Union([t.String(), t.Null()]),
-    }),
-    execute: ({ input, error }) =>
-      Effect.gen(function* () {
-        const monitor = yield* load(input.id);
-        if (!monitor) return error.NOT_FOUND("No such monitor");
-        return yield* probe(monitor);
-      }),
+    input: Schema.Struct({ id: Schema.String }),
+    output: Check,
+    execute: function* ({ input, ctx }) {
+      const [monitor] = yield* ctx.db
+        .select()
+        .from(monitors)
+        .where(eq(monitors.id, input.id))
+        .limit(1);
+      if (!monitor) return yield* new NotFound({ message: "No such monitor" });
+      return yield* probe(monitor);
+    },
   });
 
   service.action({
     name: "status",
     method: "GET",
-    input: t.Object({ id: t.String() }),
-    execute: ({ input, error }) =>
-      Effect.gen(function* () {
-        const [last] = yield* Effect.promise(() =>
-          db
-            .select()
-            .from(checks)
-            .where(eq(checks.monitorId, input.id))
-            .orderBy(desc(checks.checkedAt))
-            .limit(1),
-        );
-        if (!last) return error.NOT_FOUND("Not checked yet");
-        return last;
-      }),
+    input: Schema.Struct({ id: Schema.String }),
+    execute: function* ({ input, ctx }) {
+      const [last] = yield* ctx.db
+        .select()
+        .from(checks)
+        .where(eq(checks.monitorId, input.id))
+        .orderBy(desc(checks.checkedAt))
+        .limit(1);
+      if (!last) return yield* new NotFound({ message: "Not checked yet" });
+      return last;
+    },
   });
 
   service.action({
     name: "clearChecks",
-    authorize: ({ ctx }) =>
-      Effect.succeed((ctx as { claimsAdmin?: boolean }).claimsAdmin === true),
-    execute: () =>
-      Effect.promise(() => db.delete(checks)).pipe(
-        Effect.as({ cleared: true }),
-      ),
+    guard: function* () {
+      if (!(yield* AdminClaim).claimsAdmin)
+        return yield* new Unauthorized({ message: "Admin token required" });
+    },
+    execute: function* ({ ctx }) {
+      yield* ctx.db.delete(checks);
+      return { cleared: true };
+    },
   });
 
   const app = brick({
     services: [service],
-    layer: options.probe ?? liveProbe,
+    layer: Layer.merge(options.probe ?? liveProbe, migrated),
     events: {
       schedules: [
         defineSchedule({
           name: "check-all",
           every: "1m",
-          run: () =>
-            Effect.promise(() => db.select().from(monitors)).pipe(
-              Effect.flatMap((all) =>
-                Effect.forEach(all, probe, { concurrency: 4, discard: true }),
-              ),
-            ),
+          run: function* () {
+            const db = yield* database.Database;
+            const all = yield* db.select().from(monitors);
+            yield* Effect.forEach(all, probe, {
+              concurrency: 4,
+              discard: true,
+            });
+          },
         }),
       ],
       ...(options.dispatch ? { dispatch: options.dispatch } : {}),
