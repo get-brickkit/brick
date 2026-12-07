@@ -33,13 +33,13 @@ export const product = crud(catalog, {
 
 ## The routes belong to the plugin, the actions to the service
 
-`crud()` adds one action per operation, named `<resource>.<operation>`: `product.list`, `product.get`, `product.create`, `product.update`, `product.delete`, `product.findOne`, `product.count` and `product.exists`. The bulk operations `bulkCreate`, `bulkUpdate` and `bulkDelete` are off until `operations` turns them on.
+`crud()` adds one action per operation, named `<resource>.<operation>`: `product.list`, `product.get`, `product.create`, `product.update`, `product.delete`, `product.findOne`, `product.count`, and `product.exists`. The bulk operations `bulkCreate`, `bulkUpdate` and `bulkDelete` are off until `operations` turns them on.
 
 The `routes` option changes only the HTTP side. In the example above, `delete: false` removes `DELETE /api/catalog/product/:id`, and `list` moves from `POST /query` to `POST /search`. The `product.delete` action still exists, and your code calls it in-process with `product.delete.run(...)`. `routes: false` removes every route and keeps every action. A route can also move with `scope: "service"` or `scope: "app"`, which mounts it under the service or under the app prefix.
 
 ## Other plugins hook into CRUD writes
 
-The `hooks` that `definePlugin` gives a plugin subscribe to CRUD writes. On a resource, a plugin sees that resource's writes. On a service, it sees the writes of every resource in the service. This is how a plugin adds behavior to `crud()` without wrapping it:
+The `hooks` that `definePlugin` gives a plugin run on CRUD writes. On a resource, a plugin sees that resource's writes. On a service, it sees the writes of every resource in the service. This is how a plugin adds behavior to `crud()` without wrapping it:
 
 ```ts
 import { definePlugin } from "@brickkit/core";
@@ -71,10 +71,10 @@ The audit log is not a plugin. When the service database has an `auditTable()`, 
 
 ## Requiring CRUD from a plugin does not work yet
 
-`crud()` registers its routes but does not record a plugin install. A plugin with `requires: ["@brickkit/core/crud"]` is therefore refused on every resource, even after `crud()` ran. Leave CRUD out of `requires`. A plugin that needs CRUD writes subscribes to them with `hooks`, and those hooks do nothing on a resource without `crud()`.
+`crud()` registers its routes but does not record a plugin install. A plugin with `requires: ["@brickkit/core/crud"]` is therefore refused on every resource, even after `crud()` ran. Leave CRUD out of `requires`. A plugin that needs CRUD writes runs on them with `hooks`, and those hooks do nothing on a resource without `crud()`.
 
 ## Next
 
-- [Resources and CRUD](/docs/resources-and-crud) covers the CRUD fields, access rules and filters.
+- [Resources and CRUD](/docs/resources-and-crud) covers the CRUD fields, access rules, and filters.
 - [Build a plugin](/docs/plugins/build-plugin) explains the `hooks` a plugin receives.
 - [Add comments to a resource](/docs/guides/comments) builds a plugin that adds routes next to CRUD.

@@ -49,7 +49,7 @@ The package name and the manifest's `name` are the same string. Before you publi
 
 ## The factory carries its manifest
 
-A directory, a script or a test reads `info` from the factory without installing the plugin:
+A directory, a script, or a test reads `info` from the factory without installing the plugin:
 
 ```ts
 import { definePlugin } from "@brickkit/core";
@@ -73,7 +73,7 @@ notes.info;
 // }
 ```
 
-`capabilities` lists the parts the manifest has, out of `tables`, `events`, `resource`, `service`, `app` and `dashboard`. It tells a reader where the plugin installs and what it adds before they install it.
+`capabilities` lists the parts the manifest has, out of `tables`, `events`, `resource`, `service`, `app`, and `dashboard`. It tells a reader where the plugin installs and what it adds before they install it.
 
 ## Next
 

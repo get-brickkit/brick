@@ -34,7 +34,7 @@ Do not read options from `process.env`. Declare credentials in `secrets` with `d
 
 ## Keep setup synchronous, and connect in `on("start")`
 
-The `tables`, `resource`, `service` and `app` parts run while the app is defined. They must not return a Promise, open a connection or run a query. A connection belongs in `on("start")`, and its close in `on("stop")`. The lint rule reports a `connect`, `createClient` or `new ...Client` call anywhere else in a plugin.
+The `tables`, `resource`, `service`, and `app` parts run while the app is defined. They must not return a Promise, open a connection or run a query. A connection belongs in `on("start")`, and its close in `on("stop")`. The lint rule reports a `connect`, `createClient` or `new ...Client` call anywhere else in a plugin.
 
 ## Declare your tables in `tables`
 
@@ -44,9 +44,9 @@ Use the builders that `tables` receives, so the plugin works on SQLite and Postg
 
 In a hook, write with `tx`, so your rows commit or roll back with the host's write. In an action, use `ctx.db`, the host service's database. Put email, webhooks and other outside effects in `afterCommit` or in a listener. A hook that fails before the commit undoes the write, and an email cannot be undone.
 
-## Subscribe with `hooks`, and ask the app for no wiring
+## React with `hooks`, and ask the app for no wiring
 
-A plugin that reacts to CRUD writes subscribes with `hooks` itself. The app installs it with one `use()` call and changes nothing else. Do not ask the app to call your functions from its own `crud()` hooks.
+A plugin that reacts to CRUD writes registers its own `hooks`. The app installs it with one `use()` call and changes nothing else. Do not ask the app to call your functions from its own `crud()` hooks.
 
 ## Decide access on every route
 
@@ -58,7 +58,7 @@ Give every action a `description`, an `input` and an `output` schema, and an acc
 
 ## Fail with Brick errors
 
-End an action with an error from `@brickkit/core`, such as `BadRequest`, `NotFound` or `Conflict`, and list it in the action's `errors`. The client then gets the standard error JSON with `code` and `status`. Turn the untyped errors of `ctx.db` into a defect with `Effect.orDie`, or map them to one of these. [Errors](/docs/errors) explains the error JSON.
+End an action with an error from `@brickkit/core`, such as `BadRequest`, `NotFound`, or `Conflict`, and list it in the action's `errors`. The client then gets the standard error JSON with `code` and `status`. Turn the untyped errors of `ctx.db` into a defect with `Effect.orDie`, or map them to one of these. [Errors](/docs/errors) explains the error JSON.
 
 ## Next
 

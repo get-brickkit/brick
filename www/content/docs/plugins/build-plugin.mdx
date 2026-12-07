@@ -96,7 +96,7 @@ satisfiesRange("0.18.1", "^0.17.0 || ^0.18.0"); // true
 
 ## Tables are built for the host's engine
 
-`tables` receives column builders, not Drizzle imports, so one plugin works on SQLite and Postgres. The builders are `table`, `text`, `integer`, `real`, `boolean`, `timestamp` and `json`, plus `engine`, which is `"sqlite"` or `"postgres"`. The JavaScript values are the same on both: `timestamp` is a `Date`, stored as epoch milliseconds on SQLite and as `timestamptz` on Postgres.
+`tables` receives column builders, not Drizzle imports, so one plugin works on SQLite and Postgres. The builders are `table`, `text`, `integer`, `real`, `boolean`, `timestamp`, and `json`, plus `engine`, which is `"sqlite"` or `"postgres"`. The JavaScript values are the same on both: `timestamp` is a `Date`, stored as epoch milliseconds on SQLite and as `timestamptz` on Postgres.
 
 Brick prefixes the table names with the host's name and adds the tables to the service's database, where `brick db` finds them. `pluginOwner(table)` returns the plugin that owns a table.
 
@@ -104,19 +104,19 @@ Brick prefixes the table names with the host's name and adds the tables to the s
 
 Each key of `events` is a plain name with a `Schema` payload. On the `cms` service, the `added` event of `@acme/brick-notes` is named `cms.notes.added`. Brick takes the middle part from the package name, without its scope and a `brick-` prefix or `-plugin` suffix. The same plugin on two resources of one service shares the event.
 
-The setup context hands the plugin the event references as `events`. Pass one to `emitEvent`, or to a listener's `on`. The payload is checked against the schema on emit. Emitting needs the app to have events and the service database to have an outbox table, or the call fails. [Events and listeners](/docs/events-and-listeners) covers both. A payload cannot hold a `Sensitive` field yet. Carry an id and load the secret in the listener.
+The setup context hands the plugin the event references as `events`. Pass one to `emitEvent`, or to a listener's `on`. The payload is checked against the schema on emit. Emitting needs the app to have events and the service database to have an outbox table, or the call fails. [Events and listeners](/docs/events-and-listeners) covers both. A payload cannot hold a `Sensitive` field yet. Carry an ID and load the secret in the listener.
 
 ## Routes mount under the host
 
 `routes.action` registers an action at a route, with the same config as `service.action` plus `method` and `path`. On a resource, the action is named `<resource>.<name>`, such as `page.addNote`, and its route mounts under the resource. Set `scope: "service"` or `scope: "app"` to mount it under the service or under the app prefix instead.
 
-`routes.endpoint` registers a raw HTTP handler. It receives `params`, `query`, `body`, `headers` and `request`, and its result is the response: a `Response` as it is, a string as text, and anything else as JSON. With `public: true` it skips the service's middleware, so the handler decides who may call. Webhook receivers use this.
+`routes.endpoint` registers an endpoint, a raw HTTP route. It receives `params`, `query`, `body`, `headers`, and `request`, and its result is the response: a `Response` as it is, a string as text, and anything else as JSON. With `public: true` it skips the service's middleware, so the endpoint decides who may call. Webhook receivers use this.
 
 `ctx` in a plugin's actions is the host service's context, typed loosely because a plugin works on any service. `ctx.db` is the host database. Its errors are untyped, so end the action with `Effect.orDie`, as the example does, or map them to a [Brick error](/docs/errors).
 
-## Hooks subscribe to the host's CRUD writes
+## Hooks run on the host's CRUD writes
 
-`hooks` has one method per write: `beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeDelete`, `afterDelete` and `afterCommit`. Each hook returns an Effect or is a generator.
+`hooks` has one method per write: `beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeDelete`, `afterDelete`, and `afterCommit`. Each hook returns an Effect or is a generator.
 
 | Hook                          | Receives                              |
 | ----------------------------- | ------------------------------------- |
@@ -165,7 +165,7 @@ Starts run in install order and stops in reverse order. When a start fails, Bric
 
 `secrets` takes refs from `defineSecret`. Brick lists their names in `info.secrets`, and the app checks them at boot. A plugin never reads `process.env` itself.
 
-A plugin that needs a client, such as a mailer or a queue, declares a `Context.Service` and yields it in its actions, hooks and handlers. The app provides it in its `layer`. The plugin does not build the client, so tests can provide a fake one.
+A plugin that needs a client, such as a mailer or a queue, declares a `Context.Service` and yields it in its actions, hooks, and handlers. The app provides it in its `layer`. The plugin does not build the client, so tests can provide a fake one.
 
 ## A dashboard part ships with the plugin
 
@@ -173,11 +173,11 @@ A plugin that needs a client, such as a mailer or a queue, declares a `Context.S
 
 ## The factory describes itself
 
-`notes.info` holds the manifest's `name`, `description`, `brick`, `requires`, `options`, the secret names, and `capabilities`: the parts the plugin has, out of `tables`, `events`, `resource`, `service`, `app` and `dashboard`. A script or a test reads it without installing the plugin.
+`notes.info` holds the manifest's `name`, `description`, `brick`, `requires`, `options`, the secret names, and `capabilities`: the parts the plugin has, out of `tables`, `events`, `resource`, `service`, `app`, and `dashboard`. A script or a test reads it without installing the plugin.
 
-## Lower-level plugins
+## Two lower-level helpers add only routes
 
-`defineServicePlugin` and `defineResourcePlugin` make a plugin from one `setup` function that receives `service`, `resource` and `routes`. They have no manifest, tables, events or hooks. They do have `routes` controls, which let the app move a route or switch it off by name. Use them for a plugin that only adds routes, such as an MCP endpoint at `routes.endpoint({ scope: "app", path: "/mcp" })`. Use `definePlugin` for everything else.
+`defineServicePlugin` and `defineResourcePlugin` make a plugin from one `setup` function that receives `service`, `resource` and `routes`. They have no manifest, tables, events, or hooks. They do have `routes` controls, which let the app move a route or switch it off by name. Use them for a plugin that only adds routes, such as an MCP endpoint at `routes.endpoint({ scope: "app", path: "/mcp" })`. Use `definePlugin` for everything else.
 
 ## Next
 

@@ -72,7 +72,7 @@ A plugin reads its credentials as secrets, not as options. Set them in the envir
 
 ## Install checks the host
 
-`use()` runs the plugin's part for that host and refuses the install when something does not fit. A refused install leaves the host as it was: no tables, events or hooks stay behind.
+`use()` runs the plugin's part for that host and refuses the install when something does not fit. A refused install leaves the host as it was: no tables, events, or hooks stay behind.
 
 | Install fails when                                      | Error starts with                                    |
 | ------------------------------------------------------- | ---------------------------------------------------- |
@@ -109,7 +109,7 @@ The tables join the service database's `tables`, so [`brick db`](/docs/cli/db) g
 
 A plugin does not open its own clients. When it needs one, such as a mailer, it declares a `Context.Service`, and its actions and hooks `yield*` it. You provide that service in the app's `layer`, the same way you provide your own. When the layer does not provide it, the call that needs it fails. [Layers and dependencies](/docs/layers-and-dependencies) covers the app layer.
 
-## Install on the app for app-wide parts
+## App-wide parts install on the app
 
 A plugin with only an `app` part, such as request middleware or a start handler, goes in `brick({ plugins })`. Brick runs the `app` parts in install order when the app starts and stops them in reverse order. If a start handler fails, Brick stops the plugins that started and `listen` serves nothing.
 
@@ -132,9 +132,9 @@ export const app = brick({ services: [], plugins: [poweredBy()] });
 
 Do not also list a plugin in `brick({ plugins })` when a resource or service already installs it. Its `app` part already runs from that install, and `brick()` throws to stop it running twice.
 
-## See what is installed
+## `app.definition.plugins` lists what is installed
 
-`app.definition.plugins` lists each install with the plugin's `name`, its `brick` range, its `scope` (`app`, `service` or `resource`), and the service and resource it is on. The dashboard labels each action and event with the plugin that added it.
+`app.definition.plugins` lists each install with the plugin's `name`, its `brick` range, its `scope` (`app`, `service`, or `resource`), and the service and resource it is on. The dashboard labels each action and event with the plugin that added it.
 
 ## Next
 

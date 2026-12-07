@@ -56,11 +56,11 @@ Each field of the `definePlugin` manifest adds one kind of thing to the host. Br
 | `app`          | Start and stop handlers, middleware and event listeners for the whole app.      |
 | `dashboard`    | A dashboard extension module.                                                   |
 
-Every callback is an Effect or a generator, like the rest of Brick. The setup parts themselves are synchronous: they run while the app is defined, before it serves a request.
+Every callback is an Effect or a generator, like the rest of Brick. The setup parts themselves are synchronous. They run while the app is defined, before it serves a request.
 
 ## A plugin is code you could write in the app
 
-A plugin uses the same actions, tables and hooks that an app uses. It earns its place when the same feature goes on several resources or several apps. For a feature that one resource needs, write the action on the service and skip the plugin.
+A plugin uses the same actions, tables, and hooks that an app uses. It is worth writing when the same feature goes on several resources or several apps. For a feature that one resource needs, write the action on the service and skip the plugin.
 
 The CRUD routes that `crud()` adds are a plugin in this sense: they belong to `@brickkit/core/crud`, and OpenAPI and the dashboard show that name. [Built-in plugins](/docs/plugins/built-in) covers what ships in `@brickkit/core`.
 
