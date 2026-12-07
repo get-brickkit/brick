@@ -5,6 +5,7 @@ import { todosService } from "../todos.service";
 
 export const getSummary = todosService.action({
   name: "getSummary",
+  public: true,
   method: "GET",
   description: "How many todos are open and how many are done.",
   input: Schema.Struct({}),
