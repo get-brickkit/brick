@@ -49,19 +49,20 @@ A service is the boundary of its tables. Other services call its actions or list
 
 The declaration says everything a caller can rely on, so Brick builds the route, the OpenAPI entry and the client types from it:
 
-| Option                | What it does                                                                             |
-| --------------------- | ---------------------------------------------------------------------------------------- |
-| `name`                | The action's name. The route uses its kebab case: `getBook` is `/get-book`.              |
-| `method`              | `POST` unless set. `GET` and `DELETE` read the input from the query string.              |
-| `path`                | A route relative to the service, such as `/books/:id`.                                   |
-| `input`               | The schema the call's input is decoded with. A call that fails it answers `400`.         |
-| `output`              | The schema the result is checked and encoded with. A result that fails it answers `500`. |
-| `errors`              | The error classes `execute` may fail with, besides the standard ones.                    |
-| `guard`               | Runs before `execute`, and refuses the call by failing.                                  |
-| `public`              | Skips the service's middleware, so anyone may call the action.                           |
-| `rateLimit`           | At most `max` calls per `windowMs`, per IP, per caller, or per a key you compute.        |
-| `strict`              | Rejects input keys the schema does not declare (the default). `false` drops them.        |
-| `description`, `tags` | Text for the OpenAPI document.                                                           |
+| Option                | What it does                                                                                 |
+| --------------------- | -------------------------------------------------------------------------------------------- |
+| `name`                | The action's name. The route uses its kebab case: `getBook` is `/get-book`.                  |
+| `method`              | `POST` unless set. `GET` and `DELETE` read the input from the query string.                  |
+| `path`                | A route relative to the service, such as `/books/:id`.                                       |
+| `input`               | The schema the call's input is decoded with. A call that fails it answers `400`.             |
+| `output`              | The schema the result is checked and encoded with. A result that fails it answers `500`.     |
+| `errors`              | The error classes `execute` may fail with, besides the standard ones.                        |
+| `guard`               | Runs before `execute`, and refuses the call by failing.                                      |
+| `public`              | Skips the service's middleware, so anyone may call the action.                               |
+| `rateLimit`           | At most `max` calls per `windowMs`, per IP, per caller, or per a key you compute.            |
+| `strict`              | Rejects input keys the schema does not declare (the default). `false` drops them.            |
+| `status`              | The status of a successful call: `200` unless set, such as `201` for an action that creates. |
+| `description`, `tags` | Text for the OpenAPI document.                                                               |
 
 [Input and output](/docs/input-and-output), [Errors](/docs/errors), [Guards](/docs/guards), and [Rate limits](/docs/rate-limits) cover these in depth.
 

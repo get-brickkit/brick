@@ -133,7 +133,7 @@ export function generateOpenApiSpec({
     const method = route.method.toLowerCase();
     const pathParams = pathParamNames(route.path);
     const responses: Json = {
-      "200": {
+      [String(action.config.status ?? 200)]: {
         description: "Successful response",
         ...(output && {
           content: { "application/json": { schema: toJson(output) } },

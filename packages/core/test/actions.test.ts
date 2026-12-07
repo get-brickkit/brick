@@ -1,9 +1,11 @@
 import { expect, it, spyOn } from "bun:test";
 import { Context, Effect, Schema } from "effect";
 import {
+  Forbidden,
   ValidationError,
   brick,
   defineService,
+  generateOpenApiSpec,
   middleware,
   toWireError,
 } from "../src";
@@ -126,4 +128,55 @@ it("strict rejects extra input keys, but the output check drops extra keys inste
   expect(await response.json()).toEqual({ a: "x" });
   const extra = await postJson(app, "/api/strictout/go", { a: "x", b: 1 });
   expect(extra.status).toBe(400);
+});
+
+it("answers with the action's `status` on success, and documents it in OpenAPI", async () => {
+  const service = defineService("statuses");
+  service.action({
+    name: "create",
+    status: 201,
+    output: Schema.Struct({ id: Schema.String }),
+    execute: () => Effect.succeed({ id: "a" }),
+  });
+  service.action({
+    name: "plain",
+    execute: () => Effect.succeed({ id: "a" }),
+  });
+  service.action({
+    name: "accepted",
+    status: 202,
+    execute: () => Effect.void,
+  });
+  service.action({
+    name: "gone",
+    status: 201,
+    execute: () => Effect.fail(new Forbidden({ message: "no" })),
+  });
+  const app = track(brick({ services: [service], requestLogging: false }));
+
+  const created = await postJson(app, "/api/statuses/create");
+  expect(created.status).toBe(201);
+  expect(await created.json()).toEqual({ id: "a" });
+  expect((await postJson(app, "/api/statuses/plain")).status).toBe(200);
+  expect((await postJson(app, "/api/statuses/accepted")).status).toBe(202);
+  // A failure keeps its own status.
+  expect((await postJson(app, "/api/statuses/gone")).status).toBe(403);
+
+  const paths = generateOpenApiSpec({ services: [service] }).paths;
+  const responses = (name: string) =>
+    Object.keys(paths[`/api/statuses/${name}`].post.responses);
+  expect(responses("create")).toContain("201");
+  expect(responses("create")).not.toContain("200");
+  expect(responses("plain")).toContain("200");
+  expect(
+    paths["/api/statuses/create"].post.responses["201"].content,
+  ).toBeDefined();
+});
+
+it("rejects a `status` that is not a success status", () => {
+  const service = defineService("badstatus");
+  for (const status of [200.5, 301, 404, 100])
+    expect(() =>
+      service.action({ name: "x", status, execute: () => Effect.void }),
+    ).toThrow(/status/);
 });

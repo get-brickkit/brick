@@ -144,6 +144,8 @@ export interface ResourceActionConfig<
   readonly errors?: TErrors;
   /** Rejects an extra key at the root of the input (the default); `false` drops it, `"deep"` rejects at every depth. */
   readonly strict?: boolean | "deep";
+  /** The status of a successful call: 200 unless set. A 2xx. */
+  readonly status?: number;
   readonly dashboard?: boolean;
   /**
    * `true` makes it a record action at `/:id/<name>`: `id` joins the input,
