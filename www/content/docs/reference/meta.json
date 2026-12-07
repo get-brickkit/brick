@@ -1,14 +1,16 @@
 {
   "title": "Reference",
-  "description": "Cheatsheet, errors, configuration and the API",
+  "description": "Cheatsheet, errors, wire format, configuration, CLI and the API",
   "icon": "BookOpen",
   "root": true,
   "pages": [
     "index",
     "cheatsheet",
     "errors",
-    "context-api",
+    "wire-format",
     "configuration",
+    "cli",
+    "glossary",
     "api"
   ]
 }

@@ -1,0 +1,198 @@
+---
+title: Wire format
+description: The HTTP requests and responses, headers, socket frames, close codes, and built-in routes a Brick app serves.
+snippets: checked
+---
+
+This page lists what a Brick app sends and accepts over HTTP and WebSocket. Apps and typed clients written for 0.16 work against 0.17, because this format has not changed.
+
+```sh
+curl -i -X POST localhost:4000/api/orders/ship \
+	-H 'content-type: application/json' \
+	-d '{"id":"ord_1"}'
+```
+
+```text
+HTTP/1.1 200 OK
+content-type: application/json;charset=utf-8
+x-trace-id: tr_6a1f0c2e-8d3b-4e55-9b0a-3f6f2d1c7a90
+x-request-id: req_0b6c1e1a-6f1d-4f7e-9a59-5f0c2f1f3c2e
+
+{"status":"shipped"}
+```
+
+## Action routes
+
+Each action is served at one method and path. Path segments are the declared names in kebab-case.
+
+| Owner                                           | Default route                        |
+| ----------------------------------------------- | ------------------------------------ |
+| Service action `getSummary` on service `orders` | `POST /api/orders/get-summary`       |
+| Action with `path: "/:id/summary"`              | `POST /api/orders/:id/summary`       |
+| Action with `path: "/"`                         | `POST /api/orders`                   |
+| Resource action `importCsv` on resource `order` | `POST /api/orders/order/import-csv`  |
+| Record action `archive` on resource `order`     | `POST /api/orders/order/:id/archive` |
+| Socket `live` on service `orders`               | `GET /api/orders/live` (upgrade)     |
+
+The method is the action's `method`, `POST` by default. The prefix is the `prefix` option of `brick()`, `/api` by default. CRUD routes are listed on [resources and CRUD](/docs/resources-and-crud).
+
+## Request input
+
+Brick reads an action's input from one source, then sets the path parameters on top of it.
+
+| Method or `Content-Type`                             | Input                                                                                                                             |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`, `DELETE`                                      | The query string, as an object of strings.                                                                                        |
+| `application/json`, or any type that contains `json` | The parsed body. An empty body is no input. Invalid JSON answers 400 `VALIDATION_FAILED` with the issue `Body is not valid JSON`. |
+| `multipart/form-data`                                | The form fields. A field sent twice is a list. Files are `File` values.                                                           |
+| `application/x-www-form-urlencoded`                  | The form fields. A field sent twice is a list.                                                                                    |
+| `text/*`                                             | The body text.                                                                                                                    |
+| Any other type, or none                              | No input.                                                                                                                         |
+
+An action whose input schema is an object gets `{}` when the request has no body. Path parameters are strings. Unknown keys answer 400 with the issue `Unexpected property`, unless the action sets `strict: false`.
+
+A body over the route's limit answers 413 `PAYLOAD_TOO_LARGE`. The [error catalog](/docs/reference/errors) lists every error.
+
+## Success responses
+
+| `execute` returns                            | Response                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------ |
+| An object, array, number, boolean, or `null` | 200, `application/json;charset=utf-8`, the output encoded by its schema. |
+| A string                                     | 200, `text/plain`, the string.                                           |
+| `undefined`                                  | 200 with an empty body.                                                  |
+| A `Response`                                 | That response, with Brick's headers added.                               |
+
+The output schema encodes the value, so a `Date` is sent as an ISO string. A key whose value is `undefined` is left out of the JSON. A key whose value is `null` is kept.
+
+## Error responses
+
+A failed call answers its status with `application/json;charset=utf-8` and this body:
+
+```ts
+export interface ErrorEnvelope {
+  name: string; // "ValidationError" | "ActionExecutionError" | "InternalServerError"
+  code: string; // such as "NOT_FOUND"
+  message: string;
+  status: number;
+  details?: unknown;
+  errors?: { path: string; message: string; type?: number }[];
+  requestId: string;
+}
+```
+
+A path or method that no route serves answers 404 with `application/problem+json`:
+
+```json
+{
+  "type": "not-found",
+  "code": "not-found",
+  "status": 404,
+  "title": "Not Found"
+}
+```
+
+The [error catalog](/docs/reference/errors) lists each `name`, `code`, and status.
+
+## Headers
+
+| Header         | Direction            | Value                                                                                                                                            |
+| -------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `x-request-id` | Request and response | The request's id. Brick uses the caller's value when it sends one, else makes `req_<uuid>`. The error body's `requestId` holds the same value.   |
+| `x-trace-id`   | Request and response | The trace's id. Brick uses the caller's value when it sends one, else the trace id of the request's span when telemetry is on, else `tr_<uuid>`. |
+| `traceparent`  | Request and response | A W3C trace context. Brick continues the caller's trace from it, and sends one back when telemetry records a span.                               |
+| `retry-after`  | Response             | Seconds to wait, on a 429 from a rate limit and on a 503 from a raw socket that is full or draining.                                             |
+| `content-type` | Response             | `application/json;charset=utf-8` for JSON answers.                                                                                               |
+
+Every action response, success or error, carries `x-request-id` and `x-trace-id`. An `onError` replacement keeps them unless it sets its own. With `cors` set, responses to allowed origins also carry `access-control-allow-origin`, `access-control-expose-headers: Retry-After`, and `vary: Origin`.
+
+## Socket connection
+
+A socket is a WebSocket upgrade on `GET` at the socket's route. A client offers the `brick.v1` subprotocol, and the server echoes it in `Sec-WebSocket-Protocol`.
+
+| Subprotocol           | Meaning                                                                                                                                                    |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `brick.v1`            | The Brick socket protocol.                                                                                                                                 |
+| `brick.token.<token>` | A bearer token. Brick moves it to `Authorization: Bearer <token>` before the service's middleware runs, since a browser cannot set headers on a WebSocket. |
+
+The upgrade fails with an HTTP status in these cases:
+
+| Status | Body                        | When                                                                                                                                                                                               |
+| ------ | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 403    | `Socket origin refused`     | The `Origin` is not in the socket's `allowedOrigins`, or the app's own origin by default. A request without `Origin` is refused unless it carries a token or the socket sets `allowMissingOrigin`. |
+| 403    | `Socket connection refused` | The middleware or the socket refused the caller.                                                                                                                                                   |
+| 500    | `Socket connection refused` | The connection failed for another reason. Brick logs it.                                                                                                                                           |
+| 400    | `Socket upgrade failed`     | The server could not upgrade the request.                                                                                                                                                          |
+
+## Socket frames
+
+Every frame is JSON text. A frame the client sends is an object with exactly two keys:
+
+```json
+{ "event": "say", "data": { "text": "hi" } }
+```
+
+A frame the server sends has the same two keys. On a socket with replay, a frame sent to a room also carries `room` and a signed `seq`:
+
+```json
+{
+  "event": "said",
+  "data": { "text": "hi" },
+  "room": "chat:lobby",
+  "seq": "1733580000000-0.Zm9vYmFyYmF6cXV4cXV1eA"
+}
+```
+
+| Item       | Rule                                                                                                                                                |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Event name | A name that starts with `$` is a control frame.                                                                                                     |
+| Room name  | `<prefix>:<value>`. The prefix starts with a letter and holds letters, digits, `_`, or `-`. The value has no control characters. At most 200 bytes. |
+| `seq`      | `<number>-<number>.<signature>`. The signature is 22 base64url characters that the server makes with its secret for that room.                      |
+| Frame size | At most 65,536 bytes.                                                                                                                               |
+| Queue      | At most 32 frames, or 1 MiB, may wait for their handlers on one connection.                                                                         |
+
+## Control frames
+
+| Event    | Sender | `data`                                             | Meaning                                                                                    |
+| -------- | ------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `$join`  | Client | `{ room, since? }`                                 | Join a room. `since` is the last `seq` the client saw, to replay what it missed.           |
+| `$join`  | Server | `{ room, ok, seq? }`                               | The answer to a join. `ok` is `false` when the join was refused.                           |
+| `$leave` | Client | `{ room }`                                         | Leave a room.                                                                              |
+| `$leave` | Server | `{ room }`                                         | The answer to a leave.                                                                     |
+| `$left`  | Server | `{ room, reason? }`                                | The server removed the client from a room.                                                 |
+| `$gap`   | Server | `{ room, seq }`                                    | Replay history was lost. Resume from `seq`.                                                |
+| `$error` | Server | `{ event, name, code, message, status, details? }` | A handler for `event` failed with a standard or declared error. The connection stays open. |
+
+## Close codes
+
+| Code | Reason                        | When                                                                                       |
+| ---- | ----------------------------- | ------------------------------------------------------------------------------------------ |
+| 1000 | (empty)                       | The server closed the socket normally.                                                     |
+| 1001 | `Server is shutting down`     | A raw socket was still open when `app.drain()` reached its deadline.                       |
+| 1003 | `Only JSON text is supported` | The client sent a binary frame.                                                            |
+| 1007 | `Expected JSON envelope`      | The frame is not JSON. On a raw socket, the reason is `Invalid JSON` or `Invalid message`. |
+| 1008 | `Invalid socket envelope`     | The frame is not `{ event, data }`.                                                        |
+| 1008 | `Message refused`             | The middleware or the `guard` refused a message.                                           |
+| 1008 | `Authentication timeout`      | A raw socket with `preAuth` was not authenticated in time.                                 |
+| 1009 | `Message too large`           | The frame is over the size limit.                                                          |
+| 1011 | `Socket handler failed`       | A handler failed with an undeclared error, or a `$join` or `$leave` failed. Brick logs it. |
+| 1013 | `Socket queue full`           | Too many frames wait for their handlers.                                                   |
+| 1013 | `Socket buffer full`          | The client reads too slowly for the server's sends.                                        |
+
+## Built-in routes
+
+| Route                             | Response                                                                                                           | Present                                                      |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| `GET /_health`                    | `{ "status": "ok", "uptime": <seconds>, "timestamp": <ms> }`                                                       | Always.                                                      |
+| `GET /_brick/services`            | The app's architecture as JSON: `{ version, services, events?, plugins? }`. `brick info` prints the same document. | Always.                                                      |
+| `GET /openapi.json`               | The OpenAPI 3.1 document. The path is the `openApiPath` option.                                                    | When `docs` is not `false`.                                  |
+| `GET /docs`                       | The Scalar page for the OpenAPI document. The path is the `docsPath` option.                                       | When `docs` is not `false`.                                  |
+| `GET /swagger`                    | The Swagger UI page. The path is the `swaggerPath` option.                                                         | When `docs` is not `false`.                                  |
+| `GET /reference`                  | A Scalar page.                                                                                                     | When `reference` is `true`, or at `reference.path`.          |
+| `GET /_brick/files?token=<token>` | The file a signed link names, or 403 `Invalid or expired link`, or 404 `Not found`.                                | When `brick({ files })` names a storage with a local folder. |
+| `POST /_brick/dashboard/mcp`      | The app's MCP tools for the dashboard's `/mcp`. Answers 401 unless the dashboard signed the request.               | Always.                                                      |
+
+## Next
+
+- [Error catalog](/docs/reference/errors) lists each error code and status.
+- [Routes and HTTP](/docs/routes-and-http) explains how actions map to routes.
+- [WebSockets](/docs/websockets) explains sockets, rooms, and replay.

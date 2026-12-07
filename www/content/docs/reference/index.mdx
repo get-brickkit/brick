@@ -1,12 +1,38 @@
 ---
 title: Reference
-description: Lookup pages for the cheatsheet, errors, configuration, context, and every export.
+description: A map of the lookup pages for the API, the CLI, configuration, errors, and the wire format.
 ---
 
-Reference pages list facts and nothing else. For the reasoning behind a feature, read the matching page in [Docs](/docs).
+Reference pages list facts for lookup: names, types, defaults, codes, and formats. For the reasons behind a feature, read its page in [Docs](/docs).
 
-- [API cheatsheet](/docs/reference/cheatsheet) lists the common calls on one page.
-- [Error catalog](/docs/reference/errors) lists each error with its code, status, and fix.
-- [Context API](/docs/reference/context-api) lists what an action can read from its context.
-- [Configuration](/docs/reference/configuration) lists the server and environment settings.
-- [API reference](/docs/reference/api) lists every export of `@brickkit/core` and `@brickkit/cli`.
+| Page                                           | Lists                                                                                                       | Source                                                  |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| [Cheatsheet](/docs/reference/cheatsheet)       | The most-used calls, each in a block that compiles.                                                         | Hand-written, typechecked                               |
+| [Error catalog](/docs/reference/errors)        | Every error class and code, its status, and the JSON body of a failed call.                                 | `packages/core/src/errors.ts`                           |
+| [Wire format](/docs/reference/wire-format)     | Routes, request input, responses, headers, socket frames, close codes, and the built-in `/_brick/*` routes. | `packages/core/src`, `packages/core/test/fixtures/wire` |
+| [Configuration](/docs/reference/configuration) | Every `brick()` option, every `brick.config.ts` key, and the environment variables.                         | `BrickOptions`, `BrickConfig`                           |
+| [CLI commands](/docs/reference/cli)            | Every `brick` command, argument, and option.                                                                | Generated from `brick -h`                               |
+| [Glossary](/docs/reference/glossary)           | The terms the docs use, with the API that implements each.                                                  | Hand-written                                            |
+| [API reference](/docs/reference/api)           | Every export of each entry point, with its signature, parameters, and JSDoc.                                | Generated from the source                               |
+
+## API reference entry points
+
+| Import                                                                               | Contents                                                                                          |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| [`@brickkit/core`](/docs/reference/api/core)                                         | Services, actions, CRUD, resources, databases, events, schedules, sockets, errors, and `brick()`. |
+| [`@brickkit/core/client`](/docs/reference/api/core-client)                           | The typed browser client.                                                                         |
+| [`@brickkit/core/tanstack-query`](/docs/reference/api/core-tanstack-query)           | TanStack Query options and keys for the client's actions.                                         |
+| [`@brickkit/core/testing`](/docs/reference/api/core-testing)                         | `TestApp`, an app for each test as a layer.                                                       |
+| [`@brickkit/cli`](/docs/reference/api/cli)                                           | The dev and production servers, contract generation, and the OpenAPI pages.                       |
+| [`@brickkit/cli/config`](/docs/reference/api/cli-config)                             | `defineConfig` and the `brick.config.ts` types.                                                   |
+| [`@brickkit/cli/vite`](/docs/reference/api/cli-vite)                                 | The Vite plugin that generates the client contract.                                               |
+| [`@brickkit/cli/dashboard`](/docs/reference/api/cli-dashboard)                       | `defineDashboard`, the UI kit, and the data hooks for a dashboard extension.                      |
+| [`@brickkit/cli/production-dashboard`](/docs/reference/api/cli-production-dashboard) | The production dashboard server.                                                                  |
+| [`@brickkit/cli/dev-reporter`](/docs/reference/api/cli-dev-reporter)                 | Reports a worker process's requests to the dev dashboard.                                         |
+| [`@brickkit/cli/lint/eslint`](/docs/reference/api/cli-lint-eslint)                   | The Brick lint rules as an ESLint plugin.                                                         |
+| [`@brickkit/cli/lint/oxlint`](/docs/reference/api/cli-lint-oxlint)                   | The Brick lint rules as an oxlint plugin.                                                         |
+
+## Next
+
+- [Cheatsheet](/docs/reference/cheatsheet) shows the most-used calls in code.
+- [Error catalog](/docs/reference/errors) explains a code in a response.
