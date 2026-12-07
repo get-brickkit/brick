@@ -1,189 +1,98 @@
 ---
-title: "Primary keys"
-description: Configure custom primary keys, UUIDs, and auto-minted column IDs.
+title: Primary keys
+description: How a resource finds a row by its id column, and which kinds of id to choose.
+snippets: checked
 ---
 
-Brick-TS uses whatever primary key your Drizzle table defines: autoincrement integers, UUIDs, or custom prefixed string identifiers minted with `$defaultFn()`.
+Every CRUD resource and record action addresses a row by one column: its id. By default it is the table's single primary key. The id's type follows the column, so a `text` id is a string in the client and an `integer` id is a number.
 
-## Minimal Example
-
-Define an auto-minted UUID primary key and register it with the resource:
-
-```ts title="src/services/items.ts"
-import {
-  defineDatabase,
-  defineService,
-  sqliteTable,
-  text,
-} from "@brickkit/core";
-import { crud } from "@brickkit/crud";
-
-export const items = sqliteTable("items", {
-  // Auto-minted UUID primary key
-  id: text("id")
-    .primaryKey()
-    .$defaultFn(() => crypto.randomUUID()),
-  name: text("name").notNull(),
-});
-
-const database = defineDatabase({ tables: { items } });
-export const itemsService = defineService("items", { database });
-
-// Register resource identity using items.id
-export const itemResource = itemsService
-  .resource({
-    name: "item",
-    table: items,
-    id: items.id, // Optional here: items has a single primary key
-  })
-  .use(
-    crud({
-      access: "public",
-      fields: {
-        id: { read: true, filter: ["eq", "in"] },
-        name: { read: true, create: true, update: true },
-      },
-    }),
-  );
-```
-
-### Schema
-
-These columns match the Drizzle tables in the example. Defaults marked as application defaults run in Drizzle, rather than in SQL.
-
-export const itemsSchemaFields = [
-  {
-    name: "id",
-    type: "text",
-    description: "Row identifier.",
-    isPrimaryKey: true,
-    defaultValue: "crypto.randomUUID() (application)",
-  },
-  {
-    name: "name",
-    type: "text",
-    description: "Display name.",
-  },
-];
-
-<DatabaseTable name="items" fields={itemsSchemaFields} />
-
-export const documentsSchemaFields = [
-  {
-    name: "id",
-    type: "text",
-    description: "Row identifier.",
-    isPrimaryKey: true,
-    defaultValue: "crypto.randomUUID() (application)",
-  },
-  {
-    name: "title",
-    type: "text",
-    description: "Display title.",
-  },
-];
-
-<DatabaseTable name="documents" fields={documentsSchemaFields} />
-
-export const usersSchemaFields = [
-  {
-    name: "id",
-    type: "text",
-    description: "Row identifier.",
-    isPrimaryKey: true,
-    defaultValue: 'mintId("usr") (application)',
-  },
-  {
-    name: "name",
-    type: "text",
-    description: "Display name.",
-  },
-];
-
-<DatabaseTable name="users" fields={usersSchemaFields} />
-
-export const logsSchemaFields = [
-  {
-    name: "id",
-    type: "integer",
-    description: "Row identifier.",
-    isPrimaryKey: true,
-    defaultValue: "autoincrement",
-  },
-  {
-    name: "message",
-    type: "text",
-    description: "Log message.",
-  },
-];
-
-<DatabaseTable name="logs" fields={logsSchemaFields} />
-
-## Supported Primary Key Strategies
-
-Drizzle column builders define primary key generation strategies:
-
-### 1. Auto-Minted UUIDs
-
-Generates random RFC 4122 UUID strings on row creation:
-
-```ts title="src/schema.ts"
-export const documents = sqliteTable("documents", {
-  id: text("id")
-    .primaryKey()
-    .$defaultFn(() => crypto.randomUUID()),
-  title: text("title").notNull(),
-});
-```
-
-### 2. Prefixed Identifiers (Stripe-Style)
-
-Prefix IDs with entity tags (e.g. `usr_...`, `inv_...`) to improve readability and debugging:
-
-```ts title="src/schema.ts"
-function mintId(prefix: string): string {
-  return `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-}
-
-export const users = sqliteTable("users", {
-  id: text("id")
-    .primaryKey()
-    .$defaultFn(() => mintId("usr")),
-  name: text("name").notNull(),
-});
-```
-
-### 3. Autoincrement Integers
-
-Standard sequential integer identifiers:
-
-```ts title="src/schema.ts"
-import { integer, sqliteTable, text } from "@brickkit/core";
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const logs = sqliteTable("logs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   message: text("message").notNull(),
 });
+
+const ops = defineService("ops", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { logs } }),
+});
+
+// GET /api/ops/log/42 decodes "42" to the number 42.
+export const log = crud(ops, {
+  name: "log",
+  table: logs,
+  access: "public",
+  fields: { id: { read: true }, message: { read: true, create: true } },
+});
 ```
 
-When using integer keys, Brick automatically types action parameters such as `id` in `item.get` and `item.update` as `number`.
+## The database or your code makes the id
 
-## Resource Identity Registration
+Drizzle decides how a new id is made. Brick inserts the row and returns what the database stored, so `create` replies with the id whatever made it. Three choices cover most tables:
 
-`service.resource()` takes an optional `id` column. If you omit it, Brick uses the table's primary key when the table has exactly one primary-key column. Pass `id` explicitly when the table has no single primary key (for example a composite key) or when you want lookups to use a different unique column; the column must belong to the resource's table, otherwise `resource()` throws `Resource '<name>' requires an id column belonging to its table`.
+```ts
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+// ---cut---
+// A random UUID, made in the app.
+export const documents = sqliteTable("documents", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+});
 
-```ts title="src/services/catalog.ts"
-const product = service
-  .resource({
-    name: "product",
-    table: productsTable,
-    id: productsTable.id, // Column CRUD uses for get/update/delete lookups
-  })
-  .use(crud({ access: "public", fields: {/* ... */} }));
+// A prefixed id that names its kind in logs and support tickets.
+const prefixed = (prefix: string) => () =>
+  `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+export const users = sqliteTable("users", {
+  id: text("id").primaryKey().$defaultFn(prefixed("usr")),
+});
+
+// A sequence, made by the database.
+export const events = sqliteTable("events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+});
 ```
 
-The CRUD plugin uses this column for single-record operations, and types `id` from the column's data type:
+Prefer a random id for anything a client can see. A sequence tells an outsider how many rows exist and lets them guess the next one. A guessed id is still subject to the resource's `scope`, which answers 404 for a row the caller may not see, but it is better not to hand out the guess. Use a sequence for internal tables such as logs, where order matters and nobody outside reads the ids.
 
-- `product.get({ input: { id: "prod_1" } })`
-- `product.update({ input: { id: "prod_1", data: { name: "New Name" } } })`
-- `product.delete({ input: { id: "prod_1" } })`
+A client may set the id itself when the field has `create: true`. Leave it off, and the default applies. `update` never changes the id: `update: true` on the id field throws when the service starts.
+
+## Name the id column when there is no single primary key
+
+Pass `id` to `crud` or `service.resource` when the table has a composite primary key, or when callers should address rows by another unique column, such as a slug:
+
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+const articles = sqliteTable("articles", {
+  id: text("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  title: text("title").notNull(),
+});
+const blog = defineService("blog", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { articles } }),
+});
+// ---cut---
+// GET /api/blog/article/hello-world
+export const article = crud(blog, {
+  name: "article",
+  table: articles,
+  id: articles.slug,
+  access: "public",
+  fields: {
+    slug: { read: true, create: true },
+    title: { read: true, create: true },
+  },
+});
+```
+
+The column must belong to the resource's table, and its values must be unique: Brick looks up one row by it. Brick uses it for `get`, `update`, `delete`, record actions and commands, and to break ties in cursor pages. A table with a composite key and no single unique column cannot be a CRUD resource. Add a surrogate id column, or serve the table through your own actions.
+
+## Next
+
+- [Resources and CRUD](/docs/resources-and-crud) covers the routes that take an id.
+- [Relations](/docs/relations) links tables by their ids.
+- [Guards](/docs/guards) explains how `scope` hides rows from a caller.

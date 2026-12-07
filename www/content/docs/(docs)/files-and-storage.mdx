@@ -1,282 +1,107 @@
 ---
-title: "Files and storage"
-description: Store uploaded files in S3 or an S3-compatible store, kept per tenant, with keys Brick builds and short-lived download links.
+title: Files and storage
+description: How Brick stores uploaded files per tenant in S3, and keeps keys and counters in Redis or memory.
+snippets: checked
 ---
 
-`defineStorage` with the `s3()` driver declares a file storage. Like a [key-value storage](/docs/files-and-storage), it is a [dep](/docs/layers-and-dependencies) of the services that use it. Every file belongs to a tenant, taken from the service's [`identity` hook](/docs/layers-and-dependencies#identity), and your code never builds or passes a storage key: `put` returns an id, and every other method takes that id.
+`defineStorage` declares a store, and its driver decides the kind. `s3()` makes file storage, kept per tenant. `redis()` and `memory()` make key-value storage, which rate limits and webhooks count in.
 
-<Callout type="info">
-  On `@brickkit/effect`, the storage handle takes the tenant on every call,
-  `files.in(tenantId)`, and needs no `identity`. Pass the tenant from your
-  actor, or from `(yield* CurrentIdentity)!.tenant!`. See [Rate limits and
-  storage](/docs/upgrade-from-0-16#rate-limits-and-storage).
-</Callout>
-
-```ts title="src/storage.ts"
-import { defineStorage, s3 } from "@brickkit/core";
+```ts title="src/attachments.ts"
+import {
+  CurrentIdentity,
+  defineService,
+  defineStorage,
+  s3,
+  UploadedFile,
+  type FileStorage,
+} from "@brickkit/core";
+import { Context, Schema } from "effect";
 
 export const files = defineStorage({
-  driver: s3({
-    bucket: "crm-uploads",
-    prefix: "files/",
-    // A directory: store there instead of S3, for local development and tests.
-    local: process.env.S3_BUCKET ? undefined : ".brick/files",
-  }),
+  driver: s3({ bucket: "acme-uploads", prefix: "files/" }),
 });
-```
+export class Files extends Context.Service<Files, FileStorage>()("app/Files") {}
 
-```ts title="src/services/crm/crm.service.ts"
-import { defineService } from "@brickkit/core";
-import { files } from "../../storage";
+const crm = defineService("crm");
 
-export const crm = defineService("crm", {
-  database,
-  deps: { files },
-  context: async ({ request }) => ({ user: await readUser(request) }),
-  identity: (ctx) => ctx.user && { id: ctx.user.id, tenant: ctx.user.orgId },
-});
-```
-
-Accept an upload with [`t.File`](/docs/services-and-actions#file-uploads), with its limits on the field, and store it:
-
-```ts title="src/services/crm/actions/attach-file.action.ts"
 export const attach = crm.action({
-  name: "attachFile",
-  input: t.Object({
-    file: t.File({
+  name: "attach",
+  input: Schema.Struct({
+    file: UploadedFile({
       maxSize: 10 * 1024 * 1024,
       accept: ["application/pdf", "image/*"],
     }),
-    contactId: t.String(),
   }),
-  authorize: ({ user }) => !!user,
-  execute: async ({ input, ctx }) => {
-    const stored = await ctx.deps.files.put(input.file); // Brick builds the key
-    await ctx.db.insert(attachments).values({
-      fileId: stored.id,
-      contactId: input.contactId,
-      name: input.file.name,
-    });
-    return { fileId: stored.id };
+  output: Schema.Struct({ id: Schema.String, size: Schema.Number }),
+  execute: function* ({ input }) {
+    const tenant = (yield* CurrentIdentity)?.tenant ?? "public";
+    const stored = yield* (yield* Files).in(tenant).put(input.file);
+    return { id: stored.id, size: stored.size };
   },
 });
 ```
 
-Read it back, inside the caller's tenant:
+Provide the handle in the app's layer with `Layer.succeed(Files, files)`, and pass it to `brick({ files: [files] })` so the app serves the links of [local mode](#local-mode-writes-to-a-directory).
+
+## Files belong to a tenant
+
+Every file lives under a tenant, and every method goes through `in(tenant)`:
+
+| Method                                 | Does                                                                                               |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `put(blob, { contentType? })`          | Stores the file under a new UUID. Returns `{ id, size, contentType }`.                             |
+| `url(id, { expiresInMs?, download? })` | Returns a signed link that downloads the file as an attachment. Default 5 minutes, at most 7 days. |
+| `get(id)`                              | Returns the `Blob`, or `undefined` when this tenant has no such file.                              |
+| `delete(id)`                           | Removes the file. Does nothing when this tenant has no such file.                                  |
+
+No method takes a key, a path or a URL. Brick generates the id, checks that an id is a UUID, and builds the key under the current tenant. Another tenant's id, a pasted URL or a `../` resolves to a file that does not exist: `get` returns `undefined`.
+
+The tenant usually comes from the caller. A middleware's `identity` can return a `tenant`, and `yield* CurrentIdentity` reads it, as above. A listener, a schedule or a webhook has no caller, so it names the tenant from its payload. Keep the file ids in your own tables: the storage cannot list a tenant's files.
+
+Methods fail with `StorageError`. You do not declare it in the action's `errors`: it answers 500, as a database error does.
+
+## Credentials come from Bun's S3 client
+
+`s3()` takes `bucket`, `prefix`, `local`, and the settings of Bun's built-in S3 client: `accessKeyId`, `secretAccessKey`, `sessionToken`, `region` and `endpoint`. Each is a string or a [`defineSecret`](/docs/configuration-and-secrets) reference. A setting you leave out comes from Bun's `S3_*` or `AWS_*` environment variables. `endpoint` points the client at R2 or MinIO.
+
+Nothing connects and no credential is read until the first call, so `brick info` and `brick gen` can import the app without them. Give the credentials `s3:ListBucket` as well as `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject`. Without `ListBucket`, S3 answers a missing file with 403 instead of 404, and `get` fails instead of returning `undefined`.
+
+A signed link is a bearer credential until it expires, so do not log it. Brick's own errors never include one.
+
+## Local mode writes to a directory
+
+With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the storages in `brick({ files })`. The token is signed with a key made per process, so links stop working after a restart. Use local mode for development and tests. Brick warns at startup when it sees local mode with `NODE_ENV=production`.
+
+## Uploads are checked before `execute`
+
+`UploadedFile({ maxSize, accept })` and `UploadedFiles({ maxSize, maxItems, accept })` are schemas for top-level input fields of a `multipart/form-data` call. A file over `maxSize`, or of a type `accept` does not list, fails with `VALIDATION_FAILED` (400) before `execute` runs. `maxSize` also caps the request body before Bun reads it.
+
+Over HTTP, Bun takes a file's type from the extension of its file name, not from the part's `Content-Type`. A client must send a name whose extension matches: `form.append("file", blob, "photo.png")`. The name and the bytes both come from the client, so this is not content inspection. Links download as attachments, so a mislabeled file is never rendered inline. [Upload a file](/docs/guides/upload-a-file) builds the form and the action end to end.
+
+## Key-value storage holds counters and markers
+
+A key-value store from `redis()` or `memory()` is where [rate limits](/docs/rate-limits) count and [webhooks](/docs/webhooks) remember the deliveries they handled. Give it to the app, or to one service:
 
 ```ts
-const url = await ctx.deps.files.url(row.fileId, { download: row.name }); // short-lived signed GET
-const blob = await ctx.deps.files.get(row.fileId); // server-side read
-await ctx.deps.files.delete(row.fileId);
-```
-
-Keep the id in your database, next to the record the file belongs to, and check that the caller may see that record before you hand out a link.
-
-## Methods
-
-| Method                                 | Returns                     | Does                                                                                                                 |
-| :------------------------------------- | :-------------------------- | :------------------------------------------------------------------------------------------------------------------- |
-| `put(file, { contentType? })`          | `{ id, size, contentType }` | Stores the `Blob` or `File` under a new id. `contentType` defaults to the file's own type, the one `t.File` checked. |
-| `url(id, { expiresInMs?, download? })` | `string`                    | A signed GET, valid for 5 minutes by default, served as an attachment named `download`.                              |
-| `get(id)`                              | `Blob \| undefined`         | The file, with its content type, or `undefined` when the tenant has no file with that id.                            |
-| `delete(id)`                           | `void`                      | Removes the file; does nothing when the tenant has no file with that id.                                             |
-| `in(tenant)`                           | the four methods above      | On the imported handle only: the files of one tenant, for code outside a request.                                    |
-
-`ctx.deps.files` is typed from the driver: the first four methods, and none of a key-value storage's. It has no `in`: to name a tenant, import the handle, a deliberate act in server code, so an action cannot read another tenant's files with `ctx.deps.files.in(input.orgId)`.
-
-## Tenants and keys
-
-In S3, a file is stored at `<prefix><encodeURIComponent(tenant)>/<id>`, where the id is a `crypto.randomUUID()` Brick generates. In [local mode](#local-mode), the tenant's folder is instead the SHA-256 hex digest of the tenant, because disks may ignore case (`Acme` and `acme` would be one folder), drop a trailing dot, reserve names such as `CON` or cap a name's length. No method takes a key, a path or a URL.
-
-Every method checks that the id is a UUID, then builds the key under the current tenant. So another tenant's id, a URL someone pasted, `../` or an encoded `/` resolves to a file that does not exist in the caller's own tenant: `get` returns `undefined`, `delete` does nothing, and `url` refuses an id that is not a UUID and, for another tenant's id, signs a link to nothing.
-
-In a call, `ctx.deps.files` is scoped to the tenant of that call's identity. The tenant is resolved when a method is first called, so a call that never touches files never runs the `identity` hook. A call with no tenant (an anonymous caller, or an identity without `tenant`) throws; nothing falls back to an unscoped prefix. A service that has a file storage in its deps but no `identity` hook fails at startup.
-
-Handing `ctx` to another service's action does not hand it your files: that service sees its own deps, as always.
-
-A view kept from one call and used in another still acts as the first call's tenant, so don't keep `ctx.deps.files` beyond the call.
-
-### Outside a request
-
-A listener, a schedule or a webhook has no caller. Name the tenant:
-
-```ts
-import { files } from "../storage";
-
-const blob = await files.in(event.payload.orgId).get(event.payload.fileId);
-```
-
-`in()` throws on an empty tenant, and on `.` and `..`. The handle's own methods (`files.get(id)` without `in`) throw, and say to use `in`.
-
-## Credentials
-
-`s3()` takes `bucket`, `prefix`, `local`, and the settings of Bun's built-in S3 client: `accessKeyId`, `secretAccessKey`, `sessionToken`, `region` and `endpoint`. Each of the last five is a string or a [`defineSecret`](/docs/reference/configuration#secrets-management-brickkitcore) reference. Any you leave out comes from Bun's environment variables: `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_SESSION_TOKEN`, `S3_REGION`, `S3_ENDPOINT`, `S3_BUCKET`, or their `AWS_*` equivalents.
-
-```ts
-import { defineSecret, defineStorage, s3 } from "@brickkit/core";
-
-export const files = defineStorage({
-  driver: s3({
-    bucket: "crm-uploads",
-    prefix: "files/",
-    endpoint: "https://<account-id>.r2.cloudflarestorage.com", // R2, MinIO, any S3-compatible store
-    accessKeyId: defineSecret("R2_ACCESS_KEY_ID"),
-    secretAccessKey: defineSecret("R2_SECRET_ACCESS_KEY"),
-  }),
+import { brick, defineStorage, memory, redis } from "@brickkit/core";
+import { Effect } from "effect";
+// ---cut---
+const storage = defineStorage({
+  driver: process.env.REDIS_URL ? redis() : memory(),
 });
+
+export default brick({ services: [], storage });
+
+// Your own keys, in an action or any Effect:
+const remember = (email: string, code: string) =>
+  storage.put(`otp:${email}`, code, 5 * 60_000);
+const forget = (email: string) => Effect.asVoid(storage.delete(`otp:${email}`));
 ```
 
-Outside local mode a bucket is required, from `bucket`, `S3_BUCKET` or `AWS_BUCKET`: without one, `brick()` refuses to start for a storage among an app's deps, and a handle used on its own throws on its first call. The variables are read then, not at import.
+The handle has `get`, `put` (with a time to live in milliseconds), `putIfAbsent`, `increment` and `delete`, each an Effect. `redis({ url, prefix })` reads `REDIS_URL` by default, and `prefix` lets several apps share one Redis database. While Redis cannot be reached, calls fail with `StorageUnavailableError`. `memory()` is lost on restart and not shared between processes, so it suits tests and a single development process.
 
-Static keys, environment variables and a session token are supported. A credentials callback (to refresh IAM role credentials) is not.
+## Next
 
-Nothing connects and no credential is read when the module is imported: deps are created at import, and `brick info` and `brick gen` import the app without starting it. The client is created on the first call.
-
-Give the credentials `s3:ListBucket` on the bucket as well as `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject`: without it, S3 answers a read of a missing file with 403 instead of 404, and `get` throws instead of returning `undefined`. A read that receives nothing from S3 for 30 seconds fails the same way as an unreachable S3, with an error that names no URL. A slow download that keeps moving is not cut off.
-
-## Download links
-
-`url()` returns a presigned GET that S3 serves with `Content-Disposition: attachment` and the `download` name, so a stored file is downloaded, never rendered inline from the storage origin. It is valid for 5 minutes unless you pass `expiresInMs`, at most 7 days (the most S3 accepts); a longer one throws, in both modes.
-
-A signed URL is a bearer credential until it expires: anyone holding it can download the file. Don't log it. Brick's own errors never include one: when S3 cannot be reached, the error names only the operation.
-
-## Local mode
-
-With `local` set to a directory, files are written under it instead of S3, under the same prefix with the tenant's folder named by its digest (see [Tenants and keys](#tenants-and-keys)), with the same id and tenant checks and the same limits. Only the last write differs, so a test in local mode exercises the checks that matter. Nothing touches the directory until the first `put`.
-
-`url()` then returns a link to `/_brick/files?token=…`, a route Brick mounts when an app has a file storage in local mode among its services' or plugins' deps. A storage used only through an imported handle's `in()`, in no app's deps, gives links that answer 403. The token is signed over the key, a digest of the directory (not its path) and an expiry, with a key generated per process, so links stop working when the process restarts. The route refuses an expired or altered token. Writing, reading and removing all require the file's folder to resolve, through symlinks, to that same folder under the directory, and the route never serves a symlinked file. Someone who can write inside the storage directory is trusted: a symlink planted there cannot make Brick write or read a file outside it, but a symlinked prefix folder can leave an empty tenant folder at its target, and a link swapped in between the check and the write is not guarded against. The token is in the query string because the request log and traces record only the path.
-
-The link is relative to the app's origin. Brick warns once at startup when `local` is set and `NODE_ENV` is `production`.
-
-## Upload limits
-
-Declare the limits on the input field:
-
-```ts
-t.File({ maxSize: 10 * 1024 * 1024, accept: ["application/pdf", "image/*"] });
-t.Files({ maxSize: 5 * 1024 * 1024, maxItems: 10, accept: ["image/*"] });
-```
-
-`accept` lists content types; `type/*` matches any subtype, `*/*` any type, and the match ignores case and parameters such as `charset`. A file over `maxSize` or of a type not listed fails input validation with `VALIDATION_FAILED` (400) before `execute` runs.
-
-Over HTTP, the type checked is the one Bun derives from the extension of the part's file name. The part's own `Content-Type` is ignored: `a.pdf` sent as `text/html` arrives as `application/pdf`, and a part named `photo`, or a `Blob` appended without a name (sent as `blob`), arrives with an empty type, which no `accept` list but `*/*` matches. So a client must send a file name whose extension matches the type: `form.append("file", canvasBlob, "photo.png")`. A `.txt` file arrives as `text/plain;charset=utf-8`.
-
-Both the name and the bytes come from the client: this is not content inspection, and a client can send any bytes as `photo.png`. `put` stores the type that was checked, and links are served as attachments, so a mislabeled file is downloaded, not rendered.
-
-## Testing
-
-Run tests against `local` with a temporary directory: they need no network and check the same tenant and id rules as S3. To replace the storage in a unit test, pass a fake in the call's deps; it is used as given. The action's own `context` and `authorize` still run, so pass a request that your `readUser` accepts:
-
-```ts
-await attach.execute({
-  input: { file, contactId: "c1" },
-  ctx: { request: signedInRequest, deps: { files: fakeFiles } },
-});
-```
-
-## Not covered
-
-- Uploads straight from the browser to S3 with a presigned PUT: files pass through your action.
-- Inspecting a file's bytes to find its real type.
-- A credentials callback for IAM roles.
-- A key namespace per service: services that share a storage share each tenant's files.
-- Listing a tenant's files: keep the ids in your database.
-- Image processing, rate limits on uploads, and an audit log of file access.
-
-## Storage
-
-`defineStorage` declares a storage. Its driver decides the kind; `redis()` and `memory()` make a key-value storage, and `s3()` a [file storage](/docs/files-and-storage) kept per tenant. Pass it to a service as a [dep](/docs/layers-and-dependencies):
-
-```ts title="src/storage.ts"
-import { defineStorage, redis } from "@brickkit/core";
-
-export const cache = defineStorage({
-  driver: redis({ url: process.env.REDIS_URL }),
-});
-```
-
-```ts title="src/services/auth/auth.service.ts"
-import { defineService } from "@brickkit/core";
-import { cache } from "../../storage";
-
-export const auth = defineService("auth", { deps: { cache } });
-```
-
-```ts title="src/services/auth/actions/send-code.action.ts"
-import { randomInt } from "node:crypto";
-import { t } from "@brickkit/core";
-import { auth } from "../auth.service";
-
-export default auth.action({
-  name: "sendCode",
-  input: t.Object({ email: t.String() }),
-  execute: async ({ input, ctx }) => {
-    const code = String(randomInt(1_000_000)).padStart(6, "0");
-    await ctx.deps.cache.put(`otp:${input.email}`, code, 5 * 60_000);
-    // ...send it
-  },
-});
-```
-
-`ctx.deps.cache` is typed from the handle.
-
-### Methods
-
-Values are strings, and every duration is in milliseconds.
-
-| Method                           | Returns                  | Does                                                                                                                        |
-| :------------------------------- | :----------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
-| `get(key)`                       | `string \| null`         | The value, or `null` when the key is missing or expired.                                                                    |
-| `put(key, value, ttlMs?)`        | `void`                   | Stores the value. Without `ttlMs` it never expires.                                                                         |
-| `putIfAbsent(key, value, ttlMs)` | `{ stored, value }`      | Stores the value unless the key exists. `stored` says whether this call stored it; `value` is the value now stored. Atomic. |
-| `increment(key, ttlMs)`          | `{ count, expiresInMs }` | Adds 1 to a counter that expires `ttlMs` after its first hit. Atomic; a counter always has an expiry.                       |
-| `delete(key)`                    | `void`                   | Removes the key.                                                                                                            |
-| `close()`                        | `void`                   | Closes the connection. The next call opens a new one.                                                                       |
-
-`ttlMs` must be a positive safe integer. `expiresInMs` is at least 1.
-
-`increment` counts only a key that holds an integer, as Redis writes one: `"5"` or `"-3"`, not `""`, `" 5 "`, `"1e3"` or `"0x10"`. On any other value both drivers throw the same `Error`, naming the key, and leave the value as it is.
-
-An app closes the storages among its services' deps and its plugins' deps when it stops, after the plugins' stop handlers have run. A storage that several apps in the process use is closed when the last of them stops. An app counts from `brick()`, not from when it starts listening, so an app that is created and never stopped keeps its storages open until the process exits.
-
-### Drivers
-
-#### `redis(options)`
-
-Uses Bun's built-in Redis client. `url` defaults to `REDIS_URL`, then `redis://localhost:6379`.
-
-`prefix` is put in front of every key, your keys and Brick's alike, so two apps or environments can share one Redis database:
-
-```ts
-defineStorage({ driver: redis({ url, prefix: "shop:staging:" }) });
-// your key "otp:a@b.c" is stored as "shop:staging:app:otp:a@b.c"
-```
-
-Two storages on the same database without different prefixes share every key.
-
-The storage connects on its first call, not when it is defined: deps are created when the module is imported, and `brick info` and `brick gen` import the app without starting it. It reconnects by itself.
-
-When Redis can't be reached, a call rejects with `StorageUnavailableError`: the first after about a second, the following ones at once, until Redis is back; the error's `cause` says why the connection failed. A command Redis doesn't answer within a second rejects the same way, and the connection is dropped so the next call opens a new one. A Redis that is up but cannot serve the command right now rejects the same way, with its reply as `cause`: one that replies `LOADING` (loading its data after a restart), `READONLY` (a replica, during a failover), `OOM`, `BUSY`, `MASTERDOWN`, `CLUSTERDOWN`, `NOREPLICAS`, `MISCONF` or `TRYAGAIN`. Any other error Redis replies with rejects as it is. Nothing falls back to memory, except [rate limits](/docs/rate-limits#when-redis-is-down), which count in the process's memory until Redis is back. A write that rejects this way may still have been applied, because Redis can finish a command after the wait ran out: do not retry an `increment` (the hit would count twice), and do not read a later `stored: false` from `putIfAbsent` as proof that the first call's work was done.
-
-```ts
-import { StorageUnavailableError } from "@brickkit/core";
-
-try {
-  await ctx.deps.cache.put(key, value, 60_000);
-} catch (error) {
-  if (error instanceof StorageUnavailableError) {
-    // Redis is down: decide whether to go on without it
-  }
-  throw error;
-}
-```
-
-#### `memory()`
-
-Keeps values in this process, for tests and local development. They are lost on restart and not shared between processes. An expired key leaves memory the next time it is used, so a long-running process that writes many keys and never reads them again keeps them.
-
-### Keys
-
-Your keys and Brick's own keys are kept apart: your keys are stored under `app:`, and the keys Brick's features store in the same storage under `brick:storage:`. Neither can read or overwrite the other.
-
-Brick's features, such as [rate limits](/docs/rate-limits) and the seen event ids of [provider webhooks](/docs/webhooks#repeated-deliveries), use the one key-value storage among a service's deps; a file storage is never one of them. The same storage under two names counts as one. A service may have two for its own use; a feature that needs one fails on that service and names both deps.
+- [Upload a file](/docs/guides/upload-a-file) is the step-by-step recipe.
+- [Rate limits](/docs/rate-limits) counts calls in the key-value storage.
+- [Sensitive fields](/docs/sensitive-fields) keeps tokens out of responses and logs.

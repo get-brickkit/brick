@@ -1,30 +1,22 @@
 ---
-title: "Patches"
-description: Run named data changes once per database, after the migrations, on PostgreSQL or SQLite, with @brickkit/effect.
+title: Patches
+description: How Brick runs named data changes once per database, after the migrations, on Postgres or SQLite.
+snippets: checked
 ---
 
-A patch is a named data change that runs once per database: a backfill, installing the records a feature needs, a one-off fix. Brick records each patch it ran in the `brick_patches` table and skips it from then on.
-
-Patches are in `@brickkit/effect` only, from 0.17.
-
-## Patch or migration
-
-|             | Migration                                    | Patch                                                           |
-| ----------- | -------------------------------------------- | --------------------------------------------------------------- |
-| Changes     | The shape of tables: columns, indexes, enums | Rows: backfills, installed records, fixes                       |
-| Written as  | SQL that `drizzle-kit generate` makes        | An Effect in your code, with access to your services and tables |
-| Runs        | In `migrateDatabase`, first                  | In `runPatches`, after the migrations                           |
-| Recorded in | `__drizzle_migrations`                       | `brick_patches`                                                 |
-
-If the change is in the table's definition, it is a migration. If it needs a query over your rows, a loop, or a call to code you wrote, it is a patch. A backfill that fills a new column goes in two steps: the migration adds the column, and a patch fills it.
-
-## Define patches
+A patch is a named data change that runs once per database: a backfill, the records a feature needs, a one-off fix. `runPatches` records each patch it ran in the `brick_patches` table and skips it from then on.
 
 ```ts title="src/patches/backfill-slugs.ts"
-import { definePatch } from "@brickkit/effect";
+import { definePatch } from "@brickkit/core";
 import { isNull, sql } from "drizzle-orm";
-import { pages } from "../tables";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
+const pages = sqliteTable("pages", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+  slug: text("slug"),
+});
+// ---cut---
 export const backfillSlugs = definePatch({
   name: "2026-12-07 backfill page slugs",
   run: (tx) =>
@@ -35,92 +27,90 @@ export const backfillSlugs = definePatch({
 });
 ```
 
-`run` gets the transaction the patch runs in and returns an Effect. The name is the patch's identity: it is what `brick_patches` stores, so a patch that has shipped must keep its name. A date prefix keeps names unique and readable in the list.
+## A patch changes rows, a migration changes tables
 
-## Run them
+|             | Migration                                    | Patch                                                 |
+| ----------- | -------------------------------------------- | ----------------------------------------------------- |
+| Changes     | The shape of tables: columns, indexes, enums | Rows: backfills, installed records, fixes             |
+| Written as  | SQL that Drizzle Kit generates               | An Effect in your code, with your tables and services |
+| Runs        | First                                        | After the migrations                                  |
+| Recorded in | `__drizzle_migrations`                       | `brick_patches`                                       |
 
-List the patches in the order they run, and call `runPatches` after `migrateDatabase`, in the same program:
+If the change is in a table's definition, it is a [migration](/docs/migrations). If it needs a query over your rows, a loop, or a call to your own code, it is a patch. A new column that needs values takes both: the migration adds the column, and a patch fills it.
+
+## The name is the patch's identity
+
+`brick_patches` stores the name, so a patch that has shipped keeps its name forever. A date prefix keeps names unique and sorted.
+
+`runPatches` compares the table with your list before it runs anything. A name the database has applied that is missing from the list fails the run, because a renamed patch would otherwise run a second time. Put the old name back. To delete a patch on purpose, once it has run everywhere, list its name in `retired`.
+
+## Run them after the migrations
+
+Pass the patches in the order they run. The list is plain code with no folder scan, so a bundled app runs it unchanged:
 
 ```ts title="src/migrate.ts"
-import { migrateDatabase, runPatches } from "@brickkit/effect";
+import { definePatch, defineDatabase, runPatches } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import { database } from "./database";
-import { backfillSlugs } from "./patches/backfill-slugs";
-import { installRoles } from "./patches/install-roles";
 
-// Order matters: installRoles reads the slugs backfillSlugs fills.
-export const patches = [backfillSlugs, installRoles];
-
+const pages = sqliteTable("pages", { id: text("id").primaryKey() });
+const database = defineDatabase({ sqlite: "./data/app.db", tables: { pages } });
+const backfillSlugs = definePatch({
+  name: "2026-12-07 backfill page slugs",
+  run: () => Effect.void,
+});
+const installRoles = definePatch({
+  name: "2026-12-08 install roles",
+  run: () => Effect.void,
+});
+// ---cut---
 const program = Effect.gen(function* () {
-  yield* migrateDatabase(database, "./drizzle");
-  const ran = yield* runPatches(database, patches);
-  console.log(
+  const ran = yield* runPatches(database, [backfillSlugs, installRoles], {
+    retired: ["2026-11-01 fix null emails"],
+  });
+  yield* Effect.log(
     ran.length ? `patches: ran ${ran.join(", ")}` : "patches: none pending",
   );
 }).pipe(Effect.provide(database.layer));
 ```
 
-The list is plain code, so a bundled app runs it as it is: there is no scan of a folder. `runPatches` returns the names it ran.
+`runPatches` returns the names it ran. With `dryRun: true` it returns the names that would run and changes nothing, not even creating the table. Run it from the same program that migrates: a deploy step, or the app's layer right after `migrateDatabase`.
 
-To run them when the app starts instead, put the same effect in a layer, as for migrations:
+## Each patch runs in a transaction
 
-```ts
-export const Patched = Layer.effectDiscard(
-  Effect.andThen(
-    migrateDatabase(database, "./drizzle"),
-    runPatches(database, patches),
-  ),
-).pipe(Layer.provide(database.layer));
-```
-
-Then pass `Patched` to `brick({ layer })`.
-
-## What a run does
-
-- **Each patch runs in a transaction** that also records it in `brick_patches`. If the patch fails, both are undone, the run stops with an error naming the patch, and the patches after it do not run. Fix it and run again: the patches before it stay recorded.
-- **On Postgres a patch runs with `statement_timeout` at 0**, so a slow backfill is not cut short, and the app keeps its timeout after.
-- **`transaction: false`** hands `run` the database itself, for a patch that opens its own transactions: a backfill in batches that commit one by one, or `create index concurrently`, which cannot run in a transaction. Such a patch is recorded after `run` returns, so a failure part way leaves its earlier batches committed and the patch unrecorded. Write it so that running it again is safe, and set `statement_timeout` yourself if you need it.
-- **`Patch.incomplete(reason)`** means "not yet": return it when the patch cannot finish, for example because it waits for data another service owns. Nothing is recorded, what the patch wrote is kept, the run goes on to the next patch, and the patch runs again on the next `runPatches`.
-- **After-commit work** goes through `onTransactionCommit`, as in [events](/docs/events-and-listeners): it runs once the patch's transaction has committed and the patch is recorded, and never when the patch fails.
-- **One runner at a time on Postgres.** `runPatches` holds an advisory lock for the whole run, so two deploys that start together run each patch once: the second waits, then finds the patches recorded. The lock holds one connection, so a pool of `max: 1` is refused.
-- **On SQLite** there is one writer. A second process that runs the same transactional patch fails when it records it, and its work is undone. A `transaction: false` patch has no such guard: run migrations and patches from one process.
+- **A failure undoes the patch and its record.** The run stops with an error that names the patch, and the patches after it do not run. Fix it and run again. The patches before it stay recorded.
+- **`transaction: false`** hands `run` the database instead of a transaction. Use it for a backfill that commits in batches, or for `create index concurrently`, which cannot run in a transaction. Brick records such a patch after `run` returns, so write it to be safe to run twice.
+- **`Patch.incomplete(reason)`** means "not yet". Return it when the patch cannot finish, for example while it waits for data another service owns. Nothing is recorded, what the patch wrote stays, the run moves on, and the patch runs again next time.
+- **`onTransactionCommit`** queues work for after the patch commits. It never runs when the patch fails.
+- **Postgres lifts `statement_timeout`** for the patch, so a slow backfill is not cut short.
 
 ```ts
-const rows = definePatch({
-  name: "2026-12-07 sync after the sheet is ready",
+import { definePatch, onTransactionCommit, Patch } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect } from "effect";
+
+const pages = sqliteTable("pages", { id: text("id").primaryKey() });
+declare const sheetIsReady: Effect.Effect<boolean>;
+declare const sheetRows: { id: string }[];
+// ---cut---
+export const syncSheet = definePatch({
+  name: "2026-12-07 sync pages from the sheet",
   run: function* (tx) {
-    const ready = yield* sheetIsReady;
-    if (!ready) return Patch.incomplete("the sheet is not published yet");
+    if (!(yield* sheetIsReady))
+      return Patch.incomplete("the sheet is not published yet");
     yield* tx.insert(pages).values(sheetRows);
     yield* onTransactionCommit(Effect.log("pages synced"));
   },
 });
 ```
 
-## Renamed and deleted patches
+## Two deploys at once run each patch once
 
-`runPatches` compares `brick_patches` with the list. A name the database has applied that is not in the list fails the run before anything runs:
+On Postgres, `runPatches` holds an advisory lock for the whole run. A second runner waits, then finds the patches recorded. The lock takes a connection besides the patch's own, so a pool of `max: 1` is refused.
 
-```
-runPatches: the database has applied patches that are not in the list: 2026-12-07 backfill slugs.
-```
+SQLite has one writer. A second process that runs the same transactional patch fails when it records it, and its work is undone. A `transaction: false` patch has no such guard, so run patches from one process.
 
-Renaming a shipped patch would make it run again under its new name, so this catches it: put the old name back. To delete a patch for good, list its name in `retired`, once it has run everywhere you care about:
-
-```ts
-yield *
-  runPatches(database, patches, { retired: ["2026-12-07 backfill slugs"] });
-```
-
-## See what is pending
-
-`dryRun` lists the patches that would run and runs nothing, not even creating the table. It still checks the applied names against the list.
-
-```ts
-const pending = yield * runPatches(database, patches, { dryRun: true });
-```
-
-## The `brick_patches` table
+## The patch table
 
 | Column        | Type                     | Holds                                                |
 | ------------- | ------------------------ | ---------------------------------------------------- |
@@ -128,20 +118,12 @@ const pending = yield * runPatches(database, patches, { dryRun: true });
 | `applied_at`  | timestamp with time zone | When it finished (a millisecond timestamp on SQLite) |
 | `duration_ms` | integer                  | How long `run` took                                  |
 
-`runPatches` creates the table when it is missing. To have your migrations own it, or to name it differently, declare it with `patchTable` among the database's tables, as for the [outbox](/docs/events-and-listeners) and [schedules](/docs/schedules) tables:
+`runPatches` creates `brick_patches` when it is missing. To have your migrations own the table, or to rename it, add `patchTable("postgres")` or `patchTable("sqlite", { name: "app_patches" })` to the database's `tables`.
 
-```ts
-import { defineDatabase, patchTable } from "@brickkit/effect";
+Each patch runs in a span named `patch <name>` and logs when it starts and when it ends.
 
-export const patches = patchTable("postgres"); // or patchTable("postgres", { name: "app_patches" })
-export const database = defineDatabase({
-  postgres: process.env.DATABASE_URL!,
-  tables: { pages, patches },
-});
-```
+## Next
 
-`runPatches` uses the patch table among `tables` when there is one.
-
-## Telemetry
-
-Each patch runs in a span named `patch <name>` with a `brick.patch` attribute, and logs when it starts, and when it is done or incomplete, through Effect's logger.
+- [Migrations](/docs/migrations) changes the shape of the tables first.
+- [Database](/docs/database) covers transactions and the `Database` service.
+- [Deploy with Docker](/docs/guides/deploy-with-docker) runs migrations and patches before the app starts.
