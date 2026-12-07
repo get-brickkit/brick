@@ -40,14 +40,35 @@ After the output is checked, Brick removes each sensitive field unless `reveal` 
 - **A function** `({ field, input, ctx })` returns an Effect of a boolean, or is a generator. Brick calls it for each sensitive field present in the result. `field` is the JSON pointer, such as `/accessToken` or `/items/0/token`. Only `true` reveals. Any other answer, or a failure, removes the field.
 
 ```ts
-import { CurrentIdentity, defineService, Sensitive } from "@brickkit/core";
-import { Effect, Schema } from "effect";
+import {
+  CurrentIdentity,
+  defineService,
+  middleware,
+  Sensitive,
+  Unauthorized,
+} from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
 
-const keys = defineService("keys");
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+// Demo tokens. A real app checks a session.
+const users: Record<string, string> = {
+  "admin-token": "admin",
+  "bob-token": "bob",
+};
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => {
+    const id = users[request.headers.get("authorization") ?? ""];
+    return id
+      ? Effect.succeed({ id })
+      : Effect.fail(new Unauthorized({ message: "Sign in first" }));
+  },
+  identity: (actor) => ({ id: actor.id }),
+});
+const keys = defineService("keys", { middleware: [Authenticated] });
 // ---cut---
 keys.action({
   name: "getKey",
-  public: true,
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({
     id: Schema.String,
@@ -61,6 +82,8 @@ keys.action({
     Effect.succeed({ id: input.id, secret: "sk_live_4f9a8b7c6d5e" }),
 });
 ```
+
+The `keys` service has an [`Authenticated` middleware](/docs/authentication) whose `identity` names the caller. A `public` action has no caller, so `CurrentIdentity` is `null` there and `reveal` never allows the field.
 
 ## A removed field must be allowed to be absent
 

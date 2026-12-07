@@ -13,7 +13,13 @@ You need a Brick app and a Resend API key (it starts with `re_`). The [quickstar
 Code that calls the mailer depends on the `Mailer` service and its typed `MailError`. It does not depend on Resend. The `ResendMailer` layer is the one place that knows Resend's URL, its headers, and its answers.
 
 ```ts title="src/app.ts"
-import { brick, defineSecret, defineService } from "@brickkit/core";
+import {
+  brick,
+  defineSecret,
+  defineService,
+  middleware,
+  Unauthorized,
+} from "@brickkit/core";
 import { Context, Data, Effect, Layer, Schema } from "effect";
 
 export interface Email {
@@ -93,11 +99,25 @@ class MailNotSent extends Schema.TaggedError<MailNotSent>()(
   { httpApiStatus: 502 },
 ) {}
 
-export const accounts = defineService("accounts");
+export class Actor extends Context.Service<Actor, { readonly id: string }>()(
+  "app/Actor",
+) {}
+
+// A demo token. A real app checks a session.
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    request.headers.get("authorization") === "Bearer demo-token"
+      ? Effect.succeed({ id: "demo" })
+      : Effect.fail(new Unauthorized({ message: "Sign in first" })),
+});
+
+export const accounts = defineService("accounts", {
+  middleware: [Authenticated],
+});
 
 export const invite = accounts.action({
   name: "invite",
-  public: true,
   input: Schema.Struct({ email: Schema.String }),
   output: Schema.Struct({ emailId: Schema.String }),
   errors: [MailNotSent],
@@ -158,11 +178,12 @@ In a second terminal, call the action:
 
 ```sh
 curl -i http://localhost:4000/api/accounts/invite \
+	-H "authorization: Bearer demo-token" \
 	-H "content-type: application/json" \
 	-d '{"email":"ada@example.com"}'
 ```
 
-The action answers with the ID that Resend gave the email:
+The `Authenticated` middleware refuses a call without the demo token, so only a signed-in caller can send mail. The action answers with the ID that Resend gave the email:
 
 ```txt
 HTTP/1.1 200 OK
@@ -186,7 +207,14 @@ A test must not send email. `TestApp.layer` from `@brickkit/core/testing` builds
 import { expect, test } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Exit, Layer } from "effect";
-import { accounts, invite, MailError, Mailer, type Email } from "../src/app";
+import {
+  accounts,
+  Actor,
+  invite,
+  MailError,
+  Mailer,
+  type Email,
+} from "../src/app";
 
 // Keeps each email in an array. Refuses one address, as Resend refuses a bad `to`.
 const sent: Email[] = [];
@@ -206,7 +234,9 @@ const app = TestApp.layer({ services: [accounts], layer: MailerTest });
 
 test("invite sends one email", async () => {
   const result = await Effect.runPromise(
-    invite.run({ email: "ada@example.com" }).pipe(Effect.provide(app)),
+    invite
+      .run({ email: "ada@example.com" })
+      .pipe(Effect.provideService(Actor, { id: "test" }), Effect.provide(app)),
   );
   expect(result).toEqual({ emailId: "test_1" });
   expect(sent.map((email) => email.to)).toEqual([["ada@example.com"]]);
@@ -214,7 +244,9 @@ test("invite sends one email", async () => {
 
 test("a refused email answers 502 with Resend's status", async () => {
   const exit = await Effect.runPromiseExit(
-    invite.run({ email: "bounce@example.com" }).pipe(Effect.provide(app)),
+    invite
+      .run({ email: "bounce@example.com" })
+      .pipe(Effect.provideService(Actor, { id: "test" }), Effect.provide(app)),
   );
   expect(exit).toMatchObject(
     Exit.fail({ _tag: "MailNotSent", resendStatus: 422 }),
@@ -222,7 +254,7 @@ test("a refused email answers 502 with Resend's status", async () => {
 });
 ```
 
-`invite.run` calls the action inside the test app, without HTTP. The second test reads the failure with `Effect.runPromiseExit` and checks that it is a `MailNotSent` that carries Resend's 422.
+`invite.run` calls the action inside the test app, without HTTP. There is no request to sign in, so the test provides the `Actor` itself. The second test reads the failure with `Effect.runPromiseExit` and checks that it is a `MailNotSent` that carries Resend's 422.
 
 ```sh
 bun test
