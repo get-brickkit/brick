@@ -8,25 +8,35 @@ export function isDraft(file: string): boolean {
 }
 
 /**
- * The URL path of every docs page under `dir`, which the build prerenders. Like
- * Fumadocs, it leaves `(group)` folders out of the path and serves `index` as
- * its folder. Pages in a root folder such as the API reference are not linked
- * from the other pages, so a crawl would never reach them.
+ * The URL path of every docs page under `dir` mapped to its file. The build
+ * prerenders these. Like Fumadocs, it leaves `(group)` folders out of the path
+ * and serves `index` as its folder. Pages in a root folder such as the API
+ * reference are not linked from the other pages, so a crawl would never reach
+ * them.
  */
-export function docsPagePaths(dir: string, prefix = "/docs"): string[] {
-  return readdirSync(dir, { withFileTypes: true })
-    .flatMap((entry) => {
-      if (entry.isDirectory()) {
-        const group = /^\(.+\)$/.test(entry.name);
-        return docsPagePaths(
-          join(dir, entry.name),
-          group ? prefix : `${prefix}/${entry.name}`,
-        );
-      }
-      if (!entry.name.endsWith(".mdx")) return [];
-      if (isDraft(join(dir, entry.name))) return [];
+export function docsPageFiles(
+  dir: string,
+  prefix = "/docs",
+): Map<string, string> {
+  const pages = new Map<string, string>();
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const group = /^\(.+\)$/.test(entry.name);
+      const nested = docsPageFiles(
+        file,
+        group ? prefix : `${prefix}/${entry.name}`,
+      );
+      for (const [path, nestedFile] of nested) pages.set(path, nestedFile);
+    } else if (entry.name.endsWith(".mdx") && !isDraft(file)) {
       const slug = entry.name.slice(0, -".mdx".length);
-      return [slug === "index" ? prefix : `${prefix}/${slug}`];
-    })
-    .sort();
+      pages.set(slug === "index" ? prefix : `${prefix}/${slug}`, file);
+    }
+  }
+  return pages;
+}
+
+/** The URL path of every docs page under `dir`, sorted. */
+export function docsPagePaths(dir: string, prefix = "/docs"): string[] {
+  return [...docsPageFiles(dir, prefix).keys()].sort();
 }
