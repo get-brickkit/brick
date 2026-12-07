@@ -457,7 +457,14 @@ describe("delivering events", () => {
       },
     ]);
     await ctx.record();
-    await ctx.hub.drain();
+    // Drain loops while ticks start deliveries: with the clock moving, a slow
+    // tick lets the 5 ms backoff pass and the retry run in this same drain.
+    setSystemTime(Date.now());
+    try {
+      await ctx.hub.drain();
+    } finally {
+      setSystemTime();
+    }
     expect(attempts).toEqual([1]);
     expect(await ctx.hub.counts()).toEqual({
       pending: 1,
@@ -1199,7 +1206,14 @@ describe("typed listener errors", () => {
         events.transaction(db, {}, (_tx, rec) => rec("item.create", { id: 1 })),
       ),
     );
-    await hub.drain();
+    // One attempt only: a frozen clock keeps the 5 ms backoff from passing
+    // while drain loops (see "retries a failing listener later").
+    setSystemTime(Date.now());
+    try {
+      await hub.drain();
+    } finally {
+      setSystemTime();
+    }
     return { hub, seen };
   }
 
