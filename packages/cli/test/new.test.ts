@@ -1,19 +1,25 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { Effect } from "effect";
 import core from "../../core/package.json";
 import {
   PEERS,
+  createApp,
   nameProblem,
   packageJson,
+  resolveOptions,
   scaffold,
+  targetProblem,
   writeManifest,
 } from "../src/new";
 import type { NewOptions } from "../src/new";
@@ -173,6 +179,116 @@ export {};
     mkdirSync(dir);
     expect(scaffold(dir, options(), V)).toContain("package.json");
   });
+
+  it("accepts a folder that holds only .git and .DS_Store, such as a fresh clone", () => {
+    const dir = join(temp(), "clone");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    writeFileSync(join(dir, ".DS_Store"), "");
+    expect(targetProblem(dir)).toBeUndefined();
+    expect(scaffold(dir, options(), V)).toContain("package.json");
+    expect(existsSync(join(dir, ".git"))).toBe(true);
+  });
+
+  it("still refuses a folder with any other entry, even next to .git", () => {
+    const dir = join(temp(), "clone");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    writeFileSync(join(dir, "README.md"), "mine");
+    expect(targetProblem(dir)).toContain("not an empty folder");
+    expect(() => scaffold(dir, options(), V)).toThrow("not an empty folder");
+  });
+
+  it("keeps the .git of a clone instead of running git init again", async () => {
+    const dir = join(temp(), "clone");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    await createApp(options({ name: "clone", git: true }), dirname(dir), V);
+    // `git init` would have filled the folder.
+    expect(readdirSync(join(dir, ".git"))).toEqual([]);
+  });
+
+  it("makes a first commit that holds every file", async () => {
+    const identity = {
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.com",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.com",
+    };
+    const saved = { ...process.env };
+    Object.assign(process.env, identity);
+    try {
+      const cwd = temp();
+      await createApp(options({ name: "app", git: true }), cwd, V);
+      const git = (...args: string[]) =>
+        Bun.spawnSync(["git", ...args], { cwd: join(cwd, "app") })
+          .stdout.toString()
+          .trim();
+      expect(git("status", "--porcelain")).toBe("");
+      expect(git("log", "--format=%s")).toBe(
+        "chore: create the app with brick new",
+      );
+      expect(git("ls-files")).toContain("package.json");
+    } finally {
+      for (const key of Object.keys(identity))
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+    }
+  });
+
+  it("leaves a git repository behind when the install fails", async () => {
+    const cwd = temp();
+    const bad = {
+      core: "file:/nonexistent/core.tgz",
+      cli: "file:/nonexistent/cli.tgz",
+    };
+    await expect(
+      createApp(options({ name: "app", install: true, git: true }), cwd, bad),
+    ).rejects.toThrow("bun install failed");
+    expect(existsSync(join(cwd, "app/.git"))).toBe(true);
+  }, 60_000);
+
+  it("writes the Before you deploy section, with the database's line", async () => {
+    for (const [database, line] of [
+      ["sqlite", "`DATABASE_PATH`"],
+      ["postgres", "`DATABASE_URL`"],
+    ] as const) {
+      const { dir } = await generate({ database });
+      const readme = readFileSync(join(dir, "README.md"), "utf8");
+      expect(readme).toContain("## Before you deploy");
+      expect(readme).toContain('`access: "public"`');
+      expect(readme).toContain(line);
+    }
+  });
+
+  it("limits the todo title to 1 to 200 characters, and says writes are public", async () => {
+    const { dir } = await generate();
+    const resource = readFileSync(
+      join(dir, "src/services/todos/resources/todo/todo.resource.ts"),
+      "utf8",
+    );
+    expect(resource).toContain("Schema.isMinLength(1)");
+    expect(resource).toContain("Schema.isMaxLength(200)");
+    expect(resource).toContain("schema: Title");
+    expect(resource).toContain("Anyone can create, edit and delete todos");
+    expect(resource).toContain("shortcut:");
+  });
+});
+
+describe("brick new: names and folders", () => {
+  it("refuses a scoped name and suggests the folder name", () => {
+    expect(nameProblem("@acme/shop")).toContain("scoped package name");
+    expect(nameProblem("@acme/shop")).toContain("'shop'");
+    expect(nameProblem("@acme")).toContain("'my-app'");
+  });
+
+  it("checks the folder before it asks anything", async () => {
+    const dir = join(temp(), "taken");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "keep.txt"), "mine");
+    // With no terminal, a question would fail with "no terminal". The folder fails first.
+    const failure = await Effect.runPromise(
+      resolveOptions({ name: dir }, false).pipe(Effect.flip),
+    );
+    expect(String(failure)).toContain("not an empty folder");
+  });
 });
 
 describe("brick new: the command line", () => {
@@ -247,6 +363,36 @@ describe("brick new: the command line", () => {
     const done = await runCli(["new", "hello", "--yes"], { cwd });
     expect(done.code).toBe(1);
     expect(done.stderr).toContain("not an empty folder");
+  });
+
+  it("refuses a scoped name with a message", async () => {
+    const done = await run(["@acme/shop", "--yes"]);
+    expect(done.code).toBe(1);
+    expect(done.stderr).toContain("scoped package name");
+  });
+
+  it("writes into the current folder with '.', skipping git init when .git exists", async () => {
+    const cwd = temp();
+    const app = join(cwd, "my-app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    const done = await runCli(["new", ".", "--yes", "--no-install"], {
+      cwd: app,
+    });
+    expect(done.code).toBe(0);
+    expect(readFileSync(join(app, "package.json"), "utf8")).toContain(
+      '"name": "my-app"',
+    );
+    expect(readdirSync(join(app, ".git"))).toEqual([]);
+  });
+
+  it("refuses a name that exists as a folder with files before it asks", async () => {
+    const cwd = temp();
+    mkdirSync(join(cwd, "hello"));
+    writeFileSync(join(cwd, "hello/keep.txt"), "mine");
+    const done = await runCli(["new", "hello"], { cwd });
+    expect(done.code).toBe(1);
+    expect(done.stderr).toContain("not an empty folder");
+    expect(done.stderr).not.toContain("no terminal");
   });
 
   it("rejects an unknown database and a bad name", async () => {

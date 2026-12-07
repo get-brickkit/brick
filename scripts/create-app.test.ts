@@ -95,6 +95,15 @@ async function callDevServer(dir: string, env: Record<string, string>) {
       body: JSON.stringify({ title: "Write docs" }),
     });
     expect(post.status).toBe(200);
+    // The title is 1 to 200 characters.
+    for (const title of ["", "x".repeat(201)]) {
+      const refused = await fetch(`${base}/api/todos/todo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      expect(refused.status).toBe(400);
+    }
     const todo = (await post.json()) as { id: string; title: string };
     expect(todo.title).toBe("Write docs");
     const done = await fetch(`${base}/api/todos/todo/${todo.id}/complete`, {
@@ -146,6 +155,13 @@ async function makeApp(database: Database, env: Record<string, string>) {
     .sort();
 
   // The app that is created, installed, migrated and put under git by `createApp`.
+  // A machine with no git identity (CI) cannot make the first commit without one.
+  Object.assign(process.env, {
+    GIT_AUTHOR_NAME: "brick",
+    GIT_AUTHOR_EMAIL: "brick@example.com",
+    GIT_COMMITTER_NAME: "brick",
+    GIT_COMMITTER_EMAIL: "brick@example.com",
+  });
   const cwd = join(scratch, `app-${database}`);
   mkdirSync(cwd, { recursive: true });
   const dir = await createApp(
@@ -179,6 +195,10 @@ async function makeApp(database: Database, env: Record<string, string>) {
     .split("\n");
   for (const file of shipped) expect(created).toContain(file);
   expect(existsSync(join(dir, ".git"))).toBe(true);
+  // The first commit holds the lockfiles, and nothing is left untracked.
+  expect(run(["git", "status", "--porcelain"], dir)).toBe("");
+  expect(run(["git", "ls-files"], dir)).toContain("skills-lock.json");
+  expect(run(["git", "ls-files"], dir)).toContain("bun.lock");
   expect(existsSync(join(dir, "drizzle/main"))).toBe(true);
   // The app is exactly what the CLI wrote: lint, types, tests and the dev server pass as it is.
   const brick = (...args: string[]) =>

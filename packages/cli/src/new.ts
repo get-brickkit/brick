@@ -64,10 +64,24 @@ const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 
 /** Why `name` cannot be the folder and package name of a new app, or undefined. */
 export function nameProblem(name: string): string | undefined {
+  if (name.startsWith("@"))
+    return `'${name}' is a scoped package name. Pass the folder name, such as '${name.includes("/") ? name.split("/").pop() : "my-app"}', and rename the package in package.json afterwards`;
   const base = basename(resolve(name));
   return NAME_PATTERN.test(base) && base.length <= 214
     ? undefined
     : `'${base}' is not a package name: use lowercase letters, digits, '-', '.' and '_', starting with a letter or digit`;
+}
+
+/** Entries a folder may hold and still count as empty: a fresh clone, or a folder a file manager opened. */
+const HARMLESS = new Set([".git", ".DS_Store"]);
+
+/** Why `brick new` cannot write into `dir`, or undefined. */
+export function targetProblem(dir: string): string | undefined {
+  if (!existsSync(dir)) return undefined;
+  return statSync(dir).isDirectory() &&
+    readdirSync(dir).every((entry) => HARMLESS.has(entry))
+    ? undefined
+    : `${dir} exists and is not an empty folder`;
 }
 
 const sorted = (record: Record<string, string>) =>
@@ -134,24 +148,24 @@ function filesUnder(dir: string): string[] {
  *
  * A template file named `x.tmpl` is written as `x`, so a `.gitignore` survives
  * npm and a test file does not run in this repository. `{{name}}`, `{{database}}`,
- * `{{setup}}` and `{{testNote}}` are replaced in every file.
+ * `{{setup}}`, `{{testNote}}` and `{{deployDatabase}}` are replaced in every file.
  */
 export function scaffold(
   dir: string,
   options: NewOptions,
   brickkit: BrickkitPackages,
 ): string[] {
-  if (
-    existsSync(dir) &&
-    (!statSync(dir).isDirectory() || readdirSync(dir).length > 0)
-  )
-    throw new ConfigError(`${dir} exists and is not an empty folder`);
+  const problem = targetProblem(dir);
+  if (problem) throw new ConfigError(problem);
   const postgres = options.database === "postgres";
   const words: Record<string, string> = {
     name: basename(dir),
     database: postgres ? "Postgres" : "SQLite",
     setup: postgres ? "docker compose up -d\n" : "",
     testNote: postgres ? ", against the app_test database" : "",
+    deployDatabase: postgres
+      ? "Set `DATABASE_URL` in the environment of the host. `.env` holds the local one and stays out of git."
+      : "Put the database file on a disk that survives a restart, and set `DATABASE_PATH` to it. Use Postgres (`brick new --db postgres`) to run more than one instance.",
   };
   const layers = [
     "base",
@@ -248,13 +262,14 @@ export function resolveOptions(given: Given, yes: boolean) {
           message: "Project name",
           validate: (text) => {
             const problem = text
-              ? nameProblem(text)
+              ? (nameProblem(text) ?? targetProblem(resolve(text)))
               : "Enter a name, such as my-app";
             return problem ? Effect.fail(problem) : Effect.succeed(text);
           },
         }),
       ));
-    const problem = nameProblem(name);
+    // Before the other questions, so a folder that cannot be used costs no answers.
+    const problem = nameProblem(name) ?? targetProblem(resolve(name));
     if (problem) return yield* Effect.fail(new ConfigError(problem));
     const database = yield* value(given.database, DEFAULTS.database, () =>
       Prompt.Select<Database>({
@@ -356,6 +371,18 @@ export async function createApp(
   const dir = resolve(cwd, options.name);
   scaffold(dir, options, brickkit);
   await writeManifest(dir);
+  // Before the install, so an install that fails still leaves a repository.
+  // A folder that already has .git (a clone) keeps it, and gets no commit.
+  const initGit =
+    options.git &&
+    !existsSync(join(dir, ".git")) &&
+    (await run("git init", ["git", "init", "--quiet"], dir).then(
+      () => true,
+      (error) => {
+        console.warn(`Skipped git: ${error.message}`);
+        return false;
+      },
+    ));
   if (options.install) {
     await run("bun install", [process.execPath, "install"], dir);
     await run(
@@ -370,9 +397,23 @@ export async function createApp(
       dir,
     );
   }
-  if (options.git)
-    await run("git init", ["git", "init", "--quiet"], dir).catch((error) => {
-      console.warn(`Skipped git: ${error.message}`);
-    });
+  // The lockfiles (bun.lock, skills-lock.json) belong in the first commit.
+  if (initGit)
+    try {
+      await run("git add", ["git", "add", "--all"], dir);
+      await run(
+        "git commit",
+        [
+          "git",
+          "commit",
+          "--quiet",
+          "--message",
+          "chore: create the app with brick new",
+        ],
+        dir,
+      );
+    } catch (error) {
+      console.warn(`Skipped the first commit: ${(error as Error).message}`);
+    }
   return dir;
 }

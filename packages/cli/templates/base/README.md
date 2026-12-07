@@ -45,6 +45,14 @@ _brick/services.gen.ts                  generated: imports every definition file
 
 Each definition has one folder and one file suffix. [Project structure](https://www.brickkit.dev/docs/project-structure) explains the layout, and `bun run lint` checks it.
 
+## Before you deploy
+
+The todos resource is `access: "public"`, so anyone who can reach the API can create, edit and delete todos, with no limit on how often. Change it first:
+
+- Put sign-in on the `todos` service as middleware, and replace `access: "public"` in `todo.resource.ts` with a guard.
+- Limit writes. Actions take `rateLimit`. The `crud()` routes have no limit yet, so limit them in a proxy in front of the app.
+- {{deployDatabase}}
+
 ## Next
 
 - [Tutorial](https://www.brickkit.dev/docs/tutorial) explains each part.

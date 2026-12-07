@@ -21,7 +21,7 @@ Fetch `https://www.brickkit.dev/llms.txt` and follow the relevant markdown links
 
 ## Start a project
 
-`bunx @brickkit/cli new my-app --yes` writes a working app in `my-app`: Bun, SQLite (`--db postgres` adds a `docker-compose.yml`), a sample todos service in the `layout` folders, tests, the `recommended` and `layout` lint presets, and `AGENTS.md`. It installs the packages and writes the first migration, unless `--no-install`; `--no-agent` and `--no-git` skip the agent files and `git init`. Without `--yes` it asks. It never writes into a folder that holds files. Read `/docs/cli/new.md` for what it writes.
+`bunx @brickkit/cli new my-app --yes` writes a working app in `my-app`: Bun, SQLite (`--db postgres` adds a `docker-compose.yml`), a sample todos service in the `layout` folders, tests, the `recommended` and `layout` lint presets, and `AGENTS.md`. It installs the packages and writes the first migration, unless `--no-install`; `--no-agent` and `--no-git` skip the agent files and `git init`. Without `--yes` it asks. It never writes into a folder that holds files, except `.git` and `.DS_Store`, and the todos `crud` is public until you add sign-in and a rate limit. Read `/docs/cli/new.md` for what it writes.
 
 ## Write Effect code
 
