@@ -3,7 +3,7 @@ import {
   BrickSocketError,
   createBrickClient,
   type BrickClientSocket,
-} from "@brickkit/core/client";
+} from "../src/client";
 import { ActionExecutionError } from "./classic-errors";
 import { Context, Effect, Layer, Schema } from "effect";
 import {

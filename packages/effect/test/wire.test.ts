@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { inspect } from "node:util";
-import { createBrickClient } from "@brickkit/core/client";
+import { createBrickClient } from "../src/client";
 import { Context, Effect, Schema } from "effect";
 import {
   Forbidden,
@@ -15,7 +15,7 @@ import {
   Sensitive,
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
-import { classic, classicResponse } from "./classic";
+import { recorded, recordedResponse } from "./recorded";
 import { ActionExecutionError, ValidationError } from "./classic-errors";
 import { effectTestApp, postJson, track } from "./helpers";
 import {
@@ -218,7 +218,7 @@ it("answers core's typed client: declared, validation, auth and unexpected error
   }
 });
 
-it("answers a declared error with fields and a brickCode in the JSON classic's declared error had", async () => {
+it("answers a declared error with fields and a brickCode in the JSON 0.16's declared error had", async () => {
   resetEffectRegistry();
   class OutOfStock extends Schema.TaggedError<OutOfStock>()(
     "OutOfStock",
@@ -262,7 +262,7 @@ it("echoes the trace and request ids the client sends", async () => {
   ]).toEqual(["tr_client", "req_client"]);
 });
 
-// The same HTTP surface as classic core answered, recorded in `fixtures/wire`: what a browser or the typed client sees must not differ.
+// The same HTTP surface as core 0.16 answered, recorded in `fixtures/wire`: what a browser or the typed client sees must not differ.
 describe("HTTP surface, against core", () => {
   function build() {
     resetEffectRegistry();
@@ -303,7 +303,7 @@ describe("HTTP surface, against core", () => {
   const same = async (request: () => Request) => {
     const effect = build();
     expect(await seenHttp(await effect.handle(request()))).toEqual(
-      await seenHttp(await classicResponse("wire/http", request())),
+      await seenHttp(await recordedResponse("wire/http", request())),
     );
   };
 
@@ -359,7 +359,7 @@ describe("HTTP surface, against core", () => {
       Object.keys(((await response.json()) as any).paths).sort();
     const spec = () => new Request("http://localhost/spec.json");
     expect(await paths(await build().handle(spec()))).toEqual(
-      await paths(await classicResponse("wire/http", spec())),
+      await paths(await recordedResponse("wire/http", spec())),
     );
   });
 
@@ -403,12 +403,12 @@ describe("HTTP surface, against core", () => {
       );
     const tooBig = form(new File(["x".repeat(17)], "big.txt"));
     expect(await paths(await build().handle(tooBig()))).toEqual(
-      await paths(await classicResponse("wire/http", tooBig())),
+      await paths(await recordedResponse("wire/http", tooBig())),
     );
   });
 });
 
-// What a refused call answers: the middleware's 401 and a guard's 403, as classic core answered an `authorize` that refused.
+// What a refused call answers: the middleware's 401 and a guard's 403, as core 0.16 answered an `authorize` that refused.
 describe("denied calls, against core", () => {
   function build() {
     resetEffectRegistry();
@@ -454,19 +454,19 @@ describe("denied calls, against core", () => {
   });
   const both = async (make: () => Request) => ({
     effect: await seen(await build().handle(make())),
-    classic: await seen(await classicResponse("wire/denied", make())),
+    frozen: await seen(await recordedResponse("wire/denied", make())),
   });
 
   it("answers an unauthenticated call with the 401 JSON of core", async () => {
-    const { effect, classic } = await both(request("secret"));
+    const { effect, frozen } = await both(request("secret"));
     expect(effect.status).toBe(401);
     expect(effect.ids).toEqual(["tr_client", "req_client"]);
     // Core named the action in its message; the middleware cannot, so its message is the app's own.
     const { message: ours, ...body } = JSON.parse(effect.body);
-    const { message: theirs, ...core } = JSON.parse(classic.body);
+    const { message: theirs, ...core } = JSON.parse(frozen.body);
     expect(ours).toBe("Sign in");
     expect(theirs).toBe("Access denied for action 'secret'");
-    expect(effect).toMatchObject({ status: classic.status, ids: classic.ids });
+    expect(effect).toMatchObject({ status: frozen.status, ids: frozen.ids });
     expect(body).toEqual(core);
     expect(body).toEqual({
       name: "ActionExecutionError",
@@ -477,11 +477,11 @@ describe("denied calls, against core", () => {
   });
 
   it("answers a guard's refusal with the 403 JSON of core, message included", async () => {
-    const { effect, classic } = await both(
+    const { effect, frozen } = await both(
       request("admin", { authorization: "u1" }),
     );
     expect(effect.status).toBe(403);
-    expect(effect).toEqual(classic);
+    expect(effect).toEqual(frozen);
     expect(JSON.parse(effect.body)).toEqual({
       name: "ActionExecutionError",
       code: "FORBIDDEN",
@@ -496,14 +496,14 @@ describe("denied calls, against core", () => {
       ["secret", { authorization: "u1" }],
       ["admin", { authorization: "u1", "x-role": "admin" }],
     ] as const) {
-      const { effect, classic } = await both(request(action, headers));
+      const { effect, frozen } = await both(request(action, headers));
       expect(effect.status).toBe(200);
-      expect(effect).toEqual(classic);
+      expect(effect).toEqual(frozen);
     }
   });
 });
 
-// A raw socket route as classic core served it: what a telephony provider's client sees must not differ.
+// A raw socket route as core 0.16 served it: what a telephony provider's client sees must not differ.
 describe("raw sockets, against core", () => {
   function build() {
     resetEffectRegistry();
@@ -553,7 +553,7 @@ describe("raw sockets, against core", () => {
 
   it("answers the same frames, close codes and statuses", async () => {
     const fromEffect = await observeRawSockets(build());
-    expect(fromEffect).toEqual(await classic("wire/raw-sockets"));
+    expect(fromEffect).toEqual(await recorded("wire/raw-sockets"));
     expect(fromEffect).toMatchObject({
       noToken: 403,
       browser: 403,
@@ -569,7 +569,7 @@ describe("raw sockets, against core", () => {
   });
 
   it("keeps the route out of what clients are generated from, on both", async () => {
-    const expected = await classic("wire/raw-sockets-generated");
+    const expected = await recorded("wire/raw-sockets-generated");
     expect(expected).toMatchObject({ sockets: [], leaks: [false, false] });
     const effect = build();
     expect(await generatedFrom(effect)).toEqual(expected);
@@ -620,7 +620,7 @@ describe("errors an action throws, against core", () => {
     try {
       const effect = build();
       for (const kind of Object.keys(kinds)) {
-        const recorded = await classic("wire/errors", kind);
+        const recorded = await recorded("wire/errors", kind);
         const expected = recorded.throw.answered;
         expect(recorded.reject.answered).toEqual(expected);
         for (const form of Object.keys(forms))
@@ -654,7 +654,7 @@ describe("errors an action throws, against core", () => {
         "not-found",
         "validation",
       ]) {
-        const expected = (await classic("wire/errors", kind)).throw;
+        const expected = (await recorded("wire/errors", kind)).throw;
         for (const form of Object.keys(forms)) {
           const got = await logged(`${kind}-${form}`);
           expect([kind, form, got.length]).toEqual([
@@ -683,7 +683,7 @@ describe("errors an action throws, against core", () => {
     try {
       const effect = build();
       for (const kind of names) {
-        const { throw: expected } = await classic("wire/errors", kind);
+        const { throw: expected } = await recorded("wire/errors", kind);
         for (const form of Object.keys(forms))
           expect([
             kind,
@@ -819,7 +819,7 @@ describe("errors an action throws, against core", () => {
           }),
         });
       for (const kind of Object.keys(kinds)) {
-        const expected = await classic("wire/errors-mcp", kind);
+        const expected = await recorded("wire/errors-mcp", kind);
         for (const form of Object.keys(forms))
           expect([
             kind,
@@ -850,7 +850,7 @@ describe("socket handler failures, against core", () => {
       errors: [Down],
       handlers: { say: () => Effect.die(down()) },
     });
-    const fromCore = await classic("wire/socket-failure");
+    const fromCore = await recorded("wire/socket-failure");
     const fromEffect = await observeSocketFailure(
       track(brick({ ...socketFailureOptions, services: [effect] })),
     );
@@ -859,7 +859,7 @@ describe("socket handler failures, against core", () => {
   });
 });
 
-// A failed input check answers the same JSON as classic core did, `errors` included: path and message of each item.
+// A failed input check answers the same JSON as core 0.16 did, `errors` included: path and message of each item.
 describe("validation failures, against core", () => {
   type Case = {
     name: string;
@@ -1111,7 +1111,7 @@ describe("validation failures, against core", () => {
     },
   ];
 
-  /** One action on each version, asked the same thing: classic's answer as recorded, and Effect's. */
+  /** One action asked the same thing: the answer 0.16 gave, as recorded, and the current one's. */
   async function ask({ name, effect, input, method, strict }: Case) {
     resetEffectRegistry();
     const service = defineService("probe");
@@ -1126,7 +1126,7 @@ describe("validation failures, against core", () => {
     const effectApp = await effectTestApp({ services: [service] });
     try {
       return [
-        await classic("wire/validation", name, input, method ?? null),
+        await recorded("wire/validation", name, input, method ?? null),
         await askProbe(effectApp.fetch, input, method),
       ] as const;
     } finally {
@@ -1184,7 +1184,7 @@ describe("validation failures, against core", () => {
         output: effect,
         execute: () => Effect.succeed(value),
       });
-      const failure = await classic("wire/validation-output", name, value);
+      const failure = await recorded("wire/validation-output", name, value);
       const flipped: any = await Effect.runPromise(Effect.flip(effectGo.run()));
       const words = ({ errors, status }: any) => ({
         status,
@@ -1280,7 +1280,7 @@ describe("an extra key in a strict input, against core", () => {
   };
   const ok = { a: "x", n: { b: "y" }, l: [{ b: "y" }] };
 
-  /** Classic's answer as recorded, and Effect's, to the same input. `check` is Effect's alone. */
+  /** The frozen 0.16 answer and the current one, to the same input. `check` is the current one's alone. */
   async function ask(
     shape: string,
     input: unknown,
@@ -1301,7 +1301,7 @@ describe("an extra key in a strict input, against core", () => {
       return [
         shape === "check"
           ? undefined
-          : await classic("wire/strict", shape, input, method ?? null),
+          : await recorded("wire/strict", shape, input, method ?? null),
         await askStrict(effectApp.fetch, input, method),
       ] as const;
     } finally {
@@ -1443,7 +1443,7 @@ describe("a body that is not JSON, against core", () => {
     });
     try {
       return [
-        await classic("wire/not-json", path),
+        await recorded("wire/not-json", path),
         await askNotJson(effectApp.fetch, path),
       ] as const;
     } finally {
@@ -1487,7 +1487,7 @@ describe("how a body is read, against core", () => {
     "/api/probe/noin",
   ];
 
-  /** Classic's answer as recorded, and Effect's. `over` "http" sends through a real listener, as a client does: there an empty body reaches the handler as no body. */
+  /** The frozen 0.16 answer and the current one. `over` "http" sends through a real listener, as a client does: there an empty body reaches the handler as no body. */
   async function ask(
     path: string,
     type: string | undefined,
@@ -1522,7 +1522,7 @@ describe("how a body is read, against core", () => {
     });
     try {
       return [
-        await classic("wire/body", path, type ?? null, body ?? null, over),
+        await recorded("wire/body", path, type ?? null, body ?? null, over),
         await askBody(effectApp.app, effectApp.fetch, path, type, body, over),
       ] as const;
     } finally {
@@ -1603,11 +1603,11 @@ describe("how a body is read, against core", () => {
       });
       const app = await effectTestApp({ services: [service] });
       try {
-        const classicBody = await classic("wire/body-form", body);
+        const recordedBody = await recorded("wire/body-form", body);
         const effectBody = await askForm(app.fetch, body);
-        expect(effectBody.status).toBe(classicBody.status);
-        expect(effectBody.errors).toEqual(classicBody.errors);
-        expect(effectBody.input).toMatchObject(classicBody.input);
+        expect(effectBody.status).toBe(recordedBody.status);
+        expect(effectBody.errors).toEqual(recordedBody.errors);
+        expect(effectBody.input).toMatchObject(recordedBody.input);
       } finally {
         await app.cleanup();
       }
@@ -1636,7 +1636,7 @@ describe("TestApp fetch, against core", () => {
     });
     const effectApp = await effectTestApp({ services: [service] });
     try {
-      const answers = await classic<(string | number)[][]>("wire/test-fetch");
+      const answers = await recorded<(string | number)[][]>("wire/test-fetch");
       for (const [index, call] of fetchCalls.entries())
         expect(await answerOfFetch(await call(effectApp.fetch))).toEqual(
           answers[index]!,
@@ -1689,7 +1689,7 @@ describe("onResponse and onError, against core", () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       const { effect, reported } = hooked();
-      const expected = await classic<{
+      const expected = await recorded<{
         responses: Record<string, { headers: string[][]; status: number }>;
         reported: string[];
       }>("wire/hooks");
@@ -1753,7 +1753,7 @@ describe("an output key set to undefined, against core", () => {
       });
       const effectApp = await effectTestApp({ services: [service] });
       try {
-        const a = await classic<[number, string]>("wire/undefined", name);
+        const a = await recorded<[number, string]>("wire/undefined", name);
         const response = await effectApp.fetch("/api/probe/go", undefinedPost);
         const b = [response.status, await response.text()];
         expect(b).toEqual(a);
@@ -1794,7 +1794,7 @@ describe("a body over its limit, against core", () => {
     });
     try {
       return [
-        await classic("wire/body-limit", limitRequest(path, size, streamed)),
+        await recorded("wire/body-limit", limitRequest(path, size, streamed)),
         await limitAnswer(
           await effectApp.app.handle(limitRequest(path, size, streamed)),
         ),

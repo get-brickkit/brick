@@ -1,5 +1,5 @@
 import { expect, spyOn } from "bun:test";
-import { createBrickClient } from "@brickkit/core/client";
+import { createBrickClient } from "../src/client";
 import { Effect, Schema } from "effect";
 import { defineService, type SocketBroker } from "../src";
 import { chatContract, run, start, waitFor } from "./socket-helpers";

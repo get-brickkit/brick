@@ -46,7 +46,6 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "bun test",
-    "record:wire": "bun test --preload ./test/fixtures/record.ts test/wire.test.ts test/crud-parity.test.ts test/resource-parity.test.ts test/openapi-parity.test.ts",
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",

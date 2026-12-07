@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { createBrickClient } from "@brickkit/core/client";
+import { createBrickClient } from "../src/client";
 import { Effect, Schema } from "effect";
 import {
   UploadedFile,

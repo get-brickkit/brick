@@ -1,5 +1,5 @@
 import { afterEach } from "bun:test";
-import type { BrickClientSocket } from "@brickkit/core/client";
+import type { BrickClientSocket } from "../src/client";
 import { Effect } from "effect";
 import { brick, type BrickOptions } from "../src";
 import { track } from "./helpers";

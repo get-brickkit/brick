@@ -1,4 +1,4 @@
-// What `wire.test.ts` and the recording of classic core's answers (`fixtures/record/wire.ts`) both do, so the two sides observe the same things.
+// What `wire.test.ts` does to observe an app, kept in one place so the frozen 0.16 answers in `fixtures/wire/wire.json` and the current ones are read the same way.
 import { spyOn } from "bun:test";
 import { inspect } from "node:util";
 import { closed, openSocket, waitFor } from "./socket-helpers";
