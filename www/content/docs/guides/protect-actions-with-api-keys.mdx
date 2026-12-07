@@ -4,15 +4,15 @@ description: Accept an API key in a header, check its hash against a table, and 
 snippets: checked
 ---
 
-You will put the actions of a service behind API keys. A middleware reads the key from the `x-api-key` header or from `Authorization: Bearer`, looks up its SHA-256 hash in an `api_keys` table, and provides the key's owner to the action. A call without a valid key gets a 401.
+Put the actions of a service behind API keys when scripts and other servers call your app. A middleware reads the key from the `x-api-key` header or from `Authorization: Bearer`, looks up its SHA-256 hash in an `api_keys` table, and provides the key's owner to the action. A call without a valid key gets a 401.
 
 You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
 
 ## Add the keys table and the middleware
 
-The table stores a hash of each key, never the key itself. A key is 32 random bytes, so a plain SHA-256 hash is enough. A slow password hash such as bcrypt is not needed.
+The table stores a hash of each key, never the key itself. A key is 32 random bytes, so a plain SHA-256 hash is enough, and you do not need a slow password hash such as bcrypt.
 
-`middleware` declares the check. `resolve` runs once per call, before the action. It returns the caller, or fails with `Unauthorized` to answer 401. `provides` names the service that actions read the caller from.
+`resolve` runs once per call, before the action. It returns the actor, or fails with `Unauthorized` to answer 401. `provides` names the service that actions read the actor from.
 
 ```ts title="src/app.ts"
 import { createHash } from "node:crypto";
@@ -85,7 +85,7 @@ export default brick({ services: [reports], layer: migrated });
 
 Every action of `reports` runs the middleware, and `yield* Actor` reads the key's owner. An action with `public: true` skips the middleware and cannot read `Actor`.
 
-`identity` gives Brick an ID and a label for the caller. The audit log and `per: "actor"` [rate limits](/docs/rate-limits) use it, so you can limit each key on its own.
+`identity` gives Brick an ID and a label for the actor. The audit log and `per: "actor"` [rate limits](/docs/rate-limits) use it, so you can limit each key on its own.
 
 ### Schema
 
@@ -104,7 +104,7 @@ export const apiKeyFields = [
 
 ## Create a key
 
-Start the app, so that it creates the table. In a second terminal, generate a key, store its hash, and keep the key to give to the client:
+Start the app so that it creates the table. In a second terminal, generate a key, store its hash, and keep the key to give to the client:
 
 ```sh
 brick dev src/app.ts
@@ -145,5 +145,5 @@ To revoke a key, delete its row. The next call with it answers 401.
 ## Next
 
 - [Authentication](/docs/authentication) explains middleware and the `Actor` service.
-- [Guards](/docs/guards) refuse a call based on who the caller is.
+- [Guards](/docs/guards) explains how to refuse a call based on who the actor is.
 - [Add Better Auth](/docs/guides/add-better-auth) signs in users with sessions instead of keys.

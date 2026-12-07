@@ -4,7 +4,7 @@ description: Commit two writes and an event together with runInTransaction, or r
 snippets: checked
 ---
 
-You will add an action that places an order. It inserts the order, takes the quantity from the stock, and emits an `orderPlaced` event. All three happen in one transaction, so an order for more than the stock leaves no order row and no event behind.
+Use a transaction when several writes must succeed or fail together. This guide adds an action that inserts an order, takes the quantity from the stock, and emits an `orderPlaced` event in one transaction. An order for more than the stock leaves no order row and no event behind.
 
 You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
 
@@ -129,7 +129,7 @@ The action inserts the order before it checks the stock. When the stock is too l
 
 `emitEvent` inside `runInTransaction` writes the event to the outbox in the same transaction. Brick delivers it to listeners only after the commit, and never when the transaction rolls back.
 
-`onTransactionCommit` runs an effect after the commit. Use it for work outside the database, such as clearing a cache, that must not happen for a rolled-back write. A listener is the better choice when the work must survive a crash, because the outbox retries it.
+`onTransactionCommit` runs an effect after the commit. Use it for work outside the database that must not happen for a rolled-back write, such as clearing a cache. If the work must survive a crash, use a listener instead, because the outbox retries it.
 
 ## Place an order
 

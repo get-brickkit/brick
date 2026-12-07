@@ -1,16 +1,16 @@
 ---
 title: Retry a failed listener
-description: Retry a listener on errors that pass, park it at once on errors that don't, and replay the deliveries that gave up.
+description: Retry a listener on temporary errors, mark the delivery dead at once on permanent ones, and replay the deliveries that gave up.
 snippets: checked
 ---
 
-You will write a listener that adds each new user to a CRM. When the CRM is down, Brick retries the delivery with a growing delay. When the CRM rejects the contact, Brick parks the delivery as dead at once, and you replay it after you fix the cause.
+Write a listener that adds each new user to a CRM. When the CRM is down, Brick retries the delivery with a growing delay. When the CRM rejects the contact, Brick marks the delivery `dead` at once, and you replay it after you fix the cause.
 
 You need a Brick app that emits an event and has an `outboxTable()` in its database. [Send an email after signup](/docs/guides/send-email-after-signup) builds one.
 
 ## Declare the errors and decide the retry
 
-A failed listener is retried 8 times by default. The wait before a retry starts at 1 second and doubles each time, up to 5 minutes. After the last attempt, Brick parks the delivery as `dead`.
+A failed listener is retried 8 times by default. The wait before a retry starts at 1 second and doubles each time, up to 5 minutes. After the last attempt, Brick marks the delivery `dead`.
 
 Set `maxAttempts` on the listener to change the number of attempts. List the error classes `run` can fail with in `errors`. Then `retry` receives each failure and returns `"retry"` or `"dead"`. Give each error class an `httpApiStatus`, as an action's errors have. Without it, `retry` receives the error as an `UnknownFailure`.
 
@@ -105,7 +105,7 @@ export default brick({
 });
 ```
 
-A failure that is not in `errors`, such as a defect, reaches `retry` as `{ _tag: "UnknownFailure", message, cause }`. `"retry"` cannot add attempts: the delivery is parked once `maxAttempts` runs out. Without `retry`, every failure retries.
+A failure that is not in `errors`, such as a defect, reaches `retry` as `{ _tag: "UnknownFailure", message, cause }`. `"retry"` cannot add attempts. Once `maxAttempts` runs out, the delivery is marked `dead`. Without `retry`, every failure retries.
 
 To change the defaults for every listener, set `maxAttempts` and `maxBackoffMs` in `brick({ events: { dispatch: { ... } } })`.
 
@@ -138,7 +138,7 @@ The first terminal shows Ada's delivery retried after 1 second and again after 2
 
 ## Find the dead deliveries
 
-Each delivery is a row in the `brick_outbox` table. A parked delivery has the status `dead`, and `last_error` holds the message of its last failure.
+Each delivery is a row in the `brick_outbox` table. A dead delivery has the status `dead`, and `last_error` holds the message of its last failure.
 
 ```sh
 sqlite3 app.db "select id, attempts, last_error from brick_outbox where status = 'dead'"
@@ -152,7 +152,7 @@ The `id` column is the delivery ID: the event ID, a colon, and the listener name
 
 ## Replay a dead delivery
 
-Fix what made the listener fail. Then call `app.events.retryDead` with the delivery ID. It resets the delivery's attempts and puts it back in line. Without an ID, it puts back every dead delivery.
+Fix what made the listener fail. Then call `app.events.retryDead` with the delivery ID. It resets the delivery's attempts and makes it due again. Without an ID, it does the same for every dead delivery.
 
 ```ts nocheck title="scripts/retry-dead.ts"
 import app from "../src/app";
@@ -173,7 +173,7 @@ bun scripts/retry-dead.ts evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm
 Put 1 dead deliveries back in line
 ```
 
-The app picks up the delivery and logs `add-to-crm attempt 1 for bob@example.invalid`. The fake CRM still rejects Bob's address, so the delivery is parked as dead again.
+The app picks up the delivery and logs `add-to-crm attempt 1 for bob@example.invalid`. The fake CRM still rejects Bob's address, so the delivery is marked `dead` again.
 
 The script only changes the row in the database. The running app looks for due deliveries every second, so it runs the replayed delivery, not the script.
 

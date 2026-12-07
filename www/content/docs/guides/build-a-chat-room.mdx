@@ -4,7 +4,7 @@ description: Add a socket with rooms, broadcast each message to everyone in the 
 snippets: checked
 ---
 
-You will add a chat socket where clients join a room and every message goes to everyone in that room. Then you will connect two clients from the terminal and watch a message cross from one to the other.
+Add a chat socket where clients join a room and every message goes to everyone in that room. Then connect two clients from the terminal and send a message from one to the other.
 
 You need a Brick app. The [quickstart](/docs/quickstart) sets one up. Sockets need a running server, so use `brick dev`, `brick start`, or `app.listen`. `app.fetch` does not serve them.
 
@@ -40,17 +40,17 @@ const live = chat.socket({
 export default brick({ services: [chat] });
 ```
 
-The socket serves `GET /api/chat/live`. The parts work like this:
+The socket serves `GET /api/chat/live`. Its options do the following:
 
 - `join` decides each room a client asks to join. This one allows any room name that starts with `room:`. Without `join`, Brick refuses every join.
 - `live.emit` sends an event to every connection in the room, the sender included. It reaches the other processes too when you set a shared broker, such as `sockets: { broker: redisBroker() }` on `brick`.
-- `public: true` lets anyone connect. To know who is talking, remove it and give the service an auth middleware. Then `join` and the handlers can read the caller with `yield* Actor`. [Authentication](/docs/authentication) shows the middleware.
+- `public: true` lets anyone connect. To know who is talking, remove it and give the service an auth middleware. Then `join` and the handlers can read the actor with `yield* Actor`. [Authentication](/docs/authentication) shows the middleware.
 
-A handler does not see which rooms its connection joined. In this example, a client can post to a room it did not join. To prevent that, check the room against the caller in the handler, as `join` does.
+A handler does not see which rooms its connection joined. In this example, a client can post to a room it did not join. To prevent that, check the room against the actor in the handler, as `join` does.
 
 ## Write a client
 
-A Brick socket speaks JSON frames of the form `{ "event": ..., "data": ... }` over the `brick.v1` subprotocol. A client joins a room by sending the `$join` control event, and the server answers with `$join` and `ok: true` or `ok: false`.
+A Brick socket sends and receives JSON frames of the form `{ "event": ..., "data": ... }` over the `brick.v1` subprotocol. A client joins a room by sending the `$join` control event, and the server answers with `$join` and `ok: true` or `ok: false`.
 
 This Bun script joins `room:lobby`, prints every message, and sends one message when you pass a text after the name:
 
@@ -79,7 +79,7 @@ ws.onmessage = ({ data }) => {
 ws.onclose = ({ code, reason }) => console.log(`closed ${code} ${reason}`);
 ```
 
-Brick refuses an upgrade whose `Origin` header is not the server's own origin with a 403, and one with no `Origin` too. To accept other origins, list them in `allowedOrigins` on the socket.
+Brick refuses an upgrade with a 403 when its `Origin` header is missing or is not the server's own origin. To accept other origins, list them in `allowedOrigins` on the socket.
 
 In a browser, use the typed client from `@brickkit/core/client` instead: `api.chat.live.connect()` returns a socket with `join`, `on`, and `send`. [The socket client](/docs/client/sockets) shows it.
 
@@ -121,4 +121,4 @@ ada joined room:lobby
 
 - [WebSockets](/docs/websockets) explains rooms, guards, replay, and close codes.
 - [The socket client](/docs/client/sockets) connects from a browser with typed events.
-- [Authentication](/docs/authentication) adds the caller that `join` and the handlers read.
+- [Authentication](/docs/authentication) explains the middleware that provides the actor to `join` and the handlers.

@@ -4,7 +4,7 @@ description: Serve Better Auth's sign-up and sign-in routes from your Brick app,
 snippets: checked
 ---
 
-You will add email and password sign-in with [Better Auth](https://better-auth.com). Brick serves Better Auth's routes under `/api/auth`. A Brick middleware reads the session cookie on each call and provides the signed-in user to your actions. A call without a session gets a 401.
+Add email and password sign-in with [Better Auth](https://better-auth.com). Brick serves Better Auth's routes under `/api/auth`, and a middleware reads the session cookie on each call and provides the signed-in user to your actions. A call without a session gets a 401.
 
 You need a Brick app. The [quickstart](/docs/quickstart) sets one up.
 
@@ -91,7 +91,9 @@ export default brick({
 });
 ```
 
-Every action of `account` runs the middleware, and `yield* Actor` reads the user. `Effect.promise` turns a rejected promise from Better Auth into a defect, which answers 500 and is logged. Do not name a Brick service `auth`, because its routes would also start with `/api/auth`.
+Every action of `account` runs the middleware, and `yield* Actor` reads the user. `Effect.promise` turns a rejected promise from Better Auth into a defect, which answers 500 and is logged.
+
+Do not name a Brick service `auth`. Its routes would also start with `/api/auth`.
 
 ## Sign up and call the action
 
@@ -127,10 +129,10 @@ The same call without the cookie answers 401:
 }
 ```
 
-In the browser, sign in with Better Auth's client from `better-auth/client`. It sets the same cookie, and calls from the [Brick client](/docs/client) send it when they go to the same origin.
+In the browser, sign in with Better Auth's client from `better-auth/client`. It sets the same cookie. Calls from the [typed client](/docs/client) send the cookie when they go to the same origin.
 
 ## Next
 
 - [Authentication](/docs/authentication) explains middleware, `Actor`, and system actors.
-- [Guards](/docs/guards) refuse a call based on who the user is.
+- [Guards](/docs/guards) explains how to refuse a call based on who the actor is.
 - [Protect actions with API keys](/docs/guides/protect-actions-with-api-keys) authenticates scripts and servers instead of users.

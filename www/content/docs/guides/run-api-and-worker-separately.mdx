@@ -4,13 +4,13 @@ description: Serve HTTP from one process and deliver events and run schedules fr
 snippets: checked
 ---
 
-You will run one app as two processes. The API process serves HTTP and records events. The worker process delivers the events to their listeners and runs the schedules. Listeners and schedules then use the worker's CPU and memory, not the API's, and you can scale each process on its own.
+Run one app as two processes. The API process serves HTTP and records events. The worker process delivers the events to their listeners and runs the schedules. Listeners and schedules then use the worker's CPU and memory, not the API's, and you can scale each process on its own.
 
 You need a Brick app on PostgreSQL with `@effect/sql-pg` installed. The [quickstart](/docs/quickstart) sets up an app.
 
 ## Record events in the database
 
-Both processes load the same app and connect to the same database. The API writes each event to the outbox table. The worker reads the outbox and calls the listeners. Add `outboxTable("postgres")` to the database for that. To commit the event with the order or not at all, wrap both writes in `runInTransaction`, as [Run a transaction](/docs/guides/run-a-transaction) shows.
+Both processes load the same app and connect to the same database. The API writes each event to the outbox table. The worker reads the outbox and calls the listeners. Add `outboxTable("postgres")` to the database to hold the events. To commit the event with the order or not at all, wrap both writes in `runInTransaction`, as [Run a transaction](/docs/guides/run-a-transaction) shows.
 
 ```ts title="src/app.ts"
 import {

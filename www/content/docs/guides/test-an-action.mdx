@@ -4,7 +4,7 @@ description: Run an action in a Bun test against an in-memory database, with a f
 snippets: checked
 ---
 
-You will write two tests for an action that saves an order and mails the caller. The first test calls the action directly. The second test sends it an HTTP request. Both tests run on a fresh in-memory SQLite database and a fake mailer, and neither test opens a port.
+Write two tests for an action that saves an order and mails the caller. The first test calls the action directly. The second test sends it an HTTP request. Both tests run on a fresh in-memory SQLite database and a fake mailer, and neither test opens a port.
 
 You need a Brick app with a SQLite database. The [quickstart](/docs/quickstart) sets one up.
 
@@ -153,7 +153,7 @@ test("POST /api/shop/place-order needs a signed-in caller", async () => {
 });
 ```
 
-The first test calls `placeOrder.run` inside the app. A direct call skips the middleware, so the test provides `Actor` itself with `Layer.succeed(Actor)`. Leave it out and `Effect.runPromise` fails to typecheck, with `Actor` in the error. The action's guard, if it has one, still runs.
+The first test calls `placeOrder.run` inside the app. A direct call skips the middleware, so the test provides `Actor` itself with `Layer.succeed(Actor)`. If you leave it out, `Effect.runPromise` fails to typecheck, with `Actor` in the error. The action's guard, if it has one, still runs.
 
 The second test reads `fetch` from `TestApp`. It sends the request to the app without a server. The request passes through the middleware, so the `x-user-id` header decides the status.
 

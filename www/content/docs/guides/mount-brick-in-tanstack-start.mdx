@@ -4,7 +4,7 @@ description: Serve a Brick app from a TanStack Start server route and call it fr
 snippets: checked
 ---
 
-You will serve a Brick app under `/api` of a TanStack Start app, so one Vite dev server and one deploy run both, and call its actions from a page with `createBrickClient`.
+Serve a Brick app under `/api` of a TanStack Start app, so one Vite dev server and one deploy run both. Then call its actions from a page with `createBrickClient`.
 
 You need a TanStack Start app on Vite. [TanStack Start's guide to building a project from scratch](https://tanstack.com/start/latest/docs/framework/react/build-from-scratch) sets one up. Add Brick to it:
 
@@ -14,7 +14,7 @@ bun add @brickkit/core @brickkit/cli effect
 
 ## Write the Brick app
 
-Put the Brick app in its own module, outside `src/routes`. Its default export is the app that `brick()` returns. Do not call `app.listen()`: Start serves the requests.
+Put the Brick app in its own module, outside `src/routes`. Its default export is the app that `brick()` returns. Do not call `app.listen()`, because Start serves the requests.
 
 ```ts title="src/server/brick.ts"
 import { brick, defineService } from "@brickkit/core";
@@ -98,7 +98,7 @@ curl -X POST http://localhost:3000/api/todo/add \
 
 ## Generate the client contract
 
-The browser must not import `src/server/brick.ts`. It reads a contract instead: a generated file with each action's method, path, and types. The `brickClient` Vite plugin from `@brickkit/cli/vite` loads the app through Vite, writes `_brick/contract.ts` when the dev server starts, and writes it again when a file that the app imports changes.
+The browser must not import `src/server/brick.ts`. It reads the contract instead, a generated file with each action's method, path, and types. The `brickClient` Vite plugin from `@brickkit/cli/vite` loads the app through Vite, writes `_brick/contract.ts` when the dev server starts, and writes it again when a file that the app imports changes.
 
 ```ts nocheck title="vite.config.ts"
 import { brickClient } from "@brickkit/cli/vite";
@@ -116,7 +116,7 @@ export default defineConfig({
 });
 ```
 
-The plugin also serves Brick's dashboard at port 9400 during `vite dev`. Pass `dashboard: false` to turn it off. Without the plugin, run `brick gen client src/server/brick.ts` after each change to the actions.
+The plugin also serves the dashboard at port 9400 during `vite dev`. Pass `dashboard: false` to turn it off. Without the plugin, run `brick gen client src/server/brick.ts` after each change to the actions.
 
 ## Call the actions from a page
 

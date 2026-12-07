@@ -4,7 +4,7 @@ description: Take a file in a multipart form, store it on disk or in S3, and han
 snippets: checked
 ---
 
-You will add an action that takes a PDF or an image from a `multipart/form-data` request, stores it, and records it in a table. A second action returns a signed link that downloads the file. In development the files go to a local folder, and in production to S3 or an S3-compatible store.
+Add an action that takes a PDF or an image from a `multipart/form-data` request, stores it, and records it in a table. A second action returns a signed link that downloads the file. In development the files go to a local folder, and in production to S3 or an S3-compatible store.
 
 You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
 
@@ -102,9 +102,9 @@ export default brick({
 
 An action with an `UploadedFile` field reads its input as `multipart/form-data`. `input.file` is a `File`. Brick refuses a file larger than `maxSize` before it reads the whole body, and checks the type against `accept`. Bun takes the type from the extension of the file name.
 
-`files.in("acme")` names the tenant that owns the file. Files of one tenant are invisible to another. In a real app, read the tenant from the caller, for example the account ID that your [auth middleware](/docs/authentication) provides. `put` generates the file ID. Keep it in your own table, together with what the storage does not keep, such as the original file name.
+`files.in("acme")` names the tenant that owns the file. One tenant cannot see the files of another. In a real app, read the tenant from the actor, such as the account ID that your [auth middleware](/docs/authentication) provides. `put` generates the file ID. Keep it in your own table, together with what the storage does not keep, such as the original file name.
 
-The actions are `public: true` to keep the example short. Put them behind your auth middleware in a real app, and give a public upload a [rate limit](/docs/rate-limits).
+The actions are `public: true` to keep the example short. In a real app, put them behind your auth middleware, and give a public upload a [rate limit](/docs/rate-limits).
 
 ### Schema
 
@@ -195,5 +195,5 @@ For R2 or MinIO, also pass `endpoint`. Your actions stay the same. `url` now ret
 ## Next
 
 - [Files and storage](/docs/files-and-storage) explains tenants, links, and the other storage drivers.
-- [Input and output](/docs/input-and-output) lists `UploadedFile` and `UploadedFiles` options.
+- [Input and output](/docs/input-and-output) lists the options of `UploadedFile` and `UploadedFiles`.
 - [Protect actions with API keys](/docs/guides/protect-actions-with-api-keys) puts the upload behind a key.

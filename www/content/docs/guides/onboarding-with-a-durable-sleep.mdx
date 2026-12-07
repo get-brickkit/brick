@@ -4,9 +4,9 @@ description: Send a welcome email at signup and a follow-up 3 days later, in a w
 snippets: checked
 ---
 
-You will write an onboarding workflow that sends a welcome email when a user signs up, waits 3 days, and sends a follow-up. Brick saves each step's result and the wake time in your database, so a restart during the 3 days neither sends the welcome email twice nor starts the wait again.
+Write an onboarding workflow that sends a welcome email when a user signs up, waits 3 days, and sends a follow-up. Brick saves each step's result and the wake time in your database, so a restart during the 3 days neither sends the welcome email twice nor starts the wait again.
 
-You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up. [Send an email after signup](/docs/guides/send-email-after-signup) explains events and listeners.
+You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up. The workflow is a listener, as in [Send an email after signup](/docs/guides/send-email-after-signup).
 
 ## Write the workflow listener
 

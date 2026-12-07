@@ -1,16 +1,16 @@
 ---
 title: Paginate results
-description: Return a list one page at a time with the cursor of the CRUD list route, or with a keyset query in your own action.
+description: Return a list one page at a time with the cursor of the CRUD list action, or with a keyset query in your own action.
 snippets: checked
 ---
 
-You will page through a list of blog posts, newest first, two posts per page. The CRUD `list` route returns a `nextCursor` that points after the last row, so each page starts where the previous one stopped, even when rows are added in between.
+Use a cursor when a client reads a long list page by page. The CRUD `list` action returns a `nextCursor` that points after the last row, so the next page starts where the previous one stopped, even when rows are added in between. This guide pages through blog posts, newest first, two per page.
 
 You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
 
-## Add the posts table and its CRUD routes
+## Add the posts table and its CRUD actions
 
-`crud` registers the `list` route for the table. Each field that a client can sort on needs `sort: true`. A cursor carries the sort values of the last row back to the client, so the sort fields and the ID also need `read: true`.
+`crud` registers the `list` action for the table. Each field that a client can sort on needs `sort: true`. A cursor carries the sort values of the last row back to the client, so the sort fields and the ID also need `read: true`.
 
 ```ts title="src/app.ts"
 import {
@@ -52,7 +52,7 @@ const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
 export default brick({ services: [blog], layer: migrated });
 ```
 
-The `list` route is `POST /api/blog/post/query`. It returns 20 rows when the request has no `limit`, and at most 100. Set `defaultLimit` and `maxLimit` on `crud` to change those numbers.
+The `list` action is served at `POST /api/blog/post/query`. It returns 20 rows when the request has no `limit`, and at most 100. Set `defaultLimit` and `maxLimit` on `crud` to change those numbers.
 
 ### Schema
 
@@ -83,7 +83,7 @@ done
 
 ## Request the first page
 
-Send `cursor: null` to start cursor pagination. Without `cursor`, the route uses offset pagination and returns no `nextCursor`.
+Send `cursor: null` to start cursor pagination. Without `cursor`, the action uses offset pagination and returns no `nextCursor`.
 
 ```sh
 curl -s localhost:4000/api/blog/post/query \
@@ -117,7 +117,7 @@ curl -s localhost:4000/api/blog/post/query \
 
 The second page holds posts 4 and 1. The third page holds post 2 and `"nextCursor": null`, which means there are no more rows.
 
-A cursor works only with the `orderBy` that made it. If you send it with another `orderBy`, the route answers 400:
+A cursor works only with the `orderBy` that made it. If you send it with another `orderBy`, the action answers 400:
 
 ```json
 {
@@ -129,11 +129,11 @@ A cursor works only with the `orderBy` that made it. If you send it with another
 }
 ```
 
-`cursor` and `offset` cannot be combined, and the sort fields must be `NOT NULL` columns. Add `includeTotal: true` to get the row count in `total`. The typed client takes the same input: `api.blog.post.list({ cursor: null, limit: 2 })`.
+You cannot combine `cursor` and `offset`. The sort fields must be `NOT NULL` columns. Add `includeTotal: true` to get the row count in `total`. The typed client takes the same input: `api.blog.post.list({ cursor: null, limit: 2 })`.
 
 ## Page through a hand-written action
 
-Brick has no cursor helper for your own actions. Write the keyset query with drizzle: filter on the last ID the client saw, and read one row more than the limit to know whether another page exists. Add this action to `src/app.ts`, and import `asc` and `gt` from `drizzle-orm` and `Schema` from `effect`.
+Brick has no cursor helper for your own actions, so write the keyset query with drizzle. Filter on the last ID the client saw, and read one row more than the limit to know whether another page exists. Add this action to `src/app.ts`, and import `asc` and `gt` from `drizzle-orm` and `Schema` from `effect`.
 
 ```ts
 import { defineDatabase, defineService } from "@brickkit/core";
@@ -197,6 +197,6 @@ curl -s "localhost:4000/api/blog/titles?limit=2&after=2"
 
 ## Next
 
-- [Resources and CRUD](/docs/resources-and-crud) lists every option of the `list` route.
+- [Resources and CRUD](/docs/resources-and-crud) lists every option of the `list` action.
 - [Use TanStack Query](/docs/guides/use-tanstack-query) loads pages in a React app.
 - [Input and output](/docs/input-and-output) explains how query strings are decoded.

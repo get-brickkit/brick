@@ -4,7 +4,7 @@ description: Wrap Resend's REST API in an Effect service, map its errors, and sw
 snippets: checked
 ---
 
-You will add a `Mailer` service that sends email through Resend's REST API with `fetch`, an action that sends an invitation through it, and a fake mailer that your tests use instead.
+Add a `Mailer` service that sends email through Resend's REST API with `fetch`, an action that sends an invitation through it, and a fake mailer that your tests use instead.
 
 You need a Brick app and a Resend API key (it starts with `re_`). The [quickstart](/docs/quickstart) sets up an app.
 
@@ -161,7 +161,7 @@ curl -i http://localhost:4000/api/accounts/invite \
 	-d '{"email":"ada@example.com"}'
 ```
 
-The action answers with the id that Resend gave the email:
+The action answers with the ID that Resend gave the email:
 
 ```txt
 HTTP/1.1 200 OK
@@ -241,5 +241,5 @@ Ran 2 tests across 1 file.
 ## Next
 
 - [Layers and dependencies](/docs/layers-and-dependencies) explains how `brick({ layer })` provides services.
-- [Send email after signup](/docs/guides/send-email-after-signup) sends from an event listener, which Brick retries.
+- [Send an email after signup](/docs/guides/send-email-after-signup) sends from a listener, which Brick retries.
 - [Test an action](/docs/guides/test-an-action) covers `TestApp.layer` in more depth.

@@ -1,16 +1,16 @@
 ---
 title: Keep a change history
-description: Save the values each update writes in a plugin-owned table, in the update's transaction, and join them to the audit log by trace id.
+description: Save the values each update writes in a plugin-owned table, in the update's transaction, and join them to the audit log by trace ID.
 snippets: checked
 ---
 
-You will build a plugin that saves the fields each update of a post changes, and an action that reads them back with who made each change. The [audit log](/docs/audit-log) already records who changed a record and when, but it copies no values. The plugin keeps the values in a table of its own, so you can protect and prune it apart from your data.
+Build a plugin that saves the fields each update of a post changes, and an action that reads them back with who made each change. The [audit log](/docs/audit-log) already records who changed a record and when, but it copies no values. The plugin keeps the values in a table of its own, so you can protect and prune it apart from your data.
 
 You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
 
 ## Write the plugin and install it
 
-`definePlugin` takes a `tables` function that builds the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part subscribes to the resource's CRUD writes with `hooks`.
+`definePlugin` takes a `tables` function that builds the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part registers `hooks` on the resource's CRUD writes.
 
 ```ts title="src/app.ts"
 import {
@@ -137,11 +137,11 @@ export default brick({ services: [blog], layer: migrated });
 
 On PostgreSQL, call `auditTable("postgres")` and define `posts` with `drizzle-orm/pg-core`. The plugin's table builders follow the host database, so the plugin does not change.
 
-The code does these things:
+In the code above:
 
 - `blog.resource({ name: "post", ... }).use(history())` installs the plugin on the `post` resource. `crud` with the same `name` reuses that resource, so its writes run the plugin's hooks. The plugin's table joins the database as `post_history`.
 - `hooks.beforeUpdate` runs inside the update's transaction and writes through `tx`. The history row commits with the update, or rolls back with it. `data` holds only the fields the call changes.
-- The audit table records each write with the actor that the middleware's `identity` returns. Both tables store the call's `ctx.traceId`, so `postHistory` joins them on the trace id and the record id.
+- The audit table records each write with the actor that the middleware's `identity` returns. Both tables store the call's `ctx.traceId`, so `postHistory` joins them on the trace ID and the record ID.
 - `selectDistinct` keeps one row per change when a caller sends the same `x-trace-id` header on several updates of one record.
 
 ### Schema
@@ -152,12 +152,12 @@ export const historySchemaFields = [
     type: "text",
     description: "Row identifier.",
     isPrimaryKey: true,
-    defaultValue: "crypto.randomUUID() (application)",
+    defaultValue: "crypto.randomUUID() (app)",
   },
   {
     name: "record_id",
     type: "text",
-    description: "The id of the updated record.",
+    description: "The ID of the updated record.",
   },
   {
     name: "changes",
@@ -167,13 +167,13 @@ export const historySchemaFields = [
   {
     name: "trace_id",
     type: "text",
-    description: "The trace id of the call, as in the audit log.",
+    description: "The trace ID of the call, as in the audit log.",
   },
   {
     name: "at",
     type: "integer (SQLite) / timestamptz (PostgreSQL)",
     description: "When the update ran.",
-    defaultValue: "new Date() (application)",
+    defaultValue: "new Date() (app)",
   },
 ];
 
@@ -225,7 +225,7 @@ The response lists each update with its actor and the fields it changed:
 ]
 ```
 
-An update that fails writes no history row. A `PATCH` to an id that does not exist answers 404, and `post_history` stays the same.
+An update that fails writes no history row. A `PATCH` to an ID that does not exist answers 404, and `post_history` stays the same.
 
 ## Keep the history safe
 
@@ -235,6 +235,6 @@ An update that fails writes no history row. A `PATCH` to an id that does not exi
 
 ## Next
 
-- [Build a plugin](/docs/plugins/build-plugin) covers options, routes, events and the app part.
+- [Build a plugin](/docs/plugins/build-plugin) covers options, routes, events, and the app part.
 - [Audit log](/docs/audit-log) lists what the audit table records for each kind of call.
-- [Add comments to a resource](/docs/guides/comments) builds a plugin that adds CRUD routes of its own.
+- [Add comments to a resource](/docs/guides/comments) builds a plugin that adds CRUD actions of its own.

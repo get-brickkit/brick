@@ -4,9 +4,9 @@ description: Cache Brick actions with TanStack Query, and refetch a list after a
 snippets: checked
 ---
 
-You will load a list with `useQuery`, add to it with `useMutation`, and refetch the list when the mutation succeeds. `@brickkit/core/tanstack-query` builds the query keys, query functions, and mutation functions from your Brick contract.
+Load a list with `useQuery`, add to it with `useMutation`, and refetch the list when the mutation succeeds. `@brickkit/core/tanstack-query` builds the query keys, query functions, and mutation functions from your contract.
 
-This guide uses the todo app from [Mount Brick in TanStack Start](/docs/guides/mount-brick-in-tanstack-start): a `todo` service with a `GET` action `list` and a `POST` action `add`, served under `/api`, with the contract in `_brick/contract.ts`. Install TanStack Query:
+This guide uses the todo app from [Mount Brick in TanStack Start](/docs/guides/mount-brick-in-tanstack-start). Its `todo` service has a `GET` action `list` and a `POST` action `add`, served under `/api`, and its contract is in `_brick/contract.ts`. Install TanStack Query:
 
 ```sh
 bun add @tanstack/react-query @tanstack/query-core
@@ -114,7 +114,7 @@ function Todos() {
 
 `todos.data` has the action's output type, `{ id: number; title: string; done: boolean }[]`. `add.mutate` accepts only `{ title: string }`. A failed call puts the client's error in `todos.error` or `add.error`, with the wire `code` and `status`.
 
-Brick does not know which queries a mutation changes, so `onSuccess` says it. `api.todo.list.queryKey()` with no input is the key of every `list` query, whatever its input. To refetch one input only, pass it: `api.todo.list.queryKey({ input: { done: false } })`, with `exact: true` in `invalidateQueries`.
+Brick does not know which queries a mutation changes, so `onSuccess` names them. `api.todo.list.queryKey()` with no input is the key of every `list` query, whatever its input. To refetch one input only, pass it: `api.todo.list.queryKey({ input: { done: false } })`, with `exact: true` in `invalidateQueries`.
 
 ## Run it
 

@@ -4,7 +4,7 @@ description: Package a Brick app on PostgreSQL into a Docker image that applies 
 snippets: checked
 ---
 
-You will build a Docker image on the official Bun image. The container applies the database migrations, then starts the app with `brick start` on the port in `PORT`. Docker checks the container's health at `/_health`.
+Build a Docker image on the official Bun image. The container applies the database migrations, then starts the app with `brick start` on the port in `PORT`. Docker checks the container's health at `/_health`.
 
 You need a Brick app on PostgreSQL with `@brickkit/cli` and `@effect/sql-pg` in its `dependencies`, Docker, and a PostgreSQL database that the container can reach.
 

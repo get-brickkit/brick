@@ -1,16 +1,16 @@
 ---
 title: Add comments to a resource
-description: Give any resource comments with CRUD routes of their own, through a plugin that owns its table and deletes a record's comments with the record.
+description: Give any resource comments with CRUD actions of their own, through a plugin that owns its table and deletes a record's comments with the record.
 snippets: checked
 ---
 
-You will build a comments plugin and install it on a `page` resource. One `use()` call gives pages a comment table and CRUD routes for comments. The plugin checks each comment's length and its target, and deletes a page's comments when the page is deleted.
+Build a comments plugin and install it on a `page` resource. One `use()` call gives pages a comment table and CRUD actions for comments. The plugin checks each comment's length and its target, and deletes a page's comments when the page is deleted.
 
 You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
 
 ## Write the plugin and install it
 
-`definePlugin` takes typed `options`, a `tables` function for the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part creates the comment resource with `crud`, and subscribes to the host's deletes with `hooks`.
+`definePlugin` takes typed `options`, a `tables` function for the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part creates the comment resource with `crud`, and registers `hooks` on the host's deletes.
 
 ```ts title="src/app.ts"
 import {
@@ -125,7 +125,7 @@ export default brick({ services: [site], layer: migrated });
 
 On PostgreSQL, define `pages` with `drizzle-orm/pg-core`. The plugin's table builders follow the host database, so the plugin does not change.
 
-The code does these things:
+In the code above:
 
 - `comments({ maxLength: 500 })` decodes the options with the plugin's Schema. A value you leave out gets its default, and an invalid value throws when the app loads.
 - `.use(comments(...))` on the `page` resource adds the `page_comments` table to the database, where `syncSchema` and your migrations find it. Your app does not import the table.
@@ -143,12 +143,12 @@ export const commentsSchemaFields = [
     type: "text",
     description: "Row identifier.",
     isPrimaryKey: true,
-    defaultValue: "crypto.randomUUID() (application)",
+    defaultValue: "crypto.randomUUID() (app)",
   },
   {
     name: "target_id",
     type: "text",
-    description: "The id of the commented record, checked to exist on create.",
+    description: "The ID of the commented record, checked to exist on create.",
   },
   {
     name: "body",
@@ -159,7 +159,7 @@ export const commentsSchemaFields = [
     name: "created_at",
     type: "integer (SQLite) / timestamptz (PostgreSQL)",
     description: "When the comment was written.",
-    defaultValue: "new Date() (application)",
+    defaultValue: "new Date() (app)",
   },
 ];
 
@@ -235,14 +235,14 @@ curl localhost:4000/api/site/page-comment/query \
 }
 ```
 
-The comment resource has the other CRUD routes too: `GET`, `PATCH` and `DELETE /api/site/page-comment/:id`, and `POST /count` and `/exists`. Delete the page with `DELETE /api/site/page/:id`, and the same query returns `"items":[]`.
+The comment resource has the other CRUD actions too, at `GET`, `PATCH`, and `DELETE /api/site/page-comment/:id`, and at `POST /count` and `/exists`. Delete the page with `DELETE /api/site/page/:id`, and the same query returns `"items":[]`.
 
 ## Restrict who may edit a comment
 
-The plugin sets `access: "public"`, so anyone may edit or delete any comment. For comments that only their author may change, add an `authorId` column and give `crud` an `access` with a `guard` and a `scope` that matches the caller. To let each app choose, add `access` to the plugin's options. [Guards](/docs/guards) explains both.
+The plugin sets `access: "public"`, so anyone may edit or delete any comment. For comments that only their author may change, add an `authorId` column and give `crud` an `access` with a `guard` and a `scope` that match the actor. To let each app choose, add `access` to the plugin's options. [Guards](/docs/guards) explains both.
 
 ## Next
 
-- [Build a plugin](/docs/plugins/build-plugin) covers routes, events, the app part and dashboard pages.
-- [Resources and CRUD](/docs/resources-and-crud) lists the field policies, filters and hooks that `crud` takes.
+- [Build a plugin](/docs/plugins/build-plugin) covers routes, events, the app part, and dashboard pages.
+- [Resources and CRUD](/docs/resources-and-crud) lists the field policies, filters, and hooks that `crud` takes.
 - [Keep a change history](/docs/guides/change-history) builds a plugin that records each update.

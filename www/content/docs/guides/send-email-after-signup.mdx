@@ -4,7 +4,7 @@ description: Emit an event when a user signs up, and send the welcome email from
 snippets: checked
 ---
 
-You will add a `signUp` action that saves a user and emits an `accounts.signedUp` event, and a listener that sends the welcome email. The email goes out after the user row is committed, and a failed send is retried without failing the signup request.
+Send the welcome email from a listener, so a slow or failing mailer never fails the signup request. A `signUp` action saves the user and emits an `accounts.signedUp` event. The listener sends the email after the user row commits, and Brick retries a failed send.
 
 You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
 
@@ -120,7 +120,7 @@ On PostgreSQL, call `outboxTable("postgres")` and define `users` with `drizzle-o
 
 The second half of the file defines the listener. `defineListener` takes a unique `name`, the event in `on`, and a `run` generator. Because `on` is the declared event, `payload` has the event's type.
 
-`run` reads the mailer with `yield* Mailer`. `Mailer` is a `Context.Service`, and the app's `layer` provides the console version. To send through a real provider, provide a layer that calls its API instead. [Send email with Resend](/docs/guides/send-email-with-resend) shows one. A test provides a fake in the same way.
+`run` reads the mailer with `yield* Mailer`. `Mailer` is a `Context.Service`, and the app's `layer` provides the console version. To send through a real provider, provide a layer that calls its API instead, as [Send email with Resend](/docs/guides/send-email-with-resend) does. A test provides a fake in the same way.
 
 ## Make the send safe to repeat
 

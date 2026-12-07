@@ -4,7 +4,7 @@ description: Run a nightly schedule and wait out a listener's retry in a test, b
 snippets: checked
 ---
 
-You will test two things that wait for time to pass: a schedule that runs at 03:00 every night, and a listener that retries a failed email after a backoff. Each test moves a fake clock forward and finishes in milliseconds.
+Test two things that wait for time to pass: a schedule that runs at 03:00 every night, and a listener that retries a failed email after a backoff. Each test moves a fake clock forward and finishes in milliseconds.
 
 You need a Brick app with a SQLite database. [Test an action](/docs/guides/test-an-action) shows the test setup this guide builds on.
 
@@ -200,7 +200,7 @@ test("a failed welcome email is sent again after its backoff", async () => {
 
 The first test reads the clock with `Clock.currentTimeMillis` to date the two sessions. Call `drain()` once before you move the clock. The first call stores the schedule's next due time, worked out from the clock at that moment. A schedule seen for the first time after the move would wait for the 03:00 after that. Moving the clock by one day passes the next 03:00, whatever the time is when the test runs.
 
-The second test fails the first send. The outbox retries a failed delivery after 1 second, then 2, 4, and so on, up to 5 minutes. Until the clock moves, `drain()` finds nothing due.
+The second test fails the first send. The outbox retries a failed delivery after 1 second, and doubles the wait on each retry, up to 5 minutes. Until the clock moves, `drain()` finds nothing due.
 
 On PostgreSQL, the database's `now()` decides when a schedule is due, and `TestClock` does not move it. Trigger the schedule with `app.events.schedules.trigger("delete-expired-sessions")`, then call `drain()`.
 
