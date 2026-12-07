@@ -116,12 +116,12 @@ A socket is a WebSocket upgrade on `GET` at the socket's route. A client offers 
 
 The upgrade fails with an HTTP status in these cases:
 
-| Status | Body                        | When                                                                                                                                                                                               |
-| ------ | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 403    | `Socket origin refused`     | The `Origin` is not in the socket's `allowedOrigins`, or the app's own origin by default. A request without `Origin` is refused unless it carries a token or the socket sets `allowMissingOrigin`. |
-| 403    | `Socket connection refused` | The middleware or the socket refused the caller.                                                                                                                                                   |
-| 500    | `Socket connection refused` | The connection failed for another reason. Brick logs it.                                                                                                                                           |
-| 400    | `Socket upgrade failed`     | The server could not upgrade the request.                                                                                                                                                          |
+| Status | Body                        | When                                                                                                                                                                                 |
+| ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 403    | `Socket origin refused`     | The `Origin` is not in the socket's `allowedOrigins`, or the app's own origin by default. A request without `Origin` is accepted unless the socket sets `allowMissingOrigin: false`. |
+| 403    | `Socket connection refused` | The middleware or the socket refused the caller.                                                                                                                                     |
+| 500    | `Socket connection refused` | The connection failed for another reason. Brick logs it.                                                                                                                             |
+| 400    | `Socket upgrade failed`     | The server could not upgrade the request.                                                                                                                                            |
 
 ## Socket frames
 

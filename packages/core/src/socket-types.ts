@@ -25,8 +25,15 @@ export type SocketEmitArgs<Events> = {
   ];
 }[keyof Events & string];
 
-/** What a handler sends through. Each call is an Effect that does nothing until it runs. */
-export interface BrickSocketSender<Events> {
+/**
+ * What a handler sends through: `send` to this connection, `emit` and `kick` to rooms, as the
+ * socket's handle does. Each call is an Effect that does nothing until it runs.
+ * A handler uses `socket.emit`: the handle it is declared in has no type yet inside its own declaration.
+ */
+export interface BrickSocketSender<Events> extends Pick<
+  BrickSocketHandle<Events>,
+  "emit" | "kick"
+> {
   /** Locally accepts a message. Does not acknowledge remote delivery. An invalid payload or a closed socket is a defect. */
   send(...args: SocketEventArgs<Events>): Effect.Effect<void>;
   close(): Effect.Effect<void>;

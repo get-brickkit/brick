@@ -84,15 +84,12 @@ const protocols = (request: Request) =>
     .filter(Boolean);
 
 /** Moves a `brick.token.<token>` subprotocol into `Authorization: Bearer` for the context resolver. */
-function tokenRequest(request: Request): {
-  token: boolean;
-  request: Request;
-} {
+function tokenRequest(request: Request): Request {
   const offered = protocols(request);
   const token = offered
     .find((protocol) => protocol.startsWith(SOCKET_TOKEN_PROTOCOL))
     ?.slice(SOCKET_TOKEN_PROTOCOL.length);
-  if (!token) return { token: false, request };
+  if (!token) return request;
   const headers = new Headers(request.headers);
   headers.set("authorization", `Bearer ${token}`);
   const rest = offered.filter(
@@ -100,10 +97,7 @@ function tokenRequest(request: Request): {
   );
   if (rest.length) headers.set("sec-websocket-protocol", rest.join(", "));
   else headers.delete("sec-websocket-protocol");
-  return {
-    token: true,
-    request: new Request(request.url, { method: request.method, headers }),
-  };
+  return new Request(request.url, { method: request.method, headers });
 }
 
 /** Whether broker sequence `a` is after `b`; both are `<number>-<number>`. */
@@ -426,15 +420,15 @@ function mountSocket(
   };
   const mounted: MountedSocket = {
     async upgrade(request, server) {
-      const { token, request: resolved } = tokenRequest(request);
+      const resolved = tokenRequest(request);
       const origin = request.headers.get("origin");
       if (
         origin
           ? !(definition.allowedOrigins ?? [publicOrigin(request)]).includes(
               origin,
             )
-          : // Without cookies a missing Origin is no hijacking risk.
-            !(definition.allowMissingOrigin ?? token)
+          : // Browsers send an Origin on every upgrade, so a request without one is no cross-site page.
+            definition.allowMissingOrigin === false
       )
         return new Response("Socket origin refused", { status: 403 });
       let session: SocketSession;
