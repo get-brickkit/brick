@@ -1,6 +1,6 @@
 import { useId, useRef } from "react";
 import type { ExampleService } from "@/lib/examples";
-import { DitherShader, FillPattern, useInView } from "@/lib/dither";
+import { FillPattern, useInView } from "@/lib/dither";
 
 const ROW = 34;
 const NODE_H = 26;
@@ -175,18 +175,6 @@ function Node({
   );
 }
 
-// A quiet drift of dots, fading out at the edges so the frame has no seam.
-// The dots are in the border colour, so they stay behind the labels.
-const FIELD = `
-float field(vec2 uv, vec2 res, float t) {
-  vec2 p = vec2(uv.x * res.x / res.y, uv.y);
-  float cloud = smoothstep(0.42, 0.85, fbm(p * 2.4 + vec2(t * 0.02, -t * 0.012)));
-  float edge = smoothstep(0.0, 0.1, min(uv.x, 1.0 - uv.x))
-             * smoothstep(0.0, 0.2, min(uv.y, 1.0 - uv.y));
-  return cloud * edge * 0.3;
-}
-`;
-
 const PULSE_LENGTH = 0.2;
 
 /**
@@ -267,15 +255,6 @@ export function ServiceGraph({
           maxWidth: totalWidth,
         }}
       >
-        <DitherShader
-          field={FIELD}
-          palette={["--card", "--border"]}
-          matrix="blue-noise"
-          cell={3}
-          stillTime={8}
-          fps={20}
-          className="absolute inset-0"
-        />
         <svg
           viewBox={`0 0 ${totalWidth} ${height}`}
           className="relative block h-auto w-full"
