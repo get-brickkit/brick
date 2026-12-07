@@ -18,7 +18,9 @@ const run = (cmd: string[], cwd: string) => {
 it("ships skills/brick/SKILL.md in the @brickkit/effect tarball", () => {
   const out = mkdtempSync(join(tmpdir(), "brick-pack-"));
   try {
-    run(["bun", "run", "build"], pkg);
+    // Packs the dist that `bun run check` and CI build before the tests. A build
+    // here would clean and rewrite that dist while other test files run the CLI
+    // on it, and take every core for seconds.
     run(["bun", "pm", "pack", "--destination", out], pkg);
     const tarball = join(out, `brickkit-effect-${manifest.version}.tgz`);
     const entry = "package/dist/skills/brick/SKILL.md";
