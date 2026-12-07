@@ -66,6 +66,11 @@ export interface ActionConfigBase<
   /** Relative to the service's route: `/documents/:name`. Path parameters are strings: decode them with `Schema.NumberFromString` and the like. */
   readonly path?: string;
   readonly tags?: readonly string[];
+  /**
+   * The status of a successful call over HTTP: 200 unless set, for example `201` on an action that creates.
+   * A 2xx; `204` and `205` answer without a body. A failure keeps its own status. OpenAPI documents it as the success response.
+   */
+  readonly status?: number;
   /** Skips the service's middleware: anyone may call it, and it cannot read what the middleware provides (`yield* Actor` is a type error). A `guard` can still refuse the call. */
   readonly public?: boolean;
   /** The events the action emits, for the architecture and the dashboard. It documents; it does not check what `execute` records. */
@@ -483,6 +488,17 @@ export function createAction(
     `Service '${host.name}' action '${config.name}'`,
     config.errors,
   );
+  if (
+    config.status !== undefined &&
+    !(
+      Number.isInteger(config.status) &&
+      config.status >= 200 &&
+      config.status < 300
+    )
+  )
+    throw new Error(
+      `Service '${host.name}' action '${config.name}': status must be a 2xx integer, got ${config.status}`,
+    );
   const own = () => action;
   let built = deferred ? undefined : stagesOf(config, host, own);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>

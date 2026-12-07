@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context, Effect, Layer, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import {
   CurrentIdentity,
   LOCAL_FILES_ROUTE,
@@ -27,6 +28,7 @@ import {
   type FileStorage,
 } from "../src";
 import { localFilesRoute, signFileLink } from "../src/file-storage";
+import { TestApp } from "../src/testing";
 import { get, track } from "./helpers";
 
 const root = mkdtempSync(join(tmpdir(), "brick-files-"));
@@ -434,6 +436,30 @@ describe("the local files route", () => {
     `${mac.slice(0, -2)}${mac.endsWith("AA") ? "BA" : "AA"}`;
   const tokenOf = (link: string) =>
     new URL(link, "http://localhost").searchParams.get("token")!;
+
+  it("expires a link on the Effect clock, so TestClock ends it", async () => {
+    const files = localFiles();
+    const statuses = await run(
+      Effect.gen(function* () {
+        const { fetch } = yield* TestApp;
+        const acme = files.in("acme");
+        const { id } = yield* acme.put(new Blob(["x"]));
+        const link = yield* acme.url(id, { expiresInMs: 60_000 });
+        const open = () =>
+          Effect.promise(() => fetch(link)).pipe(
+            Effect.map((response) => response.status),
+          );
+        const fresh = yield* open();
+        yield* TestClock.adjust("59 seconds");
+        const nearly = yield* open();
+        yield* TestClock.adjust("2 seconds");
+        return { fresh, nearly, expired: yield* open() };
+      }).pipe(
+        Effect.provide(TestApp.layer({ services: [crm()], files: [files] })),
+      ),
+    );
+    expect(statuses).toEqual({ fresh: 200, nearly: 200, expired: 403 });
+  });
 
   it("refuses an expired, tampered or foreign token", async () => {
     const { files, dir, app: served } = app();

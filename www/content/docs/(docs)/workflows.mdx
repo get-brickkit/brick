@@ -85,6 +85,40 @@ The engine is the only workflow runtime in Brick.
 
 `Activity.make({ name, execute, success, error })` wraps one step with a side effect: a charge, an email, a call to another API. The engine saves the activity's result under its `name`. When the run replays after a restart, a finished activity returns the saved result and its `execute` does not run again. Give `success` and `error` schemas when the activity returns a value or fails with one, so the engine can save and read them back. Without `success`, the activity returns `void`: the engine does not save its value, and the dashboard shows no result for it.
 
+An activity's `execute` may fail only with what its `error` schema declares, and an activity without `error` may not fail at all. A query that fails with the driver's `EffectDrizzleQueryError` is therefore a type error. Map it to an error of your own, a `Schema.TaggedError`, and declare it as the activity's `error`:
+
+```ts
+import { Activity, defineDatabase } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Schema } from "effect";
+
+const users = sqliteTable("users", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull(),
+});
+const database = defineDatabase({ sqlite: ":memory:", tables: { users } });
+// ---cut---
+class LookupFailed extends Schema.TaggedError<LookupFailed>()("LookupFailed", {
+  message: Schema.String,
+}) {}
+
+const loadEmail = (id: string) =>
+  Activity.make({
+    name: `load-email-${id}`,
+    success: Schema.String,
+    error: LookupFailed,
+    execute: Effect.gen(function* () {
+      const db = yield* database.Database;
+      const rows = yield* db.select().from(users);
+      return rows.find((user) => user.id === id)?.email ?? "";
+    }).pipe(
+      Effect.mapError((error) => new LookupFailed({ message: error.message })),
+    ),
+  });
+```
+
+The activity still needs the `database.Database` service in its context, which `brick({ layer })` provides. The workflow can then handle `LookupFailed` with `Effect.catchTag`.
+
 Code between activities runs again on every replay. Keep side effects inside activities, and keep the code around them deterministic. An activity that was running when the process died runs again. To make it idempotent, pass the run's id or the event's `deliveryId` to the provider as an idempotency key.
 
 ## Sleeps and waits outlast the process

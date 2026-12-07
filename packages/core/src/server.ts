@@ -1,5 +1,6 @@
 import {
   Cause,
+  Clock,
   Effect,
   Exit,
   type Fiber,
@@ -395,14 +396,15 @@ export interface BrickApp<ROut = any> {
   };
 }
 
-const success = (result: unknown) =>
-  result === undefined
-    ? HttpServerResponse.empty({ status: 200 })
-    : result instanceof Response
-      ? HttpServerResponse.fromWeb(result)
+/** A `Response` the action returns is answered as it is, whatever `status` says. */
+const success = (result: unknown, status = 200) =>
+  result instanceof Response
+    ? HttpServerResponse.fromWeb(result)
+    : result === undefined || status === 204 || status === 205
+      ? HttpServerResponse.empty({ status })
       : typeof result === "string"
-        ? HttpServerResponse.text(result)
-        : HttpServerResponse.jsonUnsafe(result);
+        ? HttpServerResponse.text(result, { status })
+        : HttpServerResponse.jsonUnsafe(result, { status });
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -962,7 +964,10 @@ export function brick<
                   ctx: call,
                 });
             const context = yield* runtime.contextEffect;
-            return success(yield* run.pipe(Effect.provideContext(context)));
+            return success(
+              yield* run.pipe(Effect.provideContext(context)),
+              action.config.status,
+            );
           }),
         { method: route.method, path: route.path },
       ),
@@ -1141,9 +1146,17 @@ export function brick<
             "GET",
             LOCAL_FILES_ROUTE,
             serve((_, web) =>
-              Effect.promise(() => localFilesRoute(localDirs)(web)).pipe(
-                Effect.map(HttpServerResponse.fromWeb),
-              ),
+              Effect.gen(function* () {
+                // The app's own clock, which a test replaces with a `TestClock`.
+                const now = yield* Clock.currentTimeMillis.pipe(
+                  Effect.provideContext(yield* runtime.contextEffect),
+                );
+                return HttpServerResponse.fromWeb(
+                  yield* Effect.promise(() =>
+                    localFilesRoute(localDirs)(web, now),
+                  ),
+                );
+              }),
             ),
           ),
         ]

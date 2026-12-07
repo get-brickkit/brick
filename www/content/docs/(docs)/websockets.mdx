@@ -88,9 +88,43 @@ By default, Brick accepts a browser's upgrade only from the request's own origin
 A room is a string such as `user:42` or `room:general`. A connection enters rooms in two ways:
 
 - `rooms` returns the rooms that the server puts the connection in when it opens.
-- `join` decides each room that the client asks to join. Without `join`, Brick refuses every client join.
+- `join` decides each room that the client asks to join. Without `join`, Brick refuses every client join. It also receives the connection as `socket`.
 
 One connection can be in 100 rooms at once. Change the limit with `maxRooms`.
+
+## Track who is connected
+
+`socket.id` names one connection and stays the same in every callback that sees it. `socket.rooms` is the set of rooms the connection is in, read each time. Both are on the `socket` of a handler, `open`, `join`, `leave` and `close`, and neither goes to the client. Together they are enough to keep a presence list:
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const chat = defineService("chat");
+const present = new Map<string, Set<string>>();
+
+chat.socket({
+  name: "live",
+  input: { ping: Schema.Null },
+  output: { pong: Schema.Null },
+  public: true,
+  join: ({ room, socket }) =>
+    Effect.sync(() => {
+      if (!room.startsWith("room:")) return false;
+      present.set(room, (present.get(room) ?? new Set()).add(socket.id));
+      return true;
+    }),
+  leave: ({ room, socket }) =>
+    Effect.sync(() => void present.get(room)?.delete(socket.id)),
+  close: ({ socket }) =>
+    Effect.sync(() => {
+      for (const room of socket.rooms) present.get(room)?.delete(socket.id);
+    }),
+  handlers: { ping: ({ socket }) => socket.send("pong", null) },
+});
+```
+
+`leave` runs after the connection left a room, because the client left it or a `kick` removed it. `socket.rooms` no longer holds that room. A kick's `leave` waits for the messages the connection already sent, so a `$join` that follows the kick runs after it. `leave` does not run for the rooms of a connection that closes: `close` reads them from `socket.rooms`, which holds the rooms the connection was in. One case is the exception: when the connection closes while `join` is still running and `join` then returns `true`, the room is never entered and `close` does not list it, so Brick calls `leave` for it and the presence `join` recorded is undone. In `join`, the room being decided is not in `socket.rooms` yet. A failing `leave` closes the connection with code `1011`, as a failing `join` does.
 
 `live.emit(rooms, event, payload)` sends an event to every connection in one room or a list of rooms. It returns an Effect, so it works from an action, a listener, a schedule, or another socket's handler. Brick checks the payload once and sends the same frame to every connection. Delivery is at most once and not acknowledged. A client that is offline misses the event.
 

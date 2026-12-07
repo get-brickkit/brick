@@ -55,7 +55,7 @@ export default brick({
 - It reads only the `t` and `v1` entries and ignores the others, such as the `v0` test signature.
 - It accepts the delivery when any `v1` entry matches. Stripe sends one `v1` per active secret while you rotate the secret. A list of secrets in `secret` also accepts any one of them.
 - It compares in constant time.
-- It refuses a timestamp more than 5 minutes from now, as Stripe's own libraries do. Change the limit with `toleranceMs`.
+- It refuses a timestamp more than 5 minutes from now, as Stripe's own libraries do. It measures from the Effect `Clock`, so `TestClock.adjust` makes an old delivery expire in a test. Change the limit with `toleranceMs`.
 
 The webhook serves `POST /api/billing/stripe`. Brick runs `verify` on the raw body before it parses anything, and answers 401 when the signature does not match. Properties of the event that `StripeEvent` does not declare are dropped.
 

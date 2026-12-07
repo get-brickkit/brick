@@ -55,6 +55,8 @@ interface Connection {
   closed: boolean;
   /** Every room topic the connection is in. */
   rooms: Set<string>;
+  /** The room names it was in when it closed, which `socket.rooms` keeps reporting. */
+  finalRooms?: ReadonlySet<string>;
   /** The topics the client joined, which it may leave. */
   requested: Set<string>;
   /** Emits that arrive for a replay room while its history is read; sent after it. */
@@ -331,6 +333,20 @@ function mountSocket(
         room: roomOf(message.topic),
         ...(message.reason !== undefined ? { reason: message.reason } : {}),
       });
+      // Behind what the connection sent, so a join that follows a kick runs after its leave. It runs even once the connection closed: the app's leave undoes what its join recorded.
+      const { leave: onLeave } = connection.session;
+      if (onLeave)
+        connection.tail = connection.tail
+          .then(() =>
+            attempt(
+              onLeave.call(
+                connection.session,
+                roomOf(message.topic),
+                connection.wire,
+              ),
+            ),
+          )
+          .catch((error: unknown) => fail(connection.ws, error));
     }
   };
   /** `$join` and `$leave`, acknowledged with the same event. */
@@ -344,7 +360,12 @@ function mountSocket(
       throw new SocketDenied();
     const topic = definition.topic(name);
     if (event === SOCKET_CONTROL.leave) {
-      if (connection.requested.has(topic)) leave(connection, topic);
+      if (connection.requested.has(topic)) {
+        leave(connection, topic);
+        await attempt(
+          connection.session.leave?.(name, connection.wire) ?? Effect.void,
+        );
+      }
       control(connection.ws, SOCKET_CONTROL.leave, { room: name });
       return;
     }
@@ -352,8 +373,15 @@ function mountSocket(
     const ok =
       connection.rooms.has(topic) ||
       (connection.rooms.size < definition.maxRooms &&
-        (await attempt(connection.session.join(name))));
-    if (!isOpen()) return;
+        (await attempt(connection.session.join(name, connection.wire))));
+    if (!isOpen()) {
+      // Closed while join ran: close saw no room, so the app's leave is the only call that can undo what join recorded.
+      if (ok && !connection.rooms.has(topic))
+        await attempt(
+          connection.session.leave?.(name, connection.wire) ?? Effect.void,
+        );
+      return;
+    }
     const replay = definition.replay;
     let seq: string | undefined;
     if (ok && !connection.rooms.has(topic)) {
@@ -452,7 +480,14 @@ function mountSocket(
         : new Response("Socket upgrade failed", { status: 400 });
     },
     async open(ws) {
+      const id = crypto.randomUUID();
       const wire: SocketWire = {
+        id,
+        get rooms() {
+          return (
+            connection.finalRooms ?? new Set([...connection.rooms].map(roomOf))
+          );
+        },
         get isOpen() {
           return !connection.closed && ws.readyState === 1;
         },
@@ -568,6 +603,7 @@ function mountSocket(
     async close(ws, code, reason) {
       const connection = ws.data.connection;
       if (!connection || connection.closed) return;
+      connection.finalRooms = new Set([...connection.rooms].map(roomOf));
       connection.closed = true;
       for (const topic of connection.rooms) leave(connection, topic);
       try {

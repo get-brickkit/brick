@@ -15,7 +15,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { NotFound } from "./errors";
 import { SecretRef } from "./secrets";
 import { StorageError } from "./storage-errors";
@@ -71,11 +71,12 @@ export interface FileDriver {
   write(key: string, file: Blob, contentType: string): Promise<void>;
   read(key: string): Promise<Blob | undefined>;
   remove(key: string): Promise<void>;
-  /** A signed GET for the key, served with `contentDisposition`. */
+  /** A signed GET for the key, served with `contentDisposition`. `now` is the Effect `Clock` in milliseconds, which a local driver dates the link from. */
   sign(
     key: string,
     expiresInMs: number,
     contentDisposition: string,
+    now?: number,
   ): Promise<string>;
 }
 
@@ -148,18 +149,20 @@ function scoped(driver: FileDriver, tenant: string): ScopedFiles {
     key: string,
     options: { expiresInMs?: number; download?: string },
   ) =>
-    attempt(async () => {
-      const expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRY_MS;
-      if (!Number.isSafeInteger(expiresInMs) || expiresInMs <= 0)
-        throw new Error(
-          `File storage: expiresInMs must be a positive integer, got ${expiresInMs}`,
-        );
-      if (expiresInMs > MAX_EXPIRY_MS)
-        throw new Error(
-          `File storage: expiresInMs must be at most 7 days (${MAX_EXPIRY_MS}), got ${expiresInMs}`,
-        );
-      return driver.sign(key, expiresInMs, attachment(options.download));
-    });
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      attempt(async () => {
+        const expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRY_MS;
+        if (!Number.isSafeInteger(expiresInMs) || expiresInMs <= 0)
+          throw new Error(
+            `File storage: expiresInMs must be a positive integer, got ${expiresInMs}`,
+          );
+        if (expiresInMs > MAX_EXPIRY_MS)
+          throw new Error(
+            `File storage: expiresInMs must be at most 7 days (${MAX_EXPIRY_MS}), got ${expiresInMs}`,
+          );
+        return driver.sign(key, expiresInMs, attachment(options.download), now);
+      }),
+    );
   return Object.freeze({
     put: (file: Blob, options?: { contentType?: string }) =>
       attempt(async () => {
@@ -461,6 +464,7 @@ export async function signFileLink(
 async function verifyFileLink(
   token: string | null,
   byDigest: ReadonlyMap<string, string>,
+  now: number,
 ): Promise<{ claims: LinkClaims; dir: string } | undefined> {
   const dot = token?.indexOf(".") ?? -1;
   if (!token || dot < 0) return undefined;
@@ -485,7 +489,7 @@ async function verifyFileLink(
   const expected = mac(key, payload);
   if (given.length !== expected.length || !timingSafeEqual(given, expected))
     return undefined;
-  return typeof claims.expiresAt === "number" && claims.expiresAt > Date.now()
+  return typeof claims.expiresAt === "number" && claims.expiresAt > now
     ? { claims, dir }
     : undefined;
 }
@@ -550,18 +554,23 @@ function localDriver(dir: string, prefix: string, origin: string): FileDriver {
       await rm(path, { force: true });
       await rm(`${path}.type`, { force: true });
     },
-    sign: async (key, expiresInMs, contentDisposition) =>
-      `${origin}${LOCAL_FILES_ROUTE}?token=${await signFileLink(dir, { dirDigest: sha256(dir), key, expiresAt: Date.now() + expiresInMs, disposition: contentDisposition })}`,
+    sign: async (key, expiresInMs, contentDisposition, now = Date.now()) =>
+      `${origin}${LOCAL_FILES_ROUTE}?token=${await signFileLink(dir, { dirDigest: sha256(dir), key, expiresAt: now + expiresInMs, disposition: contentDisposition })}`,
   };
 }
 
 /** Answers `/_brick/files?token=…`: a signed link the local driver made, until it expires. */
 export function localFilesRoute(dirs: ReadonlySet<string>) {
   const byDigest = new Map([...dirs].map((dir) => [sha256(dir), dir]));
-  return async (request: Request): Promise<Response> => {
+  return async (
+    request: Request,
+    /** The Effect `Clock` in milliseconds. */
+    now = Date.now(),
+  ): Promise<Response> => {
     const verified = await verifyFileLink(
       new URL(request.url).searchParams.get("token"),
       byDigest,
+      now,
     );
     if (!verified)
       return new Response("Invalid or expired link", { status: 403 });

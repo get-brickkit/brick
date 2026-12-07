@@ -46,7 +46,7 @@ The operation's path and method are the route Brick serves, so `createPage` abov
 
 - `summary` is `<service>.<action>`, such as `pages.createPage`, and `description` is the action's `description`.
 - The request body, or the query parameters of a `GET` or `DELETE`, come from `input`. A schema's `description` annotation becomes the field's description.
-- The `200` response comes from `output`.
+- The success response comes from `output`, at the action's `status` (`200` unless set). A `204` or `205` has no content.
 - Each operation lists its errors with the shared `ErrorEnvelope` schema: `400` when it has an `input`, each class in `errors` at its `httpApiStatus`, and `500`. A class's `description` annotation describes its response.
 - An action that the service's middleware or a `guard` checks also lists `401` and `403`, and carries a `bearerAuth` security requirement. A `public: true` action without a `guard` carries none.
 

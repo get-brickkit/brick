@@ -132,12 +132,16 @@ export function generateOpenApiSpec({
     const authorize = action.guarded;
     const method = route.method.toLowerCase();
     const pathParams = pathParamNames(route.path);
+    const successStatus = action.config.status ?? 200;
     const responses: Json = {
-      "200": {
+      [String(successStatus)]: {
         description: "Successful response",
-        ...(output && {
-          content: { "application/json": { schema: toJson(output) } },
-        }),
+        // 204 and 205 answer without a body.
+        ...(output &&
+          successStatus !== 204 &&
+          successStatus !== 205 && {
+            content: { "application/json": { schema: toJson(output) } },
+          }),
       },
     };
     const alternatives = new Set<string>();
