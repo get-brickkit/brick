@@ -1,0 +1,543 @@
+---
+title: How to send reminder emails 24 hours before an appointment
+description: Send a reminder email 24 hours before an appointment with a durable TypeScript workflow that survives restarts and skips cancelled bookings, with a clock test.
+date: 2026-12-08
+category: guide
+author: Chandra Prakash
+snippets: checked
+---
+
+To send a reminder email 24 hours before an appointment, start one durable workflow per booking. The workflow sleeps until 24 hours before the start, then sends the email if the booking is still confirmed. The wake time is saved in your database, so a deploy or a crash during the wait does not lose the reminder or send it twice.
+
+The usual answer is a cron job that runs every few minutes and looks for bookings that start in about 24 hours. I don't like it. You have to pick a window, remember which bookings you already reminded, and make sure two servers don't both send. A workflow per booking has none of that. Each booking waits for its own time.
+
+I'll build it on Bun with [Brick](/docs) and SQLite. Every file is in this post.
+
+## What you'll build
+
+- A `book` action that saves a booking and records a `bookingCreated` event in the same transaction.
+- A `cancel` action.
+- An `Email` service that the app provides, so tests can swap it.
+- A `sendReminder` workflow that sleeps until 24 hours before the booking and sends the email.
+- Tests that move a fake clock forward 25 hours instead of waiting for it.
+
+You need [Bun](https://bun.sh) installed.
+
+## Create the app
+
+Create a new Brick app and go into its folder:
+
+```sh
+bunx @brickkit/cli new my-app
+cd my-app
+```
+
+To start from the finished code instead, run `bunx @brickkit/cli new my-app --example booking`. That example also has hosts, event types and slot checks.
+
+Delete the template's `todos` service and its migrations:
+
+```sh
+rm -rf src/services/todos drizzle
+```
+
+The template reads the database path in `src/secrets.ts`, and `.env.test` sets it to `:memory:` for tests:
+
+```ts title="src/secrets.ts"
+import { defineSecret } from "@brickkit/core";
+
+// The only place that reads the environment. The app checks every secret at startup.
+export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+```
+
+## Add the bookings table and the outbox
+
+This post keeps the booking small: a guest, a start time and a status. [How to build a booking API in TypeScript](/blog/how-to-build-a-booking-api-in-typescript) adds hosts, slots and the `409` for a taken slot. The reminder works the same on top of it.
+
+```ts title="src/services/scheduling/tables/booking.table.ts"
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const bookings = sqliteTable("booking", {
+  id: text("id").primaryKey(),
+  guestEmail: text("guest_email").notNull(),
+  startsAt: integer("starts_at", { mode: "timestamp_ms" }).notNull(),
+  status: text("status", { enum: ["confirmed", "cancelled"] }).notNull(),
+});
+```
+
+Events need an outbox table. `emitEvent` writes the event there, in the same transaction as the booking. If the transaction rolls back, the event is gone too, so no reminder is ever scheduled for a booking that was never saved.
+
+```ts title="src/services/scheduling/tables/outbox.table.ts"
+import { outboxTable } from "@brickkit/core";
+
+export const outbox = outboxTable("sqlite");
+```
+
+## Declare the bookingCreated event
+
+An event is a name and a schema for its payload:
+
+```ts title="src/services/scheduling/scheduling.events.ts"
+import { Schema } from "effect";
+
+export const schedulingEvents = {
+  bookingCreated: Schema.Struct({
+    bookingId: Schema.String,
+    startsAt: Schema.String,
+  }),
+};
+```
+
+The service owns the database and the event catalog. `name: "main"` is the migrations folder, `drizzle/main`:
+
+```ts title="src/services/scheduling/scheduling.service.ts"
+import { defineDatabase, defineService } from "@brickkit/core";
+import { databasePath } from "../../secrets";
+import { schedulingEvents } from "./scheduling.events";
+import { bookings } from "./tables/booking.table";
+import { outbox } from "./tables/outbox.table";
+
+export const database = defineDatabase({
+  name: "main",
+  sqlite: databasePath.require(),
+  tables: { bookings, outbox },
+});
+
+export const scheduling = defineService("scheduling", {
+  database,
+  events: schedulingEvents,
+});
+```
+
+## Book and cancel
+
+Both actions answer with a booking, so it gets a schema. The guest's email gets a format check too, because the reminder goes to it:
+
+```ts title="src/services/scheduling/booking.schema.ts"
+import { Schema } from "effect";
+
+export const GuestEmail = Schema.String.check(
+  Schema.isMaxLength(254),
+  Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/),
+);
+
+export const Booking = Schema.Struct({
+  id: Schema.String,
+  guestEmail: Schema.String,
+  startsAt: Schema.Date,
+  status: Schema.Literals(["confirmed", "cancelled"]),
+});
+```
+
+`book` refuses a time in the past or more than 90 days away, then inserts the booking and emits `bookingCreated` in one transaction. The time comes from `Clock`, not `Date.now()`, so the test can set it:
+
+```ts title="src/services/scheduling/actions/book.action.ts"
+import { BadRequest, emitEvent, runInTransaction } from "@brickkit/core";
+import { Clock, Effect, Schema } from "effect";
+import { Booking, GuestEmail } from "../booking.schema";
+import { scheduling } from "../scheduling.service";
+import { bookings } from "../tables/booking.table";
+
+const HORIZON_MS = 90 * 24 * 60 * 60_000;
+
+export const book = scheduling.action({
+  name: "book",
+  input: Schema.Struct({ startsAt: Schema.Date, guestEmail: GuestEmail }),
+  output: Booking,
+  // Public like a booking form. The rate limit caps how many reminder
+  // emails one IP can schedule.
+  public: true,
+  rateLimit: [{ per: "ip", max: 5, windowMs: 60_000 }],
+  execute: function* ({ input, ctx }) {
+    const now = yield* Clock.currentTimeMillis;
+    const start = input.startsAt.getTime();
+    if (start <= now || start > now + HORIZON_MS)
+      return yield* new BadRequest({
+        message: "Pick a time in the next 90 days",
+      });
+
+    return yield* runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        const [booking] = yield* tx
+          .insert(bookings)
+          .values({
+            id: crypto.randomUUID(),
+            guestEmail: input.guestEmail,
+            startsAt: input.startsAt,
+            status: "confirmed",
+          })
+          .returning();
+        yield* emitEvent(scheduling.events.bookingCreated, {
+          bookingId: booking.id,
+          startsAt: booking.startsAt.toISOString(),
+        });
+        return booking;
+      }),
+    );
+  },
+});
+```
+
+`cancel` flips a confirmed booking to `cancelled` in one `UPDATE`. A booking that does not exist, or is already cancelled, answers `404`:
+
+```ts title="src/services/scheduling/actions/cancel.action.ts"
+import { NotFound } from "@brickkit/core";
+import { and, eq } from "drizzle-orm";
+import { Schema } from "effect";
+import { Booking } from "../booking.schema";
+import { scheduling } from "../scheduling.service";
+import { bookings } from "../tables/booking.table";
+
+export const cancel = scheduling.action({
+  name: "cancel",
+  input: Schema.Struct({ id: Schema.String.check(Schema.isUUID()) }),
+  output: Booking,
+  // The booking id is a random UUID that only the guest gets back from book,
+  // so it works as the guest's cancel token. Send it in a signed link, not in
+  // a URL you log.
+  public: true,
+  rateLimit: [{ per: "ip", max: 30, windowMs: 60_000 }],
+  execute: function* ({ input, ctx }) {
+    const [booking] = yield* ctx.db
+      .update(bookings)
+      .set({ status: "cancelled" })
+      .where(and(eq(bookings.id, input.id), eq(bookings.status, "confirmed")))
+      .returning();
+    if (!booking)
+      return yield* new NotFound({
+        message: "No confirmed booking with that id",
+      });
+    return booking;
+  },
+});
+```
+
+Both are public with a rate limit. `cancel` needs the booking id, a random UUID that only the guest gets back from `book`, so nobody can cancel a booking they did not make. If your guests have accounts, put `cancel` behind your sign-in instead.
+
+## Add an Email service
+
+The workflow should not know which email provider you use. It asks for an `Email` service, and the app decides what that is. A send can fail, so `send` has a typed error, `EmailFailed`. Here the service logs the email, which is enough to see it work:
+
+```ts title="src/email.ts"
+import { Context, Effect, Layer, Schema } from "effect";
+
+export interface Message {
+  readonly to: string;
+  readonly subject: string;
+}
+
+export class EmailFailed extends Schema.TaggedError<EmailFailed>()(
+  "EmailFailed",
+  { message: Schema.String },
+) {}
+
+export class Email extends Context.Service<
+  Email,
+  { readonly send: (message: Message) => Effect.Effect<void, EmailFailed> }
+>()("app/Email") {}
+
+// Demo shortcut: logs each email instead of sending it.
+// Provide a layer that calls your email provider before you deploy.
+export const consoleEmail = Layer.succeed(Email)({
+  send: ({ to, subject }) => Effect.log(`Email to ${to}: ${subject}`),
+});
+```
+
+For production, write a second layer for the same `Email` class that calls Resend, Postmark or SES, maps the provider's errors to `EmailFailed`, and give that layer to the app. The workflow does not change.
+
+## Write the reminder workflow
+
+This is the whole feature:
+
+```ts title="src/services/scheduling/listeners/send-reminder.listener.ts"
+import { Activity, defineListener, DurableClock } from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { Clock, Duration, Effect, Schedule, Schema } from "effect";
+import { Email } from "../../../email";
+import { database, scheduling } from "../scheduling.service";
+import { bookings } from "../tables/booking.table";
+
+const DAY = 24 * 60 * 60_000;
+
+export class ReminderFailed extends Schema.TaggedError<ReminderFailed>()(
+  "ReminderFailed",
+  { message: Schema.String },
+) {}
+
+const remind = (bookingId: string) =>
+  Effect.gen(function* () {
+    const db = yield* database.Database;
+    const email = yield* Email;
+    const [booking] = yield* db
+      .select()
+      .from(bookings)
+      .where(eq(bookings.id, bookingId));
+    const now = yield* Clock.currentTimeMillis;
+    // Nothing to remind: the booking is gone, cancelled, or already started.
+    if (!booking || booking.status === "cancelled") return;
+    if (booking.startsAt.getTime() <= now) return;
+    yield* email.send({
+      to: booking.guestEmail,
+      subject: `Reminder: your appointment at ${booking.startsAt.toISOString()}`,
+    });
+  }).pipe(
+    // A database or provider error is often brief: try again 1s, 2s, 4s,
+    // 8s and 16s later before the run fails.
+    Effect.retry({ schedule: Schedule.exponential("1 second"), times: 5 }),
+    Effect.mapError((cause) => new ReminderFailed({ message: cause.message })),
+  );
+
+export const sendReminder = defineListener({
+  name: "send-reminder",
+  on: scheduling.events.bookingCreated,
+  workflow: true,
+  run: function* ({ payload }) {
+    const now = yield* Clock.currentTimeMillis;
+    const wait = Date.parse(payload.startsAt) - DAY - now;
+    yield* DurableClock.sleep({
+      name: "until-reminder",
+      duration: Duration.millis(Math.max(0, wait)),
+    });
+    yield* Activity.make({
+      name: "send-reminder",
+      error: ReminderFailed,
+      execute: remind(payload.bookingId),
+    });
+  },
+});
+```
+
+`defineListener` runs `run` for every `bookingCreated` event. `workflow: true` makes that run a durable workflow, which changes three things.
+
+First, the wait. `DurableClock.sleep` saves the wake time in the `brick_workflow_state` table and suspends the run. Nothing sits in memory for a day. When the process restarts, the engine finds the run and sleeps only what is left. A sleep of 60 seconds or less stays in memory, so this only matters for long waits, which is the point here.
+
+Second, the duration. It is computed from `Clock` when the run first reaches the sleep, and `DurableClock.sleep` saves the wake time on that first pass. A replay after a restart computes a different duration, but the sleep keeps the saved wake time and waits only for what is left. Because the wait starts from the current time, a run that starts late, say after the outbox was down for a minute, still wakes 24 hours before the appointment. `Math.max(0, wait)` sends the reminder at once for a booking that starts in less than 24 hours.
+
+Third, the send. `Activity.make` wraps the side effect. The engine saves that the activity finished, so a replay after a restart skips it instead of emailing the guest again. Only an activity that was halfway through when the process died runs again. If your provider takes an idempotency key, pass the booking id.
+
+The send can fail, and the activity says how. `remind` retries five times with a growing delay, then fails with `ReminderFailed`. `error: ReminderFailed` lets the engine save that failure, so the run ends `failed` and keeps its error for you to read. It does not crash the process, and it does not drop the reminder without a trace. The check before the send also skips an appointment that has already started, so a reminder that is hours late, because the app was down, never goes out after the fact.
+
+Cancelling does not stop the run. The run still wakes up, reads the booking, sees `cancelled` and sends nothing. I like this better than finding the run and interrupting it. The decision happens at send time, against the current row, so a cancel that lands one second before the reminder still wins.
+
+## Wire up the app
+
+The app imports `_brick/services.gen.ts`, a list of every definition file in `src/services`. Generate it:
+
+```sh
+bunx brick gen manifest
+```
+
+```ts title="_brick/services.gen.ts"
+// Generated by Brick. Do not edit.
+// Imports every definition file under the services folder, so each one
+// registers itself on its service. The app entry imports this file.
+import "../src/services/scheduling/scheduling.service";
+import "../src/services/scheduling/actions/book.action";
+import "../src/services/scheduling/actions/cancel.action";
+import "../src/services/scheduling/listeners/send-reminder.listener";
+import "../src/services/scheduling/scheduling.events";
+import "../src/services/scheduling/tables/booking.table";
+import "../src/services/scheduling/tables/outbox.table";
+
+export {};
+```
+
+Replace `src/app.ts`. The app's layer provides the migrations, the email service and the workflow engine. `Migrated` is exported so the test can build the same app with a different email service:
+
+```ts title="src/app.ts"
+import {
+  brick,
+  defineStorage,
+  memory,
+  migrateDatabase,
+  workflowEngine,
+} from "@brickkit/core";
+import { Layer } from "effect";
+import "../_brick/services.gen";
+import { consoleEmail } from "./email";
+import { sendReminder } from "./services/scheduling/listeners/send-reminder.listener";
+import { database, scheduling } from "./services/scheduling/scheduling.service";
+
+// Applies the migrations in drizzle/main when the app starts.
+export const Migrated = Layer.effectDiscard(
+  migrateDatabase(database, "drizzle/main"),
+).pipe(Layer.provide(database.layer));
+
+export const appOptions = {
+  services: [scheduling],
+  layer: Layer.mergeAll(Migrated, consoleEmail, workflowEngine(database)),
+  storage: defineStorage({ driver: memory() }),
+  events: { listeners: [sendReminder] },
+};
+
+export default brick(appOptions);
+```
+
+Write the migration, then check the types and the lint rules:
+
+```sh
+bun run db:generate
+bunx tsc --noEmit
+bunx brick lint
+```
+
+`brick lint` prints `✔ No lint problems`. The engine creates its own table, `brick_workflow_state`, the first time it runs. The migration only has the bookings and the outbox.
+
+## Watch it survive a restart
+
+Start the app the way production does:
+
+```sh
+bun start
+```
+
+In a second terminal, book an appointment that starts 24 hours and 2 minutes from now. The reminder is then due in 2 minutes:
+
+```sh
+STARTS_AT=$(bun -e 'console.log(new Date(Date.now() + 86_400_000 + 120_000).toISOString())')
+curl -s localhost:4000/api/scheduling/book \
+  -H 'content-type: application/json' \
+  -d "{\"startsAt\":\"$STARTS_AT\",\"guestEmail\":\"dan@example.com\"}"
+```
+
+The saved wake time is in the database, in milliseconds:
+
+```sh
+sqlite3 app.db "select key, value from brick_workflow_state where key like 'clock/%'"
+```
+
+```txt
+clock/2932ec54629d140cb15976a461178970/until-reminder|1796681617523
+```
+
+Stop the app with Ctrl+C. A stopping process hands back the runs it holds. Start it again with `bun start` and wait. At the wake time, the restarted app logs the reminder, once:
+
+```txt
+[INFO] Email to dan@example.com: Reminder: your appointment at 2026-12-08T22:13:37.522Z
+```
+
+I ran exactly this. The reminder was due at 22:13:37 UTC. I stopped the app 10 seconds after booking and started it again, and the email came out of the second process, once. If a process dies without stopping cleanly, its hold on the run expires after 30 seconds and the next process takes it over. If the app is down at the wake time, the reminder goes out as soon as it starts again, unless the appointment has started by then.
+
+## Test it with a fake clock
+
+Waiting 24 hours in a test is not an option. Brick runs the app and the test on Effect's `TestClock`, which only moves when the test moves it. That covers the durable sleep too.
+
+The test lives next to the listener:
+
+```ts title="src/services/scheduling/listeners/send-reminder.test.ts"
+import { beforeEach, expect, test } from "bun:test";
+import { workflowEngine } from "@brickkit/core";
+import { TestApp } from "@brickkit/core/testing";
+import { Clock, Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
+import { appOptions, Migrated } from "../../../app";
+import { Email, EmailFailed, type Message } from "../../../email";
+import { book } from "../actions/book.action";
+import { cancel } from "../actions/cancel.action";
+import { database } from "../scheduling.service";
+
+const HOUR = 60 * 60_000;
+
+// An Email that records what it sends, and fails the first `failures` sends.
+const sent: Message[] = [];
+let failures = 0;
+beforeEach(() => {
+  sent.splice(0);
+  failures = 0;
+});
+const recorder = Layer.succeed(Email)({
+  send: (message) =>
+    failures-- > 0
+      ? Effect.fail(new EmailFailed({ message: "provider is down" }))
+      : Effect.sync(() => void sent.push(message)),
+});
+
+const testApp = TestApp.layer({
+  ...appOptions,
+  layer: Layer.mergeAll(Migrated, recorder, workflowEngine(database)),
+  events: { ...appOptions.events, dispatch: { timer: false } },
+});
+
+// Delivers the events in the outbox, which starts the reminder workflows.
+const deliver = Effect.gen(function* () {
+  const { app } = yield* TestApp;
+  const events = yield* Effect.fromNullishOr(app.events);
+  yield* Effect.promise(() => events.drain());
+});
+
+// Books an appointment 49 hours from the test clock's now.
+const bookIn49Hours = Effect.gen(function* () {
+  const now = yield* Clock.currentTimeMillis;
+  const booking = yield* book.run({
+    startsAt: new Date(now + 49 * HOUR),
+    guestEmail: "bob@example.com",
+  });
+  yield* deliver;
+  return booking;
+});
+
+const reminderFor = (booking: { startsAt: Date }) => ({
+  to: "bob@example.com",
+  subject: `Reminder: your appointment at ${booking.startsAt.toISOString()}`,
+});
+
+test("the reminder goes out 24 hours before the booking", () =>
+  Effect.gen(function* () {
+    const booking = yield* bookIn49Hours;
+
+    // The reminder is due 25 hours from now.
+    yield* TestClock.adjust("24 hours");
+    expect(sent).toEqual([]);
+    yield* TestClock.adjust("1 hour");
+    expect(sent).toEqual([reminderFor(booking)]);
+  }).pipe(Effect.provide(testApp), Effect.runPromise));
+
+test("a failed send is tried again", () =>
+  Effect.gen(function* () {
+    failures = 1;
+    const booking = yield* bookIn49Hours;
+
+    yield* TestClock.adjust("25 hours");
+    expect(sent).toEqual([]);
+    // The first retry waits one second.
+    yield* TestClock.adjust("1 second");
+    expect(sent).toEqual([reminderFor(booking)]);
+  }).pipe(Effect.provide(testApp), Effect.runPromise));
+
+test("a cancelled booking gets no reminder", () =>
+  Effect.gen(function* () {
+    const booking = yield* bookIn49Hours;
+    yield* cancel.run({ id: booking.id });
+
+    yield* TestClock.adjust("2 days");
+    expect(sent).toEqual([]);
+  }).pipe(Effect.provide(testApp), Effect.runPromise));
+```
+
+How it works:
+
+- Each test books 49 hours after the test clock's "now", so the reminder is due 25 hours later on any day the test runs.
+- `dispatch: { timer: false }` stops the app from delivering events on its own. `app.events.drain()` delivers them when the test says so, which starts the workflow.
+- `TestClock.adjust("24 hours")` moves time to an hour before the reminder is due, so nothing is sent. One more hour and it is.
+- The second test makes the first send fail. Nothing goes out at the wake time, and the retry one second later sends it.
+- The third test cancels before the clock moves, then skips two days ahead. The run wakes, reads `cancelled`, and sends nothing.
+
+Run it:
+
+```sh
+bun test
+```
+
+```txt
+ 3 pass
+ 0 fail
+ 5 expect() calls
+Ran 3 tests across 1 file.
+```
+
+Two days of waiting, and each test finishes in a second or two. The recorder replaces `consoleEmail` through the layer, so the listener code is the same one that runs in production.
+
+## Next steps
+
+- [Workflows](/docs/workflows) explains activities, durable clocks, and how a run resumes on another process.
+- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) covers schedules and listener retries with `TestClock`.
+- [Send email with Resend](/docs/guides/send-email-with-resend) replaces the console email with a real provider.
