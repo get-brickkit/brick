@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Cause, Effect } from "effect";
 import {
@@ -74,32 +74,76 @@ const runnable = (statement: string) => {
 const BREAKPOINT = "--> statement-breakpoint";
 
 /**
+ * The entries of a Brick 0.16 (drizzle-kit 0.31) `meta/_journal.json`, each with
+ * the folder name drizzle-kit 1.0's layout gives it: `<YYYYMMDDHHMMSS of
+ * when>_<name>`, as `drizzle-kit up` names it, and `when` floored to that
+ * second, as drizzle reads a folder's time from its name. Entries made in one
+ * second keep their whole tag (`<stamp>_0001_<name>`), so their names differ and
+ * sort in journal order; their shared second lets drizzle match a database
+ * 0.16 migrated to them by hash. Throws on an entry older than the one before
+ * it, which drizzle 1.0 would run first. `brick db generate` (packages/cli
+ * src/db.ts) names the folders it moves the same way.
+ */
+const journalEntries = (folder: string) => {
+  const file = join(folder, "meta", "_journal.json");
+  const entries = (
+    JSON.parse(readFileSync(file, "utf8")) as { entries?: unknown }
+  )?.entries as { tag: string; when: number }[] | undefined;
+  if (!Array.isArray(entries))
+    throw new Error(`Brick: ${file} has no entries list; restore it from git.`);
+  const second = (when: number) => when - (when % 1000);
+  return entries.map(({ tag, when }, index) => {
+    if (typeof tag !== "string" || !Number.isInteger(when))
+      throw new Error(
+        `Brick: entry ${index} of ${file} needs a string tag and a number when.`,
+      );
+    const before = entries[index - 1];
+    if (before && second(when) < second(before.when))
+      throw new Error(
+        `Brick: in ${file}, ${tag} is older than ${before.tag} before it, so drizzle 1.0 would run it first. Set its \`when\` to at least one second after the \`when\` of ${before.tag}.`,
+      );
+    const tied = [before, entries[index + 1]].some(
+      (other) => other && second(other.when) === second(when),
+    );
+    const stamp = new Date(when).toISOString().replace(/\D/g, "").slice(0, 14);
+    return {
+      tag,
+      when: second(when),
+      name: `${stamp}_${tied ? tag : tag.slice(tag.indexOf("_") + 1)}`,
+    };
+  });
+};
+
+/**
  * The migrations of a folder. In drizzle-kit 1.0's layout, which `brick db
  * generate` writes, each migration is a `<YYYYMMDDHHMMSS>_<name>/migration.sql`.
- * A folder that Brick 0.16 (drizzle-kit 0.31) wrote lists its migrations in
- * `meta/_journal.json`: each is read under the name `drizzle-kit up` and
- * `brick db generate` give its folder when they move it, so the record a
- * database keeps holds across the move.
+ * A folder that Brick 0.16 wrote lists its migrations in `meta/_journal.json`:
+ * each is read under the name `brick db generate` gives its folder when it
+ * moves it, so the record a database keeps holds across the move. A folder
+ * with both is refused: neither alone is the whole list.
  */
 const readMigrations = (
   migrationsFolder: string,
   readMigrationFiles: (config: { migrationsFolder: string }) => MigrationMeta[],
 ): MigrationMeta[] => {
-  const journal = join(migrationsFolder, "meta", "_journal.json");
-  if (!existsSync(journal)) return readMigrationFiles({ migrationsFolder });
-  const { entries } = JSON.parse(readFileSync(journal, "utf8")) as {
-    entries: { tag: string; when: number }[];
-  };
-  return entries.map(({ tag, when }) => {
+  if (!existsSync(join(migrationsFolder, "meta", "_journal.json")))
+    return readMigrationFiles({ migrationsFolder });
+  if (
+    readdirSync(migrationsFolder).some((name) =>
+      existsSync(join(migrationsFolder, name, "migration.sql")),
+    )
+  )
+    throw new Error(
+      `Brick: ${migrationsFolder} holds both meta/_journal.json and migration folders. Run \`brick db generate\` to move the journal's migrations into folders.`,
+    );
+  return journalEntries(migrationsFolder).map(({ tag, when, name }) => {
     const query = readFileSync(join(migrationsFolder, `${tag}.sql`), "utf8");
-    const stamp = new Date(when).toISOString().replace(/\D/g, "").slice(0, 14);
     return {
       sql: query.split(BREAKPOINT),
       bps: true,
-      // drizzle reads a folder's time from its name, to the second.
-      folderMillis: when - (when % 1000),
+      folderMillis: when,
       hash: createHash("sha256").update(query).digest("hex"),
-      name: `${stamp}_${tag.slice(tag.indexOf("_") + 1)}`,
+      name,
     };
   });
 };

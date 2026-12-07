@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, readdir, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SQL } from "bun";
 import {
@@ -64,7 +64,11 @@ async function runDb(
     (...args) => void lines.push(args.join(" ")),
   );
   try {
-    await runDbCommand(command, dbApp(env), { out: "", ...options });
+    await runDbCommand(command, dbApp(env), {
+      entry,
+      out: "",
+      ...options,
+    });
     return { code: 0, out: lines.join("\n") };
   } catch (error) {
     return { code: 1, out: [...lines, String(error)].join("\n") };
@@ -434,6 +438,194 @@ describe("brick db on a migrations folder Brick 0.16 wrote", () => {
       db.query("SELECT count(*) AS n FROM __drizzle_migrations").get(),
     ).toEqual({ n: 2 });
     db.close();
+  });
+
+  /** Add an entry to a 0.16 folder's journal, with its SQL and, if given, its snapshot. */
+  async function addEntry(
+    folder: string,
+    entry: { tag: string; when: number; sql: string; snapshot?: string },
+  ) {
+    const file = join(folder, "meta", "_journal.json");
+    const journal = JSON.parse(await readFile(file, "utf8"));
+    journal.entries.push({
+      idx: journal.entries.length,
+      version: "6",
+      when: entry.when,
+      tag: entry.tag,
+      breakpoints: true,
+    });
+    await writeFile(file, JSON.stringify(journal));
+    await writeFile(join(folder, `${entry.tag}.sql`), entry.sql);
+    if (entry.snapshot)
+      await writeFile(
+        join(folder, "meta", `${entry.tag.slice(0, 4)}_snapshot.json`),
+        entry.snapshot,
+      );
+  }
+
+  // 2026-12-07T16:12:51.578Z, the `when` of the fixture's first entry.
+  const FIRST = 1796659971578;
+  const ADD_TITLE = "ALTER TABLE `notes` ADD `title` text;";
+
+  it("runs, moves and keeps apart two journal entries made in one second, with one name", async () => {
+    // The snapshot 0.16 would have written with the second entry: the v2 schema.
+    const scratch = join(await tempRoot(), "drizzle");
+    const v2Only = {
+      BRICK_DB_FILE: join(scratch, "..", "v2.db"),
+      BRICK_DB_V2: "1",
+    };
+    expect((await runDb("generate", v2Only, { out: scratch })).code).toBe(0);
+    const snapshot = await readFile(
+      join(
+        scratch,
+        "notes",
+        (await readdir(join(scratch, "notes")))[0]!,
+        "snapshot.json",
+      ),
+      "utf8",
+    );
+    const out = await copy("sqlite");
+    const notes = join(out, "notes");
+    // One database 0.16 migrated before the second entry, one after it.
+    const before = new Database(join(out, "..", "before.db"));
+    await migrateAs016(
+      async (s) => before.run(s),
+      notes,
+      "__drizzle_migrations",
+    );
+    await addEntry(notes, {
+      tag: "0001_migration",
+      when: FIRST + 200,
+      sql: ADD_TITLE,
+      snapshot,
+    });
+    const after = new Database(join(out, "..", "after.db"));
+    await migrateAs016(
+      async (s) => after.run(s),
+      notes,
+      "__drizzle_migrations",
+    );
+    const envs = [before, after].map((db) => ({
+      BRICK_DB_FILE: db.filename,
+      BRICK_DB_V2: "1",
+    }));
+    for (const env of envs) await start(env, notes);
+    const generated = await runDb("generate", envs[0]!, { out });
+    expect(generated.out).toContain("moved");
+    expect(generated.out).toContain("no schema changes");
+    // Both keep their SQL, in journal order.
+    expect((await readdir(notes)).sort()).toEqual([
+      "20261207161251_0000_migration",
+      "20261207161251_0001_migration",
+    ]);
+    expect(await migrationSql(notes, 1)).toBe(ADD_TITLE);
+    for (const env of envs) await start(env, notes);
+    for (const db of [before, after]) {
+      db.run("INSERT INTO notes (id, body, title) VALUES ('1', 'b', 't')");
+      expect(
+        db.query("SELECT name FROM __drizzle_migrations ORDER BY id").all(),
+      ).toEqual([
+        { name: "20261207161251_0000_migration" },
+        { name: "20261207161251_0001_migration" },
+      ]);
+      db.close();
+    }
+  });
+
+  it("refuses a journal entry older than the one before it, at startup and in generate, and moves nothing", async () => {
+    const out = await copy("sqlite");
+    const notes = join(out, "notes");
+    await addEntry(notes, {
+      tag: "0001_from_branch",
+      when: FIRST - 60_000,
+      sql: ADD_TITLE,
+    });
+    const env = { BRICK_DB_FILE: join(out, "..", "app.db"), BRICK_DB_V2: "1" };
+    const startup = await start(env, notes).then(
+      () => "",
+      (error) => String(error),
+    );
+    const generated = await runDb("generate", env, { out });
+    for (const message of [startup, generated.out])
+      expect(message).toContain(
+        "0001_from_branch is older than 0000_migration before it",
+      );
+    expect(generated.code).toBe(1);
+    expect((await readdir(notes)).sort()).toEqual([
+      "0000_migration.sql",
+      "0001_from_branch.sql",
+      "meta",
+    ]);
+  });
+
+  it("refuses a folder that holds both a journal and migration folders", async () => {
+    const out = await copy("sqlite");
+    const notes = join(out, "notes");
+    await mkdir(join(notes, "20261208000000_extra"));
+    await writeFile(
+      join(notes, "20261208000000_extra", "migration.sql"),
+      ADD_TITLE,
+    );
+    const env = { BRICK_DB_FILE: join(out, "..", "app.db"), BRICK_DB_V2: "1" };
+    const migrated = await runDb("migrate", env, { out });
+    expect(migrated.code).toBe(1);
+    expect(migrated.out).toContain(
+      "both meta/_journal.json and migration folders",
+    );
+  });
+
+  it("moves no file onto one that is there, and keeps what else meta/ holds", async () => {
+    const out = await copy("sqlite");
+    const notes = join(out, "notes");
+    const taken = join(notes, "20261207161251_migration");
+    await mkdir(taken);
+    await writeFile(join(taken, "migration.sql"), "-- mine");
+    const env = { BRICK_DB_FILE: join(out, "..", "app.db") };
+    const clash = await runDb("generate", env, { out });
+    expect(clash.code).toBe(1);
+    expect(clash.out).toContain(join(taken, "migration.sql"));
+    expect(await readFile(join(taken, "migration.sql"), "utf8")).toBe(
+      "-- mine",
+    );
+    expect(await readFile(join(notes, "0000_migration.sql"), "utf8")).toContain(
+      "CREATE TABLE",
+    );
+    await rm(taken, { recursive: true });
+    await writeFile(join(notes, "meta", "notes.txt"), "keep me");
+    const moved = await runDb("generate", env, { out });
+    expect(moved.code).toBe(0);
+    expect(moved.out).toContain(`kept ${join(notes, "meta")}`);
+    expect(await readdir(join(notes, "meta"))).toEqual(["notes.txt"]);
+  });
+
+  it("names what is wrong with a journal without entries or a folder without a time", async () => {
+    const out = await copy("sqlite");
+    const notes = join(out, "notes");
+    const env = { BRICK_DB_FILE: join(out, "..", "app.db") };
+    await writeFile(join(notes, "meta", "_journal.json"), "{}");
+    const noEntries = await runDb("generate", env, { out });
+    expect(noEntries.out).toContain("has no entries list");
+    const other = join(await tempRoot(), "drizzle");
+    await mkdir(join(other, "notes", "custom"), { recursive: true });
+    await writeFile(join(other, "notes", "custom", "migration.sql"), ADD_TITLE);
+    const noTime = await runDb("generate", env, { out: other });
+    expect(noTime.out).toContain(
+      `${join(other, "notes", "custom")} does not start with a time`,
+    );
+  });
+
+  it("prints the database's reason when a migration fails", async () => {
+    const root = await tempRoot();
+    const out = join(root, "drizzle");
+    const folder = join(out, "notes", "20261208000000_broken");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "migration.sql"), "DROP TABLE nope;");
+    const { code, out: printed } = await brick(["migrate", "--out", out], {
+      BRICK_DB_FILE: join(root, "app.db"),
+    });
+    expect(code).not.toBe(0);
+    expect(printed).toContain("no such table: nope");
+    expect(printed).not.toContain("[object Object]");
   });
 
   it("generates only the change on Postgres", async () => {

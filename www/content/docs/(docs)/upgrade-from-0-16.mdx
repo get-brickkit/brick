@@ -186,6 +186,11 @@ The handle has no `getDb()`, `close()`, `client`, or `schemaName`, and `attachDa
 
 `syncSchema(database)` and `ensureResourceIndexes` are Effects now. To migrate at startup, put `migrateDatabase` in the app's layer: `Layer.effectDiscard(migrateDatabase(database, "./drizzle/accounts"))`, with the database's own folder under `drizzle/`. It reads the folder `brick db generate` writes, and a folder 0.16 wrote, and keeps the record `brick db migrate` keeps, so a migration that ran under 0.16 does not run again. The next `brick db generate` moves a 0.16 folder into drizzle-kit 1.0's layout, one folder per migration. Commit the moved files.
 
+Two cases change what runs:
+
+- **There is no rollback to 0.16 once 0.17 has migrated a database.** 0.17 records each migration's time to the second, and 0.16 compares it with the full `when` of its journal. 0.16 then runs the last journal migrations again. Back up the database before the first 0.17 start, and restore the backup to go back.
+- **A journal entry that 0.16 skipped runs on the first 0.17 start.** 0.16 skips an entry whose `when` is older than the last migration it applied, as happens when a branch that added it merges after newer ones. 0.17 refuses a journal whose entries go back in time and names the entry. Set that entry's `when` to at least one second after the entry before it. The entry then runs on the next start, so check that its SQL still applies to the database.
+
 On Postgres, 0.17 uses `@effect/sql-pg` in place of postgres-js. Typed queries map back to your columns, but a raw ``db.execute(sql`...`)`` returns other values:
 
 | Read through `execute`              | 0.16                     | 0.17                                     |

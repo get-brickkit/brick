@@ -4,12 +4,13 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
-  rmSync,
+  rmdirSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AnyDatabaseHandle, BrickApp } from "@brickkit/core";
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import type { Hint, MissingHint } from "drizzle-kit/api-postgres";
 
 /**
@@ -184,6 +185,8 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
 }
 
 export interface DbCommandOptions {
+  /** The app's entry file: `migrate` loads `@brickkit/core` from its install. */
+  entry: string;
   /** Migrations folder; each database writes to its own `<out>/<name>` subfolder. */
   out: string;
   /** `generate`: the migration's name. */
@@ -220,13 +223,18 @@ export async function runDbCommand(
         file ? `${label}: wrote ${file}` : `${label}: no schema changes`,
       );
     } else if (command === "migrate") {
-      // What the app runs at startup, so the two never read a folder differently.
-      const { migrateDatabase } = await import("@brickkit/core");
-      await Effect.runPromise(
+      // The app's own core, which it runs at startup, so the two never read a
+      // folder differently; a CLI installed apart from the app may hold another.
+      const { migrateDatabase } = (await import(
+        Bun.resolveSync("@brickkit/core", dirname(options.entry))
+      )) as typeof import("@brickkit/core");
+      const exit = await Effect.runPromiseExit(
         migrateDatabase(entry.handle, folder).pipe(
           Effect.provide(entry.handle.layer),
         ),
       );
+      if (Exit.isFailure(exit))
+        throw new Error(`${label}: ${Cause.pretty(exit.cause)}`);
       console.log(`${label}: migrations in ${folder} applied`);
     } else {
       const applied = await withConnection(entry, (connection) =>
@@ -305,13 +313,20 @@ async function open(connection: DatabaseConnection): Promise<Connection> {
 
 const BREAKPOINT = "--> statement-breakpoint";
 
-/** The migrations of a folder: drizzle-kit 1.0's `<stamp>_<name>/` folders, or the journal Brick 0.16 wrote. */
-const migrationFolders = (folder: string) =>
-  existsSync(folder)
+/** The migrations of a folder in drizzle-kit 1.0's layout: its `<YYYYMMDDHHMMSS>_<name>/` folders, in order. */
+const migrationFolders = (folder: string) => {
+  const names = existsSync(folder)
     ? readdirSync(folder)
         .filter((name) => existsSync(join(folder, name, "migration.sql")))
         .sort()
     : [];
+  const untimed = names.find((name) => !/^\d{14}_/.test(name));
+  if (untimed)
+    throw new Error(
+      `Brick: ${join(folder, untimed)} does not start with a time (YYYYMMDDHHMMSS_); drizzle orders migrations by it. Rename the folder.`,
+    );
+  return names;
+};
 
 const hasMigrations = (folder: string) =>
   existsSync(join(folder, "meta", "_journal.json")) ||
@@ -321,7 +336,7 @@ const hasMigrations = (folder: string) =>
 const stamp = (ms: number) =>
   new Date(ms).toISOString().replace(/\D/g, "").slice(0, 14);
 
-/** The time a migration folder's name starts with. */
+/** The time a migration folder's name starts with, which `migrationFolders` checked. */
 const stampTime = (name: string) => {
   const [, y, mo, d, h, mi, s] = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/
     .exec(name)!
@@ -330,32 +345,82 @@ const stampTime = (name: string) => {
 };
 
 /**
+ * The entries of a Brick 0.16 `meta/_journal.json`, each with the folder name
+ * drizzle-kit 1.0's layout gives it. A copy of `journalEntries` in
+ * packages/core/src/db-schema.ts, which reads an unmoved folder under these
+ * names: keep the two the same. Entries made in one second keep their whole
+ * tag, so their names differ and sort in journal order. Throws on an entry
+ * older than the one before it, which drizzle 1.0 would run first.
+ */
+const journalEntries = (folder: string) => {
+  const file = join(folder, "meta", "_journal.json");
+  const entries = (
+    JSON.parse(readFileSync(file, "utf8")) as { entries?: unknown }
+  )?.entries as { tag: string; when: number }[] | undefined;
+  if (!Array.isArray(entries))
+    throw new Error(`Brick: ${file} has no entries list; restore it from git.`);
+  const second = (when: number) => when - (when % 1000);
+  return entries.map(({ tag, when }, index) => {
+    if (typeof tag !== "string" || !Number.isInteger(when))
+      throw new Error(
+        `Brick: entry ${index} of ${file} needs a string tag and a number when.`,
+      );
+    const before = entries[index - 1];
+    if (before && second(when) < second(before.when))
+      throw new Error(
+        `Brick: in ${file}, ${tag} is older than ${before.tag} before it, so drizzle 1.0 would run it first. Set its \`when\` to at least one second after the \`when\` of ${before.tag}.`,
+      );
+    const tied = [before, entries[index + 1]].some(
+      (other) => other && second(other.when) === second(when),
+    );
+    return {
+      tag,
+      name: `${stamp(when)}_${tied ? tag : tag.slice(tag.indexOf("_") + 1)}`,
+    };
+  });
+};
+
+/**
  * Move a folder Brick 0.16 wrote, with drizzle-kit 0.31's `meta/_journal.json`,
  * into drizzle-kit 1.0's layout, as `drizzle-kit up` does: each migration goes
- * to `<stamp of its when>_<name>/`, with its SQL and snapshot. `migrateDatabase`
- * reads a journal under these names, so a database keeps its record. Rerun
- * after a crash, it finishes the move. Returns whether it moved anything.
+ * to the folder `journalEntries` names, with its SQL and snapshot.
+ * `migrateDatabase` reads a journal under these names, so a database keeps its
+ * record. It never moves a file onto one that is there. The journal goes last,
+ * so a rerun after a crash finishes the move; `meta/` goes only when empty.
+ * Returns whether it moved anything.
  */
-function upgradeFolder(folder: string): boolean {
-  const journalFile = join(folder, "meta", "_journal.json");
-  if (!existsSync(journalFile)) return false;
-  const { entries } = JSON.parse(readFileSync(journalFile, "utf8")) as {
-    entries: { tag: string; when: number }[];
-  };
-  for (const { tag, when } of entries) {
-    const split = tag.indexOf("_");
-    const target = join(folder, `${stamp(when)}_${tag.slice(split + 1)}`);
-    mkdirSync(target, { recursive: true });
-    for (const [from, to] of [
-      [join(folder, `${tag}.sql`), "migration.sql"],
+function upgradeFolder(folder: string, label: string): boolean {
+  const meta = join(folder, "meta");
+  const journal = join(meta, "_journal.json");
+  if (!existsSync(journal)) return false;
+  const moves = journalEntries(folder).flatMap(({ tag, name }) =>
+    (
       [
-        join(folder, "meta", `${tag.slice(0, split)}_snapshot.json`),
-        "snapshot.json",
-      ],
-    ] as const)
-      if (existsSync(from)) renameSync(from, join(target, to));
+        [join(folder, `${tag}.sql`), "migration.sql"],
+        [
+          join(meta, `${tag.slice(0, tag.indexOf("_"))}_snapshot.json`),
+          "snapshot.json",
+        ],
+      ] as const
+    )
+      .filter(([from]) => existsSync(from))
+      .map(([from, to]) => [from, join(folder, name, to)] as const),
+  );
+  const taken = moves.find(([, to]) => existsSync(to));
+  if (taken)
+    throw new Error(
+      `Brick: moving ${taken[0]} would overwrite ${taken[1]}. Nothing was moved; move or remove one of them.`,
+    );
+  for (const [from, to] of moves) {
+    mkdirSync(dirname(to), { recursive: true });
+    renameSync(from, to);
   }
-  rmSync(join(folder, "meta"), { recursive: true });
+  unlinkSync(journal);
+  if (readdirSync(meta).length)
+    console.log(
+      `${label}: kept ${meta}, which holds files Brick did not write`,
+    );
+  else rmdirSync(meta);
   return true;
 }
 
@@ -399,7 +464,7 @@ async function generate(
   label = entry.name,
 ): Promise<string | undefined> {
   const postgres = entry.engine === "postgres";
-  if (upgradeFolder(folder))
+  if (upgradeFolder(folder, label))
     console.log(`${label}: moved ${folder} to drizzle-kit 1.0's layout`);
   const last = migrationFolders(folder).at(-1);
   const prev: Snapshot | undefined = last

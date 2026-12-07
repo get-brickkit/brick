@@ -1,5 +1,11 @@
 import { expect, it } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import core from "../packages/core/package.json";
@@ -81,6 +87,23 @@ it("runs brick db from the packed @brickkit/core and @brickkit/cli", () => {
     // migrate reads the record the app wrote, so it runs nothing again.
     expect(brick("migrate")).toContain("applied");
     expect(brick("push")).toContain("no schema changes");
+    // A CLI installed on its own, as `bunx` or a global install has it, migrates with the app's core.
+    const cli = join(dir, "cli");
+    mkdirSync(cli);
+    writeFileSync(
+      join(cli, "package.json"),
+      JSON.stringify({
+        private: true,
+        dependencies: { "@brickkit/cli": tarball("cli") },
+      }),
+    );
+    run(["bun", "install"], cli);
+    expect(
+      run(
+        [join(cli, "node_modules/.bin/brick"), "db", "migrate", "app.ts"],
+        dir,
+      ),
+    ).toContain("applied");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

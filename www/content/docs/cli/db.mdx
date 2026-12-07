@@ -102,12 +102,17 @@ uptime (sqlite): applied 1 change
 
 Brick 0.16 wrote its migrations with drizzle-kit 0.31, as numbered SQL files listed in `meta/_journal.json`. `brick db migrate` and `migrateDatabase` apply such a folder as it is. A database that 0.16 migrated keeps its record, and no migration runs again.
 
-The next `brick db generate` moves the folder into the drizzle-kit 1.0 layout first, as `drizzle-kit up` does, and prints `moved <folder> to drizzle-kit 1.0's layout`. Each migration goes to a folder named after its `when` in the journal, so the record still matches it. Commit the moved files with the new migration. `generate` reads the older snapshots: drizzle-kit upgrades a Postgres snapshot itself, and `brick db` upgrades a version 6 SQLite snapshot before it compares.
+The next `brick db generate` moves the folder into the drizzle-kit 1.0 layout first, as `drizzle-kit up` does, and prints `moved <folder> to drizzle-kit 1.0's layout`. Each migration goes to a folder named after its `when` in the journal, so the record still matches it. Two entries made in the same second keep their whole tag, as in `20261207161251_0001_migration`, so both keep their SQL and run in journal order. `generate` never moves a file onto one that is there. It deletes `meta/` only when nothing else is in it, and otherwise prints `kept <folder>/meta`. Commit the moved files with the new migration. `generate` reads the older snapshots: drizzle-kit upgrades a Postgres snapshot itself, and `brick db` upgrades a version 6 SQLite snapshot before it compares.
 
 Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no change after the upgrade:
 
 - A `.unique()` column's Postgres constraint is named `<table>_<column>_unique`, not drizzle-kit 1.0's `<table>_<column>_key`.
 - A `.unique()` column on SQLite stays a unique index, not a table constraint. A move to a constraint would rebuild the table.
+
+`brick db` and `migrateDatabase` refuse these folders and name what to fix:
+
+- A journal entry whose `when` is older than the entry before it. drizzle 1.0 would run it first. Set its `when` to at least one second after the entry before it.
+- A folder with both `meta/_journal.json` and migration folders. Run `brick db generate` to move the rest of the journal into folders.
 
 ## Flags
 
