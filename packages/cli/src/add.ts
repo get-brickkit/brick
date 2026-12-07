@@ -25,7 +25,7 @@ import {
   type Names,
   type Owner,
 } from "./add-templates";
-import { addImport, addToCall } from "./source-edit";
+import { addImport, addToCall, parses } from "./source-edit";
 
 /** What `brick add` can write. A `DefinitionKind` each, so its folder and suffix come from the layout rules' own constants. */
 export const ADD_KINDS = [
@@ -62,17 +62,55 @@ export interface AddPlan {
 
 const posix = (path: string) => path.split(sep).join("/");
 
-/** `get-summary` and `GetSummary` become `getSummary`. */
+/** `get-summary` and `GetSummary` become `getSummary`, and `HTTPServer` becomes `httpServer`. */
 function camelCase(name: string): string {
   const words = name.split(/[\s_-]+/).filter(Boolean);
   return words
     .map((word, index) =>
       index === 0
-        ? word[0]!.toLowerCase() + word.slice(1)
+        ? // A leading run of capitals is one word: `HTTPServer` is `http` and `Server`.
+          /^[A-Z]+(?=[A-Z][a-z]|$|[^A-Za-z])/.test(word)
+          ? word.replace(/^[A-Z]+(?=[A-Z][a-z]|$|[^A-Za-z])/, (run) =>
+              run.toLowerCase(),
+            )
+          : word[0]!.toLowerCase() + word.slice(1)
         : word[0]!.toUpperCase() + word.slice(1),
     )
     .join("");
 }
+
+/** Words that cannot be the name of a constant. */
+const RESERVED = new Set(
+  `arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in Infinity instanceof interface let NaN new null package private protected public return static super switch this throw true try typeof undefined var void while with yield`.split(
+    " ",
+  ),
+);
+
+/** Names that the files `brick add` writes import from elsewhere: a constant of the same name would shadow them. */
+const IMPORTED = [
+  "Activity",
+  "Effect",
+  "Schema",
+  "TestApp",
+  "Workflow",
+  "Forbidden",
+  "crud",
+  "defineDatabase",
+  "defineListener",
+  "defineSchedule",
+  "defineSecret",
+  "defineService",
+  "expect",
+  "it",
+  "pgTable",
+  "sqliteTable",
+  "standardWebhooks",
+  "syncSchema",
+  "text",
+];
+
+/** The shape of the event a listener hears: `orders.shipped`, `orders.*` or `*`. */
+const EVENT_NAME = /^(?:\*|[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)*(?:\.\*)?)$/;
 
 /** The import specifier of `target`, written in the file at `from`. */
 function specifier(from: string, target: string): string {
@@ -192,6 +230,22 @@ function findResource(
   };
 }
 
+/** Whether the resource's table has a number for its `id`, which decides what a test may ask for. Reads the resource's table import and its `id` column. */
+function numericId(resource: Located): boolean {
+  const imports = readFileSync(resource.file, "utf8");
+  const table = /\btable:\s*([\w$]+)/.exec(imports)?.[1];
+  const from =
+    table &&
+    new RegExp(
+      `import[^;]*\\b${table}\\b[^;]*from\\s*["'](\\.[^"']+)["']`,
+    ).exec(imports)?.[1];
+  const file = from && join(dirname(resource.file), `${from}.ts`);
+  if (!file || !existsSync(file)) return false;
+  return /\bid:\s*(?:integer|serial|bigserial|smallint|bigint|int|real|numeric)\(/.test(
+    readFileSync(file, "utf8"),
+  );
+}
+
 /** The text of the entry and every file under the services folder: where a definition's prerequisites may sit. */
 function projectText(project: LoadedConfig): string {
   const files = existsSync(project.services)
@@ -219,6 +273,14 @@ export function planAdd(
   if (!/^[a-z][a-zA-Z0-9]*$/.test(camel))
     throw new ConfigError(
       `Brick: "${rawName}" is not a name; start with a letter and use letters, digits, - or _.`,
+    );
+  if (RESERVED.has(camel))
+    throw new ConfigError(
+      `Brick: "${rawName}" is a reserved word, so it cannot name a constant; pick another name.`,
+    );
+  if (options.on !== undefined && !EVENT_NAME.test(options.on))
+    throw new ConfigError(
+      `Brick: --on "${options.on}" is not an event name; use <service>.<event>, such as orders.shipped, or orders.* for all of a service's.`,
     );
   const stem = kebabCase(camel);
   // A service, resource, listener, schedule and workflow are named in kebab case; the rest in camel case.
@@ -260,7 +322,19 @@ export function planAdd(
       throw new ConfigError(
         `Brick: ${posix(relative(project.root, path))} already exists; \`brick add\` never overwrites a file.`,
       );
+    if (!parses(source))
+      throw new ConfigError(
+        `Brick: the ${posix(relative(project.root, path))} that \`brick add\` would write does not parse; pick another name.`,
+      );
     plan.writes.push({ path, source });
+  };
+  /** Refuse a name that a constant would shadow in the files this writes. */
+  const unshadowed = (ids: string[], taken: string[]) => {
+    for (const id of ids)
+      if ([...IMPORTED, ...taken].includes(id))
+        throw new ConfigError(
+          `Brick: "${id}" is already a name in the file \`brick add\` would write (an import or a declaration), and a new constant of that name would shadow it; pick another name.`,
+        );
   };
   const edit = (
     path: string,
@@ -268,12 +342,23 @@ export function planAdd(
     update: (source: string) => string | undefined,
   ) => {
     const before = existsSync(path) ? readFileSync(path, "utf8") : undefined;
+    const after = before === undefined ? undefined : update(before);
     plan.edits.push({
       path,
       before: before ?? "",
-      after: before === undefined ? undefined : update(before),
+      // An edit that does not parse is not made; its hint is printed.
+      after: after !== undefined && !parses(after) ? undefined : after,
       hint,
     });
+  };
+  /** Import `line` in `source`, or refuse when the file binds its name to another thing. */
+  const imported = (path: string, source: string, line: string, id: string) => {
+    const next = addImport(source, line);
+    if (next === undefined)
+      throw new ConfigError(
+        `Brick: "${id}" is already declared or imported in ${posix(relative(project.root, path))}, for something else; pick another name, or rename that one.`,
+      );
+    return next;
   };
   /** Add `id` to the array at `path` in `brick({ ... })`, with its import. */
   const registerInApp = (
@@ -286,10 +371,14 @@ export function planAdd(
     edit(
       project.entry,
       `In ${entry}, add ${line} and put ${id} in ${label}.`,
-      (source) => {
-        const next = addToCall(source, "brick", path, id, "array");
-        return next && addImport(next, line);
-      },
+      (source) =>
+        addToCall(
+          imported(project.entry, source, line, id),
+          "brick",
+          path,
+          id,
+          "array",
+        ),
     );
   };
 
@@ -297,6 +386,7 @@ export function planAdd(
     const dir = join(project.services, stem);
     const file = join(dir, `${stem}.service.ts`);
     const service = names();
+    unshadowed([service.id], options.db === "sqlite" ? ["database"] : []);
     write(
       file,
       templates.service(service, { sqlite: options.db === "sqlite" }),
@@ -317,32 +407,41 @@ export function planAdd(
     id: service.id,
     from: specifier(file, service.file),
   });
-  const middleware = /\bmiddleware\s*:/.test(service.source!);
+  // `middleware: [...]` and the shorthand `{ middleware }`.
+  const middleware = /\bmiddleware\b/.test(service.source!);
+  const postgres = /\bpostgres\s*:/.test(service.source!);
+  const storage = /defineStorage\(|storage\s*:/.test(text);
+  /** A public handler gets a rate limit when a storage can count; otherwise a note says to add both. */
+  const limited = (what: string, target: string) => {
+    if (middleware) return false;
+    if (storage) return true;
+    plan.notes.push(
+      `${what} is public: add storage: defineStorage({ driver: memory() }) to brick({ ... }), and rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }] to ${target}.`,
+    );
+    return false;
+  };
 
   if (kind === "resource") {
     const dir = place(RESOURCES_FOLDER, stem);
     const file = join(dir, `${stem}.resource.ts`);
     const tableFile = join(dir, `${stem}.table.ts`);
     const table: Owner = { id: `${def.id}Table`, from: `./${stem}.table` };
-    const dialect: Dialect = /\bpostgres\s*:/.test(service.source!)
-      ? "postgres"
-      : "sqlite";
+    const dialect: Dialect = postgres ? "postgres" : "sqlite";
+    unshadowed([def.id, table.id], [service.id]);
     write(file, templates.resource(def, toService(file), table));
     write(tableFile, templates.table(def, dialect));
     const line = `import { ${table.id} } from "${specifier(service.file, tableFile)}";`;
     edit(
       service.file,
       `In ${posix(relative(project.root, service.file))}, add ${line} and ${def.id}: ${table.id} to the tables of the service's defineDatabase({ ... }); a service with no database needs one first.`,
-      (source) => {
-        const next = addToCall(
-          source,
+      (source) =>
+        addToCall(
+          imported(service.file, source, line, table.id),
           "defineDatabase",
           ["tables"],
           `${def.id}: ${table.id}`,
           "object",
-        );
-        return next && addImport(next, line);
-      },
+        ),
     );
     return plan;
   }
@@ -358,6 +457,7 @@ export function planAdd(
       : place(SERVICE_FOLDERS.action!);
     const file = join(dir, `${stem}.${kind}.ts`);
     const test = join(dir, `${stem}.test.ts`);
+    unshadowed([def.id], [service.id, ...(resource ? [resource.id] : [])]);
     const attach = (target: Located): Owner => ({
       id: target.id,
       from: specifier(file, target.file),
@@ -367,32 +467,55 @@ export function planAdd(
       write(file, templates.command(def, attach(resource!)));
       write(test, templates.commandTest(def, stem));
     } else if (resource) {
-      write(file, templates.recordAction(def, attach(resource)));
+      const rateLimited = limited(camel, def.id);
+      write(file, templates.recordAction(def, attach(resource), rateLimited));
+      const todo = middleware
+        ? "provide the service's actor, call run({ id: 'missing' }), and assert it fails with NotFound"
+        : postgres
+          ? "give the test a Postgres database with the schema, call run({ id: 'missing' }), and assert it fails with NotFound"
+          : undefined;
       write(
         test,
-        middleware
-          ? pendingTest(def, stem, kind)
-          : templates.recordActionTest(def, serviceFrom, stem),
+        todo
+          ? pendingTest(def, stem, kind, todo)
+          : templates.recordActionTest(
+              def,
+              serviceFrom,
+              stem,
+              rateLimited,
+              numericId(resource) ? "0" : `"missing"`,
+            ),
       );
+      if (todo)
+        plan.notes.push(
+          `The test for ${camel} is a todo, because ${middleware ? `${service.name} has middleware: its caller needs an actor` : "it needs a Postgres database"}.`,
+        );
     } else {
-      write(file, templates.action(def, attach(service)));
+      const rateLimited = limited(camel, def.id);
+      write(file, templates.action(def, attach(service), rateLimited));
       write(
         test,
         middleware
-          ? pendingTest(def, stem, kind)
-          : actionTest(def, serviceFrom, stem),
+          ? pendingTest(
+              def,
+              stem,
+              kind,
+              "provide the service's actor, call run({}), and assert it answers { ok: true }",
+            )
+          : actionTest(def, serviceFrom, stem, rateLimited),
       );
+      if (middleware)
+        plan.notes.push(
+          `${service.name} has middleware, so the test for ${camel} is a todo: provide the service's actor, then call ${camel}.run().`,
+        );
     }
-    if (middleware && kind === "action")
-      plan.notes.push(
-        `${service.name} has middleware, so the test for ${camel} is a todo: provide the service's actor, then call ${camel}.run().`,
-      );
     return plan;
   }
 
   const dir = place(SERVICE_FOLDERS[kind]!);
   const file = join(dir, `${stem}.${kind}.ts`);
   const here = toService(file);
+  unshadowed([def.id], [service.id]);
   switch (kind) {
     case "listener": {
       write(
@@ -436,7 +559,12 @@ export function planAdd(
       write(file, templates.socket(def, here));
       break;
     case "tool":
-      write(file, templates.tool(def, here));
+      // A tool takes no rateLimit, so a public one (the service has no middleware) refuses every call until its guard checks the caller.
+      write(file, templates.tool(def, here, !middleware));
+      if (!middleware)
+        plan.notes.push(
+          `${camel} refuses every call until you replace its guard with a check of the caller: a tool takes no rateLimit, and the MCP endpoint does no authentication.`,
+        );
       if (!/createMcpHandler\(/.test(text))
         plan.notes.push(
           `Nothing serves tools yet: mount an MCP endpoint with createMcpRegistry and createMcpHandler (see /docs/tools-and-mcp).`,
@@ -448,7 +576,7 @@ export function planAdd(
       plan.notes.push(
         `Set ${secret} in the environment, which brick start checks.`,
       );
-      if (!/defineStorage\(|storage\s*:/.test(text))
+      if (!storage)
         plan.notes.push(
           `Webhooks drop repeated deliveries in a storage: add storage: defineStorage({ driver: memory() }) to brick({ ... }).`,
         );
@@ -490,6 +618,8 @@ export async function applyAdd(
       console.log(`add this yourself: ${edit.hint}`);
       continue;
     }
+    // Already wired, as after an undo that kept the entry: nothing to change.
+    if (edit.after === edit.before) continue;
     console.log(`${verb}update ${rel(project, edit.path)}`);
     if (dryRun)
       for (const line of added(edit.before, edit.after))

@@ -60,7 +60,16 @@ With `--resource`, an action goes in the resource's own `actions/` folder, as a 
 
 `brick add` reads `get-summary`, `get_summary`, and `getSummary` as the same name. An action, command, socket, tool, or webhook is declared in camel case (`getSummary`). A service, resource, listener, schedule, or workflow is declared in kebab case (`send-receipt`). The file name is the kebab case of the declared name, which is what the `file-name-matches` rule checks.
 
-A name starts with a letter and holds letters, digits, `-`, and `_`. Anything else stops the command before it writes a file.
+A name starts with a letter and holds letters, digits, `-`, and `_`. A leading run of capitals is one word, so `HTTPServer` is `httpServer` and the file is `http-server.action.ts`.
+
+The command stops before it writes a file when the name:
+
+- is not a name, such as `9lives`.
+- is a reserved word, such as `delete`, `import`, `new`, or `default`.
+- is one that the new file imports or declares, such as `Effect`, `crud`, `expect`, the owner service, or the resource, which the new constant would shadow.
+- is one that the app entry or the service file already declares or imports for something else, such as a `billing` constant next to a new `billing` service.
+
+Every file that `brick add` writes is parsed before it is written, and so is every file it edits.
 
 ## The owner is the only service, or the one you name
 
@@ -105,7 +114,11 @@ export default brick({
 });
 ```
 
-When the code is not in a shape it can edit safely, it writes the new files, leaves your file as it was, and prints the line to add. That happens when `brick(config)` takes a variable, when `services` is a variable or a shorthand, when the object has a spread, or when the edit would not parse:
+`brick(appOptions)` works too, when the file declares `const appOptions = { ... }` once, as the `brick new` template does. The edit goes into that object.
+
+The edit adds after the last item, so a comment in the array stays where it is and a trailing comma is kept. It keeps the line endings of the file. When the item is already in the array, as after you deleted the new files and kept the registration, it adds nothing and the command is safe to run again.
+
+When the code is not in a shape it can edit safely, it writes the new files, leaves your file as it was, and prints the line to add. That happens when `brick(` appears more than once in the file, when it takes anything but an object literal or a constant declared in the same file, when `services` is a variable, a shorthand, or an expression such as `cond ? [a] : [b]`, when the object has a spread, or when the edit would not parse:
 
 ```text
 create src/services/billing/billing.service.ts
@@ -144,8 +157,11 @@ The test sits beside the action, as the `test-colocated` rule of the `strict` pr
 | :----------------------------- | :------------------------------------------------------------------- |
 | Service action                 | Runs the action in a `TestApp` and checks its output.                |
 | Record action                  | Creates the tables and checks that a missing row answers `NotFound`. |
-| Command                        | Calls `decide` with a row and checks the changes it returns.         |
+| Command                        | Calls `decide` and checks the changes it returns.                    |
 | Action, service has middleware | A `todo`, because the call needs the actor your middleware provides. |
+| Record action, Postgres        | A `todo`, because the test needs a Postgres database.                |
+
+A `todo` says what to set up and what to assert.
 
 A listener, schedule, workflow, socket, tool, and webhook have no test file. See [Testing](/docs/testing) to write one.
 
@@ -163,9 +179,21 @@ A listener, schedule, workflow, socket, tool, and webhook have no test file. See
 
 The notes appear only when the project does not mention the prerequisite yet.
 
-## A generated action may be public
+## A generated action starts public or refusing
 
-A new action in a service with no middleware is public, so `brick lint` warns with `public-rate-limit` until you add a `guard`, a middleware, or a `rateLimit`. A record action and a command set `access: "public"` with a comment. Replace it with `{ scope }` to limit the rows a caller can load. The CRUD of a new resource sets `access: {}`, which refuses every call until you decide.
+A new action, and a record action, in a service with no middleware is public. When the project has a `storage`, the file gets a rate limit, and its test runs with a storage, so `brick lint` has nothing to say:
+
+```ts nocheck="one property of an action, not a whole file"
+rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }],
+```
+
+Without a storage, the file has no rate limit and a `note:` says to add a `storage` and the `rateLimit`. `brick lint` warns with `public-rate-limit` until you do. A record action sets `access: "public"` with a comment; replace it with `{ scope }` to limit the rows a caller can load.
+
+A service with middleware needs no rate limit from `brick add`, because the middleware protects its actions.
+
+A command refuses every call, as the CRUD of a new resource does with `access: {}`. Its `guard` fails with `Forbidden`, and `decide` returns `{ set: {} }`. Replace the guard with a check of the caller, and `decide` with your rules.
+
+A tool takes no `rateLimit`, so a tool in a service with no middleware gets the same refusing `guard`. A `note:` says so.
 
 ## Flags
 
@@ -175,7 +203,7 @@ A new action in a service with no middleware is public, so `brick lint` warns wi
 | `<name>`            | required                  | The name of the new definition.                                                                                 |
 | `--service <name>`  | the only service          | The service that owns it. Not for `service`.                                                                    |
 | `--resource <name>` | none                      | The resource that owns an action or command. A command needs one.                                               |
-| `--on <event>`      | `<service>.changed`       | The event a listener hears. Only for `listener`.                                                                |
+| `--on <event>`      | `<service>.changed`       | The event a listener hears, as `<service>.<event>`, `<service>.*`, or `*`. Only for `listener`.                 |
 | `--db sqlite`       | none                      | Gives a new service a SQLite database. Only for `service`.                                                      |
 | `--dry-run`         | off                       | Prints what would be written and changes nothing.                                                               |
 | `--config <path>`   | nearest `brick.config.ts` | The config file to read.                                                                                        |
@@ -190,3 +218,5 @@ A new action in a service with no middleware is public, so `brick lint` warns wi
 | :--- | :--------------------------------------------------------------------------------------------- |
 | `0`  | The files were written, or `--dry-run` printed them. A line to add yourself is not an error.   |
 | `1`  | The kind or name is not valid, the service or resource is not found, or a file already exists. |
+
+A name that is a reserved word, or that clashes with a name in a file the command writes or edits, also exits with `1` and writes nothing.

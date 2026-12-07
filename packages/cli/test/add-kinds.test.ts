@@ -8,6 +8,8 @@ const { app, check, typecheck, cleanup } = fixture();
 
 afterAll(cleanup);
 
+const SECONDS = 1000;
+
 /** What each kind leaves behind: the add commands (a resource first, where the kind needs one), and the files. */
 const KINDS: Record<
   AddKind,
@@ -70,13 +72,18 @@ describe("brick add", () => {
   });
 
   for (const [kind, { steps, files }] of Object.entries(KINDS))
-    it(`adds ${kind} and the app passes lint and bun test`, async () => {
-      const root = await app();
-      for (const [kind, name, options] of steps)
-        await addIn(root, kind, name, options);
-      for (const file of files) expect(existsSync(join(root, file))).toBe(true);
-      await check(root);
-    });
+    it(
+      `adds ${kind} and the app passes lint and bun test`,
+      async () => {
+        const root = await app();
+        for (const [kind, name, options] of steps)
+          await addIn(root, kind, name, options);
+        for (const file of files)
+          expect(existsSync(join(root, file))).toBe(true);
+        await check(root);
+      },
+      60 * SECONDS,
+    );
 
-  it("typechecks every app above with tsc --noEmit", typecheck);
+  it("typechecks every app above with tsc --noEmit", typecheck, 180 * SECONDS);
 });

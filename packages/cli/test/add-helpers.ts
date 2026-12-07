@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { applyAdd, planAdd, type AddKind, type AddOptions } from "../src/add";
@@ -68,6 +68,52 @@ it("pings", () =>
 `,
 };
 
+/** The `brick new` entry: the options are a constant, and `brick(appOptions)` takes it. */
+export const OPTIONS_ENTRY = `import { brick } from "@brickkit/core";
+import "../_brick/services.gen";
+import { orders } from "./services/orders/orders.service";
+
+export const appOptions = {
+  services: [orders],
+  requestLogging: false,
+};
+
+export default brick(appOptions);
+`;
+
+/** An app with a storage, so a public action gets a rate limit and lint has nothing to warn about. */
+export const STORAGE_ENTRY = `import { brick, defineStorage, memory } from "@brickkit/core";
+import "../_brick/services.gen";
+import { orders } from "./services/orders/orders.service";
+
+export default brick({
+  services: [orders],
+  storage: defineStorage({ driver: memory() }),
+  events: { listeners: [] },
+  requestLogging: false,
+});
+`;
+
+/** `STORAGE_ENTRY` and the base app's one action with the rate limit that app asks for. */
+export const WITH_STORAGE: Record<string, string> = {
+  "src/app.ts": STORAGE_ENTRY,
+  "src/services/orders/actions/ping.action.ts": BASE[
+    "src/services/orders/actions/ping.action.ts"
+  ]!.replace(
+    "  input:",
+    `  rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }],\n  input:`,
+  ),
+  "src/services/orders/actions/ping.test.ts": BASE[
+    "src/services/orders/actions/ping.test.ts"
+  ]!.replace(
+    `import { TestApp }`,
+    `import { defineStorage, memory } from "@brickkit/core";\nimport { TestApp }`,
+  ).replace(
+    "services: [orders] }",
+    "services: [orders], storage: defineStorage({ driver: memory() }) }",
+  ),
+};
+
 export const add = (root: string, ...args: string[]) =>
   runCli(["add", ...args], { cwd: root });
 
@@ -86,6 +132,47 @@ export async function addIn(
   } finally {
     console.log = log;
   }
+}
+
+/** What `brick add` would do, without doing it. */
+export async function planIn(
+  root: string,
+  kind: AddKind,
+  name: string,
+  options: AddOptions = {},
+) {
+  return planAdd(await resolveProject(undefined, root), kind, name, options);
+}
+
+/** Every file under `root`, with its text: what a refused add must leave as it was. */
+export function snapshot(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else out[path.slice(root.length)] = readFileSync(path, "utf8");
+    }
+  };
+  walk(root);
+  return out;
+}
+
+/** Add must throw a message with `text`, and leave every file of the app as it was. */
+export async function refuses(
+  root: string,
+  text: string,
+  kind: AddKind,
+  name: string,
+  options: AddOptions = {},
+) {
+  const before = snapshot(root);
+  const error = await addIn(root, kind, name, options).then(
+    () => undefined,
+    (cause: unknown) => cause as Error,
+  );
+  expect(error?.message ?? "added").toContain(text);
+  expect(snapshot(root)).toEqual(before);
 }
 
 export async function run(command: string[], cwd: string) {
@@ -142,6 +229,8 @@ export function fixture() {
           source === null ? undefined : Bun.write(join(root, file), source),
         ),
       );
+      // A `.git` makes the app its own repository, so oxlint does not read the repo's .gitignore, which names this folder, and skip it.
+      await mkdir(join(root, ".git"));
       return root;
     },
 
@@ -156,12 +245,16 @@ export function fixture() {
           code: 0,
         },
       );
-      // A new action in a service with no middleware is public, which lint says as a warning.
       const warned = lint.stdout
         .split("\n")
         .filter((line) => line.includes("  warning  "));
-      for (const line of warned)
-        expect(line).toEndWith("brick/public-rate-limit");
+      // With a storage, a public action carries its rateLimit: nothing to warn about.
+      // Without one, lint says so for each public action: that is what the note of `brick add` asks to fix.
+      const storage = /\bstorage\b/.test(read(root, "src/app.ts"));
+      if (storage) expect(warned).toEqual([]);
+      else
+        for (const line of warned)
+          expect(line).toEndWith("brick/public-rate-limit");
       expect({ code: tests.code, out: tests.output }).toMatchObject({
         code: 0,
       });

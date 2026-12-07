@@ -1,5 +1,16 @@
 import { describe, expect, it } from "bun:test";
-import { addImport, addToCall } from "../src/source-edit";
+import { addImport, addToCall, parses } from "../src/source-edit";
+
+/** The items of the `services` array of an edited entry, read by running it. */
+function elements(source: string): string[] {
+  const array = /services:\s*(\[[^\]]*\])/.exec(source)![1]!;
+  const names = new Proxy(
+    {},
+    { get: (_, key) => String(key), has: () => true },
+  );
+  // eslint-disable-next-line no-new-func
+  return new Function("names", `with (names) { return ${array}; }`)(names);
+}
 
 const brick = (body: string) =>
   `import { brick } from "@brickkit/core";\n\nexport default brick(${body});\n`;
@@ -87,7 +98,115 @@ describe("addToCall", () => {
   });
 
   it("gives up when the edit would not parse", () => {
-    expect(services(brick("{ services: [orders // last\n] }"))).toBeUndefined();
+    expect(services(brick("{ services: [orders ] ] }"))).toBeUndefined();
+  });
+
+  it("follows brick(options) to the object the entry declares (the brick new shape)", () => {
+    const source = `import { brick } from "@brickkit/core";
+import { orders } from "./services/orders/orders.service";
+
+export const appOptions = {
+  services: [orders],
+  requestLogging: false,
+};
+
+export default brick(appOptions);
+`;
+    const next = services(source)!;
+    expect(next).toContain("  services: [orders, billing],");
+    expect(next).toContain("export default brick(appOptions);");
+    expect(parses(next)).toBe(true);
+    const typed = `const options: BrickOptions = { services: [orders] };\nexport default brick(options);\n`;
+    expect(services(typed)).toContain("services: [orders, billing]");
+    const satisfied = `const options = { services: [orders] } satisfies BrickOptions;\nexport default brick(options);\n`;
+    expect(services(satisfied)).toContain("services: [orders, billing]");
+  });
+
+  it("gives up when brick(options) has no literal to follow", () => {
+    expect(services(`export default brick(appOptions);\n`)).toBeUndefined();
+    expect(
+      services(
+        `const appOptions = makeOptions();\nexport default brick(appOptions);\n`,
+      ),
+    ).toBeUndefined();
+    expect(
+      services(
+        `const appOptions = {};\nconst appOptions2 = {};\nexport default brick(appOptions, extra);\n`,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("does not take a call in a comment or a string for the call", () => {
+    const real = brick("{ services: [orders] }");
+    const commented = `// brick({ services: [x] })\n/* brick({ services: [y] }) */\nconst text = "brick({ services: [z] })";\n${real}`;
+    const next = services(commented)!;
+    expect(next).toContain("services: [orders, billing]");
+    expect(next).toContain("brick({ services: [x] })");
+    expect(next).toContain(`"brick({ services: [z] })"`);
+    expect(
+      services(`// brick({ services: [x] })\nexport default other();\n`),
+    ).toBeUndefined();
+  });
+
+  it("gives up when more than one call matches", () => {
+    const two = `${brick("{ services: [orders] }")}\nexport const other = brick({ services: [] });\n`;
+    expect(services(two)).toBeUndefined();
+  });
+
+  it("puts the item after the last real token, not after a comment", () => {
+    const empty = services(brick("{ services: [ /* none yet */ ] }"))!;
+    expect(parses(empty)).toBe(true);
+    expect(elements(empty)).toEqual(["billing"]);
+    const holey = services(brick("{ services: [ /* none yet */ orders ] }"))!;
+    expect(elements(holey)).toEqual(["orders", "billing"]);
+    const line = services(
+      brick("{\n  services: [\n    orders // the first\n  ],\n}"),
+    )!;
+    expect(parses(line)).toBe(true);
+    expect(line).toContain("orders, // the first");
+    expect(elements(line)).toEqual(["orders", "billing"]);
+    const trailing = services(
+      brick("{\n  services: [\n    orders, // the first\n  ],\n}"),
+    )!;
+    expect(elements(trailing)).toEqual(["orders", "billing"]);
+    expect(trailing).toContain("orders, // the first");
+  });
+
+  it("does not add what the array already has", () => {
+    const one = brick("{ services: [orders, billing] }");
+    expect(services(one)).toBe(one);
+    const many = brick("{\n  services: [\n    orders,\n    billing,\n  ],\n}");
+    expect(services(many)).toBe(many);
+    const other = brick("{ services: [orders, billingExtra] }");
+    expect(elements(services(other)!)).toEqual([
+      "orders",
+      "billingExtra",
+      "billing",
+    ]);
+  });
+
+  it("reads a property only after a brace or a comma, and only a plain array", () => {
+    // `services` here is a value in a ternary, not the key.
+    const ternary = brick("{ other: cond ? services : [a] }");
+    const next = services(ternary)!;
+    expect(next).toContain("cond ? services : [a]");
+    expect(next).toContain("services: [billing] }");
+    expect(services(brick("{ services: cond ? [a] : [b] }"))).toBeUndefined();
+    expect(services(brick("{ services: [a].concat(b) }"))).toBeUndefined();
+    expect(services(brick("{ services: [a] as const }"))).toBeUndefined();
+    expect(services(brick("{ services: [a] ?? b }"))).toBeUndefined();
+  });
+
+  it("keeps the line endings of the file", () => {
+    const crlf = brick("{\n  services: [\n    orders,\n  ],\n}").replace(
+      /\n/g,
+      "\r\n",
+    );
+    const next = services(crlf)!;
+    expect(next).toContain("billing");
+    expect(next).not.toMatch(/(?<!\r)\n/);
+    const bare = brick("{\n  other: 1,\n}").replace(/\n/g, "\r\n");
+    expect(services(bare)).not.toMatch(/(?<!\r)\n/);
   });
 });
 
@@ -99,11 +218,44 @@ describe("addImport", () => {
     );
   });
 
+  it("does not repeat an import the file has, and refuses a name another import binds", () => {
+    const line = `import { billing } from "./services/billing/billing.service";`;
+    const has = `import { brick } from "@brickkit/core";\n${line}\n`;
+    expect(addImport(has, line)).toBe(has);
+    const multi = `import {\n  billing,\n  other,\n} from "./services/billing/billing.service";\n`;
+    expect(addImport(multi, line)).toBe(multi);
+    const aliased = `import { billing as b } from "./services/billing/billing.service";\n`;
+    expect(addImport(aliased, line)).toContain(line);
+    expect(
+      addImport(`import { billing } from "./elsewhere";\n`, line),
+    ).toBeUndefined();
+    expect(
+      addImport(`import billing from "./elsewhere";\n`, line),
+    ).toBeUndefined();
+    expect(
+      addImport(`import * as billing from "./elsewhere";\n`, line),
+    ).toBeUndefined();
+    expect(addImport(`const billing = 1;\n`, line)).toBeUndefined();
+    expect(addImport(`function billing() {}\n`, line)).toBeUndefined();
+    expect(addImport(`export class billing {}\n`, line)).toBeUndefined();
+    // a use of the name is not a binding
+    expect(
+      addImport(`console.log("billing");\nuse(billing);\n`, line),
+    ).toContain(line);
+  });
+
   it("goes first in a file with no import, and is not repeated", () => {
     expect(addImport("export const x = 1;\n", `import { d } from "d";`)).toBe(
       `import { d } from "d";\nexport const x = 1;\n`,
     );
-    const once = addImport("", `import { d } from "d";`);
+    const once = addImport("", `import { d } from "d";`)!;
     expect(addImport(once, `import { d } from "d";`)).toBe(once);
+  });
+
+  it("keeps the line endings of the file", () => {
+    const crlf = `import { a } from "a";\r\n\r\nexport const x = 1;\r\n`;
+    const next = addImport(crlf, `import { d } from "d";`)!;
+    expect(next).toContain(`import { d } from "d";\r\n`);
+    expect(next).not.toMatch(/(?<!\r)\n/);
   });
 });

@@ -38,6 +38,7 @@ coverage/
 
 # Brick-TS local dev cache & state
 .brick/
+.brick-add-test-*/
 **/_brick/contract.ts
 *.db
 *.sqlite
