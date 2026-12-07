@@ -2,10 +2,12 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Schema, SchemaIssue } from "effect";
 import { getTableName, type Table } from "drizzle-orm";
+import type { EffectSQLiteBunDatabase } from "drizzle-orm/effect-sqlite-bun";
 import type { AnySchema } from "./action";
 import type { BaseContext } from "./context";
 import { handler, type AnyHandled } from "./handler";
 import type { EventRef, EventRefs } from "./events/catalog";
+import { isOutboxTable } from "./events/outbox";
 import type { EventListener } from "./events/types";
 import { INTERNALS, type Internals } from "./plugin-app";
 import {
@@ -49,8 +51,15 @@ type Events = Record<string, AnySchema>;
 type OptionsOf<O> = O extends AnySchema ? O["Type"] : {};
 type OptionsInput<O> = O extends AnySchema ? Partial<O["Encoded"]> : {};
 
-/** A plugin's view of its host's service context: loose. */
-export type PluginServiceContext = { [key: string]: any };
+/**
+ * A plugin's view of its host's service context: loose, but `db` is typed as
+ * the plugin's tables are (SQLite's types on either engine), so its queries
+ * fail with Brick's infrastructure errors, not `unknown`.
+ */
+export type PluginServiceContext = {
+  db: EffectSQLiteBunDatabase;
+  [key: string]: any;
+};
 /** The context of a plugin's actions, endpoints and hooks. */
 export type PluginContext = BaseContext & PluginServiceContext;
 
@@ -350,6 +359,14 @@ export function definePlugin<
           throw new Error(
             `${name} requires ${required}, installed on ${where} before it`,
           );
+      // Emitting needs an outbox to record in; say so now, not with a 500 on the first emit.
+      if (
+        Object.keys(manifest.events ?? {}).length &&
+        !Object.values(service.database?.tables ?? {}).some(isOutboxTable)
+      )
+        throw new Error(
+          `${name} emits events, so service "${service.name}" needs outboxTable() in its database's tables`,
+        );
 
       // Tables: built for the host's engine now, added to its database once installed.
       let tables = {} as T;

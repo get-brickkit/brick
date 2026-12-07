@@ -2,11 +2,13 @@ import { describe, expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
 import { brick, defineService } from "../src";
 import {
+  ActionExecutionError,
   BrickServerError,
   BrickTransportError,
   createBrickClient,
   isBrickServerError,
   isBrickTransportError,
+  ValidationError,
   type BrickClientAction,
   type BrickClientOptions,
 } from "../src/client";
@@ -244,7 +246,7 @@ describe("createBrickClient", () => {
     );
   });
 
-  it("rejects a declared failure and a validation failure with their code and status", async () => {
+  it("rejects a declared failure and a validation failure with the exported classes, their code and status", async () => {
     const declared = client(
       mockFetch(() =>
         json(
@@ -262,6 +264,7 @@ describe("createBrickClient", () => {
     const failure = await declared.page
       .create({ title: "Hello", content: "World" })
       .catch((error) => error);
+    expect(failure).toBeInstanceOf(ActionExecutionError);
     expect(failure).toMatchObject({
       name: "ActionExecutionError",
       code: "SLUG_EXISTS",
@@ -286,6 +289,7 @@ describe("createBrickClient", () => {
     const rejected = await invalid.page
       .create({ title: "Hello", content: "World" })
       .catch((error) => error);
+    expect(rejected).toBeInstanceOf(ValidationError);
     expect(rejected).toMatchObject({
       name: "ValidationError",
       code: "VALIDATION_FAILED",

@@ -57,8 +57,8 @@ export const notes = definePlugin({
             .values({ targetId: input.id, body: input.body })
             .returning({ id: tables.notes.id });
           yield* emitEvent(events.added, { id: note.id, targetId: input.id });
-          return { id: note.id as string };
-        }).pipe(Effect.orDie),
+          return { id: note.id };
+        }),
     });
     return { notes: tables.notes, addNote };
   },
@@ -92,7 +92,7 @@ satisfiesRange("0.18.1", "^0.17.0 || ^0.18.0"); // true
 
 ### Required plugins
 
-`requires` lists other plugins by name. Each one must be installed on the same host before this one. For `brick({ plugins })`, each must come earlier in the array. Requiring `@brickkit/core/crud` does not work in 0.17, because `crud()` records no install. [Built-in plugins](/docs/plugins/built-in) explains the workaround.
+`requires` lists other plugins by name. Each one must be installed on the same host before this one. For `brick({ plugins })`, each must come earlier in the array. A plugin that needs the CRUD routes requires `@brickkit/core/crud`, which `crud()` records on its resource.
 
 ## Tables are built for the host's engine
 
@@ -104,7 +104,7 @@ Brick prefixes the table names with the host's name and adds the tables to the s
 
 Each key of `events` is a plain name with a `Schema` payload. On the `cms` service, the `added` event of `@acme/brick-notes` is named `cms.notes.added`. Brick takes the middle part from the package name, without its scope and a `brick-` prefix or `-plugin` suffix. The same plugin on two resources of one service shares the event.
 
-The setup context hands the plugin the event references as `events`. Pass one to `emitEvent`, or to a listener's `on`. The payload is checked against the schema on emit. Emitting needs the app to have events and the service database to have an outbox table, or the call fails. [Events and listeners](/docs/events-and-listeners) covers both. A payload cannot hold a `Sensitive` field yet. Carry an ID and load the secret in the listener.
+The setup context hands the plugin the event references as `events`. Pass one to `emitEvent`, or to a listener's `on`. The payload is checked against the schema on emit. Emitting needs the service database to have an outbox table, which `use()` checks, and the app to have `events`, which `brick()` checks. [Events and listeners](/docs/events-and-listeners) covers both. A payload cannot hold a `Sensitive` field yet. Carry an ID and load the secret in the listener.
 
 ## Routes mount under the host
 
@@ -112,7 +112,7 @@ The setup context hands the plugin the event references as `events`. Pass one to
 
 `routes.endpoint` registers an endpoint, a raw HTTP route. It receives `params`, `query`, `body`, `headers`, and `request`, and its result is the response: a `Response` as it is, a string as text, and anything else as JSON. With `public: true` it skips the service's middleware, so the endpoint decides who may call. Webhook receivers use this.
 
-`ctx` in a plugin's actions is the host service's context, typed loosely because a plugin works on any service. `ctx.db` is the host database. Its errors are untyped, so end the action with `Effect.orDie`, as the example does, or map them to a [Brick error](/docs/errors).
+`ctx` in a plugin's actions is the host service's context, typed loosely because a plugin works on any service. `ctx.db` is the host database, typed as SQLite's like the plugin's tables. Its queries fail with Brick's infrastructure errors, which an action does not declare and which answer 500. The setup's `service` goes to `crud()` as it is, so a `service` part can add CRUD routes for a table of its own.
 
 ## Hooks run on the host's CRUD writes
 

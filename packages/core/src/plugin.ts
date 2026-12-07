@@ -318,6 +318,22 @@ export function claimSegment(
   claims.set(segment, plugin);
 }
 
+/**
+ * Record `name` as installed on `host`, as `installPlugin` does, for code that
+ * is not installed as a plugin (`crud`), so `requires` can name it.
+ */
+export function recordInstall(
+  service: AnyService,
+  host: object,
+  name: string,
+): void {
+  const { hosts } = stateOf(service);
+  const installations = hosts.get(host) ?? new Map<string, Installation>();
+  hosts.set(host, installations);
+  if (!installations.has(name))
+    installations.set(name, { descriptor: { name }, status: "installed" });
+}
+
 /** Descriptor identity is scoped to the service or resource installation host. */
 export function installPlugin(
   service: AnyService,

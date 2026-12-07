@@ -28,8 +28,8 @@ export interface BrickClientPluginOptions {
   output?: string;
   /**
    * Local dashboard for the app's requests, traces, errors, and reloads, served
-   * during `vite dev` (default: on at port 9400). Apps must pass
-   * `telemetry: true` to brick() to record requests. `historyDays` is how long
+   * during `vite dev` (default: on at port 9400). `telemetry` is on
+   * by default while it runs, unless the app sets `telemetry: false`. `historyDays` is how long
    * finished requests are kept in `.brick/` (default 90, 0 for none). Set to
    * false to disable. `extension` (relative to the Vite root) and `theme`
    * customise it, as in `brick dev`.

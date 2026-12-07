@@ -429,7 +429,25 @@ function logServerFailure(
 ): void {
   if (statusOf(failure) < 500 || logged.has(failure)) return;
   logged.add(failure);
-  logger.error("Server action error", { requestId }, Cause.pretty(cause));
+  // A declared error the action failed with is an expected outcome: one line, and the `cause` it carries, if any.
+  const declared =
+    isTagged(failure) &&
+    cause.reasons.some(
+      (reason) => Cause.isFailReason(reason) && reason.error === failure,
+    );
+  if (!declared)
+    return logger.error(
+      "Server action error",
+      { requestId },
+      Cause.pretty(cause),
+    );
+  const trail = causeOf(failure);
+  logger.error(
+    "Server action error",
+    { requestId },
+    `${codeOf(failure)} (${statusOf(failure)}): ${failure.message}`,
+    ...(trail === undefined ? [] : [trail]),
+  );
 }
 
 /** A failure as JSON. A failed output check (status 500) leaves out its `errors`, which describe internals. */

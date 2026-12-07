@@ -507,6 +507,38 @@ describe("app part and lifecycle", () => {
     expect(calls).toEqual(["started", "stopped"]);
   });
 
+  it("warns once when app.fetch serves an app nothing started", async () => {
+    const calls: string[] = [];
+    const hooked = definePlugin({
+      name: "@acme/hooked",
+      app: ({ on }) => {
+        on("start", () => Effect.sync(() => void calls.push("started")));
+      },
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const mounted = track(
+        brick({ services: [], requestLogging: false, plugins: [hooked()] }),
+      );
+      await mounted.fetch("http://localhost/_health");
+      await mounted.fetch("http://localhost/_health");
+      expect(calls).toEqual([]);
+      expect(warn.mock.calls).toEqual([
+        [
+          "[Brick] app.fetch serves requests, but nothing started the app, so plugin start hooks do not run. Call `await app.start()` before serving.",
+        ],
+      ]);
+      const started = track(
+        brick({ services: [], requestLogging: false, plugins: [hooked()] }),
+      );
+      await started.start();
+      await started.fetch("http://localhost/_health");
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   const brokenPlugin = (calls: string[] = []) =>
     definePlugin({
       name: "@acme/broken",
@@ -727,6 +759,35 @@ describe("plugin services", () => {
     expect(await post(app, "/api/pages/page/hook")).toEqual({
       sent: "res:endpoint",
     });
+  });
+
+  it("names event delivery in the warning when app.fetch serves an unstarted app with events", async () => {
+    const database = defineDatabase({
+      tables: { outbox: outboxTable("sqlite") },
+      sqlite: ":memory:",
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const app = track(
+        brick({
+          services: [defineService("delivering", { database })],
+          events: {
+            listeners: [
+              defineListener({ name: "noop", on: "*", run: () => Effect.void }),
+            ],
+          },
+          requestLogging: false,
+        }),
+      );
+      await app.fetch("http://localhost/_health");
+      expect(warn.mock.calls).toEqual([
+        [
+          "[Brick] app.fetch serves requests, but nothing started the app, so event delivery and schedules do not run. Call `await app.start()` and `await app.events.start()` before serving.",
+        ],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("reaches a plugin's listener", async () => {

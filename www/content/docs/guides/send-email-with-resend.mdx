@@ -133,7 +133,7 @@ export default brick({ services: [accounts], layer: ResendMailer });
 
 The action maps `MailError` to `MailNotSent`, a declared error. The caller then gets a 502 with code `MAIL_NOT_SENT` and Resend's status in `details`, instead of a bare 500.
 
-`defineSecret("RESEND_API_KEY")` declares the key. `brick()` checks every declared secret when the app starts, so a missing key stops the app at boot, not at the first email. `RESEND_BASE_URL` defaults to `https://api.resend.com`. Set it to send to a local stand-in instead of Resend.
+`defineSecret("RESEND_API_KEY")` declares the key. The app checks every declared secret when it starts, so a missing key stops the app at boot, not at the first email. `RESEND_BASE_URL` defaults to `https://api.resend.com`. Set it to send to a local stand-in instead of Resend.
 
 ## Set the API key
 
@@ -179,11 +179,7 @@ HTTP/1.1 502 Bad Gateway
 
 A test must not send email. `TestApp.layer` from `@brickkit/core/testing` builds the app with the layer you give it, so pass a `Mailer` that keeps each email in an array. It refuses one address, so the test also covers the error path.
 
-`brick()` checks secrets in tests too. Give the tests a key in `.env.test`, which `bun test` loads:
-
-```sh title=".env.test"
-RESEND_API_KEY=re_test
-```
+`TestApp.layer` does not check secrets, so the test needs no Resend key.
 
 ```ts nocheck title="test/app.test.ts"
 import { expect, test } from "bun:test";

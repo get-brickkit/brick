@@ -187,13 +187,13 @@ ordersService.action({
             meta: { reason: input.reason },
           },
           { tx },
-        ).pipe(Effect.orDie);
+        );
       }),
     ),
 });
 ```
 
-Once `tx` commits, that row is the record of the call, and Brick adds no row of its own. Without `tx`, `recordAudit` inserts at once. Its error type is `unknown`, so end it in `Effect.orDie`. A failed insert then fails the call with 500 and rolls the write back.
+Once `tx` commits, that row is the record of the call, and Brick adds no row of its own. Without `tx`, `recordAudit` inserts at once. It fails with the query's error, which needs no declaring, like any `ctx.db` call. A failed insert fails the call with 500 and rolls the write back.
 
 ## Make the table append-only in the database
 
