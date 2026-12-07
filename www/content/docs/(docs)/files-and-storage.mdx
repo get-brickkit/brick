@@ -103,9 +103,3 @@ const forget = (email: string) => Effect.asVoid(storage.delete(`otp:${email}`));
 ```
 
 The handle has `get`, `put` (with a time to live in milliseconds), `putIfAbsent`, `increment`, and `delete`, each an Effect. `redis({ url, prefix })` reads `REDIS_URL` by default, and `prefix` lets several apps share one Redis database. While Redis cannot be reached, calls fail with `StorageUnavailableError`. `memory()` is lost on restart and not shared between processes, so it suits tests and a single development process. Its times to live follow the Effect `Clock`, so `TestClock.adjust` expires its keys.
-
-## Next
-
-- [Upload a file](/docs/guides/upload-a-file) is the step-by-step recipe.
-- [Rate limits](/docs/rate-limits) counts calls in the key-value storage.
-- [Sensitive fields](/docs/sensitive-fields) keeps tokens out of responses and logs.

@@ -48,9 +48,7 @@ npm install @brickkit/core
       ).text(),
     );
     expect(markdown).toContain("## 1. Create the project");
-    expect(markdown).toContain(
-      "[Services and actions](/docs/services-and-actions)",
-    );
+    expect(markdown).toContain("[Logs view](/docs/dashboard/logs)");
   });
 
   test("renders exported schema fields with constraints and escaped cells", () => {

@@ -121,9 +121,3 @@ When the storage cannot answer, the delivery gets 503 and the provider retries.
 A webhook has no user, so its `execute` cannot read `Actor`. To call an action that sits behind the middleware, provide a system actor, as a listener does. See [Authentication](/docs/authentication#a-call-without-a-request-needs-an-actor).
 
 When the service's database has an audit table, a delivery writes an audit row once `execute` returns. A refused or repeated delivery, or one whose `execute` fails, writes none.
-
-## Next
-
-- [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) is the full recipe for one provider.
-- [Rate limits](/docs/rate-limits) limits deliveries per key.
-- [Configuration and secrets](/docs/configuration-and-secrets) declares the signing secrets.

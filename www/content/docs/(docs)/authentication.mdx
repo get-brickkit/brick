@@ -172,9 +172,3 @@ export const notifyOnShip = defineListener({
 Keep the system actor out of `brick({ layer })`. In the app's layer, every in-process call that forgot its actor would run as the system. The middleware's `identity` maps the system actor too, so the audit log records the listener's writes as `system:listeners`.
 
 An actor that a different middleware provided, even under the same service tag, is resolved again by the target's own middleware. A stricter middleware is never skipped.
-
-## Next
-
-- [Guards](/docs/guards) refuses a call based on the actor.
-- [Add Better Auth](/docs/guides/add-better-auth) connects a real session store.
-- [Layers and dependencies](/docs/layers-and-dependencies) provides the services `resolve` reads.

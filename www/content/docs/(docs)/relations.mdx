@@ -199,9 +199,3 @@ export const articleTags = sqliteTable(
 ## Rows that belong to one parent are children
 
 When rows only make sense under their parent, such as the lines of an order, declare them as `children` of the resource. A [command](/docs/resources-and-crud#a-command-keeps-the-rules-pure) loads them with the row and changes them in the same transaction, always under that parent.
-
-## Next
-
-- [Resources and CRUD](/docs/resources-and-crud) lists every field option.
-- [Primary keys](/docs/primary-keys) explains how a resource finds a row.
-- [Guards](/docs/guards) limits the rows each caller sees.

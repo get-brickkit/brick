@@ -762,9 +762,3 @@ curl localhost:4000/api/notes/list -H 'authorization: Bearer alice-token'
 The server prints `Brick compiled server listening on http://localhost:4000`, and Alice's notes are still there, because the server opened the same `notes.sqlite`. The compiled server needs no `node_modules` for Brick. Deploy the `dist/brick` folder and run it with Bun.
 
 You built a Brick app with a database, sign-in, an event, a schedule, and tests. Before you deploy it, replace `syncSchema` with migrations, so a column you add later reaches the production database.
-
-## Next
-
-- [Migrations](/docs/migrations) replaces `syncSchema` with migration files for production.
-- [Services and actions](/docs/services-and-actions) explains the actions you wrote.
-- [Guides](/docs/guides) has recipes for the next task, such as [adding Better Auth](/docs/guides/add-better-auth).

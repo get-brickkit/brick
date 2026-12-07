@@ -74,9 +74,3 @@ A `worker` process prints `🛠️ Worker: no HTTP, only the app's background wo
 | `0`          | The process stopped on `SIGINT` or `SIGTERM`.                                                          |
 | `1`          | The entry is missing or exports no app, the port is taken, a flag is wrong, or the app's layer failed. |
 | `130`, `143` | A second `SIGINT` (`130`) or `SIGTERM` (`143`) arrived before the shutdown finished.                   |
-
-## Next
-
-- [Process roles](/docs/process-roles) explains the API and worker split.
-- [Deploy](/docs/deploy) runs `brick start` in a container.
-- [`brick build`](/docs/cli/build) bundles the app so production needs no install step.

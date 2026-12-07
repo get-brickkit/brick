@@ -118,9 +118,3 @@ HTTP/1.1 401 Unauthorized
 ```
 
 To send real events, run `stripe listen --forward-to localhost:4000/api/billing/stripe` with the Stripe CLI and put the `whsec_` secret it prints in `.env`.
-
-## Next
-
-- [Webhooks](/docs/webhooks) explains verification, event IDs, and the built-in verifiers.
-- [Configuration and secrets](/docs/configuration-and-secrets) explains `defineSecret`.
-- [Send email with Resend](/docs/guides/send-email-with-resend) calls an outside API from a service.

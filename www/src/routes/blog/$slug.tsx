@@ -1,6 +1,7 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import browserCollections from "collections/browser";
+import { ViewOptionsPopover } from "@fumadocs/base-ui/layouts/notebook/page";
 import { ArrowLeftIcon } from "lucide-react";
 import { Suspense } from "react";
 import { BlogMeta } from "@/components/blog-meta";
@@ -8,6 +9,7 @@ import { CopyPromptButton } from "@/components/copy-prompt-button";
 import { EditOnGitHub } from "@/components/edit-on-github";
 import { getMDXComponents } from "@/components/mdx";
 import { blogSource } from "@/lib/blog";
+import { gitConfig, repoUrl } from "@/lib/shared";
 import { site } from "@/lib/site";
 import { socialMeta } from "@/lib/social";
 
@@ -34,6 +36,24 @@ const clientLoader = browserCollections.blog.createClientLoader({
   ) {
     return (
       <article className="mx-auto max-w-3xl">
+        <nav className="mb-10 flex items-center justify-between gap-4">
+          <Link
+            to="/blog"
+            className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeftIcon className="size-4" />
+            All posts
+          </Link>
+          {frontmatter.category === "guide" && (
+            <div className="flex items-center gap-2">
+              <CopyPromptButton url={`/blog/${slug}.md`} />
+              <ViewOptionsPopover
+                markdownUrl={`/blog/${slug}.md`}
+                githubUrl={`${repoUrl}/blob/${gitConfig.branch}/www/content/blog/${path}`}
+              />
+            </div>
+          )}
+        </nav>
         <header className="mb-10 border-b border-border pb-10">
           <BlogMeta {...frontmatter} />
           <h1 className="mt-6 text-4xl font-medium tracking-tight sm:text-6xl">
@@ -45,11 +65,6 @@ const clientLoader = browserCollections.blog.createClientLoader({
           <p className="mt-5 text-sm text-muted-foreground">
             By {frontmatter.author}
           </p>
-          {frontmatter.category === "guide" && (
-            <div className="mt-6">
-              <CopyPromptButton url={`/blog/${slug}.md`} />
-            </div>
-          )}
         </header>
         <div className="prose min-w-0">
           <MDX components={getMDXComponents()} />
@@ -102,13 +117,6 @@ function Post() {
   const { path, slug } = Route.useLoaderData();
   return (
     <main className="py-10 sm:py-16">
-      <Link
-        to="/blog"
-        className="mb-10 inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
-      >
-        <ArrowLeftIcon className="size-4" />
-        All posts
-      </Link>
       <Suspense fallback={<p>Loading article…</p>}>
         {clientLoader.useContent(path, { path, slug })}
       </Suspense>

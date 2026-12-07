@@ -136,9 +136,3 @@ Every `on…` method returns a function that removes the listener. `close()` clo
 ## Sockets need a listening server
 
 Sockets run under `app.listen()` and `brick dev`. An app mounted through `app.fetch` inside another server, such as TanStack Start, serves HTTP calls but not sockets. By default, the server accepts an upgrade only from its own origin. A frontend on another origin needs that origin in the socket's `allowedOrigins`.
-
-## Next
-
-- [WebSockets](/docs/websockets) explains how to declare a socket, its rooms, and replay on the server.
-- [Build a chat room](/docs/guides/build-a-chat-room) walks through a socket from server to browser.
-- [React and TanStack Start](/docs/client/react-and-tanstack-start) shows where sockets work when Brick runs inside Start.

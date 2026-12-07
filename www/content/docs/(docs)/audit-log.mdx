@@ -302,9 +302,3 @@ On Postgres, `seq` is taken when a row is inserted, not when its transaction com
 - A refused call, a read, and the before and after values of fields are not recorded.
 - Brick does not chain or sign rows, prune old ones, or export them.
 - A command records a row even when its `decide` changed nothing.
-
-## Next
-
-- [Authentication](/docs/authentication) declares the `identity` the log records.
-- [Resources and CRUD](/docs/resources-and-crud) covers the writes the log records.
-- [Change history](/docs/guides/change-history) keeps the values of each change.

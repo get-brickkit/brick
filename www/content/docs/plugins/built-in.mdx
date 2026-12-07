@@ -72,9 +72,3 @@ The audit log is not a plugin. When the service database has an `auditTable()`, 
 ## A plugin can require CRUD
 
 `crud()` records `@brickkit/core/crud` as installed on its resource. A plugin with `requires: ["@brickkit/core/crud"]` installs on that resource after `crud()` ran, and is refused before it, or on a resource without `crud()`.
-
-## Next
-
-- [Resources and CRUD](/docs/resources-and-crud) covers the CRUD fields, access rules, and filters.
-- [Build a plugin](/docs/plugins/build-plugin) explains the `hooks` a plugin receives.
-- [Add comments to a resource](/docs/guides/comments) builds a plugin that adds routes next to CRUD.

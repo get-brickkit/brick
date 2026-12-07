@@ -190,9 +190,3 @@ Several processes can share one outbox. Each one claims rows before it runs them
 ## Listeners can be durable workflows
 
 With `workflow: true`, a listener's `run` is a durable workflow. It can split its work into activities that do not repeat after a restart, and it can sleep for days. See [Workflows](/docs/workflows).
-
-## Next
-
-- [Send an email after sign-up](/docs/guides/send-email-after-signup) wires a listener to a CRUD event.
-- [Retry a failed listener](/docs/guides/retry-a-failed-listener) shows how to find and replay dead deliveries.
-- [Schedules](/docs/schedules) runs work at set times instead of after a write.

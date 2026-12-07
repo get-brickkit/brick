@@ -178,9 +178,3 @@ A plugin that needs a client, such as a mailer or a queue, declares a `Context.S
 ## Two lower-level helpers add only routes
 
 `defineServicePlugin` and `defineResourcePlugin` make a plugin from one `setup` function that receives `service`, `resource` and `routes`. They have no manifest, tables, events, or hooks. They do have `routes` controls, which let the app move a route or switch it off by name. Use them for a plugin that only adds routes, such as an MCP endpoint at `routes.endpoint({ scope: "app", path: "/mcp" })`. Use `definePlugin` for everything else.
-
-## Next
-
-- [Plugin best practices](/docs/plugins/best-practices) lists the rules that keep a plugin safe to install.
-- [Keep a change history](/docs/guides/change-history) builds a plugin with a table and an update hook.
-- [Test an action](/docs/guides/test-an-action) shows how to call a plugin's actions in a test.

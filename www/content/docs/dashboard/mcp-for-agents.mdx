@@ -114,9 +114,3 @@ A write tool is reachable by an agent that has read a log line with an injected 
 The `/mcp` endpoint passes the same checks as the rest of the dashboard: a local `Host` header under `brick dev`, and the dashboard's `auth` in production. It refuses a request with an `Origin` header from another site, so a web page cannot reach it.
 
 What the agent reads goes to its model provider: paths, error messages, stack traces, SQL text, log lines, and what your tools return. Under `brick dev` that is your own machine's data, but it still leaves the machine. Return no more from a tool than the agent needs.
-
-## Next
-
-- [For AI agents](/docs/for-ai-agents) covers the agent skill and the docs Brick ships for agents.
-- [Tools and MCP](/docs/tools-and-mcp) explains `service.tool` and serving tools from your own endpoint.
-- [Production dashboard](/docs/dashboard/production-dashboard#mcp-is-off-in-production-until-you-turn-it-on) turns `/mcp` on in production.

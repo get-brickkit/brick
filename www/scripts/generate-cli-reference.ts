@@ -223,12 +223,7 @@ ${table(
 )}
 
 ${notes.join("\n")}
-${rest.map((c) => renderCommand(c, rootText)).join("\n")}
-## Next
-
-- [Configuration](/docs/reference/configuration) lists the \`brick.config.ts\` keys that set these options' defaults.
-- [CLI](/docs/cli) explains what each command does.
-`;
+${rest.map((c) => renderCommand(c, rootText)).join("\n")}`;
 }
 
 export async function generateCliReference(): Promise<void> {

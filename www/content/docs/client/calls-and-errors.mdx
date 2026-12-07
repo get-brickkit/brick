@@ -182,9 +182,3 @@ In a project with a generated contract, write the action type as `AppContract["o
 ## The client does not retry
 
 A call sends one request. The client never retries a failed call, because a retried `POST` can run an action twice. Retry in your own code, or let [TanStack Query](/docs/client/tanstack-query) retry the queries that are safe to repeat.
-
-## Next
-
-- [Errors](/docs/errors) explains how an action declares the errors that the client receives.
-- [Routes and HTTP](/docs/routes-and-http) explains how actions get their methods and paths.
-- [TanStack Query](/docs/client/tanstack-query) wraps the same calls in query and mutation options.

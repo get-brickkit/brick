@@ -91,9 +91,3 @@ In `brick.config.ts`, `client.output` and `dev.frontend` set the same two values
 ## Commit it or ignore it
 
 The file is a build output. Add `_brick/` to `.gitignore` and generate it in CI before the type check, or commit it so the frontend type checks without the server. Committing it shows each change to the wire in code review. Either way, never edit it by hand.
-
-## Next
-
-- [Calls and errors](/docs/client/calls-and-errors) explains how the client uses the routes in the contract.
-- [brick gen](/docs/cli/gen) lists every generator and its options.
-- [brick dev](/docs/cli/dev) covers the development server and the `--client` and `--frontend` flags.

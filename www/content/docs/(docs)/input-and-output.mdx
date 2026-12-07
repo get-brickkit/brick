@@ -110,9 +110,3 @@ Three kinds of field have helpers in `@brickkit/core`:
 ## A generator's return needs `as const` for literals
 
 TypeScript widens a literal in a generator's `return`. `return { status: "shipped" }` is typed `{ status: string }`, which does not fit `Schema.Literal("shipped")`. Write `return { status: "shipped" } as const`, or `satisfies typeof Output.Type`. The check at run time is the same either way.
-
-## Next
-
-- [Errors](/docs/errors) shows the other answers an action gives.
-- [Routes and HTTP](/docs/routes-and-http) explains methods and paths in full.
-- [Typed client](/docs/client) shows the types a frontend gets from these schemas.

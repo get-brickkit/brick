@@ -55,9 +55,3 @@ From a terminal, `brick schedules src/app.ts` prints the same list, and `brick s
 The Schedules view runs schedules through the process that serves the dashboard. When that process does not dispatch events (`events: { dispatch: false }`), another process runs the schedules. The view then says so, and it has no **Run now** buttons.
 
 Under `brick dev`, the view is always there when the app has schedules, and anyone who can open the dashboard may run one. In production the view is off by default in a process that does not dispatch events, and only a signed-in user may run a schedule. See [Production dashboard](/docs/dashboard/production-dashboard#schedules-and-workflows-follow-event-dispatch).
-
-## Next
-
-- [Schedules](/docs/schedules) explains cron, intervals, time zones, and retries.
-- [Run a nightly cleanup](/docs/guides/run-a-nightly-cleanup) is the recipe for a common schedule.
-- [Workflows](/docs/dashboard/workflows) shows the runs of a schedule with `workflow: true`.

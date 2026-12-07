@@ -85,9 +85,3 @@ A listener with `workflow: true` runs as a workflow named `BrickListener/<name>`
 A plain listener has no view. The dashboard does not list pending deliveries, retries, or events that ran out of attempts. To see those, read the outbox table, where `status` is `pending`, `claimed`, `delivered`, or `dead`, and `last_error` holds the last failure. See [Events and listeners](/docs/events-and-listeners).
 
 An agent connected over MCP reads the same structure with `app_overview`, which lists the events, the listeners, and which of them are workflows.
-
-## Next
-
-- [Events and listeners](/docs/events-and-listeners) explains the outbox, delivery, and retries.
-- [Workflows](/docs/dashboard/workflows) shows the runs of workflow listeners.
-- [Retry a failed listener](/docs/guides/retry-a-failed-listener) is the recipe for a delivery that fails.

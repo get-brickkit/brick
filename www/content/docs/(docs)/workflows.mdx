@@ -167,9 +167,3 @@ A process takes a run by writing its own owner and a lease on the run's row. It 
 A process takes over only the runs of workflows it registers. In an `api` process, the engine renews and wakes the runs that process started, but takes no others and runs no sweep. A `worker` process takes over everything. See [Process roles](/docs/process-roles).
 
 The dashboard's Workflows view lists the runs and their status, and `app.workflowRuns()` returns the same data.
-
-## Next
-
-- [Onboarding with a durable sleep](/docs/guides/onboarding-with-a-durable-sleep) builds the example above step by step.
-- [Events and listeners](/docs/events-and-listeners) explains the deliveries that start listener workflows.
-- [Process roles](/docs/process-roles) decides which processes take over runs.

@@ -19,14 +19,14 @@ export function CopyPromptButton({ url }: { url: string }) {
           if (ok) trackEvent("blog-copy-prompt", { url });
         })
       }
-      className="inline-flex h-9 items-center gap-2 rounded-lg border bg-card px-3 text-sm transition-colors hover:border-foreground/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      className="inline-flex items-center justify-center gap-2 rounded-md border bg-fd-secondary px-2 py-1.5 text-xs font-medium text-fd-secondary-foreground transition-colors duration-100 hover:bg-fd-accent hover:text-fd-accent-foreground focus-visible:ring-2 focus-visible:ring-fd-ring focus-visible:outline-none"
     >
       {status === "copied" ? (
-        <CheckIcon className="size-4" aria-hidden="true" />
+        <CheckIcon className="size-3.5" aria-hidden="true" />
       ) : status === "failed" ? (
-        <XIcon className="size-4" aria-hidden="true" />
+        <XIcon className="size-3.5" aria-hidden="true" />
       ) : (
-        <CopyIcon className="size-4" aria-hidden="true" />
+        <CopyIcon className="size-3.5" aria-hidden="true" />
       )}
       {status === "copied"
         ? "Copied"

@@ -136,9 +136,3 @@ Within a second, the worker delivers the event:
 Stop the worker and place another order. The API still answers `200`. The event waits in the outbox, and the worker delivers it when it starts again.
 
 You can run several workers. Each delivery is claimed by one worker, and each schedule runs once per due time across all of them.
-
-## Next
-
-- [Process roles](/docs/process-roles) explains what each role runs.
-- [The `brick worker` command](/docs/cli/worker) lists its options.
-- [Events and listeners](/docs/events-and-listeners) explains the outbox and delivery.

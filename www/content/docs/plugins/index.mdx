@@ -64,9 +64,3 @@ Every callback is an Effect or a generator, like the rest of Brick. The setup pa
 A plugin uses the same actions, tables, and hooks that an app uses. It is worth writing when the same feature goes on several resources or several apps. For a feature that one resource needs, write the action on the service and skip the plugin.
 
 The CRUD routes that `crud()` adds are a plugin in this sense: they belong to `@brickkit/core/crud`, and OpenAPI and the dashboard show that name. [Built-in plugins](/docs/plugins/built-in) covers what ships in `@brickkit/core`.
-
-## Next
-
-- [Use a plugin](/docs/plugins/use-a-plugin) explains options, install order and what install checks.
-- [Build a plugin](/docs/plugins/build-plugin) explains each part of the manifest.
-- [Keep a change history](/docs/guides/change-history) builds a small plugin step by step.

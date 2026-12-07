@@ -90,9 +90,3 @@ export const article = crud(blog, {
 ```
 
 The column must belong to the resource's table, and its values must be unique, because Brick looks up one row by it. Brick uses it for `get`, `update`, `delete`, record actions, and commands, and to break ties in cursor pages. A table with a composite key and no single unique column cannot be a CRUD resource. Add a surrogate id column, or serve the table through your own actions.
-
-## Next
-
-- [Resources and CRUD](/docs/resources-and-crud) covers the actions that take an id.
-- [Relations](/docs/relations) links tables by their ids.
-- [Guards](/docs/guards) explains how `scope` hides rows from a caller.

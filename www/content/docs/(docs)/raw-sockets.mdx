@@ -91,9 +91,3 @@ By default, Brick refuses an upgrade that carries an `Origin` header with `403`,
 ## Draining closes connections on deploy
 
 `app.drain()` stops new upgrades with `503` and waits for open raw sockets to close. After `drainTimeoutMs` (30 seconds by default, set in `brick()`), Brick closes the rest with `1001`. `app.stop()` and `brick start`'s shutdown on `SIGTERM` drain first, so a media stream gets time to finish its call before the process exits. Typed `brick.v1` sockets are not drained. They close when the server stops.
-
-## Next
-
-- [WebSockets](/docs/websockets) explains typed sockets with rooms and the typed client.
-- [Deploy](/docs/deploy) covers shutdown signals and health checks.
-- [Webhooks](/docs/webhooks) receives signed HTTP callbacks from the same kind of providers.

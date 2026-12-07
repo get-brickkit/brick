@@ -299,9 +299,3 @@ export const ship = order.command("ship", {
 - `children` returns `insert`, `update` and `delete` per child table. Brick writes them only under this parent.
 - `emit` records events by their name in the service's `events`, in the same transaction.
 - `ship.decide(row, input)` runs the rules alone, so a unit test needs no database.
-
-## Next
-
-- [Relations](/docs/relations) returns related rows with `include`.
-- [Guards](/docs/guards) limits who may call each CRUD action and which rows they see.
-- [Paginate results](/docs/guides/paginate-results) builds an infinite list on cursors.

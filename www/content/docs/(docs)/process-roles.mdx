@@ -61,9 +61,3 @@ One `all` process is enough for most apps. Split them when the background work a
 Sockets need a shared broker once more than one process serves them. Set `sockets: { broker: redisBroker() }`. See [WebSockets](/docs/websockets).
 
 `dispatch: false` in `brick({ events })` stops a process from delivering events and running schedules whatever its role. Use it for a process that must never deliver, such as a one-off script that imports the app.
-
-## Next
-
-- [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) sets up the two processes.
-- [Deploy](/docs/deploy) covers building, environment variables, and health checks.
-- [Events and listeners](/docs/events-and-listeners) explains what the worker delivers.

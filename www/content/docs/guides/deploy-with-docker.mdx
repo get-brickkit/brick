@@ -123,9 +123,3 @@ curl -X POST localhost:3000/api/notebook/add -H 'content-type: application/json'
 ```
 
 Several containers can start at once against one database. `brick db migrate` holds a lock while it migrates, so the containers take turns, and each one after the first finds the migrations applied.
-
-## Next
-
-- [The `brick start` command](/docs/cli/start) lists its flags.
-- [Migrations](/docs/migrations) explains how to generate and apply migrations.
-- [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) splits the app into two containers.

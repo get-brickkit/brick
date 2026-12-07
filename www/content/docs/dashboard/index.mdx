@@ -71,9 +71,3 @@ The same settings live in `brick.config.ts` as `dev.dashboard`, which takes `fal
 Under `brick dev`, the dashboard listens on `127.0.0.1` and refuses a request whose `Host` header is not local. It has no sign-in. Anyone with access to your machine can read what it holds: error messages, stack traces, log lines, and SQL statement text. It never records request bodies or headers.
 
 `brick start` serves a dashboard only when the app asks for one with `brick({ dashboard })`. That dashboard needs a sign-in to listen beyond the machine. See [Production dashboard](/docs/dashboard/production-dashboard).
-
-## Next
-
-- [Requests and traces](/docs/dashboard/requests-and-traces) explains the request log and the waterfall of one request.
-- [MCP for agents](/docs/dashboard/mcp-for-agents) connects a coding agent to the same data.
-- [Build an extension](/docs/dashboard/build-an-extension) adds your own pages to the dashboard.

@@ -73,9 +73,3 @@ Two shortcuts change a database without migration files. Neither belongs in prod
 ## Data changes are patches
 
 A migration changes the shape of tables. A change to rows, such as a backfill or a set of records a feature needs, is a [patch](/docs/patches). A patch is an Effect that runs once per database, after the migrations. To fill a new column, the migration adds the column and a patch fills it.
-
-## Next
-
-- [`brick db`](/docs/cli/db) lists the commands and their flags.
-- [Patches](/docs/patches) runs data changes after the migrations.
-- [Deploy with Docker](/docs/guides/deploy-with-docker) adds the migrate step to a deploy.
