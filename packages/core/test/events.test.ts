@@ -1168,7 +1168,11 @@ describe("typed listener errors", () => {
     { message: Schema.String, details: Schema.optional(Schema.Unknown) },
     { httpApiStatus: 402 },
   ) {}
-  const errors = [CardDeclined];
+  /** A listener's error needs no HTTP status: no caller sees it. */
+  class GatewayGone extends Schema.TaggedError<GatewayGone>()("GatewayGone", {
+    message: Schema.String,
+  }) {}
+  const errors = [CardDeclined, GatewayGone];
 
   async function runWith(
     run: (d: EventDelivery) => Effect.Effect<void, unknown>,
@@ -1234,6 +1238,15 @@ describe("typed listener errors", () => {
       message: "Card declined",
       details: { reason: "x" },
     });
+    expect((await hub.counts()).dead).toBe(1);
+  });
+
+  it("hands retry a declared error that has no httpApiStatus as itself", async () => {
+    const { hub, seen } = await runWith(
+      () => Effect.fail(new GatewayGone({ message: "Gateway gone" })),
+      (error) => (error._tag === "GatewayGone" ? "dead" : "retry"),
+    );
+    expect(seen[0]).toBeInstanceOf(GatewayGone);
     expect((await hub.counts()).dead).toBe(1);
   });
 
