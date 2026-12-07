@@ -57,9 +57,10 @@ export async function waitFor(
   check: () => boolean | Promise<boolean>,
   ms = 2000,
 ): Promise<void> {
-  const deadline = Date.now() + ms;
+  // performance.now keeps moving while a test freezes Date with setSystemTime.
+  const deadline = performance.now() + ms;
   while (!(await check())) {
-    if (Date.now() > deadline) throw new Error("waitFor: timed out");
+    if (performance.now() > deadline) throw new Error("waitFor: timed out");
     await Bun.sleep(5);
   }
 }
