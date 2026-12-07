@@ -1,5 +1,163 @@
 ---
-title: "Production dashboard"
-description: "Serve the dashboard behind authentication."
-draft: true
+title: Production dashboard
+description: How brick start serves a signed-in, read-mostly dashboard of the running app, and what it keeps out.
+snippets: checked
 ---
+
+`brick start` serves a dashboard of the running app when the app asks for one with the `dashboard` option. It has the Overview, Requests, Logs, Errors, and Reloads views of development, on a port of its own, behind a sign-in you choose.
+
+```ts title="src/app.ts"
+import { brick, defineService } from "@brickkit/core";
+
+const shop = defineService("shop");
+// ---cut---
+export default brick({
+  services: [shop],
+  dashboard: {
+    port: 9400,
+    host: "0.0.0.0",
+    auth: { token: process.env.DASHBOARD_TOKEN },
+  },
+});
+```
+
+The app must be the default export of the entry. Setting `dashboard` turns on `telemetry`, since the dashboard shows what is traced. `brick dev` ignores this option and keeps its own dashboard.
+
+## It runs beside the app, on its own port
+
+The dashboard runs in the app's process and listens on a port of its own, 9400 by default. You can keep that port private, or route it to a different address from the app. It stays up when the app's routes fail and when a request cannot be routed. When the process dies, the dashboard dies with it, so rely on the container's restart policy.
+
+`GET /_health` on the dashboard's port needs no sign-in, so an uptime monitor can use it. It answers 200 `{"status":"ok","app":"up"}` while the app answers its own `/_health`, and 503 `{"status":"degraded","app":"down"}` when the app does not.
+
+An app that you start without the CLI can serve the same dashboard. `startProductionDashboard(app, { appPort })` from `@brickkit/cli/production-dashboard` starts it, and its `stop()` ends it. `brick build` bundles it into the server it writes.
+
+## A dashboard others can reach needs `auth`
+
+`host` defaults to `127.0.0.1`. On any other address, such as `0.0.0.0` in a container, the app does not start unless `dashboard.auth` is set. `auth` takes either or both of two checks:
+
+- `token` is one secret, or a list of secrets so you can rotate one while the other still works. Each is at least 16 characters. `openssl rand -base64 32` makes a good one. A browser asks for it in its sign-in prompt (any user name, the secret as the password). A monitor or a script sends `Authorization: Bearer <secret>`.
+- `authorize(request)` is your own check, which signs people in with the auth your app already has. It receives the request's method, URL, and headers, with no body. It returns `true` to let the request in, `{ user: { id, name } }` to let it in as that user, `false` to refuse with 401, or a `Response` to send instead, such as a redirect to your login page.
+
+A request gets in when it carries a valid `token`, or when `authorize` lets it in. If `authorize` throws or takes longer than five seconds, the request is refused with 503, so a broken check never lets anyone in.
+
+```ts
+import type { DashboardOptions } from "@brickkit/core";
+
+interface Session {
+  user: { id: string; name: string; role: string };
+}
+declare function getSession(headers: Headers): Promise<Session | null>;
+// ---cut---
+const dashboard: DashboardOptions = {
+  host: "0.0.0.0",
+  auth: {
+    token: process.env.DASHBOARD_TOKEN, // for monitors
+    authorize: async (request) => {
+      const session = await getSession(request.headers);
+      if (!session) return Response.redirect("https://example.com/login", 302);
+      if (session.user.role !== "admin") return false;
+      return { user: { id: session.user.id, name: session.user.name } };
+    },
+  },
+};
+```
+
+`getSession` stands for your auth library's session check, such as Better Auth's `auth.api.getSession({ headers })` or Clerk's.
+
+`authorize` sees the app's session cookie only when the browser sends it to the dashboard's address. Cookies ignore the port, so a dashboard on the app's host at another port gets them. A dashboard on another host gets them only when the app sets the cookie for a parent domain, such as `Domain=example.com` for `dashboard.example.com`.
+
+Serve the dashboard over HTTPS, terminated at your proxy. A token sent over plain HTTP can be read on the way. There is no limit on failed sign-ins, so use long random tokens.
+
+## Returning a user unlocks changes
+
+The dashboard treats two kinds of caller differently:
+
+- A **viewer** came in with a token, or through an `authorize` that returned `true`. A viewer can look at everything the dashboard shows and change nothing.
+- A **signed-in user** came in through an `authorize` that returned `{ user }`. A signed-in user can also run a schedule, call your MCP tools that write, and is named to your app on each call the dashboard's pages make.
+
+So `authorize` decides who may change things: return `{ user }` for those people, and `true` for people who should only look. A change from a viewer is answered 403 with a message that says why. A change must also come from the dashboard's own page, so a page on another site cannot make one for someone who is signed in.
+
+## What it keeps out
+
+The production dashboard does not serve **Restart app**, the APIs and Docs views, the request form of the APIs view, or the OpenAPI documents. A signed-in user can look, and can change only what the sections below turn on.
+
+Every response carries `Cache-Control: no-store`, a strict Content-Security-Policy, and `X-Frame-Options: DENY`.
+
+While the dashboard is on, `Effect.log` and `console` lines written during a request are kept for the dashboard and are not printed, so they stay out of the container's logs. Lines outside a request, such as startup and shutdown messages, and crashes still print.
+
+## History lasts until a restart
+
+By default the dashboard keeps recent requests in memory only, so a restart loses them. Set `historyDays` to keep finished requests on disk in `.brick/` of the working folder. That folder then needs a volume that outlives the container.
+
+To see the requests of several instances of the app in one place, give each instance a `name` and list the others in `peers`, each with its `name`, its dashboard `url`, and one of its `auth.token`. Every `peerSyncMinutes` (default 5), the dashboard copies each peer's request history into its own, and tags each request with its instance. Peers need `historyDays`. The live view, Errors, Schedules, and Workflows stay each instance's own.
+
+## Schedules and workflows
+
+The Schedules view has **Run now**, and the Workflows view shows each run's payload and results. `inspector` turns both views on or off. By default they are on in a process that dispatches events and off in a process that only records them (`events: { dispatch: false }`), because another process runs the schedules and workflows.
+
+```ts
+import type { DashboardOptions } from "@brickkit/core";
+// ---cut---
+const dashboard: DashboardOptions = {
+  host: "0.0.0.0",
+  inspector: true,
+  auth: { token: process.env.DASHBOARD_TOKEN },
+};
+```
+
+Each view appears when the app has something for it: Schedules for an app with schedules, Workflows for an app with a `workflowEngine`. On a process that does not dispatch events, `inspector: true` shows both views read-only for everyone, with a note that another process runs them.
+
+Anyone the dashboard lets in can read the views, including each run's payload and results. A token that your workflow puts into a payload or an activity result is shown with it. Only a signed-in user can run a schedule.
+
+The app serves the runs and the schedules to the dashboard on a loopback port, with a random token that only the dashboard holds. Nothing else can reach them.
+
+## Agents in production
+
+`/mcp` is off in production. Turn it on with `mcp: true`:
+
+```ts
+import type { DashboardOptions } from "@brickkit/core";
+// ---cut---
+const dashboard: DashboardOptions = {
+  host: "0.0.0.0",
+  mcp: true,
+  auth: { token: process.env.DASHBOARD_TOKEN },
+};
+```
+
+Access does not change: the endpoint needs the same token or `authorize` as every other route. An agent sends the token as a Bearer header:
+
+```sh
+claude mcp add --transport http brick-prod https://dashboard.example.com/mcp \
+	--header "Authorization: Bearer $DASHBOARD_TOKEN"
+```
+
+The dashboard's own tools only read. Your tools marked `dashboard: true` come with `mcp: true`. A read tool is for anyone the dashboard lets in. A write tool is for a signed-in user only, so give an agent that may write its own key and let `authorize` turn the key into a user:
+
+```ts
+import type { DashboardOptions } from "@brickkit/core";
+
+declare function findAgentByKey(
+  key: string,
+): Promise<{ id: string; name: string } | undefined>;
+// ---cut---
+const dashboard: DashboardOptions = {
+  host: "0.0.0.0",
+  mcp: true,
+  auth: {
+    authorize: async (request) => {
+      const key = request.headers.get("authorization")?.replace(/^Bearer /, "");
+      const agent = key ? await findAgentByKey(key) : undefined;
+      return agent ? { user: { id: agent.id, name: agent.name } } : false;
+    },
+  },
+};
+```
+
+What the agent reads goes to its model provider: request paths, error messages, log lines that can hold what your users typed, stack traces, and SQL text. Turn `mcp` on only for a dashboard whose data you are willing to send there. See [MCP for agents](/docs/dashboard/mcp-for-agents).
+
+## Next
+
+- [`brick start`](/docs/cli/start) runs the app and its dashboard in production.
+- [Process roles](/docs/process-roles) explains which process dispatches events.
+- [Deploy](/docs/deploy) covers ports, volumes, and secrets in a container.

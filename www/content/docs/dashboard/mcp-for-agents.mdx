@@ -1,5 +1,122 @@
 ---
-title: "MCP for agents"
-description: "Let an agent read the dashboard through MCP."
-draft: true
+title: MCP for agents
+description: How a coding agent reads the dashboard's requests, traces, logs, and runs over MCP, and how your own tools join them.
+snippets: checked
 ---
+
+The dashboard serves an MCP endpoint at `/mcp`, so a coding agent can read what you see in the dashboard while it debugs: requests, traces with their log lines, errors, schedules, workflow runs, and how the app is built. `brick dev` prints the address when it starts:
+
+```txt
+🤖 Agent MCP:           http://127.0.0.1:9400/mcp (claude mcp add --transport http brick <url>)
+```
+
+Connect an agent with the HTTP transport. Use the dashboard's port if you changed it with `--dashboard-port`.
+
+```sh
+# Claude Code
+claude mcp add --transport http brick http://127.0.0.1:9400/mcp
+```
+
+```json
+// Cursor: .cursor/mcp.json
+{ "mcpServers": { "brick": { "url": "http://127.0.0.1:9400/mcp" } } }
+```
+
+```toml
+# Codex: ~/.codex/config.toml
+[mcp_servers.brick]
+url = "http://127.0.0.1:9400/mcp"
+```
+
+The Vite plugin's dashboard serves `/mcp` too. A production dashboard serves it only with `dashboard: { mcp: true }`. See [Production dashboard](/docs/dashboard/production-dashboard#agents-in-production).
+
+## The dashboard's own tools only read
+
+Each tool answers what one view of the dashboard shows. A tool whose data is not there is left out of the list, so the agent never calls a tool that can only fail.
+
+| Tool             | Returns                                                                                                                                          | Listed when                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| `summary`        | Request count, client and server errors, the server error rate, median and p95 duration, and the five slowest endpoints. Default: the last hour. | Always                                         |
+| `list_requests`  | Requests as rows, with the Requests view's filters: `outcome`, `endpoint`, `method`, `service`, `query`, `min_ms`, `sort`, `limit`, `offset`.    | Always                                         |
+| `get_trace`      | One request by trace id, as a tree of spans with their attributes, log lines, and errors.                                                        | Always                                         |
+| `search_logs`    | Log lines by text and `level`, with `service` and `endpoint`, newest first. Each hit has the trace id to open with `get_trace`.                  | Always                                         |
+| `list_errors`    | Failed requests and crashes since the dashboard started, the last 200, with the message, route, action, stack, and trace id.                     | Always                                         |
+| `list_reloads`   | Each start, restart, and exit of the app and why, and the process's own crashes with their stack.                                                | Always                                         |
+| `app_overview`   | The services, actions and their routes, tools, sockets, events, tables, listeners, schedules, workflows, and plugins.                            | Always                                         |
+| `list_schedules` | Each schedule with its kind, cron or interval, next due time, last success, and last five runs.                                                  | The app has schedules                          |
+| `list_runs`      | Workflow runs, newest first, filtered by `status`, `workflow`, and time.                                                                         | The app has a `workflowEngine`                 |
+| `get_run`        | One workflow run: its payload, result, error, each activity attempt, deferreds, and clocks.                                                      | The app has a `workflowEngine`                 |
+| `get_openapi`    | The operations of an OpenAPI document, or one operation in full with the schemas it refers to.                                                   | `brick dev`, when the app has OpenAPI output   |
+| `list_docs`      | The pages of the app's `documentation` folder, with their titles and descriptions.                                                               | `brick dev`, when the app sets `documentation` |
+| `read_doc`       | One docs page, as its Markdown or MDX source.                                                                                                    | `brick dev`, when the app sets `documentation` |
+
+`from` and `to` take an ISO 8601 time, epoch milliseconds, or a time ago such as `"30m"`, `"2h"`, or `"7d"`. Without history on disk (`--history-days 0`), the tools read the last 200 requests in memory, as the Requests view does for **Live**.
+
+Large answers are cut to about 50 KB. Long strings are shortened, spans and attributes past a limit are left out, and the answer says what it cut. `search_logs` reads the newest 20,000 requests of its window and says so when it leaves some out.
+
+MCP here is request and response. There is no live stream, so an agent sees what is there when it asks, and asks again to see more.
+
+None of these tools changes anything, for any caller. The schedule and workflow tools read through the dashboard as a caller that may look and not change, so they cannot run a schedule. Log lines and error messages hold what your users typed, and an agent that reads them must not be able to act on them.
+
+## Your own tools join the list
+
+A tool you define with `service.tool` and mark `dashboard: true` is listed beside the dashboard's tools. So is a tool that a plugin installs with the mark.
+
+```ts
+import { defineDatabase, defineService } from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Schema } from "effect";
+
+const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+});
+const database = defineDatabase({ tables: { orders }, sqlite: "app.sqlite" });
+const shop = defineService("shop", { database });
+// ---cut---
+shop.tool({
+  name: "find_order",
+  description: "Look an order up by id: its status.",
+  dashboard: true,
+  annotations: { readOnlyHint: true },
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.Struct({ id: Schema.String, status: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    const [row] = yield* ctx.db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, input.id));
+    return row ?? { id: input.id, status: "missing" };
+  },
+});
+```
+
+The dashboard calls the tool in your app, as its `/app` proxy calls an action. The tool's service middleware, `guard`, rate limit, and audit apply as for any call. `yield* DashboardIdentity` in the tool reads who the dashboard let in. A tool that must not need your app's sign-in is `public: true`.
+
+The mark decides where a tool appears:
+
+- A tool without `dashboard: true` never appears on the dashboard's `/mcp`. A tool you serve to agents from your own MCP endpoint stays there.
+- A tool name may not repeat a dashboard tool, such as `summary`, and two services may not both mark a tool of the same name. `brick()` throws at startup when one does.
+
+## A tool that writes needs a signed-in user
+
+A tool with `annotations: { readOnlyHint: true }` only reads. Every other tool can change data, and the dashboard lists it with `destructiveHint: true` unless you set the hint yourself. Agents ask you before they call a tool with that hint.
+
+Under `brick dev`, the dashboard is on your machine only, so write tools work. In production, only a signed-in user gets write tools: one that `dashboard.auth.authorize` returned as `{ user }`. A caller that came in with a token sees no write tools, and calling one by name is a tool error that says why.
+
+The app checks this, not only the dashboard. The dashboard signs each tool call with a claim that says whether the caller may write. The claim is only valid on the app's MCP route, `/_brick/dashboard/mcp`, and the `/app` proxy never forwards there. The app lists and runs a write tool only when the claim allows it.
+
+A write tool is reachable by an agent that has read a log line with an injected instruction in it. The hint makes agents ask, but only a person's approval stops a bad call. Keep write tools narrow, and check the user in the tool's `guard`.
+
+## What the agent reads leaves your machine
+
+The endpoint passes the same checks as the rest of the dashboard: a local `Host` header under `brick dev`, and the dashboard's `auth` in production. It refuses a request with an `Origin` header from another site, so a web page cannot reach it.
+
+What the agent reads goes to its model provider: paths, error messages, stack traces, SQL text, log lines, and what your tools return. Under `brick dev` that is your own machine's data, but it still leaves the machine. Return no more from a tool than the agent needs.
+
+## Next
+
+- [For AI agents](/docs/for-ai-agents) covers the agent skill and the docs Brick ships for agents.
+- [Tools and MCP](/docs/tools-and-mcp) explains `service.tool` and serving tools from your own endpoint.
+- [Production dashboard](/docs/dashboard/production-dashboard#agents-in-production) turns `/mcp` on in production.
