@@ -67,6 +67,25 @@ listed in a table. `dev`, `docs:check`, and `types:check` run it first, so edit 
 comment in the source, not the page. `docs:check` fails when an exported function
 has no description; `bun scripts/generate-api-reference.ts --coverage` lists them.
 
+## Check the snippets
+
+A page with `snippets: checked` in its frontmatter has its `ts` and `tsx` blocks
+typechecked by `bun scripts/check-doc-snippets.ts` (run by `docs:check`, after
+`bun run build`). The blocks are checked inside `examples/effect`, so a package
+a block imports must be in that example's dependencies.
+
+- A block without a `title` is its own module.
+- Blocks with a `title` are the files of one project. The title is the file's
+  path, and a later block with the same title is the next version of that file.
+  Each block is checked with the other titled blocks of its page as they stand
+  at that block, so `import { notes } from "./notes"` resolves. Give a block the
+  whole file, not a piece of it.
+- Lines above `// ---cut---` are hidden setup: checked, not shown.
+- `nocheck="why"` skips a block and names the reason. A skipped block is not a
+  file of the page. Use it for a piece of a file, code with names the page does
+  not define, code an API removed, or imports of files a tool generates.
+  `nocheck` without a reason fails the check.
+
 ## Markdown for agents
 
 `/llms.txt` links to every page. `/llms-full.txt` concatenates pages in sidebar

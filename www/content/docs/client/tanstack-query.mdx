@@ -6,7 +6,7 @@ snippets: checked
 
 `@brickkit/core/tanstack-query` gives every action three helpers for TanStack Query v5: `queryOptions`, `mutationOptions`, and `queryKey`. Brick builds the options. Your `QueryClient` still owns the cache.
 
-```tsx nocheck
+```tsx nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 
@@ -62,7 +62,7 @@ Every action stays callable, so `await api.orders.order.get({ id })` works as wi
 
 Spread the options and add TanStack's own fields beside them:
 
-```tsx nocheck
+```tsx nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import {
   keepPreviousData,
   useMutation,
@@ -133,7 +133,7 @@ The key from `queryKey({ input })` carries the output type, so `queryClient.getQ
 
 `queryOptions` is a plain object, so `ensureQueryData`, `prefetchQuery`, and a TanStack Router `loader` take it as they take any options:
 
-```ts nocheck title="src/routes/orders/$id.tsx"
+```ts title="src/routes/orders/$id.tsx" nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import { createFileRoute } from "@tanstack/react-router";
 import { api } from "../../api";
 

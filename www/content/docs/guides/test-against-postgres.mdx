@@ -94,7 +94,7 @@ createdb shop_test
 
 The `reset` layer runs after `migrated` has created the tables, and empties them with `truncate`. Each test builds the app, so each test starts clean.
 
-```ts nocheck title="test/shop.test.ts"
+```ts title="test/shop.test.ts"
 import { describe, expect, test } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
 import { sql } from "drizzle-orm";

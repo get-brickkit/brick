@@ -12,7 +12,7 @@ describe("extractSnippets", () => {
     ).toEqual([]);
   });
 
-  test("takes ts and tsx blocks, and skips nocheck and other languages", () => {
+  test("takes ts and tsx blocks, marks nocheck, and skips other languages", () => {
     const body = [
       "```ts",
       "const a = 1;",
@@ -22,7 +22,7 @@ describe("extractSnippets", () => {
       "const b = <div />;",
       "```",
       "",
-      "```ts nocheck",
+      '```ts nocheck="a fragment"',
       "const c: number = 'no';",
       "```",
       "",
@@ -32,9 +32,10 @@ describe("extractSnippets", () => {
       "",
     ].join("\n");
     const found = extractSnippets("a.mdx", page("snippets: checked\n", body));
-    expect(found.map((s) => [s.ext, s.line, s.code])).toEqual([
-      ["ts", 6, "const a = 1;"],
-      ["tsx", 10, "const b = <div />;"],
+    expect(found.map((s) => [s.ext, s.line, s.code, s.nocheck])).toEqual([
+      ["ts", 6, "const a = 1;", undefined],
+      ["tsx", 10, "const b = <div />;", undefined],
+      ["ts", 14, "const c: number = 'no';", "a fragment"],
     ]);
   });
 
@@ -105,6 +106,73 @@ describe("checkSnippets", () => {
     );
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("TS2304");
+  });
+
+  test("lets a titled block import the titled blocks before it", async () => {
+    const errors = await checkSnippets(
+      snippets(
+        [
+          '```ts title="src/notes.ts"',
+          "export const notes = [1, 2];",
+          "```",
+          "",
+          '```ts title="src/app.ts"',
+          'import { notes } from "./notes";',
+          "export const first: number = notes[0]!;",
+          "```",
+          "",
+        ].join("\n"),
+      ),
+    );
+    expect(errors).toEqual([]);
+  });
+
+  test("a titled block sees the latest version of a file, and a nocheck block is no version", async () => {
+    const errors = await checkSnippets(
+      snippets(
+        [
+          '```ts title="src/notes.ts"',
+          "export const notes = [1, 2];",
+          "```",
+          "",
+          '```ts title="src/notes.ts"',
+          "export const notes = ['a', 'b'];",
+          "```",
+          "",
+          '```ts title="src/notes.ts" nocheck="a fragment"',
+          "notes: [1],",
+          "```",
+          "",
+          '```ts title="src/app.ts"',
+          'import { notes } from "./notes";',
+          "export const first: number = notes[0]!;",
+          "```",
+          "",
+        ].join("\n"),
+      ),
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("a.mdx:20 TS2322");
+  });
+
+  test("does not report an error of another file than the block's own", async () => {
+    const errors = await checkSnippets(
+      snippets(
+        [
+          '```ts title="src/notes.ts"',
+          "export const notes: number = 'x';",
+          "```",
+          "",
+          '```ts title="src/app.ts"',
+          'import { notes } from "./notes";',
+          "export const first = notes;",
+          "```",
+          "",
+        ].join("\n"),
+      ),
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("a.mdx:7 TS2322");
   });
 
   test("does not run tsc when there is nothing to check", async () => {

@@ -54,7 +54,7 @@ A Brick socket sends and receives JSON frames of the form `{ "event": ..., "data
 
 This Bun script joins `room:lobby`, prints every message, and sends one message when you pass a text after the name:
 
-```ts nocheck title="scripts/chat.ts"
+```ts title="scripts/chat.ts" nocheck="Bun's WebSocket options are not in the DOM types the checker loads"
 const [user = "anon", text] = process.argv.slice(2);
 const room = "room:lobby";
 
