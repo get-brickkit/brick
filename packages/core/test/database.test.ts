@@ -552,6 +552,45 @@ describe("migrateDatabase", () => {
     );
   });
 
+  it("rolls back a migration that turns foreign keys off and leaves a row pointing at nothing, and turns them back on", async () => {
+    const tables = {
+      "20260101000000_tables": [
+        'CREATE TABLE "notes" ("id" text PRIMARY KEY);',
+        'CREATE TABLE "comments" ("id" text PRIMARY KEY, "note_id" text REFERENCES "notes"("id") ON DELETE CASCADE);',
+        "INSERT INTO \"notes\" VALUES ('n');",
+        "INSERT INTO \"comments\" VALUES ('c', 'n');",
+      ].join("\n--> statement-breakpoint\n"),
+    };
+    const orphan = {
+      "20260102000000_orphan": [
+        "PRAGMA foreign_keys=OFF;",
+        'DELETE FROM "notes";',
+        "PRAGMA foreign_keys=ON;",
+      ].join("\n--> statement-breakpoint\n"),
+    };
+    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* migrateDatabase(database, folder("orphans", tables));
+        const error = yield* Effect.flip(
+          migrateDatabase(database, folder("orphans", orphan)),
+        );
+        expect(String(error)).toContain(
+          "1 row(s) whose foreign key points at no row, such as comments rowid 1 -> notes",
+        );
+        expect(yield* db.all(sql`select * from notes`)).toEqual([{ id: "n" }]);
+        expect(yield* db.all(sql`select * from comments`)).toEqual([
+          { id: "c", note_id: "n" },
+        ]);
+        expect(yield* db.all(sql`PRAGMA foreign_keys`)).toEqual([
+          { foreign_keys: 1 },
+        ]);
+      }),
+    );
+  });
+
   it("applies a folder Brick 0.16 wrote, under the names drizzle-kit up gives its migrations", async () => {
     const path = join(dir, "old");
     mkdirSync(join(path, "meta"), { recursive: true });

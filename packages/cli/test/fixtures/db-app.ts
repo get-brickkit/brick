@@ -20,7 +20,9 @@ import {
 // BRICK_DB_V2 adds a column, for a second migration. BRICK_DB_NAME names the
 // database (the folder of its migrations). BRICK_DB_BILLING adds a second
 // SQLite database at that path. BRICK_DB_MIGRATIONS makes the app apply that
-// folder with `migrateDatabase` when it starts. The CLI loads the default export, built from
+// folder with `migrateDatabase` when it starts. BRICK_DB_CHILDREN (SQLite) adds
+// tables whose rows reference notes; BRICK_DB_REBUILD then drops NOT NULL from
+// notes.body, which drizzle-kit writes as a rebuild of the table. The CLI loads the default export, built from
 // the process env; the test builds the app from an env of its own in-process.
 export function dbApp(env: Record<string, string | undefined>) {
   const url = env.BRICK_DB_URL;
@@ -29,7 +31,7 @@ export function dbApp(env: Record<string, string | undefined>) {
 
   const notes = table("notes", {
     id: text("id").primaryKey(),
-    body: text("body").notNull(),
+    body: env.BRICK_DB_REBUILD ? text("body") : text("body").notNull(),
     ...(env.BRICK_DB_V2 ? { title: text("title") } : {}),
   });
   // A resource table not passed to defineDatabase.
@@ -44,8 +46,21 @@ export function dbApp(env: Record<string, string | undefined>) {
     resource: () => ({}),
   });
 
+  const child = (name: string, onDelete?: "cascade" | "set null") =>
+    sqliteTable(name, {
+      id: sqliteText("id").primaryKey(),
+      noteId: sqliteText("note_id").references(() => notes.id, { onDelete }),
+    });
+  const children = env.BRICK_DB_CHILDREN
+    ? {
+        comments: child("comments", "cascade"),
+        pins: child("pins", "set null"),
+        links: child("links"),
+      }
+    : {};
+
   const name = env.BRICK_DB_NAME;
-  const tables = { notes, outbox };
+  const tables = { notes, outbox, ...children };
   const database = url
     ? defineDatabase({ postgres: url, tables, ...(name && { name }) })
     : defineDatabase({

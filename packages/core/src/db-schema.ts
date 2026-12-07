@@ -125,6 +125,31 @@ const runnable = (statement: string) => {
 
 const BREAKPOINT = "--> statement-breakpoint";
 
+/** The pragma drizzle-kit wraps a SQLite table rebuild in. */
+const FOREIGN_KEYS_OFF = /\bpragma\s+foreign_keys\s*=\s*(off|false|no|0)\b/i;
+
+/** Fails, so the transaction rolls back, when a row's foreign key points at no row. */
+const checkForeignKeys = (db: any) =>
+  Effect.flatMap(
+    db.all(sql`PRAGMA foreign_key_check`) as Effect.Effect<
+      { table: string; rowid: number; parent: string }[],
+      SqlError
+    >,
+    (broken) =>
+      broken.length === 0
+        ? Effect.void
+        : Effect.fail(
+            new Error(
+              `migrateDatabase: the migrations would leave ${broken.length} row(s) whose foreign key points at no row, such as ${broken
+                .slice(0, 3)
+                .map(
+                  (row) => `${row.table} rowid ${row.rowid} -> ${row.parent}`,
+                )
+                .join(", ")}. Nothing was applied.`,
+            ),
+          ),
+  );
+
 /**
  * The entries of a Brick 0.16 (drizzle-kit 0.31) `meta/_journal.json`, each with
  * the folder name drizzle-kit 1.0's layout gives it: `<YYYYMMDDHHMMSS of
@@ -218,6 +243,12 @@ const readMigrations = (
  * Migrations run without the database's `statementTimeout`: on Postgres each
  * transaction sets `statement_timeout` to 0 for itself.
  *
+ * On SQLite, when a pending migration turns foreign keys off, as drizzle-kit's
+ * table rebuild does, they are off for the whole transaction, so dropping the
+ * old table fires no `ON DELETE` action. `PRAGMA foreign_key_check` runs
+ * before the commit: a row left pointing at nothing fails the migrations and
+ * rolls them back. Foreign keys are on again after, either way.
+ *
  * Processes that start together take turns: the second waits for the first to
  * finish, then finds the migrations applied. On Postgres an advisory lock holds
  * the turn, with no time limit; on SQLite the database's write lock does, for up
@@ -271,7 +302,7 @@ export const migrateDatabase = <TDb>(
     );
     // Drizzle runs a migration whose name the table lacks; no table, or 0.16's
     // without names, which the migrator upgrades, is work too.
-    const pending = rows(
+    const unapplied = yield* rows(
       db,
       postgres,
       sql.raw(
@@ -280,11 +311,39 @@ export const migrateDatabase = <TDb>(
     ).pipe(
       Effect.map((recorded) => {
         const names = new Set(recorded.map((row) => row.name));
-        return migrations.some(({ name }) => !name || !names.has(name));
+        return migrations.filter(({ name }) => !name || !names.has(name));
       }),
-      Effect.orElseSucceed(() => true),
+      Effect.orElseSucceed(() => migrations),
     );
-    yield* exclusively(db, postgres, pending, migrating).pipe(
+    // A SQLite table rebuild turns foreign keys off around its `DROP TABLE`,
+    // which SQLite ignores inside the transaction drizzle runs it in, so the
+    // drop would fire the children's ON DELETE actions. Turn them off on the
+    // connection before the transaction, check them before it commits, and
+    // turn them back on after. Other migrations keep the foreign keys they
+    // expect, so this happens only when a pending one asks for it.
+    const foreignKeysOff =
+      !postgres &&
+      unapplied.some((migration) =>
+        migration.sql.some((statement) => FOREIGN_KEYS_OFF.test(statement)),
+      ) &&
+      (yield* rows(db, false, sql`PRAGMA foreign_keys`))[0]?.foreign_keys === 1;
+    const applying = exclusively(
+      db,
+      postgres,
+      Effect.succeed(unapplied.length > 0),
+      foreignKeysOff
+        ? Effect.andThen(migrating, checkForeignKeys(db))
+        : migrating,
+    );
+    yield* (
+      foreignKeysOff
+        ? Effect.acquireUseRelease(
+            run(db, "PRAGMA foreign_keys = OFF"),
+            () => applying,
+            () => run(db, "PRAGMA foreign_keys = ON"),
+          )
+        : applying
+    ).pipe(
       Effect.catchCause((cause) =>
         /EXECUTE of SELECT \.\.\. INTO is not implemented/.test(
           Cause.pretty(cause),
