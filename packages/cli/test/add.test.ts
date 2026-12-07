@@ -240,13 +240,20 @@ const Authenticated = middleware({
 
 export const orders = defineService("orders", { middleware: [Authenticated] });
 `,
-        [`${S}/actions/ping.action.ts`]: BASE[`${S}/actions/ping.action.ts`]!,
+        // The middleware protects it: no public, so no rateLimit is due.
+        [`${S}/actions/ping.action.ts`]: BASE[
+          `${S}/actions/ping.action.ts`
+        ]!.replace("  public: true,\n", ""),
         [`${S}/actions/ping.test.ts`]: "export {};\n",
       });
       const result = await add(root, "action", "getSummary");
       expect(result.stdout).toContain("test for getSummary is a todo");
       expect(read(root, `${S}/actions/get-summary.test.ts`)).toContain(
         "it.todo(",
+      );
+      // The middleware protects it: the action is not marked public.
+      expect(read(root, `${S}/actions/get-summary.action.ts`)).not.toContain(
+        "public",
       );
       await check(root);
       const lint = await runCli(["lint"], { cwd: root });

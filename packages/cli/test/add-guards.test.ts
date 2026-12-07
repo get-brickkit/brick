@@ -216,6 +216,10 @@ export const order = orders.resource({
       await addIn(root, "action", "ping2");
       await addIn(root, "action", "archive", { resource: "order" });
       await addIn(root, "command", "ship", { resource: "order" });
+      // The service has no middleware: the action says it is open, which lint asks for.
+      expect(read(root, `${S}/actions/ping2.action.ts`)).toContain(
+        "  public: true,\n",
+      );
       for (const file of [
         `${S}/actions/ping2.action.ts`,
         `${RESOURCE}/actions/archive.action.ts`,
@@ -248,6 +252,7 @@ export const order = orders.resource({
       const plan = await planIn(root, "action", "ping2");
       expect(read(root, "src/app.ts")).not.toContain("storage");
       expect(plan.writes[0]!.source).not.toContain("rateLimit");
+      expect(plan.writes[0]!.source).toContain("  public: true,\n");
       expect(plan.notes.join("\n")).toMatch(/storage.*rateLimit/s);
       const tool = await planIn(root, "tool", "findOrder");
       expect(tool.notes.join("\n")).toMatch(/guard.*rateLimit/s);

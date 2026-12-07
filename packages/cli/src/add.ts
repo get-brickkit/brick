@@ -616,7 +616,13 @@ export function planAdd(
         );
     } else {
       const rateLimited = limited(camel, def.id);
-      write(file, templates.action(def, attach(service), rateLimited));
+      write(
+        file,
+        templates.action(def, attach(service), {
+          open: !middleware,
+          limited: rateLimited,
+        }),
+      );
       write(
         test,
         middleware
@@ -659,6 +665,11 @@ export function planAdd(
       break;
     }
     case "schedule": {
+      // brick({ ... }) throws on a schedule when no database holds the table, so the app would not load.
+      if (!/scheduleTable\(/.test(text))
+        throw new ConfigError(
+          `Brick: a schedule keeps its state in a scheduleTable(), and no database in this app has one. Add schedules: scheduleTable("sqlite") to the tables of a database (scheduleTable("postgres") for Postgres), run the migration, then run \`brick add\` again.`,
+        );
       write(file, templates.schedule(def));
       registerInApp(
         def.id,
@@ -666,10 +677,6 @@ export function planAdd(
         ["events", "schedules"],
         "events.schedules of brick({ ... })",
       );
-      if (!/scheduleTable\(/.test(text))
-        plan.notes.push(
-          `Schedules need a table: add schedules: scheduleTable("sqlite") to the tables of a database, and run the migration.`,
-        );
       break;
     }
     case "workflow": {

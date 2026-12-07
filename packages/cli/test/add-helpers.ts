@@ -2,6 +2,7 @@ import { expect } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { createApp } from "../src/new";
 import { applyAdd, planAdd, type AddKind, type AddOptions } from "../src/add";
 import { resolveProject } from "../src/config";
 import { runCli } from "./helpers";
@@ -47,6 +48,7 @@ import { orders } from "../orders.service";
 
 export const ping = orders.action({
   name: "ping",
+  public: true,
   input: Schema.Struct({}),
   output: Schema.Struct({ ok: Schema.Boolean }),
   execute: () => Effect.succeed({ ok: true }),
@@ -230,6 +232,33 @@ export function fixture() {
         ),
       );
       // A `.git` makes the app its own repository, so oxlint does not read the repo's .gitignore, which names this folder, and skip it.
+      await mkdir(join(root, ".git"));
+      return root;
+    },
+
+    /** What `brick new` writes, from the real template and without an install: the repo's packages resolve as they do for the apps above. */
+    async brickNew() {
+      const name = `app-${count++}`;
+      const parent = await folder();
+      await createApp(
+        {
+          name,
+          database: "sqlite",
+          template: "api",
+          agent: true,
+          install: false,
+          git: false,
+        },
+        parent,
+        { core: "^0.17.0", cli: "^0.17.0" },
+      );
+      const root = join(parent, name);
+      // The app's own tsconfig would hide the paths above it, which resolve the @brickkit packages for bun and tsc.
+      const tsconfig = join(root, "tsconfig.json");
+      await Bun.write(
+        tsconfig,
+        `${JSON.stringify({ ...(await Bun.file(tsconfig).json()), extends: "../tsconfig.json" }, null, 2)}\n`,
+      );
       await mkdir(join(root, ".git"));
       return root;
     },

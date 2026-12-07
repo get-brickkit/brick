@@ -176,22 +176,24 @@ A listener, schedule, workflow, socket, tool, and webhook have no test file. See
 | Kind       | Note                                                                                     |
 | :--------- | :--------------------------------------------------------------------------------------- |
 | `listener` | Events need an `outboxTable()` in a database.                                            |
-| `schedule` | Schedules need a `scheduleTable()` in a database.                                        |
 | `workflow` | Add `<Name>Live` to `brick({ layer })` with the `workflowEngine(...)` layer.             |
 | `webhook`  | Set `<NAME>_WEBHOOK_SECRET`, and give the app a `storage` for repeated deliveries.       |
 | `tool`     | Mount an MCP endpoint, which serves the tools: see [Tools and MCP](/docs/tools-and-mcp). |
 
 The notes appear only when the project does not mention the prerequisite yet.
 
+A `schedule` is the exception: `brick()` throws at startup when schedules have no `scheduleTable()`, so `brick add schedule` refuses, and writes nothing, until a database has one. Add `schedules: scheduleTable("sqlite")` to its `tables`, run the migration, and add the schedule again.
+
 ## A generated action starts public or refusing
 
-A new action, and a record action, in a service with no middleware is public. When the project has a `storage`, the file gets a rate limit, and its test runs with a storage, so `brick lint` has nothing to say:
+A new action, and a record action, in a service with no middleware is public. An action says so with `public: true`, which the `explicit-access` rule asks for, and a comment to replace it with middleware before you deploy. When the project has a `storage`, the file also gets a rate limit, and its test runs with a storage, so `brick lint` has nothing to say:
 
-```ts nocheck="one property of an action, not a whole file"
+```ts nocheck="two properties of an action, not a whole file"
+public: true,
 rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }],
 ```
 
-Without a storage, the file has no rate limit and a `note:` says to add a `storage` and the `rateLimit`. `brick lint` warns with `public-rate-limit` until you do. A record action sets `access: "public"` with a comment; replace it with `{ scope }` to limit the rows a caller can load.
+Without a storage, the file has `public: true` and no rate limit, and a `note:` says to add a `storage` and the `rateLimit`. `brick lint` warns with `public-rate-limit` until you do. A record action sets `access: "public"` with a comment; replace it with `{ scope }` to limit the rows a caller can load.
 
 A service with middleware needs no rate limit from `brick add`, because the middleware protects its actions.
 

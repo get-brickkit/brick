@@ -63,6 +63,10 @@ it.todo("${names.id}: ${todo}");
 export const RATE_LIMIT = `  rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }],\n`;
 const limit = (limited: boolean) => (limited ? RATE_LIMIT : "");
 
+/** Added to an action of a service with no middleware: `brick lint` asks every such action to say it is open. */
+export const PUBLIC = `  // Open to anyone: add middleware to the service, or a guard here, and drop public before you deploy.\n  public: true,\n`;
+const open = (isOpen: boolean) => (isOpen ? PUBLIC : "");
+
 export const templates = {
   service: (names: Names, options: { sqlite: boolean }) =>
     options.sqlite
@@ -83,13 +87,13 @@ export const ${names.id} = defineService("${names.name}");
   action: (
     names: Names,
     service: Owner,
-    limited: boolean,
+    access: { open: boolean; limited: boolean },
   ) => `import { Effect, Schema } from "effect";
 import { ${service.id} } from "${service.from}";
 
 export const ${names.id} = ${service.id}.action({
   name: "${names.id}",
-${limit(limited)}  input: Schema.Struct({}),
+${open(access.open)}${limit(access.limited)}  input: Schema.Struct({}),
   output: Schema.Struct({ ok: Schema.Boolean }),
   execute: () => Effect.succeed({ ok: true }),
 });
