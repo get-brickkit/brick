@@ -549,16 +549,33 @@ describe("migrateDatabase", () => {
     );
   });
 
-  it("refuses a folder an older drizzle-kit wrote", async () => {
+  it("applies a folder Brick 0.16 wrote, under the names drizzle-kit up gives its migrations", async () => {
     const path = join(dir, "old");
     mkdirSync(join(path, "meta"), { recursive: true });
-    writeFileSync(join(path, "meta", "_journal.json"), "{}");
-    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
-    const failure = await on(
-      database,
-      Effect.flip(migrateDatabase(database, path)),
+    writeFileSync(
+      join(path, "meta", "_journal.json"),
+      JSON.stringify({
+        entries: [{ idx: 0, when: 1796659971578, tag: "0000_pages" }],
+      }),
     );
-    expect(String(failure)).toContain("drizzle-kit");
+    writeFileSync(
+      join(path, "0000_pages.sql"),
+      'CREATE TABLE "pages" ("id" text PRIMARY KEY);',
+    );
+    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* migrateDatabase(database, path);
+        yield* migrateDatabase(database, path);
+        expect(
+          yield* db.all(sql`select name, created_at from __drizzle_migrations`),
+        ).toEqual([
+          { name: "20261207161251_pages", created_at: 1796659971000 },
+        ]);
+      }),
+    );
   });
 });
 

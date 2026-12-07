@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Cause, Effect } from "effect";
 import {
   getTableColumns,
@@ -14,6 +17,7 @@ import {
   PgTable,
 } from "drizzle-orm/pg-core";
 import { SQLiteDialect, SQLiteTable } from "drizzle-orm/sqlite-core";
+import type { MigrationMeta } from "drizzle-orm/migrator";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AnyDatabaseHandle, DatabaseHandle, DatabaseService } from "./db";
 import { isDatabaseHandle } from "./db";
@@ -67,12 +71,46 @@ const runnable = (statement: string) => {
   return `do $${tag}_do$ begin execute $${tag}$${statement}$${tag}$; end $${tag}_do$`;
 };
 
+const BREAKPOINT = "--> statement-breakpoint";
+
+/**
+ * The migrations of a folder. In drizzle-kit 1.0's layout, which `brick db
+ * generate` writes, each migration is a `<YYYYMMDDHHMMSS>_<name>/migration.sql`.
+ * A folder that Brick 0.16 (drizzle-kit 0.31) wrote lists its migrations in
+ * `meta/_journal.json`: each is read under the name `drizzle-kit up` and
+ * `brick db generate` give its folder when they move it, so the record a
+ * database keeps holds across the move.
+ */
+const readMigrations = (
+  migrationsFolder: string,
+  readMigrationFiles: (config: { migrationsFolder: string }) => MigrationMeta[],
+): MigrationMeta[] => {
+  const journal = join(migrationsFolder, "meta", "_journal.json");
+  if (!existsSync(journal)) return readMigrationFiles({ migrationsFolder });
+  const { entries } = JSON.parse(readFileSync(journal, "utf8")) as {
+    entries: { tag: string; when: number }[];
+  };
+  return entries.map(({ tag, when }) => {
+    const query = readFileSync(join(migrationsFolder, `${tag}.sql`), "utf8");
+    const stamp = new Date(when).toISOString().replace(/\D/g, "").slice(0, 14);
+    return {
+      sql: query.split(BREAKPOINT),
+      bps: true,
+      // drizzle reads a folder's time from its name, to the second.
+      folderMillis: when - (when % 1000),
+      hash: createHash("sha256").update(query).digest("hex"),
+      name: `${stamp}_${tag.slice(tag.indexOf("_") + 1)}`,
+    };
+  });
+};
+
 /**
  * Apply the migrations in a folder that have not run yet, in order, and record
  * them in the database's `__drizzle_migrations` table. The folder is the one
- * `drizzle-kit generate` writes for drizzle 1.0: a folder per migration, each
- * holding a `migration.sql`. A folder with a `meta/_journal.json` was written by
- * an older drizzle-kit and is refused: run `drizzle-kit up` on it first.
+ * `brick db generate` and `drizzle-kit generate` write for drizzle 1.0: a folder
+ * per migration, each holding a `migration.sql`. A folder that Brick 0.16 wrote,
+ * with a `meta/_journal.json`, is read as it is; a database that 0.16 migrated
+ * keeps its record, and no migration runs twice.
  *
  * On Postgres a migration may hold several statements with no
  * `--> statement-breakpoint` between them, as a hand-written one often does.
@@ -89,45 +127,46 @@ const runnable = (statement: string) => {
  * @example
  * yield* migrateDatabase(database, "./drizzle/pages");
  */
-export const migrateDatabase = (
-  database: AnyDatabaseHandle,
+export const migrateDatabase = <TDb>(
+  database: DatabaseHandle<TDb, any>,
   migrationsFolder: string,
-) =>
+): Effect.Effect<void, unknown, DatabaseService<TDb>> =>
   Effect.gen(function* () {
-    const db = yield* database.Database;
-    const migrating =
-      database.engine === "postgres"
-        ? yield* Effect.promise(async () => {
-            const [{ readMigrationFiles }, { migrate }] = await Promise.all([
-              import("drizzle-orm/migrator"),
-              import("drizzle-orm/pg-core/effect/session"),
-            ]);
-            return () =>
-              migrate(
-                readMigrationFiles({ migrationsFolder }).map((migration) => ({
-                  ...migration,
-                  // Drizzle runs every pending migration in one transaction: `set
-                  // local` lifts the app's `statementTimeout` for it alone.
-                  sql: [
-                    "set local statement_timeout = 0",
-                    ...migration.sql.map(runnable),
-                  ],
-                })),
-                (db as any).session,
-                { migrationsFolder },
-              );
-          })
-        : yield* Effect.promise(async () => {
-            const { migrate } =
-              await import("drizzle-orm/effect-sqlite-bun/migrator");
-            return () => migrate(db as never, { migrationsFolder });
-          });
-    // `migrate` throws on a folder it cannot read, before it returns an Effect.
-    yield* Effect.flatten(
-      Effect.try({
-        try: migrating,
-        catch: (cause) => cause as Error,
-      }),
+    const db: any = yield* database.Database;
+    const postgres = database.engine === "postgres";
+    const [{ readMigrationFiles }, { migrate }] = yield* Effect.promise(() =>
+      Promise.all([
+        import("drizzle-orm/migrator"),
+        postgres
+          ? import("drizzle-orm/pg-core/effect/session")
+          : import("drizzle-orm/sqlite-core/effect/session"),
+      ]),
+    );
+    const migrations = yield* Effect.try({
+      try: () => readMigrations(migrationsFolder, readMigrationFiles),
+      catch: (cause) => cause as Error,
+    });
+    // Either engine's: they differ only in the session they take.
+    yield* (
+      migrate as (
+        migrations: MigrationMeta[],
+        session: unknown,
+        config: { migrationsFolder: string },
+      ) => Effect.Effect<unknown, unknown>
+    )(
+      postgres
+        ? migrations.map((migration) => ({
+            ...migration,
+            // Drizzle runs every pending migration in one transaction: `set
+            // local` lifts the app's `statementTimeout` for it alone.
+            sql: [
+              "set local statement_timeout = 0",
+              ...migration.sql.map(runnable),
+            ],
+          }))
+        : migrations,
+      db.session,
+      { migrationsFolder },
     ).pipe(
       Effect.catchCause((cause) =>
         /EXECUTE of SELECT \.\.\. INTO is not implemented/.test(
@@ -142,7 +181,7 @@ export const migrateDatabase = (
           : Effect.failCause(cause),
       ),
     );
-  }) as Effect.Effect<void, unknown, DatabaseService<unknown>>;
+  });
 
 const sqliteDialect = new SQLiteDialect();
 

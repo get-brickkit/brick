@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cp, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { SQL } from "bun";
@@ -70,6 +70,56 @@ async function runDb(
     return { code: 1, out: [...lines, String(error)].join("\n") };
   } finally {
     log.mockRestore();
+  }
+}
+
+/** The SQL of a folder's migration at `index`, in the order of their names. */
+const migrationSql = async (folder: string, index: number) =>
+  readFile(
+    join(folder, (await readdir(folder)).sort()[index]!, "migration.sql"),
+    "utf8",
+  );
+
+/** What generate prints when it writes a migration called `name` to `folder`. */
+const wrote = (folder: string, name = "migration") =>
+  new RegExp(
+    `wrote ${folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/\\d{14}_${name}/migration\\.sql`,
+  );
+
+/** Start the fixture app with `migrateDatabase(folder)` in its layer, as an app that migrates at startup does, and stop it. */
+async function start(env: Record<string, string | undefined>, folder: string) {
+  const app = dbApp({ ...env, BRICK_DB_MIGRATIONS: folder });
+  try {
+    await app.start();
+  } finally {
+    await app.stop();
+  }
+}
+
+/**
+ * Apply a 0.16 migrations folder as Brick 0.16 did: run each journal entry's
+ * SQL, and record it in a `__drizzle_migrations` table of `hash` and
+ * `created_at` (the entry's `when`), with no `name` column.
+ */
+async function migrateAs016(
+  exec: (statement: string) => Promise<unknown>,
+  folder: string,
+  table: string,
+) {
+  const journal = JSON.parse(
+    await readFile(join(folder, "meta", "_journal.json"), "utf8"),
+  );
+  await exec(
+    `CREATE TABLE ${table} (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)`,
+  );
+  for (const { tag, when } of journal.entries) {
+    const text = await readFile(join(folder, `${tag}.sql`), "utf8");
+    for (const statement of text.split("--> statement-breakpoint"))
+      await exec(statement);
+    const hash = createHash("sha256").update(text).digest("hex");
+    await exec(
+      `INSERT INTO ${table} (hash, created_at) VALUES ('${hash}', ${when})`,
+    );
   }
 }
 
@@ -173,7 +223,7 @@ describe("brick db on SQLite", () => {
     const notes = join(out, "notes");
     const env = { BRICK_DB_FILE: join(root, "app.db") };
     expect((await runDb("generate", env, { out })).code).toBe(0);
-    const first = await readFile(join(notes, "0000_migration.sql"), "utf8");
+    const first = await migrationSql(notes, 0);
     for (const table of ["notes", "tags", "tag_audit_log", "brick_outbox"])
       expect(first).toContain(`CREATE TABLE \`${table}\``);
     // Through the CLI: migrate's exit code, and generate's --name and output.
@@ -184,21 +234,52 @@ describe("brick db on SQLite", () => {
       ["generate", "--out", out, "--name", "add_title"],
       v2,
     );
-    expect(second.out).toContain("0001_add_title.sql");
-    expect(await readFile(join(notes, "0001_add_title.sql"), "utf8")).toBe(
+    expect(second.out).toMatch(wrote(notes, "add_title"));
+    expect(await migrationSql(notes, 1)).toBe(
       "ALTER TABLE `notes` ADD `title` text;",
     );
     expect((await runDb("migrate", v2, { out })).code).toBe(0);
     expect((await runDb("generate", v2, { out })).out).toContain(
       "no schema changes",
     );
-    expect((await readdir(join(notes, "meta"))).sort()).toEqual([
-      "0000_snapshot.json",
-      "0001_snapshot.json",
-      "_journal.json",
+    // drizzle-kit 1.0's layout: a folder per migration, in the order they were made.
+    const folders = (await readdir(notes)).sort();
+    expect(folders).toEqual([
+      expect.stringMatching(/^\d{14}_migration$/),
+      expect.stringMatching(/^\d{14}_add_title$/),
     ]);
+    for (const folder of folders)
+      expect((await readdir(join(notes, folder))).sort()).toEqual([
+        "migration.sql",
+        "snapshot.json",
+      ]);
     const db = new Database(env.BRICK_DB_FILE);
     db.run("INSERT INTO notes (id, body, title) VALUES ('1', 'b', 't')");
+    db.close();
+  });
+
+  it("writes migrations that the app applies when it starts, sharing their record with migrate", async () => {
+    const root = await tempRoot();
+    const out = join(root, "drizzle");
+    const notes = join(out, "notes");
+    const env = { BRICK_DB_FILE: join(root, "app.db") };
+    expect((await runDb("generate", env, { out })).code).toBe(0);
+    expect((await runDb("migrate", env, { out })).code).toBe(0);
+    const v2 = { ...env, BRICK_DB_V2: "1" };
+    expect((await runDb("generate", v2, { out, name: "add_title" })).code).toBe(
+      0,
+    );
+    // The first migration is recorded: running its CREATE TABLE again would fail.
+    await start(v2, notes);
+    await start(v2, notes);
+    const db = new Database(env.BRICK_DB_FILE);
+    db.run("INSERT INTO notes (id, body, title) VALUES ('1', 'b', 't')");
+    expect(
+      db.query("SELECT name FROM __drizzle_migrations ORDER BY id").all(),
+    ).toEqual([
+      { name: expect.stringMatching(/^\d{14}_migration$/) },
+      { name: expect.stringMatching(/^\d{14}_add_title$/) },
+    ]);
     db.close();
   });
 
@@ -206,8 +287,8 @@ describe("brick db on SQLite", () => {
     const root = await tempRoot();
     const out = join(root, "drizzle");
     const env = { BRICK_DB_FILE: join(root, "app.db") };
-    expect((await runDb("generate", env, { out })).out).toContain(
-      join(out, "notes", "0000_migration.sql"),
+    expect((await runDb("generate", env, { out })).out).toMatch(
+      wrote(join(out, "notes")),
     );
     const both = await runDb(
       "generate",
@@ -218,7 +299,7 @@ describe("brick db on SQLite", () => {
       { out },
     );
     expect(both.out).toContain("notes (sqlite): no schema changes");
-    expect(both.out).toContain(join(out, "billing", "0000_migration.sql"));
+    expect(both.out).toMatch(wrote(join(out, "billing")));
   });
 
   it("names the folder from defineDatabase({ name }), else after the first service", async () => {
@@ -227,7 +308,7 @@ describe("brick db on SQLite", () => {
     const file = join(root, "app.db");
     const main = { BRICK_DB_FILE: file, BRICK_DB_NAME: "main" };
     const named = await runDb("generate", main, { out });
-    expect(named.out).toContain(join(out, "main", "0000_migration.sql"));
+    expect(named.out).toMatch(wrote(join(out, "main")));
     expect((await runDb("migrate", main, { out })).out).toContain("applied");
     const unnamed = await runDb(
       "generate",
@@ -236,9 +317,7 @@ describe("brick db on SQLite", () => {
       },
       { out: join(root, "other") },
     );
-    expect(unnamed.out).toContain(
-      join(root, "other", "notes", "0000_migration.sql"),
-    );
+    expect(unnamed.out).toMatch(wrote(join(root, "other", "notes")));
   });
 
   it("checks every database's migrations before it migrates any", async () => {
@@ -321,10 +400,40 @@ describe("brick db on a migrations folder Brick 0.16 wrote", () => {
     expect((await runDb("push", env)).out).toContain("no schema changes");
     const v2 = { ...env, BRICK_DB_V2: "1" };
     expect((await runDb("generate", v2, { out })).code).toBe(0);
-    expect(
-      await readFile(join(out, "notes", "0001_migration.sql"), "utf8"),
-    ).toBe("ALTER TABLE `notes` ADD `title` text;");
+    expect(await migrationSql(join(out, "notes"), 1)).toBe(
+      "ALTER TABLE `notes` ADD `title` text;",
+    );
     expect((await runDb("migrate", v2, { out })).code).toBe(0);
+  });
+
+  it("keeps the record of a database 0.16 migrated, at startup and after generate moves the folder, on SQLite", async () => {
+    const out = await copy("sqlite");
+    const notes = join(out, "notes");
+    const env = { BRICK_DB_FILE: join(out, "..", "app.db") };
+    const db = new Database(env.BRICK_DB_FILE);
+    await migrateAs016(
+      async (statement) => db.run(statement),
+      notes,
+      "__drizzle_migrations",
+    );
+    // The app runs nothing again from the folder as 0.16 left it.
+    await start(env, notes);
+    const v2 = { ...env, BRICK_DB_V2: "1" };
+    expect((await runDb("generate", v2, { out })).out).toContain("moved");
+    // drizzle-kit up's names: the journal's `when` (2026-12-07T16:12:51Z here) and the tag's name.
+    expect((await readdir(notes)).sort()).toEqual([
+      "20261207161251_migration",
+      expect.stringMatching(/^\d{14}_migration$/),
+    ]);
+    expect(await migrationSql(notes, 1)).toBe(
+      "ALTER TABLE `notes` ADD `title` text;",
+    );
+    await start(v2, notes);
+    db.run("INSERT INTO notes (id, body, title) VALUES ('1', 'b', 't')");
+    expect(
+      db.query("SELECT count(*) AS n FROM __drizzle_migrations").get(),
+    ).toEqual({ n: 2 });
+    db.close();
   });
 
   it("generates only the change on Postgres", async () => {
@@ -335,9 +444,9 @@ describe("brick db on a migrations folder Brick 0.16 wrote", () => {
       BRICK_DB_V2: "1",
     };
     expect((await runDb("generate", env, { out })).code).toBe(0);
-    expect(
-      await readFile(join(out, "notes", "0001_migration.sql"), "utf8"),
-    ).toBe('ALTER TABLE "notes" ADD COLUMN "title" text;');
+    expect(await migrationSql(join(out, "notes"), 1)).toBe(
+      'ALTER TABLE "notes" ADD COLUMN "title" text;',
+    );
   });
 });
 
@@ -361,10 +470,7 @@ const url = process.env.TEST_DATABASE_URL;
     const root = await tempRoot();
     const out = join(root, "drizzle");
     expect((await runDb("generate", env, { out })).code).toBe(0);
-    const first = await readFile(
-      join(out, "notes", "0000_migration.sql"),
-      "utf8",
-    );
+    const first = await migrationSql(join(out, "notes"), 0);
     for (const table of ["notes", "tags", "tag_audit_log", "brick_outbox"])
       expect(first).toContain(`CREATE TABLE "${table}"`);
     const migrated = await runDb("migrate", env, { out });
@@ -387,6 +493,45 @@ const url = process.env.TEST_DATABASE_URL;
       ]);
     } finally {
       await db.close();
+    }
+  });
+
+  it("keeps the record of a database 0.16 migrated, and the app applies what generate adds when it starts", async () => {
+    const upgraded = `${name}_up`;
+    await admin.unsafe(`CREATE DATABASE ${upgraded}`);
+    const at = new URL(target.href);
+    at.pathname = `/${upgraded}`;
+    const env = { BRICK_DB_URL: at.href };
+    const out = join(await tempRoot(), "drizzle");
+    const notes = join(out, "notes");
+    await cp(join(import.meta.dir, "fixtures/db-0.16/postgres"), out, {
+      recursive: true,
+    });
+    const db = new SQL(at.href);
+    try {
+      await db.unsafe(`CREATE SCHEMA drizzle`);
+      await migrateAs016(
+        (statement) => db.unsafe(statement),
+        notes,
+        `"drizzle"."__drizzle_migrations"`,
+      );
+      await start(env, notes);
+      const v2 = { ...env, BRICK_DB_V2: "1" };
+      expect((await runDb("generate", v2, { out })).code).toBe(0);
+      await start(v2, notes);
+      await start(v2, notes);
+      await db.unsafe(`INSERT INTO notes VALUES ('1', 'b', 't')`);
+      expect(
+        await db.unsafe(
+          `SELECT name FROM drizzle.__drizzle_migrations ORDER BY id`,
+        ),
+      ).toEqual([
+        { name: "20261207161251_migration" },
+        { name: expect.stringMatching(/^\d{14}_migration$/) },
+      ]);
+    } finally {
+      await db.close();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${upgraded} WITH (FORCE)`);
     }
   });
 });

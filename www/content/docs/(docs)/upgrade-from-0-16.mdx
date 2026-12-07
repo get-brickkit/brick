@@ -184,7 +184,7 @@ The connection options sit beside `sqlite` or `postgres`: `foreignKeys` and `wal
 
 The handle has no `getDb()`, `close()`, `client`, or `schemaName`, and `attachDatabase` is gone. `brick` opens the database when the app starts and closes it when the app stops. Outside an action, read it with `yield* database.Database`.
 
-`syncSchema(database)` and `ensureResourceIndexes` are Effects now. To migrate at startup, put `migrateDatabase` in the app's layer: `Layer.effectDiscard(migrateDatabase(database, "./drizzle"))`. It reads drizzle-kit 1.0's layout, one folder per migration. It refuses a folder with `meta/_journal.json`, which 0.16 wrote. Keep running `brick db migrate` on that folder, or convert it once with `drizzle-kit up`.
+`syncSchema(database)` and `ensureResourceIndexes` are Effects now. To migrate at startup, put `migrateDatabase` in the app's layer: `Layer.effectDiscard(migrateDatabase(database, "./drizzle/accounts"))`, with the database's own folder under `drizzle/`. It reads the folder `brick db generate` writes, and a folder 0.16 wrote, and keeps the record `brick db migrate` keeps, so a migration that ran under 0.16 does not run again. The next `brick db generate` moves a 0.16 folder into drizzle-kit 1.0's layout, one folder per migration. Commit the moved files.
 
 On Postgres, 0.17 uses `@effect/sql-pg` in place of postgres-js. Typed queries map back to your columns, but a raw ``db.execute(sql`...`)`` returns other values:
 

@@ -52,7 +52,7 @@ DATABASE_URL=postgres://localhost:5432/notes brick db generate src/app.ts --name
 ```
 
 ```txt
-notebook (postgres): wrote /path/to/app/drizzle/notebook/0000_create_notes.sql
+notebook (postgres): wrote /path/to/app/drizzle/notebook/20261208093000_create_notes/migration.sql
 ```
 
 Each database gets its own folder, named after `defineDatabase({ name })` or, without a name, after the service. Commit the folder. Run the command again after each schema change.

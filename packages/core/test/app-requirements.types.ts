@@ -9,6 +9,7 @@ import {
   defineService,
   Unauthorized,
   middleware,
+  migrateDatabase,
   runInTransaction,
   type AnyAction,
   type AnyService,
@@ -159,3 +160,10 @@ void app.runPromise(database.Database);
 void app.runPromise(Billing.use((billing) => billing.charge));
 // @ts-expect-error an app without a layer provides no Mailer
 void brick({ services: [orders] }).runFork(Mailer.use((m) => m.send("a")));
+
+// Migrating in the app's layer: the database's own layer provides what `migrateDatabase` needs.
+const migrated = Layer.effectDiscard(
+  migrateDatabase(database, "./drizzle/orders"),
+).pipe(Layer.provide(database.layer));
+assert<Equal<Layer.Services<typeof migrated>, never>>();
+brick({ services: [orders], layer: migrated });

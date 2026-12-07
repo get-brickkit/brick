@@ -12,15 +12,32 @@ const run = (cmd: string[], cwd: string) => {
   return out;
 };
 
-const app = `import { brick, defineDatabase, defineService } from "@brickkit/core";
+// The app applies its migrations when it starts, from the folder `brick db generate` writes.
+const app = `import { brick, defineDatabase, defineService, migrateDatabase } from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Layer } from "effect";
 
 const notes = sqliteTable("notes", {
   id: text("id").primaryKey(),
   slug: text("slug").unique(),
 });
 const database = defineDatabase({ name: "main", sqlite: "app.db", tables: { notes } });
-export default brick({ services: [defineService("notes", { database })] });
+export default brick({
+  services: [defineService("notes", { database })],
+  layer: Layer.effectDiscard(migrateDatabase(database, "drizzle/main")).pipe(
+    Layer.provide(database.layer),
+  ),
+});
+`;
+
+const start = `import { Database } from "bun:sqlite";
+import app from "./app.ts";
+
+await app.start();
+await app.stop();
+const db = new Database("app.db");
+db.run("INSERT INTO notes (id, slug) VALUES ('1', 'a')");
+console.log(db.query("SELECT count(*) AS n FROM __drizzle_migrations").get().n, "migration applied");
 `;
 
 // The workspace resolves packages a user's install does not: the CLI once ran
@@ -55,10 +72,13 @@ it("runs brick db from the packed @brickkit/core and @brickkit/cli", () => {
       }),
     );
     writeFileSync(join(dir, "app.ts"), app);
+    writeFileSync(join(dir, "start.ts"), start);
     run(["bun", "install"], dir);
     const brick = (command: string) =>
       run([join(dir, "node_modules/.bin/brick"), "db", command, "app.ts"], dir);
     expect(brick("generate")).toContain("wrote");
+    expect(run(["bun", "start.ts"], dir)).toContain("1 migration applied");
+    // migrate reads the record the app wrote, so it runs nothing again.
     expect(brick("migrate")).toContain("applied");
     expect(brick("push")).toContain("no schema changes");
   } finally {
