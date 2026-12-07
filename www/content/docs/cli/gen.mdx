@@ -1,109 +1,147 @@
 ---
-title: "gen"
-description: Generate OpenAPI 3.1 specifications and typed client contracts from application code.
+title: gen
+description: How brick gen writes the OpenAPI document, the typed client contract, and the services manifest from the loaded app.
+snippets: checked
 ---
 
-The `brick gen` command extracts OpenAPI 3.1 specifications and typed browser client contracts directly from application code.
+`brick gen` writes files that other tools read, from the app itself rather than from a second description of it. It has three generators: `openapi`, `client`, and `manifest`.
 
-## Generating OpenAPI 3.1 (`brick gen openapi`)
-
-Extract the complete OpenAPI 3.1 specification from your application entry:
-
-```bash
-# Print specification JSON to stdout:
-brick gen openapi src/server.ts
-
-# Write specification JSON to a file:
-brick gen openapi src/server.ts --output openapi.json
+```sh
+brick gen openapi src/app.ts --output openapi.json
+brick gen client src/app.ts --output web/src/contract.ts
+brick gen manifest
 ```
-
-Output:
 
 ```text
-✅ OpenAPI 3.1 specification written to openapi.json
+✅ OpenAPI 3.1 specification written to /work/uptime/openapi.json
+Client contract written to /work/uptime/web/src/contract.ts
+Services manifest written to /work/uptime/_brick/services.gen.ts
 ```
 
-### How It Works
+## Generators load the app
 
-`brick gen openapi` loads your application entry file (which must default-export a `BrickApp` instance), inspects all registered services, mounts, and CRUD access policies, and and serves the document the app builds for `/openapi.json`.
+`openapi` and `client` import the entry and read the app it exports. The routes, schemas, and prefix in the output are the ones the server serves, because they come from the same objects. The entry must load without side effects: build the app with `brick()` there, and do not call `listen()` or open connections at import time.
 
-## Generating Typed Client Contracts (`brick gen client`)
+With a config file, `openapi` and `client` first rewrite the services manifest, so the app they load registers every definition file.
 
-Generate a standalone TypeScript client contract file for browser frontends without running Vite or launching an HTTP server:
+## openapi writes the OpenAPI 3.1 document
 
-```bash
-# Generate default contract in _brick/contract.ts:
-brick gen client src/server.ts
+`brick gen openapi` prints the document to stdout, or writes it to `--output` or `openapi.output`. It is the same JSON that the app serves when docs are on.
 
-# Write contract to a custom destination:
-brick gen client src/server.ts --output src/client/contract.ts
+```sh
+brick gen openapi src/app.ts | head -12
 ```
 
-Output (the CLI prints the absolute resolved path):
-
-```text
-Client contract written to /Users/project/src/client/contract.ts
+```json
+{
+	"openapi": "3.1.0",
+	"info": {
+		"title": "Brick API",
+		"version": "1.0.0",
+		"description": "OpenAPI specification of the Brick services."
+	},
+	"paths": {
+		"/api/uptime/monitor/{id}": {
+			"get": {
+				"operationId": "uptime_monitor.get_get",
+				"summary": "uptime.monitor.get",
 ```
 
-The types come from the JSON Schema of each Effect Schema, the form the data takes on the wire: a `Schema.Date` is a `string`, and a class is its encoded fields. A socket's output is also written out as plain JSON for the browser to check what the server sends. A schema that refers to itself (`Schema.suspend`) is written with an `$id` and `This` nodes, as TypeBox's `Recursive` is, and the browser checks it to any depth. The checks JSON Schema holds are kept (`minLength`, `maxLength`, `pattern`, number ranges, `multipleOf`, `minItems`, `maxItems`, `uniqueItems`, `minProperties`, `maxProperties`), so `Schema.isMinLength`, `isBetween`, `isUUID` and the like are checked in the browser too. A custom `Schema.makeFilter` and a transformation have no JSON Schema form, so only the server enforces them. A `format` is left out, because the browser registers none and TypeBox fails every string whose format it does not know; Effect's own string formats (`uuid`, `byte`) come with a `pattern`, which is kept. The contract works with `@brickkit/core/client` as a core app's does. For an `@brickkit/effect` app it also types `useService(service)` on the server, by declaring the services in `@brickkit/effect`'s `BrickServices`. The CLI writes that declaration only when the output file can import `@brickkit/effect` (a `node_modules/@brickkit/effect` in its folder or above), so a file in a client-only package, such as a shared SDK, has the same footer as a core app's and compiles without the package. A socket payload that keeps the extra keys it receives with `Schema.StructWithRest(..., [Schema.Record(Schema.String, Schema.Unknown)])` is typed by its declared keys only, as core types its objects, while the browser still accepts the extra keys.
+See [OpenAPI](/docs/openapi) for titles, tags, and what each action contributes.
 
-### Generated Contract Structure
+## client writes the typed contract
 
-The generated contract file contains TypeScript types and route metadata used by `createBrickClient` and [the TanStack Query client](/docs/client/tanstack-query):
+`brick gen client` writes the contract that `createBrickClient` from `@brickkit/core/client` takes. The file holds types and route metadata only. It imports nothing at run time, so a browser bundle can import it. The default path is `<generated>/contract.ts`, which is `_brick/contract.ts`. Here is a shortened contract:
 
-```ts title="src/client/contract.ts"
+```ts title="_brick/contract.ts" nocheck
 // Generated by Brick. Do not edit.
 import type { BrickClientAction } from "@brickkit/core/client";
 
 export type AppContract = {
-  pages: {
-    page: {
-      list: BrickClientAction<PageQueryInput, PageListOutput>;
-      get: BrickClientAction<{ id: string }, PageOutput>;
-      create: BrickClientAction<PageCreateInput, PageOutput>;
+  uptime: {
+    monitor: {
+      get: BrickClientAction<{ id: string }, BrickSchema_581069c8b9c0, {}>;
+      create: BrickClientAction<
+        { name: string; url: string },
+        BrickSchema_581069c8b9c0,
+        {}
+      >;
+      // ...
     };
+    check: BrickClientAction<
+      { id: string },
+      { ok: boolean; status: number | null },
+      {}
+    >;
   };
 };
 
 export const contract: AppContract = JSON.parse("...");
 ```
 
-Frontend applications import this contract to provide autocompletion and compile-time validation:
+When the new content equals the old, the file is left untouched, so a frontend's watcher does not rebuild. [Generate the contract](/docs/client/generate-the-contract) explains the contract's shape and when to regenerate it. `brick dev --client` and the [Vite plugin](/docs/cli/vite) regenerate it for you.
 
-```ts title="src/frontend/api.ts"
-import { createBrickClient } from "@brickkit/core/client";
-import { contract } from "../client/contract";
+## manifest writes services.gen.ts
 
-export const api = createBrickClient({
-  baseUrl: "http://localhost:4000",
-  contract,
-});
+`brick gen manifest` writes `<generated>/services.gen.ts`. The file imports every definition file under `services`, such as `*.action.ts` and `*.resource.ts`, so each one registers itself on its service. Your entry imports the manifest. Service files come first, then resources, then the rest, each group sorted by path.
+
+```ts title="_brick/services.gen.ts" nocheck
+// Generated by Brick. Do not edit.
+// Imports every definition file under the services folder, so each one
+// registers itself on its service. The app entry imports this file.
+import "../src/services/orders/orders.service";
+import "../src/services/orders/resources/order/order.resource";
+import "../src/services/orders/actions/get-summary.action";
+
+export {};
 ```
 
-## Options Summary
+`brick dev`, `brick build`, `brick lint`, `brick info`, and `brick db` rewrite it too, so you run `manifest` by hand only after you add a file outside those commands. See [Project structure](/docs/project-structure) for the file names.
 
-| Subcommand | Flag              | Description                                                         |
-| :--------- | :---------------- | :------------------------------------------------------------------ |
-| `openapi`  | `<entry>`         | _(Required)_ Application entry file default-exporting a `BrickApp`. |
-| `openapi`  | `--output <file>` | Writes JSON to specified file path instead of stdout.               |
-| `client`   | `<entry>`         | _(Required)_ Application entry file default-exporting a `BrickApp`. |
-| `client`   | `--output <file>` | Destination file path (defaults to `_brick/contract.ts`).           |
-| all        | `--config <path>` | The `brick.config.ts` to read (default: the nearest one).           |
+## Bare brick gen writes everything the config names
 
-With a [`brick.config.ts`](/docs/cli/config), `<entry>` is optional and comes from `entry`; `--output` defaults to `openapi.output` and `client.output` (else `<generated>/contract.ts`). A flag still wins. A bare `brick gen` writes the services manifest, then the contract and the OpenAPI document when the config names their outputs.
+With a config file, `brick gen` and no generator writes the manifest, then the client contract when `client.output` is set, then the OpenAPI document when `openapi.output` is set. Put it first in your `build` and `typecheck` scripts, so the contract exists before the compiler runs:
 
-## Generating the services manifest (`brick gen manifest`)
-
-```bash
-brick gen manifest
+```json title="package.json"
+{
+  "scripts": {
+    "typecheck": "brick gen && tsc --noEmit"
+  }
+}
 ```
 
-Writes `<generated>/services.gen.ts` (default `_brick/services.gen.ts`), which imports every definition file under the `services` folder so each one registers itself. `brick dev`, `brick build`, `brick gen client`, `brick gen openapi` and `brick lint` refresh it before they load the app when the project has a config file. See [the services manifest](/docs/project-structure#the-services-manifest).
+Without a config file, a bare `brick gen` prints `Unknown generator: (none). Available: openapi, client, manifest` and exits with `1`.
 
-## Run generation during development and builds
+## Flags
 
-For Vite 8, use the [automatic contract plugin](/docs/client#generate-the-contract-automatically). It runs before frontend startup and production compilation and regenerates after API edits.
+`brick gen openapi`:
 
-For other frontend tools, use [`brick dev --client --frontend`](/docs/cli/dev#generate-contracts-before-frontend-startup). Put `brick gen client` first in production build and typecheck scripts so a clean checkout has the contract before frontend compilation.
+| Flag              | Default                       | Description                              |
+| :---------------- | :---------------------------- | :--------------------------------------- |
+| `[entry]`         | `entry` from the config       | The module that default-exports the app. |
+| `--output <file>` | `openapi.output`, else stdout | Writes the document to this file.        |
+| `--config <path>` | nearest `brick.config.ts`     | The config file to read.                 |
 
-All integrations share the same generator and atomic writer. Unchanged content preserves the destination file and its timestamp. Generation errors preserve the previous contract. The entry must default-export a `BrickApp` without calling `.listen()`; keep startup side effects in a separate bootstrap.
+`brick gen client`:
+
+| Flag              | Default                                         | Description                              |
+| :---------------- | :---------------------------------------------- | :--------------------------------------- |
+| `[entry]`         | `entry` from the config                         | The module that default-exports the app. |
+| `--output <file>` | `client.output`, else `<generated>/contract.ts` | Writes the contract to this file.        |
+| `--config <path>` | nearest `brick.config.ts`                       | The config file to read.                 |
+
+`brick gen manifest` takes only `--config`.
+
+## Config keys
+
+`brick gen` reads `entry`, `services`, `generated`, `client.output`, and `openapi.output`.
+
+## Exit codes
+
+`brick gen` exits with `0` when it wrote its files. It exits with `1` when the entry is missing or exports no app, a schema cannot become a client type, or a bare `brick gen` runs without a config file.
+
+## Next
+
+- [Generate the contract](/docs/client/generate-the-contract) covers the contract in the frontend.
+- [OpenAPI](/docs/openapi) explains the document.
+- [Project structure](/docs/project-structure) explains the services manifest.

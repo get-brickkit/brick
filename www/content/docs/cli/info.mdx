@@ -1,61 +1,54 @@
 ---
-title: "info"
-description: Export and inspect the runtime architecture JSON schema of your application.
+title: info
+description: How brick info prints the app's services, routes, schemas, databases, events, and schedules as JSON.
+snippets: checked
 ---
 
-The `brick info` command exports the complete runtime service graph, mounted endpoints, access policies, and database configurations as JSON.
+`brick info` loads the app and prints its architecture as JSON: each service with its actions, routes, schemas, and database, and the app's listeners and schedules. `brick services` is the same command.
 
-## Minimal Example
-
-Run `brick info` against an application entry file:
-
-```bash
-brick info src/server.ts
+```sh
+brick info src/app.ts > architecture.json
 ```
-
-Alias:
-
-```bash
-brick services src/server.ts
-```
-
-The CLI loads the application and prints the `ArchitectureSchema` JSON to stdout:
 
 ```json
 {
   "version": "1.0.0",
+  "events": {
+    "listeners": [],
+    "dispatch": true,
+    "recorders": [],
+    "schedules": [
+      {
+        "name": "check-all",
+        "kind": "handler",
+        "every": 60000,
+        "enabled": true
+      }
+    ]
+  },
   "services": [
     {
-      "name": "pages",
+      "name": "uptime",
+      "options": {},
       "hasDatabase": true,
       "databaseConfig": {
         "engine": "sqlite",
-        "tables": ["pages"]
+        "tables": ["monitors", "checks", "schedules"]
       },
-      "resources": [{ "name": "page" }],
-      "tools": [],
+      "sockets": [],
       "actions": [
         {
-          "name": "page.list",
+          "name": "monitor.list",
+          "serviceName": "uptime",
           "method": "POST",
-          "path": "/api/pages/page/query",
-          "serviceName": "pages",
+          "path": "/api/uptime/monitor/query",
+          "inputSchema": { "type": "object", "properties": { "...": {} } },
+          "outputSchema": { "...": {} },
+          "resource": "monitor",
           "plugin": "@brickkit/core/crud",
-          "resource": "page",
+          "accessPolicy": "public",
           "hasAuthorize": false,
-          "hasScope": false,
-          "accessPolicy": "public"
-        },
-        {
-          "name": "page.create",
-          "method": "POST",
-          "path": "/api/pages/page",
-          "serviceName": "pages",
-          "plugin": "@brickkit/core/crud",
-          "resource": "page",
-          "hasAuthorize": true,
-          "hasScope": false,
-          "accessPolicy": "authorized"
+          "hasScope": false
         }
       ]
     }
@@ -63,18 +56,37 @@ The CLI loads the application and prints the `ArchitectureSchema` JSON to stdout
 }
 ```
 
-## Runtime Architecture Endpoint
+## The JSON is the running app's own description
 
-In addition to the CLI command, every running Brick server exposes the exact same architecture snapshot over HTTP at:
+The command reads `app.architecture()`, which is also what a running app serves at `GET /_brick/services` and what the dashboard's Overview tab draws. So the output matches the server: the same routes, the same JSON Schemas for input and output, and the same access policy for each action.
 
-```bash
-curl http://localhost:4000/_brick/services
-```
+Use it when you want the app's shape without starting it:
 
-This endpoint is read-only and provides an up-to-date representation of all mounted services and security policies. The database handle itself is excluded from the export (`options.database` is omitted), but the remaining service `options` are included; do not treat the output as free of configuration values.
+- Diff `architecture.json` in a pull request to see which routes and schemas a change adds or removes.
+- Hand it to a coding agent or a script that checks naming or access rules.
+- Feed it to your own docs or diagram tooling.
 
-## Use Cases for Introspection
+## Review it before you share it
 
-- **Security Auditing**: Verify in CI that no internal or administrative actions are accidentally exposed with `accessPolicy: "public"`.
-- **Microservice Graph Visualization**: Ingest the architecture JSON to render dynamic service dependency graphs and infrastructure maps.
-- **Contract Verification**: Ensure that paths and methods match expected API gateway routing rules.
+Each service's `options` holds the options you passed to `defineService`. Read the output before you publish it, in case an option holds something private.
+
+## Flags
+
+| Flag              | Default                   | Description                              |
+| :---------------- | :------------------------ | :--------------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that default-exports the app. |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.                 |
+
+## Config keys
+
+`brick info` reads `entry`, and `services` and `generated` to rewrite the services manifest before it loads the app.
+
+## Exit codes
+
+`brick info` exits with `0` when it printed the JSON, and with `1` when the entry is missing or does not load.
+
+## Next
+
+- [The app](/docs/the-app) explains what `brick()` builds.
+- [`brick gen`](/docs/cli/gen) writes the OpenAPI document and the client contract from the same app.
+- [The dashboard](/docs/dashboard) draws the architecture as a graph.

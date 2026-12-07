@@ -1,5 +1,68 @@
 ---
-title: "Vite plugin"
-description: "Generate the contract and serve the dashboard from Vite."
-draft: true
+title: Vite plugin
+description: How the brickClient Vite plugin writes the client contract, reloads the app, and serves the dashboard inside a Vite dev server and build.
+snippets: checked
 ---
+
+`brickClient` from `@brickkit/cli/vite` does the job of `brick dev --client` inside Vite. It writes the typed client contract before your frontend compiles, rewrites it when the backend changes, and serves the local dashboard while `vite dev` runs. Use it when Vite already runs your frontend, alone or inside a framework such as TanStack Start.
+
+```ts title="vite.config.ts"
+import { brickClient } from "@brickkit/cli/vite";
+
+export default {
+  plugins: [
+    brickClient({ entry: "./src/app.ts" }),
+    // your framework's plugins come after it
+  ],
+};
+```
+
+The plugin needs Vite 8. Put it before your framework's plugins, so the contract exists before they compile.
+
+## The contract follows the backend
+
+The plugin loads the entry through Vite's server module graph, with the same aliases and transforms as the rest of your project. It writes `_brick/contract.ts` when the dev server starts and again when the entry or any file it imports changes. A contract with the same content is not rewritten, so an edit to a handler's body does not rebuild the frontend.
+
+`vite build` writes the contract before it compiles the client, so a production build never uses a stale one. The entry must load without side effects at both times: build the app with `brick()` and do not call `listen()` there.
+
+Import the contract in browser code with `createBrickClient` from `@brickkit/core/client`. See [Generate the contract](/docs/client/generate-the-contract).
+
+## Server code imports the app from virtual:brick-app
+
+A framework that serves requests from Vite, such as TanStack Start, can serve the Brick app in the same process. Import it from `virtual:brick-app` in server code and pass each request to `app.fetch`. Vite reloads the app when a backend file changes:
+
+```ts title="src/routes/api.ts"
+/// <reference types="@brickkit/cli/vite/client" />
+// ---cut---
+import app from "virtual:brick-app";
+
+export const handler = (request: Request) => app.fetch(request);
+```
+
+Add `/// <reference types="@brickkit/cli/vite/client" />` to your Vite type declarations so TypeScript knows the module. A browser import of `virtual:brick-app` fails the build with `Brick: virtual:brick-app is server-only; never import the backend app in the browser.` [React and TanStack Start](/docs/client/react-and-tanstack-start) shows the full setup.
+
+## The dashboard runs in the Vite process
+
+While `vite dev` runs, the plugin serves the local dashboard at `http://127.0.0.1:9400`, as `brick dev` does. The app must pass `telemetry: true` to `brick()` to record requests. When your framework runs the app in a worker, as TanStack Start with Nitro does, the plugin adds a reporter that sends the worker's spans to the dashboard over loopback HTTP. The request history stays in the Vite process, so it survives worker restarts.
+
+Two things differ from `brick dev`. If the dashboard port is taken, Vite starts without the dashboard and logs a warning. The dashboard cannot restart the app, so it hides its **Restart** button.
+
+## Options
+
+| Option                  | Default              | Description                                                                                    |
+| :---------------------- | :------------------- | :--------------------------------------------------------------------------------------------- |
+| `entry`                 | required             | The module that default-exports the app, relative to the Vite root.                            |
+| `output`                | `_brick/contract.ts` | Where the contract goes, relative to the Vite root.                                            |
+| `dashboard`             | on                   | `false` turns the dashboard off. An object sets the fields below.                              |
+| `dashboard.port`        | `9400`               | The dashboard port.                                                                            |
+| `dashboard.historyDays` | `90`                 | Days of finished requests kept in `.brick/`. `0` keeps only the live requests.                 |
+| `dashboard.extension`   | none                 | A [dashboard extension](/docs/dashboard/build-an-extension) module, relative to the Vite root. |
+| `dashboard.theme`       | the built-in theme   | Colors, radius, and fonts, as `dashboard.theme` in `brick.config.ts`.                          |
+
+The plugin does not read `brick.config.ts`. Pass the paths it needs as options.
+
+## Next
+
+- [React and TanStack Start](/docs/client/react-and-tanstack-start) mounts the app in a Vite framework.
+- [Mount Brick in TanStack Start](/docs/guides/mount-brick-in-tanstack-start) is the step-by-step recipe.
+- [`brick dev`](/docs/cli/dev) does the same job for a frontend outside Vite.
