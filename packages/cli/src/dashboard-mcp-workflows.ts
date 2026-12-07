@@ -293,7 +293,7 @@ export function workflowTools(sources: McpSources): BuiltInTool[] {
     {
       definition: {
         name: "list_runs",
-        description: `Workflow runs of an @brickkit/effect app, newest first, as the Workflows view lists them: run id, workflow, status, when it started and finished, how long it took, and its error. Filter by status (running, completed or failed), workflow name and time window. Start with status "failed", then open one with get_run. It reads up to ${MAX_RUN_PAGES * RUNS_PER_PAGE} runs to fill the limit.`,
+        description: `Workflow runs of an @brickkit/core app, newest first, as the Workflows view lists them: run id, workflow, status, when it started and finished, how long it took, and its error. Filter by status (running, completed or failed), workflow name and time window. Start with status "failed", then open one with get_run. It reads up to ${MAX_RUN_PAGES * RUNS_PER_PAGE} runs to fill the limit.`,
         inputSchema: {
           type: "object",
           properties: {

@@ -142,7 +142,7 @@ export function raw(port: number, host: string, extra = ""): Promise<string> {
 }
 
 /**
- * What the CLI takes for an app of `@brickkit/effect`, with the workflow runs
+ * What the CLI takes for an app of `@brickkit/core`, with the workflow runs
  * its engine would show. The CLI holds no copy of that package, so it knows
  * the app by what it offers.
  */

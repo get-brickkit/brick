@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { BrickApp } from "@brickkit/effect";
+import type { BrickApp } from "@brickkit/core";
 import { requireBrickApp } from "./app-guard";
 import { ConfigError } from "./config";
 
@@ -19,8 +19,9 @@ export async function importEntry(entry: string): Promise<unknown> {
 
 /**
  * Import an app entry to inspect it: to build it, or to read its routes. The app
- * is not run, so what creating it opened is released here: a workflow world
- * holds Redis connections that would keep the command from exiting.
+ * is not run, so what creating it opened is released here: a workflow
+ * engine or event dispatcher holds connections that would keep the command
+ * from exiting.
  */
 export async function loadBrickApp(entry: string): Promise<BrickApp> {
   const app = requireBrickApp(await importEntry(entry));

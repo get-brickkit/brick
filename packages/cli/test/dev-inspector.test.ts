@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { brick } from "@brickkit/effect";
+import { brick } from "@brickkit/core";
 import {
   INSPECTOR_READ_ONLY_HEADER,
   INSPECTOR_TOKEN_HEADER,

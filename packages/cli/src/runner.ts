@@ -96,8 +96,7 @@ export function startProdServer(options: Parameters<typeof prodServer>[0]) {
  * What `brick worker` runs: load the app, deliver its events and run its
  * schedules from this process, without serving HTTP. Run it beside API processes that only record
  * events (`events: { dispatch: false }`), or alone for an app with no routes.
- * Workflow listeners run here too: the world starts and the steps of every run
- * in it execute in this process.
+ * Workflow listeners run here too: their runs execute in this process.
  *
  * Fails when the entry is missing, has no `events`, or only records events.
  */

@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 
 class Missing extends Schema.TaggedError<Missing>()(
   "Missing",

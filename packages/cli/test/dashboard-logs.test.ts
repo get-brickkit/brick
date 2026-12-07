@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { trace } from "@opentelemetry/api";
 import { Effect, Schema } from "effect";
-import { brick, defineService, resetGlobalRegistry } from "@brickkit/effect";
+import { brick, defineService, resetGlobalRegistry } from "@brickkit/core";
 import {
   collectLogs,
   countLevels,

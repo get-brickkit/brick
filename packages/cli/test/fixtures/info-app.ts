@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect";
-import { brick, defineDatabase, defineService } from "@brickkit/effect";
+import { brick, defineDatabase, defineService } from "@brickkit/core";
 import {
   sqliteTable,
   text,
-} from "../../../effect/node_modules/drizzle-orm/sqlite-core";
+} from "../../../core/node_modules/drizzle-orm/sqlite-core";
 
 // An app for `brick info` and `brick gen openapi`: a service with a database,
 // a route with a path parameter, a PATCH and a raw endpoint, under a title and

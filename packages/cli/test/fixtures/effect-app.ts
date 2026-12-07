@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 
 class Rude extends Schema.TaggedError<Rude>()(
   "Rude",
@@ -7,7 +7,7 @@ class Rude extends Schema.TaggedError<Rude>()(
   { httpApiStatus: 422 },
 ) {}
 
-// An `@brickkit/effect` app for the CLI's commands: an action that logs, one
+// An `@brickkit/core` app for the CLI's commands: an action that logs, one
 // that fails, a socket, and a tool the dashboard's MCP offers. `EFFECT_DASHBOARD`
 // is `<port>:<token>`, and asks for the monitoring dashboard `brick start` serves.
 const hello = defineService("hello");

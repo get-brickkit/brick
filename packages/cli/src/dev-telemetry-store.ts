@@ -1,5 +1,5 @@
 import type { Attributes } from "@opentelemetry/api";
-import type { ApiDocument } from "@brickkit/effect";
+import type { ApiDocument } from "@brickkit/core";
 import {
   ATTR,
   LIVE_LIMITS,

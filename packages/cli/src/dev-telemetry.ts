@@ -24,16 +24,16 @@ import type {
 } from "./dashboard-protocol";
 import { sendToSupervisor } from "./dev-protocol";
 
-/** Read by @brickkit/effect's logger; see `createLogger` there. */
+/** Read by @brickkit/core's logger; see `createLogger` there. */
 const LOG_CAPTURE = Symbol.for(GLOBAL_SYMBOL.logsCapture);
 /** The app's function that records a line on the running span; see `recordActive` there. */
 const LOG_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
 const CONSOLE_CAPTURED = Symbol.for("brickkit.console.captured");
 /**
- * The functions that hear @brickkit/effect's spans, by the name that package
+ * The functions that hear @brickkit/core's spans, by the name that package
  * reads. Filled here before the app loads, so no copy of it has to exist yet.
  */
-const EFFECT_SPAN_LISTENERS = Symbol.for("brickkit.effect.telemetry.listeners");
+const EFFECT_SPAN_LISTENERS = Symbol.for("brickkit.core.telemetry.listeners");
 
 const CONSOLE_LEVELS = {
   log: "info",
@@ -68,7 +68,7 @@ export function installTracing(
   );
   propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   // From here the dashboard shows what actions and tools log, as span events,
-  // so @brickkit/effect stops printing it. The key is shared by name because the
+  // so @brickkit/core stops printing it. The key is shared by name because the
   // app and the dev server may each hold their own copy of it.
   if (registered) {
     (globalThis as Record<symbol, unknown>)[LOG_CAPTURE] = true;
@@ -108,10 +108,10 @@ export const tracing = (onRecords: (records: TelemetryRecord[]) => void) =>
     (registered) => (registered ? Effect.sync(uninstallTracing) : Effect.void),
   );
 
-/** The listener the last `installTracing` gave @brickkit/effect, replaced by the next. */
+/** The listener the last `installTracing` gave @brickkit/core, replaced by the next. */
 let effectListener: ((records: TelemetryRecord[]) => void) | undefined;
 
-/** Send the spans of an @brickkit/effect app to `batcher`: the OpenTelemetry provider never sees them. */
+/** Send the spans of an @brickkit/core app to `batcher`: the OpenTelemetry provider never sees them. */
 function listenToEffectSpans(batcher: RecordBatcher): void {
   const globals = globalThis as Record<symbol, unknown>;
   const listeners = (globals[EFFECT_SPAN_LISTENERS] ??= new Set()) as Set<

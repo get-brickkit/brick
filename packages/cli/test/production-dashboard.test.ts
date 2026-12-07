@@ -11,7 +11,7 @@ import {
   scheduleTable,
   syncSchema,
   brick,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { startInspector } from "../src/dev-inspector";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";

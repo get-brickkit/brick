@@ -1,12 +1,12 @@
 import { afterEach, expect, it } from "bun:test";
 import { Effect, Layer } from "effect";
-import { brick, crud, defineDatabase, defineService } from "@brickkit/effect";
-import { sql } from "../../effect/node_modules/drizzle-orm";
+import { brick, crud, defineDatabase, defineService } from "@brickkit/core";
+import { sql } from "../../core/node_modules/drizzle-orm";
 import {
   integer,
   sqliteTable,
   text,
-} from "../../effect/node_modules/drizzle-orm/sqlite-core";
+} from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
 
 const table = sqliteTable("contract_pages", {

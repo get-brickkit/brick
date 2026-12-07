@@ -43,7 +43,7 @@ it("a built server serves the monitoring dashboard its app asks for, as brick st
   try {
     // The built server imports the dashboard from @brickkit/cli at run time.
     await mkdir(join(dir, "node_modules/@brickkit"), { recursive: true });
-    for (const name of ["effect", "cli"])
+    for (const name of ["core", "cli"])
       await symlink(
         join(root, "packages", name),
         join(dir, "node_modules/@brickkit", name),
@@ -52,7 +52,7 @@ it("a built server serves the monitoring dashboard its app asks for, as brick st
     const appPort = freePort();
     await Bun.write(
       join(dir, "app.ts"),
-      `import { brick } from "@brickkit/effect";
+      `import { brick } from "@brickkit/core";
 export default brick({ services: [], dashboard: { port: ${dashboardPort}, auth: { token: "0123456789abcdef-secret" } } });
 `,
     );
@@ -101,19 +101,19 @@ it("a built server in the worker role starts its work and serves no HTTP, instea
   let server: ReturnType<typeof Bun.spawn> | undefined;
   try {
     await mkdir(join(dir, "node_modules/@brickkit"), { recursive: true });
-    for (const name of ["effect", "cli"])
+    for (const name of ["core", "cli"])
       await symlink(
         join(root, "packages", name),
         join(dir, "node_modules/@brickkit", name),
       );
     await symlink(
-      join(root, "packages/effect/node_modules/effect"),
+      join(root, "packages/core/node_modules/effect"),
       join(dir, "node_modules/effect"),
     );
     await Bun.write(
       join(dir, "app.ts"),
       `import { Effect } from "effect";
-import { background, brick } from "@brickkit/effect";
+import { background, brick } from "@brickkit/core";
 export default brick({
   services: [],
   layer: background("tick", Effect.sync(() => console.log("worker tick")), { every: "50 millis" }),

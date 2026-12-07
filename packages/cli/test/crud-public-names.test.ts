@@ -7,11 +7,11 @@ import {
   defineService,
   generateOpenApiSpec,
   resetGlobalRegistry,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import {
   sqliteTable,
   text,
-} from "../../effect/node_modules/drizzle-orm/sqlite-core";
+} from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
 
 beforeEach(resetGlobalRegistry);

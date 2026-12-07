@@ -9,16 +9,16 @@ import {
   defineDatabase,
   defineService,
   resetGlobalRegistry,
-} from "@brickkit/effect";
-import { getTableName } from "../../effect/node_modules/drizzle-orm";
+} from "@brickkit/core";
+import { getTableName } from "../../core/node_modules/drizzle-orm";
 import {
   pgSchema,
   text as pgText,
-} from "../../effect/node_modules/drizzle-orm/pg-core";
+} from "../../core/node_modules/drizzle-orm/pg-core";
 import {
   sqliteTable,
   text,
-} from "../../effect/node_modules/drizzle-orm/sqlite-core";
+} from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { appDatabases } from "../src/db";
 import app from "./fixtures/db-app";
 import { runCli, runsIf, tempProject } from "./helpers";

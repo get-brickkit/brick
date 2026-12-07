@@ -29,7 +29,7 @@ async function writeApp(root: string, extraOptions = "", folder = "") {
   await Bun.write(
     join(root, folder, "actions.ts"),
     `import { Effect, Schema } from "effect";
-import { defineService } from "@brickkit/effect";
+import { defineService } from "@brickkit/core";
 const service = defineService("dash");
 service.action({
   name: "echo",
@@ -42,7 +42,7 @@ export default service;
   );
   await Bun.write(
     join(root, folder, "app.ts"),
-    `import { brick } from "@brickkit/effect";
+    `import { brick } from "@brickkit/core";
 import service from "./actions";
 export default brick({ services: [service], requestLogging: false, telemetry: true${extraOptions} });
 `,
@@ -120,14 +120,14 @@ it("serves the dashboard for the app's requests during vite dev", async () => {
   await expect(fetch(`http://127.0.0.1:${port}/api/state`)).rejects.toThrow();
 }, 30000);
 
-it("serves the dashboard for an @brickkit/effect app's requests, logs and services during vite dev", async () => {
+it("serves the dashboard for an @brickkit/core app's requests, logs and services during vite dev", async () => {
   // The first test left its tracer registered; this one needs to register its own.
   resetTracing();
   const root = await tempProject("vite-dashboard-effect");
   await Bun.write(
     join(root, "app.ts"),
     `import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 const service = defineService("dash");
 service.action({
   name: "echo",

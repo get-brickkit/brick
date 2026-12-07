@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
-import * as effect from "@brickkit/effect";
-import { WRAP_RESULT as effectWrap } from "../../effect/src/mcp";
+import * as effect from "@brickkit/core";
+import { WRAP_RESULT as effectWrap } from "../../core/src/mcp";
 import { jsonToSocketSchema } from "../src/effect-schema";
 import {
   createMcpHandler,
@@ -13,7 +13,7 @@ import * as protocol from "../src/protocol";
 
 // The CLI keeps its own copy of what it shares with an app by name, so it
 // never loads an app package (src/protocol.ts). Each copy must stay the same
-// as @brickkit/effect's.
+// as @brickkit/core's.
 describe("what the CLI shares with the app", () => {
   it("names the same keys, header and route", () => {
     // Effect adds the keys of its spans, which the CLI names where it reads them.

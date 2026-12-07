@@ -1,12 +1,12 @@
 /*
  * What the Schedules view works with: the schedule list as a Schema (the
- * server's `ScheduleState` of @brickkit/effect, decoded where it arrives) and the
+ * server's `ScheduleState` of @brickkit/core, decoded where it arrives) and the
  * pure text the view shows. Fetching is `queries/Schedules.ts`; running one is
  * the view's own Command.
  */
 import { Query } from "@effect/ui";
 import { Schema } from "effect";
-import type { ScheduleState as AppScheduleState } from "@brickkit/effect";
+import type { ScheduleState as AppScheduleState } from "@brickkit/core";
 
 export const ScheduleRunRecord = Schema.Struct({
   slot: Schema.String,

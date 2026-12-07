@@ -1,6 +1,6 @@
 import { Cause, Effect } from "effect";
 import { architectureOf } from "./app-guard";
-import type { BrickApp } from "@brickkit/effect";
+import type { BrickApp } from "@brickkit/core";
 import { inspector } from "./dev-inspector";
 import { stopAllEvents } from "./protocol";
 import { devApplication } from "./dev-application";

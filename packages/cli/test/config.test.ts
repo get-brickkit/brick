@@ -25,7 +25,7 @@ const run = (cwd: string, ...args: string[]) =>
   runCli(args, { cwd, env: { PORT: undefined } });
 
 const APP = `import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 export const notes = defineService("notes");
 notes.action({
   name: "list",

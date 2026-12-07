@@ -2,7 +2,7 @@ import type {
   DashboardIdentity,
   DashboardMcpCaller,
   McpToolDefinition,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import {
   createMcpHandler,
   UnknownToolError,

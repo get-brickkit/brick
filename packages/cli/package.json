@@ -92,7 +92,6 @@
   },
   "devDependencies": {
     "@brickkit/core": "workspace:*",
-    "@brickkit/effect": "workspace:*",
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c",
     "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@6679263b0b1ee6560c71656d39a2ae559b06a27c",
     "@mdx-js/mdx": "^3.1.1",
@@ -100,6 +99,7 @@
     "@types/bun": "^1.4.4",
     "@ui-sdk/core": "0.1.0-beta.20",
     "@ui-sdk/web": "0.1.0-beta.20",
+    "drizzle-orm": "0.45.4",
     "fumadocs-core": "16.19.3",
     "geist": "^1.9.2",
     "lucide": "^1.84.0",
@@ -123,8 +123,7 @@
     "tailwindcss": "^4.0.0",
     "eslint": ">=9.0.0",
     "oxlint": ">=1.88.0",
-    "@brickkit/core": "^0.16.0",
-    "@brickkit/effect": "^0.16.0"
+    "@brickkit/core": "^0.16.0"
   },
   "peerDependenciesMeta": {
     "@effect/ui": {
@@ -152,9 +151,6 @@
       "optional": true
     },
     "oxlint": {
-      "optional": true
-    },
-    "@brickkit/core": {
       "optional": true
     }
   }

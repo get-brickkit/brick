@@ -9,7 +9,7 @@ import {
 } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { BrickApp } from "@brickkit/effect";
+import type { BrickApp } from "@brickkit/core";
 import { startWorker } from "../src/runner";
 import { formatSchedules, runSchedulesCommand } from "../src/schedules";
 import { tempProject, waitFor } from "./helpers";

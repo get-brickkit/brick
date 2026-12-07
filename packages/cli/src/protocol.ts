@@ -1,8 +1,8 @@
 import { createHmac, randomBytes } from "node:crypto";
-import type { DashboardIdentity, DashboardMcpCaller } from "@brickkit/effect";
+import type { DashboardIdentity, DashboardMcpCaller } from "@brickkit/core";
 
 // What the CLI shares with a running app by name: the `Symbol.for` keys, the
-// header the dashboard signs, the route of its MCP endpoint. `@brickkit/effect`
+// header the dashboard signs, the route of its MCP endpoint. `@brickkit/core`
 // holds the same. The CLI keeps its own
 // copy, so it loads no app package: an app's tree may hold a different copy of
 // drizzle-orm than the CLI's. test/protocol.test.ts holds the copy to the

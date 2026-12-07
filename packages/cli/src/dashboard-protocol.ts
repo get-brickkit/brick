@@ -3,7 +3,7 @@ import type {
   ArchitectureSchema as AppArchitecture,
   EventsDefinition,
   InstalledPlugin,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 
 /*
  * What the dashboard server and its page agree on: the routes, headers, event

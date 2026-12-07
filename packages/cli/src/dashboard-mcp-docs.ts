@@ -1,4 +1,4 @@
-import type { ApiDocument } from "@brickkit/effect";
+import type { ApiDocument } from "@brickkit/core";
 import {
   compactJson,
   cut,

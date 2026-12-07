@@ -5,15 +5,15 @@ import {
   defineDatabase,
   defineService,
   resetGlobalRegistry,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Layer } from "effect";
 // The Effect package builds its tables with drizzle 1.0.
-import { sql } from "../../effect/node_modules/drizzle-orm";
+import { sql } from "../../core/node_modules/drizzle-orm";
 import {
   sqliteTable,
   text,
-} from "../../effect/node_modules/drizzle-orm/sqlite-core";
+} from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
 
 beforeEach(resetGlobalRegistry);

@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 import {
   TEMPORARY_FILE_PREFIX,
   writeAppContract,
@@ -151,7 +151,7 @@ it("bundles the CLI without a Vite runtime dependency", async () => {
   expect(source).not.toMatch(/(?:from\s*|import\s*\()["']vite(?:["'/])/);
 });
 
-it("types useService from @brickkit/effect only in a file that can import it", async () => {
+it("types useService from @brickkit/core only in a file whose package has effect", async () => {
   // Outside the repo, so no `node_modules` above the files resolves the package.
   const root = await mkdtemp(join(tmpdir(), "brick-contract-"));
   try {
@@ -159,17 +159,14 @@ it("types useService from @brickkit/effect only in a file that can import it", a
       services: [defineService("probe")],
       requestLogging: false,
     });
-    await Bun.write(
-      join(root, "app/node_modules/@brickkit/effect/package.json"),
-      "{}",
-    );
+    await Bun.write(join(root, "app/node_modules/effect/package.json"), "{}");
     await writeAppContract(app, "entry.ts", join(root, "app/src/api.ts"));
     await writeAppContract(app, "entry.ts", join(root, "sdk/api.ts"));
     const server = await Bun.file(join(root, "app/src/api.ts")).text();
     const client = await Bun.file(join(root, "sdk/api.ts")).text();
-    expect(server).toContain('declare module "@brickkit/effect"');
-    expect(client).not.toContain("@brickkit/effect");
-    expect(client).toContain('declare module "@brickkit/core/client"');
+    expect(server).toContain('declare module "@brickkit/core"');
+    expect(client).not.toContain('"@brickkit/core"');
+    expect(client).toContain('from "@brickkit/core/client"');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

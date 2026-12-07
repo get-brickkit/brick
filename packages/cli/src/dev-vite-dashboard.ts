@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
 import { architectureOf } from "./app-guard";
-import type { ApiDocument, BrickApp } from "@brickkit/effect";
+import type { ApiDocument, BrickApp } from "@brickkit/core";
 import { openDashboard } from "./dashboard-host";
 import { ROUTES } from "./dashboard-protocol";
 import type { DashboardExtensionOptions } from "./dashboard-extension";

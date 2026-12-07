@@ -6,7 +6,7 @@ import {
   Forbidden,
   resetGlobalRegistry,
   signDashboardIdentity,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import { Effect, Schema } from "effect";
 import { DASHBOARD_TOOL_NAMES } from "../src/dashboard-mcp";
 import { startDevDashboard } from "../src/dev-dashboard";

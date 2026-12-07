@@ -1,7 +1,7 @@
-import type { BrickApp } from "@brickkit/effect";
+import type { BrickApp } from "@brickkit/core";
 import type { ArchitectureSchema } from "./dashboard-protocol";
 
-/** Whether a value is an app made by `brick()` of `@brickkit/effect`. */
+/** Whether a value is an app made by `brick()` of `@brickkit/core`. */
 export function isBrickApp(app: unknown): app is BrickApp {
   if (!app || typeof app !== "object") return false;
   const { fetch, listen, architecture, clientContract, definition } =
@@ -31,7 +31,7 @@ export const architectureOf = (app: BrickApp) =>
 export function requireBrickApp(app: unknown): BrickApp {
   if (!isBrickApp(app))
     throw new Error(
-      "Brick: the entry module must default-export a BrickApp created by brick() of @brickkit/effect.",
+      "Brick: the entry module must default-export a BrickApp created by brick() of @brickkit/core.",
     );
   if (app.server)
     throw new Error(

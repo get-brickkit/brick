@@ -33,11 +33,10 @@ export async function writeAppContract(
   );
 }
 
-/** Whether a file in `directory` can import `@brickkit/effect`, as a package up the tree installed it. */
+/** Whether a file in `directory` can load the types of `@brickkit/core`, which need `effect`: a package up the tree installed it. */
 function resolvesEffect(directory: string): boolean {
   for (let dir = directory; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, "node_modules/@brickkit/effect/package.json")))
-      return true;
+    if (existsSync(join(dir, "node_modules/effect/package.json"))) return true;
     if (dirname(dir) === dir) return false;
   }
 }

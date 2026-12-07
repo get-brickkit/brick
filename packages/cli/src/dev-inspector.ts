@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { BrickApp, ScheduleControl } from "@brickkit/effect";
+import type { BrickApp, ScheduleControl } from "@brickkit/core";
 import { Effect } from "effect";
 import { attempt, detach } from "./lifecycle";
 import {
@@ -113,7 +113,7 @@ async function workflowsRoute(
  * Serve the app's workflow runs and schedules on a loopback port of its own.
  * The dashboard proxies them at `/api/workflows` and `/api/schedules`; it is
  * the only caller that knows the token. A schedule can be run from here, so
- * nothing else may reach it. Runs are shown for `@brickkit/effect` apps, from
+ * nothing else may reach it. Runs are shown for `@brickkit/core` apps, from
  * their workflow engine's state.
  *
  * @param app - The loaded app, running in this process.

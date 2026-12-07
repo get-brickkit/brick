@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { BrickApp } from "@brickkit/effect";
+import type { BrickApp } from "@brickkit/core";
 
 /**
  * A drizzle table. The CLI holds no copy of drizzle-orm, so it reads a table by
@@ -43,7 +43,7 @@ type DatabaseConnection =
       prepare?: boolean;
     };
 
-/** What an `@brickkit/effect` `defineDatabase` handle offers the CLI. */
+/** What an `@brickkit/core` `defineDatabase` handle offers the CLI. */
 interface DatabaseHandle {
   name?: string;
   engine: "sqlite" | "postgres";

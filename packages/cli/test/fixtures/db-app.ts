@@ -4,15 +4,15 @@ import {
   definePlugin,
   defineService,
   outboxTable,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import {
   pgTable,
   text as pgText,
-} from "../../../effect/node_modules/drizzle-orm/pg-core";
+} from "../../../core/node_modules/drizzle-orm/pg-core";
 import {
   sqliteTable,
   text as sqliteText,
-} from "../../../effect/node_modules/drizzle-orm/sqlite-core";
+} from "../../../core/node_modules/drizzle-orm/sqlite-core";
 
 // `brick db` fixture: Postgres when BRICK_DB_URL is set, else a SQLite file.
 // BRICK_DB_V2 adds a column, for a second migration. BRICK_DB_NAME names the

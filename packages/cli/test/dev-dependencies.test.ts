@@ -13,7 +13,7 @@ test("brick dev restarts when an imported file outside the entry directory chang
   );
   await writeFile(
     join(directory, "server/main.ts"),
-    'import { brick } from "@brickkit/effect";\nimport { value } from "../shared/value";\nconsole.log("loaded", value);\nexport default brick({ services: [], requestLogging: false });\n',
+    'import { brick } from "@brickkit/core";\nimport { value } from "../shared/value";\nconsole.log("loaded", value);\nexport default brick({ services: [], requestLogging: false });\n',
   );
   const port = await freePort();
   const child = Bun.spawn(

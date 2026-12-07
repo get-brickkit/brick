@@ -5,22 +5,22 @@ import {
   defineDatabase,
   defineService,
   resetGlobalRegistry,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import { Effect, Schema as S } from "effect";
 // The Effect package builds its tables with drizzle 1.0.
 import {
   integer,
   sqliteTable,
   text,
-} from "../../effect/node_modules/drizzle-orm/sqlite-core";
+} from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
 
 beforeEach(resetGlobalRegistry);
 
-/** An app file also types `useService` from `@brickkit/effect`; leave that footer out. */
+/** An app file also types `useService` from `@brickkit/core`; leave that footer out. */
 const withoutServerTypes = (source: string) =>
   source.replace(
-    /\/\/ An augmented[^\n]*\nimport type \{\} from "@brickkit\/effect";\n\ndeclare module "@brickkit\/effect" \{[^}]*\{\}\n\}\n/,
+    /\/\/ Types useService[^\n]*\n\/\/ module[^\n]*\nimport type \{\} from "@brickkit\/core";\n\ndeclare module "@brickkit\/core" \{[^}]*\{\}\n\}\n/,
     "",
   );
 
@@ -256,7 +256,7 @@ describe("the client types of an Effect app", () => {
       brick({ services: [defineService("probe")], requestLogging: false }),
     );
     expect(source).toContain(
-      'import type {} from "@brickkit/effect";\n\ndeclare module "@brickkit/effect"',
+      'import type {} from "@brickkit/core";\n\ndeclare module "@brickkit/core"',
     );
   });
 
@@ -365,14 +365,14 @@ describe("the client types of an Effect app", () => {
     expect(metadata.chat.live.output.refetch.allOf).toBeDefined();
   });
 
-  it("write only the @brickkit/core/client footer for a client-only file", () => {
+  it("leaves the server types out of a browser-only file", () => {
     const app = brick({
       services: [defineService("probe")],
       requestLogging: false,
     });
     const source = generateClientContract(app, { serverTypes: false });
     expect(source).toBe(withoutServerTypes(generateClientContract(app)));
-    expect(source).not.toContain("@brickkit/effect");
-    expect(source).toContain('declare module "@brickkit/core/client"');
+    expect(source).not.toContain('"@brickkit/core"');
+    expect(source).toContain('from "@brickkit/core/client"');
   });
 });
