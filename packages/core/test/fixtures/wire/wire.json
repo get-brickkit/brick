@@ -18,10 +18,6 @@
         {
           "message": "Expected required property",
           "path": "/a"
-        },
-        {
-          "message": "Expected string",
-          "path": "/a"
         }
       ],
       "message": "Validation failed for action 'go' input",
@@ -41,10 +37,6 @@
         {
           "message": "Expected required property",
           "path": "/a"
-        },
-        {
-          "message": "Expected string",
-          "path": "/a"
         }
       ],
       "message": "Validation failed for action 'go' input",
@@ -59,10 +51,6 @@
       "errors": [
         {
           "message": "Expected required property",
-          "path": "/a"
-        },
-        {
-          "message": "Expected string",
           "path": "/a"
         }
       ],
@@ -79,10 +67,6 @@
         {
           "message": "Expected required property",
           "path": "/a"
-        },
-        {
-          "message": "Expected string",
-          "path": "/a"
         }
       ],
       "message": "Validation failed for action 'go' input",
@@ -97,10 +81,6 @@
       "errors": [
         {
           "message": "Expected required property",
-          "path": "/a"
-        },
-        {
-          "message": "Expected string",
           "path": "/a"
         }
       ],
@@ -117,10 +97,6 @@
         {
           "message": "Expected required property",
           "path": "/a"
-        },
-        {
-          "message": "Expected string",
-          "path": "/a"
         }
       ],
       "message": "Validation failed for action 'go' input",
@@ -135,10 +111,6 @@
       "errors": [
         {
           "message": "Expected required property",
-          "path": "/a"
-        },
-        {
-          "message": "Expected string",
           "path": "/a"
         }
       ],
@@ -159,10 +131,6 @@
         {
           "message": "Expected required property",
           "path": "/a"
-        },
-        {
-          "message": "Expected string",
-          "path": "/a"
         }
       ],
       "message": "Validation failed for action 'go' input",
@@ -177,10 +145,6 @@
       "errors": [
         {
           "message": "Expected required property",
-          "path": "/a"
-        },
-        {
-          "message": "Expected string",
           "path": "/a"
         }
       ],
@@ -227,10 +191,6 @@
         {
           "message": "Expected required property",
           "path": "/a"
-        },
-        {
-          "message": "Expected string",
-          "path": "/a"
         }
       ],
       "message": "Validation failed for action 'go' input",
@@ -245,10 +205,6 @@
       "errors": [
         {
           "message": "Expected required property",
-          "path": "/a"
-        },
-        {
-          "message": "Expected string",
           "path": "/a"
         }
       ],
@@ -2153,14 +2109,6 @@
         {
           "message": "Expected required property",
           "path": "/b"
-        },
-        {
-          "message": "Expected string",
-          "path": "/a"
-        },
-        {
-          "message": "Expected number",
-          "path": "/b"
         }
       ],
       "message": "Validation failed for action 'go' input",
@@ -2265,10 +2213,6 @@
         {
           "message": "Expected required property",
           "path": "/a/1/c"
-        },
-        {
-          "message": "Expected number",
-          "path": "/a/1/c"
         }
       ],
       "message": "Validation failed for action 'go' input",
@@ -2288,10 +2232,6 @@
       "errors": [
         {
           "message": "Expected required property",
-          "path": "/a"
-        },
-        {
-          "message": "Expected string",
           "path": "/a"
         }
       ],
@@ -2349,10 +2289,6 @@
         {
           "message": "Expected number",
           "path": "/c/1"
-        },
-        {
-          "message": "Expected string",
-          "path": "/d"
         }
       ],
       "message": "Validation failed for action 'go' input",
@@ -2569,14 +2505,6 @@
         {
           "message": "Expected string",
           "path": "/a"
-        },
-        {
-          "message": "Expected number",
-          "path": "/b"
-        },
-        {
-          "message": "Expected string",
-          "path": "/c"
         }
       ],
       "message": "Validation failed for action 'go' input",

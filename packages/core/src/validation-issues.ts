@@ -185,7 +185,6 @@ function collect(
   parent: Ast | undefined,
   override: string | undefined,
   out: Sink,
-  phase?: "required" | "type",
 ): void {
   const add = (message: string): void => {
     out.items.push({ path, message });
@@ -216,7 +215,6 @@ function collect(
         parent,
         override,
         out,
-        phase,
       );
     case "Composite": {
       if (issue.ast._tag !== "Objects") {
@@ -247,20 +245,13 @@ function collect(
       const missing = issue.issues.filter((child) => isMissing(child));
       const extra = issue.issues.filter((child) => isExtra(child));
       for (const child of missing)
-        collect(child, path, issue.ast, override, out, "required");
+        collect(child, path, issue.ast, override, out);
       if (out.extras !== "ignoreNested" || path.length === 0)
         for (const child of extra)
           collect(child, path, issue.ast, override, out);
       for (const child of issue.issues)
-        if (!extra.includes(child))
-          collect(
-            child,
-            path,
-            issue.ast,
-            override,
-            out,
-            isMissing(child) ? "type" : undefined,
-          );
+        if (!missing.includes(child) && !extra.includes(child))
+          collect(child, path, issue.ast, override, out);
       return;
     }
     case "AnyOf": {
@@ -291,26 +282,13 @@ function collect(
             : typeMessage(issue.ast)) ??
           stockMessage(issue),
       );
-    case "MissingKey": {
-      if (
-        override !== undefined ||
-        typeof issue.annotations?.messageMissingKey === "string"
-      )
-        return phase === "type"
-          ? undefined
-          : add(override ?? stockMessage(issue));
-      if (phase !== "type") add("Expected required property");
-      if (phase === "required") return;
-      // core reports the type of the absent value too
-      const key = path[path.length - 1];
-      const property =
-        parent?._tag === "Objects"
-          ? parent.propertySignatures.find((item) => item.name === key)
-          : undefined;
-      const message = property && typeMessage(property.type);
-      if (message) add(message);
-      return;
-    }
+    case "MissingKey":
+      return add(
+        override ??
+          (typeof issue.annotations?.messageMissingKey === "string"
+            ? stockMessage(issue)
+            : "Expected required property"),
+      );
     case "UnexpectedKey":
       return add(
         override ??
@@ -339,8 +317,8 @@ const pointer = (path: ReadonlyArray<unknown>) =>
 
 /**
  * The `{ path, message }` items of a schema failure, worded as 0.16
- * worded TypeBox's: a missing key is "Expected required property" and then the
- * type of the absent value, an extra key is "Unexpected property", and string,
+ * worded TypeBox's: a missing key is "Expected required property" (one issue,
+ * not TypeBox's second one for the absent value's type), an extra key is "Unexpected property", and string,
  * number and array bounds, patterns, literals and unions use TypeBox's text.
  * Paths are JSON pointers, and messages never carry the rejected value.
  * A custom `message` annotation wins; a check or schema core has no wording for

@@ -106,10 +106,7 @@ The input schema refuses the call with a `400`, and says which field is wrong:
   "code": "VALIDATION_FAILED",
   "message": "Validation failed for action 'hello' input",
   "status": 400,
-  "errors": [
-    { "path": "/name", "message": "Expected required property" },
-    { "path": "/name", "message": "Expected string" }
-  ],
+  "errors": [{ "path": "/name", "message": "Expected required property" }],
   "requestId": "req_43a428d2-f807-42f5-912c-a98eb6ba2150"
 }
 ```
