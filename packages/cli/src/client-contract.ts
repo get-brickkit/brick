@@ -64,10 +64,10 @@ function contractSource(app: BrickApp) {
 }
 
 /**
- * Core types a TypeBox object as its declared keys, though it accepts others.
+ * 0.16 typed an object as its declared keys, though it accepts others.
  * An Effect payload that says the same with `StructWithRest(..., [Record(String, Unknown)])`
  * (to keep the extra keys it receives) holds an `allOf` of an object that takes anything: drop it from
- * the type, so `data.undeclared` does not typecheck, as in core. A typed rest stays.
+ * the type, so `data.undeclared` does not typecheck. A typed rest stays.
  */
 function withoutFreeRest(node: any): any {
   if (Array.isArray(node)) return node.map(withoutFreeRest);

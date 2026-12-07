@@ -547,7 +547,7 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
     return { input: merged, wire: "json" as Wire };
   });
 
-/** The error an endpoint's handler failed with, as a 4xx the way a thrown `{ status }` is in core. */
+/** The error an endpoint's handler failed with, as a 4xx, the way a thrown `{ status }` was in 0.16. */
 const httpStatusError = (error: unknown): unknown =>
   !asFailure(error) &&
   error !== null &&
@@ -1149,7 +1149,7 @@ export function brick<
         ]
       : []),
   ];
-  // Core's Elysia answers an unmatched route with its own problem+json and no Brick headers.
+  // 0.16's Elysia answered an unmatched route with its own problem+json and no Brick headers.
   const notFound = HttpRouter.route(
     "*",
     "*",

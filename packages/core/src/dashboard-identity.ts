@@ -125,6 +125,7 @@ export function signDashboardMcp(
   return sign({ user: caller.user, scope: "mcp", write: caller.write }, now);
 }
 
+/** Reads who a call forwarded by the dashboard's `/mcp` is for, and whether it may run tools that change data. Undefined unless the request carries a valid MCP-scoped signature. */
 export function dashboardMcpCaller(
   request: Request | undefined,
 ): DashboardMcpCaller | undefined {

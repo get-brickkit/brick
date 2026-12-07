@@ -49,7 +49,7 @@ export class BrickSocketError extends Error {
   }
 }
 
-/** An error a socket handler raised with `error.CODE()`, for the message `event` it was handling. */
+/** An error a socket handler failed with, a typed error of the socket or a standard one, for the message `event` it was handling. */
 export type BrickSocketHandlerError<
   Input = unknown,
   Errors = {},

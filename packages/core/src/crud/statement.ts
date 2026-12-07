@@ -21,7 +21,7 @@ export interface Statement {
 /**
  * Builds one call's statement. When it can be cached, bound values become
  * placeholders, and the statement is prepared once per key: `identity` plus
- * the query part and the shape recorded while building it. As in core, the
+ * the query part and the shape recorded while building it. The
  * cache saves building the SQL again, and is kept per database object.
  */
 export function statements() {

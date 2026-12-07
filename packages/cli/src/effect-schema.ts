@@ -43,10 +43,10 @@ const LENGTH_KEYS = ["minItems", "maxItems", "uniqueItems"];
 /**
  * A JSON Schema document, as an Effect app writes it, in the form a browser
  * contract holds a socket's output (see `serializeSocketSchema`): each node
- * names its TypeBox kind in `__brick_kind`, so the client checks what the
- * server sends as for a core app. A `$ref` is written out in
+ * names its kind in `__brick_kind`, so the client checks what the
+ * server sends against it. A `$ref` is written out in
  * place. A definition that refers to itself keeps a `$id` and is referred to
- * by `This` nodes, as TypeBox's `Recursive` is, which the client's checker
+ * by `This` nodes, which the client's checker
  * resolves from the enclosing `$id`. A `format` is dropped: the client fails a
  * string whose format nobody registered, and the browser registers none. Effect's own
  * formats (`uuid`, `byte`) come with a `pattern`, which is kept.

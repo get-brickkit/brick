@@ -64,8 +64,8 @@ export: the first paragraph is the summary, `@param name - text`, `@returns`,
 `@throws`, `@example`, `@deprecated`, and `{@link Name}` are rendered, and
 `@internal` leaves an export out. Names re-exported from another package are
 listed in a table. `dev`, `docs:check`, and `types:check` run it first, so edit the
-comment in the source, not the page. `bun run api:generate -- --coverage` lists the
-functions that still have no description.
+comment in the source, not the page. `docs:check` fails when an exported function
+has no description; `bun scripts/generate-api-reference.ts --coverage` lists them.
 
 ## Markdown for agents
 
