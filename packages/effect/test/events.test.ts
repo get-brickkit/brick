@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -457,7 +457,14 @@ describe("delivering events", () => {
       },
     ]);
     await ctx.record();
-    await ctx.hub.drain();
+    // Drain loops while ticks start deliveries: with the clock moving, a slow
+    // tick lets the 5 ms backoff pass and the retry run in this same drain.
+    setSystemTime(Date.now());
+    try {
+      await ctx.hub.drain();
+    } finally {
+      setSystemTime();
+    }
     expect(attempts).toEqual([1]);
     expect(await ctx.hub.counts()).toEqual({
       pending: 1,
@@ -1199,7 +1206,14 @@ describe("typed listener errors", () => {
         events.transaction(db, {}, (_tx, rec) => rec("item.create", { id: 1 })),
       ),
     );
-    await hub.drain();
+    // One attempt only: a frozen clock keeps the 5 ms backoff from passing
+    // while drain loops (see "retries a failing listener later").
+    setSystemTime(Date.now());
+    try {
+      await hub.drain();
+    } finally {
+      setSystemTime();
+    }
     return { hub, seen };
   }
 
@@ -1439,17 +1453,25 @@ describe("review findings", () => {
       ],
       { claimTimeoutMs: 20 },
     );
-    await ctx.record();
-    const first = ctx.hub.drain();
-    await waitFor(() => calls === 1);
-    await Bun.sleep(40);
-    const second = ctx.hub.drain();
-    await waitFor(() => calls === 2);
-    gates[0]!();
-    await Bun.sleep(30);
-    expect((await ctx.rows())[0].status).toBe("claimed");
-    gates[1]!();
-    await Promise.all([first, second]);
-    expect((await ctx.rows())[0].status).toBe("delivered");
+    // The clock moves only when the test moves it: on a busy machine the second
+    // claim would otherwise go stale too, and a third drain take it.
+    const start = Date.now();
+    setSystemTime(start);
+    try {
+      await ctx.record();
+      const first = ctx.hub.drain();
+      await waitFor(() => calls === 1);
+      setSystemTime(start + 40);
+      const second = ctx.hub.drain();
+      await waitFor(() => calls === 2);
+      gates[0]!();
+      await Bun.sleep(30);
+      expect((await ctx.rows())[0].status).toBe("claimed");
+      gates[1]!();
+      await Promise.all([first, second]);
+      expect((await ctx.rows())[0].status).toBe("delivered");
+    } finally {
+      setSystemTime();
+    }
   });
 });
