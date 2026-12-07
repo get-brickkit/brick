@@ -164,6 +164,25 @@ describe("what runs in each role", () => {
     }
   });
 
+  it("a stop while a failed start stops the app shares that stop", async () => {
+    const { app } = setup("all");
+    spyOn(app.events!, "start").mockRejectedValue(new Error("no dispatcher"));
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(app.serve({ port: 0 })).rejects.toThrow("no dispatcher");
+      // The failed start stops the app in the background; this stop meets it.
+      await Promise.all([app.stop(), app.stop()]);
+      await Bun.sleep(0);
+      expect(
+        log.mock.calls.filter((call) =>
+          String(call[0]).includes("Stopping after a failed start failed"),
+        ),
+      ).toEqual([]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("api leaves the events it recorded for a worker on the same database", async () => {
     {
       const file = newFile();

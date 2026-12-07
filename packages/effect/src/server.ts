@@ -315,7 +315,8 @@ export interface BrickApp<ROut = any> {
   /**
    * Drain, then stop the server, then the plugins in reverse order, then
    * release the layer and the databases. `force` skips the drain and closes
-   * every connection at once.
+   * every connection at once. Shared: later calls return the first one's
+   * promise.
    */
   stop(force?: boolean): Promise<void>;
   /**
@@ -1304,6 +1305,7 @@ export function brick<
     runtime.runPromise(effect as Effect.Effect<void, unknown>),
   );
   let stopped = false;
+  let stopping: Promise<void> | undefined;
   const live = () => {
     if (stopped)
       throw new Error(
@@ -1369,30 +1371,33 @@ export function brick<
       });
       return server;
     },
-    async stop(force) {
-      // Before the server closes every connection.
-      if (force !== true) await raw.drain();
-      // First, so a poller never runs against a plugin that has stopped.
-      await Effect.runPromise(Scope.close(backgroundScope, Exit.void));
-      await server?.stop(true);
-      server = undefined;
-      try {
+    // Shared: a second stop, such as the one a failed start runs in the background,
+    // would otherwise stop the plugins and events on a runtime the first disposed.
+    stop: (force) =>
+      (stopping ??= (async () => {
+        // Before the server closes every connection.
+        if (force !== true) await raw.drain();
+        // First, so a poller never runs against a plugin that has stopped.
+        await Effect.runPromise(Scope.close(backgroundScope, Exit.void));
+        await server?.stop(true);
+        server = undefined;
         try {
-          await sockets?.dispose();
+          try {
+            await sockets?.dispose();
+          } finally {
+            await plugged.stop();
+          }
         } finally {
-          await plugged.stop();
+          try {
+            await appEvents?.stop();
+          } finally {
+            for (const handler of [web, ...retired.splice(0)])
+              await handler.dispose();
+            stopped = true;
+            await runtime.dispose();
+          }
         }
-      } finally {
-        try {
-          await appEvents?.stop();
-        } finally {
-          for (const handler of [web, ...retired.splice(0)])
-            await handler.dispose();
-          stopped = true;
-          await runtime.dispose();
-        }
-      }
-    },
+      })()),
     runPromise: (effect) =>
       Promise.resolve().then(() =>
         live().runPromise(effect as Effect.Effect<any, any, never>),
