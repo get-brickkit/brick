@@ -1,6 +1,6 @@
 import { SourceCode } from "@/components/source-code";
 
-// Steps follow docs/(brick)/quickstart.mdx; keep them in step with that page.
+// Steps follow docs/(docs)/quickstart.mdx; keep them in step with that page.
 const steps = [
   {
     title: "Install Brick",

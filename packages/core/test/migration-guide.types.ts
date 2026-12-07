@@ -1,4 +1,4 @@
-// Compile-time checks for the schema table of www/content/docs/(brick)/migrate-to-effect.mdx.
+// Compile-time checks for the schema table of www/content/docs/(docs)/upgrade-from-0-16.mdx.
 // `bun run typecheck` fails when a row of that table stops being valid.
 import { Schema } from "effect";
 import { Sensitive } from "../src";

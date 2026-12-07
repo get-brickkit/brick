@@ -41,7 +41,7 @@ afterEach(async () => {
 
 const docs = (path: string) =>
   readFileSync(
-    new URL(`../../../www/content/docs/(brick)/${path}`, import.meta.url),
+    new URL(`../../../www/content/docs/(docs)/${path}`, import.meta.url),
     "utf8",
   );
 
