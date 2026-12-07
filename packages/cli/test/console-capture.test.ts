@@ -43,7 +43,7 @@ async function logsFrom(work: () => void) {
 }
 
 describe("captureConsole", () => {
-  it("sends console lines from a traced request to the dashboard, not the terminal", async () => {
+  it("sends console lines from a traced request to the dashboard, and still prints each once", async () => {
     const log = spyOn(console, "log").mockImplementation(() => {});
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     const error = spyOn(console, "error").mockImplementation(() => {});
@@ -69,7 +69,7 @@ describe("captureConsole", () => {
         spy.mock.calls.map((call) => call.join(" ")),
       );
       for (const line of ["created", "noted", "slow", "failed:", "detail"])
-        expect(printed.filter((text) => text.startsWith(line))).toEqual([]);
+        expect(printed.filter((text) => text.startsWith(line))).toHaveLength(1);
     } finally {
       captureConsole()();
       for (const spy of [log, warn, error, debug, info]) spy.mockRestore();

@@ -382,7 +382,12 @@ export { SPAN, ATTR } from "@brickkit/core/client";
 // Live data
 
 /** How many of each the live state keeps, on the server and on the page. */
-export const LIVE_LIMITS = { traces: 200, failures: 200, reloads: 100 };
+export const LIVE_LIMITS = {
+  traces: 200,
+  jobs: 200,
+  failures: 200,
+  reloads: 100,
+};
 
 export type SpanOutcome = "running" | "ok" | "error" | "interrupted";
 
@@ -502,6 +507,7 @@ export interface ExtensionBuild {
 
 export type DevTelemetryEvent =
   | { type: "trace"; trace: TraceSummary }
+  | { type: "job"; trace: TraceSummary }
   | { type: "failure"; failure: FailureSummary }
   | { type: "reload"; reload: ReloadSummary }
   | { type: "architecture"; architecture: ArchitectureSnapshot }
@@ -512,6 +518,8 @@ export type DevTelemetryEvent =
 
 export interface DevTelemetrySnapshot {
   traces: TraceSummary[];
+  /** Finished traces of schedule runs, listener deliveries and background loops that logged, newest first: their lines are in the Logs view. */
+  jobs: TraceSummary[];
   failures: FailureSummary[];
   reloads: ReloadSummary[];
   architecture: ArchitectureSnapshot | null;
@@ -547,6 +555,7 @@ export type DashboardEvents = {
 /** The store's event names; each event is sent under its `type`. */
 export const TELEMETRY_EVENTS = Object.keys({
   trace: true,
+  job: true,
   failure: true,
   reload: true,
   architecture: true,

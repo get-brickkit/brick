@@ -174,6 +174,8 @@ class BrickSpan extends Tracer.NativeSpan {
     if (this.#started) return;
     this.#started = true;
     const parent = Option.getOrUndefined(this.parent);
+    // A child that ends before its parent's microtask runs must not report first.
+    if (parent instanceof BrickSpan) parent.#begin();
     spanStore.start({
       phase: "start",
       traceId: this.traceId,
@@ -651,6 +653,28 @@ export function traceScheduleRun<A, E, R>(
   );
 }
 
+/**
+ * Run one delivery to a listener as a root span, `listener <name>`, so the
+ * SQL, fetch calls and log lines of the delivery share its trace. It runs
+ * after the request that emitted the event, so it is not a child of it.
+ */
+export const traceListenerDelivery = <A, E, R>(
+  delivery: { listener: string; name: string; attempt: number },
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.withSpan(
+    `listener ${delivery.listener}`,
+    {
+      root: true,
+      attributes: {
+        [ATTR.listener]: delivery.listener,
+        [ATTR.listenerEvent]: delivery.name,
+        [ATTR.listenerAttempt]: delivery.attempt,
+      },
+    },
+    { captureStackTrace: false },
+  )(effect);
+
 /** Note on the running span which webhook delivered, its event id and what became of it. Never the body or the signature. */
 export const recordWebhook = (
   name: string,
@@ -740,8 +764,8 @@ const render = (args: unknown[]) => {
 
 /**
  * Record a line on the running span, if a recording one is running. Returns
- * whether it did, so the caller prints only when it did not. Only a dashboard
- * collecting logs turns it on (the CLI sets `GLOBAL_SYMBOL.logsCapture`).
+ * whether it did. Only a dashboard collecting logs turns it on (the CLI sets
+ * `GLOBAL_SYMBOL.logsCapture`).
  */
 export function recordLog(level: string, args: unknown[]): boolean {
   if (
@@ -756,6 +780,27 @@ export function recordLog(level: string, args: unknown[]): boolean {
   return true;
 }
 
+/** Set while `logLine` prints, so the CLI's console capture does not record the line a second time. */
+let printing = false;
+
+/**
+ * Record `recorded` on the running span (see `recordLog`), then `print` the
+ * line: a dashboard shows it, and the terminal still prints it.
+ */
+export function logLine(
+  level: string,
+  recorded: unknown[],
+  print: () => void,
+): void {
+  recordLog(level, recorded);
+  printing = true;
+  try {
+    print();
+  } finally {
+    printing = false;
+  }
+}
+
 // The CLI's console capture calls this by name; another copy of this package may have set one first, so both record.
 const LOGS_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
 const recordBefore = (globalThis as Record<symbol, unknown>)[LOGS_RECORD] as
@@ -764,4 +809,5 @@ const recordBefore = (globalThis as Record<symbol, unknown>)[LOGS_RECORD] as
 (globalThis as Record<symbol, unknown>)[LOGS_RECORD] = (
   level: string,
   args: unknown[],
-) => recordLog(level, args) || recordBefore?.(level, args) === true;
+) =>
+  (!printing && recordLog(level, args)) || recordBefore?.(level, args) === true;

@@ -67,8 +67,8 @@ export function installTracing(
     new AsyncLocalStorageContextManager().enable(),
   );
   propagation.setGlobalPropagator(new W3CTraceContextPropagator());
-  // From here the dashboard shows what actions and tools log, as span events,
-  // so @brickkit/core stops printing it. The key is shared by name because the
+  // From here the dashboard also shows what actions and tools log, as span
+  // events. The key is shared by name because the
   // app and the dev server may each hold their own copy of it.
   if (registered) {
     (globalThis as Record<symbol, unknown>)[LOG_CAPTURE] = true;
@@ -128,11 +128,11 @@ type Restore = () => void;
 
 /**
  * Send `console.log`, `info`, `warn`, `error`, and `debug` to the dashboard
- * while a traced request is running, as `Effect.log` does, so code that logs
- * with `console` needs no change. Lines logged outside a request print as
- * usual. Only a dashboard turns this on, `brick dev`'s or the monitoring one
- * of `brick start`: with neither, the console is left alone. Calling it again
- * does nothing; the returned function puts the console back.
+ * while a traced call is running, as `Effect.log` does, so code that logs
+ * with `console` needs no change. Every line still prints. Only a dashboard
+ * turns this on, `brick dev`'s or the monitoring one of `brick start`: with
+ * neither, the console is left alone. Calling it again does nothing; the
+ * returned function puts the console back.
  */
 export function captureConsole(): Restore {
   const target = console as unknown as Record<string | symbol, unknown>;
@@ -146,12 +146,8 @@ export function captureConsole(): Restore {
     originals.set(method, original);
     target[method] = function (this: unknown, ...args: unknown[]) {
       const record = globals[LOG_RECORD];
-      if (
-        globals[LOG_CAPTURE] === true &&
-        typeof record === "function" &&
-        record(level, args) === true
-      )
-        return;
+      if (globals[LOG_CAPTURE] === true && typeof record === "function")
+        record(level, args);
       original.apply(this, args);
     };
   }

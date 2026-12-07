@@ -15,7 +15,7 @@ import {
   type OutboxCounts,
 } from "./dispatcher";
 import { newEventId } from "./id";
-import { traceScheduleRun } from "../telemetry";
+import { traceListenerDelivery, traceScheduleRun } from "../telemetry";
 import {
   listenerWorkflow,
   requireEngine,
@@ -338,10 +338,23 @@ export function createEvents(
                   Effect.flatMap(starter(`listener:${name}`), (found) =>
                     found.start(event),
                   )
-              : (delivery) =>
-                  Effect.suspend(() => run(delivery)).pipe(
+              : (delivery) => {
+                  const ran = Effect.suspend(() => run(delivery)).pipe(
                     Effect.provideContext(context),
-                  ),
+                  );
+                  // The outbox row keeps the message; the log keeps the whole cause, inside the delivery's span.
+                  const logged = Effect.tapCause(ran, (cause) =>
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.void
+                      : Effect.logError(
+                          `[Brick] Listener '${name}' failed (attempt ${delivery.attempt})`,
+                          cause,
+                        ),
+                  );
+                  return telemetry
+                    ? traceListenerDelivery(delivery, logged)
+                    : logged;
+                },
           };
           deliverables.set(name, found);
         }

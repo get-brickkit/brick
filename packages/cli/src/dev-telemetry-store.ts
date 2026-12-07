@@ -3,6 +3,7 @@ import type { ApiDocument } from "@brickkit/core";
 import {
   ATTR,
   LIVE_LIMITS,
+  SPAN,
   type ApiSnapshot,
   type ArchitectureSchema,
   type ArchitectureSnapshot,
@@ -62,6 +63,7 @@ interface TraceEntry {
  */
 export class DevTelemetryStore {
   readonly #traces = new Map<string, TraceEntry>();
+  readonly #jobs: TraceSummary[] = [];
   readonly #failures: FailureSummary[] = [];
   #peers: PeerSyncStatus[] | undefined;
   readonly #reloads: ReloadSummary[] = [];
@@ -91,6 +93,9 @@ export class DevTelemetryStore {
   ingest(records: TelemetryRecord[], generation: number): void {
     const touched = new Set<TraceEntry>();
     for (const record of records) {
+      // A span that ends after its trace was dropped (a child outliving its
+      // finished job, or a trace evicted from the cap) has nothing to join.
+      if (record.phase === "end" && !this.#traces.has(record.traceId)) continue;
       const timeMs = record.phase === "start" ? record.startMs : record.endMs;
       const entry = this.#entry(record.traceId, generation, timeMs);
       touched.add(entry);
@@ -100,9 +105,13 @@ export class DevTelemetryStore {
     for (const entry of touched) {
       const trace = summarize(entry);
       if (!isListedRequest(trace)) {
-        // A finished background span would only crowd requests out of the cap.
-        if (entry.rootSpanId !== undefined && entry.endMs !== undefined)
+        // A finished background span would only crowd requests out of the cap;
+        // one that logged or failed is kept apart, for the Logs view.
+        if (entry.rootSpanId !== undefined && entry.endMs !== undefined) {
           this.#traces.delete(entry.traceId);
+          if (entry.status === "error" || hasLogLines(trace))
+            this.#addJob(trace);
+        }
         continue;
       }
       this.#emit({ type: "trace", trace });
@@ -112,6 +121,12 @@ export class DevTelemetryStore {
         this.#history?.saveTrace(trace);
       }
     }
+  }
+
+  #addJob(trace: TraceSummary): void {
+    this.#jobs.unshift(trace);
+    if (this.#jobs.length > LIMITS.jobs) this.#jobs.length = LIMITS.jobs;
+    this.#emit({ type: "job", trace });
   }
 
   recordWorkerError(
@@ -240,6 +255,7 @@ export class DevTelemetryStore {
         .reverse()
         .map(summarize)
         .filter(isListedRequest),
+      jobs: [...this.#jobs],
       failures: [...this.#failures],
       reloads: [...this.#reloads],
       architecture: this.#architecture,
@@ -285,24 +301,12 @@ export class DevTelemetryStore {
     // from an incoming traceparent. Children start after it in this process.
     const parentIsLocal =
       record.parentSpanId !== undefined && entry.spans.has(record.parentSpanId);
-    const method = stringAttribute(record.attributes, ATTR.httpMethod);
-    // The Effect tracer reports a request's child spans before the request's
-    // own, so a request that arrives later takes over from the child.
-    const takesOver =
-      entry.rootSpanId !== undefined &&
-      entry.method === undefined &&
-      method !== undefined;
-    if (!parentIsLocal && (entry.rootSpanId === undefined || takesOver)) {
+    if (!parentIsLocal && entry.rootSpanId === undefined) {
       entry.rootSpanId = record.spanId;
       entry.name = record.name;
-      entry.method = method;
+      entry.method = stringAttribute(record.attributes, ATTR.httpMethod);
       entry.route = stringAttribute(record.attributes, ATTR.httpRoute);
       entry.path = stringAttribute(record.attributes, ATTR.urlPath);
-      if (takesOver) {
-        entry.status = "running";
-        entry.endMs = undefined;
-        entry.httpStatus = undefined;
-      }
     }
     if (entry.spans.size >= LIMITS.spansPerTrace) {
       entry.truncated = true;
@@ -368,9 +372,6 @@ export class DevTelemetryStore {
     }
 
     if (record.spanId !== entry.rootSpanId) return;
-    // The request's own span starts after its children, so it names the route late.
-    for (const failure of this.#failures)
-      if (failure.traceId === entry.traceId) failure.route ??= entry.route;
     entry.endMs = record.endMs;
     entry.httpStatus = numberAttribute(record.attributes, ATTR.httpStatus);
     // Server faults make the trace an error. Client errors still show in the
@@ -433,6 +434,11 @@ export class DevTelemetryStore {
     }
   }
 }
+
+const hasLogLines = (trace: TraceSummary) =>
+  trace.spans.some((span) =>
+    span.events.some((event) => event.name === SPAN.logEvent),
+  );
 
 function summarize(entry: TraceEntry): TraceSummary {
   const spans = [...entry.spans.values()].sort((a, b) => a.startMs - b.startMs);

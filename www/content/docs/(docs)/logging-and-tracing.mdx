@@ -62,13 +62,26 @@ POST /api/billing/refund                the HTTP request
       POST api.stripe.com/v1/refunds    one span per outbound fetch
 ```
 
-Listeners, schedules, and background loops get spans of their own, such as `listener <name>` and `schedule <name>.run`. An event keeps the trace id of the request that emitted it, so its listener's work joins the same trace.
+Listeners, schedules, and background loops get root spans of their own: `listener <name>`, `schedule <name>`, and `background <name>`. A listener runs after the request that emitted the event, so its span starts a new trace, and its log lines carry no `requestId` or `traceId`. The span's `brick.listener`, `brick.listener.event`, and `brick.listener.attempt` attributes name the listener, the event, and the try. When a delivery fails, the terminal prints `[Brick] Listener '<name>' failed (attempt <n>)` with the cause once, as it does for a schedule run.
 
 Brick records nothing until you turn telemetry on, so an app without it does no tracing work. The production `dashboard` option also turns it on.
 
 ## The dashboard reads the traces
 
-Under `brick dev`, the dashboard at `http://127.0.0.1:9400` shows each request with its trace. A log line written during a traced request becomes an event on its span. The dashboard shows it there, in the **Logs** view, and not in the terminal. The terminal keeps the request lines and Brick's own messages. It does not print the cause of a 500. Open the request in the dashboard to read it.
+Under `brick dev`, the dashboard at `http://127.0.0.1:9400` shows each request with its trace. A log line written in a traced call also becomes an event on its span. The dashboard shows it there and in the **Logs** view, with the lines of schedule runs and listener deliveries. The terminal still prints every line.
+
+When a request fails with a defect, the terminal prints the cause and its stack once, above the request line:
+
+```text
+[ERROR] Unexpected action error {
+  requestId: "req_…",
+} Error: db down
+    at execute (src/notes.ts:12:33)
+    …
+POST /api/notes/explode → 500 (3ms)
+```
+
+A declared failure with a 4xx status, such as `NotFound`, is an answer and not a fault, so the terminal prints only its request line. A declared failure with a 5xx status prints as `Server action error` with its cause.
 
 ## OTLP sends traces to your own backend
 

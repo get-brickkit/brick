@@ -397,7 +397,7 @@ describe("startProductionDashboard", () => {
     );
   });
 
-  it("carries what Effect.log and console write during a request to the dashboard, not the console", async () => {
+  it("carries what Effect.log and console write during a request to the dashboard, and prints each line once", async () => {
     const log = spyOn(console, "log").mockImplementation(() => {});
     const port = await freePort();
     const app = appWith({ port, auth: { token } });
@@ -440,7 +440,13 @@ describe("startProductionDashboard", () => {
         "echoing { length: 5 }",
         "also with console hello",
       ]);
-      expect(log).not.toHaveBeenCalled();
+      const printed = log.mock.calls.map((call) => call.join(" "));
+      expect(printed.filter((text) => text.includes("echoing"))).toHaveLength(
+        1,
+      );
+      expect(
+        printed.filter((text) => text.startsWith("also with console")),
+      ).toHaveLength(1);
     } finally {
       dashboard?.stop();
       log.mockRestore();

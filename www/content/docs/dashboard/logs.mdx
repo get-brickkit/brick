@@ -4,7 +4,7 @@ description: Where log lines go while the dashboard runs, and how to find one in
 snippets: checked
 ---
 
-A line you write with `Effect.log` during a request goes to the dashboard instead of the terminal. The line carries the request it belongs to. The Logs view shows the route and the action next to the message, and the request's trace shows the line in order.
+A line you write with `Effect.log` during a request goes to the dashboard, and the terminal still prints it. The line carries the request it belongs to. The Logs view shows the route and the action next to the message, and the request's trace shows the line in order.
 
 ```ts
 import { defineService, NotFound } from "@brickkit/core";
@@ -29,11 +29,13 @@ In the Logs view these are two lines, `INFO looking up order { id: '42' }` and `
 
 `console.log`, `console.info`, `console.warn`, `console.error`, and `console.debug` calls made while a request runs go to the dashboard in the same way. Code and libraries that log with `console` need no change.
 
-Capture happens only while a dashboard is on: under `brick dev`, and under `brick start` when the app sets [`dashboard`](/docs/dashboard/production-dashboard). Otherwise `Effect.log` and `console` print as usual.
+Capture happens only while a dashboard is on: under `brick dev`, and under `brick start` when the app sets [`dashboard`](/docs/dashboard/production-dashboard). It never stops a line from printing.
 
-A line belongs to the call that is being traced. So capture needs `telemetry: true`, and a line written outside any traced call, such as a startup or shutdown message, still prints to the terminal.
+A line belongs to the call that is being traced. So capture needs `telemetry: true`, and a line written outside any traced call, such as a startup or shutdown message, only prints to the terminal.
 
-The Logs view lists lines of requests only. A schedule run, a `background` loop, and a listener delivered after its request are traced as their own spans, and their lines do not appear in the Logs view. Use the [Schedules](/docs/dashboard/schedules) and [Workflows](/docs/dashboard/workflows) views to see how those runs ended.
+## Schedules and listeners log here too
+
+A schedule run, a listener delivery, and a `background` loop are each traced as their own span: `schedule <name>`, `listener <name>`, or `background <name>`. The Logs view lists their lines with that name in place of a route, and `search_logs` finds them. They have no request to open, so the view does not offer to open one. Use the [Schedules](/docs/dashboard/schedules) and [Workflows](/docs/dashboard/workflows) views to see how those runs ended.
 
 ## Find one line
 

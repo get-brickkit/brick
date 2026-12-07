@@ -452,6 +452,68 @@ describe("the dashboard's MCP endpoint", () => {
     }
   });
 
+  it("finds the lines of a schedule run, and opens its trace, in memory and with history", async () => {
+    const memory = await dev();
+    const stored = await dev({ history: true });
+    const at = Date.now() - 500;
+    try {
+      for (const { store } of [memory, stored])
+        store.ingest(
+          [
+            {
+              phase: "start",
+              traceId: "job-1",
+              spanId: "run",
+              name: "schedule nightly",
+              startMs: at,
+              attributes: { "brick.schedule": "nightly" },
+            },
+            {
+              phase: "end",
+              traceId: "job-1",
+              spanId: "run",
+              name: "schedule nightly",
+              endMs: at + 5,
+              status: "ok",
+              attributes: { "brick.schedule": "nightly" },
+              events: [
+                {
+                  name: "log",
+                  timeMs: at + 1,
+                  attributes: {
+                    "log.level": "info",
+                    "log.message": "purged 3",
+                  },
+                },
+              ],
+            },
+          ],
+          1,
+        );
+      for (const { base } of [memory, stored]) {
+        const { lines } = ((await call(base, "search_logs", {})) as any).data;
+        expect(lines[0]).toMatchObject({
+          traceId: "job-1",
+          message: "purged 3",
+          endpoint: "schedule nightly",
+          span: "schedule nightly",
+        });
+        expect(lines).toHaveLength(6);
+        // search_logs tells the agent to open the trace id with get_trace.
+        const trace = (await call(base, "get_trace", {
+          trace_id: "job-1",
+        })) as any;
+        expect(trace.data).toMatchObject({
+          traceId: "job-1",
+          endpoint: "schedule nightly",
+        });
+      }
+    } finally {
+      memory.stop();
+      stored.stop();
+    }
+  });
+
   it("pages through log lines, and refuses a level that does not exist", async () => {
     const { base, stop } = await dev();
     try {

@@ -1,6 +1,6 @@
 import { Context, Effect } from "effect";
 import { DashboardIdentity, dashboardIdentity } from "./dashboard-identity";
-import { recordLog } from "./telemetry";
+import { logLine } from "./telemetry";
 
 /** What Brick's own code logs through, where it has no Effect to log in. Apps log with `Effect.log`. */
 export interface Logger {
@@ -10,22 +10,34 @@ export interface Logger {
   debug: (...args: any[]) => void;
 }
 
+const PRINT: Record<keyof Logger, (...args: any[]) => void> = {
+  info: (...args) => console.log(...args),
+  warn: (...args) => console.warn(...args),
+  error: (...args) => console.error(...args),
+  debug: (...args) => console.debug(...args),
+};
+
 /**
- * A logger that prints to the console, each line starting with `[LEVEL]`. While
- * a dashboard collects logs, a line logged in a traced call becomes an event on
- * its span, and is not printed.
+ * Print `[LEVEL] ...args` to the console. While a dashboard collects logs, a
+ * line logged in a traced call also becomes an event on its span, as
+ * `recorded` (default: `args`).
  */
+export const printLog = (
+  name: keyof Logger,
+  args: unknown[],
+  recorded: unknown[] = args,
+): void =>
+  logLine(name, recorded, () =>
+    PRINT[name](`[${name.toUpperCase()}]`, ...args),
+  );
+
+/** A logger that prints each line with `printLog`. */
 export function createLogger(): Logger {
-  const level =
-    (name: keyof Logger, print: (...args: any[]) => void) =>
-    (...args: any[]) => {
-      if (!recordLog(name, args)) print(`[${name.toUpperCase()}]`, ...args);
-    };
   return {
-    info: level("info", (...args) => console.log(...args)),
-    warn: level("warn", (...args) => console.warn(...args)),
-    error: level("error", (...args) => console.error(...args)),
-    debug: level("debug", (...args) => console.debug(...args)),
+    info: (...args) => printLog("info", args),
+    warn: (...args) => printLog("warn", args),
+    error: (...args) => printLog("error", args),
+    debug: (...args) => printLog("debug", args),
   };
 }
 

@@ -1,6 +1,5 @@
 import { Cause, Logger, References } from "effect";
-import { defaultLogger } from "./context";
-import { recordLog } from "./telemetry";
+import { printLog } from "./context";
 
 const LEVELS = {
   Fatal: "error",
@@ -14,7 +13,7 @@ const LEVELS = {
 /**
  * The Effect `Logger` a Brick app runs with: `Effect.log`, `logError` and the
  * rest print each line as `[LEVEL] message`, and while a dashboard collects
- * logs a line written in a traced call becomes an event on its span instead.
+ * logs a line written in a traced call also becomes an event on its span.
  * A call's `requestId` and `traceId` follow the line as annotations: printed
  * after the message, and left off a captured line, whose span has them already.
  *
@@ -31,12 +30,15 @@ export const brickLogger: Logger.Logger<unknown, void> = Logger.make(
       References.CurrentLogAnnotations,
     );
     const hasOwn = Object.keys(own).length > 0;
-    if (recordLog(level, hasOwn ? [...args, own] : args)) return;
     const all = {
       ...(requestId !== undefined && { requestId }),
       ...(traceId !== undefined && { traceId }),
       ...own,
     };
-    defaultLogger[level](...(Object.keys(all).length ? [...args, all] : args));
+    printLog(
+      level,
+      Object.keys(all).length ? [...args, all] : args,
+      hasOwn ? [...args, own] : args,
+    );
   },
 );

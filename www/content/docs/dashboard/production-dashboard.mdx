@@ -83,7 +83,7 @@ The production dashboard does not serve **Restart app**, the APIs and Docs views
 
 Every response carries `Cache-Control: no-store`, a strict Content-Security-Policy, and `X-Frame-Options: DENY`.
 
-While the dashboard is on, `Effect.log` and `console` lines written during a request are kept for the dashboard and are not printed, so they stay out of the container's logs. Lines outside a request, such as startup and shutdown messages, and crashes still print.
+While the dashboard is on, every `Effect.log` and `console` line still prints to stdout, so the container's logs keep them, with their log annotations. A line written during a request, a schedule run, or a listener delivery also goes to the dashboard. Plan the log volume for that: the dashboard does not hide lines from stdout.
 
 ## History lasts until a restart
 

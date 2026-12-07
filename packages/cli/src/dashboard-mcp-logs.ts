@@ -15,6 +15,7 @@ import {
   type McpSources,
 } from "./dashboard-mcp-args";
 import {
+  compareLogLines,
   LOG_LEVELS,
   searchLogLines,
   type LogLevel,
@@ -57,21 +58,24 @@ function searchLogs(sources: McpSources, args: Record<string, unknown>) {
   const { history, store } = sources;
   let found: LogLine[];
   let note: string | undefined;
+  // Schedules and listeners are not stored: their lines come from memory.
+  const jobs = searchLogLines(store.snapshot().jobs, search);
   if (history) {
     const stored = history.searchLogLines(search, {
-      limit: limit + 1,
-      offset,
+      limit: offset + limit + 1,
+      offset: 0,
     });
-    found = stored.lines;
+    found = [...stored.lines, ...jobs]
+      .sort(compareLogLines)
+      .slice(offset, offset + limit + 1);
     if (stored.requestsInWindow > MAX_SCANNED_REQUESTS)
       note = `The window holds ${stored.requestsInWindow} requests and only the newest ${MAX_SCANNED_REQUESTS} were searched. Narrow from and to to search older ones.`;
     if (stored.linesCapped)
       note = `${note ? `${note} ` : ""}The text was looked for in the newest ${MAX_SCANNED_LOG_LINES} log lines only. Narrow from and to, or add level, service or endpoint, to search older ones.`;
   } else {
-    found = searchLogLines(store.snapshot().traces, search).slice(
-      offset,
-      offset + limit + 1,
-    );
+    found = [...searchLogLines(store.snapshot().traces, search), ...jobs]
+      .sort(compareLogLines)
+      .slice(offset, offset + limit + 1);
   }
   const lines = found.slice(0, limit);
   return compactJson({
@@ -123,7 +127,7 @@ export function logTools(sources: McpSources): BuiltInTool[] {
     {
       definition: {
         name: "search_logs",
-        description: `Log lines written with Effect.log or console during requests, newest first: time, level, message, trace id, endpoint and the span that wrote it. Search by text and level, then open a trace id with get_trace for the whole request. The window is on when the request started (default: the last 24 hours). Text matching ignores case, for any letters. With history it searches the newest ${MAX_SCANNED_REQUESTS} requests of the window, and for text the newest ${MAX_SCANNED_LOG_LINES} lines of them, and says when it left some out.`,
+        description: `Log lines written with Effect.log or console during requests, schedule runs and listener deliveries, newest first: time, level, message, trace id, endpoint (for a schedule or listener, its span name, such as "schedule nightly") and the span that wrote it. Search by text and level, then open a trace id with get_trace for the whole request. The window is on when the request started (default: the last 24 hours). Text matching ignores case, for any letters. With history it searches the newest ${MAX_SCANNED_REQUESTS} requests of the window, and for text the newest ${MAX_SCANNED_LOG_LINES} lines of them, and says when it left some out.`,
         inputSchema: {
           type: "object",
           properties: {
