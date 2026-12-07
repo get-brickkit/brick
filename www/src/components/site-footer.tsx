@@ -110,7 +110,7 @@ export function SiteFooter() {
           >
             Chandraprakash Darji
           </a>
-          , open for freelance work
+          , open for work
         </p>
         <p>
           Privacy-friendly, cookieless analytics by Umami.
