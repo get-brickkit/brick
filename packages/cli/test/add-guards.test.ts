@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   addIn,
+  BASE,
   fixture,
   OPTIONS_ENTRY,
   planIn,
@@ -13,6 +14,7 @@ import {
   S,
   WITH_STORAGE,
 } from "./add-helpers";
+import { code } from "../src/source-edit";
 
 const { app, check, typecheck, cleanup } = fixture();
 
@@ -196,10 +198,11 @@ export const order = orders.resource({
       await addIn(root, "command", "ship", { resource: "order" });
       const command = read(root, `${RESOURCE}/commands/ship.command.ts`);
       expect(command).toContain("Forbidden");
-      expect(command).not.toContain(`access: "public"`);
-      expect(read(root, `${RESOURCE}/commands/ship.test.ts`)).not.toContain(
-        "as unknown as",
-      );
+      expect(command).toContain(`access: "public"`);
+      expect(command).not.toContain("scope:");
+      const test = read(root, `${RESOURCE}/commands/ship.test.ts`);
+      expect(test).toContain("{} as Parameters<typeof ship.decide>[0]");
+      expect(test).not.toContain("as never");
       await check(root);
     },
     60 * SECONDS,
@@ -325,6 +328,219 @@ export const orders = defineService("orders", { database });
         resource: "order",
       });
       expect(plan.notes.join("\n")).toContain("Postgres");
+      await check(root);
+    },
+    60 * SECONDS,
+  );
+});
+
+const ENTRY = BASE["src/app.ts"]!;
+const SERVICE_FILE = `${S}/orders.service.ts`;
+const TABLE = `${RESOURCE}/order.table.ts`;
+
+/** A service whose database sits in its own file, the way a larger app lays it out. */
+const databaseInOwnFile = (dialect: "sqlite" | "postgres") => ({
+  [SERVICE_FILE]: `import { defineService } from "@brickkit/core";
+import { database } from "./database";
+
+export const orders = defineService("orders", { database });
+`,
+  [`${S}/database.ts`]: `import { defineDatabase } from "@brickkit/core";
+
+export const database = defineDatabase({
+  ${dialect === "postgres" ? `postgres: "postgres://localhost:5432/orders"` : `sqlite: ":memory:"`},
+  tables: {},
+});
+`,
+  [`${S}/actions/ping.action.ts`]: null,
+  [`${S}/actions/ping.test.ts`]: null,
+});
+
+describe("brick add reads code, not comments, and refuses what it cannot make pass", () => {
+  it(
+    "does not take an import in a block comment for an import",
+    async () => {
+      const comment = `/*\nimport { billing } from "./services/billing/billing.service";\n*/\n`;
+      const root = await app({ "src/app.ts": comment + ENTRY });
+      await addIn(root, "service", "billing");
+      const entry = read(root, "src/app.ts");
+      expect(code(entry)).toContain(`import { billing } from`);
+      expect(entry).toContain("services: [orders, billing]");
+      // The import is not put inside a comment that sits after the real ones.
+      const later = await app({
+        "src/app.ts": ENTRY.replace(
+          "export default",
+          `/*\nimport { old } from "./old";\n*/\nexport default`,
+        ),
+      });
+      await addIn(later, "service", "billing");
+      expect(code(read(later, "src/app.ts"))).toContain(
+        `import { billing } from`,
+      );
+      await check(later);
+    },
+    60 * SECONDS,
+  );
+
+  it(
+    "runs a record action named error",
+    async () => {
+      const root = await app();
+      await addIn(root, "resource", "order");
+      await addIn(root, "action", "error", { resource: "order" });
+      await check(root);
+    },
+    60 * SECONDS,
+  );
+
+  it(
+    "refuses a name that a file of the template imports, as storage and its driver",
+    async () => {
+      const root = await app();
+      await refuses(root, `"memory" is`, "action", "memory");
+      await refuses(root, `"defineStorage" is`, "action", "defineStorage");
+    },
+    30 * SECONDS,
+  );
+
+  it(
+    "refuses a name that another kind of this service or resource already has",
+    async () => {
+      const root = await app();
+      await addIn(root, "resource", "order");
+      await addIn(root, "action", "ship", { resource: "order" });
+      await refuses(root, `"ship" is already`, "command", "ship", {
+        resource: "order",
+      });
+      await addIn(root, "command", "pack", { resource: "order" });
+      await refuses(root, `"pack" is already`, "action", "pack", {
+        resource: "order",
+      });
+      await addIn(root, "action", "sync");
+      await refuses(root, `"sync" is already`, "webhook", "sync");
+      await addIn(root, "webhook", "stripe");
+      await refuses(root, `"stripe" is already`, "action", "stripe");
+      await addIn(root, "tool", "find");
+      await refuses(root, `"find" is already`, "action", "find");
+      // Another resource's `ship` is its own name.
+      await addIn(root, "resource", "parcel");
+      await addIn(root, "action", "ship", { resource: "parcel" });
+    },
+    60 * SECONDS,
+  );
+
+  const resourceFile = (
+    table: string,
+  ) => `import { orders } from "../../orders.service";
+${table}
+
+export const order = orders.resource({
+  name: "order",
+  table: ${table.includes(" as ") ? "table" : "orderTable"},
+});
+`;
+
+  it(
+    "tests a numeric id only when the table and its id column were both read",
+    async () => {
+      // The callback spelling of a column: not read, so the test is a todo.
+      const callback = await app();
+      await addIn(callback, "resource", "order");
+      await Bun.write(
+        join(callback, TABLE),
+        `import { sqliteTable } from "drizzle-orm/sqlite-core";
+
+export const orderTable = sqliteTable("order", (t) => ({
+  id: t.integer().primaryKey({ autoIncrement: true }),
+  total: t.integer().notNull().default(0),
+}));
+`,
+      );
+      await Bun.write(
+        join(callback, `${RESOURCE}/order.resource.ts`),
+        resourceFile(`import { orderTable } from "./order.table";`),
+      );
+      await addIn(callback, "action", "archive", { resource: "order" });
+      const todo = read(callback, `${RESOURCE}/actions/archive.test.ts`);
+      expect(todo).toContain("it.todo(");
+      expect(todo).not.toContain("missing");
+      await check(callback);
+      // An aliased import of the table, and the plain spelling of the column: read, so the test runs with a number.
+      const aliased = await app();
+      await addIn(aliased, "resource", "order");
+      await Bun.write(
+        join(aliased, TABLE),
+        `import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
+
+export const orderTable = sqliteTable("order", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  total: integer("total").notNull().default(0),
+});
+`,
+      );
+      await Bun.write(
+        join(aliased, `${RESOURCE}/order.resource.ts`),
+        resourceFile(`import { orderTable as table } from "./order.table";`),
+      );
+      await addIn(aliased, "action", "archive", { resource: "order" });
+      expect(read(aliased, `${RESOURCE}/actions/archive.test.ts`)).toContain(
+        "{ id: 0 }",
+      );
+      await check(aliased);
+    },
+    120 * SECONDS,
+  );
+
+  it(
+    "writes a Postgres table, and a todo test, for a database in its own file",
+    async () => {
+      const root = await app(databaseInOwnFile("postgres"));
+      await addIn(root, "resource", "order");
+      expect(read(root, TABLE)).toContain("pgTable");
+      await addIn(root, "action", "archive", { resource: "order" });
+      const test = read(root, `${RESOURCE}/actions/archive.test.ts`);
+      expect(test).toContain("it.todo(");
+      expect(test).not.toContain("syncSchema");
+      await check(root);
+    },
+    60 * SECONDS,
+  );
+
+  it(
+    "writes a todo test when the resource's table is not in the service's database",
+    async () => {
+      const root = await app(databaseInOwnFile("sqlite"));
+      await addIn(root, "resource", "order");
+      expect(read(root, TABLE)).toContain("sqliteTable");
+      const plan = await planIn(root, "action", "archive", {
+        resource: "order",
+      });
+      expect(plan.notes.join("\n")).toContain("database");
+      await addIn(root, "action", "archive", { resource: "order" });
+      const test = read(root, `${RESOURCE}/actions/archive.test.ts`);
+      expect(test).toContain("it.todo(");
+      expect(test).not.toContain("syncSchema");
+      await check(root);
+    },
+    60 * SECONDS,
+  );
+
+  it(
+    "does not take the word middleware in a comment for middleware",
+    async () => {
+      const root = await app({
+        ...WITH_STORAGE,
+        [SERVICE_FILE]: `// No middleware yet.\n${BASE[SERVICE_FILE]}`,
+      });
+      await addIn(root, "action", "ping2");
+      expect(read(root, `${S}/actions/ping2.action.ts`)).toContain(
+        "rateLimit:",
+      );
+      expect(read(root, `${S}/actions/ping2.test.ts`)).not.toContain("todo");
+      await addIn(root, "tool", "findOrder");
+      expect(read(root, `${S}/tools/find-order.tool.ts`)).toContain(
+        "Forbidden",
+      );
       await check(root);
     },
     60 * SECONDS,

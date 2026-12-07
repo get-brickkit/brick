@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { addImport, addToCall, parses } from "../src/source-edit";
+import { addImport, addToCall, code, parses } from "../src/source-edit";
 
 /** The items of the `services` array of an edited entry, read by running it. */
 function elements(source: string): string[] {
@@ -197,6 +197,28 @@ export default brick(appOptions);
     expect(services(brick("{ services: [a] ?? b }"))).toBeUndefined();
   });
 
+  it("does not add twice what the array has, in any spelling of the item", () => {
+    const source = brick("{ services: [a, billing as never] }");
+    expect(services(source)).toBe(source);
+    // After `as`, a name is a type, not an item.
+    expect(services(brick("{ services: [a as billing] }"))).toContain(
+      "[a as billing, billing]",
+    );
+  });
+
+  it("does not add a second property for a key spelled another way", () => {
+    expect(services(brick(`{ ["services"]: [a] }`))).toBeUndefined();
+    expect(services(brick(`{ "services": [a] }`))).toBeUndefined();
+    expect(
+      services(brick(`{ get services() { return [a]; } }`)),
+    ).toBeUndefined();
+    expect(services(brick(`{ async services() {} }`))).toBeUndefined();
+    // A key named in a string or a comment is not a key.
+    expect(
+      services(brick(`{ other: "services: [a]" /* services: */ }`)),
+    ).toContain("services: [billing]");
+  });
+
   it("keeps the line endings of the file", () => {
     const crlf = brick("{\n  services: [\n    orders,\n  ],\n}").replace(
       /\n/g,
@@ -210,7 +232,30 @@ export default brick(appOptions);
   });
 });
 
+describe("code", () => {
+  it("blanks strings and comments, and keeps the length, the line breaks and the quotes", () => {
+    const source = `a("x/*y*/"); // import z\n/* line\nimport { q } */ b\n`;
+    const masked = code(source);
+    expect(masked).toHaveLength(source.length);
+    expect(masked.split("\n")).toHaveLength(source.split("\n").length);
+    expect(masked).toContain(`a("      ");`);
+    expect(masked).not.toMatch(/import|line|\*/);
+    expect(masked).toContain(" b");
+  });
+});
+
 describe("addImport", () => {
+  it("does not read an import in a comment as an import", () => {
+    const line = `import { billing } from "./billing";`;
+    const commented = `/*\n${line}\n*/\nimport { a } from "a";\n/*\nimport { old } from "old";\n*/\nexport const x = 1;\n`;
+    const next = addImport(commented, line)!;
+    expect(code(next)).toContain(code(line));
+    expect(next.indexOf(line, next.indexOf(`import { a }`))).toBeLessThan(
+      next.indexOf("import { old }"),
+    );
+    expect(addImport(`// ${line}\n`, line)).toBe(`${line}\n// ${line}\n`);
+  });
+
   it("goes after the last import, including multi-line and side-effect ones", () => {
     const source = `import { a } from "a";\nimport {\n  b,\n  c,\n} from "b";\nimport "../side";\n\nexport const x = 1;\n`;
     expect(addImport(source, `import { d } from "d";`)).toContain(

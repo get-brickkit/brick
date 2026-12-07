@@ -114,6 +114,7 @@ ${limit(limited)}  input: Schema.Struct({}),
 });
 `,
 
+  // The test holds no local: an action may be named `error`, and a constant of that name would shadow it.
   recordActionTest: (
     names: Names,
     service: Owner,
@@ -131,8 +132,7 @@ it("${names.id} answers 404 for a row that does not exist", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       yield* syncSchema(${service.id}.database!);
-      const error = yield* ${names.id}.run({ id: ${missing} }).pipe(Effect.flip);
-      expect(error._tag).toBe("NotFound");
+      expect((yield* ${names.id}.run({ id: ${missing} }).pipe(Effect.flip))._tag).toBe("NotFound");
     }).pipe(Effect.provide(${testApp(service, limited)})),
   ));
 `,
@@ -149,8 +149,8 @@ export const ${names.id} = ${resource.id}.command("${names.id}", {
   output: Schema.Struct({ id: Schema.Union([Schema.String, Schema.Number]) }),
   // Refuses every call, as crud does until it has an access. Replace the guard with a check of the caller.
   guard: () => Effect.fail(new Forbidden({ message: "${names.id} needs a guard" })),
-  // Which rows the command may load: replace with { scope } to limit them.
-  access: { scope: () => Effect.succeed(undefined) },
+  // Any row loads once the guard passes; use { scope } to limit rows per caller.
+  access: "public",
   // Return a declared error to reject, or the changes to make: { set: { column: value } }.
   decide: () => ({ set: {} }),
 });
@@ -164,7 +164,7 @@ import { ${names.id} } from "./${stem}.command";
 
 it("${names.id} changes nothing yet", () => {
   // decide ignores the row for now; pass a real row once it reads one.
-  expect(${names.id}.decide({} as never, { id: "1" })).toEqual({ set: {} });
+  expect(${names.id}.decide({} as Parameters<typeof ${names.id}.decide>[0], { id: "1" })).toEqual({ set: {} });
 });
 `,
 

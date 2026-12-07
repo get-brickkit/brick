@@ -39,15 +39,23 @@ function walk(source: string, visit: (i: number) => boolean | void): void {
   }
 }
 
-/** `source` with the text of every string and comment blanked, so a pattern sees code only. */
-function code(source: string): string {
+/**
+ * `source` with the text of every string and comment blanked, and its length
+ * and line breaks kept, so a pattern sees code only and an index in the result
+ * is an index in `source`. A string keeps its quotes.
+ */
+export function code(source: string): string {
+  const blank = (text: string) => text.replace(/[^\n]/g, " ");
   let out = "";
   let at = 0;
   for (let i = 0; i < source.length; i++) {
     const next = skip(source, i);
     if (next === i) continue;
-    out +=
-      source.slice(at, i) + source.slice(i, next + 1).replace(/[^\n]/g, " ");
+    out += source.slice(at, i);
+    if (isQuote(source[i]))
+      out +=
+        source[i] + blank(source.slice(i + 1, next)) + (source[next] ?? "");
+    else out += blank(source.slice(i, next + 1));
     i = next;
     at = next + 1;
   }
@@ -106,22 +114,38 @@ function property(
   close: number,
   key: string,
 ): number | "other" | undefined {
+  const masked = code(source);
   let depth = 0;
   let previous = "";
   for (let i = open; i < close; i++) {
     const next = skip(source, i);
     if (next !== i) {
-      if (isQuote(source[i])) previous = '"';
+      if (isQuote(source[i])) {
+        // `"services": [...]` is the key in a spelling this does not edit.
+        if (
+          depth === 1 &&
+          (previous === "{" || previous === ",") &&
+          source.slice(i + 1, next) === key &&
+          /^\s*:/.test(masked.slice(next + 1))
+        )
+          return "other";
+        previous = '"';
+      }
       i = next;
       continue;
     }
     const char = source[i]!;
     if (/\s/.test(char)) continue;
+    // A computed key may be any name.
+    if (depth === 1 && char === "[" && (previous === "{" || previous === ","))
+      return "other";
     if (depth === 1 && /[\w$]/.test(char) && !/[\w$.]/.test(source[i - 1]!)) {
       const word = /^[\w$]+/.exec(source.slice(i))![0];
-      const after = /^\s*:\s*/.exec(source.slice(i + word.length));
+      const after = /^\s*:\s*/.exec(masked.slice(i + word.length));
       if (word === key && (previous === "{" || previous === ","))
         return after ? i + word.length + after[0].length : "other";
+      // `get services() {}`, `async services() {}`: a method of the name.
+      if (word === key && previous === "w") return "other";
       i += word.length - 1;
       previous = "w";
       continue;
@@ -133,9 +157,11 @@ function property(
   return undefined;
 }
 
-/** Whether the array between `open` and `close` has `word` as one of its items. */
+/** Whether the array between `open` and `close` has `word` as one of its items (`word as never` too). */
 function hasItem(source: string, open: number, close: number, word: string) {
+  const masked = code(source);
   let depth = 0;
+  let previous = "";
   for (let i = open; i < close; i++) {
     const next = skip(source, i);
     if (next !== i) {
@@ -151,13 +177,21 @@ function hasItem(source: string, open: number, close: number, word: string) {
       !/[\w$.]/.test(source[i - 1]!)
     ) {
       const found = /^[\w$]+/.exec(source.slice(i))![0];
+      // After `as`, a name is a type, not an item.
       if (
         found === word &&
-        /^\s*(?:,|$)/.test(source.slice(i + found.length, close))
+        previous !== "as" &&
+        previous !== "satisfies" &&
+        /^\s*(?:,|$|(?:as|satisfies)\s)/.test(
+          masked.slice(i + found.length, close),
+        )
       )
         return true;
       i += found.length - 1;
+      previous = found;
+      continue;
     }
+    if (!/\s/.test(char)) previous = char;
   }
   return false;
 }
@@ -230,7 +264,8 @@ function optionsOf(source: string, call: string): number | undefined {
       calls.push(i + call.length);
   });
   if (calls.length !== 1) return undefined;
-  const rest = source.slice(calls[0]!);
+  const masked = code(source);
+  const rest = masked.slice(calls[0]!);
   const literal = /^\s*\(\s*\{/.exec(rest);
   if (literal) return calls[0]! + literal[0].length - 1;
   const name = /^\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/.exec(rest)?.[1];
@@ -239,7 +274,6 @@ function optionsOf(source: string, call: string): number | undefined {
     `\\b(?:const|let|var)\\s+${name.replace(/\$/g, "\\$")}\\s*(?::[^=;]+?)?=\\s*\\{`,
     "g",
   );
-  const masked = code(source);
   const found = [...masked.matchAll(declaration)];
   return found.length === 1
     ? found[0]!.index + found[0]![0].length - 1
@@ -267,13 +301,11 @@ export function addToCall(
     const close = closing(source, open);
     if (close === undefined) return undefined;
     const key = path[step]!;
-    if (new RegExp(`["'\`]${key}["'\`]\\s*:`).test(source.slice(open, close)))
-      return undefined;
     const at = property(source, open, close, key);
     if (at === "other") return undefined;
     if (at === undefined) {
       // A spread may already hold the key; adding it after would override it.
-      if (source.slice(open, close).includes("...")) return undefined;
+      if (code(source).slice(open, close).includes("...")) return undefined;
       const next = insertItem(
         source,
         open,
@@ -311,34 +343,78 @@ export function addToCall(
   return undefined;
 }
 
-const IMPORT = /^import\s(?:[^;]*?\sfrom\s)?["'][^"']+["'];?[ \t]*$/gm;
+/** An `import` statement at the start of a line, in code: matched in the masked text, so a comment holds none. */
+const IMPORT = /^import\s(?:[^;]*?\sfrom\s)?["'][^"']*["'];?[ \t]*$/gm;
+
+/** The import statements of `source`, as written, with where each starts. */
+function importsOf(source: string): { text: string; index: number }[] {
+  return [...code(source).matchAll(IMPORT)].map((match) => ({
+    text: source.slice(match.index, match.index + match[0].length),
+    index: match.index,
+  }));
+}
 
 /** What an `import` statement binds, and where from. */
 function parseImport(statement: string) {
+  const masked = code(statement);
   const match =
-    /^import\s+(?:type\s+)?([\s\S]*?)\s*from\s*["']([^"']+)["']/.exec(
-      statement,
-    );
+    /^import\s+(?:type\s+)?([\s\S]*?)\s*from\s*["']([^"']*)["']/d.exec(masked);
   if (!match) return undefined;
   const clause = match[1]!;
-  const names: string[] = [];
+  /** `imported` is what the module exports, `local` what the file calls it. */
+  const bindings: { imported: string; local: string }[] = [];
   const braces = /\{([\s\S]*?)\}/.exec(clause);
   for (const part of braces?.[1]!.split(",") ?? []) {
-    const name = part
+    const [imported, local] = part
       .trim()
       .replace(/^type\s+/, "")
-      .split(/\s+as\s+/)
-      .pop();
-    if (name) names.push(name);
+      .split(/\s+as\s+/);
+    if (imported) bindings.push({ imported, local: local ?? imported });
   }
   const rest = clause.replace(/\{[\s\S]*?\}/, "");
   const star = /\*\s*as\s+([\w$]+)/.exec(rest);
-  if (star) names.push(star[1]!);
+  if (star) bindings.push({ imported: "*", local: star[1]! });
   const first = /^\s*([\w$]+)\s*,?\s*$/.exec(
     rest.replace(/\*\s*as\s+[\w$]+/, ""),
   );
-  if (first) names.push(first[1]!);
-  return { names, from: match[2]! };
+  if (first) bindings.push({ imported: "default", local: first[1]! });
+  const [from, to] = match.indices![2]!;
+  return {
+    names: bindings.map((binding) => binding.local),
+    bindings,
+    from: statement.slice(from, to),
+  };
+}
+
+/** Where the file's own name `local` is imported from, and what the module calls it. */
+export function importOf(
+  source: string,
+  local: string,
+): { name: string; from: string } | undefined {
+  for (const { text } of importsOf(source)) {
+    const entry = parseImport(text);
+    const binding = entry?.bindings.find((found) => found.local === local);
+    if (entry && binding) return { name: binding.imported, from: entry.from };
+  }
+  return undefined;
+}
+
+/** The code between the parentheses of each call to `call` in `source`. */
+export function callArguments(source: string, call: string): string[] {
+  const masked = code(source);
+  const found: string[] = [];
+  walk(source, (i) => {
+    if (
+      !source.startsWith(call, i) ||
+      /[\w$.]/.test(source[i - 1] ?? "") ||
+      !/^\s*\(/.test(masked.slice(i + call.length))
+    )
+      return;
+    const open = masked.indexOf("(", i + call.length);
+    const end = closing(source, open);
+    if (end !== undefined) found.push(masked.slice(open + 1, end));
+  });
+  return found;
 }
 
 /** Every name the file's imports and top-level declarations bind. */
@@ -346,7 +422,7 @@ function bound(source: string): {
   imports: ReturnType<typeof parseImport>[];
   names: Set<string>;
 } {
-  const imports = [...source.matchAll(IMPORT)].map((m) => parseImport(m[0]));
+  const imports = importsOf(source).map((entry) => parseImport(entry.text));
   const names = new Set(imports.flatMap((entry) => entry?.names ?? []));
   for (const match of code(source).matchAll(
     /\b(?:const|let|var|function\*?|class|enum|type|interface|namespace)\s+([\w$]+)/g,
@@ -374,8 +450,7 @@ export function addImport(source: string, line: string): string | undefined {
   if (wanted.names.some((name) => names.has(name))) return undefined;
   const eol = eolOf(source);
   let end = 0;
-  for (const match of source.matchAll(IMPORT))
-    end = match.index + match[0].length;
+  for (const entry of importsOf(source)) end = entry.index + entry.text.length;
   return end === 0
     ? `${line}${eol}${source}`
     : `${source.slice(0, end)}${eol}${line}${source.slice(end)}`;

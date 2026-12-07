@@ -14,6 +14,7 @@ import {
   RESOURCE_FOLDERS,
   RESOURCES_FOLDER,
   SERVICE_FOLDERS,
+  TEST_FILE,
   type DefinitionKind,
 } from "./definitions";
 import { writeServiceManifest } from "./manifest";
@@ -25,7 +26,14 @@ import {
   type Names,
   type Owner,
 } from "./add-templates";
-import { addImport, addToCall, parses } from "./source-edit";
+import {
+  addImport,
+  addToCall,
+  callArguments,
+  code,
+  importOf,
+  parses,
+} from "./source-edit";
 
 /** What `brick add` can write. A `DefinitionKind` each, so its folder and suffix come from the layout rules' own constants. */
 export const ADD_KINDS = [
@@ -100,8 +108,10 @@ const IMPORTED = [
   "defineSchedule",
   "defineSecret",
   "defineService",
+  "defineStorage",
   "expect",
   "it",
+  "memory",
   "pgTable",
   "sqliteTable",
   "standardWebhooks",
@@ -139,7 +149,7 @@ const folders = (dir: string) =>
 
 /** The exported constant that `pattern` finds in a definition file. */
 function exported(file: string, pattern: RegExp, what: string): string {
-  const id = pattern.exec(readFileSync(file, "utf8"))?.[1];
+  const id = pattern.exec(code(readFileSync(file, "utf8")))?.[1];
   if (!id)
     throw new ConfigError(
       `Brick: no \`export const <name> = ${what}\` in ${file}; export the ${what.split("(")[0]} so \`brick add\` can import it.`,
@@ -230,23 +240,79 @@ function findResource(
   };
 }
 
-/** Whether the resource's table has a number for its `id`, which decides what a test may ask for. Reads the resource's table import and its `id` column. */
-function numericId(resource: Located): boolean {
-  const imports = readFileSync(resource.file, "utf8");
-  const table = /\btable:\s*([\w$]+)/.exec(imports)?.[1];
-  const from =
-    table &&
-    new RegExp(
-      `import[^;]*\\b${table}\\b[^;]*from\\s*["'](\\.[^"']+)["']`,
-    ).exec(imports)?.[1];
-  const file = from && join(dirname(resource.file), `${from}.ts`);
-  if (!file || !existsSync(file)) return false;
-  return /\bid:\s*(?:integer|serial|bigserial|smallint|bigint|int|real|numeric)\(/.test(
-    readFileSync(file, "utf8"),
-  );
+/** What the test of a record action may rely on in the resource's table. */
+interface ReadTable {
+  /** The name the table is exported under, which the service's database lists. */
+  name: string;
+  /** The kind of its `id` column, when it is one of the plain spellings; a test may ask for a row only then. */
+  id?: "string" | "number";
 }
 
-/** The text of the entry and every file under the services folder: where a definition's prerequisites may sit. */
+const ID_COLUMNS: Record<string, "string" | "number"> = {
+  text: "string",
+  varchar: "string",
+  char: "string",
+  integer: "number",
+  int: "number",
+  smallint: "number",
+  serial: "number",
+  bigserial: "number",
+  real: "number",
+};
+
+/**
+ * The table of a resource, read with certainty or not at all: the resource's
+ * one `table: <name>`, the relative file it is imported from, its export there
+ * and its one `id` column in the form `id: integer(...)`. Anything else (a
+ * callback table, a table from a package, an alias that is re-exported)
+ * is `undefined`, and the test is a todo.
+ */
+function readTable(resource: Located): ReadTable | undefined {
+  const source = readFileSync(resource.file, "utf8");
+  const used = new Set(
+    [...code(source).matchAll(/\btable\s*:\s*([\w$]+)\s*(?:,|\}|$)/gm)].map(
+      (match) => match[1]!,
+    ),
+  );
+  if (used.size !== 1) return undefined;
+  const imported = importOf(source, [...used][0]!);
+  if (!imported?.from.startsWith(".")) return undefined;
+  const file = join(dirname(resource.file), `${imported.from}.ts`);
+  if (!existsSync(file)) return undefined;
+  const table = code(readFileSync(file, "utf8"));
+  const name = imported.name.replace(/\$/g, "\\$");
+  if (!new RegExp(`\\bexport\\s+const\\s+${name}\\s*=`).test(table))
+    return undefined;
+  const ids = [...table.matchAll(/\bid\s*:\s*([\w$]+)\s*\(/g)];
+  const columns = table.match(/\bid\s*:/g) ?? [];
+  const id = columns.length === 1 ? ID_COLUMNS[ids[0]?.[1] ?? ""] : undefined;
+  return { name: imported.name, ...(id && { id }) };
+}
+
+/** The database a service defines in its own folder: the dialect it is written for, and each `defineDatabase(...)` call's arguments. */
+function databaseOf(service: Located): {
+  dialect?: Dialect;
+  calls: string[];
+} {
+  const calls = [
+    ...new Bun.Glob(`**/*.{${DEFINITION_EXTENSIONS.join(",")}}`).scanSync({
+      cwd: service.dir,
+      absolute: true,
+    }),
+  ]
+    .filter((file) => !TEST_FILE.test(file))
+    .flatMap((file) =>
+      callArguments(readFileSync(file, "utf8"), "defineDatabase"),
+    );
+  const dialects = new Set<Dialect>();
+  for (const call of calls) {
+    if (/\bpostgres\s*:/.test(call)) dialects.add("postgres");
+    if (/\bsqlite\s*:/.test(call)) dialects.add("sqlite");
+  }
+  return { calls, ...(dialects.size === 1 && { dialect: [...dialects][0] }) };
+}
+
+/** The code of the entry and every file under the services folder (comments and strings blanked): where a definition's prerequisites may sit. */
 function projectText(project: LoadedConfig): string {
   const files = existsSync(project.services)
     ? [
@@ -258,9 +324,12 @@ function projectText(project: LoadedConfig): string {
     : [];
   return [project.entry, ...files]
     .filter((file) => existsSync(file))
-    .map((file) => readFileSync(file, "utf8"))
+    .map((file) => code(readFileSync(file, "utf8")))
     .join("\n");
 }
+
+const rel = (project: LoadedConfig, path: string) =>
+  posix(relative(project.root, path));
 
 /** Everything `brick add <kind> <name>` would write and change, without touching a file. */
 export function planAdd(
@@ -407,9 +476,9 @@ export function planAdd(
     id: service.id,
     from: specifier(file, service.file),
   });
-  // `middleware: [...]` and the shorthand `{ middleware }`.
-  const middleware = /\bmiddleware\b/.test(service.source!);
-  const postgres = /\bpostgres\s*:/.test(service.source!);
+  // `middleware: [...]` and the shorthand `{ middleware }`, in code: a comment saying "no middleware" is not one.
+  const middleware = /\bmiddleware\b/.test(code(service.source!));
+  const database = databaseOf(service);
   const storage = /defineStorage\(|storage\s*:/.test(text);
   /** A public handler gets a rate limit when a storage can count; otherwise a note says to add both. */
   const limited = (what: string, target: string) => {
@@ -426,8 +495,12 @@ export function planAdd(
     const file = join(dir, `${stem}.resource.ts`);
     const tableFile = join(dir, `${stem}.table.ts`);
     const table: Owner = { id: `${def.id}Table`, from: `./${stem}.table` };
-    const dialect: Dialect = postgres ? "postgres" : "sqlite";
+    const dialect: Dialect = database.dialect ?? "sqlite";
     unshadowed([def.id, table.id], [service.id]);
+    if (!database.dialect)
+      plan.notes.push(
+        `${def.id}Table is written for SQLite, because the database of ${service.name} is not defined in its folder; use pgTable for Postgres.`,
+      );
     write(file, templates.resource(def, toService(file), table));
     write(tableFile, templates.table(def, dialect));
     const line = `import { ${table.id} } from "${specifier(service.file, tableFile)}";`;
@@ -446,6 +519,24 @@ export function planAdd(
     return plan;
   }
 
+  /** Refuse a name that a definition of another kind in `dirs` has: they share one name in the service or the resource. */
+  const unshared = (dirs: [string, DefinitionKind][], what: string) => {
+    for (const [dir, other] of dirs) {
+      const taken = existsSync(dir)
+        ? readdirSync(dir).find((name) => {
+            const match = DEFINITION_FILE.exec(name);
+            return match?.[2] === other && match[1] === stem;
+          })
+        : undefined;
+      if (taken)
+        throw new ConfigError(
+          `Brick: "${camel}" is already a ${other} (${rel(project, join(dir, taken))}): a ${other} and a ${kind} share one name in ${what}; pick another name.`,
+        );
+    }
+  };
+  const inService = (...kinds: DefinitionKind[]): [string, DefinitionKind][] =>
+    kinds.map((other) => [place(SERVICE_FOLDERS[other]!), other]);
+
   if (kind === "action" || kind === "command") {
     const resource = findResource(
       service,
@@ -458,6 +549,13 @@ export function planAdd(
     const file = join(dir, `${stem}.${kind}.ts`);
     const test = join(dir, `${stem}.test.ts`);
     unshadowed([def.id], [service.id, ...(resource ? [resource.id] : [])]);
+    if (resource) {
+      const other = kind === "action" ? "command" : "action";
+      unshared(
+        [[join(resource.dir, RESOURCE_FOLDERS[other]), other]],
+        `resource ${resource.name}`,
+      );
+    } else unshared(inService("tool", "webhook"), `service ${service.name}`);
     const attach = (target: Located): Owner => ({
       id: target.id,
       from: specifier(file, target.file),
@@ -469,26 +567,52 @@ export function planAdd(
     } else if (resource) {
       const rateLimited = limited(camel, def.id);
       write(file, templates.recordAction(def, attach(resource), rateLimited));
-      const todo = middleware
-        ? "provide the service's actor, call run({ id: 'missing' }), and assert it fails with NotFound"
-        : postgres
-          ? "give the test a Postgres database with the schema, call run({ id: 'missing' }), and assert it fails with NotFound"
-          : undefined;
+      // A live test needs the actor (middleware), a SQLite database that holds the table, and an id of a known kind.
+      const table = readTable(resource);
+      const holds = (name: string) =>
+        database.calls.some((call) =>
+          new RegExp(`\\b${name.replace(/\$/g, "\\$")}\\b`).test(call),
+        );
+      const todo = (setup: string, because: string) => ({
+        todo: `${setup}, call run with the id of a row that does not exist, and assert it fails with NotFound`,
+        because,
+      });
+      const pending = middleware
+        ? todo(
+            "provide the service's actor",
+            `${service.name} has middleware: its caller needs an actor`,
+          )
+        : database.dialect === "postgres"
+          ? todo(
+              "give the test a Postgres database with the schema",
+              "it needs a Postgres database",
+            )
+          : database.dialect !== "sqlite" || !table || !holds(table.name)
+            ? todo(
+                `give the test a database with the table of ${resource.name}`,
+                `the table of ${resource.name} is not in the tables of a SQLite database of ${service.name} that brick add can read: add it`,
+              )
+            : !table.id
+              ? todo(
+                  "give the test a row id of the right kind",
+                  `the id column of the table of ${resource.name} is not in a form brick add reads`,
+                )
+              : undefined;
       write(
         test,
-        todo
-          ? pendingTest(def, stem, kind, todo)
+        pending
+          ? pendingTest(def, stem, kind, pending.todo)
           : templates.recordActionTest(
               def,
               serviceFrom,
               stem,
               rateLimited,
-              numericId(resource) ? "0" : `"missing"`,
+              table?.id === "number" ? "0" : `"missing"`,
             ),
       );
-      if (todo)
+      if (pending)
         plan.notes.push(
-          `The test for ${camel} is a todo, because ${middleware ? `${service.name} has middleware: its caller needs an actor` : "it needs a Postgres database"}.`,
+          `The test for ${camel} is a todo, because ${pending.because}.`,
         );
     } else {
       const rateLimited = limited(camel, def.id);
@@ -559,6 +683,7 @@ export function planAdd(
       write(file, templates.socket(def, here));
       break;
     case "tool":
+      unshared(inService("action", "webhook"), `service ${service.name}`);
       // A tool takes no rateLimit, so a public one (the service has no middleware) refuses every call until its guard checks the caller.
       write(file, templates.tool(def, here, !middleware));
       if (!middleware)
@@ -571,6 +696,7 @@ export function planAdd(
         );
       break;
     case "webhook": {
+      unshared(inService("action", "tool"), `service ${service.name}`);
       const secret = `${kebabCase(camel).replace(/-/g, "_").toUpperCase()}_WEBHOOK_SECRET`;
       write(file, templates.webhook(def, here, secret));
       plan.notes.push(
@@ -585,9 +711,6 @@ export function planAdd(
   }
   return plan;
 }
-
-const rel = (project: LoadedConfig, path: string) =>
-  posix(relative(project.root, path));
 
 /** The lines that `after` has and `before` has not, for a dry run. */
 function added(before: string, after: string): string[] {
