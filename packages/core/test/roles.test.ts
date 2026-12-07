@@ -47,12 +47,12 @@ const newFile = () => join(dir, `db-${++files}.sqlite`);
 
 let serial = 0;
 /** An app that records `mail.*` events, delivers them to a listener on a fast timer, and has a background counter. */
-function setup(role?: Role) {
+function setup(role?: Role, sqlite = ":memory:") {
   const heard: EventDelivery[] = [];
   const background_ = { runs: 0 };
   const database = defineDatabase({
     tables: { items, outbox },
-    sqlite: ":memory:",
+    sqlite,
   });
   const service = defineService(`roles_${++serial}`, { database });
   const app = track(
@@ -123,6 +123,18 @@ describe("what runs in each role", () => {
     await waitFor(() => heard.length === 1 && background.runs >= 2);
     const response = await fetch(`${app.server!.url}_health`);
     expect(response.status).toBe(200);
+  });
+
+  it("listen() delivers the events already pending at boot, as serve() does", async () => {
+    const file = newFile();
+    const api = setup("api", file);
+    await api.app.start();
+    await api.emit();
+    // An emit starts delivery itself, so only a boot with pending events shows what listen() starts.
+    const all = setup("all", file);
+    all.app.listen(0);
+    await waitFor(() => all.heard.length === 1);
+    expect(api.heard).toHaveLength(0);
   });
 
   it("api serves, records events and delivers none, and runs no background work", async () => {

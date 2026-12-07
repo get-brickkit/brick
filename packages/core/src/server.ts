@@ -300,8 +300,9 @@ export interface BrickApp<ROut = any> {
   readonly role: Role;
   /**
    * Serve over HTTP with `Bun.serve`. Requests wait for the app to start (its
-   * layer, then its plugins); if that fails, the failure is logged and the
-   * server stops.
+   * layer, then its plugins), and then event delivery and schedules start
+   * where the role allows them, as `serve` does; if that fails, the failure is
+   * logged and the server stops.
    *
    * @throws In the `worker` role, which serves no HTTP: use `serve`.
    */

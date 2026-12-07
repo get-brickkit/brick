@@ -391,6 +391,8 @@ const worker = Command.make(
   Effect.fn(function* (opts) {
     const path = ["brick", "worker"];
     const entryArg = yield* positional(path, opts.entry);
+    // Before the entry loads, as `brick start --role worker` does: `brick()` reads it.
+    process.env.BRICK_ROLE = "worker";
     const project = yield* projectOf;
     const entry = yield* requireEntry(path, entryArg, project);
     yield* workerProgram({ entry });

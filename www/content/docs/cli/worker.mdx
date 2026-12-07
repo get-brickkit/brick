@@ -4,7 +4,7 @@ description: How brick worker delivers the app's events and runs its schedules i
 snippets: checked
 ---
 
-`brick worker` runs the app's background work in a process of its own. It loads the entry, starts the app's layer, delivers the events in the outbox to their listeners, and runs the schedules. It opens no port.
+`brick worker` runs the app's background work in a process of its own. It sets `BRICK_ROLE=worker`, loads the entry, starts the app's layer, delivers the events in the outbox to their listeners, and runs the schedules. It opens no port.
 
 ```sh
 brick worker src/app.ts
@@ -31,10 +31,10 @@ Several workers can share one database. Each schedule runs once per due time acr
 
 ## `brick worker` refuses an app with nothing to deliver
 
-Both `brick worker` and `brick start --role worker` serve no HTTP. They differ in how they treat the app:
+Both `brick worker` and `brick start --role worker` set `BRICK_ROLE=worker`, so the app runs in the `worker` role and serves no HTTP. They differ in how they treat the app:
 
 - `brick worker` needs an app with `events`, and stops with an error if the app only records them. It prints the listeners and schedules it runs.
-- `brick start --role worker` sets `BRICK_ROLE=worker` and starts any app, including one with only `background` layers and no events. It serves the app's production dashboard if the app asks for one.
+- `brick start --role worker` starts any app, including one with only `background` layers and no events. It serves the app's production dashboard if the app asks for one.
 
 Use `brick start --role` to deploy one command with a different role per process. Use `brick worker` to have the CLI refuse an app with nothing to deliver.
 
