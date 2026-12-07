@@ -1,139 +1,83 @@
 ---
-title: "OpenAPI"
-description: Generate an OpenAPI 3.1 spec from your actions and CRUD resources, and serve Scalar or Swagger docs for it.
+title: OpenAPI
+description: How Brick builds an OpenAPI 3.1 document from your actions' schemas and errors, and where it serves it.
+snippets: checked
 ---
 
-Brick-TS automatically generates compliant OpenAPI 3.1 JSON specifications from TypeBox schemas and serves interactive documentation via Scalar and Swagger UI.
+Brick builds an OpenAPI 3.1 document from what your actions already declare: their routes, their input and output schemas, and their errors. A running app serves the document at `/openapi.json`, a Scalar page at `/docs`, and Swagger UI at `/swagger`. There is nothing to keep in sync by hand.
 
-## Minimal Example
+```ts
+import { brick, defineService } from "@brickkit/core";
+import { Schema } from "effect";
 
-Enable automatic documentation generation by passing services into `brick()`. Export the app as the **default export** so the CLI generators can import the definition without starting a server:
+class SlugTaken extends Schema.TaggedError<SlugTaken>()(
+  "SlugTaken",
+  { message: Schema.String },
+  { httpApiStatus: 409, description: "The slug is already taken." },
+) {}
 
-```ts title="src/server.ts"
-import { brick, defineService, t } from "@brickkit/core";
+const pages = defineService("pages");
 
-const usersService = defineService("users");
-
-usersService.action({
-  name: "getUser",
-  description: "Fetch user profile by ID",
-  method: "GET",
-  path: "/:id", // GET /api/users/:id
-  input: t.Object({ id: t.String() }),
-  output: t.Object({ id: t.String(), name: t.String() }),
-  execute: ({ input }) => ({ id: input.id, name: "Ada Lovelace" }),
-});
-
-export default brick({
-  services: [usersService],
-  title: "Users API",
-  version: "1.0.0",
-  description: "User management and profile service mesh",
-  prefix: "/api",
-});
-```
-
-Start the server from a separate entry file, so importing the app has no side effects:
-
-```ts title="src/index.ts"
-import app from "./server";
-
-app.listen(4000);
-```
-
-Once started, the following endpoints are available (mounted at the app root, not under `prefix`):
-
-- **OpenAPI 3.1 Spec**: `http://localhost:4000/openapi.json`
-- **Scalar Modern UI**: `http://localhost:4000/docs`
-- **Swagger UI**: `http://localhost:4000/swagger`
-
-## Server Documentation Options
-
-Configure OpenAPI and documentation routes in `CreateServerOptions`:
-
-| Option        | Type                          | Default               | Description                                                                                                                                                   |
-| :------------ | :---------------------------- | :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `docs`        | `boolean`                     | `true`                | Enables or disables OpenAPI spec and HTML documentation endpoints.                                                                                            |
-| `title`       | `string`                      | `"Brick-TS API Mesh"` | API title in OpenAPI `info.title`.                                                                                                                            |
-| `version`     | `string`                      | `"1.0.0"`             | API version in OpenAPI `info.version`.                                                                                                                        |
-| `description` | `string`                      | `undefined`           | Overview description rendered in OpenAPI `info.description`.                                                                                                  |
-| `openApiPath` | `string`                      | `"/openapi.json"`     | Path where raw OpenAPI 3.1 JSON is served.                                                                                                                    |
-| `docsPath`    | `string`                      | `"/docs"`             | Path where Scalar interactive documentation is mounted.                                                                                                       |
-| `swaggerPath` | `string`                      | `"/swagger"`          | Path where Swagger UI is mounted.                                                                                                                             |
-| `reference`   | `boolean \| ReferenceOptions` | `false`               | `true` mounts a dedicated Scalar page at `/reference`. Options mount one only with a `path`; `documents` adds OpenAPI documents to the `brick dev` dashboard. |
-
-### Mounting a Dedicated `/reference` Route
-
-For web apps that use `/docs` for product documentation (such as a documentation website), mount the API reference on `/reference`:
-
-```ts title="src/server.ts"
-export default brick({
-  services: [usersService],
-  docs: true,
-  reference: {
-    path: "/reference",
-    title: "Platform API Reference",
+pages.action({
+  name: "createPage",
+  description: "Create a page with a unique slug.",
+  input: Schema.Struct({
+    slug: Schema.String.annotate({ description: "The page's URL segment." }),
+    title: Schema.String,
+  }),
+  output: Schema.Struct({ id: Schema.String }),
+  errors: [SlugTaken],
+  execute: function* () {
+    return { id: "p1" };
   },
 });
-```
 
-### Adding Documents to the Dashboard
-
-`brick dev` renders API documentation in its dashboard, in the APIs tab, so a page does not have to be served at all. `reference.documents` adds OpenAPI documents next to the app's own, such as the one Better Auth generates:
-
-```ts title="src/server.ts"
 export default brick({
-  services: [usersService],
-  reference: {
-    documents: [
-      { title: "Auth", document: () => auth.api.generateOpenAPISchema() },
-    ],
-  },
-});
-```
-
-Each entry has a `title` and a `document`: an OpenAPI object, or a function (sync or async) that returns one and runs each time the app starts. A document that throws is skipped with a warning. `app.referenceDocuments()` returns the app's document followed by these, and the app's own is left out when `docs` is `false`. With `reference: { path }` the same options also serve a standalone Scalar page.
-
-## Programmatic Spec Generation (`generateOpenApiSpec`)
-
-Generate specifications programmatically (e.g. for CI pipelines or static documentation sites) without starting an HTTP server:
-
-```ts title="scripts/generate-spec.ts"
-import { generateOpenApiSpec } from "@brickkit/core";
-import { usersService } from "../src/services/users";
-
-const spec = generateOpenApiSpec({
-  title: "Production Platform API",
+  services: [pages],
+  title: "Pages API",
   version: "2.0.0",
-  prefix: "/api",
-  services: [usersService],
 });
-
-await Bun.write("dist/openapi.json", JSON.stringify(spec, null, 2));
-console.log("OpenAPI 3.1 spec written to dist/openapi.json");
 ```
 
-You can also use the CLI generator, which imports the entry's **default export** (so it reads the app definition without calling `listen()`):
+## Each action becomes one operation
 
-```bash
-bunx brick gen openapi src/server.ts --output openapi.json
-```
+The operation's path and method are the route Brick serves, so `createPage` above is `POST /api/pages/create-page`. A path parameter such as `/:id` becomes `{id}`. Brick fills in the rest from the action:
 
-## Paths and Tags
+- `summary` is `<service>.<action>`, such as `pages.createPage`, and `description` is the action's `description`.
+- The request body, or the query parameters of a `GET` or `DELETE`, come from `input`. A schema's `description` annotation becomes the field's description.
+- The `200` response comes from `output`.
+- Each operation lists its errors with the shared `ErrorEnvelope` schema: `400` when it has an `input`, each class in `errors` at its `httpApiStatus`, and `500`. A class's `description` annotation describes its response.
+- An action that the service's middleware or a `guard` checks also lists `401` and `403`, and carries a `bearerAuth` security requirement. A `public: true` action without a `guard` carries none.
 
-Each operation's path is the route Brick serves (see [URL Scheme](/docs/routes-and-http)), so `getUser` above is `GET /api/users/{id}`. Every operation is tagged with its service, here `users`. Resource routes (CRUD, [resource actions](/docs/resources-and-crud#resource-actions) and resource plugins) are tagged `service · resource`, such as `pages · page`. An action's own `tags` are added after that tag, not in place of it.
+Operations are tagged with their service. The routes of a resource, such as its CRUD routes, are tagged `<service> · <resource>`. An action's own `tags` are added after that tag.
 
-A [provider webhook](/docs/webhooks) is listed with its input (JSON, and form for a `POST`), no bearer security, and its `401` (verification failed) and `413` responses, plus `409` (another delivery is being handled) and `503` when the replay check is on. The operation carries `x-brick-webhook: true`.
+A [webhook](/docs/webhooks) is listed with its verification failure (`401`) and its body limit (`413`), and is marked `x-brick-webhook: true`. A [tool](/docs/tools-and-mcp) is not listed unless it sets `http: true`. Declared events appear under `x-brick-events` with their payload schemas.
 
-## Security Requirements in OpenAPI
+## Options of `brick()`
 
-Brick automatically flags protected operations in the OpenAPI specification:
+| Option        | Default           | Meaning                                                     |
+| ------------- | ----------------- | ----------------------------------------------------------- |
+| `title`       | `"Brick API"`     | `info.title`.                                               |
+| `version`     | `"1.0.0"`         | `info.version`.                                             |
+| `description` | none              | `info.description`.                                         |
+| `docs`        | `true`            | `false` stops serving the document and both pages.          |
+| `openApiPath` | `"/openapi.json"` | Where the document is served.                               |
+| `docsPath`    | `"/docs"`         | Where the Scalar page is served.                            |
+| `swaggerPath` | `"/swagger"`      | Where Swagger UI is served.                                 |
+| `reference`   | `false`           | A second Scalar page, and more documents for the dashboard. |
 
-- Actions with `authorize` guards advertise authentication requirements in their operation definition.
-- CRUD resources with `access !== "public"` automatically advertise security requirements while public CRUD resources omit them.
+These routes are mounted at the root of the app, not under the `/api` prefix.
 
-## Related
+`reference: true` serves a Scalar page at `/reference`, for apps whose `/docs` path belongs to something else. `reference: { path, title }` picks the path. `reference: { documents }` adds other OpenAPI documents, such as the one your auth library generates, to the APIs view of the `brick dev` dashboard. Each document is an object, or a function that returns one, called each time the app starts.
 
-- [Typed client](/docs/client)
-- [brick gen](/docs/cli/gen)
-- [Validation and errors](/docs/errors)
+## Generate the document without a server
+
+`brick gen openapi src/app.ts --output openapi.json` imports the app's default export and writes the document. It does not start a server, so it works in CI.
+
+In code, `generateOpenApiSpec({ services, title, version, prefix })` returns the same document as a plain object. `app.openApiDocument()` returns the document of a built app, also when `docs` is `false`.
+
+## Next
+
+- [Input and output](/docs/input-and-output) covers the schemas that the document describes.
+- [Errors](/docs/errors) explains error classes and the error envelope.
+- [brick gen](/docs/cli/gen) lists the other generators.

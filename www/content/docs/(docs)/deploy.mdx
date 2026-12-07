@@ -1,5 +1,102 @@
 ---
-title: "Deploy"
-description: "Run a Brick app in production."
-draft: true
+title: Deploy
+description: What brick build produces, which environment variables a running app reads, and how it starts, reports health, and shuts down.
+snippets: checked
 ---
+
+`brick build` bundles your app into one file that Bun runs. The bundle holds your code, Brick, and the database driver you installed, so the server needs Bun and nothing from `node_modules`.
+
+```sh
+bunx brick build src/app.ts
+PORT=8080 bun dist/brick/server.js
+```
+
+The entry must default-export the app that `brick()` returns, and must not call `listen()` itself.
+
+## The build writes three files
+
+`brick build` writes to `dist/brick` by default. Change the folder with `--outdir`.
+
+| File            | Contents                                                    |
+| --------------- | ----------------------------------------------------------- |
+| `server.js`     | The bundled server. It starts when you run it with `bun`.   |
+| `server.js.map` | The source map, so stack traces point at your source files. |
+| `brick-ir.json` | The routes of the app, as `brick info` describes them.      |
+
+`server.js` also exports the app, so another module can import it without starting a server. `--dashboard-extension <file>` builds a [dashboard extension](/docs/dashboard/build-an-extension) into `dist/brick/dashboard`.
+
+`brick start src/app.ts` runs the same server from source, without a build step. It suits a container that has the project and its dependencies installed.
+
+## The environment configures the process
+
+| Variable     | Read by                    | Meaning                                                                                                                           |
+| ------------ | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`       | `server.js`, `brick start` | The port to listen on. The default is the `--port` given to `brick build`, then `4000`. For `brick start`, `--port` overrides it. |
+| `BRICK_ROLE` | `brick()`                  | `api`, `worker`, or `all`. See [Process roles](/docs/process-roles).                                                              |
+| `REDIS_URL`  | `redisBroker()`, `redis()` | The Redis server for sockets across processes and for storage.                                                                    |
+
+Everything else is your own configuration. Read it with `defineSecret("DATABASE_URL").require()`, not with `process.env` in a handler. `brick()` checks every declared secret when the app loads, so a missing one stops the process at startup with the names of all missing secrets, not at the first request that needs it. See [Configuration and secrets](/docs/configuration-and-secrets).
+
+## Migrations run before the server takes traffic
+
+Brick does not create or change tables at startup. Run your migrations in one of two ways:
+
+- Run `brick db migrate` as a release step before the new version starts.
+- Put `migrateDatabase(database, "./drizzle")` in the app's `layer`. The layer is built before the server answers requests, and a failed migration fails the start. Copy the migrations folder next to the bundle, because the migrations are read at run time.
+
+The outbox, schedule, and audit tables are Drizzle tables in your schema, so your migrations create them. The workflow engine creates `brick_workflow_state` itself.
+
+## `/_health` answers while the process runs
+
+`GET /_health` returns `200` with `{ "status": "ok", "uptime": 12.3, "timestamp": 1796665076991 }`. It does not check the database. Point the load balancer's health check at it. A `worker` process serves no HTTP, so check it by its process status instead.
+
+To watch requests, traces, and workflow runs of a deployed app, set the `dashboard` option of `brick()`. See [Production dashboard](/docs/dashboard/production-dashboard).
+
+## The server drains on `SIGTERM`
+
+On `SIGINT` or `SIGTERM`, the server stops in order:
+
+1. It stops taking raw socket upgrades and waits up to `drainTimeoutMs` (30 seconds) for the open ones to close.
+2. It interrupts the `background` work.
+3. It stops the HTTP server, which closes the typed sockets.
+4. It stops the plugins, then the event dispatcher and the schedules, and waits for the deliveries and runs in progress.
+5. It releases the app's layer and closes the databases.
+
+An event that a listener was handling when the process died is delivered again by the next process. Give the platform's stop timeout more time than `drainTimeoutMs` so the drain can finish.
+
+## A Docker image
+
+This image builds the bundle in one stage and runs it in a slim Bun image:
+
+```dockerfile
+FROM oven/bun:1 AS build
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY . .
+RUN bunx brick build src/app.ts
+
+FROM oven/bun:1-slim
+WORKDIR /app
+COPY --from=build /app/dist/brick ./dist/brick
+# Copy the migrations when the app's layer runs migrateDatabase.
+COPY --from=build /app/drizzle ./drizzle
+ENV PORT=4000
+EXPOSE 4000
+CMD ["bun", "dist/brick/server.js"]
+```
+
+Run the API and a worker from the same image by changing `BRICK_ROLE`:
+
+```sh
+docker run -e BRICK_ROLE=api -e DATABASE_URL=... -p 4000:4000 my-app
+docker run -e BRICK_ROLE=worker -e DATABASE_URL=... my-app
+```
+
+With SQLite, mount a volume for the database file, and run one process only: SQLite does not share a file across machines. Use Postgres to run more than one process.
+
+## Next
+
+- [Deploy with Docker](/docs/guides/deploy-with-docker) takes the image above to a running server.
+- [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) splits the roles.
+- [brick build](/docs/cli/build) lists every flag of the build.
