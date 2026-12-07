@@ -31,6 +31,7 @@ const todo = defineService("todo");
 
 todo.action({
   name: "list",
+  public: true,
   method: "GET",
   input: Schema.Struct({ done: Schema.optional(Schema.Boolean) }),
   output: Schema.Array(Todo),
@@ -44,6 +45,7 @@ todo.action({
 
 todo.action({
   name: "add",
+  public: true,
   input: Schema.Struct({ title: Schema.String }),
   output: Todo,
   execute: ({ input }) =>

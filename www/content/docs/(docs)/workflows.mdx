@@ -102,6 +102,7 @@ const approval = DurableDeferred.make("approval", { success: Schema.Boolean });
 
 refunds.action({
   name: "approve",
+  public: true,
   input: Schema.Struct({ token: DurableDeferred.Token }),
   execute: ({ input }) =>
     DurableDeferred.succeed(approval, { token: input.token, value: true }),
@@ -145,6 +146,7 @@ const RefundLive = Refund.toLayer(({ orderId }) =>
 const orders = defineService("orders", { database });
 orders.action({
   name: "refund",
+  public: true,
   input: Schema.Struct({ orderId: Schema.String }),
   execute: function* ({ input }) {
     yield* Refund.execute(input, { discard: true });

@@ -176,6 +176,52 @@ const CASES: Record<string, Case[]> = {
       code: `orders.action({ name: "sync_stock" });\n`,
       errors: 0,
     },
+    // A table file takes its name from the exported identifier or the SQL name,
+    // with `_` read as `-`.
+    {
+      file: `${S}/orders/tables/event-types.table.ts`,
+      code: `export const eventTypes = sqliteTable("event_types", {});\n`,
+      errors: 0,
+    },
+    {
+      file: `${S}/orders/tables/event-type.table.ts`,
+      code: `export const eventTypeRows = sqliteTable("event_type", {});\n`,
+      errors: 0,
+    },
+    {
+      file: `${S}/orders/tables/line-items.table.ts`,
+      code: `export const lineItems = sqliteTable("lineItems", {});\n`,
+      errors: 0,
+    },
+    {
+      // The identifier names the file; the SQL name is free.
+      file: `${S}/billing/tables/event-types.table.ts`,
+      code: `export const eventTypes = pgTable("billing_event_type", {});\n`,
+      errors: 0,
+    },
+    {
+      // The SQL name names the file; the identifier is free.
+      file: `${S}/orders/tables/orders.table.ts`,
+      code: `export const ordersTable = sqliteTable("orders", {});\n`,
+      errors: 0,
+    },
+    {
+      // Files that keep the SQL name's underscore still pass.
+      file: `${S}/orders/tables/event_types.table.ts`,
+      code: `export const rows = sqliteTable("event_types", {});\n`,
+      errors: 0,
+    },
+    {
+      // Plural against singular is a different name: the rule does not inflect.
+      file: `${S}/shipping/tables/event-type.table.ts`,
+      code: `export const eventTypes = sqliteTable("event_types", {});\n`,
+      errors: 1,
+    },
+    {
+      file: `${S}/shipping/tables/types.table.ts`,
+      code: `export const eventTypes = sqliteTable("event_types", {});\n`,
+      errors: 1,
+    },
   ],
   "service-folder": [
     {
@@ -353,6 +399,71 @@ const CASES: Record<string, Case[]> = {
       code: `s.action({ name: "a" });\n`,
       errors: 0,
     },
+    {
+      // No middleware on the service, no guard and no `public: true`: public by omission.
+      file: "src/d.ts",
+      code: `const s = defineService("s", {});\ns.action({ name: "a" });\ns.action({ name: "b", dashboard: false });\ns.action({ name: "c", public: false });\n`,
+      errors: 3,
+    },
+    {
+      // Said out loud, or protected: nothing to report.
+      file: "src/e.ts",
+      code: `const s = defineService("s", {});\ns.action({ name: "a", public: true });\ns.action({ name: "b", guard: () => Effect.void });\ns.action({ name: "c", dashboard: true });\ns.action({ name: "d", record: true, access: { scope } });\n`,
+      errors: 0,
+    },
+    {
+      // The service's middleware protects its actions; `public: true` still opts one out.
+      file: "src/f.ts",
+      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.action({ name: "a" });\ns.action({ name: "b", public: true });\n`,
+      errors: 0,
+    },
+    {
+      // A service this file cannot see is not flagged, as in public-rate-limit.
+      file: "src/g.ts",
+      code: `import { s } from "./elsewhere";\ns.action({ name: "a" });\n`,
+      errors: 0,
+    },
+    {
+      // A record action without access is one report, not two.
+      file: "src/h.ts",
+      code: `const s = defineService("s", {});\ns.action({ name: "a", record: true });\n`,
+      errors: 1,
+    },
+    {
+      // A comment or a string is not middleware.
+      file: "src/i.ts",
+      code: `const s = defineService("s", {\n  // middleware: [AdminKey],\n  description: "middleware: [AdminKey]",\n});\ns.action({ name: "a" });\n`,
+      errors: 1,
+    },
+    {
+      // Neither is an empty list or `undefined`.
+      file: "src/j.ts",
+      code: `const a = defineService("a", { middleware: [] });\na.action({ name: "x" });\nconst b = defineService("b", { middleware: undefined });\nb.action({ name: "y" });\nconst c = defineService("c", { middleware: [ /* none */ ] });\nc.action({ name: "z" });\n`,
+      errors: 3,
+    },
+    {
+      // A config the file cannot read, or one with a spread, may hold middleware: not reported.
+      file: "src/k.ts",
+      code: `const a = defineService("a", cfg);\na.action({ name: "x" });\nconst b = defineService("b", { ...withAuth });\nb.action({ name: "y" });\nconst c = defineService("c", withAuth({}));\nc.action({ name: "z" });\n`,
+      errors: 0,
+    },
+    {
+      // A quoted key and a middleware that holds something count; a `)` in a string does not end the call.
+      file: "src/l.ts",
+      code: `const a = defineService("a", { "middleware": [Auth] });\na.action({ name: "x" });\nconst b = defineService("b)", { description: ")", middleware: [Auth] });\nb.action({ name: "y" });\n`,
+      errors: 0,
+    },
+    {
+      // The same, read through an import.
+      file: "src/svc.ts",
+      code: `export const s = defineService("s", {\n  // middleware: [AdminKey],\n});\n`,
+      errors: 0,
+    },
+    {
+      file: "src/m.ts",
+      code: `import { s } from "./svc";\ns.action({ name: "a" });\n`,
+      errors: 1,
+    },
   ],
   "public-rate-limit": [
     {
@@ -377,6 +488,12 @@ const CASES: Record<string, Case[]> = {
       code: `import { s } from "./elsewhere";\ns.action({ name: "a" });\n`,
       errors: 0,
     },
+    {
+      // An empty list is no middleware; a config the file cannot read is not flagged.
+      file: "src/e.ts",
+      code: `const a = defineService("a", { middleware: [] });\na.action({ name: "x" });\nconst b = defineService("b", cfg);\nb.action({ name: "y" });\n`,
+      errors: 1,
+    },
   ],
   "socket-guard": [
     {
@@ -388,6 +505,47 @@ const CASES: Record<string, Case[]> = {
       file: "src/b.ts",
       code: `s.socket({ name: "a", guard: () => Effect.void });\ns.socket({ name: "b", public: true });\n`,
       errors: 2,
+    },
+    {
+      // The service's middleware authenticates the socket, as it does for public-rate-limit.
+      file: "src/c.ts",
+      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.socket({ name: "a", join: () => true });\n`,
+      errors: 0,
+    },
+    {
+      // Middleware does not cover `join`, and `public: true` skips the middleware.
+      file: "src/d.ts",
+      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.socket({ name: "a" });\ns.socket({ name: "b", public: true, join: () => true });\n`,
+      errors: 2,
+    },
+    {
+      // No middleware, or a service this file cannot see: the socket needs its own guard.
+      file: "src/e.ts",
+      code: `const s = defineService("s", {});\ns.socket({ name: "a", join: () => true });\n`,
+      errors: 1,
+    },
+    {
+      file: "src/f.ts",
+      code: `import { s } from "./elsewhere";\ns.socket({ name: "a", join: () => true });\n`,
+      errors: 1,
+    },
+    {
+      // A comment, a string, an empty list or `undefined` is no middleware: the socket is open.
+      file: "src/g.ts",
+      code: `const a = defineService("a", {\n  // middleware: [AdminKey],\n});\na.socket({ name: "x", join: () => true });\nconst b = defineService("b", { middleware: [] });\nb.socket({ name: "y", join: () => true });\nconst c = defineService("c", { middleware: undefined, description: "middleware: [A]" });\nc.socket({ name: "z", join: () => true });\n`,
+      errors: 3,
+    },
+    {
+      // A config the file cannot read may hold middleware, but the rule does not trust it: guard the socket.
+      file: "src/h.ts",
+      code: `const a = defineService("a", cfg);\na.socket({ name: "x", join: () => true });\nconst b = defineService("b", { ...withAuth, middleware: [Auth] });\nb.socket({ name: "y", join: () => true });\n`,
+      errors: 2,
+    },
+    {
+      // Only an absent `public` or a literal `false` leaves the middleware in force.
+      file: "src/i.ts",
+      code: `const s = defineService("s", { middleware: [Auth] });\ns.socket({ name: "a", join: () => true, public: false });\ns.socket({ name: "b", join: () => true });\ns.socket({ name: "c", join: () => true, public: isOpen });\ns.socket({ name: "d", join: () => true, public: true as const });\ns.socket({ name: "e", join: () => true, public: !0 });\ns.socket({ name: "f", join: () => true, ...open });\n`,
+      errors: 4,
     },
   ],
   "no-wildcard-origins": [

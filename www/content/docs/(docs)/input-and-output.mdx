@@ -20,6 +20,7 @@ const Booking = Schema.Struct({
 
 events.action({
   name: "book",
+  public: true,
   input: Booking,
   output: Schema.Struct({ seats: Schema.Number, date: Schema.Date }),
   execute: ({ input }) =>
@@ -90,6 +91,7 @@ const shop = defineService("shop");
 // ---cut---
 shop.action({
   name: "getItem",
+  public: true,
   method: "GET",
   path: "/items/:id",
   input: Schema.Struct({ id: Schema.NumberFromString }),

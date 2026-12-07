@@ -15,12 +15,14 @@ const orders = defineService("orders");
 // POST /api/orders/get-summary
 orders.action({
   name: "getSummary",
+  public: true,
   execute: () => Effect.succeed({ total: 0 }),
 });
 
 // GET /api/orders/:id/receipt
 orders.action({
   name: "receipt",
+  public: true,
   method: "GET",
   path: "/:id/receipt",
   input: Schema.Struct({ id: Schema.String }),

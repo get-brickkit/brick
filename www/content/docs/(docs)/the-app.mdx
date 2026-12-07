@@ -18,6 +18,7 @@ const time = defineService("time");
 
 time.action({
   name: "now",
+  public: true,
   method: "GET",
   output: Schema.Struct({ now: Schema.Date }),
   execute: function* () {

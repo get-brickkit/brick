@@ -45,6 +45,7 @@ const ordersService = defineService("orders", {
 
 ordersService.action({
   name: "ship",
+  public: true,
   input: Schema.Struct({ id: Schema.String, email: Schema.String }),
   execute: ({ input, ctx }) =>
     runInTransaction(ctx.db, (tx) =>

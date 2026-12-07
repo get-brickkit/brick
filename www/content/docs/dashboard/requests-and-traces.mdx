@@ -21,6 +21,7 @@ export const shop = defineService("shop", { database });
 
 shop.action({
   name: "place",
+  public: true,
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input, ctx }) {

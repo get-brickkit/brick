@@ -129,6 +129,7 @@ const live = chat.socket({
 // ---cut---
 chat.action({
   name: "post",
+  public: true,
   input: Row,
   execute: ({ input, ctx }) =>
     runInTransaction(ctx.db, (tx) =>

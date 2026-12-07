@@ -23,6 +23,7 @@ const pages = defineService("pages");
 pages.action({
   name: "get",
   method: "GET",
+  public: true, // anyone may read a page
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({ id: Schema.String, title: Schema.String }),
   execute: ({ input }) =>

@@ -20,6 +20,7 @@ const pages = defineService("pages");
 
 pages.action({
   name: "createPage",
+  public: true,
   description: "Create a page with a unique slug.",
   input: Schema.Struct({
     slug: Schema.String.annotate({ description: "The page's URL segment." }),

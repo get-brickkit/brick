@@ -8,21 +8,37 @@ snippets: checked
 
 ```ts title="src/attachments.ts"
 import {
-  CurrentIdentity,
   defineService,
   defineStorage,
+  middleware,
   s3,
+  Unauthorized,
   UploadedFile,
   type FileStorage,
 } from "@brickkit/core";
-import { Context, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 
 export const files = defineStorage({
   driver: s3({ bucket: "acme-uploads", prefix: "files/" }),
 });
 export class Files extends Context.Service<Files, FileStorage>()("app/Files") {}
 
-const crm = defineService("crm");
+class Actor extends Context.Service<Actor, { tenant: string }>()("app/Actor") {}
+
+// Demo tokens. A real app checks a session.
+const tenants: Record<string, string> = { "acme-token": "acme" };
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => {
+    const tenant = tenants[request.headers.get("authorization") ?? ""];
+    return tenant
+      ? Effect.succeed({ tenant })
+      : Effect.fail(new Unauthorized({ message: "Sign in first" }));
+  },
+  identity: (actor) => ({ id: actor.tenant, tenant: actor.tenant }),
+});
+
+const crm = defineService("crm", { middleware: [Authenticated] });
 
 export const attach = crm.action({
   name: "attach",
@@ -34,7 +50,7 @@ export const attach = crm.action({
   }),
   output: Schema.Struct({ id: Schema.String, size: Schema.Number }),
   execute: function* ({ input }) {
-    const tenant = (yield* CurrentIdentity)?.tenant ?? "public";
+    const { tenant } = yield* Actor;
     const stored = yield* (yield* Files).in(tenant).put(input.file);
     return { id: stored.id, size: stored.size };
   },
@@ -56,7 +72,7 @@ Every file lives under a tenant, and every method goes through `in(tenant)`:
 
 No method takes a key, a path or a URL. Brick generates the id, checks that an id is a UUID, and builds the key under the current tenant. Another tenant's id, a pasted URL or a `../` resolves to a file that does not exist, so `get` returns `undefined`.
 
-The tenant usually comes from the caller. A middleware's `identity` can return a `tenant`, and `yield* CurrentIdentity` reads it, as above. A listener, a schedule or a webhook has no caller, so it names the tenant from its payload. Keep the file ids in your own tables, because the storage cannot list a tenant's files.
+The tenant usually comes from the caller. A middleware provides the caller, as `Actor` above, and its `identity` can return a `tenant` that `yield* CurrentIdentity` reads. An action that stores files is not `public`: a public action has no caller, so it has no tenant to store under. A listener, a schedule or a webhook has no caller, so it names the tenant from its payload. Keep the file ids in your own tables, because the storage cannot list a tenant's files.
 
 Methods fail with `StorageError`. You do not declare it in the action's `errors`. It answers 500, as a database error does. `url` also fails with `NotFound` for an id that is not a UUID, so an action that passes a client's id to it answers 404. `url` does not check that a valid id is stored: the link of a missing file answers 404 when it is opened.
 

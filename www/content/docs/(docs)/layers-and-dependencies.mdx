@@ -7,9 +7,18 @@ snippets: checked
 An action that needs something outside its input, such as a payment client, reads it with `yield*`. You declare the dependency as an Effect service, build it in a layer, and give the layer to `brick()`. A test gives the app another layer, and the action runs against the fake without a change.
 
 ```ts
-import { brick, defineService } from "@brickkit/core";
+import { brick, defineService, middleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect, Layer, Schema } from "effect";
 
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    request.headers.get("authorization") === "Bearer demo-token"
+      ? Effect.succeed({ id: "demo" })
+      : Effect.fail(new Unauthorized({ message: "Sign in first" })),
+});
+// ---cut---
 class Mailer extends Context.Service<
   Mailer,
   { readonly send: (to: string, text: string) => Effect.Effect<void> }
@@ -19,7 +28,7 @@ const MailerLive = Layer.succeed(Mailer)({
   send: (to, text) => Effect.log(`mail to ${to}: ${text}`),
 });
 
-const accounts = defineService("accounts");
+const accounts = defineService("accounts", { middleware: [Authenticated] });
 
 const invite = accounts.action({
   name: "invite",
@@ -37,6 +46,8 @@ export default brick({
   layer: MailerLive,
 });
 ```
+
+`Authenticated` is a [middleware](#the-middleware-provides-the-caller) that refuses a caller who is not signed in, so `invite` is not public.
 
 ## A dependency is a `Context.Service`
 
@@ -147,6 +158,7 @@ class Mailer extends Context.Service<
 const accounts = defineService("accounts");
 const invite = accounts.action({
   name: "invite",
+  public: true,
   input: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input }) {
     yield* (yield* Mailer).send(input.email, "You are invited");

@@ -152,6 +152,8 @@ export default invoice.command("refund", {
     `${S}/billing/resources/invoice/commands/refund.command.ts:4:`,
     "brick/explicit-access",
   );
+  // An action in a service with no middleware that does not say `public: true`.
+  has(`${S}/billing/actions/charge.action.ts:6:`, "brick/explicit-access");
   has(
     `${S}/billing/actions/charge.action.ts:6:`,
     "brick/public-rate-limit",
@@ -164,7 +166,7 @@ export default invoice.command("refund", {
   );
   has(`${S}/billing/lib/report.ts:1:1`, "brick/no-cross-service-tables");
   has("src/extra.ts:3:", "brick/single-app-entry");
-  expect(result.stdout).toContain("✖ 6 problems (4 errors, 2 warnings)");
+  expect(result.stdout).toContain("✖ 7 problems (5 errors, 2 warnings)");
   expect(result.code).toBe(1);
 });
 

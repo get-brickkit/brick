@@ -109,6 +109,14 @@ actions/summary.action.ts       defines getSummary   flagged: "getSummary" belon
 actions/get-summary.action.ts   defines getSummary   correct
 ```
 
+A table is named by its SQL name, which is usually snake case, so its file takes its name from either the SQL name or the identifier the file exports. Both are read as kebab case with `_` as `-`. The rule does not turn plurals into singulars.
+
+```text
+tables/event-types.table.ts   export const eventTypes = sqliteTable("event_types")      correct
+tables/event-type.table.ts    export const eventTypes = sqliteTable("event_types")      flagged: "event_types" belongs in event-types.table.ts, not event-type.table.ts.
+tables/orders.table.ts        export const ordersTable = sqliteTable("orders")          correct
+```
+
 ### service-folder
 
 A `*.service.ts` file holds one `defineService`, in `services/<name>/<name>.service.ts`.
@@ -348,9 +356,13 @@ ordersService.action({
 
 These rules are in `recommended`. `explicit-access` is in `plugin` too.
 
+Two rules, `explicit-access` and `socket-guard`, count a service's `middleware` as protection. The rules read the `middleware` list in the `defineService` call, and an empty list, `undefined`, a comment, or a string does not count. They cannot run the middleware, so they cannot tell whether it refuses a caller with no credentials. Middleware that resolves for everyone, such as one that returns `{ admin: false }`, protects nothing, and the rules still pass. For middleware to count as protection, its `resolve` must fail with `Unauthorized` for a caller who is not signed in.
+
 ### explicit-access
 
 Every record action, every command, and every `crud()` sets `access`. They load a row by id, so `access` decides which rows a caller may load. None of them is public because you left `access` out.
+
+A plain action says how it is protected. In a service with no `middleware`, an action needs a `guard`, `dashboard: true`, or `public: true`. Without one, anyone can call it and nothing in the file says so. The rule does not flag an action whose service it cannot read.
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Set access on this record action: access: { scope } or "public".
@@ -363,6 +375,13 @@ order.action({
   access: { scope: ownOrders },
   execute: archive,
 });
+
+// Flagged: Anyone can call this action: its service has no middleware. Add middleware to the service, a guard here, or public: true to say it is open.
+const status = defineService("status");
+status.action({ name: "ping", execute: ping });
+
+// Correct:
+status.action({ name: "ping", public: true, execute: ping });
 ```
 
 ### public-rate-limit
@@ -384,11 +403,14 @@ accounts.action({
 
 ### socket-guard
 
-A socket declares `guard` and `join`, so it decides who may connect and which rooms they enter.
+A socket declares `join`, so it decides which rooms a connection enters. It also declares `guard`, so it decides who may connect, unless its service has `middleware` that authenticates the socket. The service's middleware runs before `guard`, so it counts here as it does for `public-rate-limit`. `public: true` skips the middleware, so a public socket needs its own `guard`. The rule does not count middleware on a service it cannot read.
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
-// Flagged: Socket declares no guard or join; add them.
+// Flagged: Socket declares no guard or join; add them (or give the service middleware).
 chat.socket({ name: "live", input: { say: Schema.String } /* ... */ });
+
+// Correct, when the chat service has middleware:
+chat.socket({ name: "live", join: joinRoom /* ... */ });
 ```
 
 ### no-wildcard-origins

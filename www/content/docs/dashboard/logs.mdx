@@ -14,6 +14,7 @@ const shop = defineService("shop");
 // ---cut---
 shop.action({
   name: "get",
+  public: true,
   input: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input }) {
     yield* Effect.log("looking up order", { id: input.id });

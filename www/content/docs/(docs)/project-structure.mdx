@@ -22,7 +22,7 @@ my-app/
 │       │   ├── resources/
 │       │   │   └── order/
 │       │   │       ├── order.resource.ts # resource, crud and child tables
-│       │   │       ├── order.table.ts
+│       │   │       ├── orders.table.ts
 │       │   │       ├── actions/
 │       │   │       │   └── archive.action.ts
 │       │   │       └── commands/
@@ -56,7 +56,7 @@ my-app/
 
 A file name is the kebab case of the definition's name, then its kind: `get-summary.action.ts` defines the `getSummary` action. The folder already names the owner, so a command in `resources/order/commands/` is `ship.command.ts`, not `ship-order.command.ts`.
 
-A resource's table sits beside it, in `order.table.ts`. The service's `tables/` folder holds only tables that have no resource, such as the event outbox or a join table.
+A resource's table sits beside it, in `orders.table.ts`. A table file is named for the SQL table (`sqliteTable("event_types")` in `event-types.table.ts`) or for the identifier it exports (`export const eventTypes` also fits `event-types.table.ts`). The name is kebab case, and `_` counts as `-`, so `event_types.table.ts` passes too. A file that holds a table named `orders` is not `order.table.ts`: Brick does not turn a plural into a singular. The service's `tables/` folder holds only tables that have no resource, such as the event outbox or a join table.
 
 The service-level folders (`actions/`, `listeners/`, `schedules/`, `workflows/`, `tools/`, `webhooks/`, `sockets/`) hold what belongs to the service as a whole. A listener stays at service level even when it reacts to one resource's events, because the events belong to the service's catalog.
 

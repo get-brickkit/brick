@@ -22,6 +22,7 @@ const greetings = defineService("greetings");
 
 greetings.action({
   name: "hello",
+  public: true,
   input: Schema.Struct({ name: Schema.String }),
   output: Schema.Struct({ message: Schema.String }),
   execute: ({ input }) => Effect.succeed({ message: `Hello, ${input.name}` }),
