@@ -39,7 +39,7 @@ export const get = (
 
 /** `TestApp.layer` for a suite that tests the wire with promises: the app, its `fetch`, and a `cleanup` that stops it. */
 export async function effectTestApp(
-  options: Pick<BrickOptions, "services" | "layer" | "prefix">,
+  options: Pick<BrickOptions, "services" | "layer" | "prefix" | "secrets">,
 ) {
   const scope = await Effect.runPromise(Scope.make());
   const context = await Effect.runPromise(

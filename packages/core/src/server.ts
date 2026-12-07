@@ -275,7 +275,7 @@ export interface BrickOptions<
    * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
    */
   dashboard?: DashboardOptions;
-  /** Where `defineSecret` reads from, and whether to check every secret at startup (default true). */
+  /** Where `defineSecret` reads from, and whether `start()`, `listen()` and `serve()` check every secret first (default true). */
   secrets?: { source?: SecretSource; validate?: boolean };
 }
 
@@ -614,8 +614,6 @@ export function brick<
     requestLogging = true,
   } = options;
   const services = options.services ?? getGlobalRegistry().list();
-  if (options.secrets?.validate !== false)
-    resolveSecrets({ source: options.secrets?.source });
   const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
   // The dashboard shows what is traced, so having one means tracing.
@@ -1336,9 +1334,15 @@ export function brick<
       throw error;
     }));
   // The layer first, so the app's background work starts at boot, then the plugins, and in a worker, which has no server to start for, event delivery.
+  // At start, not in brick(): a test imports the app and calls it without the production secrets.
+  const checkSecrets = () => {
+    if (options.secrets?.validate !== false)
+      resolveSecrets({ source: options.secrets?.source });
+  };
   let starting: Promise<void> | undefined;
   const start = () =>
     (starting ??= (async () => {
+      checkSecrets();
       await runtime.context();
       await plugged.start();
       if (role === "worker") await startEvents();
@@ -1356,6 +1360,7 @@ export function brick<
         throw new Error(
           "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
         );
+      checkSecrets();
       const ready = start();
       void server?.stop(true);
       server = Bun.serve({
