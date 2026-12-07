@@ -33,6 +33,7 @@ const SKIP_DIRS = new Set([
   "dist",
   "build",
   "meta", // drizzle snapshots
+  "_brick", // written by `brick gen`
 ]);
 const SKIP_FILES = new Set([
   "bun.lock",
