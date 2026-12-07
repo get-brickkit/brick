@@ -59,7 +59,7 @@
     },
     "packages/cli": {
       "name": "@brickkit/cli",
-      "version": "0.17.0-beta.0",
+      "version": "0.17.0",
       "bin": {
         "brick": "dist/bin.js",
       },
@@ -95,7 +95,7 @@
         "vite": "^8.3.8",
       },
       "peerDependencies": {
-        "@brickkit/core": "^0.17.0-beta.0",
+        "@brickkit/core": "^0.17.0",
         "@effect/ui": "*",
         "@mdx-js/mdx": "^3.0.0",
         "@ui-sdk/web": "0.1.0-beta.20",
@@ -120,7 +120,7 @@
     },
     "packages/core": {
       "name": "@brickkit/core",
-      "version": "0.17.0-beta.0",
+      "version": "0.17.0",
       "devDependencies": {
         "@effect/sql-pg": "4.1.7",
         "@effect/sql-sqlite-bun": "4.1.7",
