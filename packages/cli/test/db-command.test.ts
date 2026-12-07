@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { cp, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,8 +19,8 @@ import {
   sqliteTable,
   text,
 } from "../../core/node_modules/drizzle-orm/sqlite-core";
-import { appDatabases } from "../src/db";
-import app from "./fixtures/db-app";
+import { appDatabases, runDbCommand, type DbCommandOptions } from "../src/db";
+import app, { dbApp } from "./fixtures/db-app";
 import { runCli, runsIf, tempProject } from "./helpers";
 
 // Other test files leave services in the shared registry; names here repeat.
@@ -47,6 +47,30 @@ async function brick(
     env: { BRICK_DB_V2: undefined, ...env },
   });
   return { code, out: stdout + stderr };
+}
+
+/**
+ * `brick db <command>` on the fixture, in this process. Each `brick` call starts
+ * a Bun process that loads effect, core and drizzle-kit, ~370 ms of CPU, so the
+ * tests spawn the CLI only where they check the command line itself.
+ */
+async function runDb(
+  command: "generate" | "migrate" | "push",
+  env: Record<string, string | undefined>,
+  options: Partial<DbCommandOptions> = {},
+) {
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation(
+    (...args) => void lines.push(args.join(" ")),
+  );
+  try {
+    await runDbCommand(command, dbApp(env), { out: "", ...options });
+    return { code: 0, out: lines.join("\n") };
+  } catch (error) {
+    return { code: 1, out: [...lines, String(error)].join("\n") };
+  } finally {
+    log.mockRestore();
+  }
 }
 
 describe("brick db: table discovery", () => {
@@ -148,10 +172,11 @@ describe("brick db on SQLite", () => {
     const out = join(root, "drizzle");
     const notes = join(out, "notes");
     const env = { BRICK_DB_FILE: join(root, "app.db") };
-    expect((await brick(["generate", "--out", out], env)).code).toBe(0);
+    expect((await runDb("generate", env, { out })).code).toBe(0);
     const first = await readFile(join(notes, "0000_migration.sql"), "utf8");
     for (const table of ["notes", "tags", "tag_audit_log", "brick_outbox"])
       expect(first).toContain(`CREATE TABLE \`${table}\``);
+    // Through the CLI: migrate's exit code, and generate's --name and output.
     expect((await brick(["migrate", "--out", out], env)).code).toBe(0);
 
     const v2 = { ...env, BRICK_DB_V2: "1" };
@@ -163,8 +188,8 @@ describe("brick db on SQLite", () => {
     expect(await readFile(join(notes, "0001_add_title.sql"), "utf8")).toBe(
       "ALTER TABLE `notes` ADD `title` text;",
     );
-    expect((await brick(["migrate", "--out", out], v2)).code).toBe(0);
-    expect((await brick(["generate", "--out", out], v2)).out).toContain(
+    expect((await runDb("migrate", v2, { out })).code).toBe(0);
+    expect((await runDb("generate", v2, { out })).out).toContain(
       "no schema changes",
     );
     expect((await readdir(join(notes, "meta"))).sort()).toEqual([
@@ -181,13 +206,17 @@ describe("brick db on SQLite", () => {
     const root = await tempRoot();
     const out = join(root, "drizzle");
     const env = { BRICK_DB_FILE: join(root, "app.db") };
-    expect((await brick(["generate", "--out", out], env)).out).toContain(
+    expect((await runDb("generate", env, { out })).out).toContain(
       join(out, "notes", "0000_migration.sql"),
     );
-    const both = await brick(["generate", "--out", out], {
-      ...env,
-      BRICK_DB_BILLING: join(root, "billing.db"),
-    });
+    const both = await runDb(
+      "generate",
+      {
+        ...env,
+        BRICK_DB_BILLING: join(root, "billing.db"),
+      },
+      { out },
+    );
     expect(both.out).toContain("notes (sqlite): no schema changes");
     expect(both.out).toContain(join(out, "billing", "0000_migration.sql"));
   });
@@ -196,22 +225,17 @@ describe("brick db on SQLite", () => {
     const root = await tempRoot();
     const out = join(root, "drizzle");
     const file = join(root, "app.db");
-    const named = await brick(["generate", "--out", out], {
-      BRICK_DB_FILE: file,
-      BRICK_DB_NAME: "main",
-    });
+    const main = { BRICK_DB_FILE: file, BRICK_DB_NAME: "main" };
+    const named = await runDb("generate", main, { out });
     expect(named.out).toContain(join(out, "main", "0000_migration.sql"));
-    expect(
-      (
-        await brick(["migrate", "--out", out], {
-          BRICK_DB_FILE: file,
-          BRICK_DB_NAME: "main",
-        })
-      ).out,
-    ).toContain("applied");
-    const unnamed = await brick(["generate", "--out", join(root, "other")], {
-      BRICK_DB_FILE: file,
-    });
+    expect((await runDb("migrate", main, { out })).out).toContain("applied");
+    const unnamed = await runDb(
+      "generate",
+      {
+        BRICK_DB_FILE: file,
+      },
+      { out: join(root, "other") },
+    );
     expect(unnamed.out).toContain(
       join(root, "other", "notes", "0000_migration.sql"),
     );
@@ -222,12 +246,16 @@ describe("brick db on SQLite", () => {
     const out = join(root, "drizzle");
     const file = join(root, "app.db");
     expect(
-      (await brick(["generate", "--out", out], { BRICK_DB_FILE: file })).code,
+      (await runDb("generate", { BRICK_DB_FILE: file }, { out })).code,
     ).toBe(0);
-    const result = await brick(["migrate", "--out", out], {
-      BRICK_DB_FILE: file,
-      BRICK_DB_BILLING: join(root, "billing.db"),
-    });
+    const result = await runDb(
+      "migrate",
+      {
+        BRICK_DB_FILE: file,
+        BRICK_DB_BILLING: join(root, "billing.db"),
+      },
+      { out },
+    );
     expect(result.code).toBe(1);
     expect(result.out).toContain(join(out, "billing"));
     const db = new Database(file);
@@ -258,11 +286,11 @@ describe("brick db on SQLite", () => {
     expect((await brick(["push", "--out", root], env)).out).toContain(
       "unknown option '--out'",
     );
-    expect((await brick(["push"], env)).out).toContain("applied");
-    expect((await brick(["push"], { ...env, BRICK_DB_V2: "1" })).code).toBe(0);
+    expect((await runDb("push", env)).out).toContain("applied");
+    expect((await runDb("push", { ...env, BRICK_DB_V2: "1" })).code).toBe(0);
     db.run("INSERT INTO notes VALUES ('1', 'b', 't')");
     // Back to v1 drops the title column.
-    const refused = await brick(["push"], env);
+    const refused = await runDb("push", env);
     expect(refused.code).toBe(1);
     expect(refused.out).toContain("--force");
     expect((await brick(["push", "--force"], env)).code).toBe(0);
@@ -288,15 +316,15 @@ describe("brick db on a migrations folder Brick 0.16 wrote", () => {
   it("migrates it, pushes nothing, and generates only the change on SQLite", async () => {
     const out = await copy("sqlite");
     const env = { BRICK_DB_FILE: join(out, "..", "app.db") };
-    expect((await brick(["migrate", "--out", out], env)).code).toBe(0);
+    expect((await runDb("migrate", env, { out })).code).toBe(0);
     // 0.16 made `.unique()` a unique index; nothing may rebuild the table for it.
-    expect((await brick(["push"], env)).out).toContain("no schema changes");
+    expect((await runDb("push", env)).out).toContain("no schema changes");
     const v2 = { ...env, BRICK_DB_V2: "1" };
-    expect((await brick(["generate", "--out", out], v2)).code).toBe(0);
+    expect((await runDb("generate", v2, { out })).code).toBe(0);
     expect(
       await readFile(join(out, "notes", "0001_migration.sql"), "utf8"),
     ).toBe("ALTER TABLE `notes` ADD `title` text;");
-    expect((await brick(["migrate", "--out", out], v2)).code).toBe(0);
+    expect((await runDb("migrate", v2, { out })).code).toBe(0);
   });
 
   it("generates only the change on Postgres", async () => {
@@ -306,7 +334,7 @@ describe("brick db on a migrations folder Brick 0.16 wrote", () => {
       BRICK_DB_URL: "postgres://localhost/unused",
       BRICK_DB_V2: "1",
     };
-    expect((await brick(["generate", "--out", out], env)).code).toBe(0);
+    expect((await runDb("generate", env, { out })).code).toBe(0);
     expect(
       await readFile(join(out, "notes", "0001_migration.sql"), "utf8"),
     ).toBe('ALTER TABLE "notes" ADD COLUMN "title" text;');
@@ -332,24 +360,24 @@ const url = process.env.TEST_DATABASE_URL;
     await admin.unsafe(`CREATE DATABASE ${name}`);
     const root = await tempRoot();
     const out = join(root, "drizzle");
-    expect((await brick(["generate", "--out", out], env)).code).toBe(0);
+    expect((await runDb("generate", env, { out })).code).toBe(0);
     const first = await readFile(
       join(out, "notes", "0000_migration.sql"),
       "utf8",
     );
     for (const table of ["notes", "tags", "tag_audit_log", "brick_outbox"])
       expect(first).toContain(`CREATE TABLE "${table}"`);
-    const migrated = await brick(["migrate", "--out", out], env);
+    const migrated = await runDb("migrate", env, { out });
     expect(migrated.out).toContain("applied");
 
     const db = new SQL(target.href);
     try {
       await db.unsafe(`CREATE TABLE other (id int PRIMARY KEY)`);
       const v2 = { ...env, BRICK_DB_V2: "1" };
-      expect((await brick(["push"], v2)).out).toContain("applied 1 change");
+      expect((await runDb("push", v2)).out).toContain("applied 1 change");
       await db.unsafe(`INSERT INTO notes VALUES ('1', 'b', 't')`);
-      expect((await brick(["push"], env)).code).toBe(1);
-      expect((await brick(["push", "--force"], env)).code).toBe(0);
+      expect((await runDb("push", env)).code).toBe(1);
+      expect((await runDb("push", env, { force: true })).code).toBe(0);
       expect(await db.unsafe(`SELECT * FROM notes`)).toEqual([
         { id: "1", body: "b" },
       ]);
