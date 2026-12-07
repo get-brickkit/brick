@@ -150,6 +150,8 @@ interface RawBinding extends PluginRouteBinding {
   summary?: string | undefined;
   description?: string | undefined;
   tags?: string[] | undefined;
+  /** Skips the service's middleware. */
+  public: boolean;
 }
 interface Installation {
   descriptor: object;
@@ -236,7 +238,11 @@ export function getPluginEndpoints(
       tags: binding.tags,
       handler: (context, call) =>
         Effect.flatMap(
-          service.resolveRequest({ ...call, request: context.request }),
+          // A public endpoint skips the middleware: it has no actor, and its handler decides who may call.
+          (binding.public ? service.resolveContext : service.resolveRequest)({
+            ...call,
+            request: context.request,
+          }),
           (ctx) => binding.handler({ ...context, ctx }),
         ),
     }));
@@ -421,6 +427,7 @@ export function installPlugin(
       const binding = bindingFor(config);
       state.endpoints.push({
         ...binding,
+        public: config.public === true,
         handler: handler(`${descriptor.name}.${config.name}`, config.handler),
         summary: config.summary,
         description: config.description,

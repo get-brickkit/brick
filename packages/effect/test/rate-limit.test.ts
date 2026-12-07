@@ -360,16 +360,12 @@ describe('per: "actor"', () => {
     expect((await call("127.0.0.1")).status).toBe(200);
   });
 
-  it("gives a per function the caller's identity, and null for an anonymous one", async () => {
+  it("keys a per function by the call itself, counting before the middleware", async () => {
     const service = crm();
-    const seen: unknown[] = [];
     service.action({
       name: "export",
       rateLimit: {
-        per: ({ identity }) => {
-          seen.push(identity);
-          return identity ? `${identity.tenant}:${identity.id}` : null;
-        },
+        per: ({ ctx }) => ctx.request.headers.get("x-user"),
         max: 1,
         windowMs: 60_000,
       },
@@ -386,15 +382,9 @@ describe('per: "actor"', () => {
       postJson(app, "/api/crm/export", {}, user ? { "x-user": user } : {});
     expect((await call("u1")).status).toBe(200);
     expect((await call("u1")).status).toBe(429);
-    // No identity: the function returned null, so the call is not limited.
+    // No header: the function returned null, so the call is not limited.
     expect((await call()).status).toBe(200);
     expect((await call()).status).toBe(200);
-    expect(seen).toEqual([
-      { id: "u1", tenant: "acme" },
-      { id: "u1", tenant: "acme" },
-      null,
-      null,
-    ]);
   });
 
   it("counts in-process calls by the ctx's user", async () => {

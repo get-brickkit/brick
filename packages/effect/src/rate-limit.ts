@@ -21,17 +21,17 @@ export interface RateLimit<TInput = any, TCtx = any> {
    * Whose calls count together: `"actor"` (the `identity` of the service's
    * middleware; an anonymous caller counts by IP), `"ip"` (the client address;
    * skipped when there is none, as in-process), or a function of the validated
-   * input, the context and the identity (`null` when there is none). A
-   * function that returns `null` or `undefined` skips this limit for the call.
+   * input and the context. A function that returns `null` or `undefined` skips
+   * this limit for the call.
+   *
+   * `"ip"` and a function count before the service's middleware runs, so a
+   * caller the middleware refuses (a guessed token, a wrong id) still counts.
+   * `"actor"` counts after it, once the identity is known.
    */
   readonly per:
     | "actor"
     | "ip"
-    | ((args: {
-        input: TInput;
-        ctx: TCtx;
-        identity: Identity | null;
-      }) => string | null | undefined);
+    | ((args: { input: TInput; ctx: TCtx }) => string | null | undefined);
   /** Calls allowed per window. */
   readonly max: number;
   /** The window's length in milliseconds. */
@@ -293,7 +293,7 @@ function keyOf(
   identity: Identity | null,
 ): string[] | undefined {
   if (typeof limit.per === "function") {
-    const key: unknown = limit.per({ input, ctx, identity });
+    const key: unknown = limit.per({ input, ctx });
     if (typeof (key as { then?: unknown } | null)?.then === "function") {
       Promise.resolve(key).catch(() => {});
       throw new Error(
@@ -312,63 +312,79 @@ function keyOf(
 /**
  * The stage of an action with `rateLimit`: it counts the call in each limit's
  * window and refuses the call over `max` with `RATE_LIMITED` (429), whose
- * `details.retryAfterSeconds` the server sends as `Retry-After`. It sits
- * between the input check and `guard`: a malformed call is not counted,
- * and one `guard` refuses is.
+ * `details.retryAfterSeconds` the server sends as `Retry-After`. Two stages
+ * count: `before`, for `"ip"` and function-keyed limits, sits ahead of the
+ * service's middleware, so a caller it refuses still counts; `after`, for
+ * `"actor"`, sits behind it, where the identity is known. Both are behind the
+ * input check, so a malformed call is not counted, and ahead of `guard`, so one
+ * `guard` refuses is.
  *
  * @throws When a limit is not valid, or limits `per: "actor"` in a service whose middleware declares no `identity`.
  */
-export function rateLimitStage(
+export function rateLimitStages(
   config: { name: string; rateLimit?: RateLimits | undefined },
   service: {
     name: string;
     hasIdentity: boolean;
     storage: KeyValueStorage | undefined;
   },
-): Stage | undefined {
+): { before: Stage | undefined; after: Stage | undefined } {
   const limits = rateLimitsOf(config);
-  if (!limits) return undefined;
+  if (!limits) return { before: undefined, after: undefined };
   if (limits.some(({ per }) => per === "actor") && !service.hasIdentity)
     throw new Error(
       `Service "${service.name}": action '${config.name}' limits per "actor", but no middleware of the service declares an identity. Add identity: (actor) => ({ id: actor.id }) to the middleware in defineService("${service.name}", { middleware: [...] }).`,
     );
-  return {
-    name: "rateLimit",
-    run: (call, next) =>
-      Effect.gen(function* () {
-        const storage = yield* requireStorage(
-          service,
-          `Action '${config.name}' of service "${service.name}", which declares rateLimit,`,
-        );
-        const identity = yield* CurrentIdentity;
-        for (const [index, limit] of limits.entries()) {
-          const key = yield* Effect.sync(() =>
-            keyOf(limit, call.input, call.ctx, identity),
-          );
-          if (!key) continue;
-          const { count, expiresInMs } = yield* increment(
-            storage,
-            storageKey("rate-limit", [
-              service.name,
-              "action",
-              config.name,
-              index,
-              ...key,
-            ]),
-            limit.windowMs,
-          );
-          if (count > limit.max) {
-            const retryAfterSeconds = Math.max(
-              1,
-              Math.ceil(expiresInMs / 1000),
-            );
-            return yield* new RateLimited({
-              message: `Too many calls to '${config.name}'; retry in ${retryAfterSeconds} s`,
-              details: { retryAfterSeconds },
-            });
-          }
+  const stage = (
+    name: string,
+    mine: (limit: RateLimit) => boolean,
+  ): Stage | undefined =>
+    limits.some(mine)
+      ? {
+          name,
+          run: (call, next) => countCall(call, next, mine),
         }
-        return yield* next(call);
-      }),
+      : undefined;
+  const countCall = (
+    call: Parameters<Stage["run"]>[0],
+    next: Parameters<Stage["run"]>[1],
+    mine: (limit: RateLimit) => boolean,
+  ) =>
+    Effect.gen(function* () {
+      const storage = yield* requireStorage(
+        service,
+        `Action '${config.name}' of service "${service.name}", which declares rateLimit,`,
+      );
+      const identity = yield* CurrentIdentity;
+      for (const [index, limit] of limits.entries()) {
+        if (!mine(limit)) continue;
+        const key = yield* Effect.sync(() =>
+          keyOf(limit, call.input, call.ctx, identity),
+        );
+        if (!key) continue;
+        const { count, expiresInMs } = yield* increment(
+          storage,
+          storageKey("rate-limit", [
+            service.name,
+            "action",
+            config.name,
+            index,
+            ...key,
+          ]),
+          limit.windowMs,
+        );
+        if (count > limit.max) {
+          const retryAfterSeconds = Math.max(1, Math.ceil(expiresInMs / 1000));
+          return yield* new RateLimited({
+            message: `Too many calls to '${config.name}'; retry in ${retryAfterSeconds} s`,
+            details: { retryAfterSeconds },
+          });
+        }
+      }
+      return yield* next(call);
+    });
+  return {
+    before: stage("rateLimit", ({ per }) => per !== "actor"),
+    after: stage("rateLimitActor", ({ per }) => per === "actor"),
   };
 }

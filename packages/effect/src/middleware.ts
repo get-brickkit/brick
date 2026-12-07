@@ -1,4 +1,4 @@
-import { Effect, Option, type Context } from "effect";
+import { Context, Effect, Option } from "effect";
 import { CurrentIdentity, identityOf, type Identity } from "./actor";
 import type { ErrorCheck, ErrorClass, ErrorClasses } from "./errors";
 import { handler, type Handled, type Yielded } from "./handler";
@@ -45,7 +45,7 @@ export type NoneOf<R, Banned> = [Extract<R, Banned>] extends [never]
 type Listed<T> = T extends readonly ErrorClass[] ? T : readonly [T];
 
 /**
- * Declare a middleware: it runs once per call, before the input is checked,
+ * Declare a middleware: it runs once per call, after the input is checked,
  * resolves a value from the request, and provides it as a service to the
  * guard, the handler and everything they call. The service's actions get it
  * with `defineService(name, { middleware: [...] })`; a `public: true` action
@@ -99,11 +99,57 @@ export function middleware<
   };
 }
 
+/** Which middleware provided each service the running call holds, by service key, so an in-process call keeps only what its own middleware provided. */
+const Provenance = Context.Reference<ReadonlyMap<string, AnyMiddleware>>(
+  "@brickkit/effect/Provenance",
+  { defaultValue: () => new Map() },
+);
+
 /**
- * Runs `effect` with what `list` provides. With `fromRequest`, every middleware
- * resolves from `request`. Without it (an in-process call), a value the caller
- * already provided is kept, and only a missing one is resolved.
+ * Resolves what `list` provides, in order, into a context of just those
+ * services, plus `CurrentIdentity` when a middleware declared an identity.
+ * With `fromRequest`, every middleware resolves from `request`. Without it (an
+ * in-process call), a value is kept only when this same middleware provided it
+ * (a call from the service's own actions), or when the caller provided it by
+ * hand (a test, a system actor). A value another middleware provided under the
+ * same service is resolved again, so a stricter middleware is never skipped.
  */
+export const resolveAll = (
+  service: string,
+  list: readonly AnyMiddleware[],
+  request: Request,
+  fromRequest: boolean,
+): Effect.Effect<Context.Context<never>, unknown, any> =>
+  Effect.gen(function* () {
+    const provenance = new Map(yield* Provenance);
+    let provided: Context.Context<never> = Context.empty();
+    // `undefined` while no middleware declared an identity: the caller's stays.
+    let identity: Identity | null | undefined;
+    for (const next of list) {
+      const present = fromRequest
+        ? Option.none()
+        : yield* Effect.serviceOption(next.provides);
+      const mine = provenance.get(next.provides.key);
+      const keep =
+        Option.isSome(present) && (mine === undefined || mine === next);
+      const value = keep
+        ? present.value
+        : yield* Effect.provideContext(next.resolve(request), provided);
+      provided = Context.add(provided, next.provides, value);
+      provenance.set(next.provides.key, next);
+      if (next.identity) {
+        const found = identityOf(service, next.identity(value));
+        // A later middleware without an identity does not erase an earlier one.
+        if (found !== null || identity === undefined) identity = found;
+      }
+    }
+    provided = Context.add(provided, Provenance, provenance);
+    return identity === undefined
+      ? provided
+      : Context.add(provided, CurrentIdentity, identity);
+  });
+
+/** Runs `effect` with what `list` provides: see `resolveAll`. */
 export const withMiddleware =
   (
     service: string,
@@ -111,27 +157,8 @@ export const withMiddleware =
     request: Request,
     fromRequest: boolean,
   ) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, unknown, any> => {
-    const from = (index: number): Effect.Effect<A, unknown, any> => {
-      const next = list[index];
-      if (!next) return effect;
-      return Effect.gen(function* () {
-        const present = fromRequest
-          ? Option.none()
-          : yield* Effect.serviceOption(next.provides);
-        const value = Option.isSome(present)
-          ? present.value
-          : yield* next.resolve(request);
-        const identity = next.identity
-          ? identityOf(service, next.identity(value))
-          : undefined;
-        const inner = from(index + 1).pipe(
-          Effect.provideService(next.provides, value),
-        );
-        return yield* identity === undefined
-          ? inner
-          : inner.pipe(Effect.provideService(CurrentIdentity, identity));
-      });
-    };
-    return from(0);
-  };
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, unknown, any> =>
+    Effect.flatMap(
+      resolveAll(service, list, request, fromRequest),
+      (provided) => Effect.provideContext(effect, provided),
+    );

@@ -1,3 +1,4 @@
+import { rejectRemoved } from "./guard";
 import type { ErrorCheck, ErrorClasses, StandardError } from "./errors";
 import {
   and,
@@ -637,6 +638,7 @@ function defineCommand(
   config: any,
 ): AnyAction {
   const where = `Command '${resource.name}.${name}'`;
+  rejectRemoved(where, config, ["authorize"]);
   if (isAuditTable(resource.table))
     throw new Error(
       `${where} is over the audit table, so it could rewrite audit rows. The audit log takes no commands.`,

@@ -1212,3 +1212,89 @@ it("emits { after: tx } when the transaction commits, and drops it when it rolls
   );
   expect(sent).toHaveLength(1);
 });
+
+class SessionExpired extends Schema.TaggedError<SessionExpired>()(
+  "SessionExpired",
+  { message: Schema.String },
+  { httpApiStatus: 401 },
+) {}
+
+it("denies a guard that succeeds with a verdict, as an old authorize returned one", async () => {
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const verdict of [false, true, null, 0, ""]) {
+      const service = defineService("chat");
+      service.socket({
+        name: "live",
+        input: {},
+        output: { message: Schema.String },
+        allowMissingOrigin: true,
+        guard: (() => Effect.succeed(verdict)) as never,
+        handlers: {},
+      });
+      // A defect, never the connection: a guard returning false must not let it open.
+      expect(await upgradeStatus(startOne(service) + "/v2/chat/live")).toBe(
+        500,
+      );
+    }
+  } finally {
+    error.mockRestore();
+  }
+});
+
+it("denies the upgrade and a later message for a refusal the middleware declared with a 401", async () => {
+  let active = true;
+  const Session = middleware({
+    provides: Actor,
+    error: SessionExpired,
+    resolve: () =>
+      active
+        ? Effect.succeed({ id: "a" })
+        : Effect.fail(new SessionExpired({ message: "Session expired" })),
+  });
+  const service = defineService("chat", { middleware: [Session] });
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: ({ input, socket }) => socket.send("message", input) },
+  });
+  const url = startOne(service) + "/v2/chat/live";
+  const ws = await open(url);
+  active = false;
+  const ended = closed(ws);
+  ws.send(JSON.stringify({ event: "say", data: "refused" }));
+  expect(await ended).toBe(1008);
+  expect(await upgradeStatus(url)).toBe(403);
+});
+
+it("opens a public socket without the service's middleware", async () => {
+  const Never = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+  });
+  const service = defineService("chat", { middleware: [Never] });
+  service.socket({
+    name: "live",
+    public: true,
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: ({ input, socket }) => socket.send("message", input) },
+  });
+  service.socket({
+    name: "private",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: ({ input, socket }) => socket.send("message", input) },
+  });
+  const base = startOne(service);
+  const ws = await open(base + "/v2/chat/live");
+  const reply = message(ws);
+  ws.send(JSON.stringify({ event: "say", data: "hi" }));
+  expect(await reply).toEqual({ event: "message", data: "hi" });
+  expect(await upgradeStatus(base + "/v2/chat/private")).toBe(403);
+});

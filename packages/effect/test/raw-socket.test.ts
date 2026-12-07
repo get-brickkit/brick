@@ -891,4 +891,66 @@ describe("raw socket telemetry", () => {
     await waitFor(() => finished() !== undefined);
     expect(finished()!.attributes["http.response.status_code"]).toBe(403);
   });
+
+  describe("access", () => {
+    class SessionExpired extends Schema.TaggedError<SessionExpired>()(
+      "SessionExpired",
+      { message: Schema.String },
+      { httpApiStatus: 401 },
+    ) {}
+
+    it("answers 500 to a guard that succeeds with a verdict, never opening the socket", async () => {
+      const error = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        for (const verdict of [false, true, null, 0, ""]) {
+          const service = defineService("calls");
+          service.rawSocket({
+            name: "feed",
+            guard: (() => Effect.succeed(verdict)) as never,
+            message: () => Effect.void,
+          });
+          const { url, app } = start(service);
+          expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(500);
+          await app.stop(true);
+          resetGlobalRegistry();
+        }
+      } finally {
+        error.mockRestore();
+      }
+    });
+
+    it("answers 403 to a refusal the middleware declared with a 401", async () => {
+      const Session = middleware({
+        provides: Actor,
+        error: SessionExpired,
+        resolve: () => Effect.fail(new SessionExpired({ message: "Expired" })),
+      });
+      const service = defineService("calls", { middleware: [Session] });
+      service.rawSocket({ name: "feed", message: () => Effect.void });
+      const { url } = start(service);
+      expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(403);
+    });
+
+    it("opens a public raw socket without the middleware, so preAuth can authenticate in-band", async () => {
+      const Never = middleware({
+        provides: Actor,
+        error: Unauthorized,
+        resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+      });
+      const service = defineService("calls", { middleware: [Never] });
+      service.rawSocket({
+        name: "feed",
+        public: true,
+        preAuth: {
+          timeoutMs: 1000,
+          message: ({ socket }) => Effect.sync(() => socket.authenticate()),
+        },
+        message: () => Effect.void,
+      });
+      service.rawSocket({ name: "closed", message: () => Effect.void });
+      const { url } = start(service);
+      await open(`${url}/api/calls/feed`);
+      expect((await upgrade(`${url}/api/calls/closed`)).status).toBe(403);
+    });
+  });
 });

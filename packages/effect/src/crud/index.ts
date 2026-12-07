@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { getTableColumns, type Column, type Table } from "drizzle-orm";
 import { setActionAccess } from "../access";
+import { rejectRemoved } from "../guard";
 import type { AnySchema } from "../action";
 import { actionMeta, type PluginRouteBinding } from "../action-meta";
 import { inlineAuditOptions, isAuditTable } from "../audit";
@@ -128,6 +129,8 @@ export function crud<
   const { name, table, access } = options;
   if (!name || name.includes("/") || name.includes("."))
     throw new Error(`Invalid resource name '${name}'`);
+  if (typeof access === "object")
+    rejectRemoved(`Resource '${name}' access`, access, ["authorize"]);
   if (options.operations === false) return {} as any;
   const columns: Record<string, Column> = getTableColumns(table);
   const idColumn: Column | undefined =

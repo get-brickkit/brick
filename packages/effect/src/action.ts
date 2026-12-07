@@ -28,7 +28,9 @@ import type { KeyValueStorage } from "./storage";
 import { auditStage, type AuditOptions } from "./audit";
 import { withMiddleware, type AnyMiddleware } from "./middleware";
 import { formDecoder } from "./file-schema";
-import { rateLimitStage, type RateLimits } from "./rate-limit";
+import { rateLimitStages, type RateLimits } from "./rate-limit";
+import { runGuard, rejectRemoved } from "./guard";
+import { CurrentIdentity } from "./actor";
 import { omittingUndefined } from "./omit-undefined";
 import { sensitiveStage, type Reveal } from "./sensitive";
 import { traceAction } from "./telemetry";
@@ -247,8 +249,8 @@ export interface Stage {
 
 /**
  * The stages of an action, outermost first: `dashboard` → `checkInput` →
- * `input` → `middleware` → `sensitive` → `rateLimit` → `guard` → `audit` →
- * `output` → `execute`. This is where the order of a call is decided, as in core. A stage
+ * `input` → `rateLimit` (per ip or function) → `middleware` → `sensitive` →
+ * `rateLimit` (per actor) → `guard` → `audit` → `output` → `execute`. This is where the order of a call is decided, as in core. A stage
  * a call has no use for is left out.
  */
 export function stagesOf(
@@ -272,7 +274,7 @@ export function stagesOf(
     `Service '${host.name}' action '${name}'`,
     `${spanName}.reveal`,
   );
-  const rateLimit = rateLimitStage(config, host);
+  const rateLimit = rateLimitStages(config, host);
   const audit = auditStage(
     config,
     host,
@@ -375,6 +377,17 @@ export function stagesOf(
           } satisfies Stage,
         ]
       : []),
+    ...(rateLimit.before ? [rateLimit.before] : []),
+    ...(config.public
+      ? [
+          {
+            name: "public",
+            // A public action has no identity of its own, whoever called it in-process.
+            run: (call, next) =>
+              Effect.provideService(next(call), CurrentIdentity, null),
+          } satisfies Stage,
+        ]
+      : []),
     ...(middlewares.length
       ? [
           {
@@ -390,23 +403,14 @@ export function stagesOf(
         ]
       : []),
     ...(sensitive ? [sensitive] : []),
-    ...(rateLimit ? [rateLimit] : []),
+    ...(rateLimit.after ? [rateLimit.after] : []),
     ...(guard
       ? [
           {
             name: "guard",
             run: (call, next) =>
-              guard(call).pipe(
-                Effect.flatMap((verdict: unknown) =>
-                  // An `authorize` carried over as it was: letting the call through would open what it closed.
-                  verdict === false
-                    ? Effect.die(
-                        new Error(
-                          `Action '${name}': guard returned false. A guard fails to refuse the call (yield* new Forbidden()); it does not return a boolean.`,
-                        ),
-                      )
-                    : next(call),
-                ),
+              runGuard(`Action '${name}'`, guard(call)).pipe(
+                Effect.flatMap(() => next(call)),
               ),
           } satisfies Stage,
         ]
@@ -469,6 +473,9 @@ export function createAction(
   config: AnyActionConfig,
   deferred = false,
 ): AnyAction {
+  rejectRemoved(`Service '${host.name}' action '${config.name}'`, config, [
+    "authorize",
+  ]);
   checkErrorClasses(
     `Service '${host.name}' action '${config.name}'`,
     config.errors,

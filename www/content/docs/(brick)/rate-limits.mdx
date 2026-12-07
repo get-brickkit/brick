@@ -56,9 +56,13 @@ An action that declares `rateLimit` on a service without one fails at startup, n
 
 <Callout type="info">
   On `@brickkit/effect`, `per: "actor"` counts by the `id` of the service
-  middleware's `identity`, and a `per` function receives `{ input, ctx,
-  identity }`. A service that limits `per: "actor"` needs a middleware with an
-  `identity`. See [Context and middleware](/docs/context#identity).
+  middleware's `identity`, and a `per` function receives `{ input, ctx }`. A
+  service that limits `per: "actor"` needs a middleware with an `identity`.
+  `"ip"` and `per` functions count before the middleware runs, so a call it
+  refuses (a wrong token, say) still counts and a guesser meets the limit.
+  `"actor"` counts after it, once the identity is known, so an anonymous call
+  the middleware refuses is not counted there. See [Context and
+  middleware](/docs/context#identity).
 </Callout>
 
 | `per`                        | Counts together                                                                                                                                                                       |

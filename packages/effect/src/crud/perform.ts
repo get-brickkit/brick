@@ -12,6 +12,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { handler } from "../handler";
+import { runGuard } from "../guard";
 import { isInlineAudit, recordInline } from "../audit";
 import { crudEventName, crudEventSource } from "../events/catalog";
 import type { EventChecker } from "../events/catalog";
@@ -695,12 +696,18 @@ export function operations(model: CrudModel) {
   const guard = (operation: Operation, input: any, ctx: any) =>
     access === "public"
       ? Effect.void
-      : (access.guard?.({ operation, input, ctx }) ??
-        Effect.fail(
-          new Forbidden({
-            message: `Access denied for action '${resource.name}.${operation}'`,
-          }),
-        ));
+      : runGuard(
+          `Resource '${resource.name}' guard`,
+          // `handler` ran a generator guard as an Effect when the access was built.
+          (access.guard?.({ operation, input, ctx }) as
+            | Effect.Effect<unknown, unknown, any>
+            | undefined) ??
+            Effect.fail(
+              new Forbidden({
+                message: `Access denied for action '${resource.name}.${operation}'`,
+              }),
+            ),
+        );
 
   const perform = (
     operation: Operation,

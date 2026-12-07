@@ -1,4 +1,5 @@
-import { Forbidden, Unauthorized, type ErrorClasses } from "./errors";
+import { isRefusal, type ErrorClasses } from "./errors";
+import { runGuard } from "./guard";
 import { Data, Effect } from "effect";
 import { handler } from "./handler";
 import { kebabCase } from "./routes";
@@ -190,13 +191,16 @@ export function defineServiceSocket<
   const context = (request: Request) =>
     Effect.gen(function* () {
       const ctx = yield* resolve(request);
-      if (guard) yield* guard({ ctx });
+      if (guard)
+        yield* runGuard(
+          `Service "${service}" socket '${config.name}'`,
+          guard({ ctx }),
+        );
       return ctx;
     }).pipe(
+      // A refusal answers 403 or closes 1008 whichever error class the middleware declared with a 401 or 403.
       Effect.mapError((error) =>
-        error instanceof Unauthorized || error instanceof Forbidden
-          ? new SocketDenied()
-          : error,
+        isRefusal(error) ? new SocketDenied() : error,
       ),
     );
   const topicPrefix = `${service}.${config.name}:`;

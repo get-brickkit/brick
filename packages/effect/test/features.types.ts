@@ -7,7 +7,6 @@ import {
   hmacSignature,
   middleware,
   type Action,
-  type Identity,
 } from "../src";
 
 type Equal<A, B> =
@@ -39,9 +38,8 @@ const limited = service.action({
   name: "limited",
   input: Schema.Struct({ email: Schema.String }),
   rateLimit: {
-    per: ({ input, identity }) => {
+    per: ({ input }) => {
       assert<Equal<typeof input, { readonly email: string }>>();
-      assert<Equal<typeof identity, Identity | null>>();
       return input.email;
     },
     max: 1,

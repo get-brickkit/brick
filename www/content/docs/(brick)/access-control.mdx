@@ -107,7 +107,8 @@ export const publish = articles.action({
 ```
 
 - **Fail with `Forbidden`** (403) when the caller is known but may not do this, or `Unauthorized` (401). A guard may also fail with an error the action declares in `errors`. Any other error is a type error.
-- **A guard is not a boolean.** Brick refuses a call whose guard succeeds with a value, such as the `false` of an old `authorize`, with a 500. It never lets such a call through.
+- **A guard is not a boolean.** A guard passes by succeeding with nothing. Any other value, `false` or `true` or `null` or `0` or `""`, such as the `false` of an old `authorize`, is a defect: the call answers 500 and never goes through. This holds wherever a guard runs: actions, tools, CRUD `access` (for each item of a batch too), sockets and raw sockets. TypeScript cannot catch it, since an `Effect<boolean>` is assignable to an `Effect<void>`.
+- **`authorize` is refused, not ignored.** An `authorize` option, or `context` or `identity` on `defineService`, throws when you define it, with a message that names `guard` or the middleware. An ignored option would leave a call open that you meant to close.
 - **Share checks as Effects.** A check that needs the actor is a function that returns `Effect<void, Forbidden, Actor>`. It needs no actor argument:
 
 ```ts title="src/policies.ts"
@@ -125,7 +126,7 @@ export const editorOf = (orgId: string) =>
 // In an action: guard: ({ input }) => editorOf(input.orgId),
 ```
 
-A refused call leaves no [audit](/docs/audit-log) row. The rate limit runs before the guard, so a refused call still counts. That limits a caller who guesses ids or tokens.
+A refused call leaves no [audit](/docs/audit-log) row. A `per: "ip"` or function-keyed [rate limit](/docs/rate-limits) counts before the middleware, so a call the middleware refuses still counts, and that limits a caller who guesses tokens. A `per: "actor"` limit counts after it, once the caller is known, and before the guard, so a call the guard refuses counts too. That limits a signed-in caller who guesses ids. An anonymous call refused by the middleware is not counted by a `per: "actor"` limit, which has no actor to count.
 
 ## Open an action with `public: true`
 
@@ -141,13 +142,15 @@ export const health = articles.action({
 });
 ```
 
-Use it for sign-in, sign-up, health checks and public forms. Give each one a [rate limit](/docs/rate-limits): the `public-rate-limit` rule of [`brick lint`](/docs/brick-cli/lint) warns on one without. `CurrentIdentity` is `null` in a public action. An action of a service with no middleware is public too.
+Use it for sign-in, sign-up, health checks and public forms. Give each one a [rate limit](/docs/rate-limits): the `public-rate-limit` rule of [`brick lint`](/docs/brick-cli/lint) warns on one without. `CurrentIdentity` is `null` in a public action, even when an authenticated action calls it in-process. An action of a service with no middleware is public too.
+
+`public: true` is also an option of `service.socket`, `service.rawSocket` and a plugin's `routes.endpoint`. A public socket opens with no actor, and its `guard` decides who may join. A public raw socket suits `preAuth`, which authenticates in-band: without `public`, the upgrade is refused for want of an actor before `preAuth` can run. A public plugin endpoint runs without the middleware, as a webhook does, and its handler decides who may call.
 
 ## Calls without a request
 
 Over HTTP the middleware always resolves the caller from the request. An in-process call works differently:
 
-- `action.run(input, ctx)` keeps an actor already in the Effect context. A call made inside a guarded action passes its own actor on.
+- `action.run(input, ctx)` keeps an actor already in the Effect context when your code provided it by hand (a test, a system actor), or when the same middleware provided it: a call made inside a guarded action to another action of the same middleware passes its actor on. An actor that a different middleware provided, even under the same service tag, is resolved again by the target's own middleware from `ctx.request`, so a stricter middleware is never skipped. Pass the `ctx` of the running action to give it the request.
 - Without one, the middleware resolves from `ctx.request`. A call with no request has an empty one, so `Authenticated` refuses it with `Unauthorized`.
 - The type of `run` needs `Actor` for an action that is not public. The compiler shows each call that must provide one.
 

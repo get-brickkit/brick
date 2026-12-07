@@ -57,6 +57,8 @@ export interface SocketConfig<
   /** Defaults to the upgrade request's origin. */
   readonly allowedOrigins?: readonly string[];
   readonly allowMissingOrigin?: boolean;
+  /** Skips the service's middleware: the socket opens with no actor, and its `guard` decides who may join. */
+  readonly public?: boolean;
   /** Fails to refuse the upgrade (403) and any later message (close 1008), with `Unauthorized` or `Forbidden`. It runs after the service's middleware, so it may read what it provides. */
   readonly guard?: (params: { ctx: Ctx }) => AnyHandled<void>;
   /** Rooms the connection is put in when it opens. */

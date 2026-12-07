@@ -81,7 +81,7 @@ It returns an `Identity`, or `null` or `undefined` for none:
 
 ## In-process calls
 
-`action.run(input, ctx)` runs the whole call in-process, as over HTTP. It keeps the actor and every other middleware value already in the Effect context. A value that is missing is resolved from `ctx.request`, as an HTTP call would. A job that has no request provides a system actor: see [Calls without a request](/docs/access-control#calls-without-a-request).
+`action.run(input, ctx)` runs the whole call in-process, as over HTTP. It keeps a middleware value already in the Effect context when your code provided it by hand, or when the same middleware provided it. A value that is missing, or that a different middleware provided under the same service tag, is resolved from `ctx.request` by the target's own middleware, as an HTTP call would, so a stricter middleware is never skipped. A job that has no request provides a system actor: see [Calls without a request](/docs/access-control#calls-without-a-request).
 
 `useService` calls another service's actions in-process, as Effects:
 

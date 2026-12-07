@@ -1,3 +1,4 @@
+import { rejectRemoved } from "./guard";
 import type { ErrorCheck, ErrorClasses } from "./errors";
 import { Cause, Effect, Schema } from "effect";
 import {
@@ -192,6 +193,7 @@ function check(service: string, config: any, hasReplay: boolean): void {
     throw new Error(
       `${where}: method "GET" has no body, and this verifier signs the body, so it would accept one signature for every query. Use twilioSignature (it signs the URL) or a verifier of your own, or method "POST".`,
     );
+  rejectRemoved(where, config, ["authorize"]);
   for (const option of ["guard", "output"])
     if (config[option] !== undefined)
       throw new Error(

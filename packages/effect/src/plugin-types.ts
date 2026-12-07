@@ -92,6 +92,8 @@ export interface PluginRouteRegistrar<
     config: PluginRouteOptions<S> & {
       name: string;
       handler: (context: PluginEndpointContext<C>) => AnyHandled<unknown>;
+      /** Skips the service's middleware, so no actor is resolved: the handler decides who may call, as a webhook's `verify` does. Without it the endpoint runs behind the middleware. */
+      public?: boolean;
       summary?: string;
       description?: string;
       tags?: string[];

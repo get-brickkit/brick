@@ -15,7 +15,8 @@ import {
   type BaseContext,
   type CallContext,
 } from "./context";
-import { withMiddleware } from "./middleware";
+import { rejectRemoved } from "./guard";
+import { resolveAll } from "./middleware";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { carryClientRequest } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
@@ -433,6 +434,7 @@ export function defineService<
   const tools = new Map<string, AnyTool>();
   const resources = new Map<string, AnyResource>();
   const resolved = new WeakSet<object>();
+  rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
   const { database } = options;
   const middleware = options.middleware ?? ([] as unknown as TMiddleware);
   const hasIdentity = middleware.some(({ identity }) => identity !== undefined);
@@ -466,12 +468,7 @@ export function defineService<
       const ctx = yield* resolveContext(call);
       provisionCall(
         ctx as object,
-        yield* withMiddleware(
-          name,
-          middleware,
-          call.request,
-          true,
-        )(Effect.context<never>()),
+        yield* resolveAll(name, middleware, call.request, true),
       );
       return ctx;
     });
@@ -533,11 +530,18 @@ export function defineService<
         throw new DuplicateNameError(
           `Brick: duplicate socket "${config.name}" in service "${name}"`,
         );
+      rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
+        "authorize",
+      ]);
+      // A public socket skips the middleware, so it opens with no actor and its guard decides.
       const socket = defineServiceSocket(
         name,
         config,
-        (request) => resolveRequest({ request }),
-        middleware.length > 0,
+        (request) =>
+          config.public
+            ? resolveContext({ request })
+            : resolveRequest({ request }),
+        !config.public && middleware.length > 0,
       );
       sockets.set(config.name, socket);
       touch();
@@ -550,10 +554,16 @@ export function defineService<
         throw new DuplicateNameError(
           `Brick: duplicate socket "${config.name}" in service "${name}"`,
         );
+      rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
+        "authorize",
+      ]);
       const socket: RegisteredRawSocket = defineRawSocket(
         name,
         config,
-        (request) => resolveRequest({ request }),
+        (request) =>
+          config.public
+            ? resolveContext({ request })
+            : resolveRequest({ request }),
       );
       rawSockets.set(config.name, socket);
       touch();

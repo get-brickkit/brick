@@ -14,6 +14,7 @@ import {
 import { Effect } from "effect";
 import type { Stage } from "./action";
 import { CurrentIdentity, type Identity } from "./actor";
+import { DashboardIdentity } from "./dashboard-identity";
 import type { AnyDatabaseHandle } from "./db";
 
 const AUDIT = Symbol.for("brickkit.effect.audit");
@@ -157,6 +158,23 @@ const recordIdText = (id: unknown): string | null =>
         ? String(id)
         : (JSON.stringify(id) ?? null);
 
+/**
+ * Who the audit log names: the call's identity, else the dashboard user who made
+ * the call through the dashboard (a public write tool has no middleware, so no
+ * identity), else nobody.
+ */
+const auditActor = Effect.gen(function* () {
+  const identity = yield* CurrentIdentity;
+  if (identity) return identity;
+  const user = (yield* DashboardIdentity)?.user;
+  return user
+    ? ({
+        id: user.id,
+        ...(user.name !== undefined && { label: user.name }),
+      } satisfies Identity)
+    : null;
+});
+
 function auditRow(
   ctx: { traceId?: string; requestId?: string },
   service: string,
@@ -214,7 +232,7 @@ export function auditStage(
           config.audit !== false &&
           mode !== "none" &&
           (mode === "inline" || (config.method ?? "POST") !== "GET");
-        const actor = yield* CurrentIdentity;
+        const actor = yield* auditActor;
         const outer = calls.get(ctx);
         const inline =
           recorded &&
@@ -322,7 +340,7 @@ export const recordAudit = (
           "recordAudit needs an action: it defaults to the running action only when that action is recorded",
         ),
       );
-    const row = auditRow(ctx, target.service, yield* CurrentIdentity, {
+    const row = auditRow(ctx, target.service, yield* auditActor, {
       ...entry,
       action,
     });
@@ -354,7 +372,7 @@ export const recordInline = (
 ): Effect.Effect<void, unknown> =>
   Effect.gen(function* () {
     const { target } = calls.get(ctx)!;
-    const actor = yield* CurrentIdentity;
+    const actor = yield* auditActor;
     yield* tx
       .insert(target.table)
       .values(auditRow(ctx, target.service, actor, entry)) as Effect.Effect<
