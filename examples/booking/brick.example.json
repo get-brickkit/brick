@@ -20,7 +20,53 @@
     "A per-IP rate limit on booking that counts by the socket peer, and tests that move TestClock to fire the reminder, retry it and end the limit's window",
     "Migrations that brick db generate wrote, applied by migrateDatabase at start"
   ],
-  "entry": "src/app.ts",
-  "run": ["bun run --cwd examples/booking dev"],
-  "runNote": "The server listens on port 4100."
+  "stack": ["Bun", "SQLite", "Effect", "Drizzle"],
+  "howItWorks": [
+    "An admin creates hosts and event types through CRUD resources, with the admin key in x-admin-key.",
+    "availability lists the free slots of a day for an event type.",
+    "book checks the slot, inserts the booking and records BookingCreated in one transaction. A partial unique index backs the check, and a taken slot answers a typed 409.",
+    "The sendReminder workflow listener sleeps until 24 hours before the start, then sends the reminder through the Email service and retries a typed ReminderFailed.",
+    "cancel frees the slot with one conditional update and records BookingCancelled, and auditCancellation writes an audit line."
+  ],
+  "customize": [
+    {
+      "file": "src/email.ts",
+      "change": "Provide a real mail service in place of the console one."
+    },
+    {
+      "file": "src/admin.ts",
+      "change": "Replace the admin key with your own sign-in."
+    },
+    {
+      "file": "src/services/scheduling/slots.ts",
+      "change": "Change the opening hours and how slots follow an event type's duration."
+    },
+    {
+      "file": "src/services/scheduling/actions/book.action.ts",
+      "change": "Change the booking rules, the rate limit or the typed SlotTaken error."
+    },
+    {
+      "file": "src/services/scheduling/listeners/send-reminder.listener.ts",
+      "change": "Change when the reminder is sent and how it is retried."
+    }
+  ],
+  "docs": [
+    {
+      "title": "Workflows",
+      "href": "/docs/workflows"
+    },
+    {
+      "title": "Errors",
+      "href": "/docs/errors"
+    },
+    {
+      "title": "Rate limits",
+      "href": "/docs/rate-limits"
+    },
+    {
+      "title": "Test with a fake clock",
+      "href": "/docs/guides/test-with-a-fake-clock"
+    }
+  ],
+  "entry": "src/app.ts"
 }

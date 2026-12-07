@@ -10,7 +10,53 @@
     "A keyset-paged history action and a schedule that prunes old messages in batches",
     "Tests on the typed client, a real socket and a TestClock"
   ],
-  "entry": "src/app.ts",
-  "run": ["bun run --cwd examples/chat dev"],
-  "runNote": "The server listens on port 4100 and keeps its data in .data/chat.sqlite."
+  "stack": ["Bun", "SQLite", "Effect", "Drizzle"],
+  "howItWorks": [
+    "A client creates a room through the rooms resource, then joins it on the live socket, which checks that the room exists.",
+    "postMessage validates the body, applies the per-chatter rate limit and writes the message together with a MessagePosted event in one transaction.",
+    "After the commit, the broadcastMessage listener emits the event to the room's socket subscribers.",
+    "A client that was offline reads history, a keyset-paged action, to catch up.",
+    "Every hour, pruneMessages deletes messages past the retention window in batches."
+  ],
+  "customize": [
+    {
+      "file": "src/services/chat/chatter.ts",
+      "change": "Replace the nickname bearer token with your session lookup."
+    },
+    {
+      "file": "src/services/chat/resources/room/room.resource.ts",
+      "change": "Change the room fields, the operations or the guard that reserves names."
+    },
+    {
+      "file": "src/services/chat/actions/post-message.action.ts",
+      "change": "Change the validation, the rate limit or the typed error."
+    },
+    {
+      "file": "src/services/chat/schedules/prune-messages.schedule.ts",
+      "change": "Change how often old messages are deleted and the batch size."
+    },
+    {
+      "file": "src/options.ts",
+      "change": "Add sockets: { broker: redisBroker() } to serve rooms from more than one process."
+    }
+  ],
+  "docs": [
+    {
+      "title": "Build a chat room",
+      "href": "/docs/guides/build-a-chat-room"
+    },
+    {
+      "title": "WebSockets",
+      "href": "/docs/websockets"
+    },
+    {
+      "title": "Events and listeners",
+      "href": "/docs/events-and-listeners"
+    },
+    {
+      "title": "Paginate results",
+      "href": "/docs/guides/paginate-results"
+    }
+  ],
+  "entry": "src/app.ts"
 }

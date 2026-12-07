@@ -134,25 +134,38 @@ The installable Brick agent skill lives in `../skills/brick/SKILL.md`. The
 `/examples` lists every `examples/<slug>/` folder that has a
 `brick.example.json`; adding one adds the example without touching site code.
 `bun run examples:generate` (run by `dev`, `build` and `types:check`) loads each
-example's entry in a subprocess and writes the architecture and source files to
+example's entry in a subprocess and writes the architecture to
 `src/generated/`, so the site never runs example code at request time.
 
 ```json
 {
   "title": "Showcase",
   "description": "One sentence for the card and page header.",
-  "tags": ["Starter"],
+  "tags": ["Events"],
   "features": ["Shown as a list on the card and detail page"],
+  "stack": ["Bun", "SQLite"],
+  "howItWorks": ["One step of the request or event flow, in order"],
+  "customize": [
+    { "file": "src/app.ts", "change": "What to change first, in this file" }
+  ],
+  "docs": [
+    { "title": "Events and listeners", "href": "/docs/events-and-listeners" }
+  ],
   "entry": "src/app.ts",
-  "run": ["bun run --cwd examples/showcase serve"],
-  "runNote": "Optional note shown under the run commands.",
+  "image": "docs/dashboard.png",
   "demo": "https://example.com",
   "order": 1
 }
 ```
 
-`demo` is optional; when set, the detail page shows a "Live demo" button and
-the card is marked as live.
+`tags` link to a docs page through the table in `src/lib/examples.ts`; a tag
+that is not in the table shows as plain text. Every `customize` file must exist
+in the example folder, or `examples:generate` fails.
+
+`image` and `demo` are optional. `image` is a path inside the example folder,
+such as a dashboard screenshot; the page shows it instead of the service graph
+at the top and moves the graph further down. When `demo` is set, the page shows
+a "Live demo" button and the card is marked as live.
 
 `entry` is a module that exports a BrickApp (`default` or `app`), a
 `buildApp()` factory, or `defineService` services. It must not call `listen()`.

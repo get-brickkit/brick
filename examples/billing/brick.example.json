@@ -11,10 +11,54 @@
     "A signed-in customer who reads only their own subscription, through an Authenticated middleware",
     "Tests that sign their own payloads, and a TestClock that moves a listener's retry after a mail outage"
   ],
-  "entry": "src/app.ts",
-  "run": [
-    "cp examples/billing/.env.example examples/billing/.env",
-    "bun run --cwd examples/billing dev"
+  "stack": ["Bun", "SQLite", "Effect", "Drizzle", "Stripe"],
+  "howItWorks": [
+    "Stripe posts an event to the webhook, and stripeSignature checks the Stripe-Signature header against the raw body. A refused delivery answers 401.",
+    "Brick decodes the body with Effect Schema and acknowledges event types the app does not handle.",
+    "Brick claims the event id, so a redelivery of the same event runs nothing twice, and a failed event is retried.",
+    "A subscription event is upserted into the subscriptions table, and an event older than the stored one changes nothing.",
+    "A failed payment records a PaymentFailed event, and a listener sends the dunning email after the commit.",
+    "A signed-in customer reads their own subscription through the getSubscription action."
   ],
-  "runNote": "The server listens on port 4400. Set STRIPE_WEBHOOK_SECRET in .env first."
+  "customize": [
+    {
+      "file": "src/secrets.ts",
+      "change": "Read the Stripe signing secret from your own secret store."
+    },
+    {
+      "file": "src/services/billing/stripe/record-subscription.ts",
+      "change": "Change which fields of a subscription the app stores."
+    },
+    {
+      "file": "src/services/billing/listeners/send-dunning-email.listener.ts",
+      "change": "Change the dunning email and when it is sent."
+    },
+    {
+      "file": "src/email.ts",
+      "change": "Provide a real mail service in place of the console one."
+    },
+    {
+      "file": "src/auth.ts",
+      "change": "Replace the bearer token with your session lookup."
+    }
+  ],
+  "docs": [
+    {
+      "title": "Verify Stripe webhooks",
+      "href": "/docs/guides/verify-stripe-webhooks"
+    },
+    {
+      "title": "Webhooks",
+      "href": "/docs/webhooks"
+    },
+    {
+      "title": "Events and listeners",
+      "href": "/docs/events-and-listeners"
+    },
+    {
+      "title": "Authentication",
+      "href": "/docs/authentication"
+    }
+  ],
+  "entry": "src/app.ts"
 }

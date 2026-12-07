@@ -22,3 +22,4 @@ src/generated
 /public/og/
 content/docs/reference/api
 content/docs/reference/cli.mdx
+/public/examples/
