@@ -56,13 +56,13 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U brick" --health-interval 1s
-          --health-timeout 5s --health-retries 10
+          --health-timeout 5s --health-retries 50
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 1s
-          --health-timeout 5s --health-retries 10
+          --health-timeout 5s --health-retries 50
     env:
       # Without it every *.postgres.test.ts suite of core, crud and effect (and
       # the other Postgres-gated tests) skips, and under CI fails instead.
@@ -99,7 +99,7 @@ jobs:
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 1s
-          --health-timeout 5s --health-retries 10
+          --health-timeout 5s --health-retries 50
     env:
       REDIS_TEST_URL: redis://localhost:6379
     steps:

@@ -102,13 +102,13 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U brick" --health-interval 1s
-          --health-timeout 5s --health-retries 10
+          --health-timeout 5s --health-retries 50
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 1s
-          --health-timeout 5s --health-retries 10
+          --health-timeout 5s --health-retries 50
     env:
       TEST_DATABASE_URL: postgres://brick:brick@localhost:5432/brick_test
       REDIS_URL: redis://localhost:6379/9
