@@ -1,0 +1,26 @@
+{
+  "title": "Booking",
+  "description": "A small scheduling backend, a minimal cal.com: hosts and event types as CRUD behind an admin key, actions that book and cancel a slot with a typed 409, and a durable workflow that sleeps until 24 hours before the booking to send a retried reminder.",
+  "tags": [
+    "Effect",
+    "CRUD",
+    "Guards",
+    "Events",
+    "Workflows",
+    "Rate limits",
+    "Migrations",
+    "SQLite"
+  ],
+  "features": [
+    "CRUD resources for hosts and event types, laid out with the layout lint preset: anyone reads, a write needs the admin key from a secret, and a host's email is never read",
+    "A book action that fails with a typed SlotTaken error, answered as 409 with the documented error JSON, backed by a partial unique index",
+    "BookingCreated and BookingCancelled events recorded in the same transaction as the booking",
+    "A durable workflow listener that sleeps until 24 hours before the start, then sends a reminder through an Email service from the app's layer, retrying a typed ReminderFailed",
+    "A listener that writes an audit line when a booking is cancelled",
+    "A per-IP rate limit on booking that counts by the socket peer, and tests that move TestClock to fire the reminder, retry it and end the limit's window",
+    "Migrations that brick db generate wrote, applied by migrateDatabase at start"
+  ],
+  "entry": "src/app.ts",
+  "run": ["bun run --cwd examples/booking dev"],
+  "runNote": "The server listens on port 4100."
+}

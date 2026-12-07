@@ -1,0 +1,29 @@
+{
+  "name": "brick-booking-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gen": "brick gen manifest",
+    "test": "brick gen manifest && bun test test",
+    "dev": "ADMIN_KEY=${ADMIN_KEY:-dev-admin-key} brick dev --no-dashboard",
+    "start": "brick start",
+    "typecheck": "brick gen manifest && tsc --noEmit -p .",
+    "lint": "oxlint . && brick lint",
+    "lint:fix": "oxlint --fix .",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "dependencies": {
+    "@brickkit/cli": "workspace:*",
+    "@brickkit/core": "workspace:*",
+    "@effect/sql-sqlite-bun": "4.1.7",
+    "drizzle-orm": "1.0.0-rc.6",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "oxfmt": "^0.78.0",
+    "oxlint": "^1.93.0",
+    "typescript": "^7.0.2"
+  }
+}
