@@ -26,6 +26,7 @@ const COMMANDS = [
   ["lint"],
   ["info"],
   ["services"],
+  ["add"],
 ];
 
 const CASES: string[][] = [
@@ -42,6 +43,7 @@ const CASES: string[][] = [
   ["help", "gen"],
   ["help", "gen", "client"],
   ["help", "db"],
+  ["help", "add"],
   ["help", "nope"],
   ["gen", "help"],
   ["foo"],

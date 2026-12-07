@@ -1,0 +1,192 @@
+---
+title: add
+description: How brick add writes a service, action, resource, listener, schedule, workflow, socket, tool, webhook, or command in the folder the layout rules expect, and registers it in the app.
+snippets: checked
+---
+
+`brick add <kind> <name>` creates one definition in the folder, and with the file suffix, that the `layout` preset of [`brick lint`](/docs/cli/lint) expects. It then registers the definition where the app needs it. People and coding agents use it to grow an app without checking the [project structure](/docs/project-structure) each time.
+
+```sh
+brick add action getSummary
+```
+
+```text
+create src/services/orders/actions/get-summary.action.ts
+create src/services/orders/actions/get-summary.test.ts
+```
+
+The action is a working stub with a schema for its input and output, and the test beside it passes:
+
+```ts title="src/services/orders/orders.service.ts"
+import { defineService } from "@brickkit/core";
+
+export const orders = defineService("orders");
+```
+
+```ts title="src/services/orders/actions/get-summary.action.ts"
+import { Effect, Schema } from "effect";
+import { orders } from "../orders.service";
+
+export const getSummary = orders.action({
+  name: "getSummary",
+  input: Schema.Struct({}),
+  output: Schema.Struct({ ok: Schema.Boolean }),
+  execute: () => Effect.succeed({ ok: true }),
+});
+```
+
+## Each kind has a folder and a suffix
+
+The folders and suffixes come from the same constants as the lint rules, so a file that `brick add` writes passes `brick lint`. Paths start at the `services` folder, `src/services` by default.
+
+| Kind       | Writes                                                                 | Registered in                                            |
+| :--------- | :--------------------------------------------------------------------- | :------------------------------------------------------- |
+| `service`  | `<name>/<name>.service.ts`                                             | `services` of `brick({ ... })`                           |
+| `action`   | `<service>/actions/<name>.action.ts` and a test                        | The manifest                                             |
+| `resource` | `<service>/resources/<name>/<name>.resource.ts` and `<name>.table.ts`  | `tables` of the service's `defineDatabase({ ... })`      |
+| `command`  | `<service>/resources/<resource>/commands/<name>.command.ts` and a test | The manifest                                             |
+| `listener` | `<service>/listeners/<name>.listener.ts`                               | `events.listeners` of `brick({ ... })`                   |
+| `schedule` | `<service>/schedules/<name>.schedule.ts`                               | `events.schedules` of `brick({ ... })`                   |
+| `workflow` | `<service>/workflows/<name>.workflow.ts`                               | Nowhere: the command prints the line to add to the layer |
+| `socket`   | `<service>/sockets/<name>.socket.ts`                                   | The manifest                                             |
+| `tool`     | `<service>/tools/<name>.tool.ts`                                       | The manifest                                             |
+| `webhook`  | `<service>/webhooks/<name>.webhook.ts`                                 | The manifest                                             |
+
+A definition file registers itself on its service when it runs, and the [manifest](/docs/project-structure#the-manifest-imports-every-definition) imports every definition file. When the project has a `brick.config.ts`, `brick add` refreshes the manifest after it writes the files.
+
+With `--resource`, an action goes in the resource's own `actions/` folder, as a record action that works on one row. A command always belongs to a resource, so it needs `--resource` unless the service has only one.
+
+## The name sets the file name
+
+`brick add` reads `get-summary`, `get_summary`, and `getSummary` as the same name. An action, command, socket, tool, or webhook is declared in camel case (`getSummary`). A service, resource, listener, schedule, or workflow is declared in kebab case (`send-receipt`). The file name is the kebab case of the declared name, which is what the `file-name-matches` rule checks.
+
+A name starts with a letter and holds letters, digits, `-`, and `_`. Anything else stops the command before it writes a file.
+
+## The owner is the only service, or the one you name
+
+Every kind but `service` belongs to a service. With one service in the services folder, that service is the default. With more, `--service <name>` picks one:
+
+```sh
+brick add action charge --service billing
+brick add command ship --service orders --resource order
+```
+
+```text
+Brick: more than one service (billing, orders); pick one with --service <name>.
+```
+
+`brick add` reads the owner's file to find the constant it exports, so a service exported as `ordersService` is imported as `ordersService`. A service file with no `export const <name> = defineService(...)` stops the command with a message that says so.
+
+## Registration edits only what it can read
+
+`brick add` edits the app entry and the service file in small steps: it adds an import after the last one, and an item to an array or object literal. It adds the property when it is missing. A listener, for example, changes the app like this:
+
+```ts title="src/services/orders/listeners/send-receipt.listener.ts"
+import { defineListener } from "@brickkit/core";
+import { Effect } from "effect";
+
+export const sendReceipt = defineListener({
+  name: "send-receipt",
+  on: "orders.changed",
+  // Delivery is at least once: key any write by delivery.deliveryId.
+  run: (delivery) =>
+    Effect.log("send-receipt", delivery.name, delivery.deliveryId),
+});
+```
+
+```ts title="src/app.ts"
+import { brick } from "@brickkit/core";
+import { orders } from "./services/orders/orders.service";
+import { sendReceipt } from "./services/orders/listeners/send-receipt.listener";
+
+export default brick({
+  services: [orders],
+  events: { listeners: [sendReceipt] },
+});
+```
+
+When the code is not in a shape it can edit safely, it writes the new files, leaves your file as it was, and prints the line to add. That happens when `brick(config)` takes a variable, when `services` is a variable or a shorthand, when the object has a spread, or when the edit would not parse:
+
+```text
+create src/services/billing/billing.service.ts
+add this yourself: In src/app.ts, add import { billing } from "./services/billing/billing.service"; and put billing in the services of brick({ ... }).
+```
+
+A new `resource` needs a database in its service. When the service file has no `defineDatabase({ tables })` call, `brick add` prints the line to add. A table is written for SQLite, or for Postgres when the service file has a `postgres:` option.
+
+## The file is never overwritten
+
+If any file that a command would create exists, the command writes nothing and stops:
+
+```text
+Brick: src/services/orders/actions/get-summary.action.ts already exists; `brick add` never overwrites a file.
+```
+
+`--dry-run` prints every file with its content, and the lines it would add to existing files, and writes nothing:
+
+```sh
+brick add listener send-receipt --dry-run
+```
+
+```text
+would create src/services/orders/listeners/send-receipt.listener.ts
+  import { defineListener } from "@brickkit/core";
+  ...
+would update src/app.ts
+  + import { sendReceipt } from "./services/orders/listeners/send-receipt.listener";
+```
+
+## An action comes with a test
+
+The test sits beside the action, as the `test-colocated` rule of the `strict` preset wants. What it checks depends on the kind:
+
+| Kind                           | The test                                                             |
+| :----------------------------- | :------------------------------------------------------------------- |
+| Service action                 | Runs the action in a `TestApp` and checks its output.                |
+| Record action                  | Creates the tables and checks that a missing row answers `NotFound`. |
+| Command                        | Calls `decide` with a row and checks the changes it returns.         |
+| Action, service has middleware | A `todo`, because the call needs the actor your middleware provides. |
+
+A listener, schedule, workflow, socket, tool, and webhook have no test file. See [Testing](/docs/testing) to write one.
+
+## What a kind still needs is printed
+
+`brick add` does not change your database or your layer for you. When a kind depends on one, it prints a `note:` line:
+
+| Kind       | Note                                                                                     |
+| :--------- | :--------------------------------------------------------------------------------------- |
+| `listener` | Events need an `outboxTable()` in a database.                                            |
+| `schedule` | Schedules need a `scheduleTable()` in a database.                                        |
+| `workflow` | Add `<Name>Live` to `brick({ layer })` with the `workflowEngine(...)` layer.             |
+| `webhook`  | Set `<NAME>_WEBHOOK_SECRET`, and give the app a `storage` for repeated deliveries.       |
+| `tool`     | Mount an MCP endpoint, which serves the tools: see [Tools and MCP](/docs/tools-and-mcp). |
+
+The notes appear only when the project does not mention the prerequisite yet.
+
+## A generated action may be public
+
+A new action in a service with no middleware is public, so `brick lint` warns with `public-rate-limit` until you add a `guard`, a middleware, or a `rateLimit`. A record action and a command set `access: "public"` with a comment. Replace it with `{ scope }` to limit the rows a caller can load. The CRUD of a new resource sets `access: {}`, which refuses every call until you decide.
+
+## Flags
+
+| Flag                | Default                   | Description                                                                                                     |
+| :------------------ | :------------------------ | :-------------------------------------------------------------------------------------------------------------- |
+| `<kind>`            | required                  | `service`, `action`, `resource`, `listener`, `schedule`, `workflow`, `socket`, `tool`, `webhook`, or `command`. |
+| `<name>`            | required                  | The name of the new definition.                                                                                 |
+| `--service <name>`  | the only service          | The service that owns it. Not for `service`.                                                                    |
+| `--resource <name>` | none                      | The resource that owns an action or command. A command needs one.                                               |
+| `--on <event>`      | `<service>.changed`       | The event a listener hears. Only for `listener`.                                                                |
+| `--db sqlite`       | none                      | Gives a new service a SQLite database. Only for `service`.                                                      |
+| `--dry-run`         | off                       | Prints what would be written and changes nothing.                                                               |
+| `--config <path>`   | nearest `brick.config.ts` | The config file to read.                                                                                        |
+
+## Config keys
+
+`brick add` reads `entry`, `services`, and `generated`.
+
+## Exit codes
+
+| Code | When                                                                                           |
+| :--- | :--------------------------------------------------------------------------------------------- |
+| `0`  | The files were written, or `--dry-run` printed them. A line to add yourself is not an error.   |
+| `1`  | The kind or name is not valid, the service or resource is not found, or a file already exists. |

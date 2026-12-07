@@ -36,6 +36,7 @@ import {
 } from "./config";
 import { writeServiceManifest } from "./manifest";
 import { runLint } from "./lint";
+import { ADD_KINDS, applyAdd, planAdd, type AddKind } from "./add";
 import { runDbCommand } from "./db";
 import { runEventsCommand } from "./events";
 import {
@@ -819,6 +820,59 @@ const info = Command.make(
   layout({ args: "[entry]", options: false }),
 );
 
+const add = Command.make(
+  "add",
+  {
+    kind: Argument.String("kind").pipe(
+      Argument.withDescription(`What to add: ${ADD_KINDS.join(", ")}`),
+    ),
+    name: Argument.String("name").pipe(
+      Argument.withDescription("Name of the new definition"),
+    ),
+    service: optionalValue(
+      "service",
+      "name",
+      "Service that owns it (default: the only service)",
+    ),
+    resource: optionalValue(
+      "resource",
+      "name",
+      "Resource that owns an action or command",
+    ),
+    on: optionalValue(
+      "on",
+      "event",
+      "Event a listener hears (default <service>.changed)",
+    ),
+    db: optionalValue("db", "sqlite", "Give a new service a SQLite database"),
+    dryRun: toggle("dry-run", "Print what would be written and change nothing"),
+  },
+  Effect.fn(function* (opts) {
+    const project = yield* projectOf;
+    const kind = opts.kind as AddKind;
+    if (!ADD_KINDS.includes(kind))
+      return yield* Effect.fail(
+        new ConfigError(
+          `Brick: unknown kind "${opts.kind}"; add one of: ${ADD_KINDS.join(", ")}.`,
+        ),
+      );
+    const plan = yield* attempt(async () =>
+      planAdd(project, kind, opts.name, {
+        service: Option.getOrUndefined(opts.service),
+        resource: Option.getOrUndefined(opts.resource),
+        on: Option.getOrUndefined(opts.on),
+        db: Option.getOrUndefined(opts.db),
+      }),
+    );
+    yield* attempt(() => applyAdd(project, plan, opts.dryRun));
+  }),
+).pipe(
+  Command.withDescription(
+    "Add a service, action, resource, listener, schedule, workflow, socket, tool, webhook or command in its folder",
+  ),
+  layout({ args: "<kind> <name>", options: true }),
+);
+
 let execute: (
   args: readonly string[],
 ) => Effect.Effect<void, unknown, Scope.Scope>;
@@ -877,6 +931,7 @@ const program = brickCommand.pipe(
     db,
     lint,
     info,
+    add,
     helpCommand(
       [],
       new Set([
@@ -892,6 +947,7 @@ const program = brickCommand.pipe(
         "lint",
         "info",
         "services",
+        "add",
       ]),
     ),
   ]),

@@ -1,7 +1,12 @@
 import { readdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { kebabCase } from "@brickkit/core/client";
-import { DEFINITION_FILE } from "../../definitions";
+import {
+  DEFINITION_FILE,
+  RESOURCE_FOLDERS,
+  RESOURCES_FOLDER,
+  SERVICE_FOLDERS,
+} from "../../definitions";
 import {
   defineRule,
   definitionOf,
@@ -32,18 +37,6 @@ function onDefinitions(
     },
   };
 }
-
-const SERVICE_FOLDERS: Partial<Record<string, string>> = {
-  action: "actions",
-  tool: "tools",
-  webhook: "webhooks",
-  socket: "sockets",
-  listener: "listeners",
-  schedule: "schedules",
-  workflow: "workflows",
-  step: "workflows",
-  table: "tables",
-};
 
 export const layoutRules: Record<string, Rule> = {
   "one-action-per-file": rule(
@@ -121,26 +114,24 @@ export const layoutRules: Record<string, Rule> = {
             if (rest.length !== 1) report(`${service}/`);
             return;
           }
-          if (rest[0] === "resources") {
-            const resource = `${service}/resources/${rest[1]}`;
+          if (rest[0] === RESOURCES_FOLDER) {
+            const resource = `${service}/${RESOURCES_FOLDER}/${rest[1]}`;
             if ((kind === "resource" || kind === "table") && rest.length === 3)
               return;
-            if (kind === "action" && rest.length === 4 && rest[2] === "actions")
-              return;
             if (
-              kind === "command" &&
+              (kind === "action" || kind === "command") &&
               rest.length === 4 &&
-              rest[2] === "commands"
+              rest[2] === RESOURCE_FOLDERS[kind]
             )
               return;
             if (kind === "resource" || kind === "table")
               return report(`${resource}/`);
             if (kind === "action" || kind === "command")
-              return report(`${resource}/${kind}s/`);
+              return report(`${resource}/${RESOURCE_FOLDERS[kind]}/`);
             return report(`${service}/${SERVICE_FOLDERS[kind]}/`);
           }
           if (kind === "command" || kind === "resource")
-            return report(`${service}/resources/<resource>/`);
+            return report(`${service}/${RESOURCES_FOLDER}/<resource>/`);
           const folder = SERVICE_FOLDERS[kind];
           if (rest.length !== 2 || rest[0] !== folder)
             report(`${service}/${folder}/`);
@@ -154,7 +145,8 @@ export const layoutRules: Record<string, Rule> = {
     (context) => {
       const info = fileInfo(context);
       if (info.exempt || !info.inServices) return {};
-      const inResource = info.rest[0] === "resources" && info.rest.length >= 3;
+      const inResource =
+        info.rest[0] === RESOURCES_FOLDER && info.rest.length >= 3;
       const folder = inResource ? info.rest[1] : undefined;
       return onDefinitions((definitions, program) => {
         const imports = importSources(program);
@@ -177,12 +169,11 @@ export const layoutRules: Record<string, Rule> = {
           }
           if (
             definition.kind === "command" &&
-            !(folder && info.rest[2] === "commands")
+            !(folder && info.rest[2] === RESOURCE_FOLDERS.command)
           )
             context.report({
               node: definition.call,
-              message:
-                "Commands exist only inside a resource folder: resources/<name>/commands/.",
+              message: `Commands exist only inside a resource folder: ${RESOURCES_FOLDER}/<name>/${RESOURCE_FOLDERS.command}/.`,
             });
           if (
             folder &&

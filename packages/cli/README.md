@@ -31,6 +31,7 @@ brick worker <entry>
 brick gen openapi <entry> [--output openapi.json]
 brick gen client <entry> [--output _brick/contract.ts]
 brick info <entry>
+brick add <kind> <name> [--service <name>] [--resource <name>] [--dry-run]
 ```
 
 Every command loads an app made by `brick()` of `@brickkit/core`. The dashboard
