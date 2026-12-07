@@ -1,4 +1,5 @@
 # Lint, typecheck, build and test every package and the docs site.
+# Every job starts at once and none waits on another.
 name: CI
 
 on:
@@ -15,8 +16,41 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  packages:
+  # The small checks, each in its own step so one run lists every failure.
+  checks:
     runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - if: ${{ !cancelled() }}
+        run: bun run format:check
+
+  types:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      # The packages typecheck against each other's built declarations.
+      - run: bun run build
+      - run: bun run typecheck
+
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:17-alpine
@@ -37,9 +71,10 @@ jobs:
     env:
       # Without it every *.postgres.test.ts suite of core, crud and effect (and
       # the other Postgres-gated tests) skips, and under CI fails instead.
-      # REDIS_TEST_URL stays unset, so the world tests start their own Redis
-      # testcontainer instead of sharing the redis service.
       TEST_DATABASE_URL: postgres://brick:brick@localhost:5432/brick_test
+      # Turns on examples/events' workflow tests (a Redis world) and points
+      # core's Redis socket broker tests at the redis service.
+      REDIS_URL: redis://localhost:6379/9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,15 +83,44 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      # REDIS_URL turns on examples/events' workflow tests (a Redis world) and
-      # points core's Redis socket broker tests at the redis service. The
-      # test script runs them from the example's folder: the Workflow SDK
-      # resolves from the working directory, and their workflow transform would
-      # leak into other test files.
-      - run: bun run check
-        env:
-          REDIS_URL: redis://localhost:6379/9
-      - run: bun run test:worlds
+      - run: bun run build
+      # Runs this shard's share of `bun run test`, and fails unless it ran
+      # exactly those files. The shards together hold every file.
+      - run: bun scripts/test-shard.ts ${{ matrix.shard }} 3
+      # The rest of `bun run test`, from the examples' own folders: the Workflow
+      # SDK resolves from the working directory, and their workflow transform
+      # would leak into other test files.
+      - if: matrix.shard == 1
+        run: bun run --cwd examples/events test && bun run --cwd examples/effect test
+
+  # Each Redis world against the redis service. REDIS_TEST_URL replaces the
+  # testcontainer test/global-setup.ts would start, which uses the same image.
+  worlds:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        world: [redis-world, bullmq-world]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      REDIS_TEST_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      # bullmq-world imports redis-world's build.
+      - run: bun run build:worlds
+      - run: bun run --cwd packages/${{ matrix.world }} test
 
   www:
     runs-on: ubuntu-24.04
