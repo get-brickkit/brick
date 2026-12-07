@@ -319,9 +319,3 @@ A plugin ships its own extension with `definePlugin({ dashboard: "./dashboard.ts
 - A plugin extension that fails to load is reported, and the others still show.
 
 `brick build` writes `extension-0.js` for the app's own extension, then one file per plugin, and an `extension.js` that loads and merges them. A plugin extension that fails to build fails `brick build`, and the error names the plugin.
-
-## Next
-
-- [Build a plugin](/docs/plugins/build-plugin) ships an extension with a plugin.
-- [MCP for agents](/docs/dashboard/mcp-for-agents) adds your own tools to the dashboard's `/mcp`.
-- [Production dashboard](/docs/dashboard/production-dashboard) explains `auth` and the signed-in user an extension sees.

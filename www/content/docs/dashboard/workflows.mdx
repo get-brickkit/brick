@@ -69,9 +69,3 @@ The Workflows view cannot cancel, replay, or wake a run.
 The view shows each run's payload and results to anyone who can open the dashboard. That matters in production: a token that your workflow puts in a payload or an activity result is shown with it. The production dashboard turns the view off by default in a process that does not dispatch events. See [Production dashboard](/docs/dashboard/production-dashboard#schedules-and-workflows-follow-event-dispatch).
 
 An agent connected over MCP reads the same runs with `list_runs` and `get_run`. Start with `list_runs` and `status: "failed"`.
-
-## Next
-
-- [Workflows](/docs/workflows) explains activities, durable clocks, and deferreds.
-- [Onboarding with a durable sleep](/docs/guides/onboarding-with-a-durable-sleep) builds a workflow that waits for days.
-- [Events](/docs/dashboard/events) shows where the events that start workflow listeners appear.

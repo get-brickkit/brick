@@ -232,9 +232,3 @@ An update that fails writes no history row. A `PATCH` to an ID that does not exi
 - Leave secrets out. `changes` holds every field the update wrote. For a table with a password or payment column, copy `data` without those keys before the insert. Never delete a key from `data` itself, because `data` is what the update writes.
 - Give `post_history` the access rules of `posts`. Read it through an action that runs behind your middleware, as `postHistory` does, and not through a public CRUD resource.
 - Install `history()` after other plugins that change `data` in their `beforeUpdate` hook. Plugin hooks run in install order, after the hooks that you pass to `crud`. A plugin installed later can add fields to the write that the history row does not show.
-
-## Next
-
-- [Build a plugin](/docs/plugins/build-plugin) covers options, routes, events, and the app part.
-- [Audit log](/docs/audit-log) lists what the audit table records for each kind of call.
-- [Add comments to a resource](/docs/guides/comments) builds a plugin that adds CRUD actions of its own.

@@ -177,9 +177,3 @@ export default brick({
 `app.listen()`, `app.serve()`, and `brick start` serve sockets. `app.fetch` does not, so `TestApp`'s `fetch` cannot open one. Test a socket against `app.listen(0)`.
 
 The socket protocol, the route, the close codes, and the broker topics (`<service>.<socket>:<room>`) are the same as in Brick 0.16.
-
-## Next
-
-- [Build a chat room](/docs/guides/build-a-chat-room) puts sockets, rooms, and a database together.
-- [Sockets in the client](/docs/client/sockets) covers `connect`, `join`, and reconnects in the browser.
-- [Raw sockets](/docs/raw-sockets) serves WebSocket clients that do not speak `brick.v1`.

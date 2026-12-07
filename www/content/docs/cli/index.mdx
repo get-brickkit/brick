@@ -84,9 +84,3 @@ error: option '--port <number>' argument '99999' is invalid. Invalid port: 99999
 | `130`, `143` | A second `SIGINT` (`130`) or `SIGTERM` (`143`) stopped a long-running command before its shutdown finished.                  |
 
 A wrong flag prints the error and the command's help. A config error prints one line that names the file and the key. Any other failure prints `Fatal error:` and the error with its stack.
-
-## Next
-
-- [`brick.config.ts`](/docs/cli/config) sets the entry, the paths, and the defaults of every command.
-- [`brick dev`](/docs/cli/dev) explains the development server.
-- [Deploy](/docs/deploy) shows which commands run in production.

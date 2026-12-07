@@ -143,9 +143,3 @@ sleep/6f118fb8de55987a2be8c2e4060c3c27/DurableClock/wait-3-days/1|1796665093633
 Code in `run` outside an `Activity.make` step runs again on every replay. Put each email, payment, or API call in its own step. A step that is interrupted before it finishes runs again, so pass an idempotency key to the provider when a repeat would hurt.
 
 In a deployment with an API process and a worker process, the worker takes the runs of a process that stopped. [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) shows the setup.
-
-## Next
-
-- [Workflows](/docs/workflows) explains activities, durable clocks, and how runs resume.
-- [The Workflows view of the dashboard](/docs/dashboard/workflows) shows each run and its steps.
-- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) moves time forward in a test instead of waiting.

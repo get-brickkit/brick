@@ -91,9 +91,3 @@ Run `brick schedules src/app.ts` without `--run` to list every schedule with its
 ## Run it in a worker process
 
 `brick dev` and `brick start` run schedules in the same process that serves HTTP. To keep the cleanup away from your API, start the API with `--role api` and run the schedules in a separate `brick worker` process. [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) shows the setup.
-
-## Next
-
-- [Schedules](/docs/schedules) explains due times, catch-up, and retries.
-- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) runs a schedule in a test without waiting.
-- [The `brick schedules` command](/docs/cli/schedules) lists and triggers schedules.

@@ -80,9 +80,3 @@ Most backend frameworks route requests and leave three questions open: where bus
 - **Work outside a request is built in.** Events go through an outbox in the same transaction as the write. Schedules and durable workflows keep their state in the database, so a restart does not lose them.
 
 Every callback is an Effect. Effect gives Brick typed errors, typed dependencies through layers, and one trace per call. If you have not used Effect, the [tutorial](/docs/tutorial) introduces the parts Brick needs.
-
-## Next
-
-- [Quickstart](/docs/quickstart) runs your first app in five minutes.
-- [Tutorial](/docs/tutorial) builds a notes API with sign-in, events, a schedule, and tests.
-- [For AI agents](/docs/for-ai-agents) connects your coding agent to the docs and the dashboard.

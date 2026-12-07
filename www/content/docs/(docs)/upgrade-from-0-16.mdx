@@ -984,9 +984,3 @@ These differences stay after the move. Check them against your app before you de
 - **`syncSchema` creates missing tables and never alters one.** Use migrations in production.
 - **A Postgres migration with several commands and no `--> statement-breakpoint`** runs through `migrateDatabase`, except `SELECT ... INTO`. That one fails with a message that names `CREATE TABLE ... AS`.
 - **A socket's output is checked in the browser by its JSON Schema.** The server alone enforces a custom filter or a transformation.
-
-## Next
-
-- [Services and actions](/docs/services-and-actions) explains the 0.17 action API.
-- [Layers and dependencies](/docs/layers-and-dependencies) covers the app's layer, which replaces `deps`.
-- [Testing](/docs/testing) shows how to test an app with `TestApp.layer`.

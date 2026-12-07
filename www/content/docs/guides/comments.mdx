@@ -240,9 +240,3 @@ The comment resource has the other CRUD actions too, at `GET`, `PATCH`, and `DEL
 ## Restrict who may edit a comment
 
 The plugin sets `access: "public"`, so anyone may edit or delete any comment. For comments that only their author may change, add an `authorId` column and give `crud` an `access` with a `guard` and a `scope` that match the actor. To let each app choose, add `access` to the plugin's options. [Guards](/docs/guards) explains both.
-
-## Next
-
-- [Build a plugin](/docs/plugins/build-plugin) covers routes, events, the app part, and dashboard pages.
-- [Resources and CRUD](/docs/resources-and-crud) lists the field policies, filters, and hooks that `crud` takes.
-- [Keep a change history](/docs/guides/change-history) builds a plugin that records each update.

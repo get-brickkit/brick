@@ -69,9 +69,3 @@ A log line is an event on the running span: one context lookup and a small recor
 - A span keeps its first 100 lines. The request's details say how many more were dropped.
 
 A raw socket connection is one span, so the 100-line cap applies to the whole connection. A socket that logs on every frame fills it within seconds.
-
-## Next
-
-- [Requests and traces](/docs/dashboard/requests-and-traces) shows each line inside its request.
-- [Logging and tracing](/docs/logging-and-tracing) explains Brick's logger and the request and trace ids on each line.
-- [MCP for agents](/docs/dashboard/mcp-for-agents) lets an agent search the same lines with `search_logs`.

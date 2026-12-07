@@ -96,9 +96,3 @@ docker run -e BRICK_ROLE=worker -e DATABASE_URL=... my-app
 ```
 
 With SQLite, mount a volume for the database file, and run one process only. SQLite does not share a file across machines. Use Postgres to run more than one process.
-
-## Next
-
-- [Deploy with Docker](/docs/guides/deploy-with-docker) takes the image above to a running server.
-- [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) splits the roles.
-- [brick build](/docs/cli/build) lists every flag of the build.

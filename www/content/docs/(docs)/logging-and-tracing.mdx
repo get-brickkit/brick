@@ -102,9 +102,3 @@ export default brick({
 ```
 
 `otlp: true` reads the standard variables instead: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `OTEL_SERVICE_NAME`. It exports only when `OTEL_TRACES_EXPORTER=otlp`, an endpoint and a service name are all set. Brick exports spans only, not logs or metrics.
-
-## Next
-
-- [Requests and traces](/docs/dashboard/requests-and-traces) shows how the dashboard displays a trace.
-- [Production dashboard](/docs/dashboard/production-dashboard) runs the dashboard next to a deployed app.
-- [Errors](/docs/errors) explains which failures are logged with their stack.

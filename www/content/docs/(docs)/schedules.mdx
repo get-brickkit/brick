@@ -118,9 +118,3 @@ Schedules run in the processes that deliver events, and follow the same `dispatc
 `app.events.schedules` lists and triggers the schedules from code. `list()` returns each schedule with its next due time and last runs, and `trigger(name)` makes one due now. From the terminal, `brick schedules` lists them and `brick schedules --run <name>` makes one due now. The dashboard's Schedules view shows the same state.
 
 A schedule runs without a request, so no middleware provides an actor. Provide one yourself before you call an action that needs it.
-
-## Next
-
-- [Run a nightly cleanup](/docs/guides/run-a-nightly-cleanup) is the step-by-step version of the example above.
-- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) moves time to make a schedule due in a test.
-- [Background tasks](/docs/background-tasks) covers polling loops that need no shared state.

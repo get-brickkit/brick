@@ -141,9 +141,3 @@ curl -s localhost:4000/api/reports/whoami -H "x-api-key: wrong"
 ```
 
 To revoke a key, delete its row. The next call with it answers 401.
-
-## Next
-
-- [Authentication](/docs/authentication) explains middleware and the `Actor` service.
-- [Guards](/docs/guards) explains how to refuse a call based on who the actor is.
-- [Add Better Auth](/docs/guides/add-better-auth) signs in users with sessions instead of keys.

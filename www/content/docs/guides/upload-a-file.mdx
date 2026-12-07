@@ -216,9 +216,3 @@ const files = defineStorage({ driver: s3({ bucket: "acme-uploads" }) });
 ```
 
 For R2 or MinIO, also pass `endpoint`. Your actions stay the same. `url` now returns a presigned S3 URL that the browser downloads from directly, and `brick({ files })` serves nothing for this storage.
-
-## Next
-
-- [Files and storage](/docs/files-and-storage) explains tenants, links, and the other storage drivers.
-- [Input and output](/docs/input-and-output) lists the options of `UploadedFile` and `UploadedFiles`.
-- [Protect actions with API keys](/docs/guides/protect-actions-with-api-keys) puts the upload behind a key.

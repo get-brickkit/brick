@@ -172,9 +172,3 @@ Record actions and commands take `access: "public"` or `{ scope }`, and a `guard
 | Over the action's `rateLimit`                           | `RATE_LIMITED` | 429    |
 
 A refused call leaves no [audit](/docs/audit-log) row. A socket whose middleware or guard refuses answers the upgrade with 403, and closes an open connection with code `1008` before the next message runs. See [WebSockets](/docs/websockets).
-
-## Next
-
-- [Authentication](/docs/authentication) resolves the caller that guards read.
-- [Rate limits](/docs/rate-limits) caps how often a caller may try.
-- [Test an action](/docs/guides/test-an-action) provides an actor in a test.

@@ -165,9 +165,3 @@ From code, `app.events.retryDead(deliveryId)` does the same, and `app.events.ret
 The app picks up the delivery and logs `add-to-crm attempt 1 for bob@example.invalid`. The fake CRM still rejects Bob's address, so the delivery is marked `dead` again.
 
 The command only changes the row in the database. The running app looks for due deliveries every second, so it runs the replayed delivery, not the command.
-
-## Next
-
-- [Events and listeners](/docs/events-and-listeners) explains delivery, retries, and the outbox table.
-- [Send an email after signup](/docs/guides/send-email-after-signup) uses `deliveryId` to make a listener safe to repeat.
-- [Test an action](/docs/guides/test-an-action) drives deliveries in a test with `app.events.drain()`.

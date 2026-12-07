@@ -167,9 +167,3 @@ POST /api/shop/place-order → 409 (2ms)
 ```
 
 The database has one row in `orders` and one event in `brick_outbox`. The insert of the failed order was rolled back.
-
-## Next
-
-- [Events and listeners](/docs/events-and-listeners) explains the outbox and how delivery is retried.
-- [Errors](/docs/errors) shows how to declare an error like `OutOfStock`.
-- [Test an action](/docs/guides/test-an-action) checks the rollback in a test.

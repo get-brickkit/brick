@@ -157,9 +157,3 @@ A moment later, the first terminal logs the email with its delivery ID:
 ```
 
 If `send` fails, the request has already answered 200. Brick retries the delivery with a growing delay. [Retry a failed listener](/docs/guides/retry-a-failed-listener) shows how to tune the retries and replay a delivery that gave up.
-
-## Next
-
-- [Events and listeners](/docs/events-and-listeners) explains the outbox, delivery, and event names.
-- [Retry a failed listener](/docs/guides/retry-a-failed-listener) handles a mailer that fails.
-- [Send email with Resend](/docs/guides/send-email-with-resend) replaces the console mailer with a real provider.

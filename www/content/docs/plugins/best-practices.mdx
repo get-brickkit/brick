@@ -59,9 +59,3 @@ Give every action a `description`, an `input` and an `output` schema, and an acc
 ## Fail with Brick errors
 
 End an action with an error from `@brickkit/core`, such as `BadRequest`, `NotFound`, or `Conflict`, and list it in the action's `errors`. The client then gets the standard error JSON with `code` and `status`. The errors of `ctx.db` need no declaring: they answer 500. [Errors](/docs/errors) explains the error JSON.
-
-## Next
-
-- [Build a plugin](/docs/plugins/build-plugin) explains each part these rules refer to.
-- [`brick lint`](/docs/cli/lint) explains how to turn on the `plugin` preset.
-- [Plugin directory](/docs/plugins/directory) shows how a published plugin is found.

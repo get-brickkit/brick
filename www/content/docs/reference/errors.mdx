@@ -165,9 +165,3 @@ These are not sent over the wire. They stop the app or the CLI before it serves 
 | `DuplicateNameError` | `@brickkit/core`       | Two declarations claim one name or URL segment, such as two routes on `POST /api/orders/ship`, or a webhook route that another route also claims. |
 | `UnknownToolError`   | `@brickkit/core`       | An MCP registry is asked for a tool it does not hold. The message is `unknown tool: <name>`.                                                      |
 | `ConfigError`        | `@brickkit/cli/config` | `brick.config.ts` is missing, has an unknown key or a wrong type, or two flags conflict. The CLI prints the message alone and exits with 1.       |
-
-## Next
-
-- [Errors](/docs/errors) explains how errors flow through an action and how to declare one.
-- [Wire format](/docs/reference/wire-format) lists the headers, the socket frames, and the built-in routes.
-- [Calls and errors](/docs/client/calls-and-errors) shows how the typed client reads this body.

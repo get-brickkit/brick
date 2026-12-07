@@ -52,9 +52,3 @@ The contract does not include:
 ## Two entry points take the same options
 
 `@brickkit/core/client` exports `createBrickClient`, the error classes for transport failures, and the type helpers. `@brickkit/core/tanstack-query` exports `createBrickQueryClient`, which adds `queryOptions`, `mutationOptions`, and `queryKey` to every action. Both are safe to bundle for the browser, and both take the same options.
-
-## Next
-
-- [Generate the contract](/docs/client/generate-the-contract) explains how the contract file is written and kept current.
-- [Calls and errors](/docs/client/calls-and-errors) explains the request each call sends and the errors it can reject with.
-- [React and TanStack Start](/docs/client/react-and-tanstack-start) shows the client in a frontend, with Brick on its own server or inside Start.

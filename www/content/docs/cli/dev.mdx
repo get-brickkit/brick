@@ -79,9 +79,3 @@ The dashboard port must differ from the API port. If the port is taken, `brick d
 ## Exit codes
 
 `brick dev` runs until you stop it, and then exits with `0`, or with `130` after a second Ctrl-C. It exits with `1` at startup when it has no entry, a flag is wrong, or a port is taken. A crash of the app itself does not stop `brick dev`: it prints the error and waits for the next change.
-
-## Next
-
-- [The dashboard](/docs/dashboard) explains requests, traces, and the other views.
-- [MCP for agents](/docs/dashboard/mcp-for-agents) connects a coding agent to `/mcp`.
-- [`brick start`](/docs/cli/start) runs the same app in production.

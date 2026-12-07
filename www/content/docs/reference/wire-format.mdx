@@ -190,9 +190,3 @@ A frame the server sends has the same two keys. On a socket with replay, a frame
 | `GET /reference`                  | A Scalar page.                                                                                                     | When `reference` is `true`, or at `reference.path`.          |
 | `GET /_brick/files?token=<token>` | The file a signed link names, or 403 `Invalid or expired link`, or 404 `Not found`.                                | When `brick({ files })` names a storage with a local folder. |
 | `POST /_brick/dashboard/mcp`      | The app's MCP tools for the dashboard's `/mcp`. Answers 401 unless the dashboard signed the request.               | Always.                                                      |
-
-## Next
-
-- [Error catalog](/docs/reference/errors) lists each error code and status.
-- [Routes and HTTP](/docs/routes-and-http) explains how actions map to routes.
-- [WebSockets](/docs/websockets) explains sockets, rooms, and replay.

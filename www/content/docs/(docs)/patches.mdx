@@ -121,9 +121,3 @@ SQLite has one writer. A second process waits for the first one's transaction, t
 `runPatches` creates `brick_patches` when it is missing. To have your migrations own the table, or to rename it, add `patchTable("postgres")` or `patchTable("sqlite", { name: "app_patches" })` to the database's `tables`.
 
 Each patch runs in a span named `patch <name>` and logs when it starts and when it ends.
-
-## Next
-
-- [Migrations](/docs/migrations) changes the shape of the tables first.
-- [Database](/docs/database) covers transactions and the `Database` service.
-- [Deploy with Docker](/docs/guides/deploy-with-docker) runs migrations and patches before the app starts.

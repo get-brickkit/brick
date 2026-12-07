@@ -110,9 +110,3 @@ Keep a secret out of the path, such as `path: "/reset/:token"`. The request log 
 - A plain action that calls a `reveal: true` action in-process and logs the result is not covered. The inner call's set closes when it returns.
 - Fields are matched by path, not by union branch. When one branch marks `/token`, a `token` in any branch is removed.
 - A call keeps at most 10,000 values. Past that, its log lines are replaced whole with `[REDACTED: too many sensitive values in this call]`. Give an input that marks an unbounded record or array a maximum size.
-
-## Next
-
-- [Input and output](/docs/input-and-output) covers the schemas around the mark.
-- [Logging and tracing](/docs/logging-and-tracing) shows where log lines go.
-- [Audit log](/docs/audit-log) records changes without copying values.

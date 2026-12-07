@@ -178,9 +178,3 @@ For a database that holds real data, change the schema with [migrations](/docs/m
 ``ctx.db.execute(sql`select 1`)`` runs a raw statement and returns `{ rows }`. Values come back as the driver reads them, so a timestamp is a `Date` and a `bigint` column is a `bigint`.
 
 Drizzle's `timestamp(name, { mode: "string", withTimezone: true })` fails on every read through the Effect driver. Use `timestamptzText(name)` from `@brickkit/core` for a `timestamptz` column read as text.
-
-## Next
-
-- [Resources and CRUD](/docs/resources-and-crud) gives a table its list, get, create, update, and delete actions.
-- [Migrations](/docs/migrations) explains how the schema changes in production.
-- [Test against Postgres](/docs/guides/test-against-postgres) runs the suites on a real database.

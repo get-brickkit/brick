@@ -94,9 +94,3 @@ brick.config.ts: lint.rules: Brick: brick/no-cross-service-tables is always an e
 The config file holds tooling settings only. What the app does at run time is an option of `brick()` in the entry: `prefix`, `docs`, `telemetry`, `events`, `role`, `dashboard` for production, and the socket broker. That way the app behaves the same under `brick dev`, `brick start`, a built server, and a test that imports it.
 
 Secrets never go in `brick.config.ts`. Read them with `defineSecret()`. The [`no-env-outside-secrets`](/docs/cli/lint#no-env-outside-secrets) lint rule reports a direct read of `process.env` outside `secrets.ts` and config files.
-
-## Next
-
-- [Configuration and secrets](/docs/configuration-and-secrets) covers the settings of the app itself.
-- [`brick lint`](/docs/cli/lint) lists the presets and rules that `lint` turns on.
-- [Project structure](/docs/project-structure) explains the `services` folder and the manifest.

@@ -129,9 +129,3 @@ To call a service without importing its action modules, use `useService(service)
 `library.action({ ... })` registers the action on the service when the module runs. A module that nothing imports registers nothing, and its route does not exist. Import every module that defines actions before `brick()` runs, or let the CLI's [services manifest](/docs/project-structure#the-manifest-imports-every-definition) import them for you.
 
 A service name, or an action name within one service, defined again from another file throws. A module that runs again, as on a dev reload, replaces its own definitions instead.
-
-## Next
-
-- [Input and output](/docs/input-and-output) explains how schemas decode and encode a call.
-- [Errors](/docs/errors) explains how an action fails.
-- [Routes and HTTP](/docs/routes-and-http) lists the route each action gets.
