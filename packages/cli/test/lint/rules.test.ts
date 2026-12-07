@@ -176,6 +176,52 @@ const CASES: Record<string, Case[]> = {
       code: `orders.action({ name: "sync_stock" });\n`,
       errors: 0,
     },
+    // A table file takes its name from the exported identifier or the SQL name,
+    // with `_` read as `-`.
+    {
+      file: `${S}/orders/tables/event-types.table.ts`,
+      code: `export const eventTypes = sqliteTable("event_types", {});\n`,
+      errors: 0,
+    },
+    {
+      file: `${S}/orders/tables/event-type.table.ts`,
+      code: `export const eventTypeRows = sqliteTable("event_type", {});\n`,
+      errors: 0,
+    },
+    {
+      file: `${S}/orders/tables/line-items.table.ts`,
+      code: `export const lineItems = sqliteTable("lineItems", {});\n`,
+      errors: 0,
+    },
+    {
+      // The identifier names the file; the SQL name is free.
+      file: `${S}/billing/tables/event-types.table.ts`,
+      code: `export const eventTypes = pgTable("billing_event_type", {});\n`,
+      errors: 0,
+    },
+    {
+      // The SQL name names the file; the identifier is free.
+      file: `${S}/orders/tables/orders.table.ts`,
+      code: `export const ordersTable = sqliteTable("orders", {});\n`,
+      errors: 0,
+    },
+    {
+      // Files that keep the SQL name's underscore still pass.
+      file: `${S}/orders/tables/event_types.table.ts`,
+      code: `export const rows = sqliteTable("event_types", {});\n`,
+      errors: 0,
+    },
+    {
+      // Plural against singular is a different name: the rule does not inflect.
+      file: `${S}/shipping/tables/event-type.table.ts`,
+      code: `export const eventTypes = sqliteTable("event_types", {});\n`,
+      errors: 1,
+    },
+    {
+      file: `${S}/shipping/tables/types.table.ts`,
+      code: `export const eventTypes = sqliteTable("event_types", {});\n`,
+      errors: 1,
+    },
   ],
   "service-folder": [
     {

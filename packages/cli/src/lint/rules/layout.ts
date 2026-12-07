@@ -214,10 +214,20 @@ export const layoutRules: Record<string, Rule> = {
         for (const definition of definitions) {
           if (definition.kind !== info.kind || !definition.name) continue;
           const expected = kebabCase(definition.name.split(".").pop()!);
-          if (expected !== info.stem)
+          // A table's SQL name is usually snake_case, so its file may instead be named for
+          // its exported identifier; for both, `_` and `-` are the same.
+          const id = definition.kind === "table" && definition.call.parent?.id;
+          const names =
+            definition.kind !== "table"
+              ? [expected]
+              : [
+                  expected,
+                  ...(id?.type === "Identifier" ? [kebabCase(id.name)] : []),
+                ].map((name) => name.replaceAll("_", "-"));
+          if (!names.includes(info.stem!) && expected !== info.stem)
             context.report({
               node: definition.nameNode,
-              message: `"${definition.name}" belongs in ${expected}.${info.kind}.ts, not ${info.base}.`,
+              message: `"${definition.name}" belongs in ${[...new Set(names)].join(`.${info.kind}.ts or `)}.${info.kind}.ts, not ${info.base}.`,
             });
         }
       });

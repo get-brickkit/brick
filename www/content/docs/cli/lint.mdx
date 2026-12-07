@@ -109,6 +109,14 @@ actions/summary.action.ts       defines getSummary   flagged: "getSummary" belon
 actions/get-summary.action.ts   defines getSummary   correct
 ```
 
+A table is named by its SQL name, which is usually snake case, so its file takes its name from either the SQL name or the identifier the file exports. Both are read as kebab case with `_` as `-`. The rule does not turn plurals into singulars.
+
+```text
+tables/event-types.table.ts   export const eventTypes = sqliteTable("event_types")      correct
+tables/event-type.table.ts    export const eventTypes = sqliteTable("event_types")      flagged: "event_types" belongs in event-types.table.ts, not event-type.table.ts.
+tables/orders.table.ts        export const ordersTable = sqliteTable("orders")          correct
+```
+
 ### service-folder
 
 A `*.service.ts` file holds one `defineService`, in `services/<name>/<name>.service.ts`.
