@@ -58,13 +58,13 @@ brick info src/app.ts > architecture.json
 
 ## The JSON is the running app's own description
 
-The command reads `app.architecture()`, which is also what a running app serves at `GET /_brick/services` and what the dashboard's Overview tab draws. So the output matches the server: the same routes, the same JSON Schemas for input and output, and the same access policy for each action.
+The command reads `app.architecture()`, which is also what a running app serves at `GET /_brick/services` and what the dashboard's Overview view draws. So the output matches the server: the same routes, the same JSON Schemas for input and output, and the same access policy for each action.
 
 Use it when you want the app's shape without starting it:
 
 - Diff `architecture.json` in a pull request to see which routes and schemas a change adds or removes.
 - Hand it to a coding agent or a script that checks naming or access rules.
-- Feed it to your own docs or diagram tooling.
+- Feed it to your own docs or diagram tools.
 
 ## Review it before you share it
 

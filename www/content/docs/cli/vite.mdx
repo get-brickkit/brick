@@ -21,7 +21,7 @@ The plugin needs Vite 8. Put it before your framework's plugins, so the contract
 
 ## The contract follows the backend
 
-The plugin loads the entry through Vite's server module graph, with the same aliases and transforms as the rest of your project. It writes `_brick/contract.ts` when the dev server starts and again when the entry or any file it imports changes. A contract with the same content is not rewritten, so an edit to a handler's body does not rebuild the frontend.
+The plugin loads the entry through Vite's server module graph, with the same aliases and transforms as the rest of your project. It writes `_brick/contract.ts` when the dev server starts and again when the entry or any file it imports changes. A contract with the same content is not rewritten, so an edit inside an action's `execute` does not rebuild the frontend.
 
 `vite build` writes the contract before it compiles the client, so a production build never uses a stale one. The entry must load without side effects at both times: build the app with `brick()` and do not call `listen()` there.
 

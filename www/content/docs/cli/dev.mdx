@@ -46,7 +46,7 @@ With `--client <file>` or `client.output` in the config, `brick dev` writes the 
 brick dev src/app.ts --client web/src/contract.ts --frontend "bun run --cwd web dev"
 ```
 
-A contract with the same content is not rewritten, so the frontend's compiler sees no change for an edit that touches only a handler. When the contract cannot be generated, `brick dev` prints the error, keeps the previous file, and tries again on the next edit.
+A contract with the same content is not rewritten, so the frontend's compiler sees no change for an edit inside an action's `execute`. When the contract cannot be generated, `brick dev` prints the error, keeps the previous file, and tries again on the next edit.
 
 If your frontend runs inside Vite, use the [`brickClient` Vite plugin](/docs/cli/vite) instead.
 

@@ -67,7 +67,7 @@ CREATE TABLE `checks` (
 	...
 ```
 
-Read the SQL before you commit it. drizzle-kit cannot tell a renamed table or column from a new one, so `generate` takes it as new: it drops the old one and creates the new one, and prints a line for each. Edit the SQL into a rename when it was one, or add a data migration to the same file.
+Read the SQL before you commit it. drizzle-kit cannot tell a renamed table or column from a new one, so `generate` takes it as new. It drops the old one, creates the new one, and prints a line for each. Edit the SQL into a rename when it was one, or add a data migration to the same file.
 
 ## migrate applies what has not run yet
 

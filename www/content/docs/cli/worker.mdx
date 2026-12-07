@@ -29,9 +29,9 @@ brick worker src/app.ts             # delivers events, runs schedules
 
 Several workers can share one database. Each schedule runs once per due time across them, and each event is delivered at least once.
 
-## brick worker and brick start --role worker
+## `brick worker` refuses an app with nothing to deliver
 
-Both serve no HTTP. They differ in how they treat the app:
+Both `brick worker` and `brick start --role worker` serve no HTTP. They differ in how they treat the app:
 
 - `brick worker` needs an app with `events`, and stops with an error if the app only records them. It prints the listeners and schedules it runs.
 - `brick start --role worker` sets `BRICK_ROLE=worker` and starts any app, including one with only `background` layers and no events. It serves the app's production dashboard if the app asks for one.

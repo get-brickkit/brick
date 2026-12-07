@@ -28,7 +28,7 @@ The command loads the app, opens its database, and reads the rows of the `schedu
 
 ## --run makes one schedule due now
 
-`--run <name>` sets the schedule's next due time to now. It does not run the schedule in the CLI process. A process that runs schedules, `brick start` with the `all` or `worker` role or `brick worker`, starts the run at its next poll:
+`--run <name>` sets the schedule's next due time to now. It does not run the schedule in the CLI process. The next poll of a process that runs schedules starts the run. That process is `brick worker`, or `brick start` with the `all` or `worker` role:
 
 ```sh
 brick schedules src/app.ts --run check-all
@@ -38,7 +38,7 @@ brick schedules src/app.ts --run check-all
 'check-all' is due now: a process running the schedules starts it at its next poll.
 ```
 
-If the schedule is running already, the command leaves it alone and prints `'check-all' is running now, so it was not started again.` The dashboard's **Run now** button on the [Schedules tab](/docs/dashboard/schedules) does the same thing.
+If the schedule is running already, the command leaves it alone and prints `'check-all' is running now, so it was not started again.` The dashboard's **Run now** button in the [Schedules view](/docs/dashboard/schedules) does the same thing.
 
 ## Flags
 

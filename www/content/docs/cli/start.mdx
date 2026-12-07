@@ -4,7 +4,7 @@ description: How brick start serves the app in production, and how --role splits
 snippets: checked
 ---
 
-`brick start` serves your app in production. It loads the entry once, starts the app's layer, and serves HTTP until it gets `SIGINT` or `SIGTERM`. It does not watch files and serves no development dashboard.
+`brick start` serves your app in production. It loads the entry once, starts the app's layer, and serves HTTP until it gets `SIGINT` or `SIGTERM`. It does not watch files, and it serves the dashboard only when the app asks for one.
 
 ```sh
 brick start src/app.ts --port 8080

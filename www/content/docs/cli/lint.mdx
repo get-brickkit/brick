@@ -4,7 +4,7 @@ description: Every Brick lint rule with what it flags and a fix, the presets tha
 snippets: checked
 ---
 
-`brick lint` checks your project against Brick's rules: the [project structure](/docs/project-structure), and bugs and security holes that TypeScript does not catch, such as an Effect that never runs or a record action with no access check. The same rules run in your editor through ESLint or oxlint.
+`brick lint` checks your project against Brick's rules. They cover the [project structure](/docs/project-structure) and the bugs and security holes that TypeScript does not catch, such as an Effect that never runs or a record action with no access check. The same rules run in your editor through ESLint or oxlint.
 
 ```sh
 bun add -d oxlint
@@ -18,7 +18,7 @@ src/create-app.ts:155:11  error  action "clearChecks" declares no input or outpu
 ✖ 2 problems (2 errors, 0 warnings)
 ```
 
-## File rules and app rules
+## Some rules need the loaded app
 
 The rules come in two kinds:
 
@@ -227,7 +227,7 @@ These rules are in `recommended`.
 
 ### action-schemas
 
-Every action, command, and tool declares `input` and `output`. Without them the client contract and OpenAPI say `unknown`, and nothing checks what the handler returns.
+Every action, command, and tool declares `input` and `output`. Without them the client contract and OpenAPI say `unknown`, and nothing checks what `execute` returns.
 
 ```ts nocheck
 // Flagged: action "status" declares no output.
@@ -367,7 +367,7 @@ order.action({
 
 ### public-rate-limit
 
-A warning. An action, command, or tool that anyone can call has a `rateLimit`. A handler counts as public when it sets `public: true`, or when it has no `guard`, is not `dashboard: true`, and its service has no `middleware`. A handler whose service the rule cannot read is not flagged.
+A warning. An action, command, or tool that anyone can call has a `rateLimit`. One counts as public when it sets `public: true`, or when it has no `guard`, is not `dashboard: true`, and its service has no `middleware`. The rule does not flag one whose service it cannot read.
 
 ```ts nocheck
 // Flagged: Anyone can call this action as often as they like; add rateLimit: { per: "ip", max, windowMs }, or guard.
@@ -437,7 +437,7 @@ live.emit("general", "message", payload); // flagged: Room "general" should be p
 
 ### no-console
 
-Handlers log with `Effect.log`, `Effect.logWarning`, or `Effect.logError`, so each line carries the request id and trace id and shows up under the request in the dashboard.
+Service code logs with `Effect.log`, `Effect.logWarning`, or `Effect.logError`, so each line carries the request id and trace id and shows up under the request in the dashboard.
 
 ```ts nocheck
 ordersService.action({
