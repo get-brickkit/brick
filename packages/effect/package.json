@@ -23,6 +23,14 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    },
+    "./tanstack-query": {
+      "types": "./dist/tanstack-query.d.ts",
+      "import": "./dist/tanstack-query.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"
@@ -47,6 +55,7 @@
   "peerDependencies": {
     "@effect/sql-pg": "^4.1.7",
     "@effect/sql-sqlite-bun": "^4.1.7",
+    "@tanstack/query-core": "^5.0.0",
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "^4.1.7"
   },
@@ -56,16 +65,22 @@
     },
     "@effect/sql-sqlite-bun": {
       "optional": true
+    },
+    "@tanstack/query-core": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@brickkit/core": "workspace:*",
     "@effect/sql-pg": "4.1.7",
     "@effect/sql-sqlite-bun": "4.1.7",
+    "@tanstack/query-core": "5.107.1",
+    "@tanstack/vue-query": "5.107.1",
     "@types/bun": "^1.4.4",
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "4.1.7",
     "tsdown": "^0.23.7",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vue": "^3.5.45"
   }
 }

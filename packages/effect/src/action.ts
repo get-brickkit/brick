@@ -36,10 +36,8 @@ import { sensitiveStage, type Reveal } from "./sensitive";
 import { traceAction } from "./telemetry";
 import { issuesOf } from "./validation-issues";
 
-/** The HTTP methods an action can use. */
-export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
-/** One of the methods in `HTTP_METHODS`. */
-export type HttpMethod = (typeof HTTP_METHODS)[number];
+import { HTTP_METHODS, type HttpMethod } from "./client/http";
+export { HTTP_METHODS, type HttpMethod };
 
 /** A schema that needs no services to decode or encode. */
 export type AnySchema = Schema.ConstraintCodec<any, any>;

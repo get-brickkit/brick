@@ -10,7 +10,7 @@ import {
 } from "effect";
 import { unref } from "./events/unref";
 import { ProcessRole } from "./role";
-import { ATTR } from "./telemetry-names";
+import { ATTR } from "./client/telemetry-names";
 
 /** What `background` takes besides the effect. */
 export interface BackgroundOptions {

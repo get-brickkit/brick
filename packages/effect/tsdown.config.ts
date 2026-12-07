@@ -1,6 +1,11 @@
 import { defineConfig } from "tsdown";
 export default defineConfig({
-  entry: ["src/index.ts", "src/testing.ts"],
+  entry: {
+    index: "src/index.ts",
+    client: "src/client/index.ts",
+    "tanstack-query": "src/client/tanstack-query.ts",
+    testing: "src/testing.ts",
+  },
   dts: true,
   format: ["esm"],
   platform: "node",

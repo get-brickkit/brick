@@ -14,7 +14,7 @@ import { FetchHttpClient } from "effect/http";
 import { OtlpSerialization, OtlpTracer } from "effect/observability";
 import { Statement } from "effect/sql";
 import { codeOf, failureOfCause, statusOf } from "./errors";
-import { ATTR, GLOBAL_SYMBOL, SPAN } from "./telemetry-names";
+import { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
 
 const MAX_TEXT_LENGTH = 500;
 const MAX_STATEMENT_LENGTH = 2000;

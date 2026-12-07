@@ -11,7 +11,7 @@ import {
   SOCKET_MAX_BYTES,
 } from "./socket-protocol";
 import type { SocketRunner } from "./socket-server";
-import { ATTR, SPAN } from "./telemetry-names";
+import { ATTR, SPAN } from "./client/telemetry-names";
 import { startSocketSpan, type SocketSpan } from "./telemetry";
 
 /** Frames one connection may have waiting for its handlers. */

@@ -418,7 +418,7 @@ export {
   traceRoute,
   traceScheduleRun,
 } from "./telemetry";
-export { ATTR, GLOBAL_SYMBOL, SPAN } from "./telemetry-names";
+export { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
 export {
   type SecretOptions,
   type SecretSource,

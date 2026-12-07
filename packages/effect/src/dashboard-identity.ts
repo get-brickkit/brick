@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Context } from "effect";
-import { GLOBAL_SYMBOL } from "./telemetry-names";
+import { GLOBAL_SYMBOL } from "./client/telemetry-names";
 
 /** The person `dashboard.auth.authorize` let in. */
 export interface DashboardUser {
