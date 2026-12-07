@@ -128,7 +128,7 @@ const flow = [
   {
     label: "RESOURCE",
     title: "Resource + CRUD",
-    code: ".use(crud({ fields }))",
+    code: "crud(service, { fields })",
   },
   { label: "ROUTE", title: "HTTP route", code: "PATCH /api/orders/order/:id" },
   { label: "CONTRACT", title: "Client contract", code: "_brick/contract.ts" },
@@ -136,11 +136,8 @@ const flow = [
 ];
 
 const packages = [
-  ["@brickkit/core", "services, actions, client"],
-  ["@brickkit/crud", "resources, policies, hooks"],
-  ["@brickkit/cli", "dev, build, gen, dashboard"],
-  ["@brickkit/redis-world", "durable workflows on Redis"],
-  ["@brickkit/bullmq-world", "durable workflows on BullMQ"],
+  ["@brickkit/core", "services, actions, CRUD, client"],
+  ["@brickkit/cli", "dev, build, gen, db, dashboard"],
 ];
 
 // A warm horizon behind the code window that fades out under the headline.
@@ -340,17 +337,11 @@ function Home() {
             title="No new runtime to learn."
           />
           <p className="section-description">
-            Brick is a layer of structure over Bun, Elysia, TypeBox and Drizzle.
-            Drop down to any of them when you need to.
+            Brick is a layer of structure over Bun, Effect and Drizzle. Drop
+            down to any of them when you need to.
           </p>
           <ul className="home-tools">
-            {[
-              "Bun 1.2+",
-              "Elysia",
-              "TypeBox",
-              "Drizzle ORM",
-              "Workflow SDK",
-            ].map((tool) => (
+            {["Bun 1.2+", "Effect 4", "Drizzle ORM 1.0"].map((tool) => (
               <li key={tool}>{tool}</li>
             ))}
           </ul>

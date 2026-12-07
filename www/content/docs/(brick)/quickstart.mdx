@@ -7,7 +7,7 @@ This guide gets a runnable Brick-TS service running locally with Bun and SQLite 
 
 ## 1. Install Dependencies
 
-Initialize a new Bun project and install `@brickkit/core`, `@brickkit/crud`, and `@brickkit/cli`:
+Initialize a new Bun project and install `@brickkit/core` and `@brickkit/cli`, with their peers: Effect, Drizzle ORM 1.0 rc and the Bun SQLite driver:
 
 <Tabs items={["bun", "pnpm", "npm"]}>
   <Tab value="bun">
@@ -15,21 +15,21 @@ Initialize a new Bun project and install `@brickkit/core`, `@brickkit/crud`, and
 ```bash
 mkdir my-brick-app && cd my-brick-app
 bun init -y
-bun add @brickkit/core @brickkit/crud @brickkit/cli
+bun add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
 ```
 
   </Tab>
   <Tab value="pnpm">
 
 ```bash
-pnpm add @brickkit/core @brickkit/crud @brickkit/cli
+pnpm add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
 ```
 
   </Tab>
   <Tab value="npm">
 
 ```bash
-npm install @brickkit/core @brickkit/crud @brickkit/cli
+npm install @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
 ```
 
   </Tab>
@@ -42,13 +42,13 @@ Create `src/app.ts` with a SQLite table, a database handle, and a CRUD resource:
 ```ts title="src/app.ts"
 import {
   brick,
+  crud,
   defineDatabase,
   defineService,
-  sqliteTable,
   syncSchema,
-  text,
 } from "@brickkit/core";
-import { crud } from "@brickkit/crud";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Layer } from "effect";
 
 // Define the database table with Drizzle
 export const pages = sqliteTable("pages", {
@@ -60,33 +60,35 @@ export const pages = sqliteTable("pages", {
 });
 
 // Configure an in-memory database for immediate development
-const database = defineDatabase({ tables: { pages } });
+const database = defineDatabase({ sqlite: ":memory:", tables: { pages } });
 export const pagesService = defineService("pages", { database });
 
 // Register the CRUD resource. CRUD requires an explicit access policy.
-pagesService.resource({ name: "page", table: pages, id: pages.id }).use(
-  crud({
-    access: "public",
-    fields: {
-      id: { read: true, filter: ["eq"] },
-      title: {
-        read: true,
-        create: true,
-        update: true,
-        filter: ["eq", "contains"],
-        sort: true,
-      },
-      content: { read: true, create: true, update: true },
+crud(pagesService, {
+  name: "page",
+  table: pages,
+  id: pages.id,
+  access: "public",
+  fields: {
+    id: { read: true, filter: ["eq"] },
+    title: {
+      read: true,
+      create: true,
+      update: true,
+      filter: ["eq", "contains"],
+      sort: true,
     },
-  }),
-);
-
-// Prepare the in-memory SQLite table schema
-syncSchema(pagesService);
+    content: { read: true, create: true, update: true },
+  },
+});
 
 // Export the default application for the brick CLI or embedded runtime
 export const app = brick({
   services: [pagesService],
+  // Create the in-memory table when the app starts
+  layer: Layer.effectDiscard(syncSchema(database)).pipe(
+    Layer.provide(database.layer),
+  ),
   title: "Pages API",
   version: "1.0.0",
 });
@@ -95,9 +97,8 @@ export default app;
 ```
 
 <Callout type="info">
-  Custom actions, listeners and schedules can return an [Effect](/docs/effect)
-  as well as a value or a Promise. See [Services and
-  Actions](/docs/services-and-actions) for an action written both ways.
+  Custom actions, listeners and schedules return an [Effect](/docs/effect). See
+  [Services and Actions](/docs/services-and-actions) for how to write one.
 </Callout>
 
 ### Schema
@@ -138,19 +139,17 @@ bunx brick dev src/app.ts --port 4000
 The CLI loads your entry, then prints the registered services and the route each action is mounted on:
 
 ```text
-[Brick-TS] Loading application entry: /path/to/my-brick-app/src/app.ts
-
 🧱 Brick-TS Development Server
    Registered Services: 1
    • pages (8 actions)
-     -> POST   /api/pages/page/query
-     -> GET    /api/pages/page/:id
-     -> POST   /api/pages/page
-     -> PATCH  /api/pages/page/:id
      -> DELETE /api/pages/page/:id
-     -> POST   /api/pages/page/find-one
+     -> GET    /api/pages/page/:id
+     -> PATCH  /api/pages/page/:id
+     -> POST   /api/pages/page
      -> POST   /api/pages/page/count
      -> POST   /api/pages/page/exists
+     -> POST   /api/pages/page/find-one
+     -> POST   /api/pages/page/query
 
 ⚡ API Gateway running on: http://localhost:4000
 🩺 Health check:        http://localhost:4000/_health
