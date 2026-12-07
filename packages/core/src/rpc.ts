@@ -1,88 +1,118 @@
-import { ATTR, SPAN } from "./client/telemetry-names";
-import type { Action, ActionContext, ProxyOptions, Service } from "./types";
-import type {
-  BrickClientAction,
-  BrickClientSocket,
-  BrickServices,
-  InferActionInput,
-  InferActionOutput,
-} from "./client";
+import { Effect } from "effect";
+import type { AnyAction } from "./action";
+import type { CallContext } from "./context";
+import type { StandardError, TaggedFailure } from "./errors";
+import { carryClientRequest } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
-import { getPluginActionRoute } from "./routes";
-import { pickContextEnvelope } from "./context";
-import { withCallSpan } from "./telemetry";
+import { getPluginActionRoute } from "./plugin";
 
-/** An in-process caller for one action: its input, then an optional call context. */
-export type ServiceActionCaller<A> =
-  undefined extends InferActionInput<A>
-    ? (
-        input?: InferActionInput<A>,
-        ctx?: Partial<ActionContext>,
-      ) => Promise<InferActionOutput<A>>
-    : (
-        input: InferActionInput<A>,
-        ctx?: Partial<ActionContext>,
-      ) => Promise<InferActionOutput<A>>;
+/** The actions of a service by name, with a resource's actions under the resource's name: what `useService` is typed from. */
+export type ServiceActions = {
+  readonly [name: string]: AnyAction | ServiceActions;
+};
 
 /**
- * What `useService` returns: the service's actions as methods, with each
- * resource's actions under the resource's name. Sockets are left out.
+ * What `useService` returns: the service's actions as methods that return
+ * Effects. Each takes its input, then an optional call context.
  */
 export type ServiceClient<T> = {
-  [
-    K in keyof T as T[K] extends BrickClientSocket<any, any> ? never : K
-  ]: T[K] extends
-    | BrickClientAction<any, any, any>
-    | Action<any, any, any, any>
-    | ((...args: any[]) => any)
-    ? ServiceActionCaller<T[K]>
+  readonly [K in keyof T]: T[K] extends AnyAction
+    ? T[K]["run"]
     : ServiceClient<T[K]>;
 };
 
-declare const serviceNameType: unique symbol;
-
-/** Type only: the literal name of a service, which `useService` finds its contract by. */
-export interface NamedService<N extends string> {
-  readonly [serviceNameType]?: N;
-}
-
-/** What `useService` returns while the contract does not describe the service yet. */
-export type UntypedServiceClient = { [name: string]: any };
+/**
+ * The contract of each service by name, which types `useService(service)`. The
+ * generated contract (`_brick/contract.ts`, which `brick dev` and `brick gen
+ * client` keep current) fills it in; nothing needs to be written by hand.
+ */
+export interface BrickServices {}
 
 /**
- * Call another service's actions in-process, typed from that service. Each
- * action is a method, and each resource's actions sit under the resource's
- * name: `billing.charge(input)`, `billing.invoice.list()`.
+ * What a contract action fails with: the standard errors, and a `TaggedFailure`
+ * when it declares errors of its own. The contract holds their codes, not their
+ * classes, so name the actions (`useService<{ ship: typeof ship }>`) for the exact union.
+ */
+type ContractFailure<Types> =
+  | StandardError
+  | (Types extends { errors: infer Declared }
+      ? {} extends Declared
+        ? never
+        : TaggedFailure
+      : never);
+
+type ContractCaller<Types> = Types extends { input: infer I; output: infer O }
+  ? undefined extends I
+    ? (input?: I, ctx?: CallContext) => Effect.Effect<O, ContractFailure<Types>>
+    : (input: I, ctx?: CallContext) => Effect.Effect<O, ContractFailure<Types>>
+  : never;
+
+/**
+ * What `useService(service)` returns once the contract describes the service:
+ * its actions as methods that return Effects, a resource's actions under the
+ * resource's name. Sockets are left out.
+ */
+export type ContractServiceClient<T> = {
+  readonly [
+    K in keyof T as T[K] extends { kind: "socket" } ? never : K
+  ]: T[K] extends { kind: "action"; __types?: infer Types }
+    ? ContractCaller<NonNullable<Types>>
+    : ContractServiceClient<T[K]>;
+};
+
+/** What `useService` returns while it is not told the service's actions: anything goes, and nothing is checked. */
+export type UntypedServiceClient = { readonly [name: string]: any };
+
+/** What `useService` takes beside the service. */
+export interface ProxyOptions {
+  /** The name of the calling service. It becomes `ctx.caller` in the target and cannot be spoofed: a `caller` given in `context` or per call is ignored. */
+  from?: string;
+  /** Defaults for every call. A per-call context is merged over it. */
+  context?: CallContext;
+}
+
+/**
+ * Call another service's actions in-process, as Effects. Each action is a
+ * method, and a resource's actions sit under the resource's name:
+ * `billing.charge(input)`, `billing.invoice.list()`.
  *
- * The types come from the app's generated contract (`_brick/contract.ts`, which
- * `brick dev` and `brick gen client` keep current), so renaming an action or
- * changing its input is a compile error at every caller. Until the contract
- * describes the service, the client is untyped.
+ * A call runs through the target's own validation, middleware and guard, with
+ * the target's database (never the caller's), and shows as an `rpc` span in
+ * the trace. A service the caller's actor also belongs to is called with it;
+ * another resolves its own middleware from a request-less call. Trace ids and
+ * client address carry over.
  *
- * A call runs through the target's own validation and authorization, with the
- * target's database, context and deps (never the caller's), and shows as an
- * `rpc` span in the trace.
+ * `useService(service)` is typed from the app's generated contract
+ * (`_brick/contract.ts`, which `brick dev` and `brick gen client` keep
+ * current): renaming an action or changing its input
+ * is a compile error at every caller. Until the contract describes the
+ * service, the client is untyped. To type the methods without the contract,
+ * name the actions: `useService<{ charge: typeof charge }>(billing)`.
+ *
+ * A service that is not registered, or an action it does not have, is a
+ * defect when the Effect runs.
  *
  * @param service - The service to call, as `defineService` returned it.
- * @param options - `from` (the calling service's name, which becomes `ctx.caller`
- * in the target and cannot be spoofed) and `context` (defaults for every call).
- * Each call also takes an optional call context after its input.
- * @returns The client.
- * @throws On a call, when the service is not registered or has no such action.
+ * @param options - `from` (the calling service's name, which becomes
+ * `ctx.caller` in the target) and `context` (defaults for every call).
  * @example
- * import { useService } from "@brickkit/core";
- * import { billingService } from "../billing/billing.service";
- *
  * const billing = useService(billingService, { from: "orders" });
- * await billing.charge({ orderId, amountCents });
- * await billing.invoice.list({ limit: 10 });
+ * const receipt = yield* billing.charge({ orderId, amountCents });
  */
 export function useService<const N extends string = string>(
-  service: { readonly name: string } & NamedService<N>,
-  options: ProxyOptions = {},
+  service: { readonly name: N },
+  options?: ProxyOptions,
 ): N extends keyof BrickServices
-  ? ServiceClient<BrickServices[N]>
-  : UntypedServiceClient {
+  ? ContractServiceClient<BrickServices[N]>
+  : UntypedServiceClient;
+export function useService<T extends ServiceActions>(
+  service: { readonly name: string },
+  options?: ProxyOptions,
+): ServiceClient<T>;
+export function useService(
+  service: { readonly name: string },
+  options: ProxyOptions = {},
+): any {
   return serviceRef(service.name, options, []);
 }
 
@@ -99,76 +129,66 @@ function serviceRef(
     },
     apply(_, __, [payload, callCtx]) {
       const name = path.join(".");
-      const clientPath = [serviceName, ...path].join(".");
-      return callAction(
-        serviceName,
-        name,
-        (service) =>
+      return Effect.suspend(() => {
+        const service = getGlobalRegistry().get(serviceName);
+        if (!service)
+          return Effect.die(
+            new Error(
+              `[Brick RPC] Service '${serviceName}' is not registered in the local runtime.`,
+            ),
+          );
+        const clientPath = [serviceName, ...path].join(".");
+        const action =
           service.getAction(name) ??
           // Plugin actions (CRUD) are found by the path the typed client uses.
           service
             .listActions()
             .find(
-              (action) =>
-                (getPluginActionRoute(action) || undefined)?.clientPath?.join(
+              (item) =>
+                (getPluginActionRoute(item) || undefined)?.clientPath?.join(
                   ".",
                 ) === clientPath,
-            ),
-        payload,
-        callCtx,
-        options,
-      );
+            );
+        return action
+          ? action.execute({
+              input: payload,
+              ctx: createRpcEnvelope(options.from, options.context, callCtx),
+            })
+          : Effect.die(
+              new Error(
+                `[Brick RPC] Action '${name}' does not exist on service '${serviceName}'.`,
+              ),
+            );
+      });
     },
   });
 }
 
-async function callAction(
-  serviceName: string,
-  actionName: string,
-  find: (service: Service<any, any>) => Action<any, any, any, any> | undefined,
-  payload: unknown,
-  callCtx: Partial<ActionContext> | undefined,
-  options: ProxyOptions,
-) {
-  const service = getGlobalRegistry().get(serviceName);
-  if (!service) {
-    throw new Error(
-      `[Brick-TS RPC] Service '${serviceName}' is not registered in the local runtime.`,
-    );
-  }
-  const action = find(service);
-  if (!action) {
-    throw new Error(
-      `[Brick-TS RPC] Action '${actionName}' does not exist on service '${serviceName}'.`,
-    );
-  }
-  const envelopeCtx = createRpcEnvelope(options.from, options.context, callCtx);
-  return withCallSpan(
-    `${SPAN.rpcPrefix}${serviceName}.${actionName}`,
-    { [ATTR.service]: serviceName, [ATTR.action]: actionName },
-    () => action.execute({ input: payload, ctx: envelopeCtx }),
-  );
-}
+/** What of a call context crosses to the target: the trace ids and the client. Never the caller's `db` or request. */
+const envelopeOf = (context?: CallContext): CallContext => {
+  if (!context) return {};
+  const envelope: Record<string, unknown> = {};
+  for (const key of ["caller", "traceId", "requestId", "dashboard"] as const)
+    if (context[key] !== undefined) envelope[key] = context[key];
+  carryClientRequest(envelope, context);
+  return envelope as CallContext;
+};
 
-/** Build the trusted envelope for a proxy call.
- *
- * When `from` is provided, it identifies the service that created the proxy
- * and always sets `caller` — any `caller` supplied via `options.context` or
- * the per-call context is ignored so it cannot be spoofed. When `from` is
- * omitted, an explicitly supplied `caller` still passes through for backward
- * compatibility; otherwise `caller` stays unset (never the target service).
+/**
+ * The trusted context of a call through `useService`. When `from` is given it
+ * always sets `caller`; any `caller` in `defaultContext` or `callContext` is
+ * ignored. Without `from`, a `caller` passed in still goes through; otherwise
+ * `caller` stays unset (never the target service).
  */
 export function createRpcEnvelope(
   from: string | undefined,
-  defaultContext?: Partial<ActionContext>,
-  callContext?: Partial<ActionContext>,
-): Partial<ActionContext> {
+  defaultContext?: CallContext,
+  callContext?: CallContext,
+): CallContext {
   const envelope = {
-    ...pickContextEnvelope(defaultContext),
-    ...pickContextEnvelope(callContext),
-  } as Partial<ActionContext> & { caller?: string };
-  if (from !== undefined) {
-    envelope.caller = from;
-  }
-  return envelope;
+    ...envelopeOf(defaultContext),
+    ...envelopeOf(callContext),
+  } as { caller?: string };
+  if (from !== undefined) envelope.caller = from;
+  return envelope as CallContext;
 }

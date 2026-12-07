@@ -1,15 +1,24 @@
-import { defineService, t } from "../src";
+// Compile-time checks: `bun run typecheck` fails when an inference regresses.
+import { Context, Effect, Schema } from "effect";
+import { defineService, middleware } from "../src";
+
+class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 
 const service = defineService("calls", {
-  context: () => ({ user: { id: "user" } }),
+  middleware: [
+    middleware({
+      provides: Actor,
+      resolve: () => Effect.succeed({ id: "user" }),
+    }),
+  ],
 });
 
 // Neither schema nor parse: the frame as the client sent it.
 const handle = service.rawSocket({
   name: "plain",
-  message({ data, ctx }) {
+  *message({ data }) {
     const frame: string | Uint8Array = data;
-    const id: string = ctx.user.id;
+    const id: string = (yield* Actor).id;
     // @ts-expect-error A raw frame is not narrowed to text.
     const text: string = data;
     void [frame, id, text];
@@ -19,15 +28,19 @@ const live: number = handle.live;
 const max: number | undefined = handle.max;
 void [live, max];
 
-// schema: the static type of the schema.
+// schema: the Type of the schema.
 service.rawSocket({
   name: "validated",
-  schema: t.Object({ event: t.String(), n: t.Optional(t.Number()) }),
+  schema: Schema.Struct({
+    event: Schema.String,
+    n: Schema.optional(Schema.Number),
+  }),
   preAuth: {
     timeoutMs: 1000,
     message({ data }) {
       const event: string = data.event;
       void event;
+      return Effect.void;
     },
   },
   message({ data }) {
@@ -36,6 +49,18 @@ service.rawSocket({
     // @ts-expect-error Unknown field.
     void data.missing;
     void [event, n];
+    return Effect.void;
+  },
+});
+
+// schema: the decoded Type, not the JSON it arrives as.
+service.rawSocket({
+  name: "dated",
+  schema: Schema.Struct({ at: Schema.Date }),
+  message({ data }) {
+    const at: Date = data.at;
+    void at;
+    return Effect.void;
   },
 });
 
@@ -46,19 +71,20 @@ service.rawSocket({
   message({ data }) {
     const length: number = data.length;
     void length;
+    return Effect.void;
   },
 });
 
 // state: inferred from `state`, mutable, and `authenticate` takes a partial.
 service.rawSocket({
   name: "stateful",
-  state: () => ({ sid: "", count: 0 }),
+  state: () => Effect.succeed({ sid: "", count: 0 }),
   preAuth: {
     timeoutMs: 1000,
     message({ socket }) {
-      socket.authenticate({ sid: "MZ1" });
       // @ts-expect-error Only state fields.
-      socket.authenticate({ other: 1 });
+      void socket.authenticate({ other: 1 });
+      return socket.authenticate({ sid: "MZ1" });
     },
   },
   message({ socket }) {
@@ -66,23 +92,39 @@ service.rawSocket({
     const sid: string = socket.state.sid;
     // @ts-expect-error The state is typed.
     socket.state.count = "x";
-    const sent: boolean = socket.send("ok");
-    socket.send(new Uint8Array(1));
-    socket.close(1000, "done");
-    socket.link("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01");
+    const sent: Effect.Effect<boolean> = socket.send("ok");
+    const closing: Effect.Effect<void> = socket.close(1000, "done");
+    const linking: Effect.Effect<void> = socket.link(
+      "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01",
+    );
     const authenticated: boolean = socket.authenticated;
-    void [sid, sent, authenticated, socket.id, socket.request];
+    void [
+      sid,
+      sent,
+      closing,
+      linking,
+      authenticated,
+      socket.id,
+      socket.request,
+    ];
+    return socket.send(new Uint8Array(1));
   },
   error({ phase, error }) {
     const known: "open" | "message" | "close" | "preAuth" = phase;
     void [known, error];
-    return "continue";
+    return Effect.succeed("continue" as const);
   },
 });
 
 service.rawSocket({
   name: "wrongError",
-  message() {},
-  // @ts-expect-error The hook returns "continue", "close" or nothing.
-  error: () => "retry",
+  message: () => Effect.void,
+  // @ts-expect-error The hook succeeds with "continue", "close" or nothing.
+  error: () => Effect.succeed("retry" as const),
+});
+
+service.rawSocket({
+  name: "notEffect",
+  // @ts-expect-error Callbacks return Effects.
+  message: () => undefined,
 });

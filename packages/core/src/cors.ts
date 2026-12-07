@@ -31,10 +31,13 @@ export type CorsOptions =
 const METHODS = "GET, POST, PUT, PATCH, DELETE";
 
 /**
- * A request hook that adds CORS headers for allowed origins and answers
- * preflights. An origin that doesn't match gets no `Access-Control-Allow-Origin`,
- * so the browser blocks it; origins are compared exactly and never reflected
- * unless the rule allows them.
+ * What `brick({ cors })` does with a request: the headers to add to its
+ * response, and, for a preflight, the response to give instead of routing. An
+ * origin that doesn't match gets no `Access-Control-Allow-Origin`, so the
+ * browser blocks it; origins are compared exactly and never reflected unless
+ * the rule allows them.
+ *
+ * @throws When the rule lists the origin `"*"`.
  */
 export function corsHook(cors: CorsOptions) {
   const { origin = true, credentials = false } =
@@ -58,15 +61,11 @@ export function corsHook(cors: CorsOptions) {
         ? origin(from, request) === true
         : list!.includes(from);
 
-  return ({
-    request,
-    set,
-  }: {
-    request: Request;
-    set: { headers: Record<string, unknown> };
-  }) => {
+  return (
+    request: Request,
+  ): { headers: Record<string, string>; preflight?: Response } => {
     const from = request.headers.get("origin");
-    if (from === null) return;
+    if (from === null) return { headers: {} };
     const headers: Record<string, string> = { vary: "Origin" };
     if (allows(from, request)) {
       headers["access-control-allow-origin"] = from;
@@ -76,15 +75,12 @@ export function corsHook(cors: CorsOptions) {
     const preflight =
       request.method === "OPTIONS" &&
       request.headers.has("access-control-request-method");
-    if (!preflight) {
-      Object.assign(set.headers, headers);
-      return;
-    }
+    if (!preflight) return { headers };
     if (headers["access-control-allow-origin"]) {
       headers["access-control-allow-methods"] = METHODS;
       const requested = request.headers.get("access-control-request-headers");
       if (requested) headers["access-control-allow-headers"] = requested;
     }
-    return new Response(null, { status: 204, headers });
+    return { headers, preflight: new Response(null, { status: 204, headers }) };
   };
 }

@@ -140,7 +140,7 @@ export interface DashboardApiShape {
   readonly runSchedule: (
     name: string,
   ) => Effect.Effect<{ readonly started: boolean }, ApiError>;
-  /** The runs of the app's workflow engine, newest first; an `@brickkit/effect` app only. */
+  /** The runs of the app's workflow engine, newest first; an `@brickkit/core` app only. */
   readonly workflowRuns: (options: {
     readonly workflow?: string;
     readonly status?: WorkflowStatus;

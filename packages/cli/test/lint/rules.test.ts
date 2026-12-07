@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import * as effect from "@brickkit/effect";
+import * as effect from "@brickkit/core";
 import { DEFINE_FUNCTIONS } from "../../src/lint/ast";
 import { rules } from "../../src/lint/presets";
 import { lintCases, type Case } from "./helpers";
@@ -214,7 +214,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "web/bad.ts",
-      code: `import { brick } from "@brickkit/effect";\nimport { orders } from "../src/services/orders/orders.service";\nimport "../_brick/services.gen";\n`,
+      code: `import { brick } from "@brickkit/core";\nimport { orders } from "../src/services/orders/orders.service";\nimport "../_brick/services.gen";\n`,
       errors: 3,
     },
   ],
@@ -325,9 +325,9 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/b.ts",
-      code: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  billing.charge({});\n  emitEvent("a.b", {});\n});\n`,
+      code: `import { emitEvent, useService } from "@brickkit/core";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  billing.charge({});\n  emitEvent("a.b", {});\n});\n`,
       errors: 2,
-      output: `import { emitEvent, useService } from "@brickkit/effect";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  yield* billing.charge({});\n  yield* emitEvent("a.b", {});\n});\n`,
+      output: `import { emitEvent, useService } from "@brickkit/core";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  yield* billing.charge({});\n  yield* emitEvent("a.b", {});\n});\n`,
     },
     {
       // Outside a generator there is nothing to yield* from, so it is reported without a fix.
@@ -495,7 +495,7 @@ describe("lint file rules", () => {
     expect(result.messages[0]?.message).toContain("yield*");
   });
 
-  it("maps every define* export of @brickkit/effect, or ignores it on purpose", () => {
+  it("maps every define* export of @brickkit/core, or ignores it on purpose", () => {
     // Not definitions the rules check: values, catalogs, patches and low-level plugin builders.
     const ignored = [
       "defineDatabase",

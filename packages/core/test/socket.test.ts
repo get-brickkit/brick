@@ -1,81 +1,72 @@
-import { afterEach, expect, it, spyOn } from "bun:test";
-import { Database } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
+import { expect, it, spyOn } from "bun:test";
 import {
-  ActionExecutionError,
-  brick,
-  defineService,
-  resetGlobalRegistry,
-  runInTransaction,
-  t,
-  type Service,
-} from "../src";
-import { defineElsewhere } from "./fixtures/define-elsewhere";
-import {
-  createBrickClient,
   BrickSocketError,
+  createBrickClient,
   type BrickClientSocket,
 } from "../src/client";
-import { socketChecker } from "../src/client/socket-check";
-import { serializeSocketSchema } from "../src/socket-schema";
-import { openSocket as open, track, waitFor } from "./helpers";
-import { chatContract, replayScenario } from "./socket-replay";
+import { Context, Effect, Layer, Schema } from "effect";
+import {
+  BrickError,
+  Forbidden,
+  Unauthorized,
+  brick,
+  defineService,
+  localBroker,
+  middleware,
+  runInTransaction,
+  type Service,
+  type SocketBroker,
+  type SocketBrokerMessage,
+} from "../src";
+import { track } from "./helpers";
+import {
+  chatContract,
+  closed,
+  message,
+  openSocket as open,
+  run,
+  start,
+  upgradeStatus,
+  waitFor,
+} from "./socket-helpers";
+import { replayScenario } from "./socket-replay";
 
-afterEach(resetGlobalRegistry);
+class Prefix extends Context.Service<Prefix, string>()("test/Prefix") {
+  static layer = Layer.succeed(Prefix)("layer:");
+}
 
-function start(service: Service<any, any>) {
-  const app = track(
-    brick({
-      services: [service],
-      prefix: "/v2",
-      docs: false,
-      requestLogging: false,
-    }).listen(0),
-  );
-  return `http://localhost:${app.server!.port}`;
-}
-/** The HTTP status a WebSocket upgrade of `url` is answered with. */
-async function upgradeStatus(
-  url: string,
-  headers: Record<string, string> = {},
-) {
-  const response = await fetch(url, {
-    headers: {
-      connection: "Upgrade",
-      upgrade: "websocket",
-      "sec-websocket-version": "13",
-      "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
-      ...headers,
-    },
-  });
-  return response.status;
-}
-function message(ws: WebSocket): Promise<unknown> {
-  return new Promise((resolve) =>
-    ws.addEventListener(
-      "message",
-      ({ data }) => resolve(JSON.parse(String(data))),
-      { once: true },
-    ),
-  );
-}
-function closed(ws: WebSocket): Promise<number> {
-  return new Promise((resolve) =>
-    ws.addEventListener("close", ({ code }) => resolve(code), { once: true }),
-  );
-}
+class Actor extends Context.Service<Actor, { id: string }>()(
+  "test/socket/Actor",
+) {}
+
+/** Resolves the caller from the `x-user` header: anyone, `anon` without one. */
+const AnyCaller = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    Effect.succeed({ id: request.headers.get("x-user") ?? "anon" }),
+});
+
+class TooLong extends Schema.TaggedError<TooLong>()(
+  "TooLong",
+  { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+  { httpApiStatus: 422 },
+) {}
+
+const contract = chatContract<{ say: string }>("/v2/chat/live");
+const startOne = (service: Service<any, any, any>) =>
+  start({ services: [service] });
+
 function echo() {
   const service = defineService("chat");
   service.socket({
     name: "live",
-    input: { say: t.String() },
-    output: { message: t.String() },
+    input: { say: Schema.String },
+    output: { message: Schema.String },
     allowMissingOrigin: true,
     handlers: { say: ({ input, socket }) => socket.send("message", input) },
   });
-  return start(service);
+  return startOne(service);
 }
-const contract = chatContract<{ say: string }>("/v2/chat/live");
 
 it("round trips through a real listener", async () => {
   const api = createBrickClient({ baseUrl: echo(), contract });
@@ -90,30 +81,45 @@ it("round trips through a real listener", async () => {
   expect(() => live.send("say", "again")).toThrow(BrickSocketError);
 });
 
+it("decodes input and encodes output through their Schemas", async () => {
+  const service = defineService("chat");
+  service.socket({
+    name: "live",
+    input: { when: Schema.Date },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: {
+      when: ({ input, socket }) =>
+        socket.send("message", `${input instanceof Date}:${input.getTime()}`),
+    },
+  });
+  const ws = await open(startOne(service) + "/v2/chat/live");
+  const reply = message(ws);
+  ws.send(JSON.stringify({ event: "when", data: new Date(5).toISOString() }));
+  expect(await reply).toEqual({ event: "message", data: "true:5" });
+});
+
 it("sends a declared handler error to the client and keeps the connection open", async () => {
   const service = defineService("chat");
   service.socket({
     name: "live",
-    input: { say: t.String() },
-    output: { message: t.String() },
+    input: { say: Schema.String },
+    output: { message: Schema.String },
     allowMissingOrigin: true,
-    errors: {
-      TOO_LONG: {
-        message: "Too long",
-        status: 422,
-        details: t.Object({ max: t.Number() }),
-      },
-    },
+    errors: [TooLong],
     handlers: {
-      say: ({ input, socket, error }) => {
-        if (input === "crash") throw new Error("private failure");
-        if (input.length > 3) error.TOO_LONG(undefined, { max: 3 });
-        socket.send("message", input);
-      },
+      say: ({ input, socket }) =>
+        input === "crash"
+          ? Effect.fail(new Error("private failure"))
+          : input.length > 3
+            ? Effect.fail(
+                new TooLong({ message: "Too long", details: { max: 3 } }),
+              )
+            : socket.send("message", input),
     },
   });
   const api = createBrickClient({
-    baseUrl: start(service),
+    baseUrl: startOne(service),
     contract: contract as unknown as {
       chat: {
         live: BrickClientSocket<
@@ -152,23 +158,76 @@ it("sends a declared handler error to the client and keeps the connection open",
   }
 });
 
-it("closes on an error code the socket does not declare, and logs it", async () => {
+it("answers a declared error, failed or thrown", async () => {
   const service = defineService("chat");
   service.socket({
     name: "live",
-    input: { say: t.String() },
-    output: { message: t.String() },
+    input: { say: Schema.String },
+    output: { message: Schema.String },
     allowMissingOrigin: true,
+    errors: [TooLong],
     handlers: {
-      say: ({ input, error }) => {
-        if (input === "standard") error.FORBIDDEN();
-        // As a nested action's own code would arrive.
-        throw new ActionExecutionError("HTTP_ERROR", "Upstream failed", 502);
+      say: ({ input }) => {
+        const error = new TooLong({
+          message: "Core says no",
+          details: { max: 3 },
+        });
+        return input === "die" ? Effect.die(error) : Effect.fail(error);
       },
     },
   });
   const live = createBrickClient({
-    baseUrl: start(service),
+    baseUrl: startOne(service),
+    contract: contract as unknown as {
+      chat: {
+        live: BrickClientSocket<
+          { say: string },
+          { message: string },
+          Record<"TOO_LONG", { message: string }>
+        >;
+      };
+    },
+  }).chat.live.connect({ reconnect: false });
+  const failures: any[] = [];
+  live.onHandlerError((error) => failures.push(error));
+  await live.ready;
+  live.send("say", "fail");
+  live.send("say", "die");
+  await waitFor(() => failures.length === 2);
+  for (const error of failures)
+    expect(error).toMatchObject({
+      name: "ActionExecutionError",
+      event: "say",
+      code: "TOO_LONG",
+      message: "Core says no",
+      status: 422,
+      details: { max: 3 },
+    });
+});
+
+it("closes on an error code the socket does not declare, and logs it", async () => {
+  const service = defineService("chat");
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: {
+      say: ({ input }) =>
+        input === "standard"
+          ? Effect.fail(new Forbidden())
+          : // As a nested action's own code would arrive.
+            Effect.fail(
+              new BrickError({
+                code: "HTTP_ERROR",
+                message: "Upstream failed",
+                status: 502,
+              }),
+            ),
+    },
+  });
+  const live = createBrickClient({
+    baseUrl: startOne(service),
     contract,
   }).chat.live.connect({ reconnect: false });
   const failed = new Promise<any>((resolve) => live.onHandlerError(resolve));
@@ -189,20 +248,53 @@ it("closes on an error code the socket does not declare, and logs it", async () 
   }
 });
 
-it("rejects the client's join when deciding it throws an action error", async () => {
+it("closes on a defect in a handler, and keeps it out of the client", async () => {
+  const service = defineService("chat");
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: () => Effect.die(new Error("private defect")) },
+  });
+  const live = createBrickClient({
+    baseUrl: startOne(service),
+    contract,
+  }).chat.live.connect({ reconnect: false });
+  const closed = new Promise<{ code: number; reason: string }>((resolve) =>
+    live.onClose(resolve),
+  );
+  await live.ready;
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    live.send("say", "x");
+    const info = await closed;
+    expect(info).toEqual({ code: 1011, reason: "Socket handler failed" });
+    expect(JSON.stringify(log.mock.calls)).toContain("private defect");
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("rejects the client's join when deciding it fails with an error", async () => {
   const service = defineService("chat");
   service.socket({
     name: "live",
     input: {},
-    output: { message: t.String() },
+    output: { message: Schema.String },
     allowMissingOrigin: true,
-    join: () => {
-      throw new ActionExecutionError("FORBIDDEN", "No access", 403);
-    },
+    join: () =>
+      Effect.fail(
+        new BrickError({
+          code: "FORBIDDEN",
+          message: "No access",
+          status: 403,
+        }),
+      ),
     handlers: {},
   });
   const live = createBrickClient({
-    baseUrl: start(service),
+    baseUrl: startOne(service),
     contract,
   }).chat.live.connect({ reconnect: false });
   await live.ready;
@@ -214,41 +306,124 @@ it("rejects the client's join when deciding it throws an action error", async ()
   }
 });
 
-it("resolves fresh context and rechecks authorization before every message", async () => {
-  let active = true;
-  let handled = 0;
-  const service = defineService("chat", {
-    context: ({ request }) => ({
-      user:
-        active && request.headers.get("cookie") === "session=yes"
-          ? { id: "a" }
-          : null,
-    }),
-  });
+it("lets handlers use the services of the app's layer", async () => {
+  const service = defineService("chat");
   service.socket({
     name: "live",
-    input: { say: t.String() },
-    output: { message: t.String() },
+    input: { say: Schema.String },
+    output: { message: Schema.String },
     allowMissingOrigin: true,
-    authorize: ({ ctx }) => ctx.user != null,
     handlers: {
-      say: ({ input, socket }) => {
+      say: ({ input, socket }) =>
+        Effect.gen(function* () {
+          const prefix = yield* Prefix;
+          yield* socket.send("message", prefix + input);
+        }),
+    },
+  });
+  const ws = await open(
+    start({ services: [service], layer: Prefix.layer }) + "/v2/chat/live",
+  );
+  const reply = message(ws);
+  ws.send(JSON.stringify({ event: "say", data: "hi" }));
+  expect(await reply).toEqual({ event: "message", data: "layer:hi" });
+});
+
+it("resolves the middleware again before every message and refuses once it fails", async () => {
+  let active = true;
+  let handled = 0;
+  const Session = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: ({ request }) =>
+      active && request.headers.get("cookie") === "session=yes"
+        ? Effect.succeed({ id: "a" })
+        : Effect.fail(new Unauthorized({ message: "Sign in" })),
+  });
+  const service = defineService("chat", { middleware: [Session] });
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: {
+      say: function* ({ input, socket }) {
         handled++;
-        socket.send("message", input);
+        const actor = yield* Actor;
+        yield* socket.send("message", `${actor.id}:${input}`);
       },
     },
   });
-  const url = start(service) + "/v2/chat/live";
+  const url = startOne(service) + "/v2/chat/live";
   expect(await upgradeStatus(url)).toBe(403);
   const ws = await open(url, { cookie: "session=yes" });
   const response = message(ws);
   ws.send(JSON.stringify({ event: "say", data: "allowed" }));
-  expect(await response).toEqual({ event: "message", data: "allowed" });
+  expect(await response).toEqual({ event: "message", data: "a:allowed" });
   active = false;
   const ended = closed(ws);
   ws.send(JSON.stringify({ event: "say", data: "refused" }));
   expect(await ended).toBe(1008);
   expect(handled).toBe(1);
+});
+
+it("lets a failing guard deny the upgrade and a later message", async () => {
+  const banned = new Set(["bad"]);
+  let handled = 0;
+  const service = defineService("chat", { middleware: [AnyCaller] });
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    guard: function* () {
+      const actor = yield* Actor;
+      if (banned.has(actor.id))
+        return yield* new Forbidden({ message: "Banned" });
+    },
+    handlers: {
+      say: function* ({ input, socket }) {
+        handled++;
+        yield* socket.send("message", `${(yield* Actor).id}:${input}`);
+      },
+    },
+  });
+  const url = startOne(service) + "/v2/chat/live";
+  expect(await upgradeStatus(url, { "x-user": "bad" })).toBe(403);
+  const ws = await open(url, { "x-user": "fine" });
+  const response = message(ws);
+  ws.send(JSON.stringify({ event: "say", data: "hi" }));
+  expect(await response).toEqual({ event: "message", data: "fine:hi" });
+  banned.add("fine");
+  const ended = closed(ws);
+  ws.send(JSON.stringify({ event: "say", data: "again" }));
+  expect(await ended).toBe(1008);
+  expect(handled).toBe(1);
+});
+
+it("answers 500 when the middleware dies, and logs it", async () => {
+  const service = defineService("chat", {
+    middleware: [
+      middleware({
+        provides: Actor,
+        resolve: () => Effect.die(new Error("broken context")),
+      }),
+    ],
+  });
+  service.socket({
+    name: "live",
+    input: {},
+    output: {},
+    allowMissingOrigin: true,
+    handlers: {},
+  });
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(await upgradeStatus(startOne(service) + "/v2/chat/live")).toBe(500);
+    expect(JSON.stringify(log.mock.calls)).toContain("broken context");
+  } finally {
+    log.mockRestore();
+  }
 });
 
 it("checks same-origin, configured origins, and missing origins separately", async () => {
@@ -260,7 +435,7 @@ it("checks same-origin, configured origins, and missing origins separately", asy
     allowedOrigins: ["https://frontend.test"],
     handlers: {},
   });
-  const url = start(service) + "/v2/chat/live";
+  const url = startOne(service) + "/v2/chat/live";
   expect(await upgradeStatus(url)).toBe(403);
   expect(await upgradeStatus(url, { origin: "https://attacker.test" })).toBe(
     403,
@@ -270,7 +445,9 @@ it("checks same-origin, configured origins, and missing origins separately", asy
 });
 
 it("accepts same-origin browsers behind a TLS-terminating proxy", async () => {
-  const url = echoSameOrigin() + "/v2/chat/live";
+  const service = defineService("chat");
+  service.socket({ name: "live", input: {}, output: {}, handlers: {} });
+  const url = startOne(service) + "/v2/chat/live";
   expect(await upgradeStatus(url, { origin: "https://chat.example.com" })).toBe(
     403,
   );
@@ -288,17 +465,6 @@ it("accepts same-origin browsers behind a TLS-terminating proxy", async () => {
     }),
   ).toBe(403);
 });
-
-function echoSameOrigin() {
-  const service = defineService("chat");
-  service.socket({
-    name: "live",
-    input: {},
-    output: {},
-    handlers: {},
-  });
-  return start(service);
-}
 
 for (const [payload, code] of [
   ["not json", 1007],
@@ -320,26 +486,26 @@ it("serializes async handlers and cleans up once", async () => {
   const service = defineService("chat");
   service.socket({
     name: "live",
-    input: { say: t.Number() },
-    output: { message: t.Array(t.Number()) },
+    input: { say: Schema.Number },
+    output: { message: Schema.Array(Schema.Number) },
     allowMissingOrigin: true,
     handlers: {
-      say: async ({ input, socket }) => {
-        await Bun.sleep(input === 1 ? 20 : 0);
-        seen.push(input);
-        if (input === 2) socket.send("message", [...seen]);
-      },
+      say: ({ input, socket }) =>
+        Effect.gen(function* () {
+          yield* Effect.sleep(input === 1 ? 20 : 0);
+          seen.push(input);
+          if (input === 2) yield* socket.send("message", [...seen]);
+        }),
     },
-    close: () => {
-      cleanups++;
-    },
+    close: () =>
+      Effect.sync(() => {
+        cleanups++;
+      }),
   });
   const app = track(
-    brick({ services: [service], docs: false, requestLogging: false }).listen(
-      0,
-    ),
+    brick({ services: [service], docs: false, requestLogging: false }),
   );
-  const ws = await open(`http://localhost:${app.server!.port}/api/chat/live`);
+  const ws = await open(`http://localhost:${app.listen(0).port}/api/chat/live`);
   const result = message(ws);
   ws.send(JSON.stringify({ event: "say", data: 1 }));
   ws.send(JSON.stringify({ event: "say", data: 2 }));
@@ -347,7 +513,31 @@ it("serializes async handlers and cleans up once", async () => {
   const ended = closed(ws);
   ws.close();
   await ended;
-  await app.stop(true);
+  await app.stop();
+  expect(cleanups).toBe(1);
+});
+
+it("runs the close hook of connections still open when the app stops", async () => {
+  let cleanups = 0;
+  const service = defineService("chat");
+  service.socket({
+    name: "live",
+    input: {},
+    output: {},
+    allowMissingOrigin: true,
+    handlers: {},
+    close: () =>
+      Effect.sync(() => {
+        cleanups++;
+      }),
+  });
+  const app = brick({
+    services: [service],
+    docs: false,
+    requestLogging: false,
+  });
+  await open(`http://localhost:${app.listen(0).port}/api/chat/live`);
+  await app.stop();
   expect(cleanups).toBe(1);
 });
 
@@ -356,12 +546,12 @@ it("bounds pending messages while a handler is blocked", async () => {
   const service = defineService("chat");
   service.socket({
     name: "live",
-    input: { say: t.Number() },
+    input: { say: Schema.Number },
     output: {},
     allowMissingOrigin: true,
-    handlers: { say: () => gate.promise },
+    handlers: { say: () => Effect.promise(() => gate.promise) },
   });
-  const ws = await open(start(service) + "/v2/chat/live");
+  const ws = await open(startOne(service) + "/v2/chat/live");
   const ended = closed(ws);
   for (let i = 0; i < 40; i++)
     ws.send(JSON.stringify({ event: "say", data: i }));
@@ -369,16 +559,11 @@ it("bounds pending messages while a handler is blocked", async () => {
   gate.resolve();
 });
 
-it("rejects conflicting routes and declarations after build", () => {
+it("rejects conflicting routes and declarations", () => {
   const service = defineService("chat");
-  const config = {
-    name: "live",
-    input: {},
-    output: {},
-    handlers: {},
-  };
+  const config = { name: "live", input: {}, output: {}, handlers: {} };
   service.socket(config);
-  expect(() => defineElsewhere(service, "socket", config)).toThrow(
+  expect(() => service.socket(config)).toThrow(
     `duplicate socket "live" in service "chat"`,
   );
   // An explicit path is relative to the service: `/api/chat/live` again.
@@ -386,152 +571,32 @@ it("rejects conflicting routes and declarations after build", () => {
   expect(() => brick({ services: [service] })).toThrow(
     "duplicate socket route",
   );
-  expect(() => service.socket({ ...config, name: "third" })).toThrow(
-    "before service build",
-  );
 });
 
-it("rejects nonportable schemas at declaration", () => {
+it("rejects HTTP route conflicts and dynamic socket paths", () => {
   const service = defineService("chat");
   expect(() =>
     service.socket({
-      name: "live",
-      input: { say: t.Date() },
+      name: "bad",
+      path: "/room/:id",
+      input: {},
       output: {},
-      handlers: { say() {} },
+      handlers: {},
     }),
-  ).toThrow('got kind "Date" at input.say');
-});
-
-it("accepts t.Json() and keeps it checkable across the contract", () => {
-  const service = defineService("chat");
-  const schema = t.Object({ data: t.Json() });
-  service.socket({
-    name: "json",
-    input: {},
-    output: { data: schema },
-    handlers: {},
+  ).toThrow("static");
+  service.socket({ name: "live", input: {}, output: {}, handlers: {} });
+  service.action({
+    name: "get",
+    path: "/live",
+    method: "GET",
+    execute: () => Effect.void,
   });
-  const check = socketChecker(
-    JSON.parse(JSON.stringify(serializeSocketSchema(schema))),
-  );
-  expect(check({ data: { a: [1, "b", null, { c: true }] } })).toBe(true);
-  expect(check({ data: { a: undefined } })).toBe(false);
-  expect(() => serializeSocketSchema(t.Unsafe({}), "output.x")).toThrow(
-    'got kind "Unsafe" at output.x',
+  expect(() => brick({ services: [service], prefix: "/v2" })).toThrow(
+    "conflicts with a socket",
   );
 });
 
-it("rejects invalid server output in the browser client", async () => {
-  const server = Bun.serve({
-    port: 0,
-    fetch(request, server) {
-      if (server.upgrade(request)) return;
-      return new Response("bad", { status: 400 });
-    },
-    websocket: {
-      open(ws) {
-        ws.send(JSON.stringify({ event: "message", data: 42 }));
-      },
-      message() {},
-    },
-  });
-  try {
-    const live = createBrickClient({
-      baseUrl: `http://localhost:${server.port}`,
-      contract,
-    }).chat.live.connect();
-    const failed = new Promise<BrickSocketError>((resolve) =>
-      live.onError(resolve),
-    );
-    await live.ready;
-    expect((await failed).kind).toBe("protocol");
-  } finally {
-    await server.stop(true);
-  }
-});
-
-it("handles already aborted connections and unsubscribes listeners", async () => {
-  const api = createBrickClient({ baseUrl: echo(), contract });
-  const controller = new AbortController();
-  controller.abort();
-  const aborted = api.chat.live.connect({ signal: controller.signal });
-  await expect(aborted.ready).rejects.toHaveProperty("name", "AbortError");
-  const live = api.chat.live.connect();
-  let calls = 0;
-  const off = live.on("message", () => {
-    calls++;
-  });
-  off();
-  const response = new Promise<string>((resolve) =>
-    live.on("message", resolve),
-  );
-  await live.ready;
-  live.send("say", "hello");
-  expect(await response).toBe("hello");
-  expect(calls).toBe(0);
-  live.close();
-});
-
-it("validates recursive and record schemas after contract serialization", async () => {
-  const tree = (name: unknown) => ({
-    name: "root",
-    labels: { count: 1 },
-    children: [{ name, labels: {}, children: [] }],
-  });
-  const server = Bun.serve({
-    port: 0,
-    fetch(request, server) {
-      if (server.upgrade(request)) return;
-      return new Response("bad", { status: 400 });
-    },
-    websocket: {
-      open(ws) {
-        ws.send(JSON.stringify({ event: "tree", data: tree("child") }));
-        ws.send(JSON.stringify({ event: "tree", data: tree(42) }));
-      },
-      message() {},
-    },
-  });
-  const schema = t.Recursive((Self) =>
-    t.Object({
-      name: t.String(),
-      labels: t.Record(t.String(), t.Number()),
-      children: t.Array(Self),
-    }),
-  );
-  try {
-    const live = createBrickClient({
-      baseUrl: `http://localhost:${server.port}`,
-      contract: {
-        chat: {
-          live: {
-            kind: "socket",
-            name: "live",
-            serviceName: "chat",
-            config: { path: "/api/chat/live" },
-            // A JSON round trip, as a generated contract file carries it.
-            output: {
-              tree: JSON.parse(JSON.stringify(serializeSocketSchema(schema))),
-            },
-          } as BrickClientSocket<{}, { tree: unknown }>,
-        },
-      },
-    }).chat.live.connect({ reconnect: false });
-    const received: unknown[] = [];
-    live.on("tree", (data) => received.push(data));
-    const failed = new Promise<BrickSocketError>((resolve) =>
-      live.onError(resolve),
-    );
-    await live.ready;
-    expect((await failed).kind).toBe("protocol");
-    expect(received).toEqual([tree("child")]);
-  } finally {
-    await server.stop(true);
-  }
-});
-
-it("does not start a handler when context resolves after closure", async () => {
+it("does not start a handler when the middleware resolves after closure", async () => {
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const cleaned = Promise.withResolvers<void>();
@@ -539,30 +604,38 @@ it("does not start a handler when context resolves after closure", async () => {
   let handled = 0;
   let cleanups = 0;
   const service = defineService("chat", {
-    context: async () => {
-      if (++resolutions === 2) {
-        entered.resolve();
-        await resume.promise;
-      }
-      return {};
-    },
+    middleware: [
+      middleware({
+        provides: Actor,
+        resolve: () =>
+          Effect.gen(function* () {
+            if (++resolutions === 2) {
+              entered.resolve();
+              yield* Effect.promise(() => resume.promise);
+            }
+            return { id: "a" };
+          }),
+      }),
+    ],
   });
   service.socket({
     name: "live",
     allowMissingOrigin: true,
-    input: { say: t.String() },
+    input: { say: Schema.String },
     output: {},
     handlers: {
-      say() {
-        handled++;
-      },
+      say: () =>
+        Effect.sync(() => {
+          handled++;
+        }),
     },
-    close() {
-      cleanups++;
-      cleaned.resolve();
-    },
+    close: () =>
+      Effect.sync(() => {
+        cleanups++;
+        cleaned.resolve();
+      }),
   });
-  const ws = await open(start(service) + "/v2/chat/live");
+  const ws = await open(startOne(service) + "/v2/chat/live");
   ws.send(JSON.stringify({ event: "say", data: "hello" }));
   await entered.promise;
   const ended = closed(ws);
@@ -583,80 +656,21 @@ it("closes oversized native frames", async () => {
   expect([1006, 1009]).toContain(await ended);
 });
 
-it("rejects HTTP route conflicts and dynamic socket paths", () => {
-  const service = defineService("chat");
-  expect(() =>
-    service.socket({
-      name: "bad",
-      path: "/room/:id",
-      input: {},
-      output: {},
-      handlers: {},
-    }),
-  ).toThrow("static");
-  service.socket({ name: "live", input: {}, output: {}, handlers: {} });
-  service.action({
-    name: "get",
-    path: "/live",
-    method: "GET",
-    execute() {},
-  });
-  expect(() => brick({ services: [service], prefix: "/v2" })).toThrow(
-    "conflicts with a socket",
-  );
-});
-
-it("cancels an open connection once", async () => {
-  const controller = new AbortController();
-  const live = createBrickClient({
-    baseUrl: echo(),
-    contract,
-  }).chat.live.connect({ signal: controller.signal });
-  let cleanups = 0;
-  live.onClose(() => {
-    cleanups++;
-  });
-  await live.ready;
-  controller.abort();
-  live.close();
-  expect(cleanups).toBe(1);
-  expect(() => live.send("say", "after abort")).toThrow("not open");
-});
-
-it("times out a pending handshake", async () => {
-  const server = Bun.serve({
-    port: 0,
-    fetch: () => new Promise<Response>(() => {}),
-  });
-  try {
-    const live = createBrickClient({
-      baseUrl: `http://localhost:${server.port}`,
-      contract,
-    }).chat.live.connect({ timeoutMs: 5, reconnect: false });
-    await expect(live.ready).rejects.toThrow("timed out");
-    live.close();
-  } finally {
-    await server.stop(true);
-  }
-});
-
 function roomsApp(maxRooms?: number) {
-  const service = defineService("chat", {
-    context: ({ request }) => ({
-      user: request.headers.get("x-user") ?? "anon",
-    }),
-  });
+  const service = defineService("chat", { middleware: [AnyCaller] });
   const live = service.socket({
     name: "live",
     input: {},
-    output: { message: t.String() },
+    output: { message: Schema.String },
     allowMissingOrigin: true,
     maxRooms,
-    rooms: ({ ctx }) => [`user:${ctx.user}`],
-    join: ({ room }) => room.startsWith("doc:"),
+    rooms: function* () {
+      return [`user:${(yield* Actor).id}`];
+    },
+    join: ({ room }) => Effect.succeed(room.startsWith("doc:")),
     handlers: {},
   });
-  return { live, url: start(service) };
+  return { live, url: startOne(service) };
 }
 function next(ws: WebSocket, event: string): Promise<unknown> {
   return new Promise((resolve) => {
@@ -696,15 +710,15 @@ it("joins, emits to, leaves and kicks rooms through the client", async () => {
     "kind",
     "protocol",
   );
-  live.emit("doc:Sales Invoice/SINV-1", "message", "doc");
-  live.emit(["user:anon", "team:none"], "message", "user");
+  await run(live.emit("doc:Sales Invoice/SINV-1", "message", "doc"));
+  await run(live.emit(["user:anon", "team:none"], "message", "user"));
   socket.leave("doc:Sales Invoice/SINV-1");
   await socket.join("doc:2");
-  live.emit("doc:Sales Invoice/SINV-1", "message", "after leave");
-  live.kick("doc:2", { reason: "removed" });
+  await run(live.emit("doc:Sales Invoice/SINV-1", "message", "after leave"));
+  await run(live.kick("doc:2", { reason: "removed" }));
   expect(await left).toEqual(["doc:2", "removed"]);
-  live.emit("doc:2", "message", "after kick");
-  live.emit("user:anon", "message", "end");
+  await run(live.emit("doc:2", "message", "after kick"));
+  await run(live.emit("user:anon", "message", "end"));
   await waitFor(() => received.at(-1) === "end");
   expect(received).toEqual(["doc", "user", "end"]);
   socket.close();
@@ -718,11 +732,11 @@ it("kicks only connections also in another room", async () => {
   expect(await joinRaw(b, "doc:1")).toEqual({ room: "doc:1", ok: true });
   const left = next(a, "$left");
   const fromB = next(b, "message");
-  live.kick("doc:1", { also: "user:a" });
+  await run(live.kick("doc:1", { also: "user:a" }));
   expect(await left).toEqual({ room: "doc:1" });
   const fromA = next(a, "message");
-  live.emit("doc:1", "message", "doc");
-  live.emit("user:a", "message", "direct");
+  await run(live.emit("doc:1", "message", "doc"));
+  await run(live.emit("user:a", "message", "direct"));
   expect(await fromB).toBe("doc");
   expect(await fromA).toBe("direct");
 });
@@ -736,35 +750,35 @@ it("refuses joins over the room cap and keeps server rooms", async () => {
   ws.send(JSON.stringify({ event: "$leave", data: { room: "user:anon" } }));
   expect(await ack).toEqual({ room: "user:anon" });
   const received = next(ws, "message");
-  live.emit("user:anon", "message", "still here");
+  await run(live.emit("user:anon", "message", "still here"));
   expect(await received).toBe("still here");
   const ended = closed(ws);
   ws.send(JSON.stringify({ event: "$join", data: { room: 42 } }));
   expect(await ended).toBe(1008);
 });
 
-it("validates emits at the call site and reserves $ event names", () => {
+it("validates emits at the call site and reserves $ event names", async () => {
   const { live } = roomsApp();
-  expect(() => live.emit("bad room", "message", "x")).toThrow(
+  await expect(run(live.emit("bad room", "message", "x"))).rejects.toThrow(
     "Invalid socket room",
   );
-  // @ts-expect-error Payloads are checked.
-  expect(() => live.emit("doc:1", "message", 42)).toThrow(
-    "Invalid socket output",
-  );
-  expect(() => live.emit("doc:1", "message", "a".repeat(65536))).toThrow(
-    "too large",
-  );
-  expect(() => live.kick("doc:1", { also: "nope" })).toThrow(
+  await expect(
+    // @ts-expect-error Payloads are checked.
+    run(live.emit("doc:1", "message", 42)),
+  ).rejects.toThrow("Invalid socket output");
+  await expect(
+    run(live.emit("doc:1", "message", "a".repeat(65536))),
+  ).rejects.toThrow("too large");
+  await expect(run(live.kick("doc:1", { also: "nope" }))).rejects.toThrow(
     "Invalid socket room",
   );
   const service = defineService("other");
   expect(() =>
     service.socket({
       name: "live",
-      input: { $join: t.String() },
+      input: { $join: Schema.String },
       output: {},
-      handlers: { $join() {} },
+      handlers: { $join: () => Effect.void },
     }),
   ).toThrow("reserved");
   expect(() =>
@@ -778,69 +792,53 @@ it("validates emits at the call site and reserves $ event names", () => {
   ).toThrow("maxRooms");
 });
 
-it("emits { after: tx } on commit and drops it on rollback", async () => {
-  const { live, url } = roomsApp();
-  const ws = await open(url + "/v2/chat/live");
-  const received: unknown[] = [];
-  ws.addEventListener("message", ({ data }) =>
-    received.push(JSON.parse(String(data)).data),
-  );
-  const db = drizzle(new Database(":memory:"));
-  await runInTransaction(db, async (tx) => {
-    live.emit("user:anon", "message", "committed", { after: tx });
-    // Asserts nothing is sent before commit: give a premature emit time to arrive.
-    await Bun.sleep(10);
-    expect(received).toEqual([]);
+it("refuses output its JSON codec cannot encode", async () => {
+  const service = defineService("chat");
+  const live = service.socket({
+    name: "live",
+    input: {},
+    output: { odd: Schema.Struct({ at: Schema.Unknown }) },
+    handlers: {},
   });
   await expect(
-    runInTransaction(db, async (tx) => {
-      live.emit("user:anon", "message", "rolled back", { after: tx });
-      throw new Error("rollback");
-    }),
-  ).rejects.toThrow("rollback");
-  await runInTransaction(db, async (tx) => {
-    await expect(
-      runInTransaction(tx, async (inner) => {
-        live.emit("user:anon", "message", "savepoint", { after: inner });
-        throw new Error("inner");
-      }),
-    ).rejects.toThrow("inner");
-  });
-  expect(() => live.emit("user:anon", "message", "x", { after: db })).toThrow(
-    "runInTransaction",
-  );
-  live.emit("user:anon", "message", "last");
-  await waitFor(() => received.at(-1) === "last");
-  expect(received).toEqual(["committed", "last"]);
+    run(live.emit("doc:1", "odd", { at: undefined })),
+  ).rejects.toThrow("Invalid socket output");
 });
 
 function tokenApp() {
   const seen: { auth: string | null; protocol: string | null }[] = [];
-  const service = defineService("chat", {
-    context: ({ request }) => {
-      seen.push({
-        auth: request.headers.get("authorization"),
-        protocol: request.headers.get("sec-websocket-protocol"),
-      });
-      return { user: request.headers.get("authorization")?.slice(7) ?? null };
-    },
+  const Token = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: ({ request }) =>
+      Effect.suspend(() => {
+        seen.push({
+          auth: request.headers.get("authorization"),
+          protocol: request.headers.get("sec-websocket-protocol"),
+        });
+        const id = request.headers.get("authorization")?.slice(7);
+        return id
+          ? Effect.succeed({ id })
+          : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      }),
   });
+  const service = defineService("chat", { middleware: [Token] });
   const live = service.socket({
     name: "live",
-    input: { say: t.String(), crash: t.Null() },
-    output: { message: t.String() },
-    authorize: ({ ctx }) => ctx.user != null,
-    rooms: ({ ctx }) => [`user:${ctx.user}`],
-    join: () => true,
+    input: { say: Schema.String, crash: Schema.Null },
+    output: { message: Schema.String },
+    rooms: function* () {
+      return [`user:${(yield* Actor).id}`];
+    },
+    join: () => Effect.succeed(true),
     handlers: {
-      say: ({ input, ctx, socket }) =>
-        socket.send("message", `${ctx.user}:${input}`),
-      crash: () => {
-        throw new Error("crash");
+      say: function* ({ input, socket }) {
+        yield* socket.send("message", `${(yield* Actor).id}:${input}`);
       },
+      crash: () => Effect.die(new Error("crash")),
     },
   });
-  const url = start(service);
+  const url = startOne(service);
   const api = createBrickClient({
     baseUrl: url,
     contract: {
@@ -854,7 +852,6 @@ function tokenApp() {
   });
   return { live, seen, api, url };
 }
-
 it("moves a subprotocol token into a bearer header and echoes brick.v1", async () => {
   const { seen, api, url } = tokenApp();
   const ws = new WebSocket(url.replace(/^http/, "ws") + "/v2/chat/live", [
@@ -910,13 +907,18 @@ it("reconnects with a fresh token, keeps listeners and rejoins requested rooms",
   await socket.join("doc:1");
   await socket.join("doc:2");
   const left = new Promise((resolve) => socket.onLeave(resolve));
-  live.kick("doc:2");
+  await run(live.kick("doc:2"));
   expect(await left).toBe("doc:2");
   const reconnected = new Promise<void>((resolve) =>
     socket.onReconnect(resolve),
   );
-  socket.send("crash", null);
-  await reconnected;
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    socket.send("crash", null);
+    await reconnected;
+  } finally {
+    log.mockRestore();
+  }
   const replied = new Promise((resolve) => {
     const off = socket.on("message", (text) => {
       off();
@@ -925,9 +927,9 @@ it("reconnects with a fresh token, keeps listeners and rejoins requested rooms",
   });
   socket.send("say", "after");
   expect(await replied).toBe("u1:after");
-  live.emit("doc:1", "message", "doc1");
-  live.emit("doc:2", "message", "doc2");
-  live.emit("user:u1", "message", "end");
+  await run(live.emit("doc:1", "message", "doc1"));
+  await run(live.emit("doc:2", "message", "doc2"));
+  await run(live.emit("user:u1", "message", "end"));
   await waitFor(() => received.at(-1) === "end");
   expect(received).toEqual(["u1:after", "doc1", "end"]);
   expect(tokens).toBe(2);
@@ -953,13 +955,77 @@ it("stops on policy closes and when reconnect is off", async () => {
     once.onClose(({ code }) => resolve(code)),
   );
   await once.ready;
-  once.send("crash", null);
-  expect(await onceClose).toBe(1011);
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    once.send("crash", null);
+    expect(await onceClose).toBe(1011);
+  } finally {
+    log.mockRestore();
+  }
   expect(once.status).toBe("closed");
 });
 
 it("replays what a reconnecting client missed and reports gaps", () =>
-  replayScenario(track));
+  replayScenario());
+
+it("delivers an emit published while a joining client's history is read", async () => {
+  const service = defineService("chat");
+  const live = service.socket({
+    name: "live",
+    input: {},
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    replay: { keep: 10, maxAgeMs: 60_000 },
+    join: () => Effect.succeed(true),
+    handlers: {},
+  });
+  const inner = localBroker();
+  let emitOnce: (() => Promise<unknown>) | undefined;
+  const broker: SocketBroker = {
+    ...inner,
+    // Emits after the snapshot is taken, before the client is subscribed.
+    async history(topic, since, replay) {
+      const snapshot = await inner.history!(topic, since, replay);
+      await emitOnce?.();
+      emitOnce = undefined;
+      return snapshot;
+    },
+  };
+  const socket = createBrickClient({
+    baseUrl: start({ services: [service], sockets: { broker } }),
+    contract: chatContract<{}>("/v2/chat/live"),
+  }).chat.live.connect();
+  const received: string[] = [];
+  socket.on("message", (text) => received.push(text));
+  try {
+    await socket.ready;
+    emitOnce = () => run(live.emit("doc:1", "message", "late"));
+    await socket.join("doc:1");
+    await Bun.sleep(100);
+    expect(received).toEqual(["late"]);
+  } finally {
+    socket.close();
+  }
+});
+
+it("reports a gap to a client whose room expired and was then recreated", async () => {
+  const broker = localBroker();
+  const replay = { keep: 10, maxAgeMs: 20 };
+  const message = (n: number): SocketBrokerMessage => ({
+    type: "emit",
+    topic: "room",
+    frame: String(n),
+  });
+  broker.publish(message(1), replay);
+  const since = broker.head!("room") as string;
+  await Bun.sleep(40);
+  // The sweep empties and forgets the room; a later emit recreates it.
+  broker.history!("room", since, replay);
+  broker.publish(message(2), replay);
+  expect(
+    await broker.history!("room", `${since.split("-")[0]}-0`, replay),
+  ).toBeUndefined();
+});
 
 it("checks replay settings and broker support", () => {
   const service = defineService("chat");
@@ -982,13 +1048,13 @@ it("doesn't replay a room's messages from before the client could join it", asyn
   const live = service.socket({
     name: "live",
     input: {},
-    output: { message: t.String() },
+    output: { message: Schema.String },
     allowMissingOrigin: true,
     replay: { keep: 10, maxAgeMs: 60_000 },
-    join: ({ room }) => room === "doc:public" || allowed,
+    join: ({ room }) => Effect.succeed(room === "doc:public" || allowed),
     handlers: {},
   });
-  const url = start(service);
+  const url = startOne(service);
   const ws = new WebSocket(url.replace(/^http/, "ws") + "/v2/chat/live", [
     "brick.v1",
     "brick.token.x",
@@ -1008,7 +1074,7 @@ it("doesn't replay a room's messages from before the client could join it", asyn
   // Any room the client may join tells it the current sequence.
   ws.send(JSON.stringify({ event: "$join", data: { room: "doc:public" } }));
   const { seq } = await ack("doc:public");
-  live.emit("doc:private", "message", "before you were allowed in");
+  await run(live.emit("doc:private", "message", "before you were allowed in"));
   allowed = true;
   // Neither a sequence signed for another room nor an edited one replays.
   let since = seq;
@@ -1027,7 +1093,7 @@ it("doesn't replay a room's messages from before the client could join it", asyn
       "doc:private",
     );
   }
-  live.emit("doc:private", "message", "after");
+  await run(live.emit("doc:private", "message", "after"));
   await waitFor(() => frames.some((f) => f.event === "message"));
   ws.close();
   expect(
@@ -1035,12 +1101,40 @@ it("doesn't replay a room's messages from before the client could join it", asyn
   ).toEqual(["after"]);
 });
 
-it("refuses a replayed emit that its room and sequence would push past the frame limit", () => {
+it("signs replay sequences, and refuses an empty secret", async () => {
+  const build = () => {
+    const service = defineService("chat");
+    const live = service.socket({
+      name: "live",
+      input: {},
+      output: { message: Schema.String },
+      allowMissingOrigin: true,
+      replay: { keep: 10, maxAgeMs: 60_000 },
+      join: () => Effect.succeed(true),
+      handlers: {},
+    });
+    return {
+      live,
+      url: start({ services: [service], sockets: { secret: "s" } }),
+    };
+  };
+  const first = build();
+  const ws = await open(first.url + "/v2/chat/live");
+  const ack = next(ws, "$join");
+  ws.send(JSON.stringify({ event: "$join", data: { room: "doc:1" } }));
+  const { seq } = (await ack) as { seq: string };
+  expect(seq).toMatch(/^\d+-\d+\.[\w-]{22}$/);
+  expect(() => start({ services: [], sockets: { secret: "" } })).toThrow(
+    "can't be empty",
+  );
+});
+
+it("refuses a replayed emit that its room and sequence would push past the frame limit", async () => {
   const service = defineService("chat");
   const live = service.socket({
     name: "live",
     input: {},
-    output: { message: t.String() },
+    output: { message: Schema.String },
     handlers: {},
     replay: { keep: 10, maxAgeMs: 60_000 },
   });
@@ -1054,9 +1148,140 @@ it("refuses a replayed emit that its room and sequence would push past the frame
     );
   // Each `"` doubles when the room is written into the frame as JSON.
   for (const room of [`doc:${'"'.repeat(196)}`, "doc:1"]) {
-    expect(() => live.emit(room, "message", fitting(room))).not.toThrow();
-    expect(() => live.emit(room, "message", fitting(room) + "a")).toThrow(
-      "too large",
-    );
+    await run(live.emit(room, "message", fitting(room)));
+    await expect(
+      run(live.emit(room, "message", fitting(room) + "a")),
+    ).rejects.toThrow("too large");
   }
+});
+
+it("emits { after: tx } when the transaction commits, and drops it when it rolls back", async () => {
+  const sent: unknown[] = [];
+  const service = defineService("chat");
+  const live = service.socket({
+    name: "live",
+    input: {},
+    output: { message: Schema.String },
+    handlers: {},
+  });
+  track(
+    brick({
+      services: [service],
+      requestLogging: false,
+      sockets: {
+        broker: {
+          publish: (message) => void sent.push(message),
+          subscribe: () => () => {},
+        },
+      },
+    }),
+  );
+  const db = {
+    transaction: (fn: (tx: object) => Effect.Effect<unknown>) => fn({}),
+  };
+  await run(
+    runInTransaction(db, (tx) =>
+      Effect.gen(function* () {
+        yield* live.emit("doc:1", "message", "committed", { after: tx });
+        expect(sent).toHaveLength(0);
+      }),
+    ),
+  );
+  expect(sent).toHaveLength(1);
+  await run(
+    Effect.flip(
+      runInTransaction(db, (tx) =>
+        live
+          .emit("doc:1", "message", "rolled back", { after: tx })
+          .pipe(Effect.andThen(Effect.fail("boom"))),
+      ),
+    ),
+  );
+  expect(sent).toHaveLength(1);
+});
+
+class SessionExpired extends Schema.TaggedError<SessionExpired>()(
+  "SessionExpired",
+  { message: Schema.String },
+  { httpApiStatus: 401 },
+) {}
+
+it("denies a guard that succeeds with a verdict, as an old authorize returned one", async () => {
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const verdict of [false, true, null, 0, ""]) {
+      const service = defineService("chat");
+      service.socket({
+        name: "live",
+        input: {},
+        output: { message: Schema.String },
+        allowMissingOrigin: true,
+        guard: (() => Effect.succeed(verdict)) as never,
+        handlers: {},
+      });
+      // A defect, never the connection: a guard returning false must not let it open.
+      expect(await upgradeStatus(startOne(service) + "/v2/chat/live")).toBe(
+        500,
+      );
+    }
+  } finally {
+    error.mockRestore();
+  }
+});
+
+it("denies the upgrade and a later message for a refusal the middleware declared with a 401", async () => {
+  let active = true;
+  const Session = middleware({
+    provides: Actor,
+    error: SessionExpired,
+    resolve: () =>
+      active
+        ? Effect.succeed({ id: "a" })
+        : Effect.fail(new SessionExpired({ message: "Session expired" })),
+  });
+  const service = defineService("chat", { middleware: [Session] });
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: ({ input, socket }) => socket.send("message", input) },
+  });
+  const url = startOne(service) + "/v2/chat/live";
+  const ws = await open(url);
+  active = false;
+  const ended = closed(ws);
+  ws.send(JSON.stringify({ event: "say", data: "refused" }));
+  expect(await ended).toBe(1008);
+  expect(await upgradeStatus(url)).toBe(403);
+});
+
+it("opens a public socket without the service's middleware", async () => {
+  const Never = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+  });
+  const service = defineService("chat", { middleware: [Never] });
+  service.socket({
+    name: "live",
+    public: true,
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: ({ input, socket }) => socket.send("message", input) },
+  });
+  service.socket({
+    name: "private",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: ({ input, socket }) => socket.send("message", input) },
+  });
+  const base = startOne(service);
+  const ws = await open(base + "/v2/chat/live");
+  const reply = message(ws);
+  ws.send(JSON.stringify({ event: "say", data: "hi" }));
+  expect(await reply).toEqual({ event: "message", data: "hi" });
+  expect(await upgradeStatus(base + "/v2/chat/private")).toBe(403);
 });

@@ -177,5 +177,7 @@ test("a package publishes only after the @brickkit versions it depends on", () =
   const runs = publish!.steps.map((step) => step.run ?? "");
   const wait = runs.findIndex((run) => /npm view "\$dep@/.test(run));
   expect(wait).toBeGreaterThan(-1);
+  // The CLI lists core as a peer, not a dependency.
+  expect(runs[wait]).toContain("peerDependencies");
   expect(wait).toBeLessThan(runs.findIndex((run) => /npm publish/.test(run)));
 });

@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { brick, defineListener, defineService } from "@brickkit/effect";
+import { brick, defineListener, defineService } from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
 
 const { database, seedPending } = eventsDatabase();

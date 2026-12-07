@@ -1,102 +1,124 @@
-import { afterAll, describe, expect, it } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "bun:test";
 import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
-import postgres from "postgres";
+import { Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
 import {
-  brick,
   defineDatabase,
   defineListener,
   defineService,
-  Dispatcher,
-  emitEvent,
+  Events,
   outboxTable,
   syncSchema,
   type EventDelivery,
+  type EventsOptions,
 } from "../src";
-import type { Deliverable } from "../src/events/hub";
-import { requireService, track, waitFor } from "./helpers";
+import { makeDispatcher } from "../src/events/dispatcher";
+import { createEvents } from "../src/events/hub";
+import { disposeAfter, sync, waitFor } from "./events-helpers";
+import {
+  cleanupAfterAll,
+  requireDatabase,
+  unique,
+  useDatabase,
+} from "./postgres";
 
-const url = requireService("TEST_DATABASE_URL", "events.postgres");
+const url = requireDatabase("events.postgres");
 const suite = url ? describe : describe.skip;
+useDatabase();
 
-const clients: ReturnType<typeof postgres>[] = [];
-const tables: string[] = [];
-afterAll(async () => {
-  if (tables.length)
-    await clients[0]!.unsafe(
-      `DROP TABLE IF EXISTS ${tables.map((name) => `"${name}"`).join(", ")}`,
-    );
-  await Promise.all(clients.map((client) => client.end()));
-});
+interface ListenerConfig {
+  name: string;
+  on: string | string[];
+  run: (delivery: EventDelivery) => Effect.Effect<void, unknown, any>;
+  maxAttempts?: number;
+}
 
-let serial_ = 0;
-
-async function setup(
-  listeners: Parameters<typeof defineListener>[0][],
-  dispatch = {},
-) {
-  const suffix = `${Date.now().toString(36)}_${++serial_}_${randomUUID().slice(0, 6)}`;
-  const outboxName = `outbox_${suffix}`;
-  const itemsName = `items_${suffix}`;
-  const outbox = outboxTable("postgres", { name: outboxName });
-  const items = pgTable(itemsName, {
+/** An app's events over a Postgres database of their own, built the way `brick` builds them. */
+async function setup(listeners: ListenerConfig[], dispatch: object = {}) {
+  const suffix = unique();
+  const items = pgTable(`items_${suffix}`, {
     id: serial("id").primaryKey(),
     label: text("label").notNull(),
     count: integer("count").notNull().default(0),
   });
-  const client = postgres(url!, { max: 10, onnotice: () => {} });
-  clients.push(client);
+  const outbox = outboxTable("postgres", { name: `outbox_${suffix}` });
+  cleanupAfterAll(`drop table if exists "items_${suffix}", "outbox_${suffix}"`);
   const database = defineDatabase({
-    engine: "postgres",
-    client,
-    tables: { [itemsName]: items, [outboxName]: outbox },
+    postgres: url!,
+    tables: { items, outbox },
+    max: 10,
   });
-  const db: any = database.getDb();
-  tables.push(outboxName, itemsName);
-  await syncSchema([outbox, items], db);
   const service = defineService(`events_pg_${suffix}`, { database });
-  const hub = track(
-    brick({
-      services: [service],
-      events: {
-        listeners: listeners.map(defineListener),
-        dispatch: { timer: false, maxBackoffMs: 5, ...dispatch },
-      },
-      requestLogging: false,
-      docs: false,
-    }),
-  ).events!;
-  const rows = () => db.select().from(outbox);
+  const options: EventsOptions = {
+    listeners: listeners.map((config) => defineListener(config as any)),
+    dispatch: { timer: false, maxBackoffMs: 5, ...dispatch },
+  };
+  const events = createEvents(options, [service]);
+  const migrate = Layer.effectDiscard(syncSchema(database)).pipe(
+    Layer.provide(database.layer),
+  );
+  const runtime = disposeAfter(
+    ManagedRuntime.make(
+      events.layer.pipe(
+        Layer.provideMerge(Layer.merge(database.layer, migrate)),
+      ),
+    ),
+  );
+  const db: any = await runtime.runPromise(database.Database);
+  const hub = events.bind(runtime);
+  const run = (effect: Effect.Effect<any, any, any>): Promise<any> =>
+    runtime.runPromise(effect);
+  const rows = (): Promise<any[]> => run(db.select().from(outbox));
+  const record = (name = "item.create", payload: unknown = { id: 1 }) =>
+    run(
+      Events.use((events) =>
+        events.transaction(db, {}, (_tx, rec) => rec(name, payload)),
+      ),
+    );
   return {
-    db,
+    database,
     service,
+    db,
     hub,
-    events: service.recorder!,
+    runtime,
+    run,
+    rows,
+    record,
     items,
     outbox,
-    rows,
   };
 }
 
 suite("events on Postgres", () => {
   it("commits the events with the write, and undoes both together", async () => {
-    const { db, events, items, rows } = await setup([
-      { name: "mail", on: "item.create", run: () => {} },
+    const { db, run, items, rows } = await setup([
+      { name: "mail", on: "item.create", run: () => Effect.void },
     ]);
-    await events.transaction(db, { traceId: "tr_1" }, async (tx, record) => {
-      await tx.insert(items).values({ label: "kept" });
-      await record("item.create", { id: 1 });
-    });
+    await run(
+      Events.use((events) =>
+        events.transaction(db, { traceId: "tr_1" }, (tx, record) =>
+          Effect.gen(function* () {
+            yield* tx.insert(items).values({ label: "kept" });
+            yield* record("item.create", { id: 1 });
+          }),
+        ),
+      ),
+    );
     await expect(
-      events.transaction(db, {}, async (tx, record) => {
-        await tx.insert(items).values({ label: "undone" });
-        await record("item.create", { id: 2 });
-        throw new Error("boom");
-      }),
+      run(
+        Events.use((events) =>
+          events.transaction(db, {}, (tx, record) =>
+            Effect.gen(function* () {
+              yield* tx.insert(items).values({ label: "undone" });
+              yield* record("item.create", { id: 2 });
+              return yield* Effect.fail(new Error("boom"));
+            }),
+          ),
+        ),
+      ),
     ).rejects.toThrow("boom");
 
     expect(
-      (await db.select().from(items)).map((row: any) => row.label),
+      (await run(db.select().from(items))).map((row: any) => row.label),
     ).toEqual(["kept"]);
     const recorded = await rows();
     expect(recorded).toHaveLength(1);
@@ -105,50 +127,17 @@ suite("events on Postgres", () => {
       traceId: "tr_1",
       status: "pending",
     });
-  });
-
-  it("delivers an event emitted in an app transaction at the poll after the commit, and never on a rollback", async () => {
-    // Pins what `@brickkit/effect` matches: Brick does not see the app's commit, so no wake-up.
-    const heard: string[] = [];
-    const { db, hub, items, rows } = await setup(
-      [
-        {
-          name: "mail",
-          on: "item.refunded",
-          run: (d) => void heard.push(d.name),
-        },
-      ],
-      { timer: true, intervalMs: 1_000 },
-    );
-    const ctx = { db };
-    await hub.start();
-    await db.transaction(async (tx: any) => {
-      await tx.insert(items).values({ label: "kept" });
-      await emitEvent(ctx, "item.refunded", { id: 1 }, { tx });
-      await Bun.sleep(200);
-      expect(heard).toEqual([]);
-    });
-    // Committed, but nothing woke the dispatcher: it waits for its poll.
-    await Bun.sleep(150);
-    expect(heard).toEqual([]);
-    await waitFor(() => heard.length === 1, 3_000);
-    expect(heard).toEqual(["item.refunded"]);
-
-    await expect(
-      db.transaction(async (tx: any) => {
-        await emitEvent(ctx, "item.refunded", { id: 2 }, { tx });
-        throw new Error("rolled back");
-      }),
-    ).rejects.toThrow("rolled back");
-    await Bun.sleep(1_300);
-    expect(heard).toHaveLength(1);
-    expect(await rows()).toHaveLength(1);
+    expect(recorded[0].occurredAt).toBeInstanceOf(Date);
   });
 
   it("round-trips a nested payload as jsonb", async () => {
     const seen: EventDelivery[] = [];
-    const { hub, events, db } = await setup([
-      { name: "mail", on: "item.*", run: (d) => void seen.push(d) },
+    const { hub, record } = await setup([
+      {
+        name: "mail",
+        on: "item.*",
+        run: (delivery) => sync(() => seen.push(delivery)),
+      },
     ]);
     const payload = {
       id: 7,
@@ -158,81 +147,95 @@ suite("events on Postgres", () => {
         at: "2026-10-17T00:00:00.000Z",
       },
     };
-    await events.transaction(db, {}, async (_tx, record) =>
-      record("item.update", payload),
-    );
+    await record("item.update", payload);
     await hub.drain();
-    expect(seen[0].payload).toEqual(payload);
+    expect(seen[0]!.payload).toEqual(payload);
   });
 
   it("keeps events out of rolled-back writes under concurrency", async () => {
-    const { db, events, items, rows } = await setup([
-      { name: "mail", on: "item.create", run: () => {} },
+    const { db, run, items, rows } = await setup([
+      { name: "mail", on: "item.create", run: () => Effect.void },
     ]);
     const results = await Promise.allSettled(
       Array.from({ length: 40 }, (_, index) =>
-        events.transaction(db, {}, async (tx, record) => {
-          await tx.insert(items).values({ label: `item ${index}` });
-          await record("item.create", { index });
-          if (index % 2 === 1) throw new Error(`rollback ${index}`);
-        }),
+        run(
+          Events.use((events) =>
+            events.transaction(db, {}, (tx, record) =>
+              Effect.gen(function* () {
+                yield* tx.insert(items).values({ label: `item ${index}` });
+                yield* record("item.create", { index });
+                if (index % 2 === 1)
+                  return yield* Effect.fail(new Error(`rollback ${index}`));
+              }),
+            ),
+          ),
+        ),
       ),
     );
-    const committed = results.filter(
-      (result) => result.status === "fulfilled",
-    ).length;
-    expect(committed).toBe(20);
-    expect(await db.select().from(items)).toHaveLength(20);
+    expect(
+      results.filter((result) => result.status === "fulfilled"),
+    ).toHaveLength(20);
+    expect(await run(db.select().from(items))).toHaveLength(20);
     expect(await rows()).toHaveLength(20);
   });
 
   it("lets two dispatchers share a table without delivering anything twice", async () => {
     const deliveries = new Map<string, number>();
-    const listener = defineListener({
-      name: "mail",
-      on: "item.create",
-      run: async (d) => {
-        await new Promise((resolve) => setTimeout(resolve, 2));
-        deliveries.set(d.deliveryId, (deliveries.get(d.deliveryId) ?? 0) + 1);
-      },
-    });
+    const listener = {
+      run: (delivery: EventDelivery) =>
+        Effect.promise(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          deliveries.set(
+            delivery.deliveryId,
+            (deliveries.get(delivery.deliveryId) ?? 0) + 1,
+          );
+        }),
+    };
     const ctx = await setup([
-      { name: "mail", on: "item.create", run: () => {} },
+      { name: "mail", on: "item.create", run: () => Effect.void },
     ]);
-    await ctx.events.transaction(ctx.db, {}, async (_tx, record) => {
-      for (let index = 0; index < 200; index++)
-        await record("item.create", { index });
-    });
+    await ctx.run(
+      Events.use((events) =>
+        events.transaction(ctx.db, {}, (_tx, record) =>
+          Effect.forEach(
+            Array.from({ length: 200 }, (_, index) => index),
+            (index) => record("item.create", { index }),
+          ),
+        ),
+      ),
+    );
 
-    const otherClient = postgres(url!, { max: 5 });
-    clients.push(otherClient);
-    const otherDb: any = defineDatabase({
-      engine: "postgres",
-      client: otherClient,
-      tables: {},
-    }).getDb();
-    const deliverable = listener as unknown as Deliverable;
-    const first = new Dispatcher(ctx.db, ctx.outbox, () => deliverable, {
-      timer: false,
-      batchSize: 20,
-    });
-    const second = new Dispatcher(otherDb, ctx.outbox, () => deliverable, {
-      timer: false,
-      batchSize: 20,
-    });
-    const [a, b] = await Promise.all([first.drain(), second.drain()]);
+    const other = defineDatabase({ postgres: url!, tables: {}, max: 5 });
+    const otherRuntime = disposeAfter(ManagedRuntime.make(other.layer));
+    const otherDb = await otherRuntime.runPromise(other.Database);
+    const scope = Effect.runSync(Scope.make());
+    const dispatcher = (db: any) =>
+      makeDispatcher({
+        db,
+        table: ctx.outbox,
+        listener: () => listener,
+        options: { timer: false, batchSize: 20 },
+        scope,
+      });
+    const first = dispatcher(ctx.db);
+    const second = dispatcher(otherDb);
+    const [a, b] = await Promise.all([
+      ctx.run(first.drain),
+      otherRuntime.runPromise(second.drain),
+    ]);
 
     expect(a + b).toBe(200);
     expect(a).toBeGreaterThan(0);
     expect(b).toBeGreaterThan(0);
     expect(deliveries.size).toBe(200);
     expect([...deliveries.values()].every((count) => count === 1)).toBe(true);
-    expect(await first.counts()).toEqual({
+    expect(await ctx.run(first.counts)).toEqual({
       pending: 0,
       claimed: 0,
       delivered: 200,
       dead: 0,
     });
+    await Effect.runPromise(Scope.close(scope, Exit.void));
   });
 
   it("retries a failing listener, then parks the delivery", async () => {
@@ -243,17 +246,15 @@ suite("events on Postgres", () => {
           name: "flaky",
           on: "item.create",
           maxAttempts: 2,
-          run: () => {
-            calls++;
-            throw new Error("no");
-          },
+          run: () =>
+            sync(() => calls++).pipe(
+              Effect.andThen(Effect.fail(new Error("no"))),
+            ),
         },
       ],
       { maxBackoffMs: 1 },
     );
-    await ctx.events.transaction(ctx.db, {}, async (_tx, record) =>
-      record("item.create", {}),
-    );
+    await ctx.record();
     await waitFor(
       async () => (await ctx.hub.drain(), (await ctx.hub.counts()).dead === 1),
     );
@@ -269,22 +270,32 @@ suite("events on Postgres", () => {
       attempts: 2,
       lastError: "no",
     });
+    // A parked delivery goes back in line on request, with its attempts reset.
+    expect(await ctx.hub.retryDead()).toBe(1);
+    expect((await ctx.rows())[0]).toMatchObject({
+      status: "pending",
+      attempts: 0,
+    });
   });
 
   it("takes over a claim whose process died", async () => {
     let calls = 0;
     const ctx = await setup(
-      [{ name: "mail", on: "item.create", run: () => void calls++ }],
-      {
-        claimTimeoutMs: 20,
-      },
+      [
+        {
+          name: "mail",
+          on: "item.create",
+          run: () => sync(() => calls++),
+        },
+      ],
+      { claimTimeoutMs: 20 },
     );
-    await ctx.events.transaction(ctx.db, {}, async (_tx, record) =>
-      record("item.create", {}),
+    await ctx.record();
+    await ctx.run(
+      ctx.db
+        .update(ctx.outbox)
+        .set({ status: "claimed", claimedAt: new Date(Date.now() - 60_000) }),
     );
-    await ctx.db
-      .update(ctx.outbox)
-      .set({ status: "claimed", claimedAt: new Date(Date.now() - 60_000) });
     await ctx.hub.drain();
     expect(calls).toBe(1);
     expect(await ctx.hub.counts()).toEqual({
@@ -293,5 +304,22 @@ suite("events on Postgres", () => {
       delivered: 1,
       dead: 0,
     });
+  });
+
+  it("does not take a claim that is still fresh", async () => {
+    let calls = 0;
+    const ctx = await setup(
+      [{ name: "mail", on: "item.create", run: () => sync(() => calls++) }],
+      { claimTimeoutMs: 60_000 },
+    );
+    await ctx.record();
+    await ctx.run(
+      ctx.db
+        .update(ctx.outbox)
+        .set({ status: "claimed", claimedAt: new Date() }),
+    );
+    await ctx.hub.drain();
+    expect(calls).toBe(0);
+    expect(await ctx.hub.counts()).toMatchObject({ claimed: 1, delivered: 0 });
   });
 });

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Attributes } from "@opentelemetry/api";
-import { DASHBOARD_MCP_TOOLS } from "@brickkit/effect";
+import { DASHBOARD_MCP_TOOLS } from "@brickkit/core";
 import { DASHBOARD_TOOL_NAMES, MAX_TRACE_CHARS } from "../src/dashboard-mcp";
 import { MAX_SCANNED_REQUESTS } from "../src/dev-history";
 import type { TelemetryRecord, TraceSummary } from "../src/dashboard-protocol";

@@ -2,9 +2,9 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
-// `@brickkit/core/client` and `/tanstack-query` run in browsers, and the Effect
-// rewrite of core carries these files over as they are. Their imports, type
-// imports included (they reach the published .d.ts), stay inside src/client.
+// `@brickkit/core/client` and `/tanstack-query` run in browsers. Their imports,
+// type imports included (they reach the published .d.ts), stay inside src/client
+// and name no server package.
 
 const SRC = resolve(import.meta.dir, "../src");
 const CLIENT = join(SRC, "client");
@@ -91,14 +91,13 @@ describe("the browser client's import closure", () => {
 
   it("reports a file outside the set and a forbidden package", () => {
     const tree: Record<string, string> = {
-      [join(SRC, "client/index.ts")]:
-        `import type { Static } from "@sinclair/typebox";
+      [join(SRC, "client/index.ts")]: `import type { Static } from "effect";
         export { x } from "./a";
         import { y } from "../types";`,
-      [join(SRC, "client/a.ts")]: `import("elysia");`,
+      [join(SRC, "client/a.ts")]: `import("drizzle-orm");`,
     };
     const result = closure(["client/index.ts"], (file) => tree[file]);
-    expect(result.packages).toEqual(["@sinclair/typebox", "elysia"]);
+    expect(result.packages).toEqual(["drizzle-orm", "effect"]);
     expect(result.outside).toEqual(["client/index.ts -> ../types"]);
   });
 

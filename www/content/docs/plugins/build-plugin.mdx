@@ -23,7 +23,7 @@ export const comments = definePlugin({
   name: "@acme/brick-comments",
   description: "Comments on any resource.",
   brick: "^0.11.0", // checked when the plugin is installed
-  requires: ["@brickkit/crud"], // must be installed on the same host first
+  requires: ["@brickkit/core/crud"], // must be installed on the same host first
   options: t.Object({
     maxLength: t.Integer({ default: 2000, description: "Longest comment." }),
   }),
@@ -184,7 +184,7 @@ orders.use(notify({}, { deps: { mailer: createMailer() } }));
 
 ## Host hooks
 
-`hooks.beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeDelete`, `afterDelete` and `afterCommit` subscribe to the host's CRUD writes (resources with `crud()`). They run after the host's own `crud()` hooks, inside the write's transaction, and receive it as `tx`: write through `tx` and the rows commit or roll back with the write. A hook that throws rolls the whole write back. `afterCommit` runs after the commit. On a service, the hooks see the writes of every resource in it. Declare `requires: ["@brickkit/crud"]` so the user installs crud first.
+`hooks.beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeDelete`, `afterDelete` and `afterCommit` subscribe to the host's CRUD writes (resources with `crud()`). They run after the host's own `crud()` hooks, inside the write's transaction, and receive it as `tx`: write through `tx` and the rows commit or roll back with the write. A hook that throws rolls the whole write back. `afterCommit` runs after the commit. On a service, the hooks see the writes of every resource in it. Declare `requires: ["@brickkit/core/crud"]` so the user installs crud first.
 
 ## Lifecycle, middleware and listeners
 

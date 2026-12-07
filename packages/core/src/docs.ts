@@ -1,6 +1,3 @@
-import { Elysia, type Context } from "elysia";
-import { OPENAPI_DEFAULTS } from "./openapi";
-
 /** An OpenAPI document as plain JSON. */
 export type OpenApiDocument = Record<string, unknown>;
 
@@ -69,35 +66,6 @@ export function scalarDocsHTML(specUrl: string, title: string): string {
 </html>`;
 }
 
-/**
- * Standalone Elysia plugin serving GET <path> with the Scalar HTML page.
- *
- * @deprecated Use `brick({ reference: true })` or `reference: { path }`.
- */
-export function referencePlugin(opts: ReferenceOptions = {}): Elysia {
-  const path = opts.path ?? "/reference";
-  const title = opts.title ?? OPENAPI_DEFAULTS.title;
-  const specUrl = opts.specUrl ?? OPENAPI_DEFAULTS.path;
-  const plugin = new Elysia();
-  plugin.get(path, ({ set }: Context) => {
-    set.headers["content-type"] = "text/html; charset=utf-8";
-    return scalarDocsHTML(specUrl, title);
-  });
-  return plugin;
-}
-
-/**
- * Mounts the Scalar reference route onto an existing app.
- *
- * @deprecated Use `brick({ reference: true })` or `reference: { path }`.
- */
-export function registerReferenceRoute(
-  app: Elysia,
-  opts: ReferenceOptions = {},
-): Elysia {
-  return app.use(referencePlugin(opts)) as Elysia;
-}
-
 /** Renders the Swagger UI page. */
 export function swaggerDocsHTML(specUrl: string, title: string): string {
   return `<!DOCTYPE html>
@@ -135,4 +103,24 @@ export function swaggerDocsHTML(specUrl: string, title: string): string {
     </script>
   </body>
 </html>`;
+}
+
+/**
+ * The `documentation` option as the folder it names (`{ dir }`), kept in
+ * `app.definition` for the dashboard.
+ *
+ * @throws When it names no folder.
+ */
+export function normalizeDocumentation(
+  documentation: string | DocumentationOptions | undefined,
+): DocumentationOptions | undefined {
+  if (documentation === undefined) return undefined;
+  const options =
+    typeof documentation === "string" ? { dir: documentation } : documentation;
+  if (typeof options.dir !== "string" || options.dir === "")
+    throw new Error("Brick: documentation needs a folder, such as './docs'.");
+  return Object.freeze({
+    dir: options.dir,
+    ...(options.components ? { components: options.components } : {}),
+  });
 }

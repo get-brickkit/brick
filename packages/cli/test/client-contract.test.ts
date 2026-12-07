@@ -7,7 +7,7 @@ import {
   hmacSignature,
   resetGlobalRegistry,
   UploadedFile,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Schema } from "effect";
 import { generateClientContract } from "../src/client-contract";
@@ -136,7 +136,7 @@ api.users.missing();
 
 // The contract also types useService on the server.
 import type { Effect } from "effect";
-import { defineService, useService, type BrickError } from "@brickkit/effect";
+import { defineService, useService, type BrickError } from "@brickkit/core";
 const records = useService(defineService("records"), { from: "users" });
 const viaService: Effect.Effect<string, BrickError | Error> = records.get_value({ doctype: "CRMDeal", fields: [] });
 // @ts-expect-error A renamed action is a compile error.

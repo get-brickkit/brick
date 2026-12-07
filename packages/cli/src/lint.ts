@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
-import type { AnyDatabaseHandle, BrickApp } from "@brickkit/effect";
+import type { AnyDatabaseHandle, BrickApp } from "@brickkit/core";
 import { isCrudEvent } from "./protocol";
 import { loadBrickApp } from "./app-entry";
 import type { LoadedConfig } from "./config";
@@ -152,9 +152,9 @@ function singleAppEntry(check: AppCheck, _app: BrickApp, add: Add) {
   let calls = 0;
   for (const file of sourceFiles(check)) {
     const source = readFileSync(file, "utf8");
-    // shortcut: a text search for brick( in files that import it from @brickkit/effect.
+    // shortcut: a text search for brick( in files that import it from @brickkit/core.
     if (
-      !/import\s*\{[^}]*\bbrick\b[^}]*\}\s*from\s*["']@brickkit\/effect["']/.test(
+      !/import\s*\{[^}]*\bbrick\b[^}]*\}\s*from\s*["']@brickkit\/core["']/.test(
         source,
       )
     )

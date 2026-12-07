@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Effect } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 import { GLOBAL_SYMBOL } from "../src/protocol";
 import { captureConsole, installTracing } from "../src/dev-telemetry";
 import type { SpanEndRecord, TelemetryRecord } from "../src/dashboard-protocol";

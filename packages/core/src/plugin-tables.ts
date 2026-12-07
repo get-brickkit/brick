@@ -1,9 +1,9 @@
+import type { ColumnBuilderBase } from "drizzle-orm";
 import {
   integer as sqliteInteger,
   real as sqliteReal,
   sqliteTable,
   text as sqliteText,
-  type SQLiteColumnBuilderBase,
 } from "drizzle-orm/sqlite-core";
 import {
   boolean as pgBoolean,
@@ -15,7 +15,7 @@ import {
   timestamp as pgTimestamp,
 } from "drizzle-orm/pg-core";
 
-const OWNER = Symbol.for("brickkit.plugin.owner");
+const OWNER = Symbol.for("brickkit.core.plugin.owner");
 export function setPluginOwner(table: object, plugin: string): void {
   Object.defineProperty(table, OWNER, { value: plugin });
 }
@@ -28,7 +28,7 @@ export function pluginOwner(table: unknown): string | undefined {
 
 const sqliteBuilders = {
   /** A table. Its name gets the plugin's prefix (`page_comments`). */
-  table: <C extends Record<string, SQLiteColumnBuilderBase>>(
+  table: <C extends Record<string, ColumnBuilderBase>>(
     name: string,
     columns: C,
   ) => sqliteTable(name, columns),

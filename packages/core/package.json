@@ -1,106 +1,88 @@
 {
   "name": "@brickkit/core",
   "version": "0.16.0",
-  "description": "Core engine primitives for the Brick-TS framework",
+  "description": "Brick: a typed backend framework on Effect. Services, actions, CRUD, events, schedules, sockets and MCP, over effect/Schema and Drizzle",
   "homepage": "https://brickkit.dev",
   "keywords": [
     "typescript",
     "bun",
+    "effect",
     "backend-framework",
-    "elysia",
     "drizzle-orm",
-    "typebox",
-    "rest-api",
     "openapi",
+    "rest-api",
     "crud",
     "typed-client",
     "mcp"
-  ],
-  "license": "MIT",
-  "type": "module",
-  "main": "./dist/index.js",
-  "module": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
-    },
-    "./client": {
-      "import": "./dist/client.js",
-      "types": "./dist/client.d.ts"
-    },
-    "./pg": {
-      "import": "./dist/pg.js",
-      "types": "./dist/pg.d.ts"
-    },
-    "./workflow": {
-      "import": "./dist/workflow.js",
-      "types": "./dist/workflow.d.ts"
-    },
-    "./tanstack-query": {
-      "import": "./dist/tanstack-query.js",
-      "types": "./dist/tanstack-query.d.ts"
-    },
-    "./testing": {
-      "import": "./dist/testing.js",
-      "types": "./dist/testing.d.ts"
-    }
-  },
-  "publishConfig": {
-    "access": "public"
-  },
-  "files": [
-    "dist"
   ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/get-brickkit/brick.git",
     "directory": "packages/core"
   },
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    },
+    "./tanstack-query": {
+      "types": "./dist/tanstack-query.d.ts",
+      "import": "./dist/tanstack-query.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsdown",
-    "prepublishOnly": "bun run build",
-    "typecheck": "tsc --noEmit -p tsconfig.build.json && tsc --noEmit -p tsconfig.types.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "bun test",
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",
     "format:check": "oxfmt --check ."
   },
-  "dependencies": {
-    "@opentelemetry/api": "^1.9.0",
-    "@sinclair/typebox": "^0.34.52",
-    "effect": "^4.1.7",
-    "elysia": "2.0.0-rc.1",
-    "postgres": "^4.1.1"
+  "peerDependencies": {
+    "@effect/sql-pg": "^4.1.7",
+    "@effect/sql-sqlite-bun": "^4.1.7",
+    "@tanstack/query-core": "^5.0.0",
+    "drizzle-orm": "1.0.0-rc.6",
+    "effect": "^4.1.7"
+  },
+  "peerDependenciesMeta": {
+    "@effect/sql-pg": {
+      "optional": true
+    },
+    "@effect/sql-sqlite-bun": {
+      "optional": true
+    },
+    "@tanstack/query-core": {
+      "optional": true
+    }
   },
   "devDependencies": {
-    "@opentelemetry/context-async-hooks": "^3.1.1",
-    "@opentelemetry/core": "^3.1.1",
-    "@opentelemetry/sdk-trace": "^3.1.1",
+    "@effect/sql-pg": "4.1.7",
+    "@effect/sql-sqlite-bun": "4.1.7",
     "@tanstack/query-core": "5.107.1",
     "@tanstack/vue-query": "5.107.1",
     "@types/bun": "^1.4.4",
-    "drizzle-kit": "0.31.11",
-    "drizzle-orm": "^0.45.4",
-    "oxfmt": "^0.78.0",
-    "oxlint": "^1.93.0",
+    "drizzle-orm": "1.0.0-rc.6",
+    "effect": "4.1.7",
     "tsdown": "^0.23.7",
     "typescript": "^7.0.2",
     "vue": "^3.5.45"
-  },
-  "peerDependencies": {
-    "@tanstack/query-core": "^5.0.0",
-    "drizzle-kit": "^0.31.0",
-    "drizzle-orm": "^0.45.2"
-  },
-  "peerDependenciesMeta": {
-    "@tanstack/query-core": {
-      "optional": true
-    },
-    "drizzle-kit": {
-      "optional": true
-    }
   }
 }

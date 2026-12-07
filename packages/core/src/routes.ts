@@ -1,236 +1,255 @@
-import { DuplicateNameError, type Action, type Service } from "./types";
+import { Schema } from "effect";
+import type { AnyAction } from "./action";
 import type { HttpMethod } from "./client/http";
-import { actionMeta, type PluginRouteBinding } from "./action-meta";
+import { DEFAULT_PREFIX, inputSource } from "./client/routes";
 import { kebabCase } from "./client/kebab";
-import {
-  DEFAULT_PREFIX,
-  inputSource,
-  setServerActionRoute,
-} from "./client/routes";
-
-export type { ResourceActionInfo } from "./action-meta";
-export { DEFAULT_PREFIX, inputSource };
+import { actionMeta, type PluginRouteBinding } from "./action-meta";
+import { DuplicateNameError } from "./errors";
+import { fileFields } from "./file-schema";
+import type { AnyService } from "./service";
 
 const PATH_PARAM = /:([^/]+)/g;
 
-/** `/p/:slug` → `/p/{slug}` for OpenAPI. */
-export function toOpenApiPath(path: string): string {
-  return path.replace(PATH_PARAM, "{$1}");
-}
+/** `/p/:slug` becomes `/p/{slug}` for OpenAPI. */
+export const toOpenApiPath = (path: string) => path.replace(PATH_PARAM, "{$1}");
 
-/** The parameter names of a route path: `/p/:slug` → `["slug"]`. */
-export function pathParamNames(path: string): string[] {
-  return [...path.matchAll(PATH_PARAM)].map((match) => match[1]!);
-}
+/** The parameter names of a route path: `/p/:slug` gives `["slug"]`. */
+export const pathParamNames = (path: string) =>
+  [...path.matchAll(PATH_PARAM)].map((match) => match[1]!);
 
-/**
- * The route every name of an owner mounts under: `${prefix}`,
- * `${prefix}/${service}`, or `${prefix}/${service}/${resource}`, in kebab-case.
- */
-export function ownerPath(
-  prefix: string,
-  service?: string,
-  resource?: string,
-): string {
-  let path = prefix.replace(/\/$/, "");
-  if (service !== undefined) path += `/${kebabCase(service)}`;
-  if (resource !== undefined) path += `/${kebabCase(resource)}`;
-  return path;
-}
-
-/** Joins a path relative to its owner. `/` is the owner's own route. */
-export function joinRoute(base: string, path: string): string {
-  return `${base}${path === "/" ? "" : path}` || "/";
-}
-
-export interface ActionRoute {
-  method: HttpMethod;
-  path: string;
-}
+/** Two routes collide when their keys are equal: the same method and path, whatever the parameter names. */
+export const routeKey = (method: string, path: string) =>
+  `${method} ${path.replace(/:[^/]+/g, ":param")}`;
 
 /** Where a plugin route mounts: under the app prefix, its service, or its resource. */
 export function pluginRoutePath(
   binding: PluginRouteBinding,
   prefix: string,
 ): string {
-  return joinRoute(
+  const root = prefix.replace(/\/$/, "");
+  const owner =
     binding.scope === "app"
-      ? ownerPath(prefix)
-      : ownerPath(
-          prefix,
-          binding.service,
-          binding.scope === "resource" ? binding.resource : undefined,
-        ),
-    binding.path,
+      ? root
+      : `${root}/${kebabCase(binding.service)}${binding.scope === "resource" && binding.resource !== undefined ? `/${kebabCase(binding.resource)}` : ""}`;
+  return `${owner}${binding.path === "/" ? "" : binding.path}` || "/";
+}
+
+/** What the app records about one action route, for the CLI and the dashboard. */
+export interface RouteIR {
+  readonly method: HttpMethod;
+  readonly path: string;
+  readonly service: string;
+  readonly action: string;
+  /** A `webhook` has a verified raw body; see `service.webhook`. */
+  readonly kind: "action" | "webhook";
+  /** The plugin that registered the action, if one did. */
+  readonly plugin?: string;
+  readonly input: boolean;
+  readonly output: boolean;
+  readonly context: boolean;
+  readonly authorize: boolean;
+  readonly inputSource: "query" | "body";
+  /** The most bytes of a body, for an action with file fields (by `Content-Length`): the files' sizes and room for the form's other fields. Absent when it is not bounded. */
+  readonly bodyLimit?: number;
+}
+
+export interface RouteBinding {
+  readonly service: AnyService;
+  readonly action: AnyAction;
+}
+
+/** Room for the form's other fields and the multipart framing around the files. */
+const FORM_FIELDS_AND_FRAMING_BYTES = 1024 * 1024;
+
+/** The most bytes a body may have, when the action takes files and every one has a size limit. */
+const bodyLimitOf = (action: AnyAction): number | undefined => {
+  const files = fileFields(action.config.input);
+  return files.length && files.every(({ maxBytes }) => maxBytes !== undefined)
+    ? files.reduce((sum, { maxBytes }) => sum + (maxBytes ?? 0), 0) +
+        FORM_FIELDS_AND_FRAMING_BYTES
+    : undefined;
+};
+
+const describe = (
+  service: AnyService,
+  action: AnyAction,
+  method: HttpMethod,
+  path: string,
+  plugin?: string,
+): RouteIR => ({
+  method,
+  path,
+  service: service.name,
+  action: action.name,
+  kind: action.webhook ? "webhook" : "action",
+  ...(plugin && { plugin }),
+  input: Boolean(action.config.input),
+  output: Boolean(action.config.output),
+  context: service.hasContext,
+  authorize: action.guarded,
+  inputSource: inputSource(method),
+  ...(bodyLimitOf(action) !== undefined && { bodyLimit: bodyLimitOf(action)! }),
+});
+
+/**
+ * The routes of the services, in a canonical order: `${prefix}/${service}/${action}` in kebab-case, or the action's `path`
+ * under the service. An action whose route an earlier one holds is left out.
+ *
+ * @throws When two services share a name, or two actions of a service share a URL segment.
+ */
+export function describeRoutes(
+  services: readonly AnyService[],
+  prefix: string,
+): { routes: RouteIR[]; bindings: RouteBinding[] } {
+  if (!prefix.startsWith("/"))
+    throw new Error("Brick: prefix must start with '/'");
+  const names = new Set<string>();
+  const candidates: [string, number, RouteBinding, RouteIR][] = [];
+  for (const [index, service] of services.entries()) {
+    if (names.has(service.name))
+      throw new DuplicateNameError(
+        `Brick: duplicate service "${service.name}" in brick()`,
+      );
+    names.add(service.name);
+    const segments = new Set<string>();
+    for (const action of service.listActions()) {
+      const bound = actionMeta(action).route;
+      if (bound) {
+        if (!bound.enabled) continue;
+        const full = pluginRoutePath(bound, prefix);
+        candidates.push([
+          routeKey(bound.method, full),
+          index,
+          { service, action },
+          describe(service, action, bound.method, full, bound.plugin),
+        ]);
+        continue;
+      }
+      if (
+        action.config.path === undefined &&
+        !actionMeta(action).resourceAction
+      ) {
+        const segment = kebabCase(action.name);
+        if (segments.has(segment))
+          throw new DuplicateNameError(
+            `Brick: duplicate name "${segment}" in service "${service.name}": two actions share the URL segment`,
+          );
+        segments.add(segment);
+      }
+      const { method, path: full } = ownRoute(action, service.name, prefix);
+      if (!full.startsWith("/"))
+        throw new Error(`Brick: invalid route '${method} ${full}'`);
+      candidates.push([
+        routeKey(method, full),
+        index,
+        { service, action },
+        describe(service, action, method, full),
+      ]);
+    }
+  }
+  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  candidates.sort(
+    (a, b) =>
+      compare(a[0], b[0]) ||
+      a[1] - b[1] ||
+      compare(a[2].action.name, b[2].action.name),
   );
+  const taken = new Set<string>();
+  const routes: RouteIR[] = [];
+  const bindings: RouteBinding[] = [];
+  for (const [key, , binding, route] of candidates) {
+    if (taken.has(key)) {
+      const other = routes.find(
+        (claimed) => routeKey(claimed.method, claimed.path) === key,
+      )!;
+      if (route.kind === "webhook" || other.kind === "webhook")
+        throw new DuplicateNameError(
+          `Brick: '${route.service}.${route.action}' and '${other.service}.${other.action}' both claim '${key}', and a webhook cannot share its route`,
+        );
+      if (route.plugin || other.plugin)
+        throw new DuplicateNameError(
+          `Brick: duplicate plugin route '${route.method} ${route.path}'`,
+        );
+      continue;
+    }
+    taken.add(key);
+    routes.push(route);
+    bindings.push(binding);
+  }
+  return { routes, bindings };
 }
 
-/**
- * Where a plugin mounted an action over HTTP, for the OpenAPI generator, the
- * compiler, and the typed client.
- *
- * @param action - An action.
- * @param prefix - The application's route prefix (default `/api`).
- * @returns `undefined` when no plugin bound the action (it uses its own route),
- * `false` when the plugin's route was switched off, otherwise the route's
- * `path`, `method`, the `clientPath` the typed client uses, and the owning
- * `plugin` and `resource`.
- */
-export function getPluginActionRoute(
-  action: Action<any, any, any, any>,
-  prefix = DEFAULT_PREFIX,
-) {
-  const binding = actionMeta(action).route;
-  if (!binding) return undefined;
-  if (!binding.enabled) return false;
-  return {
-    path: pluginRoutePath(binding, prefix),
-    method: binding.method,
-    clientPath: binding.clientPath,
-    plugin: binding.plugin,
-    resource: binding.resource,
-  };
+/** Where an action is served: its method and path. */
+export interface ActionRoute {
+  method: HttpMethod;
+  path: string;
 }
 
-/**
- * Where an action is served over HTTP: its method and its path under the owner
- * tree (`${prefix}/${service}/${action}`, a plugin's route, or a resource
- * action's `${prefix}/${service}/${resource}[/:id]/${action}`).
- *
- * @param action - An action registered on a service.
- * @param prefix - The application's route prefix (default `/api`).
- * @returns `false` when a plugin switched the route off, otherwise the route.
- */
-export function getActionRoute(
-  action: Action<any, any, any, any>,
-  prefix = DEFAULT_PREFIX,
-): ActionRoute | false {
-  return actionRoute(action, action.serviceName ?? "", prefix);
-}
-
-export function actionMethod(action: Action<any, any, any, any>): HttpMethod {
-  return actionMeta(action).route?.method ?? action.config.method ?? "POST";
-}
-
-/** `getActionRoute` for an action that may not be registered yet, under `service`. */
-export function actionRoute(
-  action: Action<any, any, any, any>,
+/** The route of an action no plugin mounted: its own `method` and `path`, else `${prefix}/${service}/${action}`. */
+const ownRoute = (
+  action: AnyAction,
   service: string,
   prefix: string,
-): ActionRoute | false {
-  const plugin = getPluginActionRoute(action, prefix);
-  if (plugin === false) return false;
-  if (plugin) return { method: plugin.method, path: plugin.path };
-  const method = actionMethod(action);
-  const { resourceAction } = actionMeta(action);
-  if (resourceAction) {
-    const base = ownerPath(prefix, service, resourceAction.resource);
+): ActionRoute => {
+  const { path, method = "POST" } = action.config;
+  const base = `${prefix.replace(/\/$/, "")}/${kebabCase(service)}`;
+  const owned = actionMeta(action).resourceAction;
+  if (owned) {
+    // A resource action mounts under its resource: `/:id/<name>` for a record action.
+    const under = `${base}/${kebabCase(owned.resource)}`;
     return {
       method,
       path:
-        action.config.path !== undefined
-          ? joinRoute(base, action.config.path)
-          : `${base}${resourceAction.record ? "/:id" : ""}/${kebabCase(resourceAction.name)}`,
+        path === undefined
+          ? `${under}${owned.record ? "/:id" : ""}/${kebabCase(owned.name)}`
+          : `${under}${path === "/" ? "" : path}`,
     };
   }
-  const base = ownerPath(prefix, service);
   return {
     method,
     path:
-      action.config.path !== undefined
-        ? joinRoute(base, action.config.path)
-        : `${base}/${kebabCase(action.name)}`,
+      path === undefined
+        ? `${base}/${kebabCase(action.name)}`
+        : `${base}${path === "/" ? "" : path}`,
   };
+};
+
+/**
+ * Where an action is served over HTTP: its method and its path
+ * (`${prefix}/${service}/${action}` in kebab-case, the action's own `path`
+ * under the service, or the route a plugin mounted it at).
+ *
+ * @param action - An action registered on a service.
+ * @param prefix - The app's route prefix (default `/api`).
+ * @returns `false` when a plugin switched the route off, otherwise the route.
+ */
+export function getActionRoute(
+  action: AnyAction,
+  prefix: string = DEFAULT_PREFIX,
+): ActionRoute | false {
+  const bound = actionMeta(action).route;
+  if (bound)
+    return bound.enabled
+      ? { method: bound.method, path: pluginRoutePath(bound, prefix) }
+      : false;
+  return ownRoute(action, action.serviceName, prefix);
 }
 
-setServerActionRoute((action, service, prefix) =>
-  actionRoute(action as Action, service, prefix),
-);
-
-/** The owning plugin and resource of an action, for OpenAPI, introspection and the client contract. */
-export function actionOwners(action: Action<any, any, any, any>): {
+/** The plugin and resource that own an action, for OpenAPI, introspection and the client contract. */
+export function actionOwners(action: AnyAction): {
   plugin?: string;
   resource?: string;
 } {
   const { route, resourceAction } = actionMeta(action);
   const resource = route?.resource ?? resourceAction?.resource;
   return {
-    ...(route ? { plugin: route.plugin } : {}),
-    ...(resource ? { resource } : {}),
+    ...(route && { plugin: route.plugin }),
+    ...(resource && { resource }),
   };
 }
 
-/** Read-like actions read their input from the query first. */
-export function isReadLike(method: HttpMethod, name: string): boolean {
-  return (
-    method === "GET" ||
-    name.startsWith("get") ||
-    name.endsWith(".get") ||
-    name.startsWith("list") ||
-    name.endsWith(".list") ||
-    name.startsWith("find") ||
-    name.startsWith("read")
-  );
-}
+/** Whether a schema describes an object, which an absent input then stands for as `{}`. */
+export const isObjectSchema = (schema: unknown): boolean =>
+  Schema.isSchema(schema) && schema.ast._tag === "Objects";
 
-/** Two routes collide when their keys are equal: the same method and path, whatever the parameter names. */
-export function routeKey(method: string, path: string): string {
-  return `${method} ${path.replace(/:[^/]+/g, ":param")}`;
-}
-
-/**
- * The URL segments after the service that its resources, sockets and actions
- * claim, in that order. An explicit path, a resource action or a plugin route
- * claims none. Two claims of one segment collide.
- */
-export function claimedSegments(
-  service: Service<any, any>,
-): { segment: string; owner: string }[] {
-  return [
-    ...service.listResources().map((resource) => ({
-      segment: kebabCase(resource.name),
-      owner: `resource "${resource.name}"`,
-    })),
-    ...service
-      .listSockets()
-      .filter((socket) => socket.schema.path === undefined)
-      .map((socket) => ({
-        segment: kebabCase(socket.schema.name),
-        owner: `socket "${socket.schema.name}"`,
-      })),
-    ...service
-      .listRawSockets()
-      .filter((socket) => socket.schema.path === undefined)
-      .map((socket) => ({
-        segment: kebabCase(socket.schema.name),
-        owner: `raw socket "${socket.schema.name}"`,
-      })),
-    ...service
-      .listActions()
-      .filter((action) => {
-        const meta = actionMeta(action);
-        return (
-          action.config.path === undefined &&
-          !meta.resourceAction &&
-          !meta.route
-        );
-      })
-      .map((action) => ({
-        segment: kebabCase(action.name),
-        owner: `action "${action.name}"`,
-      })),
-  ];
-}
-
-/** @throws When two of a service's declarations claim the same URL segment. */
-export function checkSegments(service: Service<any, any>): void {
-  const owners = new Map<string, string>();
-  for (const { segment, owner } of claimedSegments(service)) {
-    const previous = owners.get(segment);
-    if (previous)
-      throw new DuplicateNameError(
-        `Brick: duplicate name "${segment}" in service "${service.name}": ${previous} and ${owner} share the URL segment`,
-      );
-    owners.set(segment, owner);
-  }
-}
+export { DEFAULT_PREFIX, inputSource, kebabCase };

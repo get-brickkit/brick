@@ -1,5 +1,13 @@
-import { compareSocketSeq } from "./client/protocol";
+import { splitSeq } from "./socket-protocol";
 import type { SocketBroker, SocketBrokerMessage } from "./socket-types";
+
+/** Orders two sequences, signed or not. */
+function compareSocketSeq(a: string, b: string): number {
+  const [a1, a2] = splitSeq(a)[0].split("-").map(BigInt) as [bigint, bigint];
+  const [b1, b2] = splitSeq(b)[0].split("-").map(BigInt) as [bigint, bigint];
+  if (a1 !== b1) return a1 > b1 ? 1 : -1;
+  return a2 === b2 ? 0 : a2 > b2 ? 1 : -1;
+}
 
 // From the global, as @types/bun doesn't export RedisClient from "bun" for the .d.ts build.
 type RedisClient = InstanceType<typeof Bun.RedisClient>;

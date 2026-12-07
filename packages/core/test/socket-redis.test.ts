@@ -1,40 +1,37 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import {
-  brick,
-  defineService,
-  redisBroker,
-  resetGlobalRegistry,
-  t,
-} from "../src";
+import { describe, expect, it, spyOn } from "bun:test";
+import { Context, Effect, Schema } from "effect";
+import { brick, defineService, middleware, redisBroker } from "../src";
 import { heapStats } from "bun:jsc";
 import { connection, reconnectDelay } from "../src/socket-redis";
-import {
-  openSocket,
-  redisReachable,
-  requireService,
-  track,
-  waitFor,
-} from "./helpers";
+import { redisReachable, requireService, track } from "./helpers";
+import { openSocket, run, waitFor } from "./socket-helpers";
 import { replayScenario } from "./socket-replay";
 
 const url = requireService("REDIS_URL", "redis broker");
 if (url && !(await redisReachable(url)))
   throw new Error(`REDIS_URL is set, but no Redis answers at ${url}`);
 
-afterEach(resetGlobalRegistry);
+class Actor extends Context.Service<Actor, { id: string }>()(
+  "test/socket-redis/Actor",
+) {}
+const Caller = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    Effect.succeed({ id: request.headers.get("x-user") ?? "" }),
+});
 
 /** One app with its own broker, as a separate process would have. */
 function process_() {
-  const service = defineService("chat", {
-    context: ({ request }) => ({ user: request.headers.get("x-user") ?? "" }),
-  });
+  const service = defineService("chat", { middleware: [Caller] });
   const live = service.socket({
     name: "live",
     input: {},
-    output: { message: t.String() },
+    output: { message: Schema.String },
     allowMissingOrigin: true,
-    rooms: ({ ctx }) => [`user:${ctx.user}`],
-    join: () => true,
+    rooms: function* () {
+      return [`user:${(yield* Actor).id}`];
+    },
+    join: () => Effect.succeed(true),
     handlers: {},
   });
   const app = track(
@@ -43,9 +40,10 @@ function process_() {
       docs: false,
       requestLogging: false,
       sockets: { broker: redisBroker({ url: url! }) },
-    }).listen(0),
+    }),
   );
-  return { live, url: `ws://localhost:${app.server!.port}/api/chat/live` };
+  const port = app.listen(0).port;
+  return { live, url: `ws://localhost:${port}/api/chat/live` };
 }
 async function connect(address: string, user: string) {
   const ws = await openSocket(address, { "x-user": user });
@@ -66,7 +64,7 @@ describe.skipIf(!url)("redis broker", () => {
     for (const { ws } of [near, far])
       ws.send(JSON.stringify({ event: "$join", data: { room } }));
     await waitFor(() => near.received.length + far.received.length === 2);
-    a.live.emit(room, "message", "hello");
+    await run(a.live.emit(room, "message", "hello"));
     await waitFor(() => near.received.length + far.received.length === 4);
     // Asserts each client gets it once: give a duplicate time to arrive.
     await Bun.sleep(50);
@@ -76,13 +74,13 @@ describe.skipIf(!url)("redis broker", () => {
         { event: "message", data: "hello" },
       ]);
 
-    a.live.kick(room, { also: "user:b", reason: "gone" });
+    await run(a.live.kick(room, { also: "user:b", reason: "gone" }));
     await waitFor(() => far.received.length === 3);
     expect(far.received[2]).toEqual({
       event: "$left",
       data: { room, reason: "gone" },
     });
-    b.live.emit(room, "message", "after kick");
+    await run(b.live.emit(room, "message", "after kick"));
     await waitFor(() => near.received.length === 3);
     // Asserts the kicked client gets nothing more: give a stray emit time to arrive.
     await Bun.sleep(50);
@@ -96,7 +94,7 @@ describe.skipIf(!url)("redis broker", () => {
     const client = await connect(a.url, user);
     // Emits until one arrives: the subscription settles at an unknown time.
     for (let i = 0; i < 40 && !client.received.length; i++) {
-      a.live.emit(`user:${user}`, "message", "before");
+      await run(a.live.emit(`user:${user}`, "message", "before"));
       await Bun.sleep(25);
     }
     expect(client.received).not.toHaveLength(0);
@@ -115,14 +113,14 @@ describe.skipIf(!url)("redis broker", () => {
       i < 40 && !Bun.deepEquals(client.received.at(-1), back);
       i++
     ) {
-      a.live.emit(`user:${user}`, "message", "back");
+      await run(a.live.emit(`user:${user}`, "message", "back"));
       await Bun.sleep(100);
     }
     expect(client.received.at(-1)).toEqual(back);
   });
 
   it("replays missed emits from the Redis stream", () =>
-    replayScenario(track, redisBroker({ url: url! })));
+    replayScenario(redisBroker({ url: url! })));
 });
 
 it("backs off Redis reconnects exponentially, capped at 30 s", () => {
@@ -149,16 +147,16 @@ it("waits out the backoff instead of dialing Redis on every get()", async () => 
       if (args[0] === unreachable) dialsToUnreachable++;
     }
   };
+  // Nothing listens on port 1, so every connection fails.
+  const redis = connection(unreachable, () => {});
   try {
-    // Nothing listens on port 1, so every connection fails.
-    const redis = connection(unreachable, () => {});
     redis.get();
     // Let the first dial fail; the backoff (at least 250 ms) is still running.
     await Bun.sleep(50);
     for (let i = 0; i < 100; i++) redis.get();
     expect(dialsToUnreachable).toBe(1);
-    redis.close();
   } finally {
+    redis.close();
     bun.RedisClient = original;
   }
 });
@@ -192,8 +190,8 @@ it("logs a failed publish once, and keeps going", async () => {
     close() {}
   };
   const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const broker = redisBroker({ url: "redis://fake" });
   try {
-    const broker = redisBroker({ url: "redis://fake" });
     await broker.head!("room");
     for (let i = 0; i < 2; i++) {
       broker.publish({ type: "kick", topic: "room" } as any);
@@ -202,8 +200,8 @@ it("logs a failed publish once, and keeps going", async () => {
     }
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]![0])).toContain("PUBLISH failed");
-    broker.close!();
   } finally {
+    broker.close!();
     warn.mockRestore();
     bun.RedisClient = original;
   }

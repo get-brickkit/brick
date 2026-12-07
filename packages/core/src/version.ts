@@ -17,7 +17,7 @@ export function brickVersion(): string {
       // Not there; try the next one.
     }
   }
-  // shortcut: a bundle that inlined core has no package.json; the check then passes.
+  // shortcut: a bundle that inlined this package has no package.json; the check then passes.
   return (runningVersion = "");
 }
 
@@ -30,9 +30,8 @@ function parseVersion(version: string): Triple {
     .map(Number);
   return [major, minor, patch];
 }
-function compare(a: Triple, b: Triple): number {
-  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-}
+const compare = (a: Triple, b: Triple) =>
+  a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
 /**
  * Whether `version` is in a semver `range`: `^0.11.0`, `~0.11.2`, `>=0.11 <0.13`,
@@ -51,8 +50,7 @@ export function satisfiesRange(version: string, range: string): boolean {
             comparator,
           );
         const operator = match?.[1] ?? "";
-        const raw = match?.[2] ?? "*";
-        const parts = raw.split(".");
+        const parts = (match?.[2] ?? "*").split(".");
         const wild = parts.findIndex((part) => /^[x*]$/i.test(part));
         const given = wild === -1 ? parts.length : wild;
         const low = parseVersion(parts.slice(0, given).join(".") || "0");

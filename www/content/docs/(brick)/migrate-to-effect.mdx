@@ -763,7 +763,7 @@ The rest of the classic handle has no counterpart:
 
 - **No `getDb()` or `close()`.** The `layer` opens the connection when the app starts and closes it when the app stops. Outside an action, read `yield* database.Database`.
 - **No injected `client`**, and no `schemaName`. Build your own connection as a layer when you need one, and provide it where `database.layer` goes.
-- **`brick db generate`, `migrate` and `push` work**, and `defineDatabase` takes core's `name` for the migrations folder. The CLI opens a connection of its own from the file or URL you gave `defineDatabase`, and writes the folder drizzle-kit 0.31 writes, which is what core's `brick db` writes. The package's own `migrateDatabase` reads drizzle 1.0's layout instead (below), so to migrate from a layer, generate the folder with drizzle-kit 1.0.
+- **`brick db generate`, `migrate` and `push` work**, and `defineDatabase` takes core's `name` for the migrations folder. The CLI opens a connection of its own from the file or URL you gave `defineDatabase`, and writes the folder Brick 0.16 wrote, so it adds to one that 0.16 generated. The package's own `migrateDatabase` reads drizzle 1.0's layout instead (below), so to migrate from a layer, generate the folder with drizzle-kit 1.0.
 - **No `attachDatabase`.** A service's database is fixed when it is defined, so that `ctx.db` has its type: pass `database` to `defineService`.
 - **`isDatabaseHandle` and `createSQLiteDatabase` and `createPostgresDatabase`** are there. The `create` functions return an Effect that opens the database until its scope closes, and `defineDatabase` is built on them.
 
@@ -2074,6 +2074,7 @@ A tool marked `dashboard: true` is served to the dashboard's MCP (`/mcp` of `bri
 - **No `deps`.** A plugin that needs a client defines its own `Context.Service`, reads it with `yield*` in its actions, listeners and hooks, and the app provides it in its layer. The install takes no `{ deps }`.
 - **`brick` is checked against `@brickkit/effect`'s version.**
 - **`requires: ["@brickkit/crud"]` has no meaning**, since `crud` is not a plugin. Drop it.
+- **The plugin id of the CRUD routes is `@brickkit/core/crud`**, not `@brickkit/crud`. It shows as `plugin` in the contract and `info`, and as `x-brick-plugin` in OpenAPI.
 - **Host hooks run through `crud`** (see [CRUD](#crud)).
 
 <Tabs items={["Before", "After"]}>
@@ -2634,8 +2635,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Tooling**
 
-- **`brick db` needs drizzle-kit 0.31 beside drizzle-orm 1.0.** The CLI opens the database with Bun's own SQLite or SQL client and applies the migration folder itself, so it needs neither `@brickkit/core` nor drizzle-orm 0.45. It reads your tables from the `defineDatabase` schema by their shape, and it has not been run against every drizzle-orm 1.0 release candidate.
-- **`brick db` writes drizzle-kit 0.31's migration folder**, with `meta/_journal.json`, as for core. The package's own `migrateDatabase` reads drizzle 1.0's layout and refuses that folder, so a layer that migrates at startup needs a folder from drizzle-kit 1.0, and `brick db migrate` needs the CLI's.
+- **`brick db` keeps the migration folder Brick 0.16 wrote**, with `meta/_journal.json`, and adds to a folder 0.16 generated. It diffs with drizzle-kit 1.0 rc, which the CLI depends on, and applies the folder itself through Bun's own SQLite or SQL client. A SQLite `.unique()` column stays a unique index, as 0.16 made it. The package's own `migrateDatabase` reads drizzle 1.0's layout and refuses that folder, so a layer that migrates at startup needs a folder from drizzle-kit 1.0, and `brick db migrate` needs the CLI's.
 - **The dashboard's Workflows view is read-only.** It lists runs, filters them by status and workflow, and shows one with its payload, result or error, its activity attempts, deferreds and clocks, following it while it runs. It cannot cancel, replay or wake a run, and a run waiting on a `DurableDeferred` or `DurableClock` is shown by what has been saved, not as a wait. An attempt's start is the end of the one before it. It reads every `execution/` row of the state table on each call, which retention keeps to a few days of runs, and is slow for a table with many thousands of them.
 - **`declared-events` scans string event names only.** `emitEvent("name", ...)` and an action's `emits` are checked against the catalog. An event passed as a reference cannot be undeclared, so it is not scanned.
 - **A socket's output is checked in the browser by its JSON shape.** A recursive `Schema.suspend` is checked to any depth, and the constraints JSON Schema holds (lengths, patterns, ranges, `multipleOf`, item counts, `uniqueItems`, property counts) are kept. A custom `Schema.makeFilter` and a transformation have no JSON Schema form, so only the server enforces them. A `format` is dropped, since the browser has no format checkers (Effect's `uuid` and `byte` carry a `pattern`, which is kept).

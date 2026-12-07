@@ -62,8 +62,9 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      # package-skill.test.ts packs the built @brickkit/effect, as CI's test jobs do after their build.
-      - run: bun run --cwd packages/effect build
+      # package-skill.test.ts packs the built @brickkit/core, and packed-consumer.test.ts
+      # packs core and the CLI, as CI's test jobs do after their build.
+      - run: bun run build
       - name: Test release tooling
         run: bun test scripts
       - name: Stage candidate versions without committing
@@ -137,7 +138,7 @@ jobs:
         run: bun run build
       - name: Typecheck package
         run: bun run --cwd packages/${{ matrix.pkg }} typecheck
-      # Each package's own test script: bun test, or vitest for the worlds.
+      # Each package's own test script: bun test.
       - name: Test package
         run: bun run --cwd packages/${{ matrix.pkg }} test
       - name: Pack the validated package
@@ -215,10 +216,10 @@ jobs:
         working-directory: packages/${{ matrix.pkg }}
         env:
           PACKAGE_VERSION: ${{ steps.meta.outputs.version }}
-        # The matrix publishes in parallel: bullmq-world pins redis-world and cli
-        # needs core, so never publish one before the version it depends on.
+        # The matrix publishes in parallel, and the CLI peers on core: never publish
+        # a package before the @brickkit versions it depends or peers on.
         run: |
-          for dep in $(node -p "Object.keys(require('./package.json').dependencies ?? {}).filter((name) => name.startsWith('@brickkit/')).join(' ')"); do
+          for dep in $(node -p "const pkg = require('./package.json'); Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies }).filter((name) => name.startsWith('@brickkit/')).join(' ')"); do
             for _attempt in $(seq 60); do
               npm view "$dep@$PACKAGE_VERSION" version >/dev/null 2>&1 && continue 2
               sleep 10

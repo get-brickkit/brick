@@ -1,38 +1,27 @@
-import type { Static, TSchema } from "@sinclair/typebox";
-import { validateWithSchema } from "../typebox";
+import { Effect, Schema } from "effect";
+import type { AnySchema } from "../action";
+import { omittingUndefined } from "../omit-undefined";
 import { sensitivePointer } from "../sensitive";
 
-/** A service's declared events: payload schema by event name. */
-export type EventCatalog = Record<string, TSchema>;
-
 /**
- * One declared event, as `service.events.<name>`. Pass it to `defineListener({ on })`
- * for a typed payload, or to `emitEvent` for a checked one.
+ * One declared event. Pass it to `defineListener({ on })` for a typed payload,
+ * or to `emitEvent` for a checked one.
  */
 export interface EventRef<TPayload = unknown> {
   /** The event name on the wire: `<service>.<event>`, such as `orders.shipped`. */
   readonly name: string;
   readonly service: string;
-  readonly schema: TSchema;
+  readonly schema: AnySchema;
   /** The plugin that declared it, for events a `definePlugin` adds. */
   readonly plugin?: string;
   /** Type-level only: the payload this event carries. */
   readonly __payload?: TPayload;
 }
 
-/** `service.events`: one `EventRef` per catalog entry. */
-export type EventRefs<C extends EventCatalog> = {
-  readonly [K in keyof C & string]: EventRef<Static<C[K]>>;
+/** The events of a catalog: one `EventRef` per entry. */
+export type EventRefs<C extends Record<string, AnySchema>> = {
+  readonly [K in keyof C & string]: EventRef<C[K]["Type"]>;
 };
-
-/** What a service with a catalog checks before recording an event. */
-export interface EventChecker {
-  readonly name: string;
-  readonly events: Readonly<Record<string, EventRef>>;
-  /** Whether the service has a catalog at all. */
-  readonly hasCatalog: boolean;
-  listResources(): readonly { name: string }[];
-}
 
 export function isEventRef(value: unknown): value is EventRef {
   return (
@@ -40,45 +29,71 @@ export function isEventRef(value: unknown): value is EventRef {
     value !== null &&
     typeof (value as EventRef).name === "string" &&
     typeof (value as EventRef).service === "string" &&
-    typeof (value as EventRef).schema === "object"
+    ["object", "function"].includes(typeof (value as EventRef).schema)
   );
 }
 
-/** Build `service.events` from its catalog. */
-export function eventRefs(
+/**
+ * Declare the events a service emits, with the schema of each payload.
+ * Listeners that take one of them get a typed payload, and `emitEvent` checks
+ * the payload against its schema.
+ *
+ * @param service - The service the events belong to: their names are `<service>.<event>`.
+ * @param catalog - A payload schema per event, named like `shipped` or `itemAdded`.
+ * @throws When an event name is not a plain name, a payload is not a schema, or it marks a field `Sensitive`.
+ * @example
+ * const events = defineEvents("orders", {
+ *   shipped: Schema.Struct({ id: Schema.String, trackingId: Schema.String }),
+ * });
+ * // events.shipped.name === "orders.shipped"
+ */
+export function defineEvents<const C extends Record<string, AnySchema>>(
   service: string,
-  catalog: EventCatalog | undefined,
-): Record<string, EventRef> {
+  catalog: C,
+): EventRefs<C> {
   const refs: Record<string, EventRef> = Object.create(null);
-  for (const [key, schema] of Object.entries(catalog ?? {})) {
+  for (const [key, schema] of Object.entries(catalog)) {
     if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(key))
       throw new Error(
         `Event "${key}" in service "${service}" must be a plain name such as shipped or itemAdded`,
       );
-    if (!schema || typeof schema !== "object")
+    if (!Schema.isSchema(schema))
       throw new Error(
-        `Event "${service}.${key}" needs a payload schema, such as t.Object({ ... })`,
+        `Event "${service}.${key}" needs a payload schema, such as Schema.Struct({ ... })`,
       );
     const at = sensitivePointer(schema);
     if (at)
       throw new Error(
-        `Event "${service}.${key}" payload marks '${at}' t.Sensitive, which event payloads do not support yet; carry an id and load the secret in the listener`,
+        `Event "${service}.${key}" payload marks '${at}' Sensitive, which event payloads do not support yet; carry an id and load the secret in the listener`,
       );
     refs[key] = Object.freeze({ name: `${service}.${key}`, service, schema });
   }
-  return Object.freeze(refs);
+  return Object.freeze(refs) as EventRefs<C>;
 }
 
-/** @throws When the payload does not match the event's schema. */
-export function checkPayload(ref: EventRef, payload: unknown): void {
-  const result = validateWithSchema(ref.schema, payload);
-  if (!result.success)
-    throw new Error(
-      `Event "${ref.name}" payload does not match its schema: ${result.errors
-        .map((error) => `${error.path || "/"} ${error.message}`)
-        .join("; ")}`,
-    );
-}
+/**
+ * The payload as JSON, checked against the event's schema.
+ *
+ * @throws (as a defect) When the payload does not match.
+ */
+export const encodePayload = (ref: EventRef, payload: unknown) =>
+  omittingUndefined((value) =>
+    Schema.encodeUnknownEffect(Schema.toCodecJson(ref.schema))(value, {
+      errors: "all",
+    }),
+  )(payload).pipe(
+    Effect.catch((error) =>
+      Effect.die(
+        new Error(
+          `Event "${ref.name}" payload does not match its schema: ${error.message}`,
+        ),
+      ),
+    ),
+  );
+
+/** The payload of a delivery, decoded with the event's schema. */
+export const decodePayload = (ref: EventRef, payload: unknown) =>
+  Schema.decodeUnknownEffect(Schema.toCodecJson(ref.schema))(payload);
 
 /** The writes a resource's CRUD events report. Payloads are `CrudEventPayload`. */
 export const CRUD_EVENT_OPERATIONS = ["create", "update", "delete"] as const;
@@ -109,37 +124,53 @@ export function isCrudEvent(
   );
 }
 
+/** What a service with a catalog checks before recording an event. */
+export interface EventChecker {
+  readonly name: string;
+  readonly events: Readonly<Record<string, EventRef>>;
+  /** Whether the service declared a catalog at all. */
+  readonly hasCatalog: boolean;
+  listResources(): readonly { name: string }[];
+}
+
 /**
  * Check an event against the catalog of the service recording it. Without a
  * catalog any name goes. With one, the name must be `<service>.<event>` from it
- * (the payload is checked against its schema) or a CRUD event of one of the
- * service's resources (`<resource>.create|update|delete`).
+ * (a payload not yet encoded is checked against its schema, and returned as
+ * JSON) or a CRUD event of one of the service's resources
+ * (`<resource>.create|update|delete`).
  *
- * @throws When the name is not declared or the payload does not match.
+ * @param encoded - The payload is JSON already, from `encodePayload`.
+ * @returns The payload to record.
+ * @throws (as a defect) When the name is not declared or the payload does not match.
  */
 export function checkEvent(
   service: EventChecker,
   name: string,
   payload: unknown,
-): void {
+  encoded = false,
+): Effect.Effect<unknown> {
   const prefix = `${service.name}.`;
   const ref = name.startsWith(prefix)
     ? service.events[name.slice(prefix.length)]
     : undefined;
-  if (ref) return checkPayload(ref, payload);
-  if (!service.hasCatalog) return;
+  if (ref)
+    return encoded ? Effect.succeed(payload) : encodePayload(ref, payload);
   if (
+    !service.hasCatalog ||
     isCrudEvent(
       name,
-      service.listResources().map((r) => r.name),
+      service.listResources().map((resource) => resource.name),
     )
   )
-    return;
-  throw new Error(
-    `Event "${name}" is not in the event catalog of service "${service.name}" (declared: ${
-      Object.values(service.events)
-        .map((ref) => ref.name)
-        .join(", ") || "none"
-    })`,
+    return Effect.succeed(payload);
+  return Effect.die(
+    new Error(
+      `Event "${name}" is not in the event catalog of service "${service.name}" (declared: ${
+        Object.values(service.events)
+          .map((declared) => declared.name)
+          .join(", ") || "none"
+      })`,
+    ),
   );
 }

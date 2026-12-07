@@ -1,8 +1,0 @@
-{
-  "extends": "../../tsconfig.json",
-  "compilerOptions": {
-    "noEmit": true,
-    "lib": ["ESNext", "DOM", "DOM.Iterable"]
-  },
-  "include": ["src", "web", "_brick", "vite.config.ts"]
-}

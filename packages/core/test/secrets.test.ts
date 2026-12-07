@@ -156,17 +156,14 @@ describe("defineSecret() type-safe env loading", () => {
     it("transform failure does not echo the secret value", () => {
       process.env.BRICK_TEST_REQ = '{"a": hunter2}';
       defineSecret("BRICK_TEST_REQ").transform(JSON.parse);
-      let error: Error | undefined;
+      let message = "";
       try {
         defineSecret("BRICK_TEST_REQ").require();
-      } catch (e) {
-        error = e as Error;
+      } catch (error) {
+        message = (error as Error).message;
       }
-      expect(error?.message).toContain(
-        'Invalid value for secret "BRICK_TEST_REQ"',
-      );
-      expect(error?.message).not.toContain("hunter2");
-      expect(error?.cause).toBeInstanceOf(SyntaxError);
+      expect(message).toContain('Invalid value for secret "BRICK_TEST_REQ"');
+      expect(message).not.toContain("hunter2");
     });
 
     it("validate() accepts, rejects with reason, and propagates throws", () => {

@@ -1,31 +1,35 @@
-import { ATTR, SPAN } from "./client/telemetry-names";
-import type { HttpMethod } from "./client/http";
-import { Elysia, ParseError } from "elysia";
-import { websocket } from "elysia/websocket";
 import {
-  compileBrickApplication,
-  type CompiledApplication,
-  type RouteIR,
-} from "./compiler";
-import { DuplicateNameError, type Service, type Tool } from "./types";
-import { getGlobalRegistry } from "./registry";
-import { getPluginEndpoints, installedPlugins } from "./plugin";
-import { pluginDepsOf, pluginLifecycle, setupAppPlugins } from "./plugin-app";
-import type { PluginInstance } from "./define-plugin";
-import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
-import { resolveSecrets, type SecretSource } from "./secrets";
+  Cause,
+  Effect,
+  Exit,
+  type Fiber,
+  Layer,
+  Logger,
+  ManagedRuntime,
+  Option,
+  Result,
+  Scope,
+  type Tracer,
+} from "effect";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { invalid, type AnyAction, type Wire } from "./action";
+import { handler } from "./handler";
+import type { Infrastructure, LayerCheck, LayerOut } from "./app-requirements";
 import {
-  requestLoggingPlugin,
-  type RequestLoggingOptions,
-} from "./request-logger";
+  exportArchitecture,
+  type AppSocket,
+  type ArchitectureSchema,
+} from "./architecture";
+import { describeClientContract, type ClientContractSource } from "./contract";
+import { defaultLogger, requestIds } from "./context";
+import { corsHook, type CorsOptions } from "./cors";
 import {
-  scalarDocsHTML,
-  swaggerDocsHTML,
-  type ApiDocument,
-  type DocumentationOptions,
-  type OpenApiDocument,
-  type ReferenceOptions,
-} from "./docs";
+  keepTraceIds,
+  withHeaders,
+  type OnError,
+  type OnResponse,
+} from "./response-hooks";
+import { dashboardMcpCaller, markDashboardArrival } from "./dashboard-identity";
 import {
   DASHBOARD_MCP_ROUTE,
   DASHBOARD_MCP_TOOLS,
@@ -38,137 +42,160 @@ import {
   type McpRegistry,
   type McpToolDefinition,
 } from "./mcp";
-import { dashboardMcpCaller, markDashboardArrival } from "./dashboard-identity";
 import {
-  checkEndpointBodyLimit,
-  createEndpointHandler,
+  scalarDocsHTML,
+  swaggerDocsHTML,
+  normalizeDocumentation,
+  type ApiDocument,
+  type DocumentationOptions,
+  type OpenApiDocument,
+  type ReferenceOptions,
+} from "./docs";
+import {
+  checkBodyLimit,
+  declaresOver,
+  payloadTooLarge,
+  readCapped,
+} from "./body-limit";
+import {
   endpointPaths,
-  type BrickApp,
+  resolveEndpointDatabase,
+  type EndpointContext,
   type EndpointDefinition,
 } from "./endpoints";
 import {
-  instrumentDatabase,
-  instrumentFetch,
-  traceHttpRequest,
-  withSpan,
-} from "./telemetry";
-import { EventsHub } from "./events/hub";
-import { appDeps } from "./deps";
-import { WEBHOOK_ROUTE } from "./events/workflows";
-import type { EventsOptions } from "./events/types";
-import { localBroker, mountSockets, socketPath } from "./socket";
-import { mountRawSockets } from "./raw-socket";
-import { SOCKET_BUFFER_BYTES, SOCKET_MAX_BYTES } from "./client/protocol";
-import { DEFAULT_PREFIX, routeKey } from "./routes";
-import type { SocketBroker } from "./socket-types";
-import { corsHook, type CorsOptions } from "./cors";
+  BrickError,
+  DuplicateNameError,
+  Forbidden,
+  asFailure,
+  causeOf,
+  isTagged,
+  toErrorResponse,
+} from "./errors";
 import {
-  failureOf,
-  keepTraceIds,
-  noteFailure,
-  withHeaders,
-  type OnError,
-  type OnResponse,
-} from "./response-hooks";
-import { useStorages } from "./storage";
-import {
-  checkFileStorages,
   LOCAL_FILES_ROUTE,
   localFileDirs,
   localFilesRoute,
+  type FileStorage,
 } from "./file-storage";
-import { portOf } from "./service-port";
+import { brickLogger } from "./logger";
+import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
+import { getGlobalRegistry } from "./registry";
+import { loggerOf, type RequestLoggingOptions } from "./request-logger";
+import { resolveSecrets, type SecretSource } from "./secrets";
 import {
-  appRuntime,
-  bindRuntime,
-  settle,
-  unbindRuntime,
-  withRuntime,
-  type AppLayer,
-  type Returns,
-} from "./effect";
-import { bodyLimitParser, invalid, rawBodyParser } from "./compiler/runtime";
-import { toErrorResponse } from "./error-response";
-import { requestIds } from "./context";
+  instrumentFetch,
+  recordResponse,
+  telemetryLayerOf,
+  type TelemetryOptions,
+  traceparentOf,
+  traceRequest,
+} from "./telemetry";
+import { AppStorage, type KeyValueStorage } from "./storage";
 import { markAddressSource, type ClientIp } from "./rate-limit";
+import {
+  getPluginEndpoints,
+  installedPlugins,
+  type PluginEndpoint,
+} from "./plugin";
+import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
+import { checkRecordAccess } from "./resource";
+import type { PluginInstance } from "./define-plugin";
+import type { InstalledPlugin } from "./plugin-types";
+import {
+  DEFAULT_PREFIX,
+  describeRoutes,
+  isObjectSchema,
+  routeKey,
+  type RouteIR,
+} from "./routes";
+import type { AnyService } from "./service";
+import type { AnyTool } from "./tool";
+import {
+  createEvents,
+  type AppEvents,
+  type EventsDefinition,
+} from "./events/hub";
+import type { EventsOptions } from "./events/types";
+import { mountSockets, type SocketsOptions } from "./socket-server";
+import { mountRawSockets, type RawSocketStats } from "./raw-socket";
+import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
+import { BackgroundScope } from "./background";
+import { ProcessRole, resolveRole, type Role } from "./role";
+import { WorkflowState } from "./workflows";
+import { socketPath } from "./socket";
 
-export interface CreateServerOptions {
-  port?: number;
+export type { RequestLoggingOptions };
+
+export interface BrickOptions<
+  TActions extends readonly AnyAction[] = readonly AnyAction[],
+  TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
+    never,
+    any,
+    never
+  >,
+> {
+  /** The services to serve. Default: every service `defineService` registered, from the global registry. */
+  services?: readonly AnyService[];
   /**
-   * The Effect layer that provides the services in `Register`, for every Effect
-   * a callback returns. Built on first use; released when the app stops.
+   * The actions the app runs, so the compiler checks `layer` against them: a
+   * service they need that the layer does not provide is a type error that
+   * names it. The databases, `ProcessRole`, `BackgroundScope`, the app's
+   * `storage` and `events`, and what a service's middleware provides need no
+   * layer. Nothing is checked without `actions`, and nothing changes at run
+   * time: every action of `services` is served either way. Write the list as a
+   * literal array (`[ship, cancel]`): a list typed `AnyAction[]`, or one action
+   * whose requirements are not typed, is not checked.
    */
-  layer?: AppLayer;
-  /** Run the plugins' preparations (such as CRUD's prepared queries) at startup (default true). */
-  compiler?: boolean;
-  /** Ahead-of-time handlers already bound to the supplied services. */
-  compilation?: CompiledApplication;
-  services?: Service<any, any>[];
+  actions?: TActions;
+  /**
+   * The Effect layer that provides the services the callbacks use. It is built
+   * with the services' databases, once, when the app starts (`start()`,
+   * `serve()`, `listen()`), or on the first call of an app that never started,
+   * and released when the app stops. A layer that fails to build fails `start()`.
+   * Work that belongs to the app, such as a poller, goes in it as `background(...)`.
+   */
+  layer?: TLayer;
+  /**
+   * What this process does: `"api"` serves HTTP and only records events,
+   * `"worker"` runs the background work and serves no HTTP, `"all"` (the
+   * default) does both. `BRICK_ROLE` overrides it, and `brick start --role`
+   * sets that. See `Role`.
+   */
+  role?: Role;
+  /**
+   * The file storages whose local directory (`s3({ local })`) the app serves
+   * signed links from, at `/_brick/files`. Only these are served. Provide each
+   * one to the callbacks as a service from `layer`.
+   */
+  files?: readonly FileStorage[];
+  /** The route prefix of actions (default `/api`). */
   prefix?: string;
+  /** `title`, `version` and `description` go in the OpenAPI document. */
   title?: string;
   version?: string;
   description?: string;
+  /** Serve the OpenAPI document, Scalar and Swagger UI (default true). */
   docs?: boolean;
+  /** Where the OpenAPI document is served (default `/openapi.json`). */
   openApiPath?: string;
+  /** Where the Scalar page is served (default `/docs`). */
   docsPath?: string;
+  /** Where the Swagger UI page is served (default `/swagger`). */
   swaggerPath?: string;
-  requestLogging?: boolean | RequestLoggingOptions; // default true
   /**
-   * `true` serves a Scalar page at /reference. Options serve one only with a
+   * `true` serves a Scalar page at `/reference`. Options serve one only with a
    * `path`; `documents` adds OpenAPI documents to the dashboard's APIs view.
    */
-  reference?: boolean | ReferenceOptions; // default false
-  secrets?: { source?: SecretSource; validate?: boolean };
-  /** Raw endpoints (plain routes, not actions), mounted at startup. */
-  endpoints?: EndpointDefinition[];
-  /**
-   * Record request, action, and RPC spans with OpenTelemetry (default false).
-   * Spans go to the globally registered tracer provider; without one they are
-   * no-ops. `brick dev` shows them in its dashboard.
-   */
-  telemetry?: boolean;
+  reference?: boolean | ReferenceOptions;
   /**
    * Developer documentation for the `brick dev` dashboard (its Docs tab): a
-   * folder of `.md`/`.mdx` pages in Fumadocs' layout, with frontmatter and
-   * `meta.json` for ordering. A string is the folder. Relative paths start at
-   * the folder of the app entry, as they read in the file that sets them (from
-   * `src/app.ts`, `"../docs"` is `docs/` at the project root). Needs
-   * `fumadocs-core` and `@mdx-js/mdx` installed.
+   * folder of `.md`/`.mdx` pages. A string is the folder. It is kept in
+   * `app.definition` for the dashboard to read.
    */
   documentation?: string | DocumentationOptions;
-  /**
-   * Monitoring dashboard for `brick start`, on a port of its own and behind
-   * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
-   */
-  dashboard?: DashboardOptions;
-  /**
-   * Record events in the same database transaction as the writes that cause them,
-   * and deliver them to listeners after the commit. Generated CRUD writes emit
-   * `<resource>.create`, `<resource>.update` and `<resource>.delete`. A service
-   * records events once its database holds an `outboxTable()`. Reads emit nothing,
-   * and an app without this option behaves exactly as before. See `EventsOptions`.
-   */
-  events?: EventsOptions;
-  /**
-   * Socket fan-out. `broker` carries emits and kicks between processes
-   * (default: this process only). See `redisBroker`. The app closes it on stop.
-   * `secret` signs replay sequences; give every process the same one so a
-   * client can resume on any of them (default: random per process).
-   */
-  sockets?: { broker?: SocketBroker; secret?: string };
-  /**
-   * How long `app.drain()` waits for open raw sockets to close, before it
-   * closes them with 1001 (default 30 000). `stop()` and `shutdown()` drain
-   * first. Brick `brick.v1` sockets are not drained: they close when the
-   * server stops.
-   */
-  drainTimeoutMs?: number;
-  /**
-   * App-wide plugins from `definePlugin`, in install order: their `app` part
-   * adds start/stop lifecycle, middleware and listeners. Plugins installed with
-   * `service.use()` or `resource.use()` take part too, before these.
-   */
-  plugins?: readonly PluginInstance<any, any>[];
+  /** Raw endpoints (plain routes, not actions), mounted at startup. `app.endpoint()` adds more later. */
+  endpoints?: readonly EndpointDefinition[];
   /**
    * CORS for browser callers on other origins. `true` allows the app's own
    * origin; a string, list or predicate names the allowed origins, compared
@@ -183,247 +210,534 @@ export interface CreateServerOptions {
    * headers, say). A failure in it is logged and the response goes out as it was.
    *
    * @example
-   * onResponse: ({ headers }) => headers.set("x-frame-options", "DENY")
+   * onResponse: ({ headers }) => Effect.sync(() => headers.set("x-frame-options", "DENY"))
    */
   onResponse?: OnResponse;
   /**
-   * Runs when a request ends in a 5xx Brick built from a thrown error, to
-   * report it. The response keeps its hidden message; return a `Response` to
-   * send that one instead (it keeps `x-trace-id` and `x-request-id` unless it
-   * sets them). A failure in it is logged and the response goes out as it was.
-   * A 5xx a handler returned itself has no error and does not run it.
+   * Runs when a request ends in a 5xx Brick built from a defect or a failure,
+   * to report it. The response keeps its hidden message; succeed with a
+   * `Response` to send that one instead (it keeps `x-trace-id` and
+   * `x-request-id` unless it sets them). A failure in it is logged and the
+   * response goes out as it was. A 5xx a handler returned itself has no error
+   * and does not run it.
    *
    * @example
-   * onError: ({ error }) => report(error)
+   * onError: ({ error }) => Effect.sync(() => report(error))
    */
   onError?: OnError;
+  /** Log `METHOD /path → status (Nms)` per request (default true). */
+  requestLogging?: boolean | RequestLoggingOptions;
   /**
-   * Where the client address is, for `rateLimit: { per: "ip" }`. By default it
-   * is the socket peer; behind a proxy, read the header your proxy sets. Brick
-   * never reads `X-Forwarded-For` or any other header itself.
+   * Listeners, schedules and delivery. Events are recorded in the same
+   * transaction as the writes that cause them once a service's database holds
+   * an `outboxTable()`.
+   */
+  events?: EventsOptions;
+  /**
+   * Where the client address of a request comes from, for `rateLimit` per
+   * `"ip"`: the socket peer (what `listen` knows) by default. Behind a proxy,
+   * read the header the proxy sets, and only after checking the request came
+   * from it. It must not be async.
    *
    * @example
-   * clientIp: ({ request, peer }) => request.headers.get("fly-client-ip") ?? peer,
+   * clientIp: ({ request, peer }) => request.headers.get("x-real-ip") ?? peer
    */
   clientIp?: ClientIp;
+  /** Where the services' sockets deliver: a broker to reach other processes, and the secret that signs replay sequences. `listen` serves the sockets. */
+  sockets?: SocketsOptions;
+  /**
+   * How long `app.drain()` waits for open raw sockets to close, before it
+   * closes them with 1001 (default 30 000). `stop()` and `shutdown()` drain
+   * first. Brick `brick.v1` sockets are not drained: they close when the
+   * server stops.
+   */
+  drainTimeoutMs?: number;
+  /**
+   * The key-value storage of the app, from `defineStorage`: where `rateLimit`
+   * and webhook replay count, for the services that have no `storage` of their own.
+   * The app closes it when it stops.
+   */
+  storage?: KeyValueStorage;
+  /**
+   * App-wide plugins from `definePlugin`, in install order: their `app` part
+   * adds start/stop lifecycle and middleware. Plugins installed with
+   * `service.use()` or `resource.use()` run their `app` part too.
+   */
+  plugins?: readonly PluginInstance<any, any>[];
+  /**
+   * Record a span for each request, action, outbound `fetch` and SQL
+   * statement (default false). `brick dev` and the dashboard read them from
+   * `spanStore`.
+   */
+  telemetry?: boolean | TelemetryOptions;
+  /**
+   * Monitoring dashboard for `brick start`, on a port of its own and behind
+   * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
+   */
+  dashboard?: DashboardOptions;
+  /** Where `defineSecret` reads from, and whether to check every secret at startup (default true). */
+  secrets?: { source?: SecretSource; validate?: boolean };
+}
+
+export interface ListeningServer {
+  readonly port: number | undefined;
+  readonly url: URL;
+}
+
+/** The app `brick` returns: a fetch handler, a server, and a description of what it serves. */
+export interface BrickApp<ROut = any> {
+  /** A plain fetch handler: `Bun.serve({ fetch: app.fetch })`. */
+  readonly fetch: (
+    input: Request | string | URL,
+    init?: RequestInit,
+  ) => Promise<Response>;
+  /** `fetch` under the name 0.16's app had. */
+  readonly handle: (
+    input: Request | string | URL,
+    init?: RequestInit,
+  ) => Promise<Response>;
+  /** What this process does: the `role` option, or `BRICK_ROLE`. */
+  readonly role: Role;
+  /**
+   * Serve over HTTP with `Bun.serve`. Requests wait for the app to start (its
+   * layer, then its plugins); if that fails, the failure is logged and the
+   * server stops.
+   *
+   * @throws In the `worker` role, which serves no HTTP: use `serve`.
+   */
+  listen(port: number): ListeningServer;
+  /**
+   * Build the app's layer, so its `background` work starts, then start the
+   * plugins in install order, once. A layer that fails, or a plugin that fails
+   * (which stops those before it), rejects.
+   */
+  start(): Promise<void>;
+  /**
+   * Drain, then stop the server, then the plugins in reverse order, then
+   * release the layer and the databases. `force` skips the drain and closes
+   * every connection at once. Shared: later calls return the first one's
+   * promise.
+   */
+  stop(force?: boolean): Promise<void>;
+  /**
+   * Stop accepting raw socket upgrades (503) and wait until the open ones close,
+   * then close what is left with 1001. Other routes keep serving. Resolves at
+   * once without raw sockets. Shared: later calls return the first one's
+   * promise. `stop()` and `shutdown()` call it unless `force` is true.
+   * `timeoutMs` defaults to `drainTimeoutMs`.
+   */
+  drain(timeoutMs?: number): Promise<void>;
+  /** The raw socket routes of this app: connections open now and whether it is draining. */
+  rawSockets(): RawSocketStats;
+  /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option. */
+  readonly events: AppEvents | undefined;
+  /**
+   * Run `effect` in the app's runtime, with the services its layer, databases,
+   * events and storage provide: for code that runs outside a request, such as
+   * a callback a library calls. Inside it `emitEvent` finds the app's events,
+   * and `runInTransaction` opens a transaction that `emitEvent` joins. Works as
+   * soon as the app is built, as `fetch` does, and rejects after `stop()`.
+   * The effect may need only what the app's layer provides (and what Brick
+   * does): anything else is a type error.
+   * @example
+   * const queueEmail = (to: string) =>
+   *   app.runPromise(emitEvent("email.queued", { to }));
+   */
+  runPromise<A, E>(
+    effect: Effect.Effect<A, E, ROut | Infrastructure>,
+  ): Promise<A>;
+  /** `runPromise` for a fiber you control: interrupt it, or join it later. Throws after `stop()`. */
+  runFork<A, E>(
+    effect: Effect.Effect<A, E, ROut | Infrastructure>,
+  ): Fiber.Fiber<A, E>;
+  /** The server `listen` or `serve` opened, until the app stops. */
+  readonly server: ListeningServer | undefined;
+  /**
+   * Start the app, then serve on `port` (not in the `worker` role, which
+   * starts delivering events and running schedules instead): what `brick start`
+   * calls.
+   */
+  serve(options: { port: number }): Promise<BrickApp>;
+  /** Stop for good: what the CLI calls at SIGINT and SIGTERM. `force` is passed to `stop()`. */
+  shutdown(force?: boolean): Promise<void>;
+  /** The OpenAPI document `/openapi.json` serves (also when `docs` is false). */
+  openApiDocument(): Record<string, any>;
+  /** The OpenAPI documents the dashboard's APIs view shows: the app's own, when `docs` is on, and `reference.documents`. */
+  referenceDocuments(): Promise<ApiDocument[]>;
+  /** Register a raw endpoint (a plain route, not an action). One that a built-in route, an action or an earlier endpoint already holds is listed but not served. */
+  endpoint(def: EndpointDefinition): void;
+  /** Every endpoint registered, plugins' first, in declaration order. */
+  listEndpoints(): EndpointDefinition[];
+  /** The architecture `/_brick/services` serves: what the CLI's dashboard and `brick info` read. */
+  architecture(): ArchitectureSchema;
+  /** What the CLI generates the client contract from: each route and socket with the JSON Schemas of what travels. */
+  clientContract(): ClientContractSource;
+  /**
+   * The runs of the app's `workflowEngine`, which the dashboard's Workflows
+   * view reads. `undefined` when the app's layer has no engine. It builds the
+   * app's layer if nothing has yet.
+   */
+  workflowRuns(): Promise<WorkflowRuns | undefined>;
+  readonly definition: {
+    readonly services: readonly AnyService[];
+    readonly prefix: string;
+    readonly routes: readonly RouteIR[];
+    readonly documentation?: DocumentationOptions;
+    /** The sockets the services declare, each at the path `listen` serves it on. */
+    readonly sockets: readonly AppSocket[];
+    readonly events?: EventsDefinition;
+    readonly plugins: readonly InstalledPlugin[];
+    /** Whether spans are recorded: `telemetry`, or a `dashboard`. */
+    readonly telemetry: boolean;
+    readonly dashboard: DashboardOptions | undefined;
+  };
+}
+
+const success = (result: unknown) =>
+  result === undefined
+    ? HttpServerResponse.empty({ status: 200 })
+    : result instanceof Response
+      ? HttpServerResponse.fromWeb(result)
+      : typeof result === "string"
+        ? HttpServerResponse.text(result)
+        : HttpServerResponse.jsonUnsafe(result);
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The body of a plugin endpoint's request: JSON, else text, read up to `limit` bytes. Read from a copy, so the handler's `request` stays unread. */
+const readBody = (web: Request, limit: number | undefined) =>
+  web.method === "GET" || web.method === "HEAD"
+    ? Effect.succeed(undefined)
+    : Effect.gen(function* () {
+        let text: string;
+        if (limit === undefined)
+          text = yield* Effect.promise(() => web.clone().text());
+        else {
+          const bytes = yield* Effect.promise(() =>
+            readCapped(web.clone(), limit),
+          );
+          if (bytes === undefined) return yield* payloadTooLarge(limit);
+          text = new TextDecoder().decode(bytes);
+        }
+        if (!text) return undefined;
+        if (!web.headers.get("content-type")?.toLowerCase().includes("json"))
+          return text;
+        try {
+          return JSON.parse(text) as unknown;
+        } catch {
+          return yield* invalid("endpoint", "input", [
+            { path: "", message: "Body is not valid JSON" },
+          ]);
+        }
+      });
+
+/** The response for what a plugin endpoint or middleware returned. */
+const answer = (
+  result: unknown,
+  set: {
+    status?: number | string | undefined;
+    headers: Record<string, string>;
+  },
+): Response =>
+  result instanceof Response
+    ? result
+    : new Response(
+        result === undefined
+          ? null
+          : typeof result === "string"
+            ? result
+            : JSON.stringify(result),
+        {
+          status: set.status === undefined ? 200 : Number(set.status),
+          headers: {
+            ...(result !== undefined &&
+              typeof result !== "string" && {
+                "content-type": "application/json",
+              }),
+            ...set.headers,
+          },
+        },
+      );
+
+/** A multipart form as an object: a field sent twice is a list. */
+const formObject = (form: FormData | URLSearchParams) =>
+  Object.fromEntries(
+    [...new Set(form.keys())].map((key) => {
+      const values = form.getAll(key);
+      return [key, values.length > 1 ? values : values[0]];
+    }),
+  );
+
+/**
+ * The action's input and how it arrived: the query string, a multipart form, or
+ * the JSON body, with the path parameters on top.
+ */
+const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
+  Effect.gen(function* () {
+    const { input } = action.config;
+    // A body over what the action's files can fill is refused before it is read.
+    const { bodyLimit } = route;
+    if (bodyLimit !== undefined && declaresOver(web, bodyLimit))
+      return yield* payloadTooLarge(bodyLimit);
+    if (!input) return { input: undefined, wire: "json" as Wire };
+    const params = Object.fromEntries(
+      Object.entries(yield* HttpRouter.params).filter(
+        ([, value]) => value !== undefined,
+      ),
+    );
+    if (route.inputSource === "query")
+      return {
+        input: { ...(yield* HttpServerRequest.ParsedSearchParams), ...params },
+        wire: "query" as Wire,
+      };
+    // A body with no Content-Length is counted as it is read.
+    const bounded =
+      bodyLimit !== undefined && web.body
+        ? yield* Effect.promise(() => readCapped(web, bodyLimit))
+        : undefined;
+    if (bodyLimit !== undefined && web.body && !bounded)
+      return yield* payloadTooLarge(bodyLimit);
+    const contentType = web.headers.get("content-type") ?? "";
+    const type = contentType.toLowerCase();
+    if (type.startsWith("multipart/form-data")) {
+      const form = yield* Effect.tryPromise({
+        try: () =>
+          (bounded
+            ? new Response(bounded, {
+                headers: { "content-type": contentType },
+              })
+            : web
+          ).formData(),
+        catch: () =>
+          invalid(action.name, "input", [
+            { path: "", message: "Body is not valid multipart/form-data" },
+          ]),
+      });
+      return {
+        input: { ...formObject(form), ...params },
+        wire: "form" as Wire,
+      };
+    }
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const text = bounded
+      ? new TextDecoder().decode(bounded)
+      : yield* request.text;
+    let body: unknown;
+    // As core reads it: JSON only when the content type says so and there is text, a form as its fields, a text type as the text itself, and any other type or no type as no body.
+    if (type.includes("json"))
+      try {
+        body = text ? (JSON.parse(text) ?? undefined) : undefined;
+      } catch {
+        return yield* invalid(action.name, "input", [
+          { path: "", message: "Body is not valid JSON" },
+        ]);
+      }
+    else if (type.startsWith("application/x-www-form-urlencoded"))
+      body = text ? formObject(new URLSearchParams(text)) : undefined;
+    else body = type.startsWith("text/") ? text || undefined : undefined;
+    const merged =
+      Object.keys(params).length && (body === undefined || isPlainObject(body))
+        ? { ...body, ...params }
+        : body === undefined && isObjectSchema(input)
+          ? {}
+          : body;
+    return { input: merged, wire: "json" as Wire };
+  });
+
+/** The error an endpoint's handler failed with, as a 4xx the way a thrown `{ status }` is in core. */
+const httpStatusError = (error: unknown): unknown =>
+  !asFailure(error) &&
+  error !== null &&
+  typeof error === "object" &&
+  "status" in error &&
+  typeof error.status === "number" &&
+  Number.isInteger(error.status) &&
+  error.status >= 400 &&
+  error.status < 500
+    ? new BrickError({
+        code: "HTTP_ERROR",
+        message:
+          "message" in error && typeof error.message === "string"
+            ? error.message
+            : "Endpoint error",
+        status: error.status,
+      })
+    : error;
+
+/** The JSON of `build`, kept until the registry (or the endpoints) change. */
+function cachedJson(
+  build: () => unknown,
+  revision: () => readonly [unknown, number],
+): () => string {
+  let seen: readonly [unknown, number] | undefined;
+  let json = "";
+  return () => {
+    const current = revision();
+    if (!seen || seen[0] !== current[0] || seen[1] !== current[1]) {
+      json = JSON.stringify(build());
+      seen = current;
+    }
+    return json;
+  };
 }
 
 /**
- * Create the HTTP application: an Elysia app that serves every service's
- * actions (and the tools that opt in with `http: true`) as routes, with
- * `/_health`, an OpenAPI document at `/openapi.json`, Scalar at `/docs`,
- * Swagger UI at `/swagger`, and the shape of the services at `/_brick/services`.
+ * Create the app: a fetch handler that serves every service's actions, plus
+ * `/_health`, an OpenAPI document at `/openapi.json` and Scalar at `/docs`.
+ * Routes, success bodies and error JSON are the ones 0.16 answered, so
+ * `@brickkit/core/client` works against it.
  *
- * Services come from the global registry unless `services` is given. The app
- * does not listen by itself: export it from your entry file, where `brick dev`,
- * `brick start`, and the Vite plugin load it, or call `app.listen(port)` in your
- * own server bootstrap.
- *
- * @param options - `prefix` for action routes (default `/api`), `services`,
- * `title`, `version`, and `description` for the OpenAPI document, `docs` and the
- * paths of its pages, `requestLogging`, `reference`, `endpoints`, `secrets`,
- * `telemetry`, `documentation`, and `dashboard`. See `CreateServerOptions`.
- * @returns The app, with `definition` (its services, prefix, and routes),
- * `endpoint()` to add raw routes, and `listEndpoints()` to list them.
- * @throws When a required secret is missing, `documentation` or `dashboard`
- * is invalid, or `deps` is passed (it moved to `defineService({ deps })`).
+ * @throws When two services share a name, or two actions share a URL segment.
  * @example
- * import { brick } from "@brickkit/core";
- * import { pagesService } from "./services/pages";
- *
- * export default brick({
- *   services: [pagesService],
- *   title: "Pages API",
- *   telemetry: true,
- * });
+ * export default brick({ services: [pages], layer: Mailer.layer });
  */
-export function brick(options: CreateServerOptions = {}): BrickApp {
-  if ("deps" in options)
-    throw new Error(
-      "Brick: brick({ deps }) was removed in 0.16. Move each value into the service that uses it: defineService(name, { deps: { ... } }).",
-    );
-  const prefix =
-    options.prefix ?? options.compilation?.ir.prefix ?? DEFAULT_PREFIX;
-  const title = options.title ?? OPENAPI_DEFAULTS.title;
-  const version = options.version ?? OPENAPI_DEFAULTS.version;
-  const enableDocs = options.docs ?? true;
-  const openApiPath = options.openApiPath ?? OPENAPI_DEFAULTS.path;
-  const docsPath = options.docsPath ?? "/docs";
-  const swaggerPath = options.swaggerPath ?? "/swagger";
+export function brick<
+  const TActions extends readonly AnyAction[] = readonly AnyAction[],
+  TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
+    never,
+    any,
+    never
+  >,
+>(
+  options: BrickOptions<TActions, TLayer> & LayerCheck<TActions, TLayer> = {},
+): BrickApp<LayerOut<TLayer>> {
+  const {
+    prefix = DEFAULT_PREFIX,
+    title = OPENAPI_DEFAULTS.title,
+    version = OPENAPI_DEFAULTS.version,
+    docs = true,
+    openApiPath = OPENAPI_DEFAULTS.path,
+    docsPath = "/docs",
+    swaggerPath = "/swagger",
+    requestLogging = true,
+  } = options;
+  const services = options.services ?? getGlobalRegistry().list();
+  if (options.secrets?.validate !== false)
+    resolveSecrets({ source: options.secrets?.source });
+  const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
   // The dashboard shows what is traced, so having one means tracing.
-  const telemetry = options.telemetry === true || dashboard !== undefined;
-
-  const app = new Elysia();
-
-  // Fail fast on missing required secrets before serving anything.
-  // No-op when no secrets are registered.
-  if (options.secrets?.validate !== false) {
-    resolveSecrets({ source: options.secrets?.source });
-  }
-
-  const services = options.services ?? getGlobalRegistry().list();
-  const effects = appRuntime(options.layer);
-  for (const service of services) bindRuntime(service, effects);
+  const telemetry = Boolean(options.telemetry) || dashboard !== undefined;
+  if (telemetry) instrumentFetch();
+  const cors = options.cors ? corsHook(options.cors) : undefined;
+  const documentation = normalizeDocumentation(options.documentation);
+  for (const service of services) checkRecordAccess(service);
+  const described = describeRoutes(services, prefix);
   const plugins = setupAppPlugins(
     services.flatMap((service) => installedPlugins(service)),
     options.plugins ?? [],
   );
-  const addressSource = {
-    clientIp: options.clientIp,
-    server: () => app.server,
-  };
-  // CORS first, so preflights are answered and its headers reach responses
-  // from middleware, which skips the later lifecycle hooks.
-  app.onRequest(({ request }) => {
-    markDashboardArrival(request);
-    markAddressSource(request, addressSource);
-  });
-  if (options.cors) app.onRequest(corsHook(options.cors));
-  // A body that is not JSON fails in Elysia before any handler runs: answer it as the same ValidationError a webhook gives, with the trace headers, not Elysia's problem+json.
-  app.onError(({ error, request, route, path, headers, set }: any) => {
-    const status = (error as { status?: unknown } | null)?.status;
-    noteFailure(request, error, typeof status === "number" ? status : 500);
-    if (
-      !(error instanceof ParseError) ||
-      !request.headers.get("content-type")?.toLowerCase().includes("json")
-    )
-      return;
-    const action = mountedRoutes.find(
-      (ir) => ir.method === request.method && ir.path === (route ?? path),
-    )?.action;
-    const response = toErrorResponse(
-      invalid(action ?? "endpoint", "input", [
-        { path: "", message: "Body is not valid JSON" },
-      ]),
-      { logger: console, requestId: requestIds(headers, set).requestId },
-    );
-    set.status = response.status;
-    return response;
-  });
-  for (const handler of plugins.middleware)
-    app.onRequest((context) => withRuntime(effects, () => handler(context)));
-  if (options.onError || options.onResponse) {
-    const { onError, onResponse } = options;
-    /** Run an app hook: its result, or `undefined` after logging a failure of it, which is never the request's. */
-    const runHook = async <A>(name: string, call: () => Returns<A>) => {
-      try {
-        return { value: await withRuntime(effects, () => settle(call())) };
-      } catch (error) {
-        console.error(`[Brick-TS] The ${name} hook failed:`, error);
-      }
-    };
-    // The outermost handler, so it sees every response: errors, preflights and what middleware answered.
-    app.wrap((fetch) => async (request, ...rest) => {
-      let response = await fetch(request, ...rest);
-      // A socket upgrade has no response.
-      if (!(response instanceof Response)) return response;
-      const failure = onError && response.status >= 500 && failureOf(request);
-      if (failure) {
-        const replaced = response;
-        const replacement = await runHook("onError", () =>
-          onError({ error: failure.error, request, response: replaced }),
-        );
-        if (replacement?.value instanceof Response)
-          response = keepTraceIds(replacement.value, replaced);
-      }
-      if (!onResponse) return response;
-      const headers = new Headers(response.headers);
-      const done = await runHook("onResponse", () =>
-        onResponse({ request, status: response.status, headers }),
-      );
-      // A hook that failed may have left `headers` half changed.
-      return done ? withHeaders(response, headers) : response;
-    });
-  }
+  const localDirs = localFileDirs(options.files ?? []);
 
-  // Mounted and registered in one call, so actions and sockets can't shadow them.
-  const registeredRoutes = new Map<string, boolean>();
+  // Routes the app serves, by key; `true` marks a plugin's. Built-ins first, so nothing shadows them.
+  const claimed = new Map<string, boolean>();
   const webhookRoutes = new Map<string, string>();
-  const builtIn = (path: string, handler: any) => {
-    app.get(path, handler);
-    registeredRoutes.set(routeKey("GET", path), false);
+  const claim = (
+    method: string,
+    path: string,
+    plugin = false,
+    webhook?: string,
+  ) => {
+    const key = routeKey(method, path);
+    if (!claimed.has(key)) {
+      claimed.set(key, plugin);
+      if (webhook) webhookRoutes.set(key, webhook);
+      return true;
+    }
+    const other = webhook ?? webhookRoutes.get(key);
+    if (other)
+      throw new DuplicateNameError(
+        `Brick: route '${method} ${path}' is claimed by webhook '${other}' and by another route; a webhook cannot share its route`,
+      );
+    if (plugin || claimed.get(key))
+      throw new DuplicateNameError(
+        `Brick: duplicate plugin route '${method} ${path}'`,
+      );
+    return false;
   };
-
-  builtIn("/_health", () => ({
-    status: "ok",
-    uptime: process.uptime(),
-    timestamp: Date.now(),
-  }));
-
-  // Request logging first so every route below is timed.
-  const requestLogging = options.requestLogging ?? true;
-  if (requestLogging !== false)
-    app.use(
-      requestLoggingPlugin(requestLogging === true ? {} : requestLogging),
-    );
-
-  // Scalar API reference page (opt-in): `reference: true`, or options with a path.
+  const builtIn = (path: string) => void claim("GET", path);
+  builtIn("/_health");
   const reference = options.reference ?? false;
   const referenceOptions: ReferenceOptions =
     typeof reference === "object" ? reference : {};
   const referencePath =
     reference === true ? "/reference" : referenceOptions.path;
-  if (referencePath !== undefined) {
-    builtIn(
-      referencePath,
-      htmlResponse(
-        scalarDocsHTML(
-          referenceOptions.specUrl ?? openApiPath,
-          referenceOptions.title ?? title,
-        ),
-      ),
-    );
-  }
-
-  const byName = new Map<string, unknown>();
-  for (const service of services) {
-    if ((byName.get(service.name) ?? service) !== service)
-      throw new DuplicateNameError(
-        `Brick: duplicate service "${service.name}" in brick()`,
-      );
-    byName.set(service.name, service);
-  }
-  const eventsOptions = plugins.listeners.length
-    ? {
-        ...options.events,
-        listeners: [...(options.events?.listeners ?? []), ...plugins.listeners],
-      }
-    : options.events;
-  const events = eventsOptions
-    ? new EventsHub(
-        eventsOptions,
-        appDeps(services),
-        telemetry,
-        effects,
-      ).attach(services)
-    : undefined;
-  if (events?.workflows)
-    app.all(WEBHOOK_ROUTE, ({ request }) => events.webhook(request));
-  if (telemetry) {
-    for (const service of services) instrumentDatabase(service.getDb());
-    instrumentFetch();
-  }
-
-  // Close declarations before anything reads them.
-  for (const service of services) service.build();
-  for (const service of services)
-    checkFileStorages(service, [
-      portOf(service).deps,
-      ...installedPlugins(service).map(pluginDepsOf),
-    ]);
-  const localDirs = localFileDirs([
-    ...services.map((service) => portOf(service).deps),
-    ...plugins.deps,
-  ]);
-  if (localDirs.size) builtIn(LOCAL_FILES_ROUTE, localFilesRoute(localDirs));
+  if (referencePath !== undefined) builtIn(referencePath);
+  if (docs)
+    for (const path of [openApiPath, docsPath, swaggerPath]) builtIn(path);
+  builtIn("/_brick/services");
+  if (localDirs.size) builtIn(LOCAL_FILES_ROUTE);
 
   const endpointDefs: EndpointDefinition[] = [];
   /** The endpoints a route serves: a refused one is not described in OpenAPI. */
   const served = new Set<EndpointDefinition>();
   let endpointRevision = 0;
+  const logger = defaultLogger;
+  const pluginEndpoint = (endpoint: PluginEndpoint): EndpointDefinition => ({
+    method: endpoint.method,
+    path: endpoint.path,
+    service: endpoint.service,
+    plugin: endpoint.plugin,
+    ...(endpoint.summary && { summary: endpoint.summary }),
+    ...(endpoint.description && { description: endpoint.description }),
+    ...(endpoint.tags && { tags: endpoint.tags }),
+    handler: ({ params, query, body, headers, request, set, ...call }) =>
+      endpoint.handler(
+        { params, query, body, headers, request, set },
+        { request, ...call },
+      ),
+  });
+  // Endpoints beat actions to a route, as in core: they are claimed first.
+  const mountedEndpoints: EndpointDefinition[] = [];
+  const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
+    checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
+    const mounted = claim(def.method, def.path, plugin);
+    endpointDefs.push(def);
+    if (mounted) served.add(def);
+    endpointRevision++;
+    return mounted;
+  };
+  for (const service of services)
+    for (const endpoint of getPluginEndpoints(service, prefix)) {
+      const def = pluginEndpoint(endpoint);
+      if (mountEndpoint(def, true)) mountedEndpoints.push(def);
+    }
+  for (const def of options.endpoints ?? [])
+    if (mountEndpoint(def)) mountedEndpoints.push(def);
 
-  const buildSpec = () => {
+  const routes: RouteIR[] = [];
+  const bindings: typeof described.bindings = [];
+  for (const [index, route] of described.routes.entries())
+    if (
+      claim(
+        route.method,
+        route.path,
+        Boolean(route.plugin),
+        route.kind === "webhook"
+          ? `${route.service}.${route.action}`
+          : undefined,
+      )
+    ) {
+      routes.push(route);
+      bindings.push(described.bindings[index]!);
+    }
+
+  let architecture: string | undefined;
+  let architectureAt: readonly [unknown, number] | undefined;
+  const architectureJson = () => {
+    const registry = getGlobalRegistry();
+    if (
+      !architecture ||
+      architectureAt?.[0] !== registry ||
+      architectureAt[1] !== registry.revision
+    ) {
+      architecture = JSON.stringify(exportArchitecture(definition));
+      architectureAt = [registry, registry.revision];
+    }
+    return architecture;
+  };
+  const openApiDocument = () => {
     const spec = generateOpenApiSpec({
       title,
       version,
@@ -431,62 +745,312 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
       prefix,
       services,
     });
-    const paths = { ...spec.paths };
+    const paths: Record<string, any> = { ...spec.paths };
     for (const [path, operations] of Object.entries(
       endpointPaths(endpointDefs.filter((def) => served.has(def))),
     ))
       paths[path] = { ...paths[path], ...operations };
     return { ...spec, paths };
   };
+  const specJson = cachedJson(openApiDocument, () => {
+    const registry = getGlobalRegistry();
+    return [registry, registry.revision + endpointRevision];
+  });
 
-  if (enableDocs) {
-    builtIn(
-      openApiPath,
-      cachedJsonRoute(
-        buildSpec,
-        () =>
-          [
-            getGlobalRegistry(),
-            getGlobalRegistry().revision + endpointRevision,
-          ] as const,
+  // The app's databases: its services', and those the endpoints given at startup name.
+  const databases = new Set(
+    [
+      ...services.map((service) => service.database),
+      ...(options.endpoints ?? []).map((endpoint) => endpoint.database),
+    ].flatMap((database) => (database ? [database.layer] : [])),
+  );
+  const storages = new Set([
+    ...(options.storage ? [options.storage] : []),
+    ...services.flatMap((service) =>
+      service.storage ? [service.storage] : [],
+    ),
+  ]);
+  const backgroundScope = Scope.makeUnsafe();
+  // A logger the app's own layer provides replaces this one.
+  const loggerLayer = Logger.layer([brickLogger]);
+  const infrastructure = [
+    Layer.succeed(ProcessRole)(role),
+    Layer.succeed(BackgroundScope)(backgroundScope),
+    ...databases,
+    ...[...storages].map((storage) => storage.layer),
+    ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
+    ...(telemetry
+      ? [
+          telemetryLayerOf(
+            typeof options.telemetry === "object"
+              ? options.telemetry.otlp
+              : undefined,
+          ),
+        ]
+      : []),
+  ];
+  const infrastructureLayer = Layer.mergeAll(
+    loggerLayer,
+    ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
+  );
+  // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does. Merged between the logger and the rest, as before: it may replace the logger, and never the services Brick provides.
+  const base: Layer.Layer<never, any, never> = options.layer
+    ? Layer.mergeAll(
+        loggerLayer,
+        Layer.provide(options.layer, infrastructureLayer),
+        ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
+      )
+    : infrastructureLayer;
+  const eventsOptions = plugins.listeners.length
+    ? {
+        ...options.events,
+        listeners: [...(options.events?.listeners ?? []), ...plugins.listeners],
+      }
+    : options.events;
+  const events =
+    eventsOptions && createEvents(eventsOptions, services, telemetry, role);
+  const definition = Object.freeze({
+    services: Object.freeze([...services]),
+    prefix,
+    routes: Object.freeze(routes),
+    ...(documentation ? { documentation } : {}),
+    sockets: Object.freeze(
+      services.flatMap((service) =>
+        service.listSockets().map((socket) => ({
+          ...socket.schema,
+          service: service.name,
+          path: socketPath(prefix, service.name, socket),
+        })),
+      ),
+    ),
+    ...(events ? { events: events.describe() } : {}),
+    plugins: Object.freeze(plugins.plugins),
+    telemetry,
+    dashboard,
+  });
+  const runtime = ManagedRuntime.make(
+    events
+      ? (events.layer.pipe(Layer.provideMerge(base)) as unknown as Layer.Layer<
+          never,
+          any,
+          never
+        >)
+      : base,
+  );
+  const appEvents = events?.bind(runtime);
+
+  const log = loggerOf(requestLogging);
+  // The error behind each 5xx answer, for `onError`.
+  const failures = new WeakMap<Request, unknown>();
+  const noteFailure = (
+    request: Request,
+    cause: Cause.Cause<unknown>,
+    envelope: { status: number },
+  ) => {
+    if (envelope.status < 500) return;
+    const error = Cause.squash(cause);
+    // A failure keeps the error it stands for as `cause`.
+    failures.set(
+      request,
+      (error instanceof BrickError || isTagged(error)) &&
+        causeOf(error) !== undefined
+        ? causeOf(error)
+        : error,
+    );
+  };
+
+  /**
+   * The route's response, with the trace ids echoed and the request logged.
+   * With `trace`, and `telemetry` on, the request is a span.
+   */
+  const serve = (
+    respond: (
+      ids: ReturnType<typeof requestIds>,
+      web: Request,
+    ) => Effect.Effect<
+      HttpServerResponse.HttpServerResponse,
+      unknown,
+      HttpServerRequest.ParsedSearchParams | HttpRouter.RouteContext
+    >,
+    trace?: { method: string; path: string },
+  ) =>
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const web =
+        request.source instanceof Request
+          ? request.source
+          : yield* HttpServerRequest.toWeb(request);
+      markDashboardArrival(web);
+      const started = Date.now();
+      const build = (span?: Tracer.Span) =>
+        Effect.gen(function* () {
+          const ids = requestIds(web.headers, span?.traceId);
+          let failure: ReturnType<typeof toErrorResponse> | undefined;
+          const response = HttpServerResponse.setHeaders(
+            yield* respond(ids, web).pipe(
+              Effect.catchCause((cause) =>
+                Effect.sync(() => {
+                  const envelope = toErrorResponse(cause, {
+                    logger,
+                    requestId: ids.requestId,
+                  });
+                  failure = envelope;
+                  noteFailure(web, cause, envelope);
+                  const retry = (
+                    envelope.details as { retryAfterSeconds?: unknown }
+                  )?.retryAfterSeconds;
+                  return HttpServerResponse.jsonUnsafe(envelope, {
+                    status: envelope.status,
+                    ...(envelope.status === 429 &&
+                      Number.isFinite(retry) && {
+                        headers: {
+                          "retry-after": String(
+                            Math.max(1, Math.ceil(retry as number)),
+                          ),
+                        },
+                      }),
+                  });
+                }),
+              ),
+            ),
+            {
+              "x-trace-id": ids.traceId,
+              "x-request-id": ids.requestId,
+              ...(span && { traceparent: traceparentOf(span) }),
+            },
+          );
+          if (span) recordResponse(span, response, ids.traceId, failure);
+          return response;
+        });
+      const response =
+        trace && telemetry
+          ? yield* Effect.flatMap(runtime.contextEffect, (context) =>
+              traceRequest(web, trace.method, trace.path, build).pipe(
+                Effect.provideContext(context),
+              ),
+            )
+          : yield* build();
+      log?.(
+        `${web.method} ${new URL(web.url).pathname} → ${response.status} (${Date.now() - started}ms)`,
+      );
+      return response;
+    });
+
+  const actionRoutes = routes.map((route, index) => {
+    const { action } = bindings[index]!;
+    return HttpRouter.route(
+      route.method,
+      route.path as `/${string}`,
+      serve(
+        ({ traceId, requestId }, web) =>
+          Effect.gen(function* () {
+            const call = { request: web, traceId, requestId };
+            const run = action.deliver
+              ? action.deliver(web, call)
+              : action.execute({
+                  ...(yield* readInput(route, action, web)),
+                  ctx: call,
+                });
+            const context = yield* runtime.contextEffect;
+            return success(yield* run.pipe(Effect.provideContext(context)));
+          }),
+        { method: route.method, path: route.path },
       ),
     );
-    builtIn(docsPath, htmlResponse(scalarDocsHTML(openApiPath, title)));
-    builtIn(swaggerPath, htmlResponse(swaggerDocsHTML(openApiPath, title)));
-  }
-  // Built from `definition`, below.
-  builtIn("/_brick/services", (context: any) => architecture(context));
+  });
 
-  const dashboardTools: Tool<any, any, any, any>[] = [];
-  const dashboardToolService = new Map<string, string>();
+  const endpointRoute = (def: EndpointDefinition) => {
+    // A generator handler runs as `Effect.fn("endpoint <METHOD> <path>")`.
+    const run = handler(`endpoint ${def.method} ${def.path}`, def.handler);
+    const database =
+      def.database ?? resolveEndpointDatabase(def.service, services);
+    return HttpRouter.route(
+      def.method,
+      def.path as `/${string}`,
+      serve(
+        ({ traceId, requestId }, web) =>
+          Effect.gen(function* () {
+            const set: EndpointContext["set"] = { headers: {} };
+            const params = Object.fromEntries(
+              Object.entries(yield* HttpRouter.params).filter(
+                ([, value]) => value !== undefined,
+              ),
+            ) as Record<string, string>;
+            const body = yield* readBody(web, def.maxBodyBytes);
+            const result = yield* Effect.gen(function* () {
+              const db = database && (yield* database.Database);
+              return yield* run({
+                params,
+                query: Object.fromEntries(new URL(web.url).searchParams),
+                body,
+                headers: Object.fromEntries(web.headers),
+                request: web,
+                set,
+                db,
+                traceId,
+                requestId,
+              });
+            }).pipe(
+              // A thrown `{ status }` is a defect here, as it is a throw in core.
+              Effect.catchCause((cause) => {
+                const thrown = Cause.findDefect(cause);
+                const failure = Result.isSuccess(thrown)
+                  ? httpStatusError(thrown.success)
+                  : thrown;
+                return failure instanceof BrickError
+                  ? Effect.fail(failure)
+                  : Effect.failCause(cause);
+              }),
+              Effect.mapError(httpStatusError),
+              Effect.provideContext(yield* runtime.contextEffect),
+            );
+            return HttpServerResponse.fromWeb(answer(result, set));
+          }),
+        { method: def.method, path: def.path },
+      ),
+    );
+  };
+  const endpointRoutes = mountedEndpoints.map(endpointRoute);
+
+  const dashboardTools = new Map<string, { tool: AnyTool; service: string }>();
   for (const service of services)
     for (const tool of service.listTools()) {
-      if (tool.config.dashboard !== true) continue;
+      if ((tool.config as { dashboard?: boolean }).dashboard !== true) continue;
       if ((DASHBOARD_MCP_TOOLS as readonly string[]).includes(tool.name))
         throw new DuplicateNameError(
           `Brick: the tool '${tool.name}' is marked dashboard: true, but the dashboard's MCP endpoint has a tool of that name. Rename yours.`,
         );
-      const other = dashboardToolService.get(tool.name);
-      if (other !== undefined)
+      const other = dashboardTools.get(tool.name);
+      if (other)
         throw new DuplicateNameError(
-          `Brick: the services '${other}' and '${service.name}' both have a tool '${tool.name}' marked dashboard: true. The dashboard's MCP endpoint needs one name per tool, so rename one of them.`,
+          `Brick: the services '${other.service}' and '${service.name}' both have a tool '${tool.name}' marked dashboard: true. The dashboard's MCP endpoint needs one name per tool, so rename one of them.`,
         );
-      dashboardToolService.set(tool.name, service.name);
-      dashboardTools.push(tool);
+      dashboardTools.set(tool.name, { tool, service: service.name });
     }
-  const toolRegistry = createMcpRegistry({ tools: dashboardTools });
+  const mcpKey = routeKey("POST", DASHBOARD_MCP_ROUTE);
+  const mcpRouteTaken = () =>
+    new DuplicateNameError(
+      `Brick: 'POST ${DASHBOARD_MCP_ROUTE}' is the dashboard's MCP endpoint`,
+    );
+  if (claimed.has(mcpKey)) throw mcpRouteTaken();
+  const toolRegistry = createMcpRegistry({
+    tools: [...dashboardTools.values()].map(({ tool }) => tool),
+  });
   const readsOnly = (tool: McpToolDefinition) =>
     tool.annotations.readOnlyHint === true;
+  // A tool that can change data is for a signed-in user: a token only reads.
   const forCaller = (write: boolean): McpRegistry => ({
     listTools: () =>
       toolRegistry.listTools().filter((tool) => write || readsOnly(tool)),
     callTool(name, args, ctx) {
       const tool = toolRegistry.listTools().find((item) => item.name === name);
-      if (tool && !write && !readsOnly(tool))
-        throw new Error(
-          `${name} can change data, so only a signed-in user may call it: dashboard.auth.authorize must return { user }. A token, or authorize returning true, can only read.`,
-        );
-      return toolRegistry.callTool(name, args, ctx);
+      return tool && !write && !readsOnly(tool)
+        ? Effect.fail(
+            new Forbidden({
+              message: `${name} can change data, so only a signed-in user may call it: dashboard.auth.authorize must return { user }. A token, or authorize returning true, can only read.`,
+            }),
+          )
+        : toolRegistry.callTool(name, args, ctx);
     },
   });
   const mcpHandlers = [false, true].map((write) =>
@@ -495,348 +1059,422 @@ export function brick(options: CreateServerOptions = {}): BrickApp {
       serverInfo: { name: title, version },
     }),
   );
-  app.post(DASHBOARD_MCP_ROUTE, ({ request }) => {
-    const caller = dashboardMcpCaller(request);
-    return caller
-      ? mcpHandlers[caller.write ? 1 : 0]!(request, {
-          dashboard: caller.user ? { user: caller.user } : {},
-        })
-      : new Response("Unauthorized", { status: 401 });
-  });
-  registeredRoutes.set(routeKey("POST", DASHBOARD_MCP_ROUTE), false);
-
-  const sockets = services.flatMap((service) =>
-    service.listSockets().map((definition) => ({
-      service: service.name,
-      path: socketPath(prefix, service.name, definition),
-      definition,
-    })),
-  );
-  const rawSockets = services.flatMap((service) =>
-    service.listRawSockets().map((definition) => ({
-      service: service.name,
-      path: socketPath(prefix, service.name, definition),
-      definition,
-    })),
-  );
-  const socketRoutes = new Set<string>();
-  for (const socket of [...sockets, ...rawSockets]) {
-    const key = routeKey("GET", socket.path);
-    if (registeredRoutes.has(key) || socketRoutes.has(key))
-      throw new DuplicateNameError(
-        `Brick: duplicate socket route '${socket.path}'`,
-      );
-    socketRoutes.add(key);
-  }
-  const mountRoute = (
-    method: HttpMethod,
-    path: string,
-    handler: any,
-    plugin = false,
-    hook?: object,
-    webhook?: string,
-  ) => {
-    const key = routeKey(method, path);
-    if (socketRoutes.has(key))
-      throw new DuplicateNameError(
-        `Brick: route '${method} ${path}' conflicts with a socket`,
-      );
-    if (registeredRoutes.has(key)) {
-      const other = webhook ?? webhookRoutes.get(key);
-      if (other)
-        throw new DuplicateNameError(
-          `Brick: route '${method} ${path}' is claimed by webhook '${other}' and by another route; a webhook cannot share its route`,
-        );
-      if (plugin || registeredRoutes.get(key))
-        throw new DuplicateNameError(
-          `Brick: duplicate plugin route '${method} ${path}'`,
-        );
-      return false;
-    }
-    if (hook) app.route(method, path, hook, handler);
-    else app.route(method, path, handler);
-    registeredRoutes.set(key, plugin);
-    if (webhook) webhookRoutes.set(key, webhook);
-    return true;
-  };
-
-  const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
-    checkEndpointBodyLimit(def);
-    const handler = createEndpointHandler(def, services);
-    const mounted = mountRoute(
-      def.method,
-      def.path,
-      telemetry
-        ? (context: any) =>
-            traceHttpRequest(context, def.method, def.path, () =>
-              handler(context),
-            )
-        : handler,
-      plugin,
-      def.maxBodyBytes === undefined
-        ? undefined
-        : { parse: bodyLimitParser(def.maxBodyBytes) },
+  const get = (
+    path: `/${string}`,
+    response: () => HttpServerResponse.HttpServerResponse,
+  ) =>
+    HttpRouter.route(
+      "GET",
+      path,
+      serve(() => Effect.sync(response)),
     );
-    if (mounted) served.add(def);
-    endpointDefs.push(def);
-    endpointRevision++;
-  };
-
-  for (const service of services) {
-    for (const def of getPluginEndpoints(service, prefix))
-      mountEndpoint(def, true);
-  }
-
-  for (const def of options.endpoints ?? []) {
-    mountEndpoint(def);
-  }
-
-  const brickApp = app as unknown as BrickApp;
-  brickApp.endpoint = (def: EndpointDefinition) => {
-    mountEndpoint(def);
-  };
-  brickApp.listEndpoints = () => [...endpointDefs];
-  brickApp.openApiDocument = buildSpec;
-  brickApp.referenceDocuments = async () => {
-    const documents: ApiDocument[] = enableDocs
-      ? [{ title, document: buildSpec() as unknown as OpenApiDocument }]
-      : [];
-    for (const extra of referenceOptions.documents ?? []) {
-      try {
-        const document =
-          typeof extra.document === "function"
-            ? await extra.document()
-            : extra.document;
-        documents.push({ title: extra.title, document });
-      } catch (error) {
-        console.warn(
-          `[Brick-TS] Skipping the "${extra.title}" API document: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
-    return documents;
-  };
-
-  const compilation =
-    options.compilation ??
-    compileBrickApplication({
-      services,
-      prefix,
-      mode: options.compiler === false ? "generic" : "specialized",
-    });
-  if (
-    compilation.ir.prefix !== prefix ||
-    JSON.stringify(compilation.ir.services) !==
-      JSON.stringify(services.map((service) => service.name))
-  ) {
-    throw new Error(
-      "Brick compiler: server services/prefix differ from the bound compilation",
-    );
-  }
-  const mountedRoutes: RouteIR[] = [];
-  for (const route of compilation.routes) {
-    const { handler } = route;
-    const invoke = (context: any) => {
-      const result = telemetry
-        ? withSpan(
-            `${SPAN.actionPrefix}${route.ir.service}.${route.ir.action}`,
-            {
-              [ATTR.service]: route.ir.service,
-              [ATTR.action]: route.ir.action,
-            },
-            () => handler(context),
-          )
-        : handler(context);
-      return result &&
-        typeof (result as PromiseLike<unknown>).then === "function"
-        ? Promise.resolve(result).then(jsonActionResult)
-        : jsonActionResult(result);
-    };
-    const mounted = mountRoute(
-      route.ir.method,
-      route.ir.path,
-      telemetry
-        ? (context: any) =>
-            traceHttpRequest(context, route.ir.method, route.ir.path, () =>
-              invoke(context),
-            )
-        : invoke,
-      Boolean(route.ir.plugin),
-      route.ir.kind === "webhook"
-        ? { parse: rawBodyParser(route.ir.bodyLimit!) }
-        : route.ir.bodyLimit
-          ? { parse: bodyLimitParser(route.ir.bodyLimit) }
-          : undefined,
-      route.ir.kind === "webhook"
-        ? `${route.ir.service}.${route.ir.action}`
-        : undefined,
-    );
-    if (mounted) mountedRoutes.push(route.ir);
-  }
-
-  // Bun has one WebSocket config per server; routes with a lower limit enforce it themselves.
-  if (sockets.length || rawSockets.length)
-    app.use(
-      websocket({
-        maxPayloadLength: Math.max(
-          SOCKET_MAX_BYTES,
-          ...rawSockets.map(({ definition }) => definition.maxPayloadBytes),
-        ),
-        backpressureLimit: SOCKET_BUFFER_BYTES,
-        closeOnBackpressureLimit: true,
+  const page = (path: string, html: string) =>
+    get(path as `/${string}`, () =>
+      HttpServerResponse.text(html, {
+        contentType: "text/html; charset=utf-8",
       }),
     );
-  mountSockets(
-    app,
-    sockets,
-    options.sockets?.broker ?? localBroker(),
-    options.sockets?.secret,
+  const builtIns = [
+    get("/_health", () =>
+      HttpServerResponse.jsonUnsafe({
+        status: "ok",
+        uptime: process.uptime(),
+        timestamp: Date.now(),
+      }),
+    ),
+    ...(referencePath !== undefined
+      ? [
+          page(
+            referencePath,
+            scalarDocsHTML(
+              referenceOptions.specUrl ?? openApiPath,
+              referenceOptions.title ?? title,
+            ),
+          ),
+        ]
+      : []),
+    ...(docs
+      ? [
+          get(openApiPath as `/${string}`, () =>
+            HttpServerResponse.text(specJson(), {
+              contentType: "application/json;charset=utf-8",
+            }),
+          ),
+          page(docsPath, scalarDocsHTML(openApiPath, title)),
+          page(swaggerPath, swaggerDocsHTML(openApiPath, title)),
+        ]
+      : []),
+    get("/_brick/services", () =>
+      HttpServerResponse.text(architectureJson(), {
+        contentType: "application/json;charset=utf-8",
+      }),
+    ),
+    HttpRouter.route(
+      "POST",
+      DASHBOARD_MCP_ROUTE,
+      serve((_, web) =>
+        Effect.gen(function* () {
+          const caller = dashboardMcpCaller(web);
+          if (!caller)
+            return HttpServerResponse.text("Unauthorized", { status: 401 });
+          const context = yield* runtime.contextEffect;
+          const response = yield* mcpHandlers[caller.write ? 1 : 0]!(web, {
+            dashboard: caller.user ? { user: caller.user } : {},
+          }).pipe(Effect.provideContext(context));
+          return HttpServerResponse.fromWeb(response);
+        }),
+      ),
+    ),
+    ...(localDirs.size
+      ? [
+          HttpRouter.route(
+            "GET",
+            LOCAL_FILES_ROUTE,
+            serve((_, web) =>
+              Effect.promise(() => localFilesRoute(localDirs)(web)).pipe(
+                Effect.map(HttpServerResponse.fromWeb),
+              ),
+            ),
+          ),
+        ]
+      : []),
+  ];
+  // Core's Elysia answers an unmatched route with its own problem+json and no Brick headers.
+  const notFound = HttpRouter.route(
+    "*",
+    "*",
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      log?.(
+        `${request.method} ${new URL(request.url, "http://x").pathname} → 404 (0ms)`,
+      );
+      return HttpServerResponse.text(
+        JSON.stringify({
+          type: "not-found",
+          code: "not-found",
+          status: 404,
+          title: "Not Found",
+        }),
+        { status: 404, contentType: "application/problem+json" },
+      );
+    }),
   );
-  const raw = mountRawSockets(app, rawSockets, {
+
+  // Endpoints added after startup need the router built again; the old one is kept until `stop`, for requests in flight.
+  const lateRoutes: ReturnType<typeof endpointRoute>[] = [];
+  const buildWeb = () =>
+    HttpRouter.toWebHandler(
+      HttpRouter.addAll([
+        ...builtIns,
+        ...actionRoutes,
+        ...endpointRoutes,
+        ...lateRoutes,
+        notFound,
+      ]),
+      { disableLogger: true },
+    );
+  let web = buildWeb();
+  const retired: (typeof web)[] = [];
+  let stale = false;
+  const router = () => {
+    if (stale) {
+      retired.push(web);
+      web = buildWeb();
+      stale = false;
+    }
+    return web;
+  };
+  /** What a plugin's middleware answers with, or `undefined` to let the request through. `carried` collects the headers each one set, for the response either way. */
+  const intercept = async (
+    request: Request,
+    carried: Record<string, string>,
+  ) => {
+    for (const handler of plugins.middleware) {
+      const set: { status?: number | string; headers: Record<string, string> } =
+        { headers: {} };
+      const answered = await runtime.runPromise(
+        handler({ request, set }).pipe(
+          Effect.map((result) =>
+            result === undefined ? undefined : answer(result, set),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              const envelope = toErrorResponse(cause, { logger });
+              noteFailure(request, cause, envelope);
+              return Response.json(envelope, { status: envelope.status });
+            }),
+          ),
+        ) as Effect.Effect<Response | undefined>,
+      );
+      Object.assign(carried, set.headers);
+      if (answered) return answered;
+    }
+  };
+  /** Run an app hook: its result, or `undefined` after logging a failure of it, which is never the request's. */
+  const runHook = async <A>(
+    name: string,
+    effect: Effect.Effect<A, unknown, any>,
+  ): Promise<{ value: A } | undefined> => {
+    try {
+      return await runtime.runPromise(
+        effect.pipe(
+          Effect.map((value) => ({ value })),
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              logger.error(`The ${name} hook failed`, {}, Cause.pretty(cause));
+              return undefined;
+            }),
+          ),
+        ) as Effect.Effect<{ value: A } | undefined>,
+      );
+    } catch (error) {
+      logger.error(`The ${name} hook failed`, {}, error);
+    }
+  };
+  // A generator hook runs as `Effect.fn("onError")`.
+  const onError = options.onError && handler("onError", options.onError);
+  const onResponse =
+    options.onResponse && handler("onResponse", options.onResponse);
+  /** `onError`, then `onResponse`, on what the app is about to send. */
+  const hooked = async (request: Request, response: Response) => {
+    if (onError && response.status >= 500 && failures.has(request)) {
+      const replacement = await runHook(
+        "onError",
+        onError({ error: failures.get(request), request, response }),
+      );
+      if (replacement?.value instanceof Response)
+        response = keepTraceIds(replacement.value, response);
+    }
+    if (!onResponse) return response;
+    const headers = new Headers(response.headers);
+    const done = await runHook(
+      "onResponse",
+      onResponse({ request, status: response.status, headers }),
+    );
+    // A hook that failed may have left `headers` half changed.
+    return done ? withHeaders(response, headers) : response;
+  };
+  const fetch: BrickApp["fetch"] = async (input, init) => {
+    const request =
+      input instanceof Request && init === undefined
+        ? input
+        : new Request(input, init);
+    markAddressSource(request, {
+      clientIp: options.clientIp,
+      server: () => server,
+    });
+    // CORS first, so a preflight is answered and its headers reach what plugins' middleware answers too.
+    const policy = cors?.(request);
+    if (policy?.preflight) return hooked(request, policy.preflight);
+    const carried: Record<string, string> = {};
+    let response =
+      (plugins.middleware.length
+        ? await intercept(request, carried)
+        : undefined) ?? (await router().handler(request));
+    const corsHeaders = policy?.headers ?? {};
+    if (Object.keys(carried).length || Object.keys(corsHeaders).length) {
+      const headers = new Headers(response.headers);
+      // Headers a middleware set, under the response's own, as in core; CORS over both.
+      for (const [name, value] of Object.entries(carried))
+        if (!headers.has(name)) headers.set(name, value);
+      for (const [name, value] of Object.entries(corsHeaders))
+        headers.set(name, value);
+      response = withHeaders(response, headers);
+    }
+    return hooked(request, response);
+  };
+  // The layer is the app's only source of services, as for actions.
+  const run = (effect: Effect.Effect<any, any, any>) =>
+    runtime.runPromiseExit(effect as Effect.Effect<any, any, never>);
+  const raw = mountRawSockets({
+    services,
+    prefix,
+    run,
     telemetry,
     drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
   });
-  const definition = Object.freeze({
-    services: Object.freeze([...services]),
+  const sockets = mountSockets({
+    services,
     prefix,
-    routes: Object.freeze(mountedRoutes),
-    sockets: Object.freeze(
-      sockets.map(({ service, path, definition }) => ({
-        ...definition.schema,
-        service,
-        path,
-      })),
-    ),
-    telemetry,
-    documentation: normalizeDocumentation(options.documentation),
-    dashboard,
-    ...(events ? { events: events.describe() } : {}),
-    plugins: Object.freeze(plugins.plugins),
+    routes: [...routes, ...endpointDefs],
+    sockets: options.sockets,
+    raw,
+    run,
   });
-  Object.defineProperty(brickApp, "definition", { value: definition });
-  Object.defineProperty(brickApp, "events", { value: events });
-  Object.defineProperty(brickApp, "drain", { value: raw.drain });
-  Object.defineProperty(brickApp, "rawSockets", { value: raw.stats });
-  // Plugin lifecycle: start before serving, stop after the server stops.
-  const plugged = pluginLifecycle(plugins.lifecycles);
-  const lifecycle = {
-    start: () => withRuntime(effects, plugged.start),
-    stop: () => withRuntime(effects, plugged.stop),
-  };
-  const releaseStorages = useStorages([
-    ...services.map((service) => portOf(service).deps),
-    ...plugins.deps,
-  ]);
-  const listen = app.listen.bind(app);
-  const stop = app.stop.bind(app);
-  Object.defineProperty(brickApp, "start", { value: lifecycle.start });
-  // One rule with serve(): an app whose plugins fail to start does not serve.
-  // listen() is synchronous, so it stops the server it already opened.
-  brickApp.listen = ((...args: Parameters<typeof listen>) => {
-    lifecycle.start().catch((error) => {
-      console.error("[Brick-TS] A plugin failed to start:", error);
-      return Promise.resolve(stop(true))
-        .finally(releaseStorages)
-        .finally(async () => {
-          for (const service of services) unbindRuntime(service, effects);
-          await effects?.dispose();
-        })
-        .catch((stopError) =>
-          console.error(
-            "[Brick-TS] Stopping after a failed plugin start failed:",
-            stopError,
-          ),
-        );
-    });
-    return listen(...args);
-  }) as typeof brickApp.listen;
-  brickApp.stop = (async (closeActiveConnections?: boolean) => {
-    try {
-      // Before Elysia's stop, which terminates every open socket.
-      if (closeActiveConnections !== true) await raw.drain();
-      await stop(closeActiveConnections);
-    } finally {
-      try {
-        await lifecycle.stop();
-      } finally {
-        try {
-          await releaseStorages();
-        } finally {
-          for (const service of services) unbindRuntime(service, effects);
-          await effects?.dispose();
-        }
-      }
-    }
-  }) as typeof brickApp.stop;
-  Object.defineProperty(brickApp, "serve", {
-    value: async ({ port }: { port: number }) => {
-      await lifecycle.start();
-      listen(port);
-      events?.start();
-      return brickApp;
-    },
-  });
-  Object.defineProperty(brickApp, "shutdown", {
-    value: async (closeActiveConnections?: boolean) => {
-      if (closeActiveConnections !== true) await raw.drain();
-      await events?.stop();
-      await brickApp.stop(closeActiveConnections);
-    },
-  });
-
-  // Serialize stable metadata once; registry changes invalidate the snapshot.
-  const architecture = cachedJsonRoute(
-    () => getGlobalRegistry().exportArchitecture(definition),
-    () => {
-      const registry = getGlobalRegistry();
-      return [registry, registry.revision] as const;
-    },
+  const plugged = pluginLifecycle(plugins.lifecycles, (effect) =>
+    runtime.runPromise(effect as Effect.Effect<void, unknown>),
   );
-
-  return brickApp;
-}
-
-function normalizeDocumentation(
-  documentation: string | DocumentationOptions | undefined,
-): DocumentationOptions | undefined {
-  if (documentation === undefined) return undefined;
-  const options =
-    typeof documentation === "string" ? { dir: documentation } : documentation;
-  if (typeof options.dir !== "string" || options.dir === "")
-    throw new Error("Brick: documentation needs a folder, such as './docs'.");
-  return Object.freeze({
-    dir: options.dir,
-    ...(options.components ? { components: options.components } : {}),
-  });
-}
-
-function jsonActionResult(value: unknown): unknown {
-  return value === null
-    ? new Response("null", { headers: { "content-type": "application/json" } })
-    : value;
-}
-
-function htmlResponse(html: string): Response {
-  return new Response(html, {
-    headers: { "content-type": "text/html; charset=utf-8" },
-  });
-}
-
-/** Reuse serialized JSON, without sharing a mutable response body between requests. */
-function cachedJsonRoute(
-  build: () => unknown,
-  revision: () => readonly [unknown, number],
-) {
-  let [owner, version] = revision();
-  let json = JSON.stringify(build());
-  return ({ set }: { set: { headers: Record<string, unknown> } }) => {
-    const [currentOwner, currentVersion] = revision();
-    if (currentOwner !== owner || currentVersion !== version) {
-      json = JSON.stringify(build());
-      owner = currentOwner;
-      version = currentVersion;
-    }
-    set.headers["content-type"] = "application/json;charset=utf-8";
-    return json;
+  let stopped = false;
+  let stopping: Promise<void> | undefined;
+  const live = () => {
+    if (stopped)
+      throw new Error(
+        "Brick: the app has stopped, so it cannot run an effect in its runtime",
+      );
+    return runtime;
   };
+  let server:
+    | (ListeningServer & {
+        stop(force?: boolean): unknown;
+        requestIP(request: Request): { address: string } | null;
+      })
+    | undefined;
+  // Delivery and schedules start once; a failure is for the caller, who may try again.
+  let eventsStarting: Promise<void> | undefined;
+  const startEvents = () =>
+    (eventsStarting ??= appEvents?.start().catch((error) => {
+      eventsStarting = undefined;
+      throw error;
+    }));
+  // The layer first, so the app's background work starts at boot, then the plugins, and in a worker, which has no server to start for, event delivery.
+  let starting: Promise<void> | undefined;
+  const start = () =>
+    (starting ??= (async () => {
+      await runtime.context();
+      await plugged.start();
+      if (role === "worker") await startEvents();
+    })().catch((error) => {
+      starting = undefined;
+      throw error;
+    }));
+  const app: BrickApp = {
+    fetch,
+    handle: fetch,
+    role,
+    start,
+    listen(port) {
+      if (role === "worker")
+        throw new Error(
+          "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
+        );
+      const ready = start();
+      void server?.stop(true);
+      server = Bun.serve({
+        port,
+        fetch: async (request, bun) => {
+          await ready;
+          if (sockets?.matches(request)) return sockets.upgrade(request, bun);
+          return fetch(request);
+        },
+        websocket: sockets?.websocket ?? { message() {} },
+      });
+      ready.then(startEvents).catch((error) => {
+        console.error("[Brick] The app failed to start:", error);
+        app
+          .stop()
+          .catch((stopError) =>
+            console.error(
+              "[Brick] Stopping after a failed start failed:",
+              stopError,
+            ),
+          );
+      });
+      return server;
+    },
+    // Shared: a second stop, such as the one a failed start runs in the background,
+    // would otherwise stop the plugins and events on a runtime the first disposed.
+    stop: (force) =>
+      (stopping ??= (async () => {
+        // Before the server closes every connection.
+        if (force !== true) await raw.drain();
+        // First, so a poller never runs against a plugin that has stopped.
+        await Effect.runPromise(Scope.close(backgroundScope, Exit.void));
+        await server?.stop(true);
+        server = undefined;
+        try {
+          try {
+            await sockets?.dispose();
+          } finally {
+            await plugged.stop();
+          }
+        } finally {
+          try {
+            await appEvents?.stop();
+          } finally {
+            for (const handler of [web, ...retired.splice(0)])
+              await handler.dispose();
+            stopped = true;
+            await runtime.dispose();
+          }
+        }
+      })()),
+    runPromise: (effect) =>
+      Promise.resolve().then(() =>
+        live().runPromise(effect as Effect.Effect<any, any, never>),
+      ),
+    runFork: (effect) =>
+      live().runFork(effect as Effect.Effect<any, any, never>) as Fiber.Fiber<
+        any,
+        any
+      >,
+    events: appEvents,
+    get server() {
+      return server;
+    },
+    async serve({ port }) {
+      await start();
+      if (role !== "worker") {
+        app.listen(port);
+        await startEvents();
+      }
+      return app;
+    },
+    shutdown: (force) => app.stop(force),
+    drain: raw.drain,
+    rawSockets: raw.stats,
+    openApiDocument,
+    architecture: () => JSON.parse(architectureJson()) as ArchitectureSchema,
+    clientContract: () => describeClientContract(services, routes, prefix),
+    workflowRuns: async () => {
+      const state = Option.getOrUndefined(
+        await runtime.runPromise(Effect.serviceOption(WorkflowState)),
+      );
+      return (
+        state && workflowRuns(state, (effect) => runtime.runPromise(effect))
+      );
+    },
+    referenceDocuments: async () => {
+      const documents: ApiDocument[] = docs
+        ? [{ title, document: openApiDocument() as OpenApiDocument }]
+        : [];
+      for (const extra of referenceOptions.documents ?? [])
+        try {
+          documents.push({
+            title: extra.title,
+            document:
+              typeof extra.document === "function"
+                ? await extra.document()
+                : extra.document,
+          });
+        } catch (error) {
+          console.warn(
+            `[Brick] Skipping the "${extra.title}" API document: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      return documents;
+    },
+    endpoint(def) {
+      // Served by the app itself, and not in `claimed`: a second handler breaks the router.
+      if (routeKey(def.method, def.path) === mcpKey) throw mcpRouteTaken();
+      if (def.database && !databases.has(def.database.layer))
+        throw new Error(
+          `Brick: the endpoint '${def.method} ${def.path}' names a database the app does not hold: give it to a service, or pass the endpoint in brick({ endpoints }).`,
+        );
+      if (
+        def.method === "GET" &&
+        (definition.sockets.some((socket) => socket.path === def.path) ||
+          raw.paths.includes(def.path))
+      )
+        throw new DuplicateNameError(
+          `Brick: route '${def.method} ${def.path}' conflicts with a socket`,
+        );
+      if (mountEndpoint(def)) {
+        lateRoutes.push(endpointRoute(def));
+        stale = true;
+      }
+    },
+    listEndpoints: () => [...endpointDefs],
+    definition,
+  };
+  return app;
 }

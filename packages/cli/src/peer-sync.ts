@@ -1,4 +1,4 @@
-import type { DashboardPeer } from "@brickkit/effect";
+import type { DashboardPeer } from "@brickkit/core";
 import {
   HISTORY_SYNC_PAGE_SIZE,
   historyUrl,

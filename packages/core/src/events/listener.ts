@@ -1,14 +1,13 @@
-import { isEventRef, type EventRef } from "./catalog";
-import { buildErrorHelpers } from "../action";
-import { PLUGIN_DEPS } from "../deps";
-import type { Returns } from "../effect";
-import type { ActionErrorDefinition, ErrorBuilder } from "../types";
+import { Effect } from "effect";
+import { handler, type AnyHandled } from "../handler";
+import type { ErrorClasses } from "../errors";
+import { decodePayload, isEventRef, type EventRef } from "./catalog";
 import type {
   EventDelivery,
   EventListener,
-  EventWorkflow,
   ListenerFailure,
   RetryDecision,
+  WorkflowEvent,
 } from "./types";
 
 type EventOn = EventRef<any> | readonly EventRef<any>[];
@@ -22,87 +21,75 @@ type PayloadOf<O> =
 type ListenerConfig<
   TPayload,
   TOn = string | readonly string[],
-  TErrors extends Record<string, ActionErrorDefinition> = {},
+  TErrors extends ErrorClasses = readonly [],
 > = {
   name: string;
   on: TOn;
   maxAttempts?: number;
-  /** Errors `run` may raise with `error.CODE()`. Spread `defineError(...)` results or `errorsOf(action)` here. */
+  /** The error classes `run` may fail with, so `retry` can tell them apart. */
   errors?: TErrors;
   /** Decides what a failure does next. Without it every failure retries until `maxAttempts`. */
   retry?: (error: ListenerFailure<TErrors>) => RetryDecision;
 } & (
   | {
-      run: (
-        delivery: EventDelivery<TPayload>,
-        helpers: { error: ErrorBuilder<TErrors> },
-      ) => Returns<void>;
-      workflow?: never;
+      run: (delivery: EventDelivery<TPayload>) => AnyHandled<void>;
+      workflow?: false;
     }
-  | { workflow: EventWorkflow<TPayload>; run?: never }
+  | {
+      /** `run` is a durable workflow: see `EventListener.workflow`. */
+      workflow: true;
+      run: (event: WorkflowEvent<TPayload>) => AnyHandled<void>;
+    }
 );
 
 /**
- * Define a listener: code that runs for each event it listens for, after the write
- * that caused the event has been committed. Pass it to `brick({ events: {
- * listeners } })`.
+ * Define a listener: an Effect that runs for each event it listens for, after
+ * the write that caused the event has been committed. Pass it to
+ * `brick({ events: { listeners } })`.
  *
- * It either runs a handler (`run`) in the process that delivers events, or starts
- * a durable workflow (`workflow`) on the app's `events.world`. Delivery is at
- * least once. A handler that throws is retried later with a growing delay, then
- * parked as dead, so it can run again for the same event: use
- * `delivery.deliveryId` to make its work idempotent. A workflow needs no such
- * care: a delivery starts one run however often it is tried, and the workflow
- * retries its own steps.
+ * It runs in the process that delivers events, with the services of the app's
+ * layer. Delivery is at least once. A listener that fails is retried later with
+ * a growing delay, then parked as dead, so it can run again for the same event:
+ * use `delivery.deliveryId` to make its work idempotent.
  *
- * A listener can declare `errors`, as an action does, and raise them in `run` with
- * `error.CODE()`. `retry(error)` then picks `"retry"` or `"dead"` from the typed
- * `error.code`; anything not declared arrives as `{ code: "UNKNOWN", cause }`.
+ * With `workflow: true`, `run` is a durable workflow on the app's
+ * `WorkflowEngine` (put `workflowEngine(database)` in the app's `layer`): it
+ * receives the delivery without `attempt`, may use `Activity`, `DurableClock`
+ * and `DurableDeferred`, and a restart resumes it where it stopped. A delivery
+ * counts as done once its run has started, and starts one run however often it
+ * is tried: the run is named after the delivery id. The workflow retries its
+ * own steps, so a failure of `run` is logged and does not retry the delivery.
+ *
+ * A listener can declare `errors`, as an action does, and fail with them.
+ * `retry(error)` then picks `"retry"` or `"dead"` from the error, which it
+ * tells apart by `_tag`; anything not declared arrives as `{ _tag: "UnknownFailure", message, cause }`.
  *
  * @param config - `name` (unique; it is part of each delivery's id), `on` (a
- * declared event such as `orders.events.shipped`, which types the payload, or an
- * event name; or a list of either; a trailing `*` matches a prefix, as in
- * `user.*`), `run` or `workflow`, and optionally `maxAttempts`.
+ * declared event such as `orders.shipped`, which types the payload, or an event
+ * name; or a list of either; a trailing `*` matches a prefix, as in `user.*`),
+ * `run` (an Effect, or a generator that yields them), and optionally `maxAttempts`, `errors` and `retry`.
  * @returns The listener.
- * @throws When the name is empty or contains `:`, `on` is empty, or the listener
- * has both or neither of `run` and `workflow`.
+ * @throws When the name is empty or contains `:`, `on` is empty, or
+ * `maxAttempts` is not a positive integer.
  * @example
- * import { brick, defineListener } from "@brickkit/core";
- *
  * const welcome = defineListener({
  *   name: "welcome-email",
  *   on: "user.create",
- *   run: async ({ payload, deliveryId }) => {
- *     await mailer.sendWelcome(payload.row.email, { idempotencyKey: deliveryId });
- *   },
+ *   run: ({ payload, deliveryId }) =>
+ *     Mailer.use((mailer) => mailer.sendWelcome(payload.email, deliveryId)),
  * });
  *
- * export default brick({ services, events: { listeners: [welcome] } });
- * @example
- * // src/workflows/onboard.ts
- * export async function onboard(event: WorkflowEvent<CrudEventPayload>) {
- *   "use workflow";
- *   await sendWelcome(event.payload.row.email);
- * }
- *
- * defineListener({ name: "onboard", on: "user.create", workflow: onboard });
- * @example
- * // payload is { id: string; trackingId: string }, from the orders catalog.
- * defineListener({
- *   name: "notify-shipped",
- *   on: orders.events.shipped,
- *   run: ({ payload }) => notify(payload.id, payload.trackingId),
- * });
+ * export default brick({ services, layer, events: { listeners: [welcome] } });
  */
 export function defineListener<
   const TOn extends EventOn,
-  const TErrors extends Record<string, ActionErrorDefinition> = {},
+  const TErrors extends ErrorClasses = readonly [],
 >(
   config: ListenerConfig<PayloadOf<TOn>, TOn, TErrors>,
 ): EventListener<PayloadOf<TOn>>;
 export function defineListener<
   TPayload = any,
-  const TErrors extends Record<string, ActionErrorDefinition> = {},
+  const TErrors extends ErrorClasses = readonly [],
 >(
   config: ListenerConfig<
     TPayload,
@@ -113,23 +100,31 @@ export function defineListener<
 export function defineListener(
   config: ListenerConfig<any, unknown, any>,
 ): EventListener {
-  const on = (Array.isArray(config.on) ? config.on : [config.on]).map(
-    (item: unknown) => (isEventRef(item) ? item.name : item),
-  ) as string[];
-  validateListener({ ...config, on } as EventListener);
-  const helpers = buildErrorHelpers(config.errors);
+  const items = (Array.isArray(config.on) ? config.on : [config.on]) as (
+    | string
+    | EventRef
+  )[];
+  const on = items.map((item) => (isEventRef(item) ? item.name : item));
+  validateListener({ ...config, on } as unknown as EventListener);
+  const refs = new Map(
+    items.filter(isEventRef).map((ref) => [ref.name, ref] as const),
+  );
+  // A generator `run` runs as `Effect.fn("listener <name>")`.
+  const run = handler(`listener ${config.name}`, config.run);
   return Object.freeze({
     name: config.name,
     on: Object.freeze(on),
-    ...(config.run !== undefined
-      ? {
-          run: ((delivery: EventDelivery) =>
-            config.run!(delivery, { error: helpers })) as EventListener["run"],
-        }
-      : {}),
+    run: (delivery: EventDelivery) => {
+      const ref = refs.get(delivery.name);
+      return ref
+        ? Effect.flatMap(decodePayload(ref, delivery.payload), (payload) =>
+            run({ ...delivery, payload } as never),
+          )
+        : run(delivery as never);
+    },
+    ...(config.workflow ? { workflow: true } : {}),
     ...(config.errors ? { errors: config.errors } : {}),
     ...(config.retry ? { retry: config.retry } : {}),
-    ...(config.workflow !== undefined ? { workflow: config.workflow } : {}),
     ...(config.maxAttempts !== undefined
       ? { maxAttempts: config.maxAttempts }
       : {}),
@@ -138,8 +133,7 @@ export function defineListener(
 
 /**
  * @throws When the name is empty or contains `:`, `on` is empty, `maxAttempts`
- * is not a positive integer, or the listener has both or neither of `run` and
- * `workflow`.
+ * is not a positive integer, or `run` is not a function.
  */
 export function validateListener(listener: EventListener): void {
   const { name, on, maxAttempts, run, workflow } = listener;
@@ -161,22 +155,8 @@ export function validateListener(listener: EventListener): void {
     throw new Error(
       `Event listener '${name}': maxAttempts must be a positive integer`,
     );
-  if (run !== undefined && workflow !== undefined)
-    throw new Error(
-      `Event listener '${name}' has both run and workflow; give it one`,
-    );
-  if (run === undefined && workflow === undefined)
-    throw new Error(
-      `Event listener '${name}' needs a run handler or a workflow`,
-    );
-  if (run !== undefined && typeof run !== "function")
+  if (typeof run !== "function")
     throw new Error(`Event listener '${name}': run must be a function`);
-  if (workflow !== undefined && typeof workflow !== "function")
-    throw new Error(
-      `Event listener '${name}': workflow must be a function marked "use workflow"`,
-    );
+  if (workflow !== undefined && typeof workflow !== "boolean")
+    throw new Error(`Event listener '${name}': workflow must be true or false`);
 }
-
-/** The deps a plugin's listener runs with, set by the plugin install; `undefined` for the app's own. */
-export const listenerDeps = (listener: object) =>
-  (listener as { [PLUGIN_DEPS]?: Record<string, unknown> })[PLUGIN_DEPS];

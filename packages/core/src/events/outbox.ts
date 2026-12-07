@@ -16,7 +16,7 @@ import {
 import { deliveryId } from "./id";
 import type { EventDelivery, EventEnvelope } from "./types";
 
-const OUTBOX = Symbol.for("brick.outbox");
+const OUTBOX = Symbol.for("brickkit.core.outbox");
 
 export const OUTBOX_STATUSES = [
   "pending",
@@ -97,7 +97,7 @@ export type OutboxTable = SQLiteOutboxTable | PostgresOutboxTable;
  * so an event is neither lost when the process dies after the write nor sent for a
  * write that was rolled back.
  *
- * Brick does not create tables for you. Put this in the schema of the database
+ * Brick does not create tables for you. Put this in the tables of the database
  * whose writes emit events, and your migration tool (such as drizzle-kit) creates
  * it. A service whose database holds the table records events; one without it does
  * not.
@@ -110,7 +110,7 @@ export type OutboxTable = SQLiteOutboxTable | PostgresOutboxTable;
  *
  * export const outbox = outboxTable("postgres");
  * export const database = defineDatabase({
- *   engine: "postgres",
+ *   postgres: process.env.DATABASE_URL!,
  *   tables: { users, outbox },
  * });
  */

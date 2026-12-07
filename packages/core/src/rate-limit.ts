@@ -1,78 +1,84 @@
-import {
-  ActionExecutionError,
-  type ActionContext,
-  type Service,
-} from "./types";
-import { hasIdentity, identityOf } from "./identity";
 import { isIPv4, isIPv6 } from "node:net";
+import { Effect } from "effect";
+import type { Stage } from "./action";
+import { CurrentIdentity, type Identity } from "./actor";
+import { RateLimited } from "./errors";
 import {
-  serviceStorage,
+  requireStorage,
   storageKey,
-  StorageUnavailableError,
   type Counter,
+  type FrameworkStorage,
   type KeyValueStorage,
+  type StorageError,
 } from "./storage";
 
 /**
  * A limit on how often an action runs: at most `max` calls per `windowMs`, per key.
- * A fixed window, counted in the service's key-value storage.
+ * A fixed window, counted in the service's or the app's key-value storage.
  */
-export interface RateLimit<TInput = any, TCtx = ActionContext> {
+export interface RateLimit<TInput = any, TCtx = any> {
   /**
-   * Whose calls count together: `"actor"` (the service's `identity` id; an
-   * anonymous caller counts by IP), `"ip"` (the client address; skipped when
-   * there is none, as in-process), or a function of the validated input and
-   * the context. A function that returns `null` or `undefined` skips this
-   * limit for the call.
+   * Whose calls count together: `"actor"` (the `identity` of the service's
+   * middleware; an anonymous caller counts by IP), `"ip"` (the client address;
+   * skipped when there is none, as in-process), or a function of the validated
+   * input and the context. A function that returns `null` or `undefined` skips
+   * this limit for the call.
+   *
+   * `"ip"` and a function count before the service's middleware runs, so a
+   * caller the middleware refuses (a guessed token, a wrong id) still counts.
+   * `"actor"` counts after it, once the identity is known.
    */
-  per:
+  readonly per:
     | "actor"
     | "ip"
     | ((args: { input: TInput; ctx: TCtx }) => string | null | undefined);
   /** Calls allowed per window. */
-  max: number;
+  readonly max: number;
   /** The window's length in milliseconds. */
-  windowMs: number;
+  readonly windowMs: number;
 }
 
-/** Where an app finds the client address, given the request and the socket peer: a non-empty string, or `undefined` for none. */
+/** One limit, or several that all apply. */
+export type RateLimits<TInput = any, TCtx = any> =
+  | RateLimit<TInput, TCtx>
+  | readonly RateLimit<TInput, TCtx>[];
+
+/** Where an app finds the client address, given the request and the socket peer: a non-empty string, or `undefined` for none. It must not be async. */
 export type ClientIp = (args: {
   request: Request;
   peer: string | undefined;
 }) => string | undefined;
 
 interface AddressSource {
-  clientIp?: ClientIp;
-  server: () =>
+  readonly clientIp?: ClientIp | undefined;
+  readonly server?: () =>
     | { requestIP(request: Request): { address: string } | null }
     | null
     | undefined;
 }
-const SOURCE = Symbol.for("brickkit.addressSource");
-const CLIENT_REQUEST = Symbol.for("brickkit.clientRequest");
+const sources = new WeakMap<Request, AddressSource>();
 
+const CLIENT_REQUEST = Symbol.for("brickkit.core.clientRequest");
+
+/**
+ * Lets a call to another service (`useService`) count against the client of the
+ * request that started it: `to` keeps the request apart from its own `request`.
+ */
+export function carryClientRequest(to: object, from: object | undefined): void {
+  const request =
+    (from as Record<symbol, Request | undefined> | undefined)?.[
+      CLIENT_REQUEST
+    ] ?? (from as { request?: Request } | undefined)?.request;
+  if (request && sources.has(request))
+    (to as Record<symbol, Request>)[CLIENT_REQUEST] = request;
+}
+
+/** Tells rate limits where `request` came from: the socket server that holds its peer, and the app's `clientIp`. */
 export function markAddressSource(
   request: Request,
   source: AddressSource,
 ): void {
-  (request as any)[SOURCE] = source;
-}
-
-export function withClientIp(request: Request, clientIp: ClientIp): void {
-  const app: AddressSource | undefined = (request as any)[SOURCE];
-  markAddressSource(request, { clientIp, server: app?.server ?? noServer });
-}
-const noServer = () => undefined;
-
-export function clientRequestOf(ctx: object): Request | undefined {
-  const request: any =
-    (ctx as any)[CLIENT_REQUEST] ?? (ctx as { request?: Request }).request;
-  return request?.[SOURCE] ? request : undefined;
-}
-
-export function carryClientRequest(envelope: object, from: object): void {
-  const request = clientRequestOf(from);
-  if (request) (envelope as any)[CLIENT_REQUEST] = request;
+  sources.set(request, source);
 }
 
 /**
@@ -84,11 +90,12 @@ export function carryClientRequest(envelope: object, from: object): void {
  *
  * @throws When `clientIp` returns anything but a non-empty string or `undefined`.
  */
-export function clientAddress(ctx: object): string | undefined {
-  const request = clientRequestOf(ctx);
-  if (!request) return undefined;
-  const source: AddressSource = (request as any)[SOURCE];
-  const peer = source.server()?.requestIP(request)?.address ?? undefined;
+export function clientAddress(ctx: { request?: Request }): string | undefined {
+  const request =
+    (ctx as Record<symbol, Request | undefined>)[CLIENT_REQUEST] ?? ctx.request;
+  const source = request && sources.get(request);
+  if (!request || !source) return undefined;
+  const peer = source.server?.()?.requestIP(request)?.address ?? undefined;
   const ip: unknown = source.clientIp
     ? source.clientIp({ request, peer })
     : peer;
@@ -126,9 +133,10 @@ function addressKey(address: string): string {
     .join(":")}::/64`;
 }
 
+/** The limits of an action's `rateLimit`, checked. */
 export function rateLimitsOf(config: {
   name: string;
-  rateLimit?: RateLimit | readonly RateLimit[];
+  rateLimit?: RateLimits | undefined;
 }): readonly RateLimit[] | undefined {
   const { rateLimit } = config;
   if (rateLimit === undefined) return undefined;
@@ -153,44 +161,23 @@ export function rateLimitsOf(config: {
   return limits;
 }
 
-export function checkRateLimits(
-  service: Service<any, any>,
-  action: { name: string; config: { name: string; rateLimit?: any } },
-  deps: Readonly<Record<string, unknown>>,
-): void {
-  const limits = rateLimitsOf(action.config);
-  if (!limits) return;
-  if (!storageOf(service, deps)) throw noStorage(service, action.name);
-  if (limits.some((limit) => limit.per === "actor") && !hasIdentity(service))
-    throw new Error(
-      `Service "${service.name}": action '${action.name}' limits per "actor", but the service declares no identity. Add identity: (ctx) => ctx.user && { id: ctx.user.id } to defineService("${service.name}", { ... }).`,
-    );
-}
-
-function storageOf(
-  service: Service<any, any>,
-  deps: Readonly<Record<string, unknown>>,
-): KeyValueStorage | undefined {
-  return serviceStorage(service, deps) ?? serviceStorage(service);
-}
-
-function noStorage(service: Service<any, any>, action: string): Error {
-  return new Error(
-    `Service "${service.name}": action '${action}' declares rateLimit, but the service has no key-value storage to count in. Add one: defineService("${service.name}", { deps: { cache: defineStorage({ driver: redis() }) } }).`,
-  );
-}
-
 interface Fallback {
   active: boolean;
   counters: Map<string, { count: number; expiresAt: number }>;
   probeAt: number;
-  healthySince?: number;
+  healthySince?: number | undefined;
   sweepAt: number;
 }
 const QUIET_MS = 10_000;
 const PROBE_MS = 1_000;
 const SWEEP_MS = 1_000;
-const fallbacks = new WeakMap<KeyValueStorage, Fallback>();
+const fallbacks = new WeakMap<FrameworkStorage, Fallback>();
+
+function sweep(fallback: Fallback, now: number): void {
+  for (const [key, entry] of fallback.counters)
+    if (entry.expiresAt <= now) fallback.counters.delete(key);
+  fallback.sweepAt = now + SWEEP_MS;
+}
 
 function countInMemory(
   fallback: Fallback,
@@ -212,39 +199,8 @@ function countInMemory(
   };
 }
 
-function sweep(fallback: Fallback, now: number): void {
-  for (const [key, entry] of fallback.counters)
-    if (entry.expiresAt <= now) fallback.counters.delete(key);
-  fallback.sweepAt = now + SWEEP_MS;
-}
-
-const isTimeToProbe = (fallback: Fallback, now: number): boolean =>
-  now >= fallback.probeAt;
-
-const hasBeenHealthyLongEnough = (fallback: Fallback, now: number): boolean =>
-  fallback.healthySince !== undefined &&
-  now - fallback.healthySince >= QUIET_MS;
-
-function enterFallback(fallback: Fallback, now: number, cause: Error): void {
-  Object.assign(fallback, {
-    active: true,
-    probeAt: now + PROBE_MS,
-    healthySince: undefined,
-  });
-  console.warn(
-    `[Brick-TS] Rate limits: storage is unavailable (${cause.message}); counting in this process's memory until it is back.`,
-  );
-}
-
-function leaveFallback(fallback: Fallback): void {
-  fallback.active = false;
-  console.warn(
-    "[Brick-TS] Rate limits: storage is back; counting there again.",
-  );
-}
-
 function probe(
-  storage: KeyValueStorage,
+  storage: FrameworkStorage,
   fallback: Fallback,
   key: string,
   windowMs: number,
@@ -252,62 +208,90 @@ function probe(
   const answered = () => {
     const now = Date.now();
     fallback.healthySince ??= now;
-    if (fallback.active && hasBeenHealthyLongEnough(fallback, now))
-      leaveFallback(fallback);
+    if (
+      fallback.active &&
+      fallback.healthySince !== undefined &&
+      now - fallback.healthySince >= QUIET_MS
+    ) {
+      fallback.active = false;
+      console.warn(
+        "[Brick-TS] Rate limits: storage is back; counting there again.",
+      );
+    }
   };
-  storage.increment(key, windowMs).then(answered, (error) => {
-    if (error instanceof StorageUnavailableError)
-      fallback.healthySince = undefined;
-    else answered();
+  Effect.runFork(
+    storage.increment(key, windowMs).pipe(
+      Effect.map(answered),
+      Effect.catchTag("StorageUnavailableError", () =>
+        Effect.sync(() => {
+          fallback.healthySince = undefined;
+        }),
+      ),
+      Effect.catchCause(() => Effect.sync(answered)),
+    ),
+  );
+}
+
+/** Counts one hit. While the storage is unavailable it counts in this process's memory, probes it once a second, and goes back after it has answered for a while. */
+function increment(
+  storage: FrameworkStorage,
+  key: string,
+  windowMs: number,
+): Effect.Effect<Counter, StorageError> {
+  return Effect.suspend(() => {
+    let fallback = fallbacks.get(storage);
+    if (fallback) {
+      const now = Date.now();
+      if (fallback.active) {
+        if (now >= fallback.probeAt) {
+          fallback.probeAt = now + PROBE_MS;
+          probe(storage, fallback, key, windowMs);
+        }
+        return Effect.succeed(countInMemory(fallback, key, windowMs, now));
+      }
+      if (now >= fallback.sweepAt) {
+        sweep(fallback, now);
+        if (!fallback.counters.size) fallbacks.delete(storage);
+      }
+    }
+    return storage.increment(key, windowMs).pipe(
+      Effect.catchTag("StorageUnavailableError", (error) =>
+        Effect.sync(() => {
+          const now = Date.now();
+          let current = fallbacks.get(storage);
+          if (!current)
+            fallbacks.set(
+              storage,
+              (current = {
+                active: false,
+                counters: new Map(),
+                probeAt: 0,
+                sweepAt: now + SWEEP_MS,
+              }),
+            );
+          if (!current.active) {
+            Object.assign(current, {
+              active: true,
+              probeAt: now + PROBE_MS,
+              healthySince: undefined,
+            });
+            console.warn(
+              `[Brick-TS] Rate limits: storage is unavailable (${error.message}); counting in this process's memory until it is back.`,
+            );
+          }
+          return countInMemory(current, key, windowMs, now);
+        }),
+      ),
+    );
   });
 }
 
-async function increment(
-  storage: KeyValueStorage,
-  key: string,
-  windowMs: number,
-): Promise<Counter> {
-  let fallback = fallbacks.get(storage);
-  if (fallback) {
-    const now = Date.now();
-    if (fallback.active) {
-      if (isTimeToProbe(fallback, now)) {
-        fallback.probeAt = now + PROBE_MS;
-        probe(storage, fallback, key, windowMs);
-      }
-      return countInMemory(fallback, key, windowMs, now);
-    }
-    if (now >= fallback.sweepAt) {
-      sweep(fallback, now);
-      if (!fallback.counters.size) fallbacks.delete(storage);
-    }
-  }
-  try {
-    return await storage.increment(key, windowMs);
-  } catch (error) {
-    if (!(error instanceof StorageUnavailableError)) throw error;
-    const now = Date.now();
-    fallback = fallbacks.get(storage);
-    if (!fallback)
-      fallbacks.set(
-        storage,
-        (fallback = {
-          active: false,
-          counters: new Map(),
-          probeAt: 0,
-          sweepAt: now + SWEEP_MS,
-        }),
-      );
-    if (!fallback.active) enterFallback(fallback, now, error);
-    return countInMemory(fallback, key, windowMs, now);
-  }
-}
-
-async function keyOf(
+function keyOf(
   limit: RateLimit,
   input: unknown,
-  ctx: ActionContext,
-): Promise<string[] | undefined> {
+  ctx: any,
+  identity: Identity | null,
+): string[] | undefined {
   if (typeof limit.per === "function") {
     const key: unknown = limit.per({ input, ctx });
     if (typeof (key as { then?: unknown } | null)?.then === "function") {
@@ -319,43 +303,88 @@ async function keyOf(
     return key == null ? undefined : ["key", String(key)];
   }
   if (limit.per === "actor") {
-    const identity = await identityOf(ctx);
     if (identity) return ["actor", identity.id];
   }
   const ip = clientAddress(ctx);
   return ip === undefined ? undefined : ["ip", ip];
 }
 
-export async function enforceRateLimits(
-  service: Service<any, any> | undefined,
-  kind: "action" | "tool",
-  action: string,
-  limits: readonly RateLimit[],
-  input: unknown,
-  ctx: ActionContext,
-): Promise<void> {
-  if (!service)
+/**
+ * The stage of an action with `rateLimit`: it counts the call in each limit's
+ * window and refuses the call over `max` with `RATE_LIMITED` (429), whose
+ * `details.retryAfterSeconds` the server sends as `Retry-After`. Two stages
+ * count: `before`, for `"ip"` and function-keyed limits, sits ahead of the
+ * service's middleware, so a caller it refuses still counts; `after`, for
+ * `"actor"`, sits behind it, where the identity is known. Both are behind the
+ * input check, so a malformed call is not counted, and ahead of `guard`, so one
+ * `guard` refuses is.
+ *
+ * @throws When a limit is not valid, or limits `per: "actor"` in a service whose middleware declares no `identity`.
+ */
+export function rateLimitStages(
+  config: { name: string; rateLimit?: RateLimits | undefined },
+  service: {
+    name: string;
+    hasIdentity: boolean;
+    storage: KeyValueStorage | undefined;
+  },
+): { before: Stage | undefined; after: Stage | undefined } {
+  const limits = rateLimitsOf(config);
+  if (!limits) return { before: undefined, after: undefined };
+  if (limits.some(({ per }) => per === "actor") && !service.hasIdentity)
     throw new Error(
-      `Action '${action}' declares rateLimit, but it is not registered on a service`,
+      `Service "${service.name}": action '${config.name}' limits per "actor", but no middleware of the service declares an identity. Add identity: (actor) => ({ id: actor.id }) to the middleware in defineService("${service.name}", { middleware: [...] }).`,
     );
-  const storage = storageOf(service, ctx.deps as any);
-  if (!storage) throw noStorage(service, action);
-  for (const [index, limit] of limits.entries()) {
-    const key = await keyOf(limit, input, ctx);
-    if (!key) continue;
-    const { count, expiresInMs } = await increment(
-      storage,
-      storageKey("rate-limit", [service.name, kind, action, index, ...key]),
-      limit.windowMs,
-    );
-    if (count > limit.max) {
-      const retryAfterSeconds = Math.max(1, Math.ceil(expiresInMs / 1000));
-      throw new ActionExecutionError(
-        "RATE_LIMITED",
-        `Too many calls to '${action}'; retry in ${retryAfterSeconds} s`,
-        429,
-        { retryAfterSeconds },
+  const stage = (
+    name: string,
+    mine: (limit: RateLimit) => boolean,
+  ): Stage | undefined =>
+    limits.some(mine)
+      ? {
+          name,
+          run: (call, next) => countCall(call, next, mine),
+        }
+      : undefined;
+  const countCall = (
+    call: Parameters<Stage["run"]>[0],
+    next: Parameters<Stage["run"]>[1],
+    mine: (limit: RateLimit) => boolean,
+  ) =>
+    Effect.gen(function* () {
+      const storage = yield* requireStorage(
+        service,
+        `Action '${config.name}' of service "${service.name}", which declares rateLimit,`,
       );
-    }
-  }
+      const identity = yield* CurrentIdentity;
+      for (const [index, limit] of limits.entries()) {
+        if (!mine(limit)) continue;
+        const key = yield* Effect.sync(() =>
+          keyOf(limit, call.input, call.ctx, identity),
+        );
+        if (!key) continue;
+        const { count, expiresInMs } = yield* increment(
+          storage,
+          storageKey("rate-limit", [
+            service.name,
+            "action",
+            config.name,
+            index,
+            ...key,
+          ]),
+          limit.windowMs,
+        );
+        if (count > limit.max) {
+          const retryAfterSeconds = Math.max(1, Math.ceil(expiresInMs / 1000));
+          return yield* new RateLimited({
+            message: `Too many calls to '${config.name}'; retry in ${retryAfterSeconds} s`,
+            details: { retryAfterSeconds },
+          });
+        }
+      }
+      return yield* next(call);
+    });
+  return {
+    before: stage("rateLimit", ({ per }) => per !== "actor"),
+    after: stage("rateLimitActor", ({ per }) => per === "actor"),
+  };
 }

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { Context, Effect, Layer, Option } from "effect";
 import { fileStorage, type FileDriver, type FileStorage } from "./file-storage";
-import { connection, REDIS_WAIT_MS } from "./socket-redis";
-import { portOf } from "./service-port";
-import type { Service } from "./types";
+import { StorageError, StorageUnavailableError } from "./storage-errors";
+
+export { StorageError, StorageUnavailableError };
 
 /** What `increment` returns: the count after this hit, and when the counter expires. */
 export interface Counter {
@@ -19,25 +20,46 @@ export interface PutIfAbsentResult {
 /** Key-value methods: values are strings, durations are milliseconds. */
 interface KeyValueMethods {
   /** The value, or `null` when the key is missing or expired. */
-  get(key: string): Promise<string | null>;
+  get(
+    key: string,
+  ): Effect.Effect<string | null, StorageError | StorageUnavailableError>;
   /** Stores the value; without `ttlMs` it never expires. */
-  put(key: string, value: string, ttlMs?: number): Promise<void>;
+  put(
+    key: string,
+    value: string,
+    ttlMs?: number,
+  ): Effect.Effect<void, StorageError | StorageUnavailableError>;
   /** Stores the value unless the key exists; says whether it did, and the value now stored. Atomic. */
   putIfAbsent(
     key: string,
     value: string,
     ttlMs: number,
-  ): Promise<PutIfAbsentResult>;
-  /** Adds 1 to a counter that expires `ttlMs` after its first hit. Atomic. Throws on a key that holds something other than an integer. */
-  increment(key: string, ttlMs: number): Promise<Counter>;
-  delete(key: string): Promise<void>;
+  ): Effect.Effect<PutIfAbsentResult, StorageError | StorageUnavailableError>;
+  /** Adds 1 to a counter that expires `ttlMs` after its first hit. Atomic. Fails on a key that holds something other than an integer. */
+  increment(
+    key: string,
+    ttlMs: number,
+  ): Effect.Effect<Counter, StorageError | StorageUnavailableError>;
+  delete(
+    key: string,
+  ): Effect.Effect<void, StorageError | StorageUnavailableError>;
   /** Closes the connection, if any. The next call opens a new one. */
-  close(): Promise<void>;
+  close(): Effect.Effect<void>;
 }
 
 /** A driver for key-value storage, such as `redis()` or `memory()`. It sees full keys. */
-export interface KeyValueDriver extends KeyValueMethods {
+export interface KeyValueDriver {
   readonly kind: "key-value";
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, ttlMs?: number): Promise<void>;
+  putIfAbsent(
+    key: string,
+    value: string,
+    ttlMs: number,
+  ): Promise<PutIfAbsentResult>;
+  increment(key: string, ttlMs: number): Promise<Counter>;
+  delete(key: string): Promise<void>;
+  close(): Promise<void>;
   /** Deletes the key only while it holds exactly `expected`; says whether it did. Atomic. */
   compareAndDelete(key: string, expected: string): Promise<boolean>;
 }
@@ -48,10 +70,17 @@ export type StorageDriver = KeyValueDriver | FileDriver;
 /** The handle of a key-value storage. App keys live apart from Brick's own. */
 export interface KeyValueStorage extends KeyValueMethods {
   readonly kind: "key-value";
+  /** Closes the storage when the app stops. Put it in the app's `layer`. */
+  readonly layer: Layer.Layer<never>;
 }
 
-export interface FrameworkStorage extends KeyValueStorage {
-  compareAndDelete(key: string, expected: string): Promise<boolean>;
+/** Brick's side of a key-value storage: its keys live apart from the app's, and it can delete on a match. */
+export interface FrameworkStorage extends KeyValueMethods {
+  readonly kind: "key-value";
+  compareAndDelete(
+    key: string,
+    expected: string,
+  ): Effect.Effect<boolean, StorageError | StorageUnavailableError>;
 }
 
 /** The handle `defineStorage` returns for a driver. */
@@ -61,42 +90,63 @@ export type StorageOf<D extends StorageDriver> = D extends KeyValueDriver
     ? FileStorage
     : never;
 
-/** A storage could not be reached, or did not answer in time. Thrown by every call while it is down. A write that rejects with it may still have been applied. */
-export class StorageUnavailableError extends Error {
-  override readonly name = "StorageUnavailableError";
-  static [Symbol.hasInstance](value: unknown): boolean {
-    if (this !== StorageUnavailableError)
-      return Function.prototype[Symbol.hasInstance].call(this, value);
-    return value instanceof Error && value.name === "StorageUnavailableError";
-  }
-}
-
 const APP_PREFIX = "app:";
 const BRICK_PREFIX = "brick:storage:";
 
-/** The framework side of each storage handle; global so a second core copy finds it. */
-const frameworkSides: WeakMap<object, FrameworkStorage> = ((globalThis as any)[
-  Symbol.for("brickkit.storage")
-] ??= new WeakMap());
+/** The framework side of each storage handle. */
+const frameworkSides = new WeakMap<object, FrameworkStorage>();
 
-const users: WeakMap<object, number> = ((globalThis as any)[
-  Symbol.for("brickkit.storage.users")
-] ??= new WeakMap());
+/** Brick's side of a storage the app defined, for the features that keep their own keys in it (rate limits, webhooks). */
+export const frameworkStorage = (
+  storage: KeyValueStorage,
+): FrameworkStorage | undefined => frameworkSides.get(storage);
 
-function notACounter(key: string): Error {
-  return new Error(`Storage: "${key}" does not hold a counter`);
-}
+/** The key-value storage of the app, which `brick({ storage })` provides to every service that has none of its own. */
+export class AppStorage extends Context.Service<AppStorage, KeyValueStorage>()(
+  "@brickkit/core/AppStorage",
+) {}
 
-function counterOverflow(key: string): Error {
-  return new Error(`Storage: incrementing "${key}" would overflow`);
-}
+/**
+ * Brick's side of the storage a feature keeps its own keys in: the service's,
+ * else the app's. Without one the call dies, saying what needs it.
+ */
+export const requireStorage = (
+  service: { readonly storage: KeyValueStorage | undefined },
+  needer: string,
+) =>
+  Effect.gen(function* () {
+    const handle =
+      service.storage ??
+      Option.getOrUndefined(yield* Effect.serviceOption(AppStorage));
+    const side = handle && frameworkStorage(handle);
+    if (!side)
+      return yield* Effect.die(
+        new Error(
+          `${needer} needs a key-value storage, but neither its service nor the app has one. Add one: brick({ storage: defineStorage({ driver: memory() }) }) for tests and development, a shared one such as redis() for production, or defineService(name, { storage }).`,
+        ),
+      );
+    return side;
+  });
 
-function ttl(ttlMs: number | undefined, required: boolean): void {
-  if (ttlMs === undefined && !required) return;
-  if (!Number.isSafeInteger(ttlMs) || ttlMs! <= 0)
-    throw new Error(`Storage ttlMs must be a positive integer, got ${ttlMs}`);
-}
+const notACounter = (key: string) =>
+  new StorageError({ message: `Storage: "${key}" does not hold a counter` });
 
+const counterOverflow = (key: string) =>
+  new StorageError({
+    message: `Storage: incrementing "${key}" would overflow`,
+  });
+
+const checkTtl = (ttlMs: number | undefined, required: boolean) =>
+  (ttlMs === undefined && !required) ||
+  (Number.isSafeInteger(ttlMs) && ttlMs! > 0)
+    ? Effect.void
+    : Effect.fail(
+        new StorageError({
+          message: `Storage ttlMs must be a positive integer, got ${ttlMs}`,
+        }),
+      );
+
+/** The key a feature stores under: its name, then its parts as JSON, with a part over 128 characters replaced by its digest. */
 export function storageKey(feature: string, parts: unknown[]): string {
   return `${feature}:${JSON.stringify(
     parts.map((part) =>
@@ -107,42 +157,53 @@ export function storageKey(feature: string, parts: unknown[]): string {
   )}`;
 }
 
+const driven = <T>(run: () => Promise<T>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: (error): StorageError | StorageUnavailableError =>
+      error instanceof StorageError || error instanceof StorageUnavailableError
+        ? error
+        : new StorageUnavailableError({
+            message: error instanceof Error ? error.message : String(error),
+            cause: error,
+          }),
+  });
+
 function side(driver: KeyValueDriver, prefix: string) {
-  return Object.freeze({
+  return {
     kind: "key-value",
-    get: async (key: string) => driver.get(prefix + key),
-    put: async (key: string, value: string, ttlMs?: number) => {
-      ttl(ttlMs, false);
-      return driver.put(prefix + key, value, ttlMs);
-    },
-    putIfAbsent: async (key: string, value: string, ttlMs: number) => {
-      ttl(ttlMs, true);
-      return driver.putIfAbsent(prefix + key, value, ttlMs);
-    },
-    increment: async (key: string, ttlMs: number) => {
-      ttl(ttlMs, true);
-      return driver.increment(prefix + key, ttlMs);
-    },
-    delete: async (key: string) => driver.delete(prefix + key),
-    close: async () => driver.close(),
-  } as const);
+    get: (key: string) => driven(() => driver.get(prefix + key)),
+    put: (key: string, value: string, ttlMs?: number) =>
+      Effect.andThen(checkTtl(ttlMs, false), () =>
+        driven(() => driver.put(prefix + key, value, ttlMs)),
+      ),
+    putIfAbsent: (key: string, value: string, ttlMs: number) =>
+      Effect.andThen(checkTtl(ttlMs, true), () =>
+        driven(() => driver.putIfAbsent(prefix + key, value, ttlMs)),
+      ),
+    increment: (key: string, ttlMs: number) =>
+      Effect.andThen(checkTtl(ttlMs, true), () =>
+        driven(() => driver.increment(prefix + key, ttlMs)),
+      ),
+    delete: (key: string) => driven(() => driver.delete(prefix + key)),
+    close: () => Effect.promise(() => driver.close()),
+  } as const;
 }
 
 /**
  * Declare a storage. The driver decides its kind: `redis()` and `memory()` make
- * key-value storage, `s3()` file storage kept per tenant. Pass it to a service
- * as a dep, and read it as `ctx.deps.<name>`. Nothing connects until the first call.
+ * key-value storage, `s3()` file storage kept per tenant. Nothing connects until
+ * the first call.
  *
  * @param options - `driver`: `redis({ url })`, or `memory()` for tests and local
  * development; `s3({ bucket, prefix, local })` for files.
  * @returns The handle. Key-value: `get`, `put`, `putIfAbsent`, `increment`,
- * `delete` and `close`. File: `put`, `url`, `get`, `delete` in the caller's
- * tenant, and `in(tenant)` outside a request.
+ * `delete` and `close`, each an Effect, and `layer`, which closes it with the
+ * app. File: `in(tenant)`, which has `put`, `url`, `get` and `delete`.
  * @example
  * export const cache = defineStorage({ driver: redis({ url: process.env.REDIS_URL }) });
- * export const auth = defineService("auth", { deps: { cache } });
  * // in an action
- * await ctx.deps.cache.put(`otp:${input.email}`, code, 5 * 60_000);
+ * yield* cache.put(`otp:${input.email}`, code, 5 * 60_000);
  */
 export function defineStorage<D extends StorageDriver>(options: {
   driver: D;
@@ -153,57 +214,18 @@ export function defineStorage<D extends StorageDriver>(options: {
     throw new Error(
       "defineStorage needs a driver, such as redis(), memory() or s3()",
     );
-  const handle = side(driver, APP_PREFIX);
-  frameworkSides.set(
-    handle,
-    Object.freeze({
-      ...side(driver, BRICK_PREFIX),
-      compareAndDelete: async (key: string, expected: string) =>
-        driver.compareAndDelete(BRICK_PREFIX + key, expected),
-    }),
-  );
+  const handle = {
+    ...side(driver, APP_PREFIX),
+    layer: Layer.effectDiscard(
+      Effect.addFinalizer(() => Effect.promise(() => driver.close())),
+    ),
+  } as KeyValueStorage;
+  frameworkSides.set(handle, {
+    ...side(driver, BRICK_PREFIX),
+    compareAndDelete: (key: string, expected: string) =>
+      driven(() => driver.compareAndDelete(BRICK_PREFIX + key, expected)),
+  });
   return handle as StorageOf<D>;
-}
-
-export function serviceStorage(
-  service: Service<any, any>,
-  deps: Readonly<Record<string, unknown>> = portOf(service).deps,
-): FrameworkStorage | undefined {
-  // One handle under two names is one storage.
-  const found = Object.entries(deps).filter(
-    ([, value], index, all) =>
-      frameworkSides.has(value as object) &&
-      all.findIndex(([, other]) => other === value) === index,
-  );
-  if (found.length > 1)
-    throw new Error(
-      `Service "${service.name}" has two key-value storages in its deps, "${found[0]![0]}" and "${found[1]![0]}"; Brick needs one for its own keys. Keep one of them on this service.`,
-    );
-  return found[0] && frameworkSides.get(found[0][1] as object);
-}
-
-export function useStorages(
-  deps: readonly Readonly<Record<string, unknown>>[],
-): () => Promise<void> {
-  const handles = new Set(
-    deps.flatMap((values) =>
-      Object.values(values).filter((value) =>
-        frameworkSides.has(value as object),
-      ),
-    ) as KeyValueStorage[],
-  );
-  for (const handle of handles) users.set(handle, (users.get(handle) ?? 0) + 1);
-  let released = false;
-  return async () => {
-    if (released) return;
-    released = true;
-    const unused = [...handles].filter((handle) => {
-      const left = users.get(handle)! - 1;
-      users.set(handle, left);
-      return left === 0;
-    });
-    await Promise.all(unused.map((handle) => handle.close()));
-  };
 }
 
 /** Options of the `redis()` storage driver. */
@@ -214,6 +236,8 @@ export interface RedisStorageOptions {
   prefix?: string;
 }
 
+/** How long a command waits for Redis before the storage is called unavailable. */
+const REDIS_WAIT_MS = 1000;
 const NOT_A_COUNTER = "BRICK_NOT_A_COUNTER";
 const INCREMENT = `local n = redis.pcall('INCR', KEYS[1])
 if type(n) == 'table' and n.err then
@@ -231,64 +255,56 @@ const TIMED_OUT = Symbol("timed out");
 const UNAVAILABLE_REPLY =
   /^(LOADING|READONLY|OOM|BUSY|MASTERDOWN|CLUSTERDOWN|NOREPLICAS|MISCONF|TRYAGAIN)\b/;
 
+// From the global, as @types/bun doesn't export RedisClient from "bun" for the .d.ts build.
+type RedisClient = InstanceType<typeof Bun.RedisClient>;
+
 /**
  * Key-value storage in Redis, through Bun's built-in client. Connects on first
- * use and reconnects by itself. While Redis is unreachable, calls reject with
- * `StorageUnavailableError`: the first after about a second, the rest at once.
- * A command Redis doesn't answer within a second rejects the same way, and the
- * connection is dropped so the next call opens a fresh one.
+ * use and reconnects by itself. While Redis is unreachable, calls fail with
+ * `StorageUnavailableError`. A command Redis doesn't answer within a second
+ * fails the same way, and the connection is dropped so the next call opens a
+ * fresh one.
  *
  * @param options - `url`: defaults to `REDIS_URL`, then `redis://localhost:6379`.
  * `prefix`: put in front of every key, to share one Redis database between apps.
  */
 export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
   const prefix = options.prefix ?? "";
-  let conn: ReturnType<typeof connection> | undefined;
-  let down = false;
+  let client: RedisClient | undefined;
+  const unavailable = (message: string, cause?: unknown) =>
+    new StorageUnavailableError({ message, cause });
   const send = async (command: string, args: string[]): Promise<any> => {
-    const current = (conn ??= connection(options.url, () => {
-      down = false;
-    }));
-    if (!down) await current.opened(REDIS_WAIT_MS);
-    const closedMeanwhile = () => conn !== current;
-    const client = current.get();
-    if (!client) {
-      if (!closedMeanwhile()) down = true;
-      throw new StorageUnavailableError("Storage: Redis is unreachable", {
-        cause: current.failure(),
-      });
-    }
+    const current = (client ??= new Bun.RedisClient(options.url));
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        client.send(command, args),
+        current.send(command, args),
         new Promise((_, reject) => {
           timer = setTimeout(reject, REDIS_WAIT_MS, TIMED_OUT);
         }),
       ]);
     } catch (error) {
       if (error === TIMED_OUT) {
-        if (!closedMeanwhile()) {
-          conn = undefined;
-          down = false;
-        }
+        if (client === current) client = undefined;
         current.close();
-        throw new StorageUnavailableError(
+        throw unavailable(
           `Storage: Redis did not answer within ${REDIS_WAIT_MS} ms`,
         );
       }
-      if (client.connected) {
+      if (current.connected) {
         if (UNAVAILABLE_REPLY.test(String((error as Error)?.message)))
-          throw new StorageUnavailableError(
+          throw unavailable(
             `Storage: Redis cannot serve the command right now (${(error as Error).message})`,
-            { cause: error },
+            error,
           );
-        throw error;
+        // Any other reply is Redis refusing this command, not an outage.
+        throw new StorageError({
+          message: `Storage: Redis refused the command (${(error as Error)?.message})`,
+        });
       }
-      throw new StorageUnavailableError(
-        "Storage: the Redis connection was lost",
-        { cause: error },
-      );
+      if (client === current) client = undefined;
+      current.close();
+      throw unavailable("Storage: Redis is unreachable", error);
     } finally {
       clearTimeout(timer);
     }
@@ -340,9 +356,8 @@ export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
         expected,
       ])) === 1,
     close: async () => {
-      conn?.close();
-      conn = undefined;
-      down = false;
+      client?.close();
+      client = undefined;
     },
   };
 }

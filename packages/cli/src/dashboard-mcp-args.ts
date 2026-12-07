@@ -1,4 +1,4 @@
-import type { McpToolDefinition } from "@brickkit/effect";
+import type { McpToolDefinition } from "@brickkit/core";
 import type { DevDocs } from "./dev-docs";
 import type { DevHistory } from "./dev-history";
 import type { DevTelemetryStore } from "./dev-telemetry-store";

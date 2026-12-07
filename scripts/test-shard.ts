@@ -14,14 +14,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** The folders the root `test` script covers, and what it ignores in them. */
-const ROOTS = [
-  "packages",
-  "examples/extensions/test",
-  "examples/websocket/test",
-  "scripts",
-];
-const IGNORED = new Glob("**/*-world/**");
+/** The folders the root `test` script covers. */
+const ROOTS = ["packages", "scripts"];
 /** bun test's own test file names. */
 const TEST_FILE = new Glob(
   "**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
@@ -33,8 +27,7 @@ export function testFiles(): string[] {
   for (const root of ROOTS)
     for (const path of TEST_FILE.scanSync({ cwd: root })) {
       const file = `${root}/${path}`;
-      if (!path.split("/").includes("node_modules") && !IGNORED.match(file))
-        files.push(file);
+      if (!path.split("/").includes("node_modules")) files.push(file);
     }
   return files.sort();
 }

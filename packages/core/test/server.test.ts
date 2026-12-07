@@ -1,207 +1,295 @@
-import { describe, it, expect, beforeEach } from "bun:test";
-import {
-  defineService,
-  defineAction,
-  resetGlobalRegistry,
-  t,
-  brick,
-  ValidationError,
-} from "@brickkit/core";
-import { createBrickClient } from "@brickkit/core/client";
+import { expect, it } from "bun:test";
+import { Context, Effect, Layer, Schema } from "effect";
+import { brick, Conflict, defineService } from "../src";
+import { get, postJson, track } from "./helpers";
 
-describe("server", () => {
-  beforeEach(() => {
-    resetGlobalRegistry();
+const Deal = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  amount: Schema.Number,
+});
+
+function deals() {
+  const store: (typeof Deal.Type)[] = [];
+  const service = defineService("deals");
+  service.action({
+    name: "createDeal",
+    input: Schema.Struct({
+      title: Schema.String.check(Schema.isMinLength(3)),
+      amount: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+    }),
+    output: Deal,
+    execute: ({ input }) =>
+      Effect.sync(() => {
+        const deal = { id: `deal_${store.length + 1}`, ...input };
+        store.push(deal);
+        return deal;
+      }),
+  });
+  service.action({
+    name: "listDeals",
+    method: "GET",
+    input: Schema.Struct({
+      min: Schema.optional(Schema.Number),
+      open: Schema.optional(Schema.Boolean),
+      ids: Schema.optional(Schema.Array(Schema.String)),
+    }),
+    output: Schema.Struct({ deals: Schema.Array(Deal), query: Schema.Unknown }),
+    execute: ({ input }) =>
+      Effect.succeed({
+        deals: store.filter((deal) => deal.amount >= (input.min ?? 0)),
+        query: input,
+      }),
+  });
+  return service;
+}
+
+it("serves POST and GET actions with the success body and error JSON of core", async () => {
+  const app = track(brick({ services: [deals()], requestLogging: false }));
+
+  const health = await get(app, "/_health");
+  expect(health.status).toBe(200);
+  expect((await health.json()).status).toBe("ok");
+
+  const created = await postJson(app, "/api/deals/create-deal", {
+    title: "Enterprise License",
+    amount: 50000,
+  });
+  expect(created.status).toBe(200);
+  expect(await created.json()).toEqual({
+    id: "deal_1",
+    title: "Enterprise License",
+    amount: 50000,
+  });
+  expect(created.headers.get("x-trace-id")).toMatch(/.+/);
+  await postJson(app, "/api/deals/create-deal", { title: "Small", amount: 5 });
+
+  const invalid = await postJson(app, "/api/deals/create-deal", {
+    title: "Bad Deal",
+    amount: -10,
+  });
+  expect(invalid.status).toBe(400);
+  const body = await invalid.json();
+  expect(body).toMatchObject({
+    name: "ValidationError",
+    code: "VALIDATION_FAILED",
+    status: 400,
+    errors: [{ path: "/amount", message: expect.any(String) }],
+    requestId: expect.stringMatching(/^req_/),
   });
 
-  it("should mount services and execute POST and GET actions", async () => {
-    const dealsService = defineService("deals");
+  const listed = await get(
+    app,
+    "/api/deals/list-deals?min=100&open=true&ids=a&ids=b",
+  );
+  expect(listed.status).toBe(200);
+  const list = await listed.json();
+  expect(list.deals).toHaveLength(1);
+  expect(list.query).toEqual({ min: 100, open: true, ids: ["a", "b"] });
 
-    const dealsDb: Array<{ id: string; title: string; amount: number }> = [];
+  const badQuery = await get(app, "/api/deals/list-deals?min=lots");
+  expect(badQuery.status).toBe(400);
+  expect((await badQuery.json()).errors[0].path).toBe("/min");
+});
 
-    const createDeal = defineAction({
-      name: "createDeal",
-      input: t.Object({
-        title: t.String({ minLength: 3 }),
-        amount: t.Number({ minimum: 0 }),
-      }),
-      output: t.Object({
-        id: t.String(),
-        title: t.String(),
-        amount: t.Number(),
-      }),
-      execute: async ({ input }) => {
-        const record = {
-          id: `deal_${dealsDb.length + 1}`,
-          title: input.title,
-          amount: input.amount,
-        };
-        dealsDb.push(record);
-        return record;
-      },
-    });
+it("answers a missing body, a body that is not JSON, and an unknown route", async () => {
+  const app = track(brick({ services: [deals()], requestLogging: false }));
+  const empty = await app.handle(
+    new Request("http://localhost/api/deals/create-deal", { method: "POST" }),
+  );
+  expect(empty.status).toBe(400);
+  // As in core, each absent key says so and then names the type it lacks.
+  expect((await empty.json()).errors.map((e: any) => e.path)).toEqual([
+    "/title",
+    "/amount",
+    "/title",
+    "/amount",
+  ]);
 
-    const listDeals = defineAction({
-      name: "listDeals",
-      method: "GET",
-      output: t.Object({
-        deals: t.Array(
-          t.Object({
-            id: t.String(),
-            title: t.String(),
-            amount: t.Number(),
-          }),
-        ),
-      }),
-      execute: async () => {
-        return { deals: dealsDb };
-      },
-    });
+  const broken = await app.handle(
+    new Request("http://localhost/api/deals/create-deal", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{nope",
+    }),
+  );
+  expect(broken.status).toBe(400);
+  expect(await broken.json()).toMatchObject({
+    name: "ValidationError",
+    errors: [{ path: "", message: "Body is not valid JSON" }],
+  });
 
-    dealsService.action(createDeal);
-    dealsService.action(listDeals);
-
-    const app = brick({ services: [dealsService] });
-
-    const healthRes = await app.handle(
-      new Request("http://localhost:4000/_health"),
-    );
-    expect(healthRes.status).toBe(200);
-    const healthJson = await healthRes.json();
-    expect(healthJson.status).toBe("ok");
-
-    const infoRes = await app.handle(
-      new Request("http://localhost:4000/_brick/services"),
-    );
-    expect(infoRes.status).toBe(200);
-    const infoJson = await infoRes.json();
-    expect(infoJson.services.length).toBe(1);
-    expect(infoJson.services[0].name).toBe("deals");
-
-    const createRes = await app.handle(
-      new Request("http://localhost:4000/api/deals/create-deal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "Enterprise License", amount: 50000 }),
-      }),
-    );
-    expect(createRes.status).toBe(200);
-    const createData = await createRes.json();
-    expect(createData.id).toBe("deal_1");
-    expect(createData.title).toBe("Enterprise License");
-    expect(createRes.headers.get("x-trace-id")).toMatch(/.+/);
-
-    const invalidRes = await app.handle(
-      new Request("http://localhost:4000/api/deals/create-deal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "Bad Deal", amount: -10 }),
-      }),
-    );
-    expect(invalidRes.status).toBe(400);
-    const invalidData = await invalidRes.json();
-    expect(invalidData.name).toBe("ValidationError");
-    expect(invalidData.errors.length).toBeGreaterThan(0);
-
-    const listRes = await app.handle(
-      new Request("http://localhost:4000/api/deals/list-deals"),
-    );
-    expect(listRes.status).toBe(200);
-    const listData = await listRes.json();
-    expect(listData.deals.length).toBe(1);
-    expect(listData.deals[0].title).toBe("Enterprise License");
+  const missing = await get(app, "/api/nope", { "x-request-id": "r1" });
+  expect(missing.status).toBe(404);
+  expect(missing.headers.get("content-type")).toStartWith(
+    "application/problem+json",
+  );
+  expect(await missing.json()).toEqual({
+    type: "not-found",
+    code: "not-found",
+    status: 404,
+    title: "Not Found",
   });
 });
 
-describe("a body that is not JSON", () => {
-  beforeEach(resetGlobalRegistry);
-
-  const app = () => {
-    const orders = defineService("orders");
-    const ship = orders.action({
-      name: "ship",
-      input: t.Object({ id: t.String() }),
-      execute: () => "shipped",
-    });
-    return {
-      ship,
-      app: brick({
-        services: [orders],
-        requestLogging: false,
-        endpoints: [{ method: "POST", path: "/raw/:id", handler: () => "ok" }],
-      }),
-    };
+it("answers strings as text, nothing as an empty body, and anything else as JSON", async () => {
+  const service = defineService("shapes");
+  const shapes: Record<string, unknown> = {
+    text: "hi",
+    nothing: undefined,
+    num: 5,
+    nil: null,
+    list: [1, 2],
+    flag: false,
   };
-  const send = (path: string, headers: Record<string, string> = {}) =>
-    app().app.handle(
-      new Request(`http://localhost${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...headers },
-        body: "{not json",
+  for (const [name, value] of Object.entries(shapes))
+    service.action({ name, execute: () => Effect.succeed(value) });
+  const app = track(brick({ services: [service], requestLogging: false }));
+  const read = async (name: string) => {
+    const response = await postJson(app, `/api/shapes/${name}`);
+    return [
+      response.status,
+      response.headers.get("content-type"),
+      await response.text(),
+    ];
+  };
+  expect(await read("text")).toEqual([
+    200,
+    expect.stringContaining("text/plain"),
+    "hi",
+  ]);
+  expect(await read("nothing")).toEqual([200, null, ""]);
+  expect(await read("num")).toEqual([
+    200,
+    expect.stringContaining("application/json"),
+    "5",
+  ]);
+  expect(await read("nil")).toEqual([
+    200,
+    expect.stringContaining("application/json"),
+    "null",
+  ]);
+  expect(await read("list")).toEqual([
+    200,
+    expect.stringContaining("application/json"),
+    "[1,2]",
+  ]);
+  expect(await read("flag")).toEqual([
+    200,
+    expect.stringContaining("application/json"),
+    "false",
+  ]);
+});
+
+it("serves the OpenAPI document and the Scalar page, or neither with docs off", async () => {
+  const on = track(
+    brick({
+      services: [deals()],
+      title: "Deals",
+      version: "2.0.0",
+      requestLogging: false,
+    }),
+  );
+  const spec = await get(on, "/openapi.json");
+  expect(spec.headers.get("content-type")).toContain("application/json");
+  expect((await spec.json()).info).toMatchObject({
+    title: "Deals",
+    version: "2.0.0",
+  });
+  const page = await get(on, "/docs");
+  expect(page.headers.get("content-type")).toContain("text/html");
+  expect(await page.text()).toContain('data-url="/openapi.json"');
+  const off = track(
+    brick({ services: [deals()], docs: false, requestLogging: false }),
+  );
+  expect((await get(off, "/openapi.json")).status).toBe(404);
+  expect((await get(off, "/docs")).status).toBe(404);
+});
+
+it("describes itself like core's app: services, prefix and routes", () => {
+  const app = track(
+    brick({ services: [deals()], prefix: "/v1", requestLogging: false }),
+  );
+  expect(app.definition.prefix).toBe("/v1");
+  expect(app.definition.services.map((service) => service.name)).toEqual([
+    "deals",
+  ]);
+  expect(app.definition.routes).toEqual([
+    expect.objectContaining({
+      method: "GET",
+      path: "/v1/deals/list-deals",
+      inputSource: "query",
+    }),
+    {
+      method: "POST",
+      path: "/v1/deals/create-deal",
+      service: "deals",
+      action: "createDeal",
+      kind: "action",
+      input: true,
+      output: true,
+      context: false,
+      authorize: false,
+      inputSource: "body",
+    },
+  ]);
+});
+
+it("logs `METHOD path → status`, errors included", async () => {
+  const lines: string[] = [];
+  const service = defineService("items");
+  service.action({
+    name: "boom",
+    execute: () => Effect.fail(new Conflict({ message: "kaput" })),
+  });
+  const app = track(
+    brick({
+      services: [service],
+      requestLogging: { logger: (line) => lines.push(line) },
+    }),
+  );
+  await postJson(app, "/api/items/boom");
+  await get(app, "/api/items/missing");
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toMatch(/^POST \/api\/items\/boom → 409 \(\d+ms\)$/);
+  expect(lines[1]).toMatch(/^GET \/api\/items\/missing → 404 \(\d+ms\)$/);
+});
+
+class Counter extends Context.Service<
+  Counter,
+  { opened: number; closed: number }
+>()("test/Counter") {}
+
+it("builds the layer once, on the first request, and releases it when the app stops", async () => {
+  const state = { opened: 0, closed: 0 };
+  const layer = Layer.effect(Counter)(
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        state.opened++;
+        return state;
       }),
-    );
-
-  it("fails an action as a 400 ValidationError with the trace headers, not Elysia's problem+json", async () => {
-    const response = await send("/api/orders/ship", {
-      "x-trace-id": "tr_mine",
-      "x-request-id": "req_mine",
-    });
-    expect(response.status).toBe(400);
-    expect(response.headers.get("content-type")).toStartWith(
-      "application/json",
-    );
-    expect([
-      response.headers.get("x-trace-id"),
-      response.headers.get("x-request-id"),
-    ]).toEqual(["tr_mine", "req_mine"]);
-    expect(await response.json()).toEqual({
-      name: "ValidationError",
-      code: "VALIDATION_FAILED",
-      message: "Validation failed for action 'ship' input",
-      status: 400,
-      errors: [{ path: "", message: "Body is not valid JSON" }],
-      requestId: "req_mine",
-    });
+      (current) => Effect.sync(() => void current.closed++),
+    ),
+  );
+  const service = defineService("scoped");
+  service.action({
+    name: "go",
+    execute: () => Counter.use((counter) => Effect.succeed(counter.opened)),
   });
+  const app = brick({ services: [service], layer, requestLogging: false });
+  expect(state.opened).toBe(0);
+  await postJson(app, "/api/scoped/go");
+  await postJson(app, "/api/scoped/go");
+  expect(state).toEqual({ opened: 1, closed: 0 });
+  await app.stop();
+  expect(state).toEqual({ opened: 1, closed: 1 });
+});
 
-  it("fails a raw endpoint the same way, and mints ids when the caller sent none", async () => {
-    const response = await send("/raw/7");
-    expect(response.status).toBe(400);
-    expect(response.headers.get("x-trace-id")).toStartWith("tr_");
-    expect(await response.json()).toMatchObject({
-      name: "ValidationError",
-      message: "Validation failed for action 'endpoint' input",
-      errors: [{ path: "", message: "Body is not valid JSON" }],
-    });
-  });
-
-  it("matches the JSON content type in any case", async () => {
-    const response = await send("/api/orders/ship", {
-      "content-type": "Application/JSON",
-    });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({
-      name: "ValidationError",
-      errors: [{ path: "", message: "Body is not valid JSON" }],
-    });
-  });
-
-  it("reaches the typed client as a ValidationError", async () => {
-    const { app: server, ship } = app();
-    const client = createBrickClient<any>({
-      baseUrl: "http://localhost",
-      contract: { orders: { ship } },
-      fetch: ((url: string, init: RequestInit) =>
-        server.handle(
-          new Request(url, { ...init, body: "{not json" }),
-        )) as unknown as typeof fetch,
-    });
-    const error = await client.orders
-      .ship({ id: "o1" })
-      .catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(ValidationError);
-    expect((error as ValidationError).errors).toEqual([
-      { path: "", message: "Body is not valid JSON" },
-    ]);
-  });
+it("listens on a port with Bun.serve and stops it", async () => {
+  const app = brick({ services: [deals()], requestLogging: false });
+  const server = app.listen(0);
+  const response = await fetch(new URL("/_health", server.url));
+  expect(response.status).toBe(200);
+  await app.stop();
+  await expect(fetch(new URL("/_health", server.url))).rejects.toThrow();
 });

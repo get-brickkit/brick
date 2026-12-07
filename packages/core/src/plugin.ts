@@ -1,32 +1,33 @@
+import { Effect, Schema } from "effect";
+import { HTTP_METHODS, createAction, type AnyAction } from "./action";
+import { actionMeta, type PluginRouteBinding } from "./action-meta";
+import type { CallContext } from "./context";
+import { DuplicateNameError } from "./errors";
+import { handler } from "./handler";
 import {
-  DuplicateNameError,
-  type Action,
-  type Resource,
-  type Service,
-} from "./types";
-import {
-  PLUGIN_KIND,
   PLUGIN_COMMIT,
+  PLUGIN_KIND,
+  PLUGIN_ROUTE_SCOPES,
+  type ContextOf,
   type PluginEndpointContext,
   type PluginRouteMethod,
   type PluginRouteRegistrar,
-  type PluginRoutes,
   type PluginRouteScope,
-  PLUGIN_ROUTE_SCOPES,
-  type ContextOf,
+  type PluginRoutes,
   type ResourcePlugin,
   type ResourcePluginContext,
   type ServicePlugin,
   type ServicePluginContext,
 } from "./plugin-types";
-import { defineAction } from "./action";
-import { settle, withRuntime, type NotEffect, type Returns } from "./effect";
-import { actionMeta, type PluginRouteBinding } from "./action-meta";
-import { kebabCase } from "./client/kebab";
-import { DEFAULT_PREFIX, pathParamNames, pluginRoutePath } from "./routes";
-import { HTTP_METHODS } from "./client/http";
-import { sensitivity } from "./sensitive";
-import { portOf } from "./service-port";
+import type { AnyResource, Resource } from "./resource";
+import {
+  DEFAULT_PREFIX,
+  kebabCase,
+  pathParamNames,
+  pluginRoutePath,
+} from "./routes";
+import type { AnyService } from "./service";
+import { internalsOf } from "./service-internals";
 
 /**
  * Define a plugin that installs onto a service with `service.use(plugin)`. Its
@@ -39,27 +40,27 @@ import { portOf } from "./service-port";
  * @returns The plugin descriptor, frozen.
  * @throws When the name is empty or has surrounding whitespace.
  * @example
- * import { defineServicePlugin, t } from "@brickkit/core";
- *
  * export const greeting = (salutation = "Hello") =>
  *   defineServicePlugin({
  *     name: "example/greeting",
  *     setup({ routes }) {
  *       const hello = routes.action({
  *         name: "hello",
- *         input: t.Object({ name: t.String() }),
- *         output: t.String(),
- *         execute: ({ input }) => `${salutation}, ${input.name}!`,
+ *         method: "POST",
+ *         path: "/hello",
+ *         input: Schema.Struct({ name: Schema.String }),
+ *         output: Schema.String,
+ *         execute: ({ input }) => Effect.succeed(`${salutation}, ${input.name}!`),
  *       });
  *       return { hello };
  *     },
  *   });
  *
  * const api = greeterService.use(greeting("Welcome"));
- * await api.hello({ input: { name: "Ada" } });
+ * await Effect.runPromise(api.hello.run({ name: "Ada" }));
  */
 export function defineServicePlugin<
-  S extends Service<any, any> = Service<any, any>,
+  S extends AnyService = AnyService,
   A = unknown,
 >(
   definition: Omit<ServicePlugin<S, A>, typeof PLUGIN_KIND> & {
@@ -75,6 +76,7 @@ export function defineServicePlugin<
     [PLUGIN_KIND]: "service" as const,
   });
 }
+
 /**
  * Define a plugin that installs onto a resource (a table and its entity) with
  * `resource.use(plugin)`. Its `setup` receives the service, the resource, and a
@@ -87,8 +89,8 @@ export function defineServicePlugin<
  * @throws When the name is empty or has surrounding whitespace.
  */
 export function defineResourcePlugin<
-  S extends Service<any, any> = Service<any, any>,
-  R extends Resource<any, any, any> = Resource<any, ContextOf<S>, any>,
+  S extends AnyService = AnyService,
+  R extends AnyResource = Resource<any, ContextOf<S>, any>,
   A extends object = object,
 >(
   definition: Omit<ResourcePlugin<S, R, A>, typeof PLUGIN_KIND> & {
@@ -111,18 +113,17 @@ export function validateName(name: string) {
       "Plugin and route names must be nonempty and have no surrounding whitespace",
     );
 }
-function validatePath(path: string) {
+export function validatePath(path: string) {
   if (
     !path.startsWith("/") ||
     path.includes("?") ||
     path.includes("#") ||
     path.includes("//") ||
     path.split("/").some((part) => part === "." || part === "..")
-  ) {
+  )
     throw new Error(`Invalid plugin route path '${path}'`);
-  }
 }
-function copyControls<S extends PluginRouteScope>(
+export function copyControls<S extends PluginRouteScope>(
   controls: PluginRoutes<S> | undefined,
 ): PluginRoutes<S> | undefined {
   if (controls === undefined || controls === false) return controls;
@@ -142,12 +143,15 @@ function copyControls<S extends PluginRouteScope>(
   return Object.freeze(result);
 }
 
-type Binding = PluginRouteBinding;
-interface RawBinding extends Binding {
-  handler: (context: PluginEndpointContext<any>) => Returns<NotEffect>;
-  summary?: string;
-  description?: string;
-  tags?: string[];
+interface RawBinding extends PluginRouteBinding {
+  handler: (
+    context: PluginEndpointContext<any>,
+  ) => Effect.Effect<unknown, unknown, any>;
+  summary?: string | undefined;
+  description?: string | undefined;
+  tags?: string[] | undefined;
+  /** Skips the service's middleware. */
+  public: boolean;
 }
 interface Installation {
   descriptor: object;
@@ -156,7 +160,7 @@ interface Installation {
 }
 interface PluginState {
   hosts: Map<object, Map<string, Installation>>;
-  actions: Map<Action<any, any, any, any>, Binding>;
+  actions: Map<AnyAction, PluginRouteBinding>;
   endpoints: RawBinding[];
   /** The URL segments under each resource that its plugins claim, and which plugin. */
   claims: Map<object, Map<string, string>>;
@@ -180,7 +184,7 @@ function snapshotState(state: PluginState): () => void {
     Object.assign(state, saved);
   };
 }
-function stateOf(service: Service<any, any>): PluginState {
+function stateOf(service: AnyService): PluginState {
   let state = states.get(service);
   if (!state) {
     state = {
@@ -193,11 +197,21 @@ function stateOf(service: Service<any, any>): PluginState {
   }
   return state;
 }
-export function isInstallingPlugin(service: Service<any, any>): boolean {
-  return [...(states.get(service)?.hosts.values() ?? [])].some(
-    (installations) =>
-      [...installations.values()].some((item) => item.status === "installing"),
-  );
+
+/** A raw HTTP endpoint a plugin registered, ready to mount on the app. */
+export interface PluginEndpoint {
+  path: string;
+  method: PluginRouteMethod;
+  service: AnyService;
+  plugin: string;
+  summary?: string | undefined;
+  description?: string | undefined;
+  tags?: string[] | undefined;
+  /** Resolves the service's context (from `call`), then runs the plugin's handler. */
+  handler(
+    context: Omit<PluginEndpointContext, "ctx">,
+    call?: CallContext,
+  ): Effect.Effect<unknown, unknown, any>;
 }
 
 /**
@@ -206,13 +220,12 @@ export function isInstallingPlugin(service: Service<any, any>): boolean {
  *
  * @param service - The service plugins were installed on.
  * @param prefix - The application's route prefix (default `/api`).
- * @returns The enabled endpoints: `path`, `method`, `handler`, and the
- * `summary`, `description`, and `tags` for OpenAPI.
+ * @returns The enabled endpoints.
  */
 export function getPluginEndpoints(
-  service: Service<any, any>,
+  service: AnyService,
   prefix = DEFAULT_PREFIX,
-) {
+): PluginEndpoint[] {
   return stateOf(service)
     .endpoints.filter((binding) => binding.enabled)
     .map((binding) => ({
@@ -223,35 +236,94 @@ export function getPluginEndpoints(
       summary: binding.summary,
       description: binding.description,
       tags: binding.tags,
-      handler: (context: Omit<PluginEndpointContext, "ctx">) =>
-        withRuntime(service, async () =>
-          settle(
-            binding.handler({
-              ...context,
-              ctx: await service.resolveContext({ request: context.request }),
-            }),
-          ),
+      handler: (context, call) =>
+        Effect.flatMap(
+          // A public endpoint skips the middleware: it has no actor, and its handler decides who may call.
+          (binding.public ? service.resolveContext : service.resolveRequest)({
+            ...call,
+            request: context.request,
+          }),
+          (ctx) => binding.handler({ ...context, ctx }),
         ),
     }));
 }
 
+/**
+ * Where a plugin mounted an action over HTTP, for OpenAPI and the typed client.
+ *
+ * @returns `undefined` when no plugin bound the action (it uses its own route),
+ * `false` when the plugin's route was switched off, otherwise the route's
+ * `path`, `method`, the `clientPath` the typed client uses, and the owning
+ * `plugin` and `resource`.
+ */
+export function getPluginActionRoute(
+  action: AnyAction,
+  prefix = DEFAULT_PREFIX,
+) {
+  const binding = actionMeta(action).route;
+  if (!binding) return undefined;
+  if (!binding.enabled) return false;
+  return {
+    path: pluginRoutePath(binding, prefix),
+    method: binding.method,
+    clientPath: binding.clientPath,
+    plugin: binding.plugin,
+    resource: binding.resource,
+  };
+}
+
+/** Whether `input` is a schema with a field named `name`. */
+const declares = (input: unknown, name: string) => {
+  if (!Schema.isSchema(input)) return false;
+  const ast = Schema.toType(input as Schema.Top).ast;
+  return (
+    ast._tag === "Objects" &&
+    ast.propertySignatures.some((property) => property.name === name)
+  );
+};
+
 /** The plugin that claimed `segment` under `resource`, if one did. */
 export function segmentClaimant(
-  service: Service<any, any>,
+  service: AnyService,
   resource: object,
   segment: string,
 ): string | undefined {
   return states.get(service)?.claims.get(resource)?.get(segment);
 }
 
+/**
+ * Reserve a URL segment under `resource` for `plugin`, as a plugin's
+ * `routes.claim` does, for code that is not installed as a plugin (`crud`).
+ *
+ * @throws When a resource action already has that segment.
+ */
+export function claimSegment(
+  service: AnyService,
+  resource: AnyResource,
+  segment: string,
+  plugin: string,
+): void {
+  const state = stateOf(service);
+  const claims = state.claims.get(resource) ?? new Map<string, string>();
+  state.claims.set(resource, claims);
+  if (claims.has(segment)) return;
+  const taken = service.listActions().find((action) => {
+    const info = actionMeta(action).resourceAction;
+    return info?.resource === resource.name && kebabCase(info.name) === segment;
+  });
+  if (taken)
+    throw new DuplicateNameError(
+      `Brick: duplicate name "${taken.name}" in service "${service.name}": "${segment}" is a ${plugin} route`,
+    );
+  claims.set(segment, plugin);
+}
+
 /** Descriptor identity is scoped to the service or resource installation host. */
 export function installPlugin(
-  service: Service<any, any>,
-  resource: Resource<any, any, any> | undefined,
+  service: AnyService,
+  resource: AnyResource | undefined,
   descriptor: ServicePlugin<any, any> | ResourcePlugin<any, any, any>,
 ) {
-  if (service.isBuilt)
-    throw new Error("Plugins must be installed before service build");
   if (
     descriptor[PLUGIN_KIND] !== (resource ? "resource" : "service") &&
     descriptor[PLUGIN_KIND] !== "plugin"
@@ -269,7 +341,7 @@ export function installPlugin(
       );
     return resource ?? existing.api;
   }
-  const restoreService = portOf(service).snapshot();
+  const restoreService = internalsOf(service).snapshot();
   const restoreState = snapshotState(state);
   const installations =
     state.hosts.get(host) ?? new Map<string, Installation>();
@@ -277,32 +349,21 @@ export function installPlugin(
   installations.set(descriptor.name, { descriptor, status: "installing" });
   const names = new Set<string>();
   const commits: (() => void)[] = [];
-  const ownedActions = new Set<Action<any, any, any, any>>();
+  const ownedActions = new Set<AnyAction>();
   let active = true;
   const claim = (segment: string) => {
     if (!resource) throw new Error("Only resource plugins claim URL segments");
     const claims = state.claims.get(resource) ?? new Map<string, string>();
     state.claims.set(resource, claims);
-    if (claims.has(segment)) return;
-    const taken = service.listActions().find((action) => {
-      const info = actionMeta(action).resourceAction;
-      return (
-        info?.resource === resource.name && kebabCase(info.name) === segment
-      );
-    });
-    if (taken)
-      throw new DuplicateNameError(
-        `Brick: duplicate name "${taken.name}" in service "${service.name}": "${segment}" is a ${descriptor.name} route`,
-      );
-    claims.set(segment, descriptor.name);
+    claimSegment(service, resource, segment, descriptor.name);
   };
   const bindingFor = (config: {
     name: string;
     path: string;
     method: PluginRouteMethod;
     scope?: PluginRouteScope;
-  }): Binding => {
-    if (!active || service.isBuilt)
+  }): PluginRouteBinding => {
+    if (!active)
       throw new Error("Plugin routes can only be registered during setup");
     validateName(config.name);
     validatePath(config.path);
@@ -341,37 +402,22 @@ export function installPlugin(
   const routes: PluginRouteRegistrar<any> = {
     action(config: any) {
       const binding = bindingFor(config);
-      for (const name of pathParamNames(binding.path)) {
-        if (
-          !config.input?.properties ||
-          !Object.hasOwn(config.input.properties, name)
-        )
+      for (const name of pathParamNames(binding.path))
+        if (!declares(config.input, name))
           throw new Error(
             `Plugin action path parameter '${name}' must be declared in its input schema`,
           );
-      }
-      // Public contract name: resource/operation only (e.g. `page.list`).
-      // The owning plugin stays in binding metadata (`plugin`) and on the
-      // action (`plugin`/`resource`) so it never leaks into exported names,
-      // OpenAPI, or client contracts.
+      // The public name is resource/operation only (`page.list`). The owning
+      // plugin stays in the binding, so it never leaks into names, OpenAPI or
+      // client contracts.
       const name = `${resource ? `${resource.name}.` : ""}${config.name}`;
       if (service.getAction(name))
         throw new DuplicateNameError(
           `Duplicate plugin action '${name}' (from plugin '${descriptor.name}')`,
         );
-      const {
-        scope: _scope,
-        runtimeOutput,
-        checkInput,
-        ...actionConfig
-      } = config;
-      sensitivity({ ...actionConfig, name }, service.name);
-      const action = defineAction({ ...actionConfig, name });
-      Object.assign(actionMeta(action), {
-        route: binding,
-        runtimeOutput,
-        checkInput,
-      });
+      const { scope: _scope, path: _path, ...rest } = config;
+      const action = createAction(service, { ...rest, name });
+      actionMeta(action).route = binding;
       service.action(action);
       ownedActions.add(action);
       state.actions.set(action, binding);
@@ -381,7 +427,8 @@ export function installPlugin(
       const binding = bindingFor(config);
       state.endpoints.push({
         ...binding,
-        handler: config.handler,
+        public: config.public === true,
+        handler: handler(`${descriptor.name}.${config.name}`, config.handler),
         summary: config.summary,
         description: config.description,
         tags: config.tags,
@@ -398,7 +445,7 @@ export function installPlugin(
     };
     const api = resource
       ? (descriptor as ResourcePlugin<any, any, any>).setup(
-          context as typeof context & { resource: Resource<any, any, any> },
+          context as typeof context & { resource: AnyResource },
         )
       : (descriptor as ServicePlugin<any, any>).setup(context);
     if (api && typeof api === "object" && "then" in api)
@@ -411,9 +458,9 @@ export function installPlugin(
         `Plugin '${descriptor.name}' has an override for an unknown route`,
       );
     const walk = (value: unknown, path: string[], ancestors: Set<object>) => {
-      if (typeof value === "function") {
-        const binding = state.actions.get(value as Action<any, any, any, any>);
-        if (binding && ownedActions.has(value as Action<any, any, any, any>)) {
+      if (typeof value === "object" && value !== null && "run" in value) {
+        const binding = state.actions.get(value as AnyAction);
+        if (binding && ownedActions.has(value as AnyAction)) {
           if (binding.clientPath)
             throw new Error("Plugin actions must have one returned API path");
           binding.clientPath = resource
@@ -430,7 +477,7 @@ export function installPlugin(
     if (resource) {
       if (!api || typeof api !== "object" || Array.isArray(api))
         throw new Error("Resource plugins must return named API contributions");
-      for (const key of Object.keys(api)) {
+      for (const key of Object.keys(api))
         if (
           key in resource ||
           ["__proto__", "prototype", "constructor"].includes(key)
@@ -438,7 +485,6 @@ export function installPlugin(
           throw new Error(
             `Resource plugin contribution '${key}' collides with an existing property`,
           );
-      }
       Object.assign(resource, api);
     }
     state.hosts.get(host)!.set(descriptor.name, {
@@ -456,9 +502,10 @@ export function installPlugin(
     active = false;
   }
 }
+
 /** Whether a plugin named `name` is installed on `host` (the service or a resource). */
 export function hasPlugin(
-  service: Service<any, any>,
+  service: AnyService,
   host: object,
   name: string,
 ): boolean {
@@ -466,8 +513,9 @@ export function hasPlugin(
     states.get(service)?.hosts.get(host)?.get(name)?.status === "installed"
   );
 }
+
 /** Every descriptor installed on the service or its resources, in install order per host. */
-export function installedPlugins(service: Service<any, any>): object[] {
+export function installedPlugins(service: AnyService): object[] {
   return [...(states.get(service)?.hosts.values() ?? [])].flatMap(
     (installations) =>
       [...installations.values()]

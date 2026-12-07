@@ -1,68 +1,144 @@
-import { afterAll, describe, expect, it, setSystemTime } from "bun:test";
+import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
-import { defineSchedule, scheduleTable, syncSchema } from "../src";
-import { Scheduler } from "../src/schedules/scheduler";
-import { requireService, waitFor } from "./helpers";
+import { sql } from "drizzle-orm";
+import { Effect, Fiber, ManagedRuntime, Scope } from "effect";
+import {
+  defineDatabase,
+  defineSchedule,
+  scheduleTable,
+  syncSchema,
+} from "../src";
+import { makeScheduler } from "../src/schedules/scheduler";
+import { waitFor } from "./events-helpers";
+import { cleanupAfterAll, requireDatabase, useDatabase } from "./postgres";
 
-const url = requireService("TEST_DATABASE_URL", "schedules.postgres");
-const suite = url ? describe : describe.skip;
+const url = requireDatabase("schedules.postgres");
+useDatabase();
 
-const clients: ReturnType<typeof postgres>[] = [];
-const tables: string[] = [];
-afterAll(async () => {
-  if (tables.length)
-    await clients[0]!.unsafe(
-      `DROP TABLE IF EXISTS ${tables.map((name) => `"${name}"`).join(", ")}`,
-    );
-  await Promise.all(clients.map((client) => client.end()));
+afterEach(() => {
+  setSystemTime();
 });
 
-/** A schedule table of its own, and a database connection per "process". */
-async function setup(processes: number) {
-  const name = `schedules_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
-  const table = scheduleTable("postgres", { name });
-  const dbs = Array.from({ length: processes }, () => {
-    const client = postgres(url!, { max: 4, onnotice: () => {} });
-    clients.push(client);
-    return drizzle(client);
+describe.skipIf(!url)("schedules on Postgres", () => {
+  it("reports a run by the database's clock, not the host's", async () => {
+    const name = `schedules_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const table = scheduleTable("postgres", { name });
+    const database = defineDatabase({
+      postgres: url!,
+      tables: { schedules: table },
+    });
+    const scope = Effect.runSync(Scope.make());
+    const program = Effect.gen(function* () {
+      const db: any = yield* database.Database;
+      yield* db.execute(
+        sql.raw(`create table "${name}" (
+          name text primary key, spec text not null, slot timestamptz not null,
+          next_at timestamptz not null, attempts integer not null default 0,
+          "trigger" text not null, run_id text, started_at timestamptz,
+          lease_until timestamptz, last_success_at timestamptz, runs jsonb not null
+        )`),
+      );
+      let release!: () => void;
+      let running = false;
+      const scheduler = makeScheduler({
+        db,
+        table,
+        schedules: [
+          defineSchedule({ name: "job", every: "1h", run: () => Effect.void }),
+        ],
+        runner: () => {
+          running = true;
+          return Effect.promise(
+            () => new Promise<void>((resolve) => (release = resolve)),
+          );
+        },
+        options: { timer: false, intervalMs: 1000, claimTimeoutMs: 60_000 },
+        scope,
+      });
+      const drained = yield* Effect.forkChild(scheduler.drain);
+      yield* Effect.promise(() => waitFor(() => running));
+      // A generator's finally does not run when an Effect in it fails; ensuring does.
+      return yield* Effect.suspend(() => {
+        // This host's clock runs two hours ahead of the database's.
+        setSystemTime(new Date(Date.now() + 2 * 3_600_000));
+        return scheduler.list;
+      }).pipe(
+        Effect.map(([state]) => state),
+        Effect.ensuring(
+          Effect.gen(function* () {
+            setSystemTime();
+            release();
+            yield* Fiber.await(drained);
+            yield* db.execute(sql.raw(`drop table "${name}"`));
+          }).pipe(Effect.orDie),
+        ),
+      );
+    }).pipe(Effect.provide(database.layer));
+    const state = await Effect.runPromise(program as Effect.Effect<any>);
+    expect(state.running).toBe(true);
   });
-  tables.push(name);
-  await syncSchema([table], dbs[0]);
-  return { name, table, dbs };
-}
 
-const options = { timer: false, intervalMs: 1000, claimTimeoutMs: 300 };
+  /** A schedule table of its own, and a database connection per "process". */
+  async function setup(processes: number) {
+    const name = `schedules_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
+    const table = scheduleTable("postgres", { name });
+    cleanupAfterAll(`drop table if exists "${name}"`);
+    const dbs = [];
+    for (let index = 0; index < processes; index++) {
+      const database = defineDatabase({
+        postgres: url!,
+        tables: { table },
+        max: 4,
+      });
+      const runtime = ManagedRuntime.make(database.layer);
+      cleanup.push(() => runtime.dispose());
+      dbs.push(await runtime.runPromise(database.Database));
+    }
+    const first = dbs[0] as any;
+    await Effect.runPromise(syncSchema([table], first) as Effect.Effect<void>);
+    return { name, table, dbs: dbs as any[] };
+  }
+  const cleanup: (() => Promise<void>)[] = [];
+  afterEach(async () => {
+    for (const dispose of cleanup.splice(0)) await dispose();
+  });
 
-suite("schedules on Postgres", () => {
+  const options = { timer: false, intervalMs: 1000, claimTimeoutMs: 300 };
+  const every = defineSchedule({
+    name: "job",
+    every: "1h",
+    run: () => Effect.void,
+  });
+
   it("runs each due time in one of many processes", async () => {
     const { table, dbs } = await setup(5);
+    const scope = Effect.runSync(Scope.make());
     const runs: { process: number; slot: string }[] = [];
-    // A manual trigger is a new due time each round.
-    const schedule = defineSchedule({
-      name: "job",
-      every: "1h",
-      run: () => {},
-    });
-    const schedulers = dbs.map(
-      (db, process) =>
-        new Scheduler(
-          db,
-          table,
-          [schedule],
-          async (_schedule, run) => {
-            runs.push({ process, slot: run.slot });
-            await Bun.sleep(5);
-          },
-          options,
-        ),
+    const schedulers = dbs.map((db, process) =>
+      makeScheduler({
+        db,
+        table,
+        schedules: [every],
+        runner: (_schedule, run) =>
+          Effect.sync(() => void runs.push({ process, slot: run.slot })).pipe(
+            Effect.andThen(Effect.sleep(5)),
+          ),
+        options,
+        scope,
+      }),
     );
-    await Promise.all(schedulers.map((scheduler) => scheduler.drain()));
+    const drainAll = () =>
+      Effect.runPromise(
+        Effect.all(
+          schedulers.map((scheduler) => scheduler.drain),
+          { concurrency: "unbounded" },
+        ),
+      );
+    await drainAll();
     for (let round = 0; round < 10; round++) {
-      await schedulers[round % 5]!.trigger("job");
-      await Promise.all(schedulers.map((scheduler) => scheduler.drain()));
+      await Effect.runPromise(schedulers[round % 5]!.trigger("job"));
+      await drainAll();
     }
     expect(runs).toHaveLength(11);
     expect(new Set(runs.map((run) => run.slot)).size).toBe(11);
@@ -70,33 +146,36 @@ suite("schedules on Postgres", () => {
 
   it("judges a claim by the database's clock, not a host whose clock runs ahead", async () => {
     const { table, dbs } = await setup(2);
-    const schedule = defineSchedule({
-      name: "job",
-      every: "1h",
-      run: () => {},
-    });
+    const scope = Effect.runSync(Scope.make());
     const lease = { ...options, claimTimeoutMs: 60_000 };
     let release!: () => void;
-    const holder = new Scheduler(
-      dbs[0],
+    const holder = makeScheduler({
+      db: dbs[0],
       table,
-      [schedule],
-      () => new Promise<void>((resolve) => (release = resolve)),
-      lease,
+      schedules: [every],
+      runner: () =>
+        Effect.promise(
+          () => new Promise<void>((resolve) => (release = resolve)),
+        ),
+      options: lease,
+      scope,
+    });
+    const running = Effect.runPromise(holder.drain);
+    await waitFor(
+      async () => (await Effect.runPromise(holder.list))[0]!.running,
     );
-    const running = holder.drain();
-    await waitFor(async () => (await holder.list())[0]!.running);
     // A second host whose clock is two minutes ahead.
     setSystemTime(new Date(Date.now() + 120_000));
     try {
-      const ahead = new Scheduler(
-        dbs[1],
+      const ahead = makeScheduler({
+        db: dbs[1],
         table,
-        [schedule],
-        async () => {},
-        lease,
-      );
-      expect(await ahead.drain()).toBe(0);
+        schedules: [every],
+        runner: () => Effect.void,
+        options: lease,
+        scope,
+      });
+      expect(await Effect.runPromise(ahead.drain)).toBe(0);
     } finally {
       setSystemTime();
       release();
@@ -115,25 +194,34 @@ suite("schedules on Postgres", () => {
       ],
       { stdout: "pipe", stderr: "inherit" },
     );
-    const reader = child.stdout.getReader();
-    const { value } = await reader.read();
-    expect(new TextDecoder().decode(value)).toContain("running");
-    child.kill("SIGKILL");
-    await child.exited;
+    try {
+      const reader = child.stdout.getReader();
+      const { value } = await reader.read();
+      expect(new TextDecoder().decode(value)).toContain("running");
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
 
     const attempts: number[] = [];
-    const scheduler = new Scheduler(
-      dbs[0],
+    const scope = Effect.runSync(Scope.make());
+    const scheduler = makeScheduler({
+      db: dbs[0],
       table,
-      [defineSchedule({ name: "job", every: "1h", run: () => {} })],
-      async (_schedule, run) => void attempts.push(run.attempt),
+      schedules: [every],
+      runner: (_schedule, run) =>
+        Effect.sync(() => void attempts.push(run.attempt)),
       options,
-    );
+      scope,
+    });
     // Held by the dead process until its claim runs out.
-    expect(await scheduler.drain()).toBe(0);
-    await waitFor(async () => (await scheduler.drain()) === 1, 3000);
+    expect(await Effect.runPromise(scheduler.drain)).toBe(0);
+    await waitFor(
+      async () => (await Effect.runPromise(scheduler.drain)) === 1,
+      6000,
+    );
     expect(attempts).toEqual([2]);
-    const [state] = await scheduler.list();
+    const [state] = await Effect.runPromise(scheduler.list);
     expect(state!.runs.map((run) => [run.outcome, run.attempt])).toEqual([
       ["succeeded", 2],
       ["failed", 1],

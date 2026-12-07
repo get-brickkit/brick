@@ -11,7 +11,7 @@ import {
   defineDatabase,
   defineService,
   workflowEngine,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import { Layer } from "effect";
 import { startInspector } from "../src/dev-inspector";
 import {
@@ -35,7 +35,7 @@ import {
   waitForOutput,
 } from "./helpers";
 
-// The CLI's commands against an `@brickkit/effect` app.
+// The CLI's commands against an `@brickkit/core` app.
 const fixture = join(import.meta.dir, "fixtures/effect-app.ts");
 const schedulesFixture = join(
   import.meta.dir,
@@ -90,7 +90,7 @@ describe("loading an Effect app", () => {
     expect(requireBrickApp(app)).toBe(app);
     expect(isBrickApp({ fetch() {}, listen() {}, definition: {} })).toBe(false);
     expect(isBrickApp({})).toBe(false);
-    expect(() => requireBrickApp({})).toThrow("@brickkit/effect");
+    expect(() => requireBrickApp({})).toThrow("@brickkit/core");
     await app.stop();
   });
 
@@ -125,7 +125,7 @@ describe("loading an Effect app", () => {
     );
   });
 
-  it("brick lint loads it, and counts a second brick() from @brickkit/effect", async () => {
+  it("brick lint loads it, and counts a second brick() from @brickkit/core", async () => {
     const root = await project("effect-lint");
     await Bun.write(
       join(root, "brick.config.ts"),
@@ -133,7 +133,7 @@ describe("loading an Effect app", () => {
     );
     await Bun.write(
       join(root, "src/app.ts"),
-      `import { brick } from "@brickkit/effect";
+      `import { brick } from "@brickkit/core";
 export default brick({ services: [], requestLogging: false });
 `,
     );
@@ -141,7 +141,7 @@ export default brick({ services: [], requestLogging: false });
     expect(clean.stdout).toContain("No lint problems");
     await Bun.write(
       join(root, "src/extra.ts"),
-      `import { brick } from "@brickkit/effect";\n\nexport const second = brick({ services: [] });\n`,
+      `import { brick } from "@brickkit/core";\n\nexport const second = brick({ services: [] });\n`,
     );
     const { code, stdout } = await runCli(["lint"], { cwd: root });
     expect(stdout).toContain("brick/single-app-entry");
@@ -154,31 +154,31 @@ export default brick({ services: [], requestLogging: false });
     const S = "src/services";
     const SQLITE = resolve(
       import.meta.dir,
-      "../../effect/node_modules/drizzle-orm/sqlite-core",
+      "../../core/node_modules/drizzle-orm/sqlite-core",
     );
     const files: Record<string, string> = {
       "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/declared-events": "error" } } };\n`,
-      "src/app.ts": `import { brick } from "@brickkit/effect";
+      "src/app.ts": `import { brick } from "@brickkit/core";
 import { orders } from "./services/orders/orders.service";
 import { billing } from "./services/billing/billing.service";
 
 export default brick({ services: [orders, billing], requestLogging: false });
 `,
-      [`${S}/orders/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/effect";
+      [`${S}/orders/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/core";
 import { ordersTable } from "./tables/orders.table";
 
 export const orders = defineService("orders", {
   database: defineDatabase({ sqlite: ":memory:", tables: { ordersTable } }),
 });
 `,
-      // Lint compares tables by identity, so they come from the drizzle-orm that @brickkit/effect resolves, which this folder does not.
+      // Lint compares tables by identity, so they come from the drizzle-orm that @brickkit/core resolves, which this folder does not.
       [`${S}/orders/tables/orders.table.ts`]: `import { sqliteTable, text } from "${SQLITE}";
 
 export const ordersTable = sqliteTable("orders", { id: text("id").primaryKey() });
 `,
       [`${S}/orders/schema.ts`]: `export { ordersTable } from "./tables/orders.table";\n`,
       [`${S}/billing/billing.service.ts`]: `import { Effect, Schema } from "effect";
-import { defineDatabase, defineService } from "@brickkit/effect";
+import { defineDatabase, defineService } from "@brickkit/core";
 import { sqliteTable, text } from "${SQLITE}";
 
 const invoices = sqliteTable("invoices", { id: text("id").primaryKey() });
@@ -194,7 +194,7 @@ billing.action({
 });
 `,
       [`${S}/billing/lib/report.ts`]: `import { ordersTable } from "../../orders/schema";\n\nexport const source = ordersTable;\n`,
-      [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/effect";
+      [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/core";
 
 export const ok = () => emitEvent("billing.charged", { id: "1" });
 export const bad = () => emitEvent("billing.refunded", {});
@@ -277,7 +277,7 @@ describe("the client contract of an Effect app", () => {
     expect(generateClientContract(app)).toBe(generateClientContract(app));
     // useService(service) on an Effect app is typed from the same contract.
     expect(generateClientContract(app)).toContain(
-      'declare module "@brickkit/effect" {\n  interface BrickServices extends AppContract {}',
+      'declare module "@brickkit/core" {\n  interface BrickServices extends AppContract {}',
     );
     const Node: Schema.Codec<any, any> = Schema.Struct({
       next: Schema.optional(Schema.suspend(() => Node)),
@@ -481,7 +481,7 @@ describe("running an Effect app", () => {
       `export const driver = "installed-pg";\n`,
     );
     const entry = join(root, "entry.ts");
-    // How @brickkit/effect's db.ts loads each engine.
+    // How @brickkit/core's db.ts loads each engine.
     await Bun.write(
       entry,
       `export const sqlite = () => Promise.all([import("@effect/sql-sqlite-bun/SqliteClient"), import("drizzle-orm/effect-sqlite-bun")]);
@@ -560,7 +560,7 @@ export const pg = () => import("@effect/sql-pg");
     const source = (
       greeting: string,
     ) => `import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 const hello = defineService("hello");
 hello.action({
   name: "greet",

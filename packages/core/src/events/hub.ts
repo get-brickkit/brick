@@ -1,28 +1,42 @@
-import { traceScheduleRun } from "../telemetry";
-import { GLOBAL_SYMBOL } from "../client/telemetry-names";
-import { settle, withRuntime, type appRuntime } from "../effect";
-import { Dispatcher, type OutboxCounts } from "./dispatcher";
+import { Cause, Context, Effect, Exit, Layer, Scope, Semaphore } from "effect";
+import { nowDate } from "../clock";
+import type { ManagedRuntime } from "effect";
+import type { AnyDatabaseHandle } from "../db";
+import { DuplicateNameError } from "../errors";
+import { checkEvent, type EventChecker } from "./catalog";
+import { makeScheduler, type Scheduler } from "../schedules/scheduler";
+import type { ScheduleState } from "../schedules/scheduler";
+import { isScheduleTable, type ScheduleTable } from "../schedules/table";
+import type { AnyService } from "../service";
+import {
+  makeDispatcher,
+  type Deliverable,
+  type Dispatcher,
+  type OutboxCounts,
+} from "./dispatcher";
 import { newEventId } from "./id";
-import { listenerDeps, validateListener } from "./listener";
-import { outboxRows, OUTBOX_STATUSES, type OutboxTable } from "./outbox";
-import { runInTransaction } from "./transaction";
-import type {
-  DispatchOptions,
-  EventDelivery,
-  EventListener,
-  EventRecorder,
-  EventsOptions,
-  EventsWorld,
-  ServiceEvents,
-} from "./types";
-import { isWorkflowBundleShipped, WorkflowRuntime } from "./workflows";
-import { runWithDeps } from "../deps";
-import { portOf, type ServicePort } from "../service-port";
-import { DuplicateNameError, type Service } from "../types";
+import { traceScheduleRun } from "../telemetry";
+import {
+  listenerWorkflow,
+  requireEngine,
+  scheduleWorkflow,
+  type WorkflowStarter,
+} from "./workflow";
+import { validateListener } from "./listener";
 import type { Schedule } from "../schedules/schedule";
-import { Scheduler, type ScheduleState } from "../schedules/scheduler";
-import type { ScheduleTable } from "../schedules/table";
-import { outsideRedaction } from "../sensitive";
+import {
+  isOutboxTable,
+  outboxRows,
+  OUTBOX_STATUSES,
+  type OutboxTable,
+} from "./outbox";
+import {
+  afterCommitOn,
+  onTransactionCommitOnce,
+  runInTransaction,
+} from "./transaction";
+import type { Role } from "../role";
+import type { EventListener, EventsOptions } from "./types";
 
 export function matchesEvent(pattern: string, name: string): boolean {
   if (pattern === "*") return true;
@@ -30,30 +44,75 @@ export function matchesEvent(pattern: string, name: string): boolean {
   return pattern === name;
 }
 
-/** The services of each database that records events, by name, so `emitEvent(ctx, ...)` can find one from `ctx.db`. */
-const recordingServices = new WeakMap<object, Map<string, ServicePort>>();
-
-/** The service over `db` that checks event `name`: the one whose name prefixes it, else the last. */
-export function recordingService(
-  db: object,
+/**
+ * Records an event inside the transaction it was given. The event is committed
+ * with the write, or not at all. A service with an event catalog records only
+ * events from it, and checks their payloads; `encoded` says the payload is JSON
+ * already.
+ */
+export type EventRecorder = (
   name: string,
-): ServicePort | undefined {
-  const services = [...(recordingServices.get(db)?.values() ?? [])];
-  return (
-    services.find((service) => name.startsWith(`${service.name}.`)) ??
-    services.at(-1)
-  );
+  payload: unknown,
+  options?: { readonly encoded?: boolean },
+) => Effect.Effect<void>;
+
+/** Who and what an event is recorded for. */
+export interface EventContext {
+  readonly traceId?: string | undefined;
+  readonly source?: string | undefined;
+  /** The service whose catalog checks the event. Defaults to the one that owns the database. */
+  readonly service?: EventChecker | undefined;
 }
+
+/**
+ * The events of a running app: who listens, where events are recorded, and the
+ * dispatchers that deliver them. It is the `Events` service of the app's
+ * runtime, which `emitEvent` and CRUD writes record through.
+ */
+export interface EventsHub {
+  /** Whether any listener wants the event, so a write can skip recording one. */
+  readonly wants: (name: string) => boolean;
+  /** Whether `db` is the database of a service with an outbox table. */
+  readonly records: (db: unknown) => boolean;
+  /**
+   * The database an event of this name is recorded in when no call names one:
+   * the only one with an outbox table, else that of the service whose name the
+   * event starts with. `undefined` when neither says.
+   */
+  readonly recorderFor: (name: string) => unknown;
+  /**
+   * Run `fn` in a database transaction on `db`. Events it records are committed
+   * with whatever else it wrote, or not at all, and delivered after the commit.
+   * Inside an open transaction it joins that one, and delivery follows the
+   * outer commit.
+   */
+  readonly transaction: <A, E, R>(
+    db: unknown,
+    context: EventContext,
+    fn: (tx: any, record: EventRecorder) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | unknown, R>;
+  readonly start: Effect.Effect<void>;
+  readonly stop: Effect.Effect<void>;
+  readonly drain: Effect.Effect<number>;
+  readonly counts: Effect.Effect<OutboxCounts>;
+  readonly retryDead: (deliveryId?: string) => Effect.Effect<number>;
+  readonly scheduler: Scheduler | undefined;
+}
+
+/** The events of the app, as an Effect service. */
+export class Events extends Context.Service<Events, EventsHub>()(
+  "@brickkit/core/Events",
+) {}
 
 // Shared by name: the CLI that stops the hubs may hold another copy of this package.
 const startedHubs = ((globalThis as Record<symbol, unknown>)[
-  Symbol.for(GLOBAL_SYMBOL.eventsStarted)
-] ??= new Set()) as Set<Pick<EventsHub, "stop">>;
+  Symbol.for("brickkit.events.started")
+] ??= new Set()) as Set<{ stop(): Promise<void> }>;
 
 /**
- * Stop every events hub started in this process, by any copy of `@brickkit/core`,
- * and wait for their deliveries. A hub that fails to stop does not cut the wait
- * for the others: the first failure is thrown once every hub is done.
+ * Stop every events hub started in this process, by any copy of Brick, and
+ * wait for their deliveries. A hub that fails to stop does not cut the wait for
+ * the others: the first failure is thrown once every hub is done.
  */
 export async function stopAllEvents(): Promise<void> {
   const results = await Promise.allSettled(
@@ -101,183 +160,109 @@ export interface ScheduleControl {
   drain(): Promise<number>;
 }
 
-/** What the dispatcher runs for a delivery. */
-export interface Deliverable {
-  readonly maxAttempts?: number;
-  readonly errors?: EventListener["errors"];
-  readonly retry?: EventListener["retry"];
-  run(delivery: EventDelivery): void | Promise<void>;
+/** `app.events`: the hub, as Promises on the app's runtime. */
+export interface AppEvents {
+  /**
+   * Start delivering recorded events and running schedules from this process.
+   * Does nothing if this process only records events (`dispatch: false`),
+   * already started, or a stop is still waiting.
+   */
+  start(): Promise<void>;
+  /** Stop delivering, and wait for the deliveries and runs that are going on. */
+  stop(): Promise<void>;
+  /**
+   * Deliver everything that is due now and wait for it. For tests and for
+   * workers that drive delivery themselves.
+   *
+   * @returns How many deliveries ran.
+   */
+  drain(): Promise<number>;
+  /** How many rows are in each state, across the app's outbox tables. */
+  counts(): Promise<OutboxCounts>;
+  /**
+   * Put parked deliveries back in line.
+   *
+   * @param deliveryId - One delivery. Omit it to retry every dead one.
+   * @returns How many deliveries were put back.
+   */
+  retryDead(deliveryId?: string): Promise<number>;
+  /** The app's schedules, when it has any. Running them follows `start()` and `stop()`. */
+  readonly schedules: ScheduleControl | undefined;
+  /** The listeners and settings of `events`, as plain data: what `app.definition.events` holds. */
+  describe(): EventsDefinition;
 }
 
+const NO_OUTBOX =
+  "ctx.db is not the database of a service with an outbox table (the app needs events, and ctx.db must be the service's own database)";
+
 /**
- * The events of one app: who listens, where events are recorded, and the
- * dispatchers that deliver them. `brick({ events })` makes one and puts it on
- * `app.events`.
+ * Wire an app's `events` option: check it, and make the layer that builds the
+ * hub from the services' databases. The layer needs those databases and the app
+ * layer in its context (`Layer.provideMerge`), and listeners and schedules run
+ * with that context.
+ *
+ * @throws When two listeners or two schedules share a name, or a listener is
+ * malformed, or the schedules have no (or more than one) `scheduleTable()`
+ * among the services' databases.
  */
-export class EventsHub {
-  private readonly byName = new Map<string, EventListener>();
-  private readonly dispatchers = new Map<OutboxTable, Dispatcher>();
-  private readonly deliverables = new Map<string, Deliverable>();
-  private readonly dispatchOptions: DispatchOptions | false;
-  private readonly runtime: WorkflowRuntime | undefined;
-  private readonly recorderNames: string[] = [];
-  private readonly scheduleList: Schedule[] = [];
-  private scheduler: Scheduler | undefined;
-  private started = false;
-  private stopping: Promise<void> | undefined;
-
-  /**
-   * @param options - The `events` option.
-   * @param deps - The deps of the app's services, which `useDeps()` returns in
-   * its listeners, schedules and workflow steps.
-   * @param telemetry - Trace each schedule run, as `brick({ telemetry })` does requests.
-   */
-  constructor(
-    options: EventsOptions,
-    private readonly deps: Record<string, unknown> = {},
-    private readonly telemetry = false,
-    private readonly effects?: ReturnType<typeof appRuntime>,
-  ) {
-    for (const listener of options.listeners ?? []) {
-      validateListener(listener);
-      if (this.byName.has(listener.name))
-        throw new DuplicateNameError(
-          `Duplicate event listener '${listener.name}'`,
-        );
-      this.byName.set(listener.name, listener);
-    }
-    const scheduleNames = new Set<string>();
-    for (const schedule of options.schedules ?? []) {
-      if (scheduleNames.has(schedule.name))
-        throw new DuplicateNameError(`Duplicate schedule '${schedule.name}'`);
-      scheduleNames.add(schedule.name);
-      this.scheduleList.push(schedule);
-    }
-    const workflowListeners = [
-      ...this.byName.values(),
-      ...this.scheduleList,
-    ].filter((listener) => listener.workflow);
-    if (workflowListeners.length) {
-      if (!options.world)
-        throw new Error(
-          `${"on" in workflowListeners[0]! ? "Event listener" : "Schedule"} '${workflowListeners[0]!.name}' runs a workflow, so events needs a world: ` +
-            "brick({ events: { world: createWorld(...) } }) with createWorld from @brickkit/redis-world.",
-        );
-      this.runtime = new WorkflowRuntime(
-        options.world,
-        options.workflows,
-        workflowListeners,
-        deps,
+export function createEvents(
+  options: EventsOptions,
+  services: readonly AnyService[],
+  telemetry = false,
+  role: Role = "all",
+) {
+  const byName = new Map<string, EventListener>();
+  for (const listener of options.listeners ?? []) {
+    validateListener(listener);
+    if (byName.has(listener.name))
+      throw new DuplicateNameError(
+        `Duplicate event listener '${listener.name}'`,
       );
-    }
-    this.dispatchOptions =
-      options.dispatch === false
-        ? false
-        : options.dispatch === true || options.dispatch === undefined
-          ? {}
-          : options.dispatch;
+    byName.set(listener.name, listener);
   }
-
-  /**
-   * Give each service whose database holds an outbox table a recorder, and a
-   * dispatcher for that table. Call it before the first request: a service has no
-   * recorder until then.
-   *
-   * @param services - The app's services.
-   * @returns The hub, for chaining.
-   */
-  attach(services: readonly Service<any, any>[]): this {
-    for (const service of services.map(portOf)) {
-      const table = service.getOutbox();
-      if (!table) continue;
-      this.recorderNames.push(service.name);
-      service.setRecorder(
-        this.bind(table, (name, payload) => service.checkEvent(name, payload)),
-      );
-      const db = service.getDb();
-      if (db && typeof db === "object") {
-        const named = recordingServices.get(db) ?? new Map();
-        named.set(service.name, service);
-        recordingServices.set(db, named);
-      }
-      if (!this.dispatchers.has(table))
-        this.dispatchers.set(
-          table,
-          new Dispatcher(
-            db,
-            table,
-            (name) => this.deliverable(name),
-            this.dispatchOptions || {},
-          ),
-        );
-    }
-    if (this.scheduleList.length) this.attachSchedules(services);
-    if (this.recorderNames.length === 0 && this.byName.size > 0) {
-      console.warn(
-        "[Brick-TS] events are configured, but no service database has an outbox table. " +
-          "Add outboxTable() to a database's tables so its writes can record events.",
-      );
-    }
-    return this;
+  const schedules: readonly Schedule[] = options.schedules ?? [];
+  const scheduleNames = new Set<string>();
+  for (const schedule of schedules) {
+    if (scheduleNames.has(schedule.name))
+      throw new DuplicateNameError(`Duplicate schedule '${schedule.name}'`);
+    scheduleNames.add(schedule.name);
   }
+  // An `api` process only records events, as with `dispatch: false`.
+  const dispatch =
+    options.dispatch === false || role === "api"
+      ? false
+      : options.dispatch === true || options.dispatch === undefined
+        ? {}
+        : options.dispatch;
 
-  matching(name: string): EventListener[] {
-    const found: EventListener[] = [];
-    for (const listener of this.byName.values())
-      if (listener.on.some((pattern) => matchesEvent(pattern, name)))
-        found.push(listener);
-    return found;
-  }
-
-  describe(): EventsDefinition {
-    return {
-      listeners: [...this.byName.values()].map((listener) => ({
-        name: listener.name,
-        on: [...listener.on],
-        kind: listener.workflow ? ("workflow" as const) : ("handler" as const),
-      })),
-      dispatch: this.dispatchOptions !== false,
-      recorders: [...this.recorderNames],
-      ...(this.scheduleList.length
-        ? {
-            schedules: this.scheduleList.map((schedule) => ({
-              name: schedule.name,
-              kind: schedule.workflow
-                ? ("workflow" as const)
-                : ("handler" as const),
-              ...(schedule.cron
-                ? { cron: schedule.cron.source, timeZone: schedule.timeZone }
-                : { every: schedule.every }),
-              enabled: schedule.enabled,
-            })),
-          }
-        : {}),
-    };
-  }
-
-  /** The app's schedules, when it has any. Running them follows `start()` and `stop()`. */
-  get schedules(): ScheduleControl | undefined {
-    const scheduler = this.scheduler;
-    return (
-      scheduler && {
-        list: () => scheduler.list(),
-        trigger: (name) => scheduler.trigger(name),
-        drain: () => scheduler.drain(),
-      }
+  const tablesOf = <T>(handle: AnyDatabaseHandle, is: (v: unknown) => v is T) =>
+    Object.values(handle.tables as Record<string, unknown>).find(is);
+  const handles = [
+    ...new Set(services.flatMap((s) => (s.database ? [s.database] : []))),
+  ];
+  const recording = handles.flatMap((handle) => {
+    const table = tablesOf(handle, isOutboxTable);
+    // The service whose name prefixes an event checks it; the last one checks the rest.
+    const owners = services.filter((s) => s.database === handle);
+    return table ? [{ handle, table, owners }] : [];
+  });
+  const recorderNames = services
+    .filter((s) => s.database && tablesOf(s.database, isOutboxTable))
+    .map((s) => s.name);
+  if (recorderNames.length === 0 && byName.size > 0)
+    console.warn(
+      "[Brick] events are configured, but no service database has an outbox table. " +
+        "Add outboxTable() to a database's tables so its writes can record events.",
     );
-  }
 
-  /**
-   * Find the one schedule table among the services' databases.
-   *
-   * @throws When none holds one, or more than one does: a schedule must have
-   * one place where its state lives.
-   */
-  private attachSchedules(services: readonly Service<any, any>[]): void {
-    const found = new Map<ScheduleTable, unknown>();
-    for (const service of services.map(portOf)) {
-      const table = service.getScheduleTable();
-      if (table && !found.has(table)) found.set(table, service.getDb());
+  let scheduleSource:
+    | { handle: AnyDatabaseHandle; table: ScheduleTable }
+    | undefined;
+  if (schedules.length) {
+    const found = new Map<ScheduleTable, AnyDatabaseHandle>();
+    for (const handle of handles) {
+      const table = tablesOf(handle, isScheduleTable);
+      if (table && !found.has(table)) found.set(table, handle);
     }
     if (found.size !== 1)
       throw new Error(
@@ -285,208 +270,357 @@ export class EventsHub {
           ? "Brick: schedules need exactly one scheduleTable(), but several databases hold one."
           : "Brick: schedules keep their state in a scheduleTable(), and no service database holds one. Add scheduleTable() to a database's tables.",
       );
-    const [[table, db]] = [...found];
-    const options = this.dispatchOptions || {};
-    this.scheduler = new Scheduler(
-      db,
-      table,
-      this.scheduleList,
-      (schedule, run) => {
-        const start = () =>
-          schedule.workflow
-            ? this.runtime!.startScheduled(schedule, run)
-            : runWithDeps(this.deps, () =>
-                withRuntime(this.effects, async () =>
-                  settle(schedule.run!(run)),
-                ),
-              );
-        return this.telemetry ? traceScheduleRun(run, start) : start();
-      },
-      {
-        timer: options.timer ?? true,
-        intervalMs: options.intervalMs ?? 1_000,
-        claimTimeoutMs: options.claimTimeoutMs ?? 60_000,
-      },
+    const [[table, handle]] = [...found];
+    scheduleSource = { handle, table };
+  }
+
+  const matching = (name: string) =>
+    [...byName.values()].filter((listener) =>
+      listener.on.some((pattern) => matchesEvent(pattern, name)),
     );
-  }
 
-  /**
-   * Where the workflow bundle is read from, the project it is built from, and
-   * the world the workflows run on. Only set when a listener runs a workflow.
-   * The CLI builds the bundle there before events start, and shows the world's
-   * runs in the dev dashboard. `shipped`: a compiled server reads the bundle
-   * `brick build` shipped beside it, so there is nothing to build.
-   */
-  get workflows():
-    | { root: string; dir: string; world: EventsWorld; shipped: boolean }
-    | undefined {
-    return (
-      this.runtime && {
-        root: this.runtime.root,
-        dir: this.runtime.dir,
-        world: this.runtime.world,
-        shipped: isWorkflowBundleShipped(),
-      }
-    );
-  }
-
-  /**
-   * Resume the workflow that waits on a webhook. The server mounts this on the
-   * route the Workflow SDK puts in webhook URLs.
-   */
-  webhook(request: Request): Promise<Response> {
-    if (!this.runtime)
-      throw new Error("No listener of this app runs a workflow");
-    return this.runtime.handleWebhook(request);
-  }
-
-  /**
-   * Start delivering recorded events from this process, and start the world that
-   * runs workflow listeners. Does nothing if this process only records events
-   * (`dispatch: false`), already started, or a stop is still waiting.
-   */
-  start(): void {
-    // A process being stopped exits when the stop is done, and would drop what
-    // this start claims. A startup that finishes late, or a commit, lands here.
-    if (this.dispatchOptions === false || this.started || this.stopping) return;
-    this.started = true;
-    startedHubs.add(this);
-    this.runtime?.warmUp();
-    for (const dispatcher of this.dispatchers.values()) dispatcher.start();
-    this.scheduler?.start();
-  }
-
-  /**
-   * Stop delivering, wait for the deliveries that are running, and close the
-   * world. A world cannot be started again, so workflow listeners stop for good.
-   * A stop that arrives while another runs waits for that one.
-   */
-  stop(): Promise<void> {
-    return (this.stopping ??= this.shutDown().finally(() => {
-      // Removed only when done, so a stop-all waits for a stop already running.
-      this.stopping = undefined;
-      startedHubs.delete(this);
-    }));
-  }
-
-  private async shutDown(): Promise<void> {
-    this.started = false;
-    await Promise.all([
-      ...[...this.dispatchers.values()].map((dispatcher) => dispatcher.stop()),
-      this.scheduler?.stop(),
-    ]);
-    await this.runtime?.close();
-  }
-
-  /**
-   * Deliver everything that is due now and wait for it. For tests and for
-   * workers that drive delivery themselves.
-   *
-   * @returns How many deliveries ran.
-   */
-  async drain(): Promise<number> {
-    let total = 0;
-    for (const dispatcher of this.dispatchers.values())
-      total += await dispatcher.drain();
-    return total;
-  }
-
-  /** How many rows are in each state, across the app's outbox tables. */
-  async counts(): Promise<OutboxCounts> {
-    const total = Object.fromEntries(
-      OUTBOX_STATUSES.map((status) => [status, 0]),
-    ) as OutboxCounts;
-    for (const dispatcher of this.dispatchers.values()) {
-      const counts = await dispatcher.counts();
-      for (const status of OUTBOX_STATUSES) total[status] += counts[status];
-    }
-    return total;
-  }
-
-  /**
-   * Put parked deliveries back in line.
-   *
-   * @param deliveryId - One delivery. Omit it to retry every dead one.
-   * @returns How many deliveries were put back.
-   */
-  async retryDead(deliveryId?: string): Promise<number> {
-    let total = 0;
-    for (const dispatcher of this.dispatchers.values())
-      total += await dispatcher.retryDead(deliveryId);
-    return total;
-  }
-
-  private deliverable(name: string): Deliverable | undefined {
-    const listener = this.byName.get(name);
-    if (!listener) return undefined;
-    let found = this.deliverables.get(name);
-    if (!found) {
-      const { run, workflow, maxAttempts, errors, retry } = listener;
-      const deps = listenerDeps(listener) ?? this.deps;
-      found = {
-        ...(errors ? { errors } : {}),
-        ...(retry ? { retry } : {}),
-        ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-        run: workflow
-          ? (delivery) => this.runtime!.startRun(listener, delivery)
-          : (delivery) =>
-              runWithDeps(deps, () =>
-                withRuntime(this.effects, () => settle(run!(delivery))),
-              ),
+  let built = false;
+  const layer = Layer.effect(Events)(
+    Effect.gen(function* () {
+      built = true;
+      const scope = yield* Effect.scope;
+      let context = yield* Effect.context<any>();
+      const deliverables = new Map<string, Deliverable>();
+      // The durable runs of workflow listeners and schedules, on the app's workflow
+      // engine. Registering one takes the runs that no process holds, so a process
+      // that only records events (`dispatch: false`) does not, unless it drains by hand;
+      // it still checks that the engine is there, so a missing one is reported at start.
+      const starters = new Map<string, WorkflowStarter<any>>();
+      const registering = Semaphore.makeUnsafe(1);
+      const starter = (key: string): Effect.Effect<WorkflowStarter<any>> =>
+        registering.withPermits(1)(
+          Effect.suspend(() => {
+            const found = starters.get(key);
+            if (found) return Effect.succeed(found);
+            const name = key.slice(key.indexOf(":") + 1);
+            const made = (
+              key.startsWith("listener:")
+                ? listenerWorkflow(byName.get(name)!, () => context)
+                : scheduleWorkflow(
+                    schedules.find((schedule) => schedule.name === name)!,
+                    () => context,
+                  )
+            ) as Effect.Effect<WorkflowStarter<any>>;
+            // The runs belong to the app's scope, whichever fiber registers first.
+            return Effect.tap(
+              Effect.provideService(made, Scope.Scope, scope),
+              (made) => Effect.sync(() => starters.set(key, made)),
+            );
+          }),
+        );
+      for (const listener of byName.values())
+        if (listener.workflow)
+          yield* dispatch !== false
+            ? starter(`listener:${listener.name}`)
+            : requireEngine("Listener", listener.name, context);
+      for (const schedule of schedules)
+        if (schedule.workflow)
+          yield* dispatch !== false
+            ? starter(`schedule:${schedule.name}`)
+            : requireEngine("Schedule", schedule.name, context);
+      const deliverable = (name: string) => {
+        const listener = byName.get(name);
+        if (!listener) return undefined;
+        let found = deliverables.get(name);
+        if (!found) {
+          const { run, errors, retry, maxAttempts } = listener;
+          found = {
+            ...(errors ? { errors } : {}),
+            ...(retry ? { retry } : {}),
+            ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+            run: listener.workflow
+              ? ({ attempt: _attempt, ...event }) =>
+                  Effect.flatMap(starter(`listener:${name}`), (found) =>
+                    found.start(event),
+                  )
+              : (delivery) =>
+                  Effect.suspend(() => run(delivery)).pipe(
+                    Effect.provideContext(context),
+                  ),
+          };
+          deliverables.set(name, found);
+        }
+        return found;
       };
-      this.deliverables.set(name, found);
-    }
-    return found;
-  }
 
-  private bind(
-    table: OutboxTable,
-    check: (name: string, payload: unknown) => void,
-  ): ServiceEvents {
-    const startAndNotify = () =>
-      outsideRedaction(() => {
-        this.start();
-        this.dispatchers.get(table)?.notify();
+      const recorders = new Map<
+        unknown,
+        {
+          table: OutboxTable;
+          dispatcher: Dispatcher;
+          owners: readonly EventChecker[];
+        }
+      >();
+      for (const { handle, table, owners } of recording) {
+        const db = yield* (handle as any).Database;
+        recorders.set(db, {
+          table,
+          owners,
+          dispatcher: makeDispatcher({
+            db,
+            table,
+            listener: deliverable,
+            options: dispatch || {},
+            scope,
+          }),
+        });
+      }
+      const dispatchers = [...recorders.values()].map((r) => r.dispatcher);
+
+      let scheduler: Scheduler | undefined;
+      if (scheduleSource) {
+        const db = yield* (scheduleSource.handle as any).Database;
+        const settings = dispatch || {};
+        scheduler = makeScheduler({
+          db,
+          table: scheduleSource.table,
+          schedules,
+          runner: (schedule, run) => {
+            const ran = schedule.workflow
+              ? Effect.suspend(() => {
+                  const { attempt: _attempt, ...started } = run;
+                  return Effect.flatMap(
+                    starter(`schedule:${schedule.name}`),
+                    (found) => found.start(started),
+                  );
+                })
+              : Effect.suspend(() => schedule.run(run)).pipe(
+                  Effect.provideContext(context),
+                );
+            // The run's table row keeps the message; the log keeps the whole cause, inside the run's span.
+            const logged = Effect.tapCause(ran, (cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.logError(
+                    `[Brick] Schedule '${schedule.name}' failed (attempt ${run.attempt})`,
+                    cause,
+                  ),
+            );
+            return telemetry ? traceScheduleRun(run, logged) : logged;
+          },
+          options: {
+            timer: settings.timer ?? true,
+            intervalMs: settings.intervalMs ?? 1_000,
+            claimTimeoutMs: settings.claimTimeoutMs ?? 60_000,
+          },
+          scope,
+        });
+      }
+
+      let started = false;
+      let stopping = false;
+      const stopGate = Semaphore.makeUnsafe(1);
+      const handle = {
+        stop: () => Effect.runPromise(hub.stop),
+      };
+
+      const start = Effect.suspend(() => {
+        // A process being stopped exits when the stop is done, and would drop what
+        // this start claims. A startup that finishes late, or a commit, lands here.
+        if (dispatch === false || started || stopping) return Effect.void;
+        started = true;
+        startedHubs.add(handle);
+        return Effect.all(
+          [...dispatchers.map((d) => d.start), scheduler?.start ?? Effect.void],
+          { discard: true },
+        );
       });
-    const insert = async (
-      tx: any,
-      context: { traceId?: string; source?: string },
-      name: string,
-      payload: unknown,
-    ): Promise<boolean> => {
-      check(name, payload);
-      const listeners = this.matching(name);
-      if (!listeners.length) return false;
-      await tx.insert(table as any).values(
-        outboxRows(
-          {
-            id: newEventId(),
+
+      const insert = (
+        recorder: { table: OutboxTable; owners: readonly EventChecker[] },
+        tx: any,
+        context: EventContext,
+        name: string,
+        payload: unknown,
+        encoded = false,
+      ): Effect.Effect<boolean> =>
+        Effect.flatMap(
+          checkEvent(
+            context.service ??
+              recorder.owners.find((s) => name.startsWith(`${s.name}.`)) ??
+              recorder.owners.at(-1)!,
             name,
             payload,
-            occurredAt: new Date(),
-            ...context,
-          },
-          listeners.map((listener) => listener.name),
+            encoded,
+          ),
+          (json) => write(recorder, tx, context, name, json),
+        );
+      const write = (
+        recorder: { table: OutboxTable },
+        tx: any,
+        context: EventContext,
+        name: string,
+        payload: unknown,
+      ): Effect.Effect<boolean> => {
+        const listeners = matching(name);
+        if (!listeners.length) return Effect.succeed(false);
+        return Effect.flatMap(nowDate, (occurredAt) =>
+          Effect.as(
+            tx.insert(recorder.table as any).values(
+              outboxRows(
+                {
+                  id: newEventId(),
+                  name,
+                  payload,
+                  occurredAt,
+                  ...(context.traceId ? { traceId: context.traceId } : {}),
+                  ...(context.source ? { source: context.source } : {}),
+                },
+                listeners.map((listener) => listener.name),
+              ),
+            ) as Effect.Effect<unknown>,
+            true,
+          ),
+        ).pipe(Effect.orDie);
+      };
+
+      const hub: EventsHub = {
+        wants: (name) => matching(name).length > 0,
+        records: (db) => recorders.has(db),
+        recorderFor: (name) =>
+          recorders.size === 1
+            ? recorders.keys().next().value
+            : [...recorders].find(([, { owners }]) =>
+                owners.some((owner) => name.startsWith(`${owner.name}.`)),
+              )?.[0],
+        transaction: (db, eventContext, fn) =>
+          Effect.suspend(() => {
+            const recorder = recorders.get(db);
+            if (!recorder) return Effect.die(new Error(NO_OUTBOX));
+            // After the outermost commit, also of a transaction the app opened itself.
+            const notify = afterCommitOn(
+              db,
+              Effect.andThen(start, recorder.dispatcher.notify),
+            );
+            return runInTransaction(db, (tx) =>
+              fn(tx, (name, payload, options) =>
+                Effect.flatMap(
+                  insert(
+                    recorder,
+                    tx,
+                    eventContext,
+                    name,
+                    payload,
+                    options?.encoded,
+                  ),
+                  (recorded) =>
+                    recorded ? onTransactionCommitOnce(notify) : Effect.void,
+                ),
+              ),
+            );
+          }),
+        start,
+        stop: stopGate.withPermits(1)(
+          Effect.suspend(() => {
+            stopping = true;
+            started = false;
+            return Effect.all(
+              [
+                ...dispatchers.map((d) => d.stop),
+                scheduler?.stop ?? Effect.void,
+              ],
+              { discard: true },
+            ).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  stopping = false;
+                  startedHubs.delete(handle);
+                }),
+              ),
+            );
+          }),
         ),
-      );
-      return true;
+        drain: Effect.gen(function* () {
+          let total = 0;
+          for (const dispatcher of dispatchers)
+            total += yield* dispatcher.drain;
+          return total;
+        }),
+        counts: Effect.gen(function* () {
+          const total = Object.fromEntries(
+            OUTBOX_STATUSES.map((status) => [status, 0]),
+          ) as OutboxCounts;
+          for (const dispatcher of dispatchers) {
+            const counts = yield* dispatcher.counts;
+            for (const status of OUTBOX_STATUSES)
+              total[status] += counts[status];
+          }
+          return total;
+        }),
+        retryDead: (deliveryId) =>
+          Effect.gen(function* () {
+            let total = 0;
+            for (const dispatcher of dispatchers)
+              total += yield* dispatcher.retryDead(deliveryId);
+            return total;
+          }),
+        scheduler,
+      };
+      context = Context.add(context, Events, hub);
+      yield* Effect.addFinalizer(() => hub.stop);
+      return hub;
+    }),
+  ) as unknown as Layer.Layer<Events>;
+
+  const describe = (): EventsDefinition => ({
+    listeners: [...byName.values()].map((listener) => ({
+      name: listener.name,
+      on: [...listener.on],
+      kind: listener.workflow ? ("workflow" as const) : ("handler" as const),
+    })),
+    dispatch: dispatch !== false,
+    recorders: [...recorderNames],
+    ...(schedules.length
+      ? {
+          schedules: schedules.map((schedule) => ({
+            name: schedule.name,
+            kind: schedule.workflow
+              ? ("workflow" as const)
+              : ("handler" as const),
+            ...(schedule.cron
+              ? { cron: schedule.cron.source, timeZone: schedule.timeZone }
+              : { every: schedule.every }),
+            enabled: schedule.enabled,
+          })),
+        }
+      : {}),
+  });
+
+  /** `app.events`, over the runtime that `layer` was built into. Nothing is built until it is used. */
+  const bind = (
+    runtime: ManagedRuntime.ManagedRuntime<never, any>,
+  ): AppEvents => {
+    const run = async <A>(effect: Effect.Effect<A, unknown, Events>) => {
+      const exit = await (
+        runtime as ManagedRuntime.ManagedRuntime<Events, any>
+      ).runPromiseExit(effect);
+      if (Exit.isSuccess(exit)) return exit.value;
+      throw Cause.squash(exit.cause);
+    };
+    const control: ScheduleControl = {
+      list: () => run(Events.use((hub) => hub.scheduler!.list)),
+      trigger: (name) => run(Events.use((hub) => hub.scheduler!.trigger(name))),
+      drain: () => run(Events.use((hub) => hub.scheduler!.drain)),
     };
     return {
-      wants: (name) => this.matching(name).length > 0,
-      transaction: async (db, context, fn) => {
-        let recorded = false;
-        const result = await runInTransaction(db, async (tx) => {
-          const record: EventRecorder = async (name, payload) => {
-            if (await insert(tx, context, name, payload)) recorded = true;
-          };
-          return fn(tx, record);
-        });
-        if (recorded) startAndNotify();
-        return result;
+      start: () => run(Events.use((hub) => hub.start)),
+      // Nothing to stop when the layer was never built: do not open the databases for it.
+      stop: async () => {
+        if (built) await run(Events.use((hub) => hub.stop));
       },
-      record: async (tx, context, name, payload) => {
-        await insert(tx, context, name, payload);
-      },
+      drain: () => run(Events.use((hub) => hub.drain)),
+      counts: () => run(Events.use((hub) => hub.counts)),
+      retryDead: (deliveryId) =>
+        run(Events.use((hub) => hub.retryDead(deliveryId))),
+      schedules: schedules.length ? control : undefined,
+      describe,
     };
-  }
+  };
+
+  return { layer, describe, bind };
 }

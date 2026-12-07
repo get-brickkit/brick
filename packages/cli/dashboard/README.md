@@ -58,7 +58,7 @@ How the page is put together:
 - `queries/`: `Query.Service`s over `DashboardApi` (history, docs, OpenAPI,
   schedules).
 - `views/`: Requests, Overview, APIs, Docs, Workflows (the runs of an
-  `@brickkit/effect` app's engine, read from the inspector's JSON), Logs,
+  `@brickkit/core` app's engine, read from the inspector's JSON), Logs,
   Errors, Reloads, Schedules.
 - `components/`: parts of the views (`request-log`, `request-drawer`,
   `waterfall`, `facet-panel`, `timeline-strip`, `time-range-picker`,
@@ -170,7 +170,7 @@ site's `:root` and `.dark`.
   actions and tools, a database's engine and tables), and live calls and
   average duration. Hover a node to follow its calls. The canvas shrinks to
   fit, down to 60%, then scrolls.
-- **Logs:** `ctx.logger` in `@brickkit/core` (`src/logger.ts`) records a line as a
+- **Logs:** `Effect.log` in `@brickkit/core` (`src/logger.ts`) records a line as a
   `log` event on the active span when `installTracing` has switched capture on
   (a `Symbol.for("brickkit.logs.capture")` flag on `globalThis`, shared by name
   because the app and the dev server may hold separate copies of core), and

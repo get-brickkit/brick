@@ -1,4 +1,4 @@
-// Names core writes into traces and onto globalThis, read by the CLI and its
+// Names Brick writes into traces and onto globalThis, read by the CLI and its
 // dashboard page. Browser-safe: constants only.
 
 export const SPAN = {
@@ -9,7 +9,7 @@ export const SPAN = {
   /** `socket <service>.<name>`: a raw socket connection, from upgrade to close. */
   socketPrefix: "socket ",
   exceptionEvent: "exception",
-  /** The span event a `ctx.logger` line becomes. */
+  /** The span event an `Effect.log` line becomes. */
   logEvent: "log",
 } as const;
 
@@ -33,6 +33,8 @@ export const ATTR = {
   scheduleAttempt: "brick.schedule.attempt",
   scheduleSlot: "brick.schedule.slot",
   scheduleOutcome: "brick.schedule.outcome",
+  /** A `background` run: the name it was given. */
+  background: "brick.background",
   /** A raw socket connection: its route name, id, frames and bytes received, and close code. */
   socketName: "brick.socket.name",
   socketId: "brick.socket.id",
@@ -55,15 +57,23 @@ export const ATTR = {
 
 /**
  * `Symbol.for` names shared through globalThis, because the CLI and the app may
- * each hold their own copy of core.
+ * each hold their own copy of Brick.
  */
 export const GLOBAL_SYMBOL = {
   /** Set by the CLI while a dashboard collects logs. */
   logsCapture: "brickkit.logs.capture",
-  /** Core's function that records a log line on the running span. */
+  /** Brick's function that records a log line on the running span. */
   logsRecord: "brickkit.logs.record",
   /** The set of running event hubs, so the CLI can stop them all. */
   eventsStarted: "brickkit.events.started",
   /** The key the dashboard signs `/app/*` identities with. */
   dashboardKey: "brickkit.dashboard.key",
+  /** The in-memory store of finished spans. Under this package's own namespace: core has no such key. */
+  spans: "brickkit.core.telemetry.spans",
+  /**
+   * A `Set` of functions that the CLI fills before the app loads: each gets the
+   * start and end records of every span, as `SpanStore.subscribe` does. Under
+   * this package's namespace, so a copy of core never reads it.
+   */
+  spanListeners: "brickkit.core.telemetry.listeners",
 } as const;

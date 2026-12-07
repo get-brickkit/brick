@@ -4,11 +4,11 @@ import { SourceCode } from "@/components/source-code";
 const steps = [
   {
     title: "Install Brick",
-    text: "Start a Bun project and add the core, CRUD and CLI packages.",
+    text: "Start a Bun project and add Brick's core and CLI, with Effect, Drizzle and the SQLite driver.",
     file: "terminal",
     lang: "bash",
     code: `bun init -y
-bun add @brickkit/core @brickkit/crud @brickkit/cli`,
+bun add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun`,
   },
   {
     title: "Define a table",
@@ -21,7 +21,7 @@ bun add @brickkit/core @brickkit/crud @brickkit/cli`,
   content: text("content"),
 });
 
-const database = defineDatabase({ tables: { pages } });
+const database = defineDatabase({ sqlite: ":memory:", tables: { pages } });
 export const pagesService = defineService("pages", { database });`,
   },
   {
@@ -29,26 +29,28 @@ export const pagesService = defineService("pages", { database });`,
     text: "Say who can read, write, filter and sort each field. Brick writes the routes.",
     file: "src/app.ts",
     lang: "ts",
-    code: `pagesService.resource({ name: "page", table: pages, id: pages.id }).use(
-  crud({
-    access: "public",
-    fields: {
-      id: { read: true, filter: ["eq"] },
-      title: { read: true, create: true, update: true, filter: ["eq", "contains"], sort: true },
-      content: { read: true, create: true, update: true },
-    },
-  }),
-);`,
+    code: `crud(pagesService, {
+  name: "page",
+  table: pages,
+  id: pages.id,
+  access: "public",
+  fields: {
+    id: { read: true, filter: ["eq"] },
+    title: { read: true, create: true, update: true, filter: ["eq", "contains"], sort: true },
+    content: { read: true, create: true, update: true },
+  },
+});`,
   },
   {
     title: "Compose the app",
-    text: "List your services. That is the whole entry point.",
+    text: "List your services, and create the table when the app starts. That is the whole entry point.",
     file: "src/app.ts",
     lang: "ts",
-    code: `syncSchema(pagesService);
-
-export default brick({
+    code: `export default brick({
   services: [pagesService],
+  layer: Layer.effectDiscard(syncSchema(database)).pipe(
+    Layer.provide(database.layer),
+  ),
   title: "Pages API",
   version: "1.0.0",
 });`,
@@ -61,11 +63,11 @@ export default brick({
     code: `bunx brick dev src/app.ts --port 4000
 
 #  • pages (8 actions)
-#    -> POST   /api/pages/page/query
+#    -> DELETE /api/pages/page/:id
 #    -> GET    /api/pages/page/:id
-#    -> POST   /api/pages/page
 #    -> PATCH  /api/pages/page/:id
-#    -> DELETE /api/pages/page/:id`,
+#    -> POST   /api/pages/page
+#    -> POST   /api/pages/page/query`,
   },
   {
     title: "Call it",

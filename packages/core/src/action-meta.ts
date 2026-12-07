@@ -1,19 +1,11 @@
-import type { HttpMethod } from "./client/http";
-import type { TSchema } from "@sinclair/typebox";
-import type {
-  ActionAccessPolicy,
-  ResourceActionAccess,
-  ValidationErrorItem,
-} from "./types";
-import type { ServicePort } from "./service-port";
-import type { WebhookDefinition } from "./webhook";
+import type { HttpMethod } from "./action";
 
-/** Where a plugin mounted one of its actions or endpoints. */
+/** Where a plugin mounted one of its actions. */
 export interface PluginRouteBinding {
-  /** Owning plugin descriptor name (e.g. `@brickkit/crud`). Kept separate from the public action name. */
+  /** The plugin's name (`@brickkit/core/crud`). Kept apart from the action's public name. */
   plugin: string;
   service: string;
-  resource?: string;
+  resource?: string | undefined;
   path: string;
   method: HttpMethod;
   scope: "app" | "service" | "resource";
@@ -22,53 +14,44 @@ export interface PluginRouteBinding {
   clientPath?: string[];
 }
 
-/** Set on actions declared with `resource.action(...)`. */
-export interface ResourceActionInfo {
-  resource: string;
-  /** The declared name, without the `resource.` prefix. */
-  name: string;
-  record: boolean;
-  /** A record action's own access rule. */
-  access?: ResourceActionAccess;
-}
+/** How an action is protected: nothing checks the caller, a `guard` or the middleware does, or it also limits the rows. */
+export type ActionAccessPolicy = "public" | "authorized" | "scoped";
 
+/** What `getActionAccess` says of an action. */
 export interface ActionAccessInfo {
   hasAuthorize: boolean;
   hasScope: boolean;
   policy: ActionAccessPolicy;
 }
 
+/** What a resource knows of an action it owns (`resource.action`, `resource.command`). */
+export interface ResourceActionInfo {
+  /** The resource's name. */
+  readonly resource: string;
+  /** The name the action was declared with, without the resource: `ship`. */
+  readonly name: string;
+  /** Whether it works on one record (`/:id/<name>`). */
+  readonly record: boolean;
+  /** Which rows a record action may load, when its resource has no `crud`. */
+  readonly access?: unknown;
+}
+
 /** What Brick knows about an action besides its config. */
 export interface ActionMeta {
-  /** The service the action is registered on. */
-  service?: ServicePort<any, any>;
+  /** Set when a resource declared the action with `resource.action` or `resource.command`. */
+  resourceAction?: ResourceActionInfo;
   /** Set when a plugin registered the action. */
   route?: PluginRouteBinding;
-  resourceAction?: ResourceActionInfo;
   /** How the action is protected, when a plugin checks access inside `execute`. */
   access?: ActionAccessInfo;
+  /** How the audit log records the action, when a plugin says so with `setActionAudit`. */
   audit?: "inline" | "none";
-  /** The deps of the plugin install that created the action, and when they were bound. */
-  deps?: { values: Readonly<Record<string, unknown>>; at: number };
-  webhook?: WebhookDefinition;
-  runtimeOutput?: PluginActionChecks["runtimeOutput"];
-  /** Runs before input validation; errors reject the input. */
-  checkInput?: PluginActionChecks["checkInput"];
 }
 
-/** What a plugin action adds to the validation of `routes.action`. */
-export interface PluginActionChecks {
-  /** Checked instead of `output` at runtime, while `output` stays the published contract (client types, OpenAPI). */
-  runtimeOutput?: TSchema;
-  /** Runs before input validation, in-process and over HTTP; the errors it returns reject the input with a 400. */
-  checkInput?: (input: unknown) => ValidationErrorItem[] | undefined;
-}
-
-/**
- * The slot that holds an action's `ActionMeta`. Process-global, so a second copy
- * of core (bundler SSR, Vitest) reads what the first wrote on the same action.
- */
-export const ACTION_META: unique symbol = Symbol.for("brickkit.action.meta");
+/** The slot of an action's `ActionMeta`. Process-global, so a second copy of this package reads what the first wrote. */
+export const ACTION_META: unique symbol = Symbol.for(
+  "brickkit.core.action.meta",
+);
 
 /** An action's metadata, created empty on first use. */
 export function actionMeta(action: object): ActionMeta {

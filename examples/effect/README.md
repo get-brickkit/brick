@@ -1,17 +1,17 @@
 # Effect example
 
-A small uptime checker that writes its logic with [Effect](https://effect.website) (effect@4) and lets Brick run it. Nothing in Brick is written in Effect: each callback below returns an Effect where it would return a value or a Promise.
+A small uptime checker built on `@brickkit/core`. Every callback returns an [Effect](https://effect.website) (effect@4), and the services they need come from the app's layer.
 
-| Callback                         | What it shows                                                                                                                                            |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check` action `execute`         | `Effect.gen` over a `Probe` service, `Effect.catchTag` to record a failed probe as a down check, `error.NOT_FOUND()` inside the Effect still answers 404 |
-| `status` action `execute`        | a plain `Effect.gen` with no services                                                                                                                    |
-| service `context`                | compares the `x-admin-token` header with the `ADMIN_TOKEN` env secret in `Effect.sync`                                                                   |
-| `clearChecks` action `authorize` | returns `Effect<boolean>`: 401 unless the header carries `ADMIN_TOKEN` (a demo gate; a real app verifies a session or signed token)                      |
-| CRUD `url` field `scrub`         | strips credentials, query string and fragment, so tokens never come back on read                                                                         |
-| `check-all` schedule `run`       | `Effect.forEach` over every monitor, four at a time                                                                                                      |
+| Callback                     | What it shows                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `check` action `execute`     | a generator over a `Probe` service, `Effect.catchTag` to record a failed probe as a down check, `NotFound` answering 404             |
+| `status` action `execute`    | a query through `ctx.db`                                                                                                             |
+| `Admin` middleware           | compares the `x-admin-token` header with the `ADMIN_TOKEN` env secret and provides the answer as a service                           |
+| `clearChecks` action `guard` | fails with `Unauthorized` (401) unless the header carries `ADMIN_TOKEN` (a demo gate; a real app verifies a session or signed token) |
+| CRUD `url` field `scrub`     | strips credentials, query string and fragment, so tokens never come back on read                                                     |
+| `check-all` schedule `run`   | `Effect.forEach` over every monitor, four at a time                                                                                  |
 
-`Probe` is an Effect service. The app provides it once, through `Effect.provide(effect, probeLayer)`, so every Effect handed to Brick needs nothing more. The live layer uses `fetch` with a timeout and two retries; the tests pass a fake layer and use no network.
+`Probe` is an Effect service. The app provides it once, through `brick({ layer })`, so every callback that needs it gets it. The live layer uses `fetch` with a timeout and two retries; the tests pass a fake layer and use no network.
 
 ## Run
 

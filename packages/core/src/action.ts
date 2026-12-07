@@ -1,246 +1,521 @@
-import type { TSchema } from "@sinclair/typebox";
+import { Effect, Schema } from "effect";
 import {
-  type Action,
-  type ActionConfigWithAuthorize,
-  type ActionConfigWithoutAuthorize,
-  type ActionContext,
-  type ActionErrorDefinition,
-  type ErrorBuilder,
-  ActionExecutionError,
-} from "./types";
-import { normalizeActionError } from "./error-response";
-import { STANDARD_ERRORS } from "./client/protocol";
-import { validateWithSchema } from "./typebox";
+  handler,
+  type AnyHandled,
+  type Handled,
+  type Yielded,
+} from "./handler";
+import {
+  Unauthorized,
+  ValidationError,
+  checkErrorClasses,
+  normalizeFailures,
+  type BrickError,
+  type ErrorCheck,
+  type ErrorClasses,
+  type StandardError,
+  type ValidationIssue,
+} from "./errors";
 import { actionMeta } from "./action-meta";
-import { baseContext } from "./context";
-import { settle, withRuntime } from "./effect";
-import { invalid, runStages, type Stages } from "./compiler/runtime";
-import { enforceRateLimits, rateLimitsOf } from "./rate-limit";
-import { auditStage, type AuditStage, type AuditTable } from "./audit";
-import type { ServicePort } from "./service-port";
-import { sensitivity, withRedaction } from "./sensitive";
+import {
+  defaultLogger,
+  inCall,
+  type BaseContext,
+  type CallContext,
+} from "./context";
+import type { DatabaseHandle } from "./db";
+import type { KeyValueStorage } from "./storage";
+import { auditStage, type AuditOptions } from "./audit";
+import { withMiddleware, type AnyMiddleware, type Clean } from "./middleware";
+import { formDecoder } from "./file-schema";
+import { rateLimitStages, type RateLimits } from "./rate-limit";
+import { runGuard, rejectRemoved } from "./guard";
+import { CurrentIdentity } from "./actor";
+import { omittingUndefined } from "./omit-undefined";
+import { sensitiveStage, type Reveal } from "./sensitive";
+import { traceAction } from "./telemetry";
+import { issuesOf } from "./validation-issues";
 
-/**
- * The `error` helpers an action receives: one function per error code that
- * throws an `ActionExecutionError` with that code and status. The standard HTTP
- * codes (`BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`,
- * `RATE_LIMITED`, `INTERNAL_SERVER_ERROR`) are always there; the action's own `errors` add to
- * them or replace one.
- *
- * @param errorsDef - The action's `errors`: for each code, its `message` and
- * `status` (default 400).
- * @returns Helpers that take an optional message, `details`, and `ErrorOptions`,
- * and always throw.
- */
-export function buildErrorHelpers<
-  TErrors extends Record<string, ActionErrorDefinition>,
->(errorsDef?: TErrors): ErrorBuilder<TErrors> {
-  const helpers: Record<string, any> = {};
-  // An action's own errors override the standard ones of the same code.
-  for (const [code, def] of Object.entries({
-    ...STANDARD_ERRORS,
-    ...errorsDef,
-  }) as [string, ActionErrorDefinition][])
-    helpers[code] = (
-      overrideMessage?: string,
-      details?: unknown,
-      options?: ErrorOptions,
-    ) => {
-      throw new ActionExecutionError(
-        code,
-        overrideMessage || def.message,
-        def.status || 400,
-        details,
-        options,
-      );
-    };
+import { HTTP_METHODS, type HttpMethod } from "./client/http";
+export { HTTP_METHODS, type HttpMethod };
 
-  return helpers as ErrorBuilder<TErrors>;
+/** A schema that needs no services to decode or encode. */
+export type AnySchema = Schema.ConstraintCodec<any, any>;
+
+type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
+type ResultOf<S, A> = S extends AnySchema ? S["Type"] : A;
+/** What `execute` and `guard` receive. */
+export interface ActionParams<TInput, TCtx> {
+  readonly input: InputOf<TInput>;
+  readonly ctx: TCtx;
 }
 
-/** The `errors` map of an action, to re-declare in another action or listener: `errors: { ...errorsOf(charge) }`. */
-export function errorsOf<
-  TErrors extends Record<string, ActionErrorDefinition>,
->(action: { config: { errors?: TErrors } }): TErrors {
-  return (action.config.errors ?? {}) as TErrors;
+/** The `ctx` of an action defined outside a service (`defineAction`, `defineTool`), until a service takes it. */
+export type ActionContext = BaseContext & { [key: string]: any };
+
+/** The declaration of an action, but for what it does with the call. */
+export interface ActionConfigBase<
+  TInput extends AnySchema | undefined,
+  TOutput extends AnySchema | undefined,
+  TErrors extends ErrorClasses,
+> {
+  readonly name: string;
+  readonly description?: string;
+  /** POST unless set. GET and DELETE read their input from the query string. */
+  readonly method?: HttpMethod;
+  /** Relative to the service's route: `/documents/:name`. Path parameters are strings: decode them with `Schema.NumberFromString` and the like. */
+  readonly path?: string;
+  readonly tags?: readonly string[];
+  /** Skips the service's middleware: anyone may call it, and it cannot read what the middleware provides (`yield* Actor` is a type error). A `guard` can still refuse the call. */
+  readonly public?: boolean;
+  /** The events the action emits, for the architecture and the dashboard. It documents; it does not check what `execute` records. */
+  readonly emits?: readonly string[];
+  /** Decoded from the call: the JSON body, the query string, or the value `run` is given. */
+  readonly input?: TInput;
+  /** The result is checked against it, and encoded for the response. */
+  readonly output?: TOutput;
+  /**
+   * The error classes `execute` may fail with besides the standard ones (`NotFound`,
+   * `Forbidden`...). Each is a `Schema.TaggedError` with an `httpApiStatus`; its wire
+   * `code` is its tag in SCREAMING_SNAKE_CASE unless a `brickCode` says otherwise.
+   * OpenAPI and the client contract list them.
+   */
+  readonly errors?: TErrors;
+  /**
+   * Rejects keys the `input` schema does not declare (the default); `false` drops them instead.
+   * `true` checks the root object only, as core does with `additionalProperties: false` on the root:
+   * extra keys inside nested objects are still dropped. `"deep"` checks every object.
+   */
+  readonly strict?: boolean | "deep";
+  /** Runs on the raw input before it is decoded. Returns the issues that reject it. */
+  readonly checkInput?: (
+    input: unknown,
+  ) => ReadonlyArray<ValidationIssue> | undefined;
+  /** Only the dashboard may call it: through its `/app/*` proxy, which signs the caller. Anyone else gets `UNAUTHORIZED` (401). `ctx.dashboard` is then set. */
+  readonly dashboard?: boolean;
 }
 
 /**
- * Define an action: a typed, validated function that Brick serves over HTTP,
- * runs in-process, and exposes to the typed client and OpenAPI.
- *
- * A call runs in order: the input is validated against `input` (an invalid one
- * is a `VALIDATION_FAILED` error, HTTP 400); `authorize` runs, if there is one;
- * `execute` runs; and its result is validated against `output` (a mismatch is a
- * server error, HTTP 500). Throw `error.CODE(...)` from `execute` for a declared
- * failure or a standard one such as `error.NOT_FOUND()`. Any other thrown value
- * becomes `INTERNAL_SERVER_ERROR` (500), with the cause kept out of the response
- * and in the log.
- *
- * `authorize` returns `false` to refuse: the call fails with `UNAUTHORIZED`
- * (401) when there is no `ctx.user`, and `FORBIDDEN` (403) when there is one.
- * Where it is given, `execute` can rely on what it checked.
- *
- * @param config - `name`, `execute`, and optionally `description`, `input` and
- * `output` (TypeBox schemas), `errors`, `authorize`, `method` and `path` to
- * change the route (POST by default), `tags`, and `emits`.
- * @returns The action. Register it with `service.action(action)`; call it
- * directly with `action.run(input, ctx)`.
- * @example
- * import { defineAction, t } from "@brickkit/core";
- *
- * export const getPage = defineAction({
- *   name: "get",
- *   method: "GET",
- *   input: t.Object({ id: t.String() }),
- *   output: t.Object({ id: t.String(), title: t.String() }),
- *   errors: { PAGE_GONE: { message: "That page was removed", status: 410 } },
- *   authorize: ({ user }) => user != null,
- *   execute: async ({ input, ctx, error }) => {
- *     const page = await findPage(ctx.db, input.id);
- *     if (!page) throw error.NOT_FOUND("No such page");
- *     return page;
- *   },
- * });
+ * The declaration of an action. `guard` runs after the service's middleware
+ * and the rate limit, before `execute`: it fails to refuse the call
+ * (`Unauthorized` answers 401, `Forbidden` 403) and succeeds with nothing to
+ * let it go ahead. Both may be a generator, which Brick runs as
+ * `Effect.fn("<service>.<action>")`, or an Effect.
  */
-export function defineAction<
-  TInputSchema extends TSchema | undefined = undefined,
-  TOutputSchema extends TSchema | undefined = undefined,
-  TErrors extends Record<string, ActionErrorDefinition> = Record<
-    string,
-    ActionErrorDefinition
-  >,
-  TContext extends ActionContext = ActionContext,
->(
-  config: ActionConfigWithAuthorize<
-    TInputSchema,
-    TOutputSchema,
-    TErrors,
-    TContext
-  >,
-): Action<TInputSchema, TOutputSchema, TErrors, TContext>;
+export interface ActionConfig<
+  TInput extends AnySchema | undefined,
+  TOutput extends AnySchema | undefined,
+  TErrors extends ErrorClasses,
+  TCtx,
+  A,
+  E,
+  R,
+  G extends Yielded = never,
+  EG = never,
+  RG = never,
+  GG extends Yielded = never,
+> extends ActionConfigBase<TInput, TOutput, TErrors> {
+  readonly guard?: (
+    params: ActionParams<TInput, TCtx>,
+  ) => Handled<void, EG, RG, GG> & ErrorCheck<EG | Effect.Error<GG>, TErrors>;
+  readonly execute: (
+    params: ActionParams<TInput, TCtx>,
+  ) => Handled<ResultOf<TOutput, A>, E, R, G> &
+    ErrorCheck<E | Effect.Error<G>, TErrors>;
+}
 
-export function defineAction<
-  TInputSchema extends TSchema | undefined = undefined,
-  TOutputSchema extends TSchema | undefined = undefined,
-  TErrors extends Record<string, ActionErrorDefinition> = Record<
-    string,
-    ActionErrorDefinition
-  >,
-  TContext extends ActionContext = ActionContext,
->(
-  config: ActionConfigWithoutAuthorize<
-    TInputSchema,
-    TOutputSchema,
-    TErrors,
-    TContext
-  >,
-): Action<TInputSchema, TOutputSchema, TErrors, TContext>;
+/** What a plugin adds to the checks of the actions it registers. */
+export interface PluginActionChecks {
+  /** Checked instead of `output` at run time, while `output` stays the published contract (OpenAPI, client types). */
+  readonly runtimeOutput?: AnySchema;
+  /** Runs before the input is decoded, in-process and over HTTP. The issues it returns reject the input with a 400. */
+  readonly checkInput?: (
+    input: unknown,
+  ) => ReadonlyArray<ValidationIssue> | undefined;
+}
 
-export function defineAction(config: any): any {
-  const errorHelpers = buildErrorHelpers(config.errors);
+/** The declaration of any action, as the pipeline sees it. */
+export type AnyActionConfig = ActionConfigBase<any, any, any> &
+  PluginActionChecks & {
+    readonly guard?: (params: any) => AnyHandled<void>;
+    readonly execute: (params: any) => AnyHandled<any>;
+    /** At most `max` calls per `windowMs`, per key. */
+    readonly rateLimit?: RateLimits | undefined;
+    /** Whether a call may see the output's `Sensitive` fields. */
+    readonly reveal?: Reveal<any> | undefined;
+    /** What the audit row says, or `false` for none. */
+    readonly audit?: false | AuditOptions | undefined;
+  };
 
-  const actionFn = (async (params: { input?: any; ctx?: any }) => {
-    return actionFn.execute(params);
-  }) as any;
+/** How the input of a call arrived: as a JSON body, as a query string, or as a multipart form. In-process calls have none. */
+export type Wire = "json" | "query" | "form";
 
-  Object.defineProperty(actionFn, "name", {
-    value: config.name,
-    configurable: true,
+/** What `action.execute` takes: the input, and the context the caller carries. */
+export interface ExecuteParams<TInput> {
+  readonly input?: InputOf<TInput>;
+  readonly ctx?: CallContext;
+  /** Set by the HTTP server: `input` is raw JSON or query data, and the result is the JSON body. */
+  readonly wire?: Wire;
+}
+
+type RunArgs<TInput> = TInput extends AnySchema
+  ? [input: TInput["Type"], ctx?: CallContext]
+  : [input?: undefined, ctx?: CallContext];
+
+/** A declared action: serve it with `brick`, or call it with `run`. */
+export interface Action<
+  TInput extends AnySchema | undefined,
+  TOutput extends AnySchema | undefined,
+  TErrors extends ErrorClasses,
+  A,
+  R,
+> {
+  readonly name: string;
+  readonly serviceName: string;
+  readonly config: ActionConfigBase<TInput, TOutput, TErrors> &
+    Pick<AnyActionConfig, "guard" | "execute" | "rateLimit">;
+  /** Whether something other than `execute` checks the caller: a `guard`, or the service's middleware (unless the action is public). */
+  readonly guarded: boolean;
+  /**
+   * Run the whole call in-process, as over HTTP: resolve the context, check the
+   * middleware, input, guard, execute, check the output. Fails with one of the action's
+   * declared errors or a standard one; anything else that goes wrong is logged
+   * and becomes an `InternalServerError` (500).
+   */
+  run(
+    ...args: RunArgs<TInput>
+  ): Effect.Effect<
+    ResultOf<TOutput, A>,
+    InstanceType<TErrors[number]> | StandardError,
+    Clean<R>
+  >;
+  execute(
+    params: ExecuteParams<TInput>,
+  ): Effect.Effect<
+    ResultOf<TOutput, A>,
+    InstanceType<TErrors[number]> | StandardError,
+    Clean<R>
+  >;
+  /**
+   * Type only, never set: what the action needs, with the services its
+   * middleware provides marked (`Via`). `brick({ actions })` reads it.
+   */
+  readonly "~requires"?: R;
+  /** Set on a webhook, for the server and OpenAPI. */
+  readonly webhook?: {
+    readonly maxBodyBytes: number;
+    readonly replay: false | { readonly ttlMs: number };
+  };
+  /** Set on a webhook: answers a delivery, given the request. The result may be a `Response`. */
+  readonly deliver?: (
+    request: Request,
+    ctx: CallContext,
+  ) => Effect.Effect<unknown, BrickError | StandardError, Clean<R>>;
+}
+
+/** Any action, whatever its schemas. */
+export type AnyAction = Action<any, any, any, any, any>;
+
+/** The error for input (400) or output (500) that fails its schema. */
+export function invalid(
+  action: string,
+  stage: "input" | "output",
+  errors: ReadonlyArray<ValidationIssue>,
+): ValidationError {
+  return new ValidationError({
+    message: `Validation failed for action '${action}' ${stage}`,
+    status: stage === "output" ? 500 : 400,
+    errors,
   });
-
-  actionFn.config = config;
-  actionFn.errorHelpers = errorHelpers;
-
-  actionFn.validateInput = (input: unknown) => {
-    const errors = actionMeta(actionFn).checkInput?.(input);
-    return errors
-      ? { success: false as const, errors }
-      : validateWithSchema(config.input, input);
-  };
-
-  actionFn.validateOutput = (output: unknown) =>
-    validateWithSchema(
-      actionMeta(actionFn).runtimeOutput ?? config.output,
-      output,
-    );
-
-  actionFn.run = async (input?: any, ctx?: any) => {
-    return actionFn.execute({ input, ctx });
-  };
-
-  const limits = rateLimitsOf(config);
-  const stages: Stages = {
-    name: config.name,
-    dashboardOnly: config.dashboard === true,
-    checkInput: (input) => {
-      if (!config.input) return;
-      const checked = actionFn.validateInput(input);
-      if (!checked.success) throw invalid(config.name, "input", checked.errors);
-    },
-    rateLimit:
-      limits &&
-      ((input, ctx) =>
-        enforceRateLimits(
-          actionMeta(actionFn).service,
-          (actionFn as { kind?: string }).kind === "tool" ? "tool" : "action",
-          config.name,
-          limits,
-          input,
-          ctx,
-        )),
-    authorize:
-      config.authorize && ((params) => settle(config.authorize(params), true)),
-    execute: (params) => settle(config.execute(params), true),
-    errorBuilder: errorHelpers,
-    checkOutput: (result) => {
-      if (!(actionMeta(actionFn).runtimeOutput ?? config.output)) return result;
-      const checked = actionFn.validateOutput(result);
-      if (!checked.success)
-        throw invalid(config.name, "output", checked.errors);
-      return result;
-    },
-    sensitive: sensitivity(config),
-  };
-
-  const auditStageOf = memoizedPerAuditTable(actionFn);
-  const run = (params: { input?: any; ctx?: any }) =>
-    withRuntime(actionMeta(actionFn).service, () => runInRuntime(params));
-  const runInRuntime = async (params: { input?: any; ctx?: any }) => {
-    const meta = actionMeta(actionFn);
-    // The registered service resolves the context once per request, and
-    // recognizes one it already resolved.
-    const ctx: any = meta.service
-      ? await meta.service.resolveContext(params?.ctx, meta.deps?.values)
-      : { ...baseContext(params?.ctx ?? {}), ...params?.ctx };
-    try {
-      const audit = auditStageOf(meta.service);
-      return await runStages(
-        audit ? { ...stages, audit } : stages,
-        params?.input,
-        ctx,
-      );
-    } catch (err) {
-      throw normalizeActionError(err, ctx);
-    }
-  };
-  actionFn.execute = stages.sensitive
-    ? (params: { input?: any; ctx?: any }) => withRedaction(() => run(params))
-    : run;
-
-  return actionFn;
 }
 
-function memoizedPerAuditTable(action: Action<any, any, any, any>) {
-  let memo:
-    | { service?: unknown; table?: AuditTable; stage?: AuditStage }
-    | undefined;
-  return (service: ServicePort<any, any> | undefined) => {
-    const table = service?.getAuditTable();
-    if (memo && table === memo.table && service === memo.service)
-      return memo.stage;
-    const stage = service && auditStage(service, action);
-    memo = { service, table, stage };
-    return stage;
+/** What a stage sees of a call. `input` is raw until the `input` stage replaces it with the decoded one. */
+export interface Call {
+  readonly input: unknown;
+  readonly ctx: any;
+  readonly wire?: Wire | undefined;
+  /** The id of the delivery, in a webhook that remembers the events it has handled. */
+  readonly eventId?: string | undefined;
+}
+
+/** Continues a call with the next stage. */
+export type Next = (call: Call) => Effect.Effect<unknown, unknown, any>;
+
+/** One step of the pipeline. It runs `next` to continue, or fails to stop the call. */
+export interface Stage {
+  readonly name: string;
+  readonly run: (
+    call: Call,
+    next: Next,
+  ) => Effect.Effect<unknown, unknown, any>;
+}
+
+/**
+ * The stages of an action, outermost first: `dashboard` → `checkInput` →
+ * `input` → `rateLimit` (per ip or function) → `middleware` → `sensitive` →
+ * `rateLimit` (per actor) → `guard` → `audit` → `output` → `execute`. This is where the order of a call is decided, as in core. A stage
+ * a call has no use for is left out.
+ */
+export function stagesOf(
+  config: AnyActionConfig,
+  host: ActionHost,
+  /** The action these stages run, so `setActionAudit` can change how it is recorded. */
+  action?: () => object,
+): readonly Stage[] {
+  const { name, input, checkInput, dashboard } = config;
+  // Unknown input keys are rejected unless the action opts out with `strict: false`.
+  const strict = config.strict ?? true;
+  // A generator handler runs as `Effect.fn`: one span per call, named after the action.
+  const spanName = host.name ? `${host.name}.${name}` : name;
+  const execute = handler(spanName, config.execute);
+  const guard = config.guard && handler(`${spanName}.guard`, config.guard);
+  // A public action skips the middleware, so it never sees what it provides.
+  const middlewares = config.public ? [] : host.middleware;
+  const output = config.runtimeOutput ?? config.output;
+  const sensitive = sensitiveStage(
+    { ...config, output },
+    `Service '${host.name}' action '${name}'`,
+    `${spanName}.reveal`,
+  );
+  const rateLimit = rateLimitStages(config, host);
+  const audit = auditStage(
+    config,
+    host,
+    action && (() => actionMeta(action()).audit),
+  );
+  const decode = input && {
+    value: Schema.decodeUnknownEffect(Schema.toType(input)),
+    json: Schema.decodeUnknownEffect(Schema.toCodecJson(input)),
+    query: Schema.decodeUnknownEffect(
+      Schema.toCodecArrayFromSingle(Schema.toCodecStringTree(input)),
+    ),
+    form: formDecoder(input),
+    // No body at all: the schema's own decoding, so a default or a transformation still applies.
+    absent: Schema.decodeUnknownEffect(input),
   };
+  const check = output && {
+    value: Schema.decodeUnknownEffect(Schema.toType(output)),
+    json: Schema.encodeUnknownEffect(Schema.toCodecJson(output)),
+  };
+  const all = { errors: "all" } as const;
+  // `strict` is about the input's keys: the output check still drops extra ones.
+  const strictInput = {
+    ...all,
+    ...(strict && { onExcessProperty: "error" }),
+  } as const;
+  // Parse options reach every depth, so `true` decodes strictly, then forgives the nested extras it finds.
+  const strictRoot = strict === true;
+  const decodeInput = (call: Call) => {
+    const run = (options: typeof strictInput | typeof all) =>
+      decode![
+        // No body is no value, as in core: decode it as one, not as JSON.
+        call.input === undefined
+          ? call.wire
+            ? "absent"
+            : "value"
+          : (call.wire ?? "value")
+      ](call.input, options);
+    const reject = (
+      error: Schema.SchemaError,
+      options?: Parameters<typeof issuesOf>[2],
+    ) =>
+      Effect.fail(invalid(name, "input", issuesOf(error, call.input, options)));
+    return run(strictInput).pipe(
+      Effect.catch((error: Schema.SchemaError) =>
+        !strictRoot
+          ? reject(error)
+          : run(all).pipe(
+              Effect.matchEffect({
+                onFailure: (plain: Schema.SchemaError) =>
+                  // No extra key at the root: the plain decode's failures are the whole story, and include checks the strict decode never reached.
+                  issuesOf(error, call.input, { extras: "rootOnly" }).length
+                    ? reject(error, { extras: "ignoreNested" })
+                    : reject(plain),
+                onSuccess: (value) =>
+                  issuesOf(error, call.input, { extras: "rootOnly" }).length
+                    ? reject(error, { extras: "rootOnly" })
+                    : Effect.succeed(value),
+              }),
+            ),
+      ),
+    );
+  };
+  return [
+    ...(dashboard
+      ? [
+          {
+            name: "dashboard",
+            run: (call, next) =>
+              call.ctx.dashboard
+                ? next(call)
+                : Effect.fail(
+                    new Unauthorized({
+                      message: `Action '${name}' is only for the dashboard`,
+                    }),
+                  ),
+          } satisfies Stage,
+        ]
+      : []),
+    ...(checkInput
+      ? [
+          {
+            name: "checkInput",
+            run: (call, next) => {
+              const issues = checkInput(call.input);
+              return issues?.length
+                ? Effect.fail(invalid(name, "input", issues))
+                : next(call);
+            },
+          } satisfies Stage,
+        ]
+      : []),
+    ...(decode
+      ? [
+          {
+            name: "input",
+            run: (call, next) =>
+              decodeInput(call).pipe(
+                Effect.flatMap((decoded) => next({ ...call, input: decoded })),
+              ),
+          } satisfies Stage,
+        ]
+      : []),
+    ...(rateLimit.before ? [rateLimit.before] : []),
+    ...(config.public
+      ? [
+          {
+            name: "public",
+            // A public action has no identity of its own, whoever called it in-process.
+            run: (call, next) =>
+              Effect.provideService(next(call), CurrentIdentity, null),
+          } satisfies Stage,
+        ]
+      : []),
+    ...(middlewares.length
+      ? [
+          {
+            name: "middleware",
+            run: (call, next) =>
+              withMiddleware(
+                host.name,
+                middlewares,
+                call.ctx.request,
+                call.wire !== undefined,
+              )(next(call)),
+          } satisfies Stage,
+        ]
+      : []),
+    ...(sensitive ? [sensitive] : []),
+    ...(rateLimit.after ? [rateLimit.after] : []),
+    ...(guard
+      ? [
+          {
+            name: "guard",
+            run: (call, next) =>
+              runGuard(`Action '${name}'`, guard(call)).pipe(
+                Effect.flatMap(() => next(call)),
+              ),
+          } satisfies Stage,
+        ]
+      : []),
+    ...(audit ? [audit] : []),
+    ...(check
+      ? [
+          {
+            name: "output",
+            run: (call, next) =>
+              next(call).pipe(
+                Effect.flatMap((result) =>
+                  omittingUndefined<unknown, Schema.SchemaError, never>(
+                    (value) => check[call.wire ? "json" : "value"](value, all),
+                  )(result).pipe(
+                    Effect.mapError((error: Schema.SchemaError) =>
+                      invalid(name, "output", issuesOf(error, result)),
+                    ),
+                  ),
+                ),
+              ),
+          } satisfies Stage,
+        ]
+      : []),
+    { name: "execute", run: (call) => execute(call) } satisfies Stage,
+  ];
+}
+
+/** Runs a call through its stages. */
+export const runStages = (stages: readonly Stage[], call: Call) =>
+  stages.reduceRight<Next>(
+    (next, stage) => (current) => stage.run(current, next),
+    () => Effect.die("A call needs a final stage"),
+  )(call);
+
+/** What an action needs of the service it was declared on. */
+export interface ActionHost {
+  readonly name: string;
+  /** What runs once per call, before the action's own stages. */
+  readonly middleware: readonly AnyMiddleware[];
+  /** Whether a middleware declares an `identity`, which `rateLimit` per `"actor"` and the audit log need. */
+  readonly hasIdentity: boolean;
+  readonly storage: KeyValueStorage | undefined;
+  readonly database: DatabaseHandle<any, any> | undefined;
+  readonly resolveContext: (
+    call?: CallContext,
+  ) => Effect.Effect<unknown, unknown, any>;
+}
+
+/** Drops a deferred action's cached stages, so the next call builds them again. */
+export const RESET_STAGES = Symbol.for("brickkit.core.action.resetStages");
+
+/**
+ * Makes the action. With `deferred`, its stages are built on the first call
+ * instead of now, once a service has taken the action: those that depend on
+ * the service (rate limits, audit) then see it.
+ */
+export function createAction(
+  host: ActionHost,
+  config: AnyActionConfig,
+  deferred = false,
+): AnyAction {
+  rejectRemoved(`Service '${host.name}' action '${config.name}'`, config, [
+    "authorize",
+  ]);
+  checkErrorClasses(
+    `Service '${host.name}' action '${config.name}'`,
+    config.errors,
+  );
+  const own = () => action;
+  let built = deferred ? undefined : stagesOf(config, host, own);
+  const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
+    Effect.flatMap(host.resolveContext(callContext), (ctx) => {
+      const stages = (built ??= stagesOf(config, host, own));
+      return traceAction(
+        host.name,
+        config.name,
+        wire !== undefined,
+        inCall(ctx, runStages(stages, { input, ctx, wire })),
+      );
+    }).pipe(
+      normalizeFailures({
+        logger: defaultLogger,
+        requestId: callContext?.requestId,
+      }),
+    );
+  const action = {
+    name: config.name,
+    serviceName: host.name,
+    config,
+    run: (input?: unknown, ctx?: CallContext) => execute({ input, ctx }),
+    execute,
+    get guarded() {
+      return (
+        config.guard !== undefined ||
+        (!config.public && host.middleware.length > 0)
+      );
+    },
+  } as AnyAction;
+  // A deferred action that ran before a service took it built its stages without the service.
+  Object.defineProperty(action, RESET_STAGES, {
+    value: () => void (built = deferred ? undefined : built),
+  });
+  return action;
 }

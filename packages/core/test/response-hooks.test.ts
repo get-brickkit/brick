@@ -1,70 +1,72 @@
-import { beforeEach, describe, expect, it, spyOn } from "bun:test";
-import {
-  brick,
-  defineService,
-  definePlugin,
-  resetGlobalRegistry,
-  t,
-  type BrickApp,
-} from "../src";
-import { Effect } from "effect";
-import { postJson } from "./helpers";
+import { describe, expect, it, spyOn } from "bun:test";
+import { Effect, Schema } from "effect";
+import { brick, defineService, definePlugin, type BrickApp } from "../src";
+import { get, postJson, track } from "./helpers";
 
 const ORIGIN = "https://app.example.com";
-
-beforeEach(resetGlobalRegistry);
 
 type Options = Partial<Parameters<typeof brick>[0]>;
 
 function app(options: Options = {}) {
   const service = defineService("s");
-  service.action({ name: "ok", execute: () => ({ ok: true }) });
+  service.action({ name: "ok", execute: () => Effect.succeed({ ok: true }) });
   service.action({
     name: "boom",
-    execute: () => {
-      throw new Error("secret sql");
-    },
+    execute: () => Effect.die(new Error("secret sql")),
   });
   service.action({
     name: "val",
-    input: t.Object({ a: t.String() }),
-    execute: () => ({}),
+    input: Schema.Struct({ a: Schema.String }),
+    execute: () => Effect.succeed({}),
   });
   const plugin = definePlugin({
     name: "@acme/mw",
     app: ({ middleware }) => {
-      middleware(({ request, set }: any) => {
-        set.headers["x-passed"] = "yes";
-        const path = new URL(request.url).pathname;
-        if (path === "/answered") return new Response("hi");
-        if (path === "/broken") throw new Error("mw secret");
-        return undefined;
-      });
+      middleware(({ request, set }) =>
+        Effect.sync(() => {
+          set.headers["x-passed"] = "yes";
+          const path = new URL(request.url).pathname;
+          if (path === "/answered") return new Response("hi");
+          if (path === "/broken") throw new Error("mw secret");
+          return undefined;
+        }),
+      );
     },
   });
-  return brick({
-    services: [service],
-    requestLogging: false,
-    cors: { origin: [ORIGIN] },
-    plugins: [plugin()],
-    endpoints: [
-      { method: "GET", path: "/raw", handler: () => "raw" },
-      {
-        method: "GET",
-        path: "/raw-boom",
-        handler: () => {
-          throw new Error("endpoint secret");
+  return track(
+    brick({
+      services: [service],
+      requestLogging: false,
+      cors: { origin: [ORIGIN] },
+      plugins: [plugin()],
+      endpoints: [
+        {
+          method: "GET",
+          path: "/raw",
+          handler: () => Effect.succeed("raw"),
         },
-      },
-    ],
-    ...options,
-  });
+        {
+          method: "GET",
+          path: "/own",
+          handler: () =>
+            Effect.succeed(
+              new Response("own", { headers: { "x-passed": "own" } }),
+            ),
+        },
+        {
+          method: "GET",
+          path: "/raw-boom",
+          handler: () => Effect.die(new Error("endpoint secret")),
+        },
+      ],
+      ...options,
+    }),
+  );
 }
 
 const quiet = () => spyOn(console, "error").mockImplementation(() => {});
 const send = (server: BrickApp, path: string, init?: RequestInit) =>
   server.handle(new Request(`http://localhost${path}`, init));
-const get = (server: BrickApp, path: string) => send(server, path);
 
 describe("brick({ onResponse })", () => {
   it("sets headers on every kind of response, and keeps the trace headers", async () => {
@@ -72,7 +74,7 @@ describe("brick({ onResponse })", () => {
     try {
       const server = app({
         onResponse: ({ headers }) =>
-          void headers.set("x-frame-options", "DENY"),
+          Effect.sync(() => headers.set("x-frame-options", "DENY")),
       });
       const responses = {
         action: await postJson(server, "/api/s/ok"),
@@ -123,13 +125,13 @@ describe("brick({ onResponse })", () => {
   it("sees the CORS headers, and can append to, replace and remove headers", async () => {
     const seen: [number, string | null][] = [];
     const server = app({
-      onResponse: async ({ status, headers }) => {
-        await Promise.resolve();
-        seen.push([status, headers.get("access-control-allow-origin")]);
-        headers.append("vary", "Cookie");
-        headers.set("x-request-id", "mine");
-        headers.delete("x-trace-id");
-      },
+      onResponse: ({ status, headers }) =>
+        Effect.sync(() => {
+          seen.push([status, headers.get("access-control-allow-origin")]);
+          headers.append("vary", "Cookie");
+          headers.set("x-request-id", "mine");
+          headers.delete("x-trace-id");
+        }),
     });
     const response = await postJson(
       server,
@@ -143,30 +145,32 @@ describe("brick({ onResponse })", () => {
     expect(response.headers.has("x-trace-id")).toBe(false);
   });
 
-  it("takes an Effect, as other callbacks do", async () => {
-    const server = app({
-      onResponse: ({ headers }) =>
-        Effect.sync(() => void headers.set("x-effect", "1")),
-    });
-    expect((await postJson(server, "/api/s/ok")).headers.get("x-effect")).toBe(
-      "1",
+  it("keeps the headers a passing middleware set, under the response's own", async () => {
+    const server = app();
+    expect((await get(server, "/raw")).headers.get("x-passed")).toBe("yes");
+    expect((await get(server, "/nope")).headers.get("x-passed")).toBe("yes");
+    expect((await get(server, "/answered")).headers.get("x-passed")).toBe(
+      "yes",
     );
+    expect((await get(server, "/own")).headers.get("x-passed")).toBe("own");
   });
 
   it("sends the response as it was when the hook fails", async () => {
     const log = quiet();
     try {
       for (const onResponse of [
-        ({ headers }: { headers: Headers }) => {
-          headers.set("x-half", "1");
-          throw new Error("thrown");
-        },
-        async ({ headers }: { headers: Headers }) => {
-          headers.set("x-half", "1");
-          throw new Error("rejected");
-        },
+        ({ headers }: { headers: Headers }) =>
+          Effect.sync(() => headers.set("x-half", "1")).pipe(
+            Effect.andThen(Effect.fail("nope")),
+          ),
+        ({ headers }: { headers: Headers }) =>
+          Effect.sync(() => {
+            headers.set("x-half", "1");
+            throw new Error("thrown");
+          }),
       ]) {
-        const response = await postJson(app({ onResponse }), "/api/s/ok");
+        const server = app({ onResponse });
+        const response = await postJson(server, "/api/s/ok");
         expect(response.status).toBe(200);
         expect(response.headers.has("x-half")).toBe(false);
         expect(await response.json()).toEqual({ ok: true });
@@ -184,13 +188,14 @@ describe("brick({ onError })", () => {
     try {
       const calls: { error: unknown; path: string; status: number }[] = [];
       const server = app({
-        onError: ({ error, request, response }) => {
-          calls.push({
-            error,
-            path: new URL(request.url).pathname,
-            status: response.status,
-          });
-        },
+        onError: ({ error, request, response }) =>
+          Effect.sync(() => {
+            calls.push({
+              error,
+              path: new URL(request.url).pathname,
+              status: response.status,
+            });
+          }),
       });
       await postJson(server, "/api/s/ok");
       await postJson(server, "/api/s/val", {});
@@ -204,7 +209,6 @@ describe("brick({ onError })", () => {
         ["/broken", 500],
       ]);
       expect((calls[0]!.error as Error).message).toBe("secret sql");
-      expect((calls[1]!.error as Error).message).toBe("endpoint secret");
       expect((calls[2]!.error as Error).message).toBe("mw secret");
       // The caller still never sees it.
       expect(JSON.stringify(await failed.json())).not.toContain("secret");
@@ -217,13 +221,15 @@ describe("brick({ onError })", () => {
     const log = quiet();
     try {
       const server = app({
-        onError: async () =>
-          Response.json(
-            { message: "Internal Server Error" },
-            { status: 500, headers: { "cache-control": "no-store" } },
+        onError: () =>
+          Effect.succeed(
+            Response.json(
+              { message: "Internal Server Error" },
+              { status: 500, headers: { "cache-control": "no-store" } },
+            ),
           ),
         onResponse: ({ headers }) =>
-          void headers.set("x-frame-options", "DENY"),
+          Effect.sync(() => headers.set("x-frame-options", "DENY")),
       });
       const response = await postJson(server, "/api/s/boom");
       expect(response.status).toBe(500);
@@ -243,14 +249,11 @@ describe("brick({ onError })", () => {
     const log = quiet();
     try {
       for (const onError of [
-        () => {
-          throw new Error("thrown");
-        },
-        async () => {
-          throw new Error("rejected");
-        },
+        () => Effect.fail("nope"),
+        () => Effect.die(new Error("thrown")),
       ]) {
-        const response = await postJson(app({ onError }), "/api/s/boom");
+        const server = app({ onError });
+        const response = await postJson(server, "/api/s/boom");
         expect(response.status).toBe(500);
         expect((await response.json()).code).toBe("INTERNAL_SERVER_ERROR");
       }

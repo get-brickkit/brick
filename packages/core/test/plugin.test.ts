@@ -1,31 +1,36 @@
-import { beforeEach, describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Effect, Schema } from "effect";
 import {
   brick,
   defineDatabase,
+  defineResourcePlugin,
   defineService,
   defineServicePlugin,
-  defineResourcePlugin,
+  generateOpenApiSpec,
   getPluginActionRoute,
   getPluginEndpoints,
-  generateOpenApiSpec,
-  resetGlobalRegistry,
-  sqliteTable,
-  text,
-  t,
-  type ServicePluginContext,
+  middleware,
   type ResourcePluginContext,
+  type ServicePluginContext,
 } from "../src";
+import { get, postJson, track } from "./helpers";
 
-beforeEach(resetGlobalRegistry);
+const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
+  Effect.runPromise(effect as Effect.Effect<A, E>);
+const ACTION_META = Symbol.for("brickkit.core.action.meta");
+
 const pages = sqliteTable("plugin_pages", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
 });
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+const Alice = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "alice" }),
+});
 function makeHost() {
-  return defineService("pages", {
-    database: defineDatabase({ tables: { pages } }),
-    context: () => ({ user: { id: "alice" } }),
-  });
+  return defineService("pages", { middleware: [Alice] });
 }
 function greeting(
   routes?:
@@ -40,9 +45,10 @@ function greeting(
         name: "hello",
         method: "GET",
         path: "/hello",
-        input: t.Object({ name: t.String() }),
-        output: t.Object({ message: t.String() }),
-        execute: ({ input }) => ({ message: `Hello ${input.name}` }),
+        input: Schema.Struct({ name: Schema.String }),
+        output: Schema.Struct({ message: Schema.String }),
+        execute: ({ input }) =>
+          Effect.succeed({ message: `Hello ${input.name}` }),
       });
       return { hello };
     },
@@ -69,16 +75,16 @@ describe("plugin installation", () => {
       },
     });
     const api = service.use(parent);
-    expect(await api.child.hello({ input: { name: "Ada" } })).toEqual({
+    expect(await run(api.child.hello.run({ name: "Ada" }))).toEqual({
       message: "Hello Ada",
     });
     expect(service.use(parent)).toBe(api);
-    expect(
-      (getPluginActionRoute(api.child.hello) || undefined)?.clientPath,
-    ).toEqual(["pages", "hello"]);
-    expect(() => service.build()).not.toThrow();
+    expect(getPluginActionRoute(api.child.hello)).toMatchObject({
+      clientPath: ["pages", "hello"],
+    });
   });
-  it("rejects undeclared action path parameters and builds during setup", () => {
+
+  it("rejects undeclared action path parameters", () => {
     const service = makeHost();
     const incompatible = defineServicePlugin({
       name: "path",
@@ -89,38 +95,27 @@ describe("plugin installation", () => {
             name: "get",
             method: "GET",
             path: "/:id",
-            input: t.Object({ id: t.String() }),
-            execute: ({ input }) => input.id,
+            input: Schema.Struct({ id: Schema.String }),
+            execute: ({ input }) => Effect.succeed(input.id),
           }),
         };
       },
     });
     expect(() => service.use(incompatible)).toThrow("input schema");
-    expect(() =>
-      service.use(
-        defineServicePlugin({
-          name: "build",
-          setup({ service }) {
-            service.build();
-          },
-        }),
-      ),
-    ).toThrow("during plugin setup");
-    expect(() => service.build()).not.toThrow();
+    expect(service.listActions()).toEqual([]);
   });
 
-  it("reuses descriptor identity per host, rejects conflicting configured instances and freezes registration", async () => {
+  it("reuses descriptor identity per host and rejects conflicting configured instances", async () => {
     const service = makeHost();
     const plugin = greeting();
     const api = service.use(plugin);
     expect(service.use(plugin)).toBe(api);
-    expect(await api.hello({ input: { name: "Ada" } })).toEqual({
+    expect(await run(api.hello.run({ name: "Ada" }))).toEqual({
       message: "Hello Ada",
     });
     expect(() => service.use(greeting())).toThrow("different descriptor");
-    service.build();
-    expect(() => service.use(plugin)).toThrow("before service build");
   });
+
   it("supports independent resource hosts with typed named contributions", async () => {
     const service = makeHost();
     const first = service.resource({ name: "page", table: pages });
@@ -132,8 +127,8 @@ describe("plugin installation", () => {
           name: "label",
           method: "GET",
           path: "/label",
-          output: t.String(),
-          execute: () => resource.name,
+          output: Schema.String,
+          execute: () => Effect.succeed(resource.name),
         });
         return { labels: { label } };
       },
@@ -142,8 +137,8 @@ describe("plugin installation", () => {
     const post = second.use(plugin);
     expect(page === first).toBe(true);
     expect(first.use(plugin)).toBe(page);
-    expect(await page.labels.label({})).toBe("page");
-    expect(await post.labels.label({})).toBe("post");
+    expect(await run(page.labels.label.run())).toBe("page");
+    expect(await run(post.labels.label.run())).toBe("post");
     expect(getPluginActionRoute(page.labels.label, "/v2")).toEqual({
       method: "GET",
       path: "/v2/pages/page/label",
@@ -153,16 +148,21 @@ describe("plugin installation", () => {
     });
     expect(page.table).toBe(pages);
   });
+
   it("keeps disabled routes callable locally and applies prefix-aware overrides", async () => {
     const service = makeHost();
     const local = service.use(greeting(false));
     expect(getPluginActionRoute(local.hello)).toBe(false);
-    expect(await local.hello({ input: { name: "Ada" } })).toEqual({
+    expect(await run(local.hello.run({ name: "Ada" }))).toEqual({
       message: "Hello Ada",
     });
     expect(
       JSON.stringify(generateOpenApiSpec({ services: [service] })),
     ).not.toContain("greeting");
+    const app = track(brick({ services: [service], requestLogging: false }));
+    expect((await get(app, "/api/pages/hello?name=Ada")).status).toBe(404);
+    expect(app.definition.routes).toEqual([]);
+
     const other = defineService("other");
     const api = other.use(
       greeting({ hello: { scope: "app", path: "/welcome" } }),
@@ -174,21 +174,28 @@ describe("plugin installation", () => {
       plugin: "greeting",
       resource: undefined,
     });
+    const served = track(
+      brick({ services: [other], prefix: "/v3", requestLogging: false }),
+    );
+    expect(await (await get(served, "/v3/welcome?name=Ada")).json()).toEqual({
+      message: "Hello Ada",
+    });
   });
-  it("stores bindings on the action for bundler-duplicated core copies", async () => {
-    // SSR runtimes (Vite, Nitro) may load a second copy of core whose
-    // WeakMaps miss; the binding travels on the action via a global symbol.
-    const key = Symbol.for("brickkit.action.meta");
+
+  it("stores bindings on the action for duplicated copies of the package", () => {
+    // SSR runtimes may load a second copy; the binding travels on the action via a global symbol.
     type Meta = Record<symbol, { route?: { enabled: boolean } }>;
     const service = makeHost();
     const api = service.use(greeting());
-    expect((api.hello as unknown as Meta)[key]?.route?.enabled).toBe(true);
-    const disabled = defineService("muted").use(greeting({ hello: false }));
-    expect((disabled.hello as unknown as Meta)[key]?.route?.enabled).toBe(
-      false,
+    expect((api.hello as unknown as Meta)[ACTION_META]?.route?.enabled).toBe(
+      true,
     );
-    expect(getPluginActionRoute(disabled.hello)).toBe(false);
+    const disabled = defineService("muted").use(greeting({ hello: false }));
+    expect(
+      (disabled.hello as unknown as Meta)[ACTION_META]?.route?.enabled,
+    ).toBe(false);
   });
+
   it("rolls back registrations, dependencies, and resource contributions when setup fails", () => {
     const service = makeHost();
     const resource = service.resource({ name: "page", table: pages });
@@ -207,7 +214,7 @@ describe("plugin installation", () => {
           name: "raw",
           method: "GET",
           path: "/raw",
-          handler: () => "raw",
+          handler: () => Effect.succeed("raw"),
         });
         throw new Error("failed setup");
       },
@@ -219,6 +226,39 @@ describe("plugin installation", () => {
     expect(service.use(dependency).hello).toBeDefined();
     expect(resource.use(label).labels).toBe("ok");
   });
+
+  it("rolls back a socket a failed plugin setup declared", () => {
+    const service = makeHost();
+    const broken = defineServicePlugin({
+      name: "broken-socket",
+      setup({ service }): void {
+        service.socket({
+          name: "live",
+          input: {},
+          output: {},
+          handlers: {},
+        });
+        throw new Error("setup failed");
+      },
+    });
+    expect(() => service.use(broken)).toThrow("setup failed");
+    expect(service.listSockets()).toEqual([]);
+  });
+
+  it("rejects a plugin route that collides with an action, as core does", () => {
+    const service = makeHost();
+    service.use(greeting());
+    service.action({
+      name: "other",
+      method: "GET",
+      path: "/hello",
+      execute: () => Effect.succeed("host"),
+    });
+    expect(() => brick({ services: [service] })).toThrow(
+      "duplicate plugin route",
+    );
+  });
+
   it("rejects cycles, contribution collisions, duplicate route names and unknown overrides", () => {
     const service = makeHost();
     const cyclic = defineServicePlugin({
@@ -244,13 +284,13 @@ describe("plugin installation", () => {
           name: "raw",
           method: "GET",
           path: "/raw",
-          handler: () => "one",
+          handler: () => Effect.succeed("one"),
         });
         routes.endpoint({
           name: "raw",
           method: "GET",
           path: "/other",
-          handler: () => "two",
+          handler: () => Effect.succeed("two"),
         });
       },
     });
@@ -267,7 +307,34 @@ describe("plugin installation", () => {
         }),
       ),
     ).toThrow("unknown route");
+    expect(() =>
+      defineServicePlugin({ name: " padded", setup: () => ({}) }),
+    ).toThrow("whitespace");
   });
+
+  it("refuses a plugin on a host of the wrong kind, and resource scope on a service", () => {
+    const service = makeHost();
+    const resource = service.resource({ name: "page", table: pages });
+    expect(() => resource.use(greeting() as never)).toThrow(
+      "does not support this installation host",
+    );
+    expect(() =>
+      service.use(
+        defineServicePlugin({
+          name: "scoped",
+          setup: ({ routes }) =>
+            routes.endpoint({
+              name: "raw",
+              method: "GET",
+              path: "/raw",
+              scope: "resource" as never,
+              handler: () => Effect.succeed("raw"),
+            }),
+        }),
+      ),
+    ).toThrow("cannot use resource scope");
+  });
+
   it("resolves typed service context for raw endpoints and closes the route registrar after setup", async () => {
     const service = makeHost();
     let saved:
@@ -284,47 +351,231 @@ describe("plugin installation", () => {
             name: "who",
             method: "GET",
             path: "/who",
-            handler: ({ ctx }) => ctx.user.id,
+            handler: function* () {
+              return (yield* Actor).id;
+            },
           });
         },
       }),
     );
-    const app = brick({ services: [service], requestLogging: false });
-    const response = await app.handle(
-      new Request("http://localhost/api/pages/who"),
-    );
+    const app = track(brick({ services: [service], requestLogging: false }));
+    const response = await get(app, "/api/pages/who");
     expect(await response.text()).toBe("alice");
+    expect(response.headers.get("x-trace-id")).toStartWith("tr_");
     expect(() =>
       saved!.endpoint({
         name: "late",
         method: "GET",
         path: "/late",
-        handler: () => "late",
+        handler: () => Effect.succeed("late"),
       }),
     ).toThrow("during setup");
   });
-  it("exports scoped resource-plugin actions under public names with plugin/resource metadata (issue #27)", async () => {
-    const { getGlobalRegistry } = await import("../src");
+
+  it("answers endpoints with the request's params, query, body and headers, and what they set", async () => {
+    const service = makeHost();
+    service.use(
+      defineServicePlugin({
+        name: "echo",
+        setup({ routes }) {
+          routes.endpoint({
+            name: "echo",
+            method: "POST",
+            path: "/echo/:id",
+            handler: ({ params, query, body, headers, set }) =>
+              Effect.sync(() => {
+                set.status = 201;
+                set.headers["x-echo"] = "yes";
+                return {
+                  params,
+                  query,
+                  body,
+                  agent: headers["x-agent"],
+                };
+              }),
+          });
+          routes.endpoint({
+            name: "teapot",
+            method: "GET",
+            path: "/teapot",
+            scope: "app",
+            handler: () =>
+              Effect.succeed(new Response("short and stout", { status: 418 })),
+          });
+          routes.endpoint({
+            name: "nothing",
+            method: "GET",
+            path: "/nothing",
+            handler: () => Effect.void,
+          });
+          routes.endpoint({
+            name: "refuse",
+            method: "GET",
+            path: "/refuse",
+            handler: () => Effect.fail("not a brick error"),
+          });
+        },
+      }),
+    );
+    const app = track(brick({ services: [service], requestLogging: false }));
+    const echoed = await postJson(
+      app,
+      "/api/pages/echo/7?q=1",
+      { a: 1 },
+      { "x-agent": "tests" },
+    );
+    expect(echoed.status).toBe(201);
+    expect(echoed.headers.get("x-echo")).toBe("yes");
+    expect(await echoed.json()).toEqual({
+      params: { id: "7" },
+      query: { q: "1" },
+      body: { a: 1 },
+      agent: "tests",
+    });
+    const teapot = await get(app, "/api/teapot");
+    expect(teapot.status).toBe(418);
+    expect(await teapot.text()).toBe("short and stout");
+    expect((await get(app, "/api/pages/nothing")).status).toBe(200);
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const refused = await get(app, "/api/pages/refuse").finally(() =>
+      log.mockRestore(),
+    );
+    expect(refused.status).toBe(500);
+    expect(await refused.json()).toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+    });
+    const invalid = await app.handle(
+      new Request("http://localhost/api/pages/echo/7", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{",
+      }),
+    );
+    expect(invalid.status).toBe(400);
+  });
+
+  it("refuses a plugin route that another route holds", () => {
+    const service = makeHost();
+    service.action({
+      name: "who",
+      method: "GET",
+      path: "/who",
+      execute: () => Effect.succeed("action"),
+    });
+    service.use(
+      defineServicePlugin({
+        name: "raw",
+        setup: ({ routes }) =>
+          routes.endpoint({
+            name: "who",
+            method: "GET",
+            path: "/who",
+            handler: () => Effect.succeed("endpoint"),
+          }),
+      }),
+    );
+    expect(() => brick({ services: [service] })).toThrow(
+      "duplicate plugin route 'GET /api/pages/who'",
+    );
+  });
+
+  it("serves plugin actions over HTTP, with path parameters, under the owner's route", async () => {
+    const service = makeHost();
+    const page = service.resource({ name: "page", table: pages });
+    page.use(
+      defineResourcePlugin({
+        name: "read",
+        setup: ({ routes, resource }) => ({
+          read: routes.action({
+            name: "get",
+            method: "GET",
+            path: "/:id",
+            input: Schema.Struct({ id: Schema.String }),
+            output: Schema.String,
+            execute: ({ input }) =>
+              Effect.succeed(`${resource.name}:${input.id}`),
+          }),
+        }),
+      }),
+    );
+    const app = track(brick({ services: [service], requestLogging: false }));
+    expect(app.definition.routes).toEqual([
+      expect.objectContaining({
+        method: "GET",
+        path: "/api/pages/page/:id",
+        service: "pages",
+        action: "page.get",
+        plugin: "read",
+        inputSource: "query",
+      }),
+    ]);
+    expect(await (await get(app, "/api/pages/page/7")).text()).toBe("page:7");
+    expect(app.definition.plugins).toEqual([]);
+  });
+
+  it("checks plugin input before decoding it, and the runtime output instead of the published one", async () => {
+    const service = makeHost();
+    const api = service.use(
+      defineServicePlugin({
+        name: "checked",
+        setup: ({ routes }) => ({
+          find: routes.action({
+            name: "find",
+            method: "POST",
+            path: "/find",
+            input: Schema.Struct({ depth: Schema.Number }),
+            output: Schema.Struct({ id: Schema.String }),
+            runtimeOutput: Schema.Struct({
+              id: Schema.String,
+              extra: Schema.String,
+            }),
+            checkInput: (input) =>
+              (input as { depth?: number }).depth! > 2
+                ? [{ path: "depth", message: "too deep" }]
+                : undefined,
+            execute: () =>
+              Effect.succeed({ id: "a", extra: "b" } as { id: string }),
+          }),
+        }),
+      }),
+    );
+    const found: object = await run(api.find.run({ depth: 1 }));
+    expect(found).toEqual({ id: "a", extra: "b" });
+    expect(await run(Effect.flip(api.find.run({ depth: 3 })))).toMatchObject({
+      _tag: "ValidationError",
+      status: 400,
+      errors: [{ path: "depth", message: "too deep" }],
+    });
+    const app = track(brick({ services: [service], requestLogging: false }));
+    const response = await postJson(app, "/api/pages/find", { depth: 9 });
+    expect(response.status).toBe(400);
+    const spec = generateOpenApiSpec({ services: [service] });
+    expect(
+      JSON.stringify(spec.paths["/api/pages/find"].post.responses["200"]),
+    ).not.toContain("extra");
+  });
+
+  it("exports scoped resource-plugin actions under public names with plugin/resource metadata (issue #27)", () => {
     const service = makeHost();
     const resource = service.resource({ name: "page", table: pages });
     const api = resource.use(
       defineResourcePlugin({
-        name: "@brickkit/crud",
+        name: "@brickkit/core/crud",
         setup({ routes }) {
           const list = routes.action({
             name: "list",
             method: "POST",
             path: "/query",
-            output: t.Object({ items: t.Array(t.String()) }),
-            execute: () => ({ items: [] }),
+            output: Schema.Struct({ items: Schema.Array(Schema.String) }),
+            execute: () => Effect.succeed({ items: [] as string[] }),
           });
           const get = routes.action({
             name: "get",
             method: "GET",
             path: "/:id",
-            input: t.Object({ id: t.String() }),
-            output: t.String(),
-            execute: ({ input }) => input.id,
+            input: Schema.Struct({ id: Schema.String }),
+            output: Schema.String,
+            execute: ({ input }) => Effect.succeed(input.id),
           });
           return { list, get };
         },
@@ -339,55 +590,39 @@ describe("plugin installation", () => {
         .sort(),
     ).toEqual(["page.get", "page.list"]);
     expect(getPluginActionRoute(api.list)).toMatchObject({
-      plugin: "@brickkit/crud",
+      plugin: "@brickkit/core/crud",
       resource: "page",
     });
-    const architecture = getGlobalRegistry().exportArchitecture();
-    const names = architecture.services.flatMap((s) =>
-      s.actions.map((a) => a.name),
-    );
-    expect(names).toContain("page.list");
-    expect(names).toContain("page.get");
-    expect(names.some((n) => n.includes("@brickkit/crud"))).toBe(false);
-    const listed = architecture.services
-      .flatMap((s) => s.actions)
-      .filter((a) => a.name === "page.list");
-    expect(listed[0]?.plugin).toBe("@brickkit/crud");
-    expect(listed[0]?.resource).toBe("page");
-    const svc = makeHost();
-    const helloApi = svc.use(
+    const spec = generateOpenApiSpec({ services: [service] });
+    const operations = Object.values(spec.paths).flatMap((path) =>
+      Object.values(path as Record<string, any>),
+    ) as any[];
+    expect(operations.length).toBe(2);
+    for (const operation of operations) {
+      expect(operation.operationId).not.toContain("@brickkit/core/crud");
+      expect(operation.summary).not.toContain("@brickkit/core/crud");
+      expect(operation["x-brick-plugin"]).toBe("@brickkit/core/crud");
+    }
+    expect(JSON.stringify(operations)).toContain("page.list");
+    const hello = defineService("hello_host").use(
       defineServicePlugin({
         name: "@brickkit/greeting",
-        setup({ routes }) {
-          const hello = routes.action({
+        setup: ({ routes }) => ({
+          hello: routes.action({
             name: "hello",
             method: "GET",
             path: "/hello",
-            output: t.String(),
-            execute: () => "hi",
-          });
-          return { hello };
-        },
+            output: Schema.String,
+            execute: () => Effect.succeed("hi"),
+          }),
+        }),
       }),
     );
-    expect(helloApi.hello.name).toBe("hello");
-    expect(
-      svc.listActions().some((n) => n.name.includes("@brickkit/greeting")),
-    ).toBe(false);
-    const spec = generateOpenApiSpec({ services: [service] });
-    const ops = Object.values(spec.paths).flatMap((p) =>
-      Object.values(p as Record<string, any>),
-    ) as any[];
-    expect(ops.length).toBeGreaterThan(0);
-    for (const op of ops) {
-      expect(op.operationId).not.toContain("@brickkit/crud");
-      expect(op.summary).not.toContain("@brickkit/crud");
-    }
-    expect(JSON.stringify(ops).includes("page.list")).toBe(true);
+    expect(hello.hello.name).toBe("hello");
   });
 });
 
-// Compile-time assertions run as part of core's typecheck.
+// Compile-time assertions run as part of `bun run typecheck`.
 function checkPluginTypes() {
   const service = makeHost();
   type TypedService = typeof service;
@@ -398,18 +633,15 @@ function checkPluginTypes() {
         name: "who",
         method: "GET",
         path: "/who",
-        input: t.Object({ suffix: t.String() }),
-        output: t.String(),
-        authorize: ({ ctx }) => ctx.user.id !== "",
-        execute: ({ ctx, input }) => {
-          const id: string = ctx.user.id;
-          const column: typeof pages.title =
-            ctx.db._.schema!.pages.columns.title;
-          // @ts-expect-error Context preserves the concrete database schema.
-          void ctx.db._.schema!.missing;
-          // @ts-expect-error Input derives from TypeBox.
+        input: Schema.Struct({ suffix: Schema.String }),
+        output: Schema.String,
+        guard: function* () {
+          yield* Actor;
+        },
+        execute: function* ({ input }) {
+          const id: string = (yield* Actor).id;
+          // @ts-expect-error Input derives from its Schema.
           void input.missing;
-          void column;
           return id + input.suffix;
         },
       });
@@ -417,9 +649,11 @@ function checkPluginTypes() {
     },
   });
   const api = service.use(plugin);
-  const output: Promise<string> = api.who({ input: { suffix: "!" } });
+  const output: Effect.Effect<string, unknown, unknown> = api.who.run({
+    suffix: "!",
+  });
   // @ts-expect-error Missing required schema field.
-  api.who({ input: {} });
+  api.who.run({});
   // @ts-expect-error API inference has no arbitrary property.
   void api.missing;
   const resource = service.resource({ name: "page", table: pages });
@@ -437,26 +671,29 @@ function checkPluginTypes() {
           name: "count",
           method: "GET",
           path: "/count",
-          output: t.Integer(),
-          execute: () => 1,
+          output: Schema.Number,
+          execute: () => Effect.succeed(1),
         });
         return { labels: { count } };
       },
     }),
   );
-  const count: Promise<number> = labeled.labels.count({});
+  const count: Effect.Effect<number, unknown, unknown> =
+    labeled.labels.count.run();
   // @ts-expect-error Table type survives resource extension.
   void labeled.table.missing;
   // @ts-expect-error Contributions are inferred precisely.
   labeled.labels.missing();
   const plainService = defineService("plain", {
-    database: defineDatabase({ tables: { pages } }),
+    database: defineDatabase({ tables: { pages }, sqlite: ":memory:" }),
   });
   const plainResource = plainService.resource({ name: "plain", table: pages });
   const requiresUser = defineResourcePlugin({
     name: "requires-user",
     setup({ service }: ResourcePluginContext<TypedService, TypedResource>) {
-      return { reveal: async () => (await service.resolveContext()).user.id };
+      return {
+        reveal: () => service.resolveContext().pipe(Effect.map(() => "id")),
+      };
     },
   });
   resource.use(requiresUser);

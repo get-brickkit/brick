@@ -1,24 +1,24 @@
-import { PLUGIN_DEPS } from "./deps";
-import { settle } from "./effect";
-import type { EventListener } from "./events/types";
+import { Effect } from "effect";
+import { handler } from "./handler";
 import type {
   PluginInstallOptions,
   PluginInstance,
   PluginManifest,
 } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
+import type { EventListener } from "./events/types";
 
-export const INTERNALS = Symbol.for("brickkit.plugin.internals");
+export const INTERNALS = Symbol.for("brickkit.core.plugin.internals");
 interface Installation {
   scope: "app" | "service" | "resource";
   service?: string;
   resource?: string;
 }
 export interface Internals {
-  manifest: PluginManifest<any, any, any, any, any, any, any>;
+  manifest: PluginManifest<any, any, any, any, any, any>;
   options: Record<string, unknown>;
-  deps: Readonly<Record<string, unknown>>;
   install: PluginInstallOptions;
+  /** The absolute path of the plugin's dashboard extension. */
   dashboard?: string;
   installs: Installation[];
   /** When it was first installed, to run `app` parts in install order. */
@@ -32,21 +32,23 @@ export function isPluginInstance(value: unknown): value is PluginInstance {
     INTERNALS in (value as object)
   );
 }
-export function pluginDepsOf(
-  value: unknown,
-): Readonly<Record<string, unknown>> {
-  return internalsOf(value)?.deps ?? {};
-}
-function internalsOf(value: unknown): Internals | undefined {
-  return isPluginInstance(value)
+const internalsOf = (value: unknown): Internals | undefined =>
+  isPluginInstance(value)
     ? ((value as unknown as Record<symbol, Internals>)[INTERNALS] ?? undefined)
     : undefined;
+
+type Hook = (context: any) => Effect.Effect<unknown, unknown, any>;
+
+/** What a plugin's app part contributes to a running app. */
+export interface PluginLifecycle {
+  start: Effect.Effect<void, unknown, any>;
+  stop: Effect.Effect<void, unknown, any>;
 }
 
 /**
  * What `brick()` does with plugins: install those given in `plugins` on the
  * app, run every plugin's `app` part in install order, and return the
- * lifecycle, middleware and listeners they contributed.
+ * lifecycle and middleware they contributed.
  */
 export function setupAppPlugins(
   installedOnServices: readonly object[],
@@ -103,13 +105,12 @@ export function setupAppPlugins(
     ordered.push(plugin as PluginInstance);
   }
 
-  const lifecycles: Lifecycle[] = [];
-  const middleware: ((context: any) => unknown)[] = [];
+  const lifecycles: PluginLifecycle[] = [];
+  const middleware: Hook[] = [];
   const listeners: EventListener[] = [];
   const listed: InstalledPlugin[] = [];
   for (const plugin of ordered) {
-    const { manifest, options, deps, installs, dashboard } =
-      internalsOf(plugin)!;
+    const { manifest, options, installs, dashboard } = internalsOf(plugin)!;
     for (const install of installs)
       listed.push(
         Object.freeze({
@@ -120,61 +121,53 @@ export function setupAppPlugins(
         }),
       );
     if (!manifest.app) continue;
-    const lifecycle = { options, secrets: manifest.secrets ?? {}, deps };
+    const lifecycle = { options, secrets: manifest.secrets ?? {} };
     // A plugin's start and stop pair up, so stop runs only after its start did.
-    const own = { start: [] as Function[], stop: [] as Function[] };
+    const own = { start: [] as Hook[], stop: [] as Hook[] };
     manifest.app({
       ...lifecycle,
-      on(event, handler) {
+      // A generator hook runs as `Effect.fn("<plugin>.<hook>")`.
+      on(event, hook) {
         if (event !== "start" && event !== "stop")
           throw new Error(`${manifest.name}: on() takes "start" or "stop"`);
-        own[event].push(handler);
+        own[event].push(handler(`${manifest.name}.${event}`, hook));
       },
-      middleware(handler) {
-        middleware.push((context) => settle(handler(context)));
+      middleware(hook) {
+        middleware.push(handler(`${manifest.name}.middleware`, hook));
       },
       listeners(...items) {
-        // `useDeps()` in a plugin's listener, and its workflow's steps, return the plugin's deps.
-        listeners.push(
-          ...items.map((listener) => ({ ...listener, [PLUGIN_DEPS]: deps })),
-        );
+        listeners.push(...items);
       },
     });
-    lifecycles.push({
-      start: async () => {
-        for (const handler of own.start) await settle(handler(lifecycle));
-      },
-      stop: async () => {
-        for (const handler of own.stop) await settle(handler(lifecycle));
-      },
-    });
+    const run = (hooks: Hook[]) =>
+      Effect.forEach(hooks, (hook) => hook(lifecycle), {
+        discard: true,
+      });
+    lifecycles.push({ start: run(own.start), stop: run(own.stop) });
   }
   return {
     lifecycles,
     middleware,
     listeners,
     plugins: listed,
-    deps: ordered.map((plugin) => internalsOf(plugin)!.deps),
   };
-}
-
-interface Lifecycle {
-  start(): Promise<void>;
-  stop(): Promise<void>;
 }
 
 /**
  * Start in install order. Stop what started, in reverse order; a start that
  * fails stops those before it and rethrows.
  */
-export function pluginLifecycle(lifecycles: readonly Lifecycle[]) {
+export function pluginLifecycle(
+  lifecycles: readonly PluginLifecycle[],
+  run: (effect: Effect.Effect<void, unknown, any>) => Promise<void>,
+) {
   let started: Promise<void> | undefined;
-  const running: Lifecycle[] = [];
+  const running: PluginLifecycle[] = [];
   const stopAll = async () => {
     const errors: unknown[] = [];
     for (const item of running.splice(0).reverse())
       try {
-        await item.stop();
+        await run(item.stop);
       } catch (error) {
         errors.push(error);
       }
@@ -187,7 +180,7 @@ export function pluginLifecycle(lifecycles: readonly Lifecycle[]) {
       return (started ??= (async () => {
         for (const item of lifecycles) {
           try {
-            await item.start();
+            await run(item.start);
           } catch (error) {
             await stopAll().catch(() => undefined);
             started = undefined;

@@ -516,7 +516,7 @@ describe("the entry points", () => {
   const root = join(import.meta.dir, "../..");
 
   it("cover every subpath each package publishes", () => {
-    for (const pkg of ["core", "cli", "crud"]) {
+    for (const pkg of ["core", "cli"]) {
       const manifest = JSON.parse(
         readFileSync(join(root, "packages", pkg, "package.json"), "utf8"),
       ) as { name: string; exports: Record<string, unknown> };

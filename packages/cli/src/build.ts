@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import type { RouteIR } from "@brickkit/effect";
+import type { RouteIR } from "@brickkit/core";
 import type { BunPlugin } from "bun";
 import { loadBrickApp } from "./app-entry";
 import { optionalDriversAtRunTime } from "./optional-drivers";

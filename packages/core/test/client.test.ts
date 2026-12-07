@@ -1,56 +1,45 @@
-import { describe, it, expect } from "bun:test";
+import { describe, expect, it } from "bun:test";
+import { Effect, Schema } from "effect";
+import { brick, defineService } from "../src";
 import {
-  brick,
-  defineAction,
-  defineService,
-  t,
-  ActionExecutionError,
-  ValidationError,
-} from "../src";
-import {
-  createBrickClient,
-  BrickTransportError,
   BrickServerError,
+  BrickTransportError,
+  createBrickClient,
+  isBrickServerError,
+  isBrickTransportError,
+  type BrickClientAction,
+  type BrickClientOptions,
 } from "../src/client";
+import { track } from "./helpers";
 
-const listPages = defineAction({
-  name: "page.list",
-  input: t.Object({
-    limit: t.Optional(t.Number()),
-    sort: t.Optional(t.String()),
-  }),
-  output: t.Object({
-    items: t.Array(t.Object({ id: t.String(), title: t.String() })),
-    total: t.Number(),
-  }),
-  execute: async () => ({ items: [], total: 0 }),
-});
-
-const createPage = defineAction({
-  name: "page.create",
-  input: t.Object({ title: t.String(), content: t.String() }),
-  output: t.Object({ id: t.String(), title: t.String() }),
-  errors: {
-    SLUG_EXISTS: { status: 409, message: "Slug already taken" },
-  },
-  execute: async ({ input }) => ({ id: "pg_1", title: input.title }),
-});
-
-const charge = defineAction({
-  name: "charge",
-  input: t.Object({ amount: t.Number() }),
-  output: t.Object({ ok: t.Boolean() }),
-  errors: {
-    INSUFFICIENT_FUNDS: { status: 402, message: "Insufficient funds" },
-  },
-  execute: async () => ({ ok: true }),
-});
-
-const contract = {
-  page: { list: listPages, create: createPage },
-  billing: { charge },
+type Page = { id: string; title: string };
+/** A contract as `brick gen client` types it. */
+type AppContract = {
+  page: {
+    list: BrickClientAction<
+      { limit?: number; sort?: string },
+      { items: Page[]; total: number }
+    >;
+    create: BrickClientAction<
+      { title: string; content: string },
+      Page,
+      { SLUG_EXISTS: { message: string; status: 409 } }
+    >;
+  };
+  billing: { charge: BrickClientAction<{ amount: number }, { ok: boolean }> };
 };
-type AppServer = typeof contract;
+
+const route = (
+  serviceName: string,
+  name: string,
+  method: string,
+  path: string,
+) => ({
+  kind: "action" as const,
+  name,
+  serviceName,
+  config: { method, path },
+});
 
 interface Captured {
   url: string;
@@ -61,8 +50,8 @@ function mockFetch(
   handler: (captured: Captured) => Response | Promise<Response>,
 ) {
   const calls: Captured[] = [];
-  const fetchImpl = (async (url: any, init: any) => {
-    const captured = { url: String(url), init: init as RequestInit };
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const captured = { url: String(url), init };
     calls.push(captured);
     return handler(captured);
   }) as unknown as typeof fetch;
@@ -75,130 +64,89 @@ const json = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 
-describe("createBrickClient (typed HTTP client)", () => {
+const client = (
+  fetchImpl: BrickClientOptions["fetch"],
+  contract?: Record<string, unknown>,
+) =>
+  createBrickClient<AppContract>({
+    baseUrl: "http://localhost:4000",
+    fetch: fetchImpl,
+    ...(contract && { contract }),
+  });
+
+describe("createBrickClient", () => {
   it("calls fetch detached, as a browser requires", async () => {
-    const api = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
-      fetch: function (this: unknown) {
-        if (this !== undefined && this !== globalThis)
-          throw new TypeError("Illegal invocation");
-        return Promise.resolve(new Response("ok"));
-      } as unknown as typeof fetch,
-    });
+    const api = client(function (this: unknown) {
+      if (this !== undefined && this !== globalThis)
+        throw new TypeError("Illegal invocation");
+      return Promise.resolve(new Response("ok"));
+    } as unknown as typeof fetch);
     // The fake server answers with a string, whatever the contract says.
     expect((await api.billing.charge({ amount: 1 })) as unknown).toBe("ok");
   });
 
-  it("reads plain strings with or without a content type and rejects malformed JSON", async () => {
-    for (const contentType of ["text/plain", undefined]) {
-      const { fetchImpl } = mockFetch(() => {
-        const response = new Response("Echo: local");
+  it("reads a text/plain body as is, and an untyped one as JSON when it parses", async () => {
+    const read = (text: string, contentType?: string) =>
+      client(async () => {
+        const response = new Response(text);
         if (contentType) response.headers.set("content-type", contentType);
         else response.headers.delete("content-type");
         return response;
-      });
-      const api = createBrickClient<AppServer>({
-        baseUrl: "http://localhost:4000",
-        fetch: fetchImpl,
-      });
-      expect((await api.billing.charge({ amount: 1 })) as unknown).toBe(
-        "Echo: local",
-      );
-    }
-    const api = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
-      fetch: mockFetch(
+      }).billing.charge({ amount: 1 }) as Promise<unknown>;
+    for (const text of ["Echo: local", "true", "", '"quoted"'])
+      expect(await read(text, "text/plain; charset=utf-8")).toBe(text);
+    expect(await read("Echo: local")).toBe("Echo: local");
+    expect(await read("true")).toBe(true);
+    expect(await read('"quoted"')).toBe("quoted");
+  });
+
+  it("rejects a malformed JSON body as a transport error", async () => {
+    const api = client(
+      mockFetch(
         () =>
-          new Response("invalid", {
+          new Response("invalid JSON", {
             headers: { "content-type": "application/json" },
           }),
       ).fetchImpl,
-    });
-    await expect(api.billing.charge({ amount: 1 })).rejects.toBeInstanceOf(
-      BrickTransportError,
     );
+    const failure = await api.page.list({}).catch((error) => error);
+    expect(failure).toBeInstanceOf(BrickTransportError);
+    expect(isBrickTransportError(failure)).toBe(true);
+    expect(failure.status).toBe(200);
   });
 
-  it("reads plain-text string actions and still rejects malformed JSON", async () => {
-    const echo = defineAction({
-      name: "echo",
-      input: t.Object({ message: t.String() }),
-      output: t.String(),
-      execute: async ({ input }) => input.message,
-    });
-    for (const text of ["Echo: hello", "true", "", '"quoted"']) {
-      const api = createBrickClient<{ pages: { echo: typeof echo } }>({
-        baseUrl: "http://localhost:4000",
-        fetch: async () =>
-          new Response(text, {
-            headers: { "content-type": "text/plain; charset=utf-8" },
-          }),
-      });
-      expect(await api.pages.echo({ message: text })).toBe(text);
-    }
-    const malformed = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
-      fetch: async () =>
-        new Response("invalid JSON", {
-          headers: { "content-type": "application/json" },
-        }),
-    });
-    await expect(malformed.page.list({})).rejects.toBeInstanceOf(
-      BrickTransportError,
-    );
-  });
-
-  it("uses explicit GET route metadata with a query string and typed output", async () => {
+  it("sends a GET route's input as a query string, arrays as repeated keys", async () => {
     const { fetchImpl, calls } = mockFetch(() =>
       json({ items: [{ id: "pg_1", title: "Hello" }], total: 1 }),
     );
-    const api = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
-      fetch: fetchImpl,
-      contract: {
-        page: {
-          list: {
-            kind: "action",
-            name: "list",
-            serviceName: "content",
-            config: { method: "GET", path: "/api/page" },
-          },
-        },
-      },
+    const api = client(fetchImpl, {
+      page: { list: route("content", "list", "GET", "/api/page") },
     });
-
     const pages = await api.page.list({ limit: 10, sort: "-createdAt" });
-
-    expect(calls.length).toBe(1);
     expect(calls[0]!.init.method).toBe("GET");
     expect(calls[0]!.url).toBe(
       "http://localhost:4000/api/page?limit=10&sort=-createdAt",
     );
-    expect(pages.total).toBe(1);
+    expect(calls[0]!.init.body).toBeUndefined();
     expect(pages.items[0]!.title).toBe("Hello");
+
+    await (api.page.list as any)({
+      fields: ["name", "title"],
+      skip: undefined,
+    });
+    expect(calls[1]!.url).toBe(
+      "http://localhost:4000/api/page?fields=name&fields=title",
+    );
   });
 
-  it("uses explicit POST route metadata with a JSON body", async () => {
+  it("sends a POST route's input as a JSON body", async () => {
     const { fetchImpl, calls } = mockFetch(() =>
       json({ id: "pg_2", title: "Hello" }),
     );
-    const api = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000/",
-      fetch: fetchImpl,
-      contract: {
-        page: {
-          create: {
-            kind: "action",
-            name: "create",
-            serviceName: "content",
-            config: { method: "POST", path: "/api/page" },
-          },
-        },
-      },
+    const api = client(fetchImpl, {
+      page: { create: route("content", "create", "POST", "/api/page") },
     });
-
     const created = await api.page.create({ title: "Hello", content: "World" });
-
     expect(calls[0]!.init.method).toBe("POST");
     expect(calls[0]!.url).toBe("http://localhost:4000/api/page");
     expect(calls[0]!.init.headers).toMatchObject({
@@ -211,329 +159,225 @@ describe("createBrickClient (typed HTTP client)", () => {
     expect(created.id).toBe("pg_2");
   });
 
-  it("maps get/update/delete onto item routes with the id in the path", async () => {
-    const seen: string[] = [];
-    const { fetchImpl } = mockFetch((c) => {
-      seen.push(`${c.init.method} ${c.url}`);
-      if (c.init.method === "GET") return json({ id: "pg_1", title: "Hello" });
-      if (c.init.method === "PATCH")
-        return json({ id: "pg_1", title: "Renamed" });
-      return json({ success: true, id: "pg_1" });
-    });
-    const api = createBrickClient<{
-      page: {
-        get: typeof listPages;
-        update: typeof listPages;
-        delete: typeof listPages;
-      };
-    }>({
+  it("fills path parameters, encoded, without sending them again or changing the input", async () => {
+    const { fetchImpl, calls } = mockFetch(() => json("ok"));
+    const api = createBrickClient<any>({
       baseUrl: "http://localhost:4000",
+      prefix: "/v2",
       fetch: fetchImpl,
       contract: {
-        page: Object.fromEntries(
-          ["GET", "PATCH", "DELETE"].map((method, index) => [
-            ["get", "update", "delete"][index]!,
-            {
-              kind: "action",
-              name: "item",
-              serviceName: "content",
-              config: { method, path: "/api/page/:id" },
-            },
-          ]),
-        ),
+        records: {
+          value: route(
+            "records",
+            "value",
+            "POST",
+            "/v2/records/:doctype/value/:doctype",
+          ),
+          item: route("records", "item", "DELETE", "/v2/records/:id"),
+        },
       },
     });
-
-    await api.page.get({ id: "pg_1" } as any);
-    await api.page.update({ id: "pg_1", title: "Renamed" } as any);
-    await api.page.delete({ id: "pg_1" } as any);
-
-    expect(seen).toEqual([
-      "GET http://localhost:4000/api/page/pg_1",
-      "PATCH http://localhost:4000/api/page/pg_1",
-      "DELETE http://localhost:4000/api/page/pg_1",
-    ]);
-  });
-
-  it("sends custom actions to the service/action mesh", async () => {
-    const { fetchImpl, calls } = mockFetch(() => json({ ok: true }));
-    const api = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
-      fetch: fetchImpl,
-    });
-
-    const result = await api.billing.charge({ amount: 500 });
-
-    expect(result.ok).toBe(true);
-    expect(calls[0]!.init.method).toBe("POST");
-    expect(calls[0]!.url).toBe("http://localhost:4000/api/billing/charge");
-    expect(JSON.parse(calls[0]!.init.body as string)).toEqual({ amount: 500 });
-  });
-
-  it("calls a raw action's custom path where the server mounts it: under the prefix and service", async () => {
-    const service = defineService("customRecords");
-    const lookup = service.action({
-      name: "lookup",
-      method: "GET",
-      path: "/:id/value",
-      input: t.Object({ id: t.String(), field: t.String() }),
-      execute: ({ input }) => ({ value: `${input.id}:${input.field}` }),
-    });
-    const app = brick({ services: [service], prefix: "/v2", docs: false });
-    // The server mounts a custom path relative to its service.
-    const direct = await app.handle(
-      new Request("http://localhost/v2/custom-records/a/value?field=x"),
-    );
-    expect(await direct.json()).toEqual({ value: "a:x" });
-    const contract = { customRecords: { lookup } };
-    const api = createBrickClient<typeof contract>({
-      baseUrl: "http://localhost",
-      prefix: "/v2",
-      contract,
-      fetch: (input, init) => app.handle(new Request(input, init)),
-    });
-    expect(await api.customRecords.lookup({ id: "a", field: "x" })).toEqual({
-      value: "a:x",
-    });
-  });
-
-  it("interpolates custom paths without duplicating the prefix or mutating input", async () => {
-    const action = defineAction({
-      name: "get_value",
-      path: "/:doctype/value/:doctype",
-      method: "POST",
-      input: t.Object({ doctype: t.String(), fields: t.Array(t.String()) }),
-      execute: ({ input }) => input.doctype,
-    });
-    const contract = { records: { get_value: action } };
-    const { fetchImpl, calls } = mockFetch(() => json("ok"));
-    const api = createBrickClient<typeof contract>({
-      baseUrl: "http://localhost:4000",
-      prefix: "/v2",
-      contract,
-      fetch: fetchImpl,
-    });
     const input = { doctype: "CRM/Deal #1", fields: ["name"] };
-    await api.records.get_value(input);
+    await api.records.value(input);
     expect(calls[0]!.url).toBe(
       "http://localhost:4000/v2/records/CRM%2FDeal%20%231/value/CRM%2FDeal%20%231",
     );
-    expect(calls[0]!.init.method).toBe("POST");
     expect(JSON.parse(calls[0]!.init.body as string)).toEqual({
       fields: ["name"],
     });
     expect(input.doctype).toBe("CRM/Deal #1");
-    await expect(api.records.get_value({ fields: [] } as any)).rejects.toThrow(
+
+    await api.records.item({ id: "a/b" });
+    expect(`${calls[1]!.init.method} ${calls[1]!.url}`).toBe(
+      "DELETE http://localhost:4000/v2/records/a%2Fb",
+    );
+
+    await expect(api.records.value({ fields: [] })).rejects.toThrow(
       "Missing path parameter 'doctype'",
     );
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
-  it("honors action methods on default paths, including CRUD-like action names", async () => {
-    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"] as const) {
-      const action = defineAction({
-        name: "get",
-        method,
-        input: t.Object({ term: t.String() }),
-        execute: ({ input }) => input.term,
-      });
-      const contract = { search: { get: action } };
-      const { fetchImpl, calls } = mockFetch(() => json("ok"));
-      const api = createBrickClient<typeof contract>({
-        baseUrl: "http://localhost:4000",
-        contract,
-        fetch: fetchImpl,
-      });
-      await api.search.get({ term: "hello world" });
-      const queryOnly = method === "GET" || method === "DELETE";
-      expect(calls[0]!.init.method).toBe(method);
-      expect(calls[0]!.url).toBe(
-        `http://localhost:4000/api/search/get${queryOnly ? "?term=hello+world" : ""}`,
-      );
-      expect(calls[0]!.init.body).toBe(
-        queryOnly ? undefined : JSON.stringify({ term: "hello world" }),
-      );
-    }
-  });
-
-  it("sends remaining custom GET input as query parameters", async () => {
-    const action = defineAction({
-      name: "lookup",
-      path: "/:id",
-      method: "GET",
-      input: t.Object({ id: t.String(), fields: t.Array(t.String()) }),
-      execute: () => "ok",
-    });
-    const contract = { records: { lookup: action } };
-    const { fetchImpl, calls } = mockFetch(() => json("ok"));
-    const api = createBrickClient<typeof contract>({
+  it("posts to /<prefix>/<service>/<action> in kebab case without a contract", async () => {
+    const { fetchImpl, calls } = mockFetch(() => json({ ok: true }));
+    const api = createBrickClient<any>({
       baseUrl: "http://localhost:4000",
-      contract,
       fetch: fetchImpl,
     });
-    await api.records.lookup({ id: "a/b", fields: ["name", "title"] });
+    expect(await api.billingOps.chargeCard({ amount: 500 })).toEqual({
+      ok: true,
+    });
+    expect(calls[0]!.init.method).toBe("POST");
     expect(calls[0]!.url).toBe(
-      "http://localhost:4000/api/records/a%2Fb?fields=name&fields=title",
+      "http://localhost:4000/api/billing-ops/charge-card",
     );
-    expect(calls[0]!.init.method).toBe("GET");
-    expect(calls[0]!.init.body).toBeUndefined();
+    expect(JSON.parse(calls[0]!.init.body as string)).toEqual({ amount: 500 });
   });
 
-  it("rethrows declared domain failures as ActionExecutionError with code and status", async () => {
-    const { fetchImpl } = mockFetch(() =>
-      json(
-        {
-          name: "ActionExecutionError",
-          code: "SLUG_EXISTS",
-          message: "Slug taken",
-          status: 409,
-        },
-        409,
-      ),
-    );
-    const api = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
+  it("normalizes baseUrl and prefix, merges headers, and sets a timeout signal", async () => {
+    const { fetchImpl, calls } = mockFetch(() => json({ ok: true }));
+    let token = "tok_1";
+    const api = createBrickClient<AppContract>({
+      baseUrl: "http://localhost:4000///",
+      prefix: "v1/",
+      headers: () => ({ authorization: `Bearer ${token}`, "x-team": "a" }),
+      timeoutMs: 1000,
       fetch: fetchImpl,
     });
-
-    try {
-      await api.page.create({ title: "Hello", content: "World" });
-      expect.unreachable();
-    } catch (err) {
-      expect(err).toBeInstanceOf(ActionExecutionError);
-      expect((err as ActionExecutionError).code).toBe("SLUG_EXISTS");
-      expect((err as ActionExecutionError).status).toBe(409);
-    }
+    await api.billing.charge({ amount: 1 }, { headers: { "x-team": "b" } });
+    token = "tok_2";
+    await api.billing.charge({ amount: 1 });
+    expect(calls[0]!.url).toBe("http://localhost:4000/v1/billing/charge");
+    expect(calls[0]!.init.headers).toMatchObject({
+      accept: "application/json",
+      authorization: "Bearer tok_1",
+      "x-team": "b",
+    });
+    // A header thunk runs per call, so a rotated token is sent.
+    expect(calls[1]!.init.headers).toMatchObject({
+      authorization: "Bearer tok_2",
+      "x-team": "a",
+    });
+    expect(calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
+    expect(() => createBrickClient({ baseUrl: "/", fetch: fetchImpl })).toThrow(
+      "`baseUrl` must not be empty",
+    );
   });
 
-  it("rethrows validation failures as ValidationError like local execution", async () => {
-    const { fetchImpl } = mockFetch(() =>
-      json(
-        {
-          name: "ValidationError",
-          message: "Validation failed",
-          status: 400,
-          errors: [{ path: "/title", message: "Required" }],
-        },
-        400,
-      ),
+  it("rejects a declared failure and a validation failure with their code and status", async () => {
+    const declared = client(
+      mockFetch(() =>
+        json(
+          {
+            name: "ActionExecutionError",
+            code: "SLUG_EXISTS",
+            message: "Slug taken",
+            status: 409,
+            details: { slug: "hello" },
+          },
+          409,
+        ),
+      ).fetchImpl,
     );
-    const api = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
-      fetch: fetchImpl,
+    const failure = await declared.page
+      .create({ title: "Hello", content: "World" })
+      .catch((error) => error);
+    expect(failure).toMatchObject({
+      name: "ActionExecutionError",
+      code: "SLUG_EXISTS",
+      message: "Slug taken",
+      status: 409,
+      details: { slug: "hello" },
     });
 
-    try {
-      await api.page.create({ title: "Hello", content: "World" });
-      expect.unreachable();
-    } catch (err) {
-      expect(err).toBeInstanceOf(ValidationError);
-      expect((err as ValidationError).errors.length).toBe(1);
-    }
+    const invalid = client(
+      mockFetch(() =>
+        json(
+          {
+            name: "ValidationError",
+            message: "Validation failed",
+            status: 400,
+            errors: [{ path: "/title", message: "Required" }],
+          },
+          400,
+        ),
+      ).fetchImpl,
+    );
+    const rejected = await invalid.page
+      .create({ title: "Hello", content: "World" })
+      .catch((error) => error);
+    expect(rejected).toMatchObject({
+      name: "ValidationError",
+      code: "VALIDATION_FAILED",
+      status: 400,
+      errors: [{ path: "/title", message: "Required" }],
+    });
   });
 
-  it("distinguishes unexpected server errors, transport failures, and cancellation", async () => {
-    const serverErrorApi = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
-      fetch: mockFetch(() =>
+  it("tells an unexpected server error from a transport failure and a cancellation", async () => {
+    const server = await client(
+      mockFetch(() =>
         json(
           { name: "InternalServerError", message: "boom", status: 500 },
           500,
         ),
       ).fetchImpl,
-    });
-    await expect(serverErrorApi.page.list({ limit: 1 })).rejects.toBeInstanceOf(
-      BrickServerError,
-    );
+    )
+      .page.list({ limit: 1 })
+      .catch((error) => error);
+    expect(server).toBeInstanceOf(BrickServerError);
+    expect(isBrickServerError(server)).toBe(true);
+    expect(isBrickTransportError(server)).toBe(false);
+    expect(server).toMatchObject({ status: 500, body: { message: "boom" } });
 
-    const transportApi = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
-      fetch: mockFetch(() => {
+    // A 4xx outside the contract, with no code, is the transport's.
+    const unknown4xx = await client(
+      mockFetch(() => json({ oops: true }, 418)).fetchImpl,
+    )
+      .page.list({ limit: 1 })
+      .catch((error) => error);
+    expect(unknown4xx).toBeInstanceOf(BrickTransportError);
+    expect(unknown4xx.status).toBe(418);
+
+    const network = await client(
+      mockFetch(() => {
         throw new TypeError("fetch failed");
       }).fetchImpl,
-    });
-    const transportFailure = await transportApi.page
-      .list({ limit: 1 })
-      .catch((err) => err);
-    expect(transportFailure).toBeInstanceOf(BrickTransportError);
-    expect((transportFailure as BrickTransportError).url).toContain(
-      "/api/page",
-    );
+    )
+      .page.list({ limit: 1 })
+      .catch((error) => error);
+    expect(network).toBeInstanceOf(BrickTransportError);
+    expect(isBrickServerError(network)).toBe(false);
+    expect(network.url).toBe("http://localhost:4000/api/page/list");
+    expect(network.cause).toBeInstanceOf(TypeError);
 
-    const abortApi = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000",
-      fetch: (async () => {
-        const err = new DOMException(
-          "This operation was aborted",
-          "AbortError",
-        );
-        throw err;
-      }) as unknown as typeof fetch,
-    });
-    const aborted = await abortApi.page
-      .list({ limit: 1 }, { signal: AbortSignal.abort() })
-      .catch((err) => err);
+    // A cancellation is never wrapped, so `error.name === "AbortError"` holds.
+    const aborted = await client((async (_url: string, init: RequestInit) => {
+      init.signal?.throwIfAborted();
+      return json({});
+    }) as unknown as typeof fetch)
+      .page.list({ limit: 1 }, { signal: AbortSignal.abort() })
+      .catch((error) => error);
     expect(aborted).toBeInstanceOf(DOMException);
-    expect((aborted as DOMException).name).toBe("AbortError");
+    expect(aborted.name).toBe("AbortError");
   });
 
-  it("merges headers, honors prefix/baseUrl normalization, and supports timeouts", async () => {
-    const { fetchImpl, calls } = mockFetch(() => json({ ok: true }));
-    const api = createBrickClient<AppServer>({
-      baseUrl: "http://localhost:4000/",
-      prefix: "v1",
-      headers: () => ({ authorization: "Bearer tok" }),
-      timeoutMs: 1000,
-      fetch: fetchImpl,
+  it("calls an action's custom path where the server mounts it, from the app's own contract", async () => {
+    const service = defineService("customRecords");
+    service.action({
+      name: "lookup",
+      method: "GET",
+      path: "/:id/value",
+      input: Schema.Struct({ id: Schema.String, field: Schema.String }),
+      execute: ({ input }) =>
+        Effect.succeed({ value: `${input.id}:${input.field}` }),
     });
-
-    await api.billing.charge(
-      { amount: 1 },
-      { headers: { "x-trace-id": "tr_1" } },
+    const app = track(
+      brick({
+        services: [service],
+        prefix: "/v2",
+        docs: false,
+        requestLogging: false,
+      }),
     );
-
-    expect(calls[0]!.url).toBe("http://localhost:4000/v1/billing/charge");
-    expect(calls[0]!.init.headers).toMatchObject({
-      authorization: "Bearer tok",
-      "x-trace-id": "tr_1",
-    });
-    expect(calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
-  });
-
-  it("resolves routes from bound metadata instead of contract keys", async () => {
-    const chargeAction = defineAction({
-      name: "pay",
-      input: t.Object({ amount: t.Number() }),
-      output: t.Object({ ok: t.Boolean() }),
-      execute: async () => ({ ok: true }),
-    });
-    defineService("payments").action(chargeAction);
-    const runtimeContract = {
-      money: { settle: chargeAction },
-      posts: {
-        list: {
-          kind: "action",
-          name: "list",
-          serviceName: "content",
-          config: { method: "GET", path: "/api/article" },
+    const [lookup] = app.clientContract().actions;
+    const api = createBrickClient<any>({
+      baseUrl: "http://localhost",
+      prefix: "/v2",
+      contract: {
+        customRecords: {
+          lookup: route(
+            lookup!.service,
+            lookup!.name,
+            lookup!.method,
+            lookup!.path,
+          ),
         },
       },
-    };
-    const { fetchImpl, calls } = mockFetch(() => json({ ok: true }));
-    const api = createBrickClient<{
-      money: { settle: typeof chargeAction };
-      posts: { list: typeof chargeAction };
-    }>({
-      baseUrl: "http://localhost:4000",
-      contract: runtimeContract,
-      fetch: fetchImpl,
+      fetch: (input, init) => app.handle(new Request(input, init)),
     });
-
-    await api.money.settle({ amount: 5 });
-    expect(calls[0]!.url).toBe("http://localhost:4000/api/payments/pay");
-
-    await api.posts.list({ limit: 3 } as any);
-    expect(calls[1]!.init.method).toBe("GET");
-    expect(calls[1]!.url).toBe("http://localhost:4000/api/article?limit=3");
+    expect(await api.customRecords.lookup({ id: "a b", field: "x" })).toEqual({
+      value: "a b:x",
+    });
   });
 });

@@ -1,38 +1,29 @@
-import type { BrickApp } from "./endpoints";
+import type { BrickApp } from "./server";
 
 /**
- * Whether a value is an application made by `brick()`. It checks for the
- * methods and `definition` a `BrickApp` has, so it also recognizes one built by
- * another copy of the package.
+ * Whether a value is an app made by `brick()`. It checks for the methods and
+ * `definition` a `BrickApp` has, so it also recognizes one built by another copy
+ * of the package.
  *
  * @param app - Anything, such as the default export of an entry file.
- * @returns `true` for a `BrickApp`, narrowing its type.
  */
 export function isBrickApp(app: unknown): app is BrickApp {
   if (!app || typeof app !== "object") return false;
+  const { fetch, listen, definition } = app as Partial<BrickApp>;
   return (
-    "endpoint" in app &&
-    typeof app.endpoint === "function" &&
-    "fetch" in app &&
-    typeof app.fetch === "function" &&
-    "listen" in app &&
-    typeof app.listen === "function" &&
-    "definition" in app &&
-    !!app.definition &&
-    typeof app.definition === "object" &&
-    "services" in app.definition &&
-    Array.isArray(app.definition.services) &&
-    "prefix" in app.definition &&
-    typeof app.definition.prefix === "string"
+    typeof fetch === "function" &&
+    typeof listen === "function" &&
+    !!definition &&
+    typeof definition === "object" &&
+    Array.isArray(definition.services) &&
+    typeof definition.prefix === "string"
   );
 }
 
 /**
- * Check that a module's default export is an application ready to be served,
- * for tools that load an entry file.
+ * Check that a module's default export is an app ready to be served, for tools
+ * that load an entry file.
  *
- * @param app - The default export of an entry file.
- * @returns The app.
  * @throws When it is not a `BrickApp`, or it already called `.listen()`: the
  * entry must only build the app, and leave listening to the server bootstrap.
  */

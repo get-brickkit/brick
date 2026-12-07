@@ -7,7 +7,7 @@ import {
 } from "@tanstack/query-core";
 import type { BrickClientAction } from "../src/client";
 import { createBrickQueryClient } from "../src/client/tanstack-query";
-import { waitFor } from "./helpers";
+import { waitFor } from "./events-helpers";
 
 function action(
   method: BrickClientAction["config"]["method"],

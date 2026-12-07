@@ -1,297 +1,139 @@
-import { describe, it, expect, beforeEach, spyOn } from "bun:test";
-import {
-  defineService,
-  defineDatabase,
-  defineAction,
-  createSQLiteDatabase,
-  attachDatabase,
-  resetGlobalRegistry,
-  useService,
-  t,
-  sqliteTable,
-  text,
-  integer,
-  eq,
-  ensureResourceIndexes,
-  ensureSQLiteFts,
-  syncSchema,
-} from "../src";
-import { sql } from "drizzle-orm";
-import { pgEnum, pgTable, text as pgText } from "drizzle-orm/pg-core";
+import { expect, it } from "bun:test";
+import { eq, sql } from "drizzle-orm";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Layer, Schema } from "effect";
+import { brick, defineDatabase, defineService, NotFound } from "../src";
+import { effectTestApp, postJson, track } from "./helpers";
 
-const itemsTable = sqliteTable("items", {
-  id: text("id").primaryKey(),
-  title: text("title").notNull(),
-  quantity: integer("quantity").notNull(),
-  category: text("category").notNull(),
+const notes = sqliteTable("notes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  body: text("body").notNull(),
 });
 
-const logsTable = sqliteTable("logs", {
-  id: text("id").primaryKey(),
-  message: text("message").notNull(),
-  timestamp: integer("timestamp").notNull(),
-});
+const database = defineDatabase({ tables: { notes }, sqlite: ":memory:" });
 
-describe("@brickkit/core Database & Drizzle Integration", () => {
-  beforeEach(() => {
-    resetGlobalRegistry();
+const migrate = Layer.effectDiscard(
+  Effect.flatMap(database.Database, (db) =>
+    db.run(
+      sql`create table notes (id integer primary key autoincrement, body text not null)`,
+    ),
+  ),
+).pipe(Layer.provide(database.layer));
+
+function notesService() {
+  const service = defineService("notes", { database });
+  const add = service.action({
+    name: "add",
+    input: Schema.Struct({ body: Schema.String }),
+    output: Schema.Struct({ id: Schema.Number, body: Schema.String }),
+    execute: ({ input, ctx }) =>
+      Effect.gen(function* () {
+        const [row] = yield* ctx.db.insert(notes).values(input).returning();
+        return row!;
+      }).pipe(Effect.orDie),
   });
-
-  it("should create a table with Drizzle ORM and perform queries", async () => {
-    const db = createSQLiteDatabase();
-    expect(typeof db.select).toBe("function");
-
-    syncSchema([itemsTable], db);
-
-    await db.insert(itemsTable).values([
-      {
-        id: "item_1",
-        title: "Mechanical Keyboard",
-        quantity: 15,
-        category: "electronics",
-      },
-      {
-        id: "item_2",
-        title: "Ergonomic Chair",
-        quantity: 5,
-        category: "furniture",
-      },
-    ]);
-
-    const items = await db
-      .select()
-      .from(itemsTable)
-      .where(eq(itemsTable.category, "electronics"));
-    expect(items.length).toBe(1);
-    expect(items[0].id).toBe("item_1");
-    expect(items[0].title).toBe("Mechanical Keyboard");
-    expect(items[0].quantity).toBe(15);
-  });
-
-  it("creates SQLite tables whose defaults are SQL, dates or JSON", async () => {
-    const stamped = sqliteTable("stamped", {
-      id: text("id").primaryKey(),
-      at: integer("at")
-        .notNull()
-        .default(sql`(unixepoch())`),
-      since: integer("since", { mode: "timestamp" }).default(new Date(1000)),
-      meta: text("meta", { mode: "json" }).default({ a: 1 }),
-    });
-    const db = createSQLiteDatabase();
-    syncSchema([stamped], db);
-    await db.insert(stamped).values({ id: "a" });
-    const [row] = await db.select().from(stamped);
-    expect(row.at).toBeGreaterThan(0);
-    expect(row.since).toEqual(new Date(1000));
-    expect(row.meta).toEqual({ a: 1 });
-  });
-
-  it("skips enums in a schema record on SQLite and Postgres", async () => {
-    const mood = pgEnum("mood", ["a", "b"]);
-    const things = pgTable("things", { id: pgText("id").primaryKey() });
-    const executed: string[] = [];
-    const exec = async (q: any) => {
-      executed.push(String(q.queryChunks?.[0]?.value ?? ""));
-      return [];
-    };
-    const pg: any = {
-      execute: exec,
-      transaction: (f: any) => f({ execute: exec }),
-    };
-    await syncSchema({ mood, things }, pg);
-    expect(executed.some((s) => s.includes("CREATE TABLE"))).toBe(true);
-  });
-
-  it("should automatically initialize service.db and populate ctx.db in actions", async () => {
-    const inventoryService = defineService("inventory", {
-      database: defineDatabase(),
-    });
-    expect(inventoryService.db).toBeDefined();
-    expect(inventoryService.getDb()).toBeDefined();
-
-    syncSchema([itemsTable], inventoryService.db!);
-
-    const addItem = defineAction({
-      name: "addItem",
-      input: t.Object({
-        id: t.String(),
-        title: t.String(),
-        quantity: t.Number(),
-        category: t.String(),
-      }),
-      output: t.Object({
-        id: t.String(),
-        title: t.String(),
-        quantity: t.Number(),
-        category: t.String(),
-      }),
-      execute: async ({ input, ctx }) => {
-        expect(ctx.db).toBeDefined();
-        await ctx.db.insert(itemsTable).values(input);
-        return input;
-      },
-    });
-
-    const getItem = defineAction({
-      name: "getItem",
-      input: t.Object({ id: t.String() }),
-      output: t.Object({
-        id: t.String(),
-        title: t.String(),
-        quantity: t.Number(),
-        category: t.String(),
-      }),
-      execute: async ({ input, ctx }) => {
-        expect(ctx.db).toBeDefined();
-        const [found] = await ctx.db
+  const read = service.action({
+    name: "read",
+    method: "GET",
+    input: Schema.Struct({ id: Schema.NumberFromString }),
+    output: Schema.Struct({ id: Schema.Number, body: Schema.String }),
+    execute: ({ input, ctx }) =>
+      Effect.gen(function* () {
+        const [row] = yield* ctx.db
           .select()
-          .from(itemsTable)
-          .where(eq(itemsTable.id, input.id));
-        return found;
-      },
-    });
-
-    inventoryService.action(addItem).action(getItem);
-
-    const created = await addItem({
-      input: {
-        id: "item_desk",
-        title: "Standing Desk",
-        quantity: 8,
-        category: "furniture",
-      },
-    });
-    expect(created.title).toBe("Standing Desk");
-
-    const fetched = await getItem({ input: { id: "item_desk" } });
-    expect(fetched).toBeDefined();
-    expect(fetched.id).toBe("item_desk");
-    expect(fetched.title).toBe("Standing Desk");
-    expect(fetched.quantity).toBe(8);
+          .from(notes)
+          .where(eq(notes.id, input.id))
+          .pipe(Effect.orDie);
+        return row ?? (yield* new NotFound({ message: "No such note" }));
+      }),
   });
+  return { service, add, read };
+}
 
-  it("should support attachDatabase(service, definedDatabase)", async () => {
-    const auditService = defineService("audit");
-    expect(auditService.getDb()).toBeUndefined();
-
-    const db = attachDatabase(
-      auditService,
-      defineDatabase({ path: ":memory:" }),
-    );
-    expect(auditService.getDb()).toBe(db);
-    expect(auditService.db).toBe(db);
-
-    syncSchema([logsTable], db);
-
-    const logEvent = defineAction({
-      name: "logEvent",
-      input: t.Object({ id: t.String(), message: t.String() }),
-      execute: async ({ input, ctx }) => {
-        await ctx.db.insert(logsTable).values({
-          id: input.id,
-          message: input.message,
-          timestamp: Date.now(),
-        });
-        return { success: true };
-      },
-    });
-
-    auditService.action(logEvent);
-
-    await logEvent({ input: { id: "log_1", message: "User logged in" } });
-
-    const rows = await db
-      .select()
-      .from(logsTable)
-      .where(eq(logsTable.id, "log_1"));
-    expect(rows.length).toBe(1);
-    expect(rows[0].message).toBe("User logged in");
-
-    const customDb = defineDatabase();
-    const otherService = defineService("other");
-    attachDatabase(otherService, customDb);
-    expect(otherService.db).toBe(customDb.getDb());
-  });
-
-  it("should propagate service.db across RPC service proxies", async () => {
-    const warehouseService = defineService("warehouse", {
-      database: defineDatabase(),
-    });
-
-    syncSchema([itemsTable], warehouseService.db!);
-
-    await warehouseService.db!.insert(itemsTable).values({
-      id: "item_rpc",
-      title: "Remote Controlled Drone",
-      quantity: 42,
-      category: "drones",
-    });
-
-    warehouseService.action({
-      name: "findItem",
-      input: t.Object({ id: t.String() }),
-      execute: async ({ input, ctx }: any) => {
-        expect(ctx.db).toBeDefined();
-        const [found] = await ctx.db
-          .select()
-          .from(itemsTable)
-          .where(eq(itemsTable.id, input.id));
-        return found;
-      },
-    });
-
-    const warehouseRpc = useService(warehouseService);
-    const result = await warehouseRpc.findItem({ id: "item_rpc" });
-
-    expect(result).toBeDefined();
-    expect(result.id).toBe("item_rpc");
-    expect(result.title).toBe("Remote Controlled Drone");
-    expect(result.quantity).toBe(42);
+it("reads and writes a drizzle table through ctx.db", async () => {
+  const { service } = notesService();
+  const app = track(
+    brick({ services: [service], layer: migrate, requestLogging: false }),
+  );
+  const created = await postJson(app, "/api/notes/add", { body: "hello" });
+  expect(created.status).toBe(200);
+  expect(await created.json()).toEqual({ id: 1, body: "hello" });
+  const found = await app.handle(
+    new Request("http://localhost/api/notes/read?id=1"),
+  );
+  expect(await found.json()).toEqual({ id: 1, body: "hello" });
+  const missing = await app.handle(
+    new Request("http://localhost/api/notes/read?id=7"),
+  );
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toMatchObject({
+    code: "NOT_FOUND",
+    message: "No such note",
   });
 });
 
-it("creates Postgres indexes one after another, the extension first, and warns on a failure", async () => {
-  const pages = pgTable("pages", {
-    id: pgText("id").primaryKey(),
-    title: pgText("title"),
-    createdAt: pgText("created_at"),
+it("runs an action in-process against the database layer", async () => {
+  const { add, read } = notesService();
+  const program = Effect.gen(function* () {
+    yield* add.run({ body: "in process" });
+    return yield* read.run({ id: 1 });
+  }).pipe(Effect.provide(Layer.merge(database.layer, migrate)));
+  expect(await Effect.runPromise(program)).toEqual({
+    id: 1,
+    body: "in process",
   });
-  const ran: string[] = [];
-  let running = 0;
-  const db = {
-    async execute(query: any) {
-      expect(++running).toBe(1);
-      await Bun.sleep(1);
-      running--;
-      const text = query.queryChunks.map((chunk: any) => chunk.value).join("");
-      if (text.includes("created_at")) throw new Error("read-only");
-      ran.push(text);
+});
+
+it("shares one connection per app, closed when it stops", async () => {
+  const { service } = notesService();
+  let connection:
+    | { run: (query: any) => Effect.Effect<unknown, any> }
+    | undefined;
+  service.action({
+    name: "probe",
+    output: Schema.Struct({ ok: Schema.Boolean }),
+    execute: ({ ctx }) =>
+      Effect.sync(() => {
+        connection = ctx.db;
+        return { ok: true };
+      }),
+  });
+  const { app, fetch, cleanup } = await effectTestApp({
+    services: [service],
+    layer: migrate,
+  });
+  // Stops the app even when an assertion below fails.
+  track(app);
+  expect(app.definition.routes).toHaveLength(3);
+  await fetch("/api/notes/probe", { method: "POST", body: "{}" });
+  const post = (body: string) =>
+    fetch("/api/notes/add", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+  await post("a");
+  const second = await post("b");
+  expect(await second.json()).toEqual({ id: 2, body: "b" });
+  const query = () =>
+    Effect.runPromise(Effect.result(connection!.run(sql`select 1`)));
+  expect((await query())._tag).toBe("Success");
+  await cleanup();
+  expect((await query())._tag).toBe("Failure");
+});
+
+it("fails with a typed error naming the package when a driver is not installed", async () => {
+  // A fresh process: in this one another test may have loaded the driver already.
+  const child = Bun.spawn(
+    [process.execPath, `${import.meta.dir}/fixtures/missing-driver.ts`],
+    {
+      stdout: "pipe",
+      stderr: "pipe",
     },
-  };
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    await ensureResourceIndexes(db, pages, {
-      sortFields: ["createdAt"],
-      searchFields: ["title"],
-    });
-    expect(ran[0]).toBe("CREATE EXTENSION IF NOT EXISTS pg_trgm;");
-    expect(ran.at(-1)).toContain("gin_trgm_ops");
-    expect(warn).toHaveBeenCalledTimes(1);
-  } finally {
-    warn.mockRestore();
-  }
-});
-
-it("warns when full-text search can't be set up, instead of failing silently", () => {
-  const db = createSQLiteDatabase();
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    // The table was never created, so its triggers can't be.
-    ensureSQLiteFts(db, itemsTable, ["title"]);
-    expect(String(warn.mock.calls[0]?.[0])).toContain(
-      "Skipped full-text search for items",
-    );
-  } finally {
-    warn.mockRestore();
-  }
+  );
+  const out = await new Response(child.stdout).text();
+  expect(await child.exited).toBe(0);
+  const result = JSON.parse(out.trim().split("\n").at(-1)!);
+  expect(result.exit).toBe("Failure");
+  expect(result.message).toContain("@effect/sql-pg");
 });

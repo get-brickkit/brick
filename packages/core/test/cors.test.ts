@@ -1,20 +1,20 @@
-import { beforeEach, describe, expect, it } from "bun:test";
-import {
-  brick,
-  defineService,
-  resetGlobalRegistry,
-  type CorsOptions,
-} from "../src";
+import { describe, expect, it } from "bun:test";
+import { Effect } from "effect";
+import { brick, defineService, type CorsOptions } from "../src";
+import { track } from "./helpers";
 
 const APP = "https://app.example.com";
 const EVIL = "https://evil.example.com";
 
-beforeEach(resetGlobalRegistry);
-
 function app(cors: CorsOptions) {
   const users = defineService("users");
-  users.action({ name: "me", execute: () => ({ ok: true }) });
-  return brick({ services: [users], docs: false, requestLogging: false, cors });
+  users.action({
+    name: "me",
+    execute: () => Effect.succeed({ ok: true }),
+  });
+  return track(
+    brick({ services: [users], docs: false, requestLogging: false, cors }),
+  );
 }
 
 const call = (
@@ -47,7 +47,11 @@ describe("brick({ cors })", () => {
     expect(response.headers.get("access-control-allow-credentials")).toBe(
       "true",
     );
+    expect(response.headers.get("access-control-expose-headers")).toBe(
+      "Retry-After",
+    );
     expect(response.headers.get("vary")).toContain("Origin");
+    expect(await response.json()).toEqual({ ok: true });
   });
 
   it("never reflects an origin that isn't allowed", async () => {
@@ -58,7 +62,6 @@ describe("brick({ cors })", () => {
       // A prefix or suffix of an allowed origin is a different origin.
       { origin: "https://app.example.co", credentials: true },
     ] satisfies CorsOptions[]) {
-      resetGlobalRegistry();
       const server = app(cors);
       for (const origin of [EVIL, `${APP}.evil.com`, "null"]) {
         const response = await call(server, origin);
@@ -87,7 +90,7 @@ describe("brick({ cors })", () => {
     expect(response.headers.get("access-control-allow-credentials")).toBeNull();
   });
 
-  it("true allows only the app's own origin", async () => {
+  it("true allows only the app's own origin, and follows a proxy's forwarded host", async () => {
     const server = app(true);
     expect(
       (await call(server, "http://localhost")).headers.get(
@@ -97,6 +100,14 @@ describe("brick({ cors })", () => {
     expect(
       (await call(server, EVIL)).headers.get("access-control-allow-origin"),
     ).toBeNull();
+    const forwarded = await call(server, APP, {
+      method: "POST",
+      headers: {
+        "x-forwarded-proto": "https",
+        "x-forwarded-host": "app.example.com",
+      },
+    });
+    expect(forwarded.headers.get("access-control-allow-origin")).toBe(APP);
   });
 
   it("adds headers to error responses too, and nothing without an Origin", async () => {
@@ -111,8 +122,16 @@ describe("brick({ cors })", () => {
     expect(plain.headers.get("vary")).toBeNull();
   });
 
+  it("keeps the trace headers beside the CORS ones", async () => {
+    const response = await call(app(APP), APP);
+    expect(response.headers.get("x-trace-id")).toBeTruthy();
+    expect(response.headers.get("x-request-id")).toBeTruthy();
+  });
+
   it('refuses the "*" origin at startup', () => {
     expect(() => app("*")).toThrow('cors origin "*"');
-    expect(() => app({ origin: ["*"], credentials: true })).toThrow();
+    expect(() => app({ origin: ["*"], credentials: true })).toThrow(
+      'cors origin "*"',
+    );
   });
 });

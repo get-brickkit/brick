@@ -1,4 +1,4 @@
-import type { ApiDocument, DocumentationOptions } from "@brickkit/effect";
+import type { ApiDocument, DocumentationOptions } from "@brickkit/core";
 import type {
   ArchitectureSchema,
   SerializedError,

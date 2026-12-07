@@ -1,86 +1,104 @@
-import type { HttpMethod } from "./client/http";
-import type { NotEffect, Returns } from "./effect";
-import type { TSchema } from "@sinclair/typebox";
-import type { PluginInstance } from "./define-plugin";
-import type { PluginActionChecks } from "./action-meta";
+import type { Needed, Supplied } from "./middleware";
+import type { ErrorClasses } from "./errors";
+import type { Effect } from "effect";
 import type {
   Action,
-  ActionConfigWithAuthorize,
-  ActionConfigWithoutAuthorize,
-  ActionContext,
-  ActionErrorDefinition,
-  BaseContext,
-  Resource,
-  Service,
-} from "./types";
+  ActionConfig,
+  AnySchema,
+  HttpMethod,
+  PluginActionChecks,
+} from "./action";
+import type { PluginInstance } from "./define-plugin";
+import type { AnyHandled, Yielded } from "./handler";
+import type { AnyResource } from "./resource";
+import type { AnyService, Service } from "./service";
 
 export type PluginRouteMethod = HttpMethod;
 /** Where a plugin route mounts: under the app prefix, its service, or its resource. */
 export const PLUGIN_ROUTE_SCOPES = ["app", "service", "resource"] as const;
 export type PluginRouteScope = (typeof PLUGIN_ROUTE_SCOPES)[number];
+/** What the user may do with a plugin's routes: switch all off, or each off, or move it. */
 export type PluginRoutes<S extends PluginRouteScope = PluginRouteScope> =
   | false
   | Readonly<Record<string, false | { path?: string; scope?: S }>>;
 
+/** The `ctx` of a service's actions. */
 export type ContextOf<S> =
-  S extends Service<infer D, infer C> ? BaseContext<D> & C : never;
+  S extends Service<any, infer C, any, any, any> ? C : never;
+/** What the actions of a service need to run. */
+export type RequirementOf<S> =
+  S extends Service<any, any, infer R, any, infer M>
+    ? R | Supplied<M> | Needed<M>
+    : never;
 
-export interface PluginEndpointContext<
-  C extends ActionContext = ActionContext,
-> {
+/** What a plugin's raw HTTP endpoint receives. */
+export interface PluginEndpointContext<C = any> {
   params: Record<string, string>;
   query: Record<string, string | undefined>;
+  /** The JSON body, the text of any other body, or `undefined`. */
   body: unknown;
   headers: Record<string, string>;
   request: Request;
+  /** Set the response's status and headers. */
   set: { status?: number; headers: Record<string, string> };
   ctx: C;
 }
 
+interface PluginRouteOptions<S extends PluginRouteScope> {
+  readonly path: string;
+  readonly method: PluginRouteMethod;
+  readonly scope?: S;
+}
+
 export interface PluginRouteRegistrar<
-  C extends ActionContext = ActionContext,
+  C = any,
   S extends PluginRouteScope = PluginRouteScope,
+  TRequirement = never,
 > {
-  action<
-    I extends TSchema | undefined = undefined,
-    O extends TSchema | undefined = undefined,
-    E extends Record<string, ActionErrorDefinition> = Record<
-      string,
-      ActionErrorDefinition
-    >,
-  >(
-    config: ActionConfigWithAuthorize<I, O, E, C> &
-      PluginActionChecks & {
-        path: string;
-        method: PluginRouteMethod;
-        scope?: S;
-      },
-  ): Action<I, O, E, C>;
-  action<
-    I extends TSchema | undefined = undefined,
-    O extends TSchema | undefined = undefined,
-    E extends Record<string, ActionErrorDefinition> = Record<
-      string,
-      ActionErrorDefinition
-    >,
-  >(
-    config: ActionConfigWithoutAuthorize<I, O, E, C> &
-      PluginActionChecks & {
-        path: string;
-        method: PluginRouteMethod;
-        scope?: S;
-      },
-  ): Action<I, O, E, C>;
-  endpoint(config: {
-    name: string;
-    path: string;
-    method: PluginRouteMethod;
-    scope?: S;
-    handler: (context: PluginEndpointContext<C>) => Returns<NotEffect>;
-    summary?: string;
-    description?: string;
-    tags?: string[];
-  }): void;
+  /**
+   * Register an action at a route. It is callable in-process whatever the
+   * route's state, and is named `<resource>.<name>` on a resource.
+   */
+  readonly action: {
+    <
+      I extends AnySchema | undefined = undefined,
+      O extends AnySchema | undefined = undefined,
+      const TErrors extends ErrorClasses = readonly [],
+      A = never,
+      E = never,
+      R = never,
+      G extends Yielded = never,
+      EG = never,
+      RG = never,
+      GG extends Yielded = never,
+    >(
+      config: ActionConfig<I, O, TErrors, C, A, E, R, G, EG, RG, GG> &
+        PluginActionChecks &
+        PluginRouteOptions<S>,
+    ): Action<
+      I,
+      O,
+      TErrors,
+      A,
+      R | RG | Effect.Services<G | GG> | TRequirement
+    >;
+  };
+  /**
+   * Register a raw HTTP endpoint. Its Effect's result is the response: a
+   * `Response` as it is, a string as text, `undefined` as an empty 200, and
+   * anything else as JSON.
+   */
+  endpoint(
+    config: PluginRouteOptions<S> & {
+      name: string;
+      handler: (context: PluginEndpointContext<C>) => AnyHandled<unknown>;
+      /** Skips the service's middleware, so no actor is resolved: the handler decides who may call, as a webhook's `verify` does. Without it the endpoint runs behind the middleware. */
+      public?: boolean;
+      summary?: string;
+      description?: string;
+      tags?: string[];
+    },
+  ): void;
   /**
    * Reserve a URL segment under the resource, so no resource action takes it,
    * for a route the plugin may add later. Resource-scoped routes claim their
@@ -89,19 +107,25 @@ export interface PluginRouteRegistrar<
   claim(segment: string): void;
 }
 
-export interface ServicePluginContext<
-  S extends Service<any, any> = Service<any, any>,
-> {
+export interface ServicePluginContext<S extends AnyService = AnyService> {
   service: S;
-  routes: PluginRouteRegistrar<ContextOf<S>, "app" | "service">;
+  routes: PluginRouteRegistrar<
+    ContextOf<S>,
+    "app" | "service",
+    RequirementOf<S>
+  >;
 }
 export interface ResourcePluginContext<
-  S extends Service<any, any> = Service<any, any>,
-  R extends Resource<any, any, any> = Resource<any, ContextOf<S>, any>,
+  S extends AnyService = AnyService,
+  R extends AnyResource = AnyResource,
 > {
   service: S;
   resource: R;
-  routes: PluginRouteRegistrar<ContextOf<S>>;
+  routes: PluginRouteRegistrar<
+    ContextOf<S>,
+    PluginRouteScope,
+    RequirementOf<S>
+  >;
 }
 
 /** Plugins may specialize their returned API for the installation host. */
@@ -125,29 +149,31 @@ export type ResourcePluginAPI<P, T, C, R = unknown> = P extends {
       ? A
       : never;
 
-/** Which host a plugin descriptor installs on. Process-global, so descriptors survive a second core copy. */
-export const PLUGIN_KIND: unique symbol = Symbol.for("brickkit.plugin.kind");
+/** Which host a plugin descriptor installs on. Process-global, so descriptors survive a second copy of this package. */
+export const PLUGIN_KIND: unique symbol = Symbol.for(
+  "brickkit.core.plugin.kind",
+);
 /**
  * The setup context's slot where a `definePlugin` setup hands over what to do
  * once its install succeeds; a failed install drops it.
  */
 export const PLUGIN_COMMIT: unique symbol = Symbol.for(
-  "brickkit.plugin.commit",
+  "brickkit.core.plugin.commit",
 );
-export interface ServicePlugin<S extends Service<any, any>, A> {
+export interface ServicePlugin<S extends AnyService, A> {
   readonly [PLUGIN_KIND]: "service" | "plugin";
   readonly name: string;
-  readonly routes?: PluginRoutes<"app" | "service">;
+  readonly routes?: PluginRoutes<"app" | "service"> | undefined;
   readonly setup: (context: ServicePluginContext<S>) => A;
 }
 export interface ResourcePlugin<
-  S extends Service<any, any>,
-  R extends Resource<any, any, any>,
+  S extends AnyService,
+  R extends AnyResource,
   A extends object,
 > {
   readonly [PLUGIN_KIND]: "resource" | "plugin";
   readonly name: string;
-  readonly routes?: PluginRoutes;
+  readonly routes?: PluginRoutes | undefined;
   readonly setup: (context: ResourcePluginContext<S, R>) => A;
 }
 

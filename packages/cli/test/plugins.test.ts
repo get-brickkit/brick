@@ -2,11 +2,11 @@ import { beforeEach, expect, it } from "bun:test";
 import {
   sqliteTable,
   text,
-} from "../../effect/node_modules/drizzle-orm/sqlite-core";
+} from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sql } from "../../effect/node_modules/drizzle-orm";
+import { sql } from "../../core/node_modules/drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   defineService,
@@ -15,7 +15,7 @@ import {
   defineServicePlugin,
   resetGlobalRegistry,
   brick,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import { generateClientContract } from "../src/client-contract";
 
 beforeEach(resetGlobalRegistry);

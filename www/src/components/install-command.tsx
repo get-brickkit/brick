@@ -35,7 +35,7 @@ export function InstallOptions() {
         className="home-install"
         command={
           audience === "you"
-            ? "bun add @brickkit/core @brickkit/cli"
+            ? INSTALL
             : "npx skills add get-brickkit/brick --skill brick"
         }
       />
@@ -52,8 +52,12 @@ export function InstallOptions() {
   );
 }
 
+/** Brick and the peers every app needs. */
+export const INSTALL =
+  "bun add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6";
+
 export function InstallCommand({
-  command = "bun add @brickkit/core @brickkit/cli",
+  command = INSTALL,
   className,
 }: {
   command?: string;

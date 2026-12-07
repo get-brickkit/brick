@@ -1,7 +1,7 @@
 import { beforeEach, expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { brick, defineService, resetGlobalRegistry } from "@brickkit/effect";
+import { brick, defineService, resetGlobalRegistry } from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Schema } from "effect";
 import { generateClientContract } from "../src/client-contract";

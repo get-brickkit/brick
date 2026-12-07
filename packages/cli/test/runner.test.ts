@@ -1,6 +1,6 @@
 import { describe, it, expect, spyOn } from "bun:test";
 import { Effect } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 import { startDevServer } from "../src/runner";
 import { printBanner } from "../src/serve";
 import { mkdtempSync, rmSync } from "fs";

@@ -1,16 +1,18 @@
-import { beforeEach, describe, expect, it, setSystemTime } from "bun:test";
+import { describe, expect, it, setSystemTime } from "bun:test";
+import { Context, Effect } from "effect";
 import {
-  brick,
   DASHBOARD_IDENTITY_HEADER,
+  DashboardIdentity,
+  Unauthorized,
+  brick,
   dashboardUser,
-  defineAction,
   defineService,
   generateOpenApiSpec,
-  resetGlobalRegistry,
+  markDashboardArrival,
+  middleware,
   signDashboardIdentity,
-  useService,
-} from "@brickkit/core";
-import { markDashboardArrival } from "../src/dashboard-identity";
+} from "../src";
+import { track } from "./helpers";
 
 const ada = { id: "u1", name: "Ada" };
 const withHeader = (value?: string) =>
@@ -66,27 +68,26 @@ it("checks the signature's age when the request arrived, not after a slow body",
 });
 
 describe("action({ dashboard: true })", () => {
-  beforeEach(() => resetGlobalRegistry());
-
   function app() {
     const service = defineService("admin");
-    service.action(
-      defineAction({
-        name: "whoami",
-        dashboard: true,
-        execute: ({ ctx }) => ({ user: ctx.dashboard?.user ?? null }),
-      }),
-    );
-    service.action(
-      defineAction({
-        name: "open",
-        execute: ({ ctx }) => ({ user: ctx.dashboard?.user ?? null }),
-      }),
-    );
-    return brick({ services: [service] });
+    service.action({
+      name: "whoami",
+      dashboard: true,
+      execute: ({ ctx }) =>
+        Effect.succeed({ user: ctx.dashboard?.user ?? null }),
+    });
+    service.action({
+      name: "open",
+      execute: ({ ctx }) =>
+        Effect.succeed({ user: ctx.dashboard?.user ?? null }),
+    });
+    return {
+      service,
+      app: track(brick({ services: [service], requestLogging: false })),
+    };
   }
   const call = (
-    server: ReturnType<typeof app>,
+    server: ReturnType<typeof app>["app"],
     action: string,
     header?: string,
   ) =>
@@ -105,7 +106,7 @@ describe("action({ dashboard: true })", () => {
 
   it("answers a call the dashboard signed, with ctx.dashboard.user", async () => {
     const response = await call(
-      app(),
+      app().app,
       "whoami",
       signDashboardIdentity({ user: ada }),
     );
@@ -114,16 +115,20 @@ describe("action({ dashboard: true })", () => {
   });
 
   it("refuses with 401 a call with no, or a forged, dashboard identity", async () => {
-    const server = app();
+    const { app: server } = app();
     const signed = signDashboardIdentity({ user: ada });
     for (const header of [undefined, "forged.header", `${signed}x`]) {
       const response = await call(server, "whoami", header);
       expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({
+        code: "UNAUTHORIZED",
+        message: "Action 'whoami' is only for the dashboard",
+      });
     }
   });
 
   it("leaves other actions open, with ctx.dashboard only when signed", async () => {
-    const server = app();
+    const { app: server } = app();
     expect(await (await call(server, "open")).json()).toEqual({ user: null });
     expect(await (await call(server, "open", "forged.header")).json()).toEqual({
       user: null,
@@ -135,9 +140,49 @@ describe("action({ dashboard: true })", () => {
     ).toEqual({ user: ada });
   });
 
+  it("reads DashboardIdentity in a public dashboard action, though the service's middleware refuses everyone", async () => {
+    class Actor extends Context.Service<Actor, { id: string }>()(
+      "test/Actor",
+    ) {}
+    const service = defineService("gated", {
+      middleware: [
+        middleware({
+          provides: Actor,
+          resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+        }),
+      ],
+    });
+    service.action({
+      name: "whoami",
+      dashboard: true,
+      public: true,
+      execute: function* () {
+        return { user: (yield* DashboardIdentity)?.user ?? null };
+      },
+    });
+    const server = track(brick({ services: [service], requestLogging: false }));
+    const call = (header?: string) =>
+      server.handle(
+        new Request("http://localhost/api/gated/whoami", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(header === undefined
+              ? {}
+              : { [DASHBOARD_IDENTITY_HEADER]: header }),
+          },
+          body: "{}",
+        }),
+      );
+    const signed = await call(signDashboardIdentity({ user: ada }));
+    expect(signed.status).toBe(200);
+    expect(await signed.json()).toEqual({ user: ada });
+    expect((await call()).status).toBe(401);
+  });
+
   it("documents the 401 in OpenAPI", () => {
-    app();
-    const spec = generateOpenApiSpec();
+    const { service } = app();
+    const spec = generateOpenApiSpec({ services: [service] });
     const responses = spec.paths["/api/admin/whoami"].post.responses;
     expect(responses["401"]).toBeDefined();
     expect(spec.paths["/api/admin/open"].post.responses["401"]).toBeUndefined();
@@ -145,22 +190,20 @@ describe("action({ dashboard: true })", () => {
 
   it("passes the dashboard identity on through a call to another service", async () => {
     const admin = defineService("admin");
-    admin.action(
-      defineAction({
-        name: "whoami",
-        dashboard: true,
-        execute: ({ ctx }) => ({ user: ctx.dashboard?.user ?? null }),
-      }),
-    );
+    const whoami = admin.action({
+      name: "whoami",
+      dashboard: true,
+      execute: ({ ctx }) =>
+        Effect.succeed({ user: ctx.dashboard?.user ?? null }),
+    });
     const front = defineService("front");
-    front.action(
-      defineAction({
-        name: "relay",
-        execute: ({ ctx }) =>
-          useService(admin, { from: "front" }).whoami(undefined, ctx),
-      }),
+    front.action({
+      name: "relay",
+      execute: ({ ctx }) => whoami.run(undefined, ctx),
+    });
+    const server = track(
+      brick({ services: [admin, front], requestLogging: false }),
     );
-    const server = brick({ services: [admin, front] });
     const relay = (header?: string) =>
       server.handle(
         new Request("http://localhost/api/front/relay", {
@@ -180,17 +223,18 @@ describe("action({ dashboard: true })", () => {
 
   it("refuses an in-process call without a dashboard context", async () => {
     const service = defineService("inproc");
-    const whoami = defineAction({
+    const whoami = service.action({
       name: "whoami",
       dashboard: true,
-      execute: ({ ctx }) => ctx.dashboard?.user?.id,
+      execute: ({ ctx }) => Effect.succeed(ctx.dashboard?.user?.id),
     });
-    service.action(whoami);
-    await expect(whoami.run(undefined, {})).rejects.toMatchObject({
-      status: 401,
+    await expect(Effect.runPromise(whoami.run())).rejects.toMatchObject({
+      _tag: "Unauthorized",
     });
-    expect(await whoami.run(undefined, { dashboard: { user: ada } })).toBe(
-      "u1",
-    );
+    expect(
+      await Effect.runPromise(
+        whoami.run(undefined, { dashboard: { user: ada } }),
+      ),
+    ).toBe("u1");
   });
 });

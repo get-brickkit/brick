@@ -43,7 +43,7 @@ export interface DashboardAuth {
  * dashboard, set by command line options, and ignores this.
  *
  * Setting it turns on `telemetry`, since the dashboard shows what is traced.
- * While it is on, `ctx.logger` and `console` lines written during a request
+ * While it is on, `Effect.log` and `console` lines written during a request
  * go to the dashboard instead of the console.
  */
 export interface DashboardOptions {
@@ -64,7 +64,7 @@ export interface DashboardOptions {
   historyDays?: number;
   /**
    * Show the Schedules and Workflows views, which `brick dev` always has: each
-   * schedule's next run and last runs, and, for an `@brickkit/effect` app, its
+   * schedule's next run and last runs, and, for an `@brickkit/core` app, its
    * workflow runs with each run's activities. A signed-in user (one
    * `auth.authorize` returned as `{ user }`) can also run a schedule now;
    * anyone else the dashboard lets in (by token, or by `authorize` returning
@@ -90,10 +90,8 @@ export interface DashboardOptions {
    * and span attributes such as SQL text. Turn it on only for a dashboard
    * whose data you are willing to send there.
    *
-   * It also serves the app's own tools marked `dashboard: true` (see
-   * `service.tool`), next to the dashboard's. A tool that is not marked
-   * `readOnlyHint: true` can change data, and is offered only to a signed-in
-   * user (one `auth.authorize` returned as `{ user }`).
+   * A tool marked `dashboard: true` is offered there too, through
+   * `DASHBOARD_MCP_ROUTE`.
    */
   mcp?: boolean;
   /**
@@ -126,13 +124,10 @@ export interface DashboardPeer {
   token: string;
 }
 
-/**
- * Where the app answers MCP for the dashboard's `/mcp`: its tools marked
- * `dashboard: true`. Only a request signed by the dashboard gets in.
- */
+/** Where the app answers MCP for the dashboard's `/mcp`, to a request the dashboard signed. */
 export const DASHBOARD_MCP_ROUTE = "/_brick/dashboard/mcp";
 
-/** The dashboard's own MCP tools. A `dashboard: true` tool may not take one of these names. */
+/** The dashboard's own MCP tools. */
 export const DASHBOARD_MCP_TOOLS = [
   "summary",
   "list_requests",
@@ -224,6 +219,16 @@ export function normalizeDashboard(
     ...(peerSyncMinutes !== undefined ? { peerSyncMinutes } : {}),
   };
   if (auth !== undefined) {
+    if (typeof auth !== "object" || auth === null)
+      throw new Error("Brick: dashboard auth must be an object.");
+    if (
+      auth.token !== undefined &&
+      typeof auth.token !== "string" &&
+      !Array.isArray(auth.token)
+    )
+      throw new Error(
+        "Brick: dashboard token must be a string or an array of strings.",
+      );
     const tokens =
       auth.token === undefined
         ? undefined

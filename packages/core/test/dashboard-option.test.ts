@@ -1,10 +1,9 @@
-import { beforeEach, describe, expect, it } from "bun:test";
-import { defineService, resetGlobalRegistry, brick } from "@brickkit/core";
+import { describe, expect, it } from "bun:test";
+import { brick, defineService } from "../src";
 
 const token = "0123456789abcdef-secret";
 
 describe("brick({ dashboard })", () => {
-  beforeEach(() => resetGlobalRegistry());
   const services = () => [defineService("pages", {})];
 
   it("records the dashboard on the app definition, and turns telemetry on with it", () => {
@@ -80,6 +79,10 @@ describe("brick({ dashboard })", () => {
     expect(build({ auth: { token: [token, "short"] } })).toThrow(
       /at least 16 characters/,
     );
+    expect(build({ auth: null })).toThrow(/auth must be an object/);
+    expect(build({ auth: { token: 42 } })).toThrow(
+      /token must be a string or an array/,
+    );
     expect(build({ auth: {} })).toThrow(/needs a token or an authorize/);
     expect(build({ auth: { token: [] } })).toThrow(
       /needs a token or an authorize/,
@@ -88,7 +91,6 @@ describe("brick({ dashboard })", () => {
       /authorize must be a function/,
     );
   });
-
   it("keeps peers and their tokens, hidden like auth, and checks each", () => {
     const peer = { name: "india", url: "https://brick-in.example.com/", token };
     const { definition } = brick({

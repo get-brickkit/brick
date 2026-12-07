@@ -1,90 +1,105 @@
-import type { TSchema } from "@sinclair/typebox";
-import { defineAction } from "./action";
-import { fileFields } from "./typebox";
-import type {
-  Tool,
-  ToolConfigWithAuthorize,
-  ToolConfigWithoutAuthorize,
-  ActionErrorDefinition,
-  ActionContext,
-} from "./types";
+import type { ErrorClasses } from "./errors";
+import type { Effect } from "effect";
+import type { Yielded } from "./handler";
+import {
+  type Action,
+  type ActionConfig,
+  type ActionContext,
+  type AnySchema,
+} from "./action";
+import { fileFields } from "./file-schema";
+import { isObjectSchema } from "./routes";
+import { standaloneAction } from "./standalone";
+
+/** What a tool tells MCP clients about itself. */
+export interface ToolAnnotations {
+  readonly title?: string;
+  readonly readOnlyHint?: boolean;
+  readonly destructiveHint?: boolean;
+  readonly idempotentHint?: boolean;
+  readonly openWorldHint?: boolean;
+}
+
+/** What a tool adds to an action's declaration. */
+export interface ToolOptions {
+  readonly title?: string;
+  /** The MCP hints about what the tool does. */
+  readonly annotations?: ToolAnnotations;
+  /** Also serve it over HTTP and in OpenAPI, as an action (default false). */
+  readonly http?: boolean;
+}
+
+/** The `ctx` of a tool defined outside a service, until a service takes it. */
+export type ToolContext = ActionContext;
+
+/** A tool: an action that AI agents can call through MCP. */
+export type Tool<
+  TInput extends AnySchema | undefined = any,
+  TOutput extends AnySchema | undefined = any,
+  TErrors extends ErrorClasses = any,
+  A = any,
+  R = any,
+> = Action<TInput, TOutput, TErrors, A, R> & {
+  readonly kind: "tool";
+  readonly config: ToolOptions;
+};
+
+/** Any tool, whatever its schemas. */
+export type AnyTool = Tool<any, any, any, any, any>;
 
 /**
  * Define a tool: an action that AI agents can call through MCP. It takes the
- * same configuration as `defineAction` (validation, `authorize`, errors), plus
- * `title`, `annotations` (the MCP hints about what the tool does), and `http`
- * to also serve it over HTTP and in OpenAPI (off by default).
+ * same configuration as `service.action` (schemas, `guard`, `errors`), plus
+ * `title`, `annotations` and `http`. It is not an HTTP route unless `http` is
+ * set. Register it with `service.tool(tool)`.
  *
- * @param config - An action configuration and tool options. `input` must be an
- * object schema, since MCP passes arguments by name.
- * @returns The tool, which is also an action. Register it with `service.tool(tool)`.
- * @throws When `input` is not an object schema.
+ * @throws When `input` is not an object schema, since MCP passes arguments by name.
  * @example
- * import { defineTool, t } from "@brickkit/core";
- *
- * export const echoTool = defineTool({
+ * export const echo = defineTool({
  *   name: "echo",
- *   title: "Echo a message",
  *   description: "Returns the message it is given.",
- *   input: t.Object({ message: t.String() }),
- *   output: t.String(),
- *   execute: ({ input }) => `Echo: ${input.message}`,
+ *   input: Schema.Struct({ message: Schema.String }),
+ *   output: Schema.String,
+ *   execute: ({ input }) => Effect.succeed(`Echo: ${input.message}`),
  * });
  */
 export function defineTool<
-  TInputSchema extends TSchema | undefined = undefined,
-  TOutputSchema extends TSchema | undefined = undefined,
-  TErrors extends Record<string, ActionErrorDefinition> = Record<
-    string,
-    ActionErrorDefinition
-  >,
-  TContext extends ActionContext = ActionContext,
+  TInput extends AnySchema | undefined = undefined,
+  TOutput extends AnySchema | undefined = undefined,
+  const TErrors extends ErrorClasses = readonly [],
+  TCtx = ToolContext,
+  A = never,
+  E = never,
+  R = never,
+  G extends Yielded = never,
+  EG = never,
+  RG = never,
+  GG extends Yielded = never,
 >(
-  config: ToolConfigWithAuthorize<
-    TInputSchema,
-    TOutputSchema,
-    TErrors,
-    TContext
-  >,
-): Tool<TInputSchema, TOutputSchema, TErrors, TContext>;
-
-export function defineTool<
-  TInputSchema extends TSchema | undefined = undefined,
-  TOutputSchema extends TSchema | undefined = undefined,
-  TErrors extends Record<string, ActionErrorDefinition> = Record<
-    string,
-    ActionErrorDefinition
-  >,
-  TContext extends ActionContext = ActionContext,
->(
-  config: ToolConfigWithoutAuthorize<
-    TInputSchema,
-    TOutputSchema,
-    TErrors,
-    TContext
-  >,
-): Tool<TInputSchema, TOutputSchema, TErrors, TContext>;
-
-export function defineTool(config: any): any {
-  if (config.input && config.input.type !== "object") {
+  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G, EG, RG, GG> &
+    ToolOptions,
+): Tool<TInput, TOutput, TErrors, A, R | RG | Effect.Services<G | GG>>;
+export function defineTool(config: any): AnyTool {
+  if (config.input && !isObjectSchema(config.input))
     throw new Error(`Tool '${config.name}' input must be an object schema`);
-  }
-  if (fileFields(config.input).length) {
+  if (config.input && fileFields(config.input).length)
     throw new Error(
       `Tool '${config.name}' input has file fields; MCP carries JSON only, so take uploads in an action`,
     );
-  }
-  const tool = defineAction(config);
+  const tool = standaloneAction(config);
   Object.defineProperty(tool, "kind", { value: "tool" });
-  return tool;
+  return tool as AnyTool;
 }
 
 /**
- * Whether a value was made with `defineTool`, as opposed to `defineAction`.
+ * Whether a value was made with `defineTool`, as opposed to `service.action`.
  *
- * @param value - Anything.
  * @returns `true` for a tool, narrowing its type.
  */
-export function isTool(value: unknown): value is Tool<any, any, any, any> {
-  return typeof value === "function" && (value as Tool).kind === "tool";
+export function isTool(value: unknown): value is AnyTool {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { kind?: unknown }).kind === "tool"
+  );
 }

@@ -1,8 +1,8 @@
 /*
- * What the Workflows view works with: the runs of an `@brickkit/effect` app's
+ * What the Workflows view works with: the runs of an `@brickkit/core` app's
  * workflow engine as Schemas, decoded where they arrive (`DashboardApi`), and
  * the pure text the view shows. Fetching is `queries/Workflows.ts`. The shapes
- * are the engine reader's (`workflowRuns` in `@brickkit/effect`), times in
+ * are the engine reader's (`workflowRuns` in `@brickkit/core`), times in
  * epoch milliseconds.
  */
 import { Query } from "@effect/ui";

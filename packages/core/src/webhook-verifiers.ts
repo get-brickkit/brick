@@ -1,15 +1,20 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { Effect, Redacted } from "effect";
 import type { SecretRef } from "./secrets";
 import type { WebhookRequest, WebhookVerifier } from "./webhook";
 
-type SecretInput = string | SecretRef<string>;
-/** One secret, or several so a secret can be rotated: any one that verifies accepts. */
+type SecretInput = string | Redacted.Redacted<string> | SecretRef<string>;
+/** One secret, or several so a secret can be rotated: any one that verifies accepts. A `Redacted` keeps it out of logs; a `SecretRef` (from `defineSecret`) is read at each delivery. */
 export type WebhookSecret = SecretInput | readonly SecretInput[];
 
 function valuesOf(secret: WebhookSecret): string[] {
   const list = Array.isArray(secret) ? secret : [secret];
   const values = list.map((item: SecretInput) =>
-    typeof item === "string" ? item : item.require(),
+    typeof item === "string"
+      ? item
+      : Redacted.isRedacted(item)
+        ? Redacted.value(item)
+        : item.require(),
   );
   if (!values.length || values.some((value) => !value.trim()))
     throw new Error("A webhook secret is empty");
@@ -52,7 +57,7 @@ export interface HmacSignatureOptions {
  * `eventId`: it stops a replayed capture only when it comes from the signed body.
  *
  * @example
- * verify: hmacSignature({ secret: githubSecret, header: "x-hub-signature-256", prefix: "sha256=" })
+ * verify: hmacSignature({ secret: hookSecret, header: "x-hub-signature-256", prefix: "sha256=" })
  */
 export function hmacSignature(options: HmacSignatureOptions): WebhookVerifier {
   const {
@@ -61,19 +66,20 @@ export function hmacSignature(options: HmacSignatureOptions): WebhookVerifier {
     algorithm = "sha256",
     encoding = "hex",
   } = options;
-  const verify: WebhookVerifier = ({ rawBody, headers, method }) => {
-    if (!hasBody(method)) return false;
-    const value = headers.get(header);
-    if (value === null || !value.startsWith(prefix)) return false;
-    const given = value.slice(prefix.length);
-    const expected = valuesOf(options.secret).map((secret) =>
-      createHmac(algorithm, secret).update(rawBody).digest(encoding),
-    );
-    return matchesAnyWithoutShortCircuit(
-      encoding === "hex" ? given.toLowerCase() : given,
-      expected,
-    );
-  };
+  const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
+    Effect.sync(() => {
+      if (!hasBody(method)) return false;
+      const value = headers.get(header);
+      if (value === null || !value.startsWith(prefix)) return false;
+      const given = value.slice(prefix.length);
+      const expected = valuesOf(options.secret).map((secret) =>
+        createHmac(algorithm, secret).update(rawBody).digest(encoding),
+      );
+      return matchesAnyWithoutShortCircuit(
+        encoding === "hex" ? given.toLowerCase() : given,
+        expected,
+      );
+    });
   return Object.assign(verify, { signsBody: true as const });
 }
 
@@ -108,30 +114,34 @@ export function standardWebhooks(
   options: StandardWebhooksOptions,
 ): WebhookVerifier {
   const toleranceMs = options.toleranceMs ?? 5 * 60_000;
-  const verify: WebhookVerifier = ({ rawBody, headers, method }) => {
-    if (!hasBody(method)) return false;
-    const header = (name: string) =>
-      headers.get(`webhook-${name}`) ?? headers.get(`svix-${name}`);
-    const id = header("id");
-    const timestamp = header("timestamp");
-    const signatures = header("signature");
-    if (!id || !timestamp || !signatures || !/^\d{1,15}$/.test(timestamp))
-      return false;
-    if (Math.abs(Date.now() - Number(timestamp) * 1000) > toleranceMs)
-      return false;
-    const signed = Buffer.concat([Buffer.from(`${id}.${timestamp}.`), rawBody]);
-    const expected = valuesOf(options.secret).map((secret) =>
-      createHmac("sha256", keyOf(secret)).update(signed).digest("base64"),
-    );
-    let ok = false;
-    for (const entry of signatures.split(" ")) {
-      // Only `v1` is symmetric; other versions (`v1a`) are not ours to check.
-      const [version, signature] = entry.split(",");
-      if (version === "v1" && signature)
-        ok = matchesAnyWithoutShortCircuit(signature, expected) || ok;
-    }
-    return ok ? { eventId: id } : false;
-  };
+  const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
+    Effect.sync(() => {
+      if (!hasBody(method)) return false;
+      const header = (name: string) =>
+        headers.get(`webhook-${name}`) ?? headers.get(`svix-${name}`);
+      const id = header("id");
+      const timestamp = header("timestamp");
+      const signatures = header("signature");
+      if (!id || !timestamp || !signatures || !/^\d{1,15}$/.test(timestamp))
+        return false;
+      if (Math.abs(Date.now() - Number(timestamp) * 1000) > toleranceMs)
+        return false;
+      const signed = Buffer.concat([
+        Buffer.from(`${id}.${timestamp}.`),
+        rawBody,
+      ]);
+      const expected = valuesOf(options.secret).map((secret) =>
+        createHmac("sha256", keyOf(secret)).update(signed).digest("base64"),
+      );
+      let ok = false;
+      for (const entry of signatures.split(" ")) {
+        // Only `v1` is symmetric; other versions (`v1a`) are not ours to check.
+        const [version, signature] = entry.split(",");
+        if (version === "v1" && signature)
+          ok = matchesAnyWithoutShortCircuit(signature, expected) || ok;
+      }
+      return ok ? { eventId: id } : false;
+    });
   return Object.assign(verify, {
     suppliesEventId: true as const,
     signsBody: true as const,
@@ -146,7 +156,7 @@ export interface TwilioSignatureOptions {
    * path and query). The server cannot know it behind a proxy, so the app says.
    * Twilio drops the port from the URL it signs for HTTPS voice callbacks.
    */
-  url: string | ((request: WebhookRequest) => string | Promise<string>);
+  url: string | ((request: WebhookRequest) => Effect.Effect<string>);
 }
 
 /**
@@ -154,8 +164,9 @@ export interface TwilioSignatureOptions {
  * auth token, of the URL followed by the form parameters sorted by name, each
  * as name and value. For a JSON body, Twilio signs the URL alone and puts the
  * body's SHA-256 (hex) in its `bodySHA256` query parameter, which is checked
- * against the body. For a GET, it signs the URL alone,
- * and a request whose query is not the signed URL's is refused. It supplies no event id: give the webhook an `eventId`.
+ * against the body. For a GET, it signs the URL alone, and a request whose
+ * query is not the signed URL's is refused. It supplies no event id: give the
+ * webhook an `eventId`.
  *
  * @example
  * verify: twilioSignature({ authToken, url: "https://api.example.com/api/telephony/voice-status" })
@@ -163,35 +174,46 @@ export interface TwilioSignatureOptions {
 export function twilioSignature(
   options: TwilioSignatureOptions,
 ): WebhookVerifier {
-  return async (request) => {
-    const given = request.headers.get("x-twilio-signature");
-    if (!given) return false;
-    const url =
-      typeof options.url === "string"
-        ? options.url
-        : await options.url(request);
-    if (
-      request.method !== "POST" &&
-      new URL(url).search !== new URL(request.url).search
-    )
-      return false;
-    let signed = url;
-    if (request.headers.get("content-type")?.includes("json")) {
-      const claimed = new URL(url).searchParams.get("bodySHA256");
-      const actual = createHash("sha256").update(request.rawBody).digest("hex");
-      if (!claimed || !same(claimed.toLowerCase(), actual)) return false;
-    } else if (request.method === "POST") {
-      const form = new URLSearchParams(Buffer.from(request.rawBody).toString());
-      for (const name of [...new Set(form.keys())].sort())
-        // As Twilio's own libraries do: a repeated name adds each distinct value, sorted.
-        for (const value of [...new Set(form.getAll(name))].sort())
-          signed += name + value;
-    }
-    return matchesAnyWithoutShortCircuit(
-      given,
-      valuesOf(options.authToken).map((token) =>
-        createHmac("sha1", token).update(signed).digest("base64"),
-      ),
-    );
-  };
+  return (request) =>
+    Effect.gen(function* () {
+      const given = request.headers.get("x-twilio-signature");
+      if (!given) return false;
+      const url =
+        typeof options.url === "string"
+          ? options.url
+          : yield* options.url(request);
+      return yield* Effect.sync(() => {
+        if (
+          request.method !== "POST" &&
+          new URL(url).search !== new URL(request.url).search
+        )
+          return false;
+        let signed = url;
+        const claimed = new URL(url).searchParams.get("bodySHA256");
+        // A signed bodySHA256 binds the body whatever content-type the delivery claims.
+        if (
+          request.headers.get("content-type")?.includes("json") ||
+          (request.method === "POST" && claimed !== null)
+        ) {
+          const actual = createHash("sha256")
+            .update(request.rawBody)
+            .digest("hex");
+          if (!claimed || !same(claimed.toLowerCase(), actual)) return false;
+        } else if (request.method === "POST") {
+          const form = new URLSearchParams(
+            Buffer.from(request.rawBody).toString(),
+          );
+          for (const name of [...new Set(form.keys())].sort())
+            // As Twilio's own libraries do: a repeated name adds each distinct value, sorted.
+            for (const value of [...new Set(form.getAll(name))].sort())
+              signed += name + value;
+        }
+        return matchesAnyWithoutShortCircuit(
+          given,
+          valuesOf(options.authToken).map((token) =>
+            createHmac("sha1", token).update(signed).digest("base64"),
+          ),
+        );
+      });
+    });
 }

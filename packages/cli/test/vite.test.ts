@@ -8,7 +8,7 @@ import { tempProject, waitFor } from "./helpers";
 it("loads any default-exported BrickApp and reloads edits to its action dependencies", async () => {
   const root = await tempProject("vite-test");
   const actions = (value: string) => `import { Effect, Schema } from "effect";
-import { defineService } from "@brickkit/effect";
+import { defineService } from "@brickkit/core";
 const service = defineService("reload");
 service.action({ name: "value", output: Schema.String, input: Schema.Struct({ id: Schema.String${value == "after" ? ", locale: Schema.String" : ""} }), execute: () => Effect.succeed(${JSON.stringify(value)}) });
 export default service;
@@ -16,7 +16,7 @@ export default service;
   await Bun.write(join(root, "actions.ts"), actions("before"));
   await Bun.write(
     join(root, "any-name.ts"),
-    `import { brick } from "@brickkit/effect";
+    `import { brick } from "@brickkit/core";
 import service from "./actions";
 export default brick({ services: [service], requestLogging: false });
 `,
@@ -64,12 +64,12 @@ export default brick({ services: [service], requestLogging: false });
   }
 }, 10000);
 
-it("loads an @brickkit/effect app, writes its contract, and serves it through the virtual module", async () => {
+it("loads an @brickkit/core app, writes its contract, and serves it through the virtual module", async () => {
   const root = await tempProject("vite-effect");
   await Bun.write(
     join(root, "app.ts"),
     `import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 const service = defineService("pages");
 service.action({
   name: "title",
@@ -128,7 +128,7 @@ it("rejects a non-BrickApp default export and prevents browser imports of the ba
     ).rejects.toThrow("default-export a BrickApp");
     await Bun.write(
       join(root, "good.ts"),
-      `import { brick } from "@brickkit/effect";
+      `import { brick } from "@brickkit/core";
 export default brick({ services: [], requestLogging: false });`,
     );
     await expect(
@@ -204,7 +204,7 @@ it("preserves unchanged contracts and recovers from invalid edits with updated s
     extra = "",
   ) => `
 import { Effect, Schema } from "effect";
-import { defineService } from "@brickkit/effect";
+import { defineService } from "@brickkit/core";
 const service = defineService("watched");
 service.action({ name: "value", input: Schema.Struct({ id: Schema.String }), output: Schema.String, method: ${JSON.stringify(method)}, path: ${JSON.stringify(path)}, execute: () => Effect.succeed(${JSON.stringify(implementation)}) });
 ${extra}
@@ -213,7 +213,7 @@ export default service;
   await Bun.write(file, source("before"));
   await Bun.write(
     join(root, "app.ts"),
-    `import { brick } from "@brickkit/effect"; import service from "./actions"; export default brick({ services: [service] });`,
+    `import { brick } from "@brickkit/core"; import service from "./actions"; export default brick({ services: [service] });`,
   );
   let hotUpdates = 0;
   const errors: unknown[] = [];
@@ -293,14 +293,14 @@ it("removes actions registered on an imported service singleton after edits", as
   const contractFile = join(root, "_brick/contract.ts");
   await Bun.write(
     join(root, "service.ts"),
-    'import { defineService } from "@brickkit/effect"; export const service = defineService("singleton");',
+    'import { defineService } from "@brickkit/core"; export const service = defineService("singleton");',
   );
   const source = (name: string) =>
     `import { Effect } from "effect"; import { service } from "./service"; service.action({ name: ${JSON.stringify(name)}, execute: () => Effect.succeed("ok") });`;
   await Bun.write(registration, source("removed"));
   await Bun.write(
     join(root, "app.ts"),
-    'import { brick } from "@brickkit/effect"; import { service } from "./service"; import "./actions"; export default brick({ services: [service] });',
+    'import { brick } from "@brickkit/core"; import { service } from "./service"; import "./actions"; export default brick({ services: [service] });',
   );
   const server = await createServer({
     configFile: false,

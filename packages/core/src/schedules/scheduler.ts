@@ -1,19 +1,39 @@
-import { Effect, Fiber, Schedule as Every, Semaphore } from "effect";
-import { and, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
-import { isSqliteDatabase } from "../events/transaction";
-import { unref } from "../effect";
+import {
+  and,
+  eq,
+  getTableColumns,
+  inArray,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
+import {
+  Cause,
+  Effect,
+  Fiber,
+  Result,
+  Schedule as Every,
+  Semaphore,
+  type Scope,
+} from "effect";
+import { nowDate } from "../clock";
+import { query } from "../events/query";
+import { pollUnref, unref } from "../events/unref";
 import { nextDue, type Schedule, type ScheduleRun } from "./schedule";
-import type { ScheduleRow, ScheduleRunRecord, ScheduleTable } from "./table";
+import {
+  scheduleEngine,
+  type ScheduleRow,
+  type ScheduleRunRecord,
+  type ScheduleTable,
+} from "./table";
 
 /** A due time this late, on its first try, counts as missed for `catchUp: "skip"`. */
 const MISSED_AFTER_MS = 60_000;
 /** Runs kept per schedule. */
 const KEEP_RUNS = 20;
 const ABANDONED = "The process running it stopped before it finished";
-
-/** A promise, as an Effect that fails with whatever it rejected with. */
-const attempt = <A>(run: () => PromiseLike<A>) =>
-  Effect.tryPromise({ try: run, catch: (error) => error });
 
 /** A schedule as `schedules.list()` reports it. */
 export interface ScheduleState {
@@ -43,6 +63,34 @@ export interface SchedulerOptions {
   claimTimeoutMs: number;
 }
 
+/** What `app.events.schedules` offers: see and trigger the app's schedules. */
+export interface Scheduler {
+  readonly start: Effect.Effect<void>;
+  /** Stop the timer and wait for the runs in progress. */
+  readonly stop: Effect.Effect<void>;
+  /** Every schedule, with when it is next due and its last runs. */
+  readonly list: Effect.Effect<ScheduleState[]>;
+  /**
+   * Make a schedule due now, as a manual run. Whichever process runs the
+   * schedules picks it up; this one at once if it does. Works with
+   * `enabled: false` too.
+   *
+   * @returns `false` when the schedule is running now, so nothing was started.
+   * @throws (as a defect) When no schedule has that name.
+   */
+  readonly trigger: (name: string) => Effect.Effect<boolean>;
+  /**
+   * Run what is due now and wait for it. Retries that are not due yet are not
+   * waited for. For tests and for workers driven by hand.
+   *
+   * @returns How many runs it started.
+   */
+  readonly drain: Effect.Effect<number>;
+}
+
+const logError = (error: unknown) =>
+  Effect.sync(() => console.error("[Brick schedules]", error));
+
 /**
  * Runs an app's schedules from one schedule table, shared by every process
  * that runs the app.
@@ -54,111 +102,78 @@ export interface SchedulerOptions {
  * another process takes the due time over. On Postgres claims are timed by
  * the database's clock, so hosts whose clocks disagree still agree on them. Only success (or giving up after
  * `maxAttempts`) moves the row to the next due time.
+ *
+ * The timer and the runs are fibers of `scope`, so closing it stops them.
  */
-export class Scheduler {
-  private readonly byName: Map<string, Schedule>;
-  private readonly inFlight = new Map<string, Promise<void>>();
-  private worker?: Fiber.Fiber<unknown>;
-  private readonly gate = Semaphore.makeUnsafe(1);
-  // Not interruptible: a claim made must reach `inFlight`, or its run is lost until the claim times out.
-  private readonly tickOnce = this.gate.withPermit(
-    Effect.uninterruptible(Effect.suspend(() => this.claimAndRun())),
-  );
-  private synced?: Promise<void>;
-  private readonly postgres: boolean;
+export function makeScheduler(config: {
+  db: any;
+  table: ScheduleTable;
+  schedules: readonly Schedule[];
+  runner: (
+    schedule: Schedule,
+    run: ScheduleRun,
+  ) => Effect.Effect<void, unknown>;
+  options: SchedulerOptions;
+  scope: Scope.Scope;
+}): Scheduler {
+  const { db, runner, options, scope } = config;
+  const table = config.table as any;
+  const postgres = scheduleEngine(config.table) === "postgres";
+  const byName = new Map(config.schedules.map((s) => [s.name, s]));
+  const inFlight = new Map<string, Fiber.Fiber<void>>();
+  const gate = Semaphore.makeUnsafe(1);
+  const syncGate = Semaphore.makeUnsafe(1);
+  let worker: Fiber.Fiber<unknown> | undefined;
+  let synced = false;
 
-  constructor(
-    private readonly db: any,
-    private readonly table: ScheduleTable,
-    schedules: readonly Schedule[],
-    private readonly runner: (
-      schedule: Schedule,
-      run: ScheduleRun,
-    ) => Promise<void>,
-    private readonly options: SchedulerOptions,
-  ) {
-    this.byName = new Map(schedules.map((s) => [s.name, s]));
-    this.postgres = !isSqliteDatabase(db);
-  }
+  /** Not held by a live claim. */
+  const free = (now: Date) =>
+    or(isNull(table.runId), lt(table.leaseUntil, clock(now)));
+  /** Still held by the claim `runId`, or by none when it is null. */
+  const unchanged = (runId: string | null) =>
+    runId ? eq(table.runId, runId) : isNull(table.runId);
+  /** Now, for claims: the database's clock on Postgres, this host's on SQLite (one host). */
+  const clock = (now: Date) => (postgres ? sql`now()` : now);
+  /** When a claim made or renewed now runs out. */
+  const leaseFrom = (now: Date) =>
+    postgres
+      ? sql`now() + make_interval(secs => ${options.claimTimeoutMs / 1000})`
+      : new Date(now.getTime() + options.claimTimeoutMs);
 
-  start(): void {
-    if (this.worker || !this.options.timer) return;
-    this.worker = Effect.runFork(
-      this.tickOnce.pipe(
-        Effect.repeat(Every.spaced(this.options.intervalMs)),
-        unref,
-      ),
+  const jittered = (schedule: Schedule, slot: Date): Date =>
+    schedule.jitterMs
+      ? new Date(slot.getTime() + Math.floor(Math.random() * schedule.jitterMs))
+      : slot;
+
+  /** A row due at the schedule's first time from now: an interval at once, a cron schedule at its next time. */
+  const fresh = (schedule: Schedule, now: Date) => {
+    const slot = schedule.cron ? nextDue(schedule, now) : now;
+    return (
+      slot && {
+        spec: schedule.spec,
+        slot,
+        nextAt: jittered(schedule, slot),
+        attempts: 0,
+        trigger: "schedule" as const,
+      }
     );
-  }
+  };
 
-  /** Stop the timer and wait for the runs in progress. */
-  async stop(): Promise<void> {
-    if (this.worker) await Effect.runPromise(Fiber.interrupt(this.worker));
-    this.worker = undefined;
-    await Effect.runPromise(this.gate.withPermit(Effect.void));
-    await Promise.allSettled(this.inFlight.values());
-  }
-
-  /**
-   * Run what is due now and wait for it. Retries that are not due yet are not
-   * waited for. For tests and for workers driven by hand.
-   *
-   * @returns How many runs it started.
-   */
-  async drain(): Promise<number> {
-    let total = 0;
-    for (;;) {
-      const started = await this.tick();
-      await Promise.allSettled(this.inFlight.values());
-      if (started === 0) return total;
-      total += started;
-    }
-  }
-
-  /** Every schedule with its state. */
-  async list(now = new Date()): Promise<ScheduleState[]> {
-    const t = this.table as any;
-    const rows: ScheduleRow[] = await this.db.select().from(t);
-    const byName = new Map(rows.map((row) => [row.name, row]));
-    return [...this.byName.values()].map((schedule) => {
-      const row = byName.get(schedule.name);
-      return {
-        name: schedule.name,
-        kind: schedule.workflow ? "workflow" : "handler",
-        ...(schedule.cron
-          ? { cron: schedule.cron.source, timeZone: schedule.timeZone }
-          : { every: schedule.every }),
-        enabled: schedule.enabled,
-        nextRunAt: row ? row.nextAt.toISOString() : null,
-        running: Boolean(row?.runId && row.leaseUntil && row.leaseUntil > now),
-        attempts: row?.runId ? row.attempts : (row?.attempts ?? 0),
-        lastSuccessAt: row?.lastSuccessAt?.toISOString() ?? null,
-        runs: row?.runs ?? [],
-      };
-    });
-  }
-
-  /**
-   * Make a schedule due now, as a manual run. Whichever process runs the
-   * schedules picks it up; this one at once if it does.
-   *
-   * @returns `false` when the schedule is running now.
-   * @throws When no schedule has that name.
-   */
-  async trigger(name: string): Promise<boolean> {
-    if (!this.byName.has(name)) throw new Error(`No schedule named '${name}'`);
-    await this.sync();
-    const now = new Date();
-    const set = await this.reset(name, now, {
-      slot: now,
-      nextAt: now,
-      attempts: 0,
-      trigger: "manual",
-    });
-    if (!set) return false;
-    if (this.worker) setTimeout(() => void this.tick(), 0).unref?.();
-    return true;
-  }
+  const record = (
+    row: ScheduleRow,
+    startedAt: Date,
+    finishedAt: Date,
+    outcome: ScheduleRunRecord["outcome"],
+    error?: string,
+  ): ScheduleRunRecord => ({
+    slot: row.slot.toISOString(),
+    trigger: row.trigger,
+    attempt: row.attempts,
+    startedAt: startedAt.toISOString(),
+    finishedAt: finishedAt.toISOString(),
+    outcome,
+    ...(error !== undefined ? { error } : {}),
+  });
 
   /**
    * Set a schedule's row afresh, unless a live claim holds it. A claim whose
@@ -166,225 +181,162 @@ export class Scheduler {
    *
    * @returns Whether the row was set.
    */
-  private async reset(
-    name: string,
-    now: Date,
-    values: Partial<ScheduleRow>,
-  ): Promise<boolean> {
-    const t = this.table as any;
-    const [row]: ScheduleRow[] = await this.db
-      .select()
-      .from(t)
-      .where(eq(t.name, name));
-    if (!row) return false;
-    const updated = await this.db
-      .update(t)
-      .set({
-        ...values,
-        runId: null,
-        startedAt: null,
-        leaseUntil: null,
-        // Only the holder of a claim writes the runs, and this one is dead.
-        ...(row.runId
-          ? {
-              runs: [
-                this.record(row, row.startedAt!, "failed", ABANDONED),
-                ...row.runs,
-              ].slice(0, KEEP_RUNS),
-            }
-          : {}),
-      })
-      // Unless its claim is live, or another process claimed it meanwhile.
-      .where(and(eq(t.name, name), this.unchanged(row.runId), this.free(now)))
-      .returning({ name: t.name });
-    return updated.length > 0;
-  }
-
-  /** Not held by a live claim. */
-  private free(now: Date) {
-    const t = this.table as any;
-    return or(isNull(t.runId), lt(t.leaseUntil, this.clock(now)));
-  }
-
-  /** Still held by the claim `runId`, or by none when it is null. */
-  private unchanged(runId: string | null) {
-    const t = this.table as any;
-    return runId ? eq(t.runId, runId) : isNull(t.runId);
-  }
-
-  /** Now, for claims: the database's clock on Postgres, this host's on SQLite (one host). */
-  private clock(now: Date) {
-    return this.postgres ? sql`now()` : now;
-  }
-
-  /** When a claim made or renewed now runs out. */
-  private leaseFrom(now: Date) {
-    const ms = this.options.claimTimeoutMs;
-    return this.postgres
-      ? sql`now() + make_interval(secs => ${ms / 1000})`
-      : new Date(now.getTime() + ms);
-  }
-
-  /** A row due at the schedule's first time from now: an interval at once, a cron schedule at its next time. */
-  private fresh(schedule: Schedule, now: Date) {
-    const slot = schedule.cron ? nextDue(schedule, now) : now;
-    return (
-      slot && {
-        spec: schedule.spec,
-        slot,
-        nextAt: this.jittered(schedule, slot),
-        attempts: 0,
-        trigger: "schedule" as const,
-      }
-    );
-  }
-
-  /**
-   * Give each schedule its row, and work its next due time out again when what
-   * decides it changed (an edited cron expression). Once per scheduler.
-   */
-  private sync(): Promise<void> {
-    this.synced ??= this.writeRows().catch((error) => {
-      this.synced = undefined;
-      throw error;
-    });
-    return this.synced;
-  }
-
-  private async writeRows(): Promise<void> {
-    const t = this.table as any;
-    const now = new Date();
-    for (const schedule of this.byName.values()) {
-      const fresh = this.fresh(schedule, now);
-      if (!fresh) continue;
-      await this.db
-        .insert(t)
-        .values({ name: schedule.name, runs: [], ...fresh })
-        .onConflictDoNothing();
-      const [row]: Pick<ScheduleRow, "spec">[] = await this.db
-        .select({ spec: t.spec })
-        .from(t)
-        .where(eq(t.name, schedule.name));
-      if (row && row.spec !== schedule.spec)
-        await this.reset(schedule.name, now, fresh);
-    }
-  }
-
-  private tick(): Promise<number> {
-    return Effect.runPromise(this.tickOnce);
-  }
-
-  private claimAndRun(): Effect.Effect<number> {
-    return Effect.gen({ self: this }, function* () {
-      yield* attempt(() => this.sync());
-      const t = this.table as any;
-      const now = new Date();
-      const due = yield* attempt<
-        Pick<ScheduleRow, "name" | "spec" | "trigger" | "runId" | "startedAt">[]
-      >(() =>
-        this.db
-          .select({
-            name: t.name,
-            spec: t.spec,
-            trigger: t.trigger,
-            runId: t.runId,
-            startedAt: t.startedAt,
-          })
-          .from(t)
-          .where(
-            and(
-              inArray(t.name, [...this.byName.keys()]),
-              lte(t.nextAt, now),
-              this.free(now),
-            ),
-          ),
+  const reset = (name: string, now: Date, values: Partial<ScheduleRow>) =>
+    Effect.gen(function* () {
+      const [row] = yield* query<ScheduleRow[]>(
+        db.select().from(table).where(eq(table.name, name)),
       );
-      let started = 0;
-      for (const candidate of due) {
-        const schedule = this.byName.get(candidate.name)!;
-        if (this.inFlight.has(schedule.name)) continue;
-        if (!schedule.enabled && candidate.trigger !== "manual") continue;
-        // Another version of the app wrote it (a rolling deploy): this
-        // process's definition decides when it is due.
-        if (candidate.spec !== schedule.spec) {
-          const fresh = this.fresh(schedule, now);
-          if (fresh)
-            yield* attempt(() => this.reset(schedule.name, now, fresh));
-          continue;
-        }
-        const runId = crypto.randomUUID();
-        const [row] = yield* attempt<ScheduleRow[]>(() =>
-          this.db
-            .update(t)
-            .set({
-              runId,
-              startedAt: now,
-              leaseUntil: this.leaseFrom(now),
-              // Counted at the claim, so a try whose process dies still counts.
-              attempts: sql`${t.attempts} + 1`,
-            })
-            .where(
-              and(
-                eq(t.name, schedule.name),
-                lte(t.nextAt, now),
-                this.free(now),
-                // As read: the abandoned try recorded below is that claim's.
-                this.unchanged(candidate.runId),
-              ),
-            )
-            .returning(),
-        );
-        if (!row) continue; // Another process won it, or changed it.
-        started++;
-        const run = this.execute(
-          schedule,
-          row,
-          candidate.runId === null ? undefined : candidate.startedAt!,
-        ).pipe(
-          Effect.catch((error) => Effect.sync(() => this.logError(error))),
-          Effect.catchDefect((error) =>
-            Effect.sync(() => this.logError(error)),
-          ),
-          Effect.ensuring(
-            Effect.sync(() => this.inFlight.delete(schedule.name)),
-          ),
-          Effect.runPromise,
-        );
-        this.inFlight.set(schedule.name, run);
-      }
-      return started;
-    }).pipe(
-      Effect.catch(this.loggedAsNone),
-      Effect.catchDefect(this.loggedAsNone),
-    );
-  }
-
-  private readonly loggedAsNone = (error: unknown) =>
-    Effect.sync(() => {
-      this.logError(error);
-      return 0;
+      if (!row) return false;
+      const updated = yield* query<unknown[]>(
+        db
+          .update(table)
+          .set({
+            ...values,
+            runId: null,
+            startedAt: null,
+            leaseUntil: null,
+            // Only the holder of a claim writes the runs, and this one is dead.
+            ...(row.runId
+              ? {
+                  runs: [
+                    record(row, row.startedAt!, now, "failed", ABANDONED),
+                    ...row.runs,
+                  ].slice(0, KEEP_RUNS),
+                }
+              : {}),
+          })
+          // Unless its claim is live, or another process claimed it meanwhile.
+          .where(and(eq(table.name, name), unchanged(row.runId), free(now)))
+          .returning({ name: table.name }),
+      );
+      return updated.length > 0;
     });
 
-  private execute(
+  /** Give each schedule its row, and work its next due time out again when what decides it changed (an edited cron expression). Once per scheduler. */
+  const sync = syncGate.withPermits(1)(
+    Effect.suspend(() => {
+      if (synced) return Effect.void;
+      return Effect.gen(function* () {
+        const now = yield* nowDate;
+        for (const schedule of byName.values()) {
+          const row = fresh(schedule, now);
+          if (!row) continue;
+          yield* query(
+            db
+              .insert(table)
+              .values({ name: schedule.name, runs: [], ...row })
+              .onConflictDoNothing(),
+          );
+          const [found] = yield* query<Pick<ScheduleRow, "spec">[]>(
+            db
+              .select({ spec: table.spec })
+              .from(table)
+              .where(eq(table.name, schedule.name)),
+          );
+          if (found && found.spec !== schedule.spec)
+            yield* reset(schedule.name, now, row);
+        }
+        synced = true;
+      });
+    }),
+  );
+
+  const release = (row: ScheduleRow, values: Partial<ScheduleRow>) =>
+    Effect.gen(function* () {
+      const updated = yield* query<unknown[]>(
+        db
+          .update(table)
+          .set({
+            ...values,
+            runs: values.runs?.slice(0, KEEP_RUNS),
+            runId: null,
+            leaseUntil: null,
+          })
+          .where(and(eq(table.name, row.name), eq(table.runId, row.runId)))
+          .returning({ name: table.name }),
+      );
+      if (!updated.length)
+        console.warn(
+          `[Brick schedules] Schedule '${row.name}': another process took the run over, so this outcome is not recorded.`,
+        );
+    });
+
+  /** Done with this due time: on to the next one. */
+  const advance = (
+    schedule: Schedule,
+    row: ScheduleRow,
+    runs: ScheduleRunRecord[],
+    now: Date,
+    succeeded: boolean,
+  ) => {
+    // Due times that passed during the run are skipped: runs never overlap.
+    const slot = nextDue(schedule, now);
+    return release(row, {
+      spec: schedule.spec,
+      ...(slot
+        ? { slot, nextAt: jittered(schedule, slot) }
+        : // A cron expression that fires no more: park it far ahead.
+          { nextAt: new Date(8.64e15) }),
+      attempts: 0,
+      trigger: "schedule",
+      runs,
+      ...(succeeded ? { lastSuccessAt: now } : {}),
+    });
+  };
+
+  /** After a failure: try the same due time again later, unless the tries ran out or the next due time comes first. */
+  const retry = (
+    schedule: Schedule,
+    row: ScheduleRow,
+    runs: ScheduleRunRecord[],
+    now: Date,
+  ) => {
+    const retryAt = new Date(
+      now.getTime() + schedule.backoffMs * 2 ** (row.attempts - 1),
+    );
+    const next = schedule.cron ? nextDue(schedule, now) : undefined;
+    if (row.attempts >= schedule.maxAttempts || (next && next <= retryAt))
+      return advance(schedule, row, runs, now, false);
+    return release(row, { nextAt: retryAt, runs });
+  };
+
+  const renew = (row: ScheduleRow) =>
+    Effect.gen(function* () {
+      const now = yield* nowDate;
+      const updated = yield* query<unknown[]>(
+        db
+          .update(table)
+          .set({ leaseUntil: leaseFrom(now) })
+          .where(and(eq(table.name, row.name), eq(table.runId, row.runId)))
+          .returning({ name: table.name }),
+      );
+      if (!updated.length)
+        console.warn(
+          `[Brick schedules] Schedule '${row.name}' lost its claim while running; another process may run it too.`,
+        );
+    });
+
+  const execute = (
     schedule: Schedule,
     row: ScheduleRow,
     /** When the last try started, when its process stopped before it finished. */
     abandonedAt: Date | undefined,
-  ): Effect.Effect<void, unknown> {
-    return Effect.gen({ self: this }, function* () {
+  ) =>
+    Effect.gen(function* () {
       const runs = [...row.runs];
       const startedAt = row.startedAt!;
       const attemptNo = row.attempts;
+      const began = yield* nowDate;
       if (abandonedAt)
         runs.unshift(
-          this.record(
+          record(
             { ...row, attempts: attemptNo - 1 },
             abandonedAt,
+            began,
             "failed",
             ABANDONED,
           ),
         );
-      const now = () => new Date();
       if (
         attemptNo === 1 &&
         row.trigger === "schedule" &&
@@ -393,18 +345,14 @@ export class Scheduler {
         schedule.catchUp === "skip" &&
         startedAt.getTime() - row.nextAt.getTime() > MISSED_AFTER_MS
       ) {
-        runs.unshift(this.record(row, startedAt, "skipped"));
-        return yield* attempt(() =>
-          this.advance(schedule, row, runs, now(), false),
-        );
+        runs.unshift(record(row, startedAt, began, "skipped"));
+        return yield* advance(schedule, row, runs, began, false);
       }
       if (attemptNo > schedule.maxAttempts)
-        return yield* attempt(() =>
-          this.advance(schedule, row, runs, now(), false),
-        );
+        return yield* advance(schedule, row, runs, began, false);
       const slot = row.slot.toISOString();
-      const run = attempt(() =>
-        this.runner(schedule, {
+      const run = Effect.suspend(() =>
+        runner(schedule, {
           schedule: schedule.name,
           slot,
           trigger: row.trigger,
@@ -413,134 +361,208 @@ export class Scheduler {
         }),
       );
       // Renews the claim while the run goes on; raceFirst stops it with the run.
-      const heartbeat = attempt(() => this.renew(row)).pipe(
-        Effect.catch((error) => Effect.sync(() => this.logError(error))),
+      const heartbeat = renew(row).pipe(
+        Effect.catch(logError),
+        Effect.catchDefect(logError),
         Effect.schedule(
-          Every.spaced(
-            Math.max(10, Math.floor(this.options.claimTimeoutMs / 3)),
-          ),
+          Every.spaced(Math.max(10, Math.floor(options.claimTimeoutMs / 3))),
         ),
         unref,
       );
       yield* run.pipe(
         Effect.raceFirst(heartbeat),
-        Effect.matchEffect({
-          onFailure: (error) => {
-            const message =
-              error instanceof Error ? error.message : String(error);
-            runs.unshift(this.record(row, startedAt, "failed", message));
-            return attempt(() => this.retry(schedule, row, runs, now()));
+        Effect.matchCauseEffect({
+          onFailure: (cause) => {
+            if (Cause.hasInterruptsOnly(cause))
+              return Effect.failCause(cause as Cause.Cause<never>);
+            const found = Cause.findError(cause);
+            const error = Result.isSuccess(found)
+              ? found.success
+              : Cause.squash(cause);
+            return Effect.flatMap(nowDate, (now) => {
+              runs.unshift(
+                record(
+                  row,
+                  startedAt,
+                  now,
+                  "failed",
+                  error instanceof Error ? error.message : String(error),
+                ),
+              );
+              return retry(schedule, row, runs, now);
+            });
           },
-          onSuccess: () => {
-            runs.unshift(this.record(row, startedAt, "succeeded"));
-            return attempt(() =>
-              this.advance(schedule, row, runs, now(), true),
-            );
-          },
+          onSuccess: () =>
+            Effect.flatMap(nowDate, (now) => {
+              runs.unshift(record(row, startedAt, now, "succeeded"));
+              return advance(schedule, row, runs, now, true);
+            }),
         }),
       );
     });
-  }
 
-  private async renew(row: ScheduleRow): Promise<void> {
-    const t = this.table as any;
-    const updated = await this.db
-      .update(t)
-      .set({
-        leaseUntil: this.leaseFrom(new Date()),
-      })
-      .where(and(eq(t.name, row.name), eq(t.runId, row.runId)))
-      .returning({ name: t.name });
-    if (!updated.length)
-      console.warn(
-        `[Brick-TS schedules] Schedule '${row.name}' lost its claim while running; another process may run it too.`,
-      );
-  }
-
-  /** After a failure: try the same due time again later, unless the tries ran out or the next due time comes first. */
-  private async retry(
-    schedule: Schedule,
-    row: ScheduleRow,
-    runs: ScheduleRunRecord[],
-    now: Date,
-  ): Promise<void> {
-    const retryAt = new Date(
-      now.getTime() + schedule.backoffMs * 2 ** (row.attempts - 1),
+  const claimAndRun = Effect.gen(function* () {
+    yield* sync;
+    const now = yield* nowDate;
+    const due = yield* query<
+      Pick<ScheduleRow, "name" | "spec" | "trigger" | "runId" | "startedAt">[]
+    >(
+      db
+        .select({
+          name: table.name,
+          spec: table.spec,
+          trigger: table.trigger,
+          runId: table.runId,
+          startedAt: table.startedAt,
+        })
+        .from(table)
+        .where(
+          and(
+            inArray(table.name, [...byName.keys()]),
+            lte(table.nextAt, now),
+            free(now),
+          ),
+        ),
     );
-    const next = schedule.cron ? nextDue(schedule, now) : undefined;
-    if (row.attempts >= schedule.maxAttempts || (next && next <= retryAt))
-      return this.advance(schedule, row, runs, now, false);
-    await this.release(row, { nextAt: retryAt, runs });
-  }
-
-  /** Done with this due time: on to the next one. */
-  private async advance(
-    schedule: Schedule,
-    row: ScheduleRow,
-    runs: ScheduleRunRecord[],
-    now: Date,
-    succeeded: boolean,
-  ): Promise<void> {
-    // Due times that passed during the run are skipped: runs never overlap.
-    const slot = nextDue(schedule, now);
-    await this.release(row, {
-      spec: schedule.spec,
-      ...(slot
-        ? { slot, nextAt: this.jittered(schedule, slot) }
-        : // A cron expression that fires no more: park it far ahead.
-          { nextAt: new Date(8.64e15) }),
-      attempts: 0,
-      trigger: "schedule",
-      runs,
-      ...(succeeded ? { lastSuccessAt: now } : {}),
-    });
-  }
-
-  private async release(
-    row: ScheduleRow,
-    values: Partial<ScheduleRow>,
-  ): Promise<void> {
-    const t = this.table as any;
-    const updated = await this.db
-      .update(t)
-      .set({
-        ...values,
-        runs: values.runs?.slice(0, KEEP_RUNS),
-        runId: null,
-        leaseUntil: null,
-      })
-      .where(and(eq(t.name, row.name), eq(t.runId, row.runId)))
-      .returning({ name: t.name });
-    if (!updated.length)
-      console.warn(
-        `[Brick-TS schedules] Schedule '${row.name}': another process took the run over, so this outcome is not recorded.`,
+    let started = 0;
+    for (const candidate of due) {
+      const schedule = byName.get(candidate.name)!;
+      if (inFlight.has(schedule.name)) continue;
+      if (!schedule.enabled && candidate.trigger !== "manual") continue;
+      // Another version of the app wrote it (a rolling deploy): this
+      // process's definition decides when it is due.
+      if (candidate.spec !== schedule.spec) {
+        const row = fresh(schedule, now);
+        if (row) yield* reset(schedule.name, now, row);
+        continue;
+      }
+      const runId = crypto.randomUUID();
+      const [row] = yield* query<ScheduleRow[]>(
+        db
+          .update(table)
+          .set({
+            runId,
+            startedAt: now,
+            leaseUntil: leaseFrom(now),
+            // Counted at the claim, so a try whose process dies still counts.
+            attempts: sql`${table.attempts} + 1`,
+          })
+          .where(
+            and(
+              eq(table.name, schedule.name),
+              lte(table.nextAt, now),
+              free(now),
+              // As read: the abandoned try recorded below is that claim's.
+              unchanged(candidate.runId),
+            ),
+          )
+          .returning(),
       );
-  }
+      if (!row) continue; // Another process won it, or changed it.
+      started++;
+      const fiber = yield* Effect.forkIn(
+        Effect.interruptible(
+          execute(
+            schedule,
+            row,
+            candidate.runId === null ? undefined : candidate.startedAt!,
+          ).pipe(
+            Effect.catch(logError),
+            Effect.catchDefect(logError),
+            Effect.ensuring(Effect.sync(() => inFlight.delete(schedule.name))),
+          ),
+        ),
+        scope,
+      );
+      inFlight.set(schedule.name, fiber);
+    }
+    return started;
+  }).pipe(
+    Effect.catch((error) => Effect.as(logError(error), 0)),
+    Effect.catchDefect((error) => Effect.as(logError(error), 0)),
+  );
 
-  private record(
-    row: ScheduleRow,
-    startedAt: Date,
-    outcome: ScheduleRunRecord["outcome"],
-    error?: string,
-  ): ScheduleRunRecord {
-    return {
-      slot: row.slot.toISOString(),
-      trigger: row.trigger,
-      attempt: row.attempts,
-      startedAt: startedAt.toISOString(),
-      finishedAt: new Date().toISOString(),
-      outcome,
-      ...(error !== undefined ? { error } : {}),
-    };
-  }
+  // Not interruptible: a claim made must reach `inFlight`, or its run is lost until the claim times out.
+  const tick: Effect.Effect<number> = gate.withPermits(1)(
+    Effect.uninterruptible(claimAndRun),
+  );
+  const settled = Effect.suspend(() => Fiber.awaitAll([...inFlight.values()]));
 
-  private jittered(schedule: Schedule, slot: Date): Date {
-    return schedule.jitterMs
-      ? new Date(slot.getTime() + Math.floor(Math.random() * schedule.jitterMs))
-      : slot;
-  }
-
-  private logError(error: unknown): void {
-    console.error("[Brick-TS schedules]", error);
-  }
+  return {
+    start: Effect.suspend(() => {
+      if (worker || !options.timer) return Effect.void;
+      return pollUnref(tick, Every.spaced(options.intervalMs)).pipe(
+        Effect.forkIn(scope),
+        Effect.map((fiber) => {
+          worker = fiber;
+        }),
+      );
+    }),
+    stop: Effect.gen(function* () {
+      const stopped = worker;
+      worker = undefined;
+      if (stopped) yield* Fiber.interrupt(stopped);
+      yield* gate.withPermits(1)(Effect.void);
+      yield* settled;
+    }),
+    list: Effect.gen(function* () {
+      const now = yield* nowDate;
+      // A lease is timed by the database's clock on Postgres, so judge it there.
+      const rows = yield* query<(ScheduleRow & { live?: boolean })[]>(
+        postgres
+          ? db
+              .select({
+                ...getTableColumns(table),
+                live: sql<boolean>`coalesce(${table.leaseUntil} > now(), false)`,
+              })
+              .from(table)
+          : db.select().from(table),
+      );
+      const stored = new Map(rows.map((row) => [row.name, row]));
+      return [...byName.values()].map((schedule): ScheduleState => {
+        const row = stored.get(schedule.name);
+        return {
+          name: schedule.name,
+          kind: schedule.workflow ? "workflow" : "handler",
+          ...(schedule.cron
+            ? { cron: schedule.cron.source, timeZone: schedule.timeZone }
+            : { every: schedule.every }),
+          enabled: schedule.enabled,
+          nextRunAt: row ? row.nextAt.toISOString() : null,
+          running: Boolean(
+            row?.runId &&
+            (postgres ? row.live : row.leaseUntil && row.leaseUntil > now),
+          ),
+          attempts: row?.attempts ?? 0,
+          lastSuccessAt: row?.lastSuccessAt?.toISOString() ?? null,
+          runs: row?.runs ?? [],
+        };
+      });
+    }).pipe(Effect.orDie),
+    trigger: (name) =>
+      Effect.gen(function* () {
+        if (!byName.has(name))
+          return yield* Effect.die(new Error(`No schedule named '${name}'`));
+        yield* sync;
+        const now = yield* nowDate;
+        const set = yield* reset(name, now, {
+          slot: now,
+          nextAt: now,
+          attempts: 0,
+          trigger: "manual",
+        });
+        if (!set) return false;
+        if (worker) yield* Effect.forkIn(tick, scope);
+        return true;
+      }).pipe(Effect.catch((error) => Effect.die(error))),
+    drain: Effect.gen(function* () {
+      let total = 0;
+      for (;;) {
+        const started = yield* tick;
+        yield* settled;
+        if (started === 0) return total;
+        total += started;
+      }
+    }),
+  };
 }

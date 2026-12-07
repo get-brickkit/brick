@@ -1,5 +1,5 @@
 /*
- * The runs of an `@brickkit/effect` app's workflow engine, read from its state
+ * The runs of an `@brickkit/core` app's workflow engine, read from its state
  * through the dashboard: a list of runs, newest first, that can be filtered by
  * status and workflow, and one run with its payload, result or error, the
  * attempts of its activities, its completed deferreds and its clocks. Both
@@ -281,7 +281,7 @@ export const WorkflowsViewNoDeps = WorkflowsViewDef.make({
       return Empty(
         h,
         "No workflow runs to show",
-        "This view shows the runs of an @brickkit/effect app with a workflowEngine. If it has one, its runs show once it is up.",
+        "This view shows the runs of an @brickkit/core app with a workflowEngine. If it has one, its runs show once it is up.",
       );
     const restarting = dashboard.inspector
       ? null

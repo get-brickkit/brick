@@ -6,7 +6,7 @@ import {
   defineSchedule,
   defineService,
   scheduleTable,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 
 // A schedule table in a file, which the app and the CLI's own processes share:
 // `EFFECT_SCHEDULES_DB` names it. The table is made here, as `brick db` is not run.

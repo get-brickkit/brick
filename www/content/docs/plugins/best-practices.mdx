@@ -7,7 +7,7 @@ Most of these are checked by the `plugin` preset of [`brick lint`](/docs/brick-c
 
 ## 1. Declare the manifest
 
-Give the plugin its npm name (`@acme/brick-comments`), the Brick versions it supports (`brick: "^0.11.0"`) and the plugins it needs on the same host (`requires: ["@brickkit/crud"]`). Brick checks all three at install, so a user gets a clear error instead of a broken route.
+Give the plugin its npm name (`@acme/brick-comments`), the Brick versions it supports (`brick: "^0.11.0"`) and the plugins it needs on the same host (`requires: ["@brickkit/core/crud"]`). Brick checks all three at install, so a user gets a clear error instead of a broken route.
 
 ## 2. Type the options, describe them
 

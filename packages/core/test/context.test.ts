@@ -1,567 +1,280 @@
-import { describe, it, expect, beforeEach } from "bun:test";
+import { expect, it, spyOn } from "bun:test";
+import { Context, Effect, Layer, Schema } from "effect";
 import {
+  Forbidden,
+  GLOBAL_SYMBOL,
+  Unauthorized,
+  brick,
   defineService,
-  defineDatabase,
-  useService,
-  t,
-  resetGlobalRegistry,
+  middleware,
+  spanStore,
 } from "../src";
+import { get, postJson, track } from "./helpers";
 
 interface User {
   id: string;
   email: string;
-  name: string;
   role: "admin" | "member";
 }
 
-interface Session {
-  id: string;
-  userId: string;
-  expiresAt: Date;
-}
-
-const mockAuth = {
-  api: {
-    getSession: async ({
-      headers,
-    }: {
-      headers: Headers;
-    }): Promise<{ user: User; session: Session } | null> => {
-      const authHeader = headers.get("authorization");
-      if (authHeader === "Bearer valid-token") {
-        return {
-          user: {
-            id: "usr_alice",
-            email: "alice@example.com",
-            name: "Alice Smith",
-            role: "admin",
-          },
-          session: {
-            id: "sess_123",
-            userId: "usr_alice",
-            expiresAt: new Date(Date.now() + 3600000),
-          },
-        };
-      }
-      return null;
-    },
+const sessions: Record<string, User> = {
+  "Bearer valid-token": {
+    id: "usr_alice",
+    email: "alice@example.com",
+    role: "admin",
+  },
+  "Bearer member-token": {
+    id: "usr_bob",
+    email: "bob@example.com",
+    role: "member",
   },
 };
-
-describe("Service-Level Context Resolution & Session Injection", () => {
-  beforeEach(() => {
-    resetGlobalRegistry();
+const asUser = (token?: string) =>
+  new Request("http://localhost", {
+    headers: token ? { authorization: token } : {},
   });
 
-  it("should declare service-level context with Better Auth session injection", async () => {
-    const docsService = defineService("docs", {
-      database: defineDatabase(),
-      context: async ({ request }) => {
-        const session = await mockAuth.api.getSession({
-          headers: request.headers,
-        });
+class Actor extends Context.Service<Actor, User>()("test/ContextActor") {}
+class Tenant extends Context.Service<Tenant, { id: string }>()(
+  "test/ContextTenant",
+) {}
 
-        return {
-          user: session?.user ?? null,
-          session: session?.session ?? null,
-          isOwner: (ownerId: string) => session?.user?.id === ownerId,
-        };
-      },
-    });
-
-    const createDoc = docsService.action({
-      name: "createDoc",
-      input: t.Object({
-        title: t.String(),
-        content: t.String(),
-      }),
-      output: t.Object({
-        id: t.String(),
-        title: t.String(),
-        authorEmail: t.String(),
-        authorRole: t.String(),
-        isOwner: t.Boolean(),
-      }),
-      authorize: ({ ctx }) => {
-        return ctx.user !== null;
-      },
-      // In execute, ctx.user is strictly narrowed from User | null to User!
-      execute: async ({ input, ctx }) => {
-        // Compile-time check: ctx.user is non-null User
-        const author: User = ctx.user;
-        const owns = ctx.isOwner(author.id);
-
-        return {
-          id: "doc_1",
-          title: input.title,
-          authorEmail: author.email,
-          authorRole: author.role,
-          isOwner: owns,
-        };
-      },
-    });
-
-    await expect(
-      createDoc.run({
-        title: "Secret Doc",
-        content: "Draft",
-      }),
-    ).rejects.toThrow("Access denied for action 'createDoc'");
-
-    // Authenticate through the resolver's request instead of replacing its session.
-    const result = await createDoc.run(
-      { title: "My Architecture Doc", content: "# Hello World" },
-      {
-        request: new Request("http://localhost", {
-          headers: { authorization: "Bearer valid-token" },
-        }),
-      },
-    );
-
-    expect(result).toBeDefined();
-    expect(result.title).toBe("My Architecture Doc");
-    expect(result.authorEmail).toBe("alice@example.com");
-    expect(result.authorRole).toBe("admin");
-    expect(result.isOwner).toBe(true);
-  });
-
-  it("should run the context hook once and resolve sessions via request headers", async () => {
-    let contextResolutionCount = 0;
-
-    const securedService = defineService("secured", {
-      context: async ({ request }) => {
-        contextResolutionCount++;
-        const session = await mockAuth.api.getSession({
-          headers: request.headers,
-        });
-        return {
-          user: session?.user ?? null,
-          session: session?.session ?? null,
-        };
-      },
-    });
-
-    const getProfile = securedService.action({
-      name: "getProfile",
-      authorize: ({ ctx }) => ctx.user !== null,
-      execute: async ({ ctx }) => {
-        return {
-          userId: ctx.user.id,
-          email: ctx.user.email,
-        };
-      },
-    });
-
-    const authedRequest = new Request(
-      "http://localhost/api/secured/getProfile",
-      {
-        headers: {
-          authorization: "Bearer valid-token",
-        },
-      },
-    );
-
-    const authedResult = await getProfile.execute({
-      ctx: { request: authedRequest },
-    });
-
-    expect(authedResult.userId).toBe("usr_alice");
-    expect(authedResult.email).toBe("alice@example.com");
-    expect(contextResolutionCount).toBe(1);
-
-    const unauthedRequest = new Request(
-      "http://localhost/api/secured/getProfile",
-      {
-        headers: {
-          authorization: "Bearer invalid-token",
-        },
-      },
-    );
-
-    await expect(
-      getProfile.execute({
-        ctx: { request: unauthedRequest },
-      }),
-    ).rejects.toThrow("Access denied for action 'getProfile'");
-  });
-
-  it("should keep ctx.user as User | null when action has no authorize guard", async () => {
-    const publicService = defineService("public", {
-      context: async ({ request }) => {
-        const session = await mockAuth.api.getSession({
-          headers: request.headers,
-        });
-        return {
-          user: session?.user ?? null,
-        };
-      },
-    });
-
-    const getStatus = publicService.action({
-      name: "getStatus",
-      execute: async ({ ctx }) => {
-        // When authorize is not present, ctx.user is User | null
-        const currentUser: User | null = ctx.user;
-        return {
-          status: "online",
-          authenticated: currentUser !== null,
-          user: currentUser ? currentUser.email : "anonymous",
-        };
-      },
-    });
-
-    const anon = await getStatus.run();
-    expect(anon.authenticated).toBe(false);
-    expect(anon.user).toBe("anonymous");
-
-    const authed = await getStatus.run(undefined, {
-      request: new Request("http://localhost", {
-        headers: { authorization: "Bearer valid-token" },
-      }),
-    });
-    expect(authed.authenticated).toBe(true);
-    expect(authed.user).toBe("alice@example.com");
-  });
-
-  it("should isolate context when one service calls another (orders -> billing)", async () => {
-    const ordersDbCalls: string[] = [];
-    const billingDbCalls: string[] = [];
-
-    const ordersDb = defineDatabase();
-    const ordersService = defineService("orders", {
-      database: ordersDb,
-      context: async () => ({
-        serviceName: "orders",
-        dbName: "orders_db",
-      }),
-    });
-
-    const billingDb = defineDatabase();
-    const billingService = defineService("billing", {
-      database: billingDb,
-      context: async (baseCtx) => {
-        // This context resolver should run when billing actions are called
-        // and must already see the originating service as the caller.
-        return {
-          serviceName: "billing",
-          dbName: "billing_db",
-          resolverRan: true,
-          resolverCaller: (baseCtx as { caller?: string }).caller,
-        };
-      },
-    });
-
-    billingService.action({
-      name: "charge",
-      input: t.Object({ amount: t.Number() }),
-      output: t.Object({
-        success: t.Boolean(),
-        dbName: t.String(),
-        serviceName: t.String(),
-        resolverRan: t.Boolean(),
-        userId: t.Optional(t.String()),
-        caller: t.Optional(t.String()),
-        resolverCaller: t.Optional(t.String()),
-      }),
-      execute: async ({ ctx }) => {
-        billingDbCalls.push(ctx.dbName);
-        return {
-          success: true,
-          dbName: ctx.dbName,
-          serviceName: ctx.serviceName,
-          resolverRan: ctx.resolverRan === true,
-          userId: (ctx as { user?: { id: string } }).user?.id,
-          caller: ctx.caller,
-          resolverCaller: ctx.resolverCaller,
-        };
-      },
-    });
-
-    const createOrderAction = ordersService.action({
-      name: "createOrder",
-      input: t.Object({ amount: t.Number() }),
-      output: t.Object({
-        orderId: t.String(),
-        chargeResult: t.Object({
-          success: t.Boolean(),
-          dbName: t.String(),
-          serviceName: t.String(),
-          resolverRan: t.Boolean(),
-          userId: t.Optional(t.String()),
-          caller: t.Optional(t.String()),
-          resolverCaller: t.Optional(t.String()),
-        }),
-      }),
-      execute: async ({ input, ctx }) => {
-        ordersDbCalls.push(ctx.dbName);
-
-        const billingRpc = useService(billingService, { from: "orders" });
-        const chargeResult = await billingRpc.charge(
-          { amount: input.amount },
-          {
-            user: { id: "usr_alice" } as any,
-            traceId: "tr_envelope_123",
-            requestId: "req_envelope_456",
-          },
-        );
-
-        return {
-          orderId: "order_1",
-          chargeResult,
-        };
-      },
-    });
-
-    const result = await createOrderAction.run({ amount: 100 }, {
-      user: { id: "usr_alice" },
-    } as any);
-
-    expect(ordersDbCalls).toContain("orders_db");
-
-    expect(billingDbCalls).toContain("billing_db");
-    expect(billingDbCalls).not.toContain("orders_db");
-
-    expect(result.chargeResult.resolverRan).toBe(true);
-    expect(result.chargeResult.serviceName).toBe("billing");
-    expect(result.chargeResult.dbName).toBe("billing_db");
-
-    expect(result.chargeResult.userId).toBe("usr_alice");
-
-    // Verify billing sees the originating service (orders), not itself, as the caller
-    // in both its context resolver and its action.
-    expect(result.chargeResult.caller).toBe("orders");
-    expect(result.chargeResult.resolverCaller).toBe("orders");
-  });
-
-  it("should not let callCtx override the proxy's caller identity", async () => {
-    const billingService = defineService("billing", {
-      database: defineDatabase(),
-    });
-    billingService.action({
-      name: "whoCalled",
-      output: t.Object({ caller: t.Optional(t.String()) }),
-      execute: async ({ ctx }) => ({ caller: ctx.caller }),
-    });
-
-    const billingRpc = useService(billingService, { from: "orders" });
-
-    // A caller trying to spoof its identity via callCtx must be ignored.
-    const result = await billingRpc.whoCalled({}, {
-      caller: "not-orders",
-    } as any);
-
-    expect(result.caller).toBe("orders");
-  });
-
-  it("should prevent caller context fields from overriding receiver's database", async () => {
-    const billingService = defineService("billing", {
-      database: defineDatabase(),
-      context: async () => ({
-        isValidDatabase: true,
-      }),
-    });
-
-    billingService.action({
-      name: "getContext",
-      output: t.Object({
-        isValidDatabase: t.Boolean(),
-        fakeDb: t.Boolean(),
-      }),
-      execute: async ({ ctx }) => ({
-        isValidDatabase: ctx.isValidDatabase === true,
-        fakeDb: (ctx.db as any)?.isFake === true,
-      }),
-    });
-
-    const billingRpc = useService(billingService);
-
-    const result = await billingRpc.getContext(
-      {},
-      {
-        db: { isFake: true } as any,
-        dbName: "caller_db",
-        resolverRan: false,
-      },
-    );
-
-    expect(result.isValidDatabase).toBe(true);
-    expect(result.fakeDb).toBe(false);
-  });
+let actors = 0;
+let tenants = 0;
+const Authenticated = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    actors++;
+    const user = sessions[request.headers.get("authorization") ?? ""];
+    return user
+      ? Effect.succeed(user)
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+// A second middleware reads what the first provided, as `context` once read what `identity` returned.
+const TenantOfActor = middleware({
+  provides: Tenant,
+  resolve: function* () {
+    tenants++;
+    const actor = yield* Actor;
+    return { id: actor.email.split("@")[1]! };
+  },
 });
 
-describe("Receiver-owned context", () => {
-  beforeEach(() => resetGlobalRegistry());
+/** Runs an in-process call: its type asks for what the middleware provides, which it resolves from `ctx.request` or finds already provided. */
+const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
+  Effect.runPromise(effect as Effect.Effect<A, E>);
 
-  for (const dispatch of ["direct", "proxy"] as const) {
-    it(`protects resolver values and drops custom caller keys via ${dispatch}`, async () => {
-      const service = defineService("receiver", {
-        context: async () => ({
-          user: null,
-          session: "receiver-session",
-          isOwner: () => false,
-          custom: "receiver-custom",
-          tenantId: "validated-tenant",
-          traceId: "receiver-trace",
-          requestId: "receiver-request",
-          caller: "receiver-caller",
-        }),
-      });
-      const inspect = service.action({
-        name: "inspect",
-        execute: ({ ctx }) => ({
-          user: ctx.user,
-          session: ctx.session,
-          isOwner: ctx.isOwner(),
-          custom: ctx.custom,
-          extra: "extra" in ctx,
-          tenantId: ctx.tenantId,
-          traceId: ctx.traceId,
-          requestId: ctx.requestId,
-          caller: ctx.caller,
-        }),
-      });
-      const callerContext = {
-        user: { id: "caller-user" },
-        session: "caller-session",
-        isOwner: () => true,
-        custom: "caller-custom",
-        extra: "caller-extra",
-        tenantId: "claimed-tenant",
-        traceId: "caller-trace",
-        requestId: "caller-request",
-        caller: "caller-service",
-      };
-      const result =
-        dispatch === "direct"
-          ? await inspect.run(undefined, callerContext as any)
-          : await useService(service, {
-              context: callerContext,
-            }).inspect(undefined, callerContext);
-      expect(result).toEqual({
-        user: null,
-        session: "receiver-session",
-        isOwner: false,
-        custom: "receiver-custom",
-        extra: false,
-        tenantId: "validated-tenant",
-        traceId: "receiver-trace",
-        requestId: "receiver-request",
-        caller: "receiver-caller",
-      });
-    });
+it("resolves the actor of an in-process call from ctx.request, and a guard refuses by failing", async () => {
+  const docs = defineService("docs", { middleware: [Authenticated] });
+  const create = docs.action({
+    name: "createDoc",
+    input: Schema.Struct({ title: Schema.String }),
+    output: Schema.Struct({ id: Schema.String, authorEmail: Schema.String }),
+    guard: function* () {
+      const actor = yield* Actor;
+      if (actor.role !== "admin")
+        return yield* new Forbidden({ message: "Admins only" });
+    },
+    execute: function* ({ input }) {
+      const author = yield* Actor;
+      return { id: `doc_${input.title}`, authorEmail: author.email };
+    },
+  });
+  const flip = <A, E>(effect: Effect.Effect<A, E, any>) =>
+    run(Effect.flip(effect));
+  expect(await flip(create.run({ title: "x" }))).toMatchObject({
+    _tag: "Unauthorized",
+    message: "Sign in",
+  });
+  expect(
+    await run(
+      create.run({ title: "x" }, { request: asUser("Bearer valid-token") }),
+    ),
+  ).toEqual({ id: "doc_x", authorEmail: "alice@example.com" });
+  expect(
+    await flip(
+      create.run({ title: "x" }, { request: asUser("Bearer member-token") }),
+    ),
+  ).toMatchObject({ _tag: "Forbidden", message: "Admins only" });
+});
 
-    it(`resolves an internal call from the envelope without cookies via ${dispatch}`, async () => {
-      const service = defineService("receiver", {
-        context: async (envelope) => {
-          const user = "user" in envelope ? envelope.user : undefined;
-          return {
-            user,
-            session: null,
-            hasCookies: envelope.request.headers.has("cookie"),
-            isOwner: (id: string) =>
-              typeof user === "object" &&
-              user !== null &&
-              "id" in user &&
-              user.id === id,
-            caller: "caller" in envelope ? envelope.caller : undefined,
-            tenantId: "tenantId" in envelope ? envelope.tenantId : undefined,
-          };
-        },
-      });
-      const inspect = service.action({
-        name: "inspect",
-        execute: ({ ctx }) => ({
-          user: ctx.user,
-          session: ctx.session,
-          hasCookies: ctx.hasCookies,
-          isOwner: ctx.isOwner("internal-user"),
-          caller: ctx.caller,
-          tenantId: ctx.tenantId,
-          traceId: ctx.traceId,
-          requestId: ctx.requestId,
-        }),
-      });
-      const envelope = {
-        user: { id: "internal-user" },
-        caller: "sender",
-        tenantId: "tenant-claim",
-        traceId: "trace",
-        requestId: "request",
-      };
-      const result =
-        dispatch === "direct"
-          ? await inspect.run(undefined, envelope)
-          : await useService(service, {
-              context: {
-                user: { id: "options-user" },
-                caller: "options-sender",
-                tenantId: "options-tenant",
-              },
-            }).inspect(undefined, envelope);
-      expect(result).toEqual({
-        user: { id: "internal-user" },
-        session: null,
-        hasCookies: false,
-        isOwner: true,
-        caller: "sender",
-        tenantId: "tenant-claim",
-        traceId: "trace",
-        requestId: "request",
-      });
-    });
-  }
+const secured = defineService("secured", {
+  middleware: [Authenticated, TenantOfActor],
+});
+const who = secured.action({
+  name: "who",
+  // The guard and the handler read the same values: nothing resolves twice.
+  guard: function* () {
+    yield* Actor;
+    yield* Tenant;
+  },
+  execute: function* () {
+    const actor = yield* Actor;
+    const tenant = yield* Tenant;
+    return { id: actor.id, tenant: tenant.id };
+  },
+});
+const ping = secured.action({
+  name: "ping",
+  public: true,
+  execute: () => Effect.succeed("pong"),
+});
 
-  it("preserves all envelope fields without a resolver and drops custom keys", async () => {
-    const service = defineService("plain");
-    const inspect = service.action({
-      name: "inspect",
-      execute: ({ ctx }) => ({
-        user: ctx.user,
-        caller: ctx.caller,
-        tenantId: ctx.tenantId,
+it("runs each middleware once per call, and the second sees the first's actor", async () => {
+  actors = tenants = 0;
+  expect(
+    await run(who.run(undefined, { request: asUser("Bearer valid-token") })),
+  ).toEqual({ id: "usr_alice", tenant: "example.com" });
+  expect([actors, tenants]).toEqual([1, 1]);
+  // The first refuses: the second never runs.
+  expect(await run(Effect.flip(who.run()))).toBeInstanceOf(Unauthorized);
+  expect([actors, tenants]).toEqual([2, 1]);
+});
+
+it("keeps an actor the caller provided, resolving only what is missing, and runs a public action with none", async () => {
+  actors = tenants = 0;
+  const alice = sessions["Bearer valid-token"]!;
+  expect(
+    await run(who.run().pipe(Effect.provideService(Actor, alice))),
+  ).toEqual({ id: "usr_alice", tenant: "example.com" });
+  // The actor was not resolved from the request, but the tenant derived from it.
+  expect([actors, tenants]).toEqual([0, 1]);
+  expect(await run(ping.run())).toBe("pong");
+  expect([actors, tenants]).toEqual([0, 1]);
+});
+
+it("carries the request and ids, and echoes the trace ids over HTTP", async () => {
+  const service = defineService("ids");
+  service.action({
+    name: "show",
+    method: "GET",
+    execute: ({ ctx }) =>
+      Effect.succeed({
         traceId: ctx.traceId,
         requestId: ctx.requestId,
-        extra: "extra" in ctx,
+        path: new URL(ctx.request.url).pathname,
       }),
-    });
-    expect(
-      await inspect.run(undefined, {
-        user: { id: "u" },
-        caller: "sender",
-        tenantId: "tenant",
-        traceId: "trace",
-        requestId: "request",
-        extra: "ignored",
-      }),
-    ).toEqual({
-      user: { id: "u" },
-      caller: "sender",
-      tenantId: "tenant",
-      traceId: "trace",
-      requestId: "request",
-      extra: false,
-    });
   });
+  const app = track(brick({ services: [service], requestLogging: false }));
+  const response = await get(app, "/api/ids/show", {
+    "x-trace-id": "tr_1",
+    "x-request-id": "req_1",
+  });
+  expect(response.headers.get("x-trace-id")).toBe("tr_1");
+  expect(response.headers.get("x-request-id")).toBe("req_1");
+  expect(await response.json()).toEqual({
+    traceId: "tr_1",
+    requestId: "req_1",
+    path: "/api/ids/show",
+  });
+  const fresh = await get(app, "/api/ids/show");
+  expect(fresh.headers.get("x-trace-id")).toMatch(/^tr_/);
+  expect(fresh.headers.get("x-request-id")).toMatch(/^req_/);
 });
 
-describe("generated ids", () => {
-  it("never repeat across processes, as a restarted or second worker's would", async () => {
-    // Each process makes its first id; a per-process counter gives both the same one.
-    const script = `const { brick, defineService } = await import(${JSON.stringify(new URL("../src/index.ts", import.meta.url).pathname)});
-const service = defineService("ids");
-service.action({ name: "id", execute: ({ ctx }) => ctx.traceId });
-const app = brick({ services: [service], requestLogging: false, docs: false });
-const response = await app.handle(new Request("http://localhost/api/ids/id", { method: "POST" }));
-console.log(response.headers.get("x-trace-id"), await (service.getAction("id") as any).run());`;
-    const run = async () => {
-      const child = Bun.spawn([process.execPath, "-e", script], {
-        stdout: "pipe",
-      });
-      return (await new Response(child.stdout).text()).trim().split(" ");
-    };
-    const [first, second] = await Promise.all([run(), run()]);
-    expect(first).toHaveLength(2);
-    for (const id of [...first!, ...second!]) expect(id).toMatch(/^tr_/);
-    expect(new Set([...first!, ...second!]).size).toBe(4);
+class Mailer extends Context.Service<
+  Mailer,
+  { send: (to: string) => Effect.Effect<string> }
+>()("test/Mailer") {
+  static readonly layer = Layer.succeed(Mailer)({
+    send: (to) => Effect.succeed(`sent:${to}`),
   });
+}
+class Sender extends Context.Service<Sender, { from: string }>()(
+  "test/Sender",
+) {}
+
+it("gives callbacks, and the middleware, the services of the app layer", async () => {
+  // The middleware needs the app's Mailer to resolve; the action needs it too.
+  const FromMailer = middleware({
+    provides: Sender,
+    resolve: () =>
+      Mailer.use((mailer) => mailer.send("sender")).pipe(
+        Effect.map((from) => ({ from })),
+      ),
+  });
+  const service = defineService("mail", { middleware: [FromMailer] });
+  const send = service.action({
+    name: "send",
+    input: Schema.Struct({ to: Schema.String }),
+    execute: function* ({ input }) {
+      const sender = yield* Sender;
+      const mailer = yield* Mailer;
+      return `${sender.from}>${yield* mailer.send(input.to)}`;
+    },
+  });
+  const app = track(
+    brick({ services: [service], layer: Mailer.layer, requestLogging: false }),
+  );
+  const response = await postJson(app, "/api/mail/send", { to: "a@b.c" });
+  expect(await response.text()).toBe("sent:sender>sent:a@b.c");
+  // In-process, the caller provides the app layer; the middleware resolves from the request.
+  expect(
+    await run(send.run({ to: "x" }).pipe(Effect.provide(Mailer.layer))),
+  ).toBe("sent:sender>sent:x");
+});
+
+it("answers 500 without leaking when a required service is missing", async () => {
+  const service = defineService("missing");
+  service.action({
+    name: "go",
+    execute: () => Mailer.use((mailer) => mailer.send("x")),
+  });
+  const log = (await import("bun:test"))
+    .spyOn(console, "error")
+    .mockImplementation(() => {});
+  try {
+    const response = await postJson(
+      track(brick({ services: [service], requestLogging: false })),
+      "/api/missing/go",
+    );
+    expect(response.status).toBe(500);
+    expect((await response.json()).message).toBe("Internal Server Error");
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("carries Effect.log from an action to the captured logs, and prints it with the call's ids", async () => {
+  const key = Symbol.for(GLOBAL_SYMBOL.logsCapture);
+  const service = defineService("chatter");
+  service.action({
+    name: "talk",
+    execute: () => Effect.log("hello from the action"),
+  });
+  const app = track(
+    brick({ services: [service], requestLogging: false, telemetry: true }),
+  );
+  const headers = { "x-request-id": "req_log", "x-trace-id": "tr_log" };
+  (globalThis as Record<symbol, unknown>)[key] = true;
+  try {
+    await postJson(app, "/api/chatter/talk", {}, headers);
+  } finally {
+    delete (globalThis as Record<symbol, unknown>)[key];
+  }
+  const span = spanStore
+    .spans()
+    .find((item) => item.name === "action chatter.talk");
+  const messages = span?.events
+    .filter((event) => event.name === "log")
+    .map((event) => String(event.attributes?.["log.message"]));
+  expect(messages).toEqual(["hello from the action"]);
+
+  // Not captured: printed to the console, with the ids after the message.
+  const printed: unknown[][] = [];
+  const spy = spyOn(console, "log").mockImplementation((...args) => {
+    printed.push(args);
+  });
+  try {
+    await postJson(app, "/api/chatter/talk", {}, headers);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(printed).toContainEqual([
+    "[INFO]",
+    "hello from the action",
+    { requestId: "req_log", traceId: "tr_log" },
+  ]);
 });

@@ -1,78 +1,21 @@
-import type { Static, TSchema } from "@sinclair/typebox";
-import type { BrickSocketSender } from "./client/socket-types";
-import type { ActionErrorDefinition, ErrorBuilder } from "./types";
+import type { Effect } from "effect";
+import type { AnySchema } from "./action";
+import type { ErrorClasses } from "./errors";
+import type { AnyHandled } from "./handler";
 
-export {
-  BrickSocketError,
-  type BrickClientSocket,
-  type BrickSocketClient,
-  type BrickSocketConnectOptions,
-  type BrickSocketHandlerError,
-  type BrickSocketReconnectOptions,
-  type BrickSocketSender,
-  type BrickSocketStatus,
-  type SocketEventArgs,
-} from "./client/socket-types";
-
-export type SocketSchemas = Record<string, TSchema>;
+/** The events of one direction of a socket, each with the Schema of its payload. Payloads travel as JSON. */
+export type SocketSchemas = Record<string, AnySchema>;
 export type SocketPayloads<S extends SocketSchemas> = {
-  [K in keyof S]: Static<S[K]>;
+  [K in keyof S]: S[K]["Type"];
 };
-export interface BrickSocketConfig<
-  I extends SocketSchemas,
-  O extends SocketSchemas,
-  Ctx,
-  E extends Record<string, ActionErrorDefinition> = {},
-> {
-  name: string;
-  path?: string;
-  description?: string;
-  input: I;
-  output: O;
-  /** Defaults to the upgrade request's origin. */
-  allowedOrigins?: readonly string[];
-  allowMissingOrigin?: boolean;
-  authorize?: (params: { ctx: Ctx }) => boolean | Promise<boolean>;
-  /** Rooms the connection is put in when it opens. */
-  rooms?: (params: {
-    ctx: Ctx;
-  }) => readonly string[] | Promise<readonly string[]>;
-  /** Decides each room a client asks to join. Without it, client joins are refused. */
-  join?: (params: { ctx: Ctx; room: string }) => boolean | Promise<boolean>;
-  /** Rooms one connection can be in at once (default 100). */
-  maxRooms?: number;
-  /** Keep recent emits per room so a reconnecting client gets what it missed. Off by default. */
-  replay?: SocketReplay;
-  /**
-   * Errors handlers may raise with `error.CODE()`, as an action declares them.
-   * A raised error, with a declared or standard code, reaches the client's
-   * `onHandlerError` and the connection stays open; anything else a handler
-   * throws, or any error deciding a join, closes it with `1011` and is logged.
-   */
-  errors?: E;
-  handlers: {
-    [K in keyof I]: (params: {
-      input: Static<I[K]>;
-      ctx: Ctx;
-      socket: BrickSocketSender<SocketPayloads<O>>;
-      error: ErrorBuilder<E>;
-    }) => void | Promise<void>;
-  };
-  open?: (params: {
-    ctx: Ctx;
-    socket: BrickSocketSender<SocketPayloads<O>>;
-  }) => void | Promise<void>;
-  close?: (params: {
-    ctx: Ctx;
-    socket: BrickSocketSender<SocketPayloads<O>>;
-    code: number;
-    reason: string;
-  }) => void | Promise<void>;
-}
+export type SocketEventArgs<Events> = {
+  [K in keyof Events & string]: [event: K, payload: Events[K]];
+}[keyof Events & string];
 
+/** What an `emit` takes beside the event and its payload. */
 export interface SocketEmitOptions {
-  /** A transaction handle from `runInTransaction`: send on commit, drop on rollback. */
-  after?: unknown;
+  /** The `tx` of a `runInTransaction`: the emit is sent when that transaction commits, and dropped when it rolls back. Outside one it is sent at once. */
+  readonly after?: unknown;
 }
 export type SocketEmitArgs<Events> = {
   [K in keyof Events & string]: [
@@ -82,16 +25,11 @@ export type SocketEmitArgs<Events> = {
   ];
 }[keyof Events & string];
 
-/** Returned by `service.socket()`. Emits and kicks reach every process through the app's broker. */
-export interface BrickSocketHandle<Output> {
-  readonly name: string;
-  /** Validates and serializes once, then sends to every connection in the rooms. At most once, unacknowledged. */
-  emit(
-    rooms: string | readonly string[],
-    ...args: SocketEmitArgs<Output>
-  ): void;
-  /** Removes connections from a room; `also` limits it to connections also in that room. */
-  kick(room: string, options?: { also?: string; reason?: string }): void;
+/** What a handler sends through. Each call is an Effect that does nothing until it runs. */
+export interface BrickSocketSender<Events> {
+  /** Locally accepts a message. Does not acknowledge remote delivery. An invalid payload or a closed socket is a defect. */
+  send(...args: SocketEventArgs<Events>): Effect.Effect<void>;
+  close(): Effect.Effect<void>;
 }
 
 export interface SocketReplay {
@@ -101,12 +39,83 @@ export interface SocketReplay {
   maxAgeMs: number;
 }
 
+/** The declaration of `service.socket`. Every callback returns an Effect, or is a generator that yields them, and may need the services of the app's `layer`. */
+export interface SocketConfig<
+  I extends SocketSchemas,
+  O extends SocketSchemas,
+  Ctx,
+  TErrors extends ErrorClasses = readonly [],
+> {
+  readonly name: string;
+  /** Relative to the service's route, static: `/live`. Default: the kebab-cased `name`. */
+  readonly path?: string;
+  readonly description?: string;
+  /** Events the client sends, and the Schemas of their payloads. */
+  readonly input: I;
+  /** Events the server sends. */
+  readonly output: O;
+  /** Defaults to the upgrade request's origin. */
+  readonly allowedOrigins?: readonly string[];
+  readonly allowMissingOrigin?: boolean;
+  /** Skips the service's middleware: the socket opens with no actor, and its `guard` decides who may join. */
+  readonly public?: boolean;
+  /** Fails to refuse the upgrade (403) and any later message (close 1008), with `Unauthorized` or `Forbidden`. It runs after the service's middleware, so it may read what it provides. */
+  readonly guard?: (params: { ctx: Ctx }) => AnyHandled<void>;
+  /** Rooms the connection is put in when it opens. */
+  readonly rooms?: (params: { ctx: Ctx }) => AnyHandled<readonly string[]>;
+  /** Decides each room a client asks to join. Without it, client joins are refused. */
+  readonly join?: (params: { ctx: Ctx; room: string }) => AnyHandled<boolean>;
+  /** Rooms one connection can be in at once (default 100). */
+  readonly maxRooms?: number;
+  /** Keep recent emits per room so a reconnecting client gets what it missed. Off by default. */
+  readonly replay?: SocketReplay;
+  /**
+   * Errors handlers may fail with besides the standard ones, as an action declares them.
+   * A declared or standard error reaches the client's
+   * `onHandlerError` and the connection stays open; anything else a handler
+   * fails with, or any failure deciding a join, closes it with `1011` and is logged.
+   */
+  readonly errors?: TErrors;
+  readonly handlers: {
+    readonly [K in keyof I]: (params: {
+      input: I[K]["Type"];
+      ctx: Ctx;
+      socket: BrickSocketSender<SocketPayloads<O>>;
+    }) => AnyHandled<void>;
+  };
+  readonly open?: (params: {
+    ctx: Ctx;
+    socket: BrickSocketSender<SocketPayloads<O>>;
+  }) => AnyHandled<void>;
+  readonly close?: (params: {
+    ctx: Ctx;
+    socket: BrickSocketSender<SocketPayloads<O>>;
+    code: number;
+    reason: string;
+  }) => AnyHandled<void>;
+}
+
+/** Returned by `service.socket()`. Emits and kicks reach every process through the app's broker. */
+export interface BrickSocketHandle<Output> {
+  readonly name: string;
+  /** Validates and serializes once, then sends to every connection in the rooms. At most once, unacknowledged. An invalid room or payload is a defect. */
+  emit(
+    rooms: string | readonly string[],
+    ...args: SocketEmitArgs<Output>
+  ): Effect.Effect<void>;
+  /** Removes connections from a room; `also` limits it to connections also in that room. */
+  kick(
+    room: string,
+    options?: { also?: string; reason?: string },
+  ): Effect.Effect<void>;
+}
+
 export type SocketBrokerMessage =
   /** `seq` is set by the broker for sockets with replay: `<number>-<number>`, rising per room. */
   | { type: "emit"; topic: string; frame: string; seq?: string }
   | { type: "kick"; topic: string; also?: string; reason?: string };
 
-/** Carries emits and kicks between processes. Topics are `<service>.<socket>:<room>`. */
+/** Carries emits and kicks between processes. Topics are `<service>.<socket>:<room>`; they are part of the wire, so a broker written for 0.16 fits. */
 export interface SocketBroker {
   /**
    * Sends to every subscriber of `message.topic`, in every process, this one
@@ -134,44 +143,57 @@ export interface SocketBroker {
   close?(): void | Promise<void>;
 }
 
-export interface BrickSocketSchema {
-  name: string;
-  path?: string;
-  description?: string;
-  input: string[];
-  output: string[];
-  hasAuthorize: boolean;
-}
-
-export interface SocketSender {
+/** What the server knows of one connection's wire. */
+export interface SocketWire {
   readonly isOpen: boolean;
-  send(event: string, payload: unknown): void;
+  /** Sends an encoded frame. Throws when the socket is closed or its buffer is full. */
+  send(frame: string): void;
   close(): void;
 }
+
+/** One connection's callbacks, from its upgrade to its close. */
 export interface SocketSession {
   /** Server rooms, resolved from the handshake context. */
-  rooms: readonly string[];
-  open(socket: SocketSender): Promise<void>;
-  message(event: string, data: unknown, socket: SocketSender): Promise<void>;
-  join(room: string): Promise<boolean>;
-  close(socket: SocketSender, code: number, reason: string): Promise<void>;
+  readonly rooms: readonly string[];
+  open(wire: SocketWire): Effect.Effect<void, unknown, any>;
+  /** `data` is the payload of a client frame, still JSON. */
+  message(
+    event: string,
+    data: unknown,
+    wire: SocketWire,
+  ): Effect.Effect<void, unknown, any>;
+  join(room: string): Effect.Effect<boolean, unknown, any>;
+  close(
+    wire: SocketWire,
+    code: number,
+    reason: string,
+  ): Effect.Effect<void, unknown, any>;
 }
+
+/** What the app records about a socket. */
+export interface SocketSchema {
+  readonly name: string;
+  readonly path?: string | undefined;
+  readonly description?: string | undefined;
+  readonly input: readonly string[];
+  readonly output: readonly string[];
+  readonly hasAuthorize: boolean;
+}
+
 export interface RegisteredSocket {
-  schema: BrickSocketSchema;
-  input: SocketSchemas;
-  output: SocketSchemas;
-  /** The errors its handlers declare, for the client contract. */
-  errors?: Record<string, ActionErrorDefinition>;
-  allowedOrigins?: readonly string[];
-  allowMissingOrigin?: boolean;
-  maxRooms: number;
-  replay?: SocketReplay;
+  readonly schema: SocketSchema;
+  readonly input: SocketSchemas;
+  readonly output: SocketSchemas;
+  /** The errors its handlers declare. */
+  readonly errors?: ErrorClasses | undefined;
+  readonly allowedOrigins?: readonly string[] | undefined;
+  readonly allowMissingOrigin?: boolean | undefined;
+  readonly maxRooms: number;
+  readonly replay?: SocketReplay | undefined;
   /** Brokers of the apps this socket is mounted in. */
-  brokers: Set<SocketBroker>;
-  handle: BrickSocketHandle<any>;
-  topicPrefix: string;
+  readonly brokers: Set<SocketBroker>;
+  readonly handle: BrickSocketHandle<any>;
+  readonly topicPrefix: string;
   topic(room: string): string;
-  connect(request: Request): Promise<SocketSession>;
-  /** A plugin's deps, for a socket its setup declared. */
-  deps?: Readonly<Record<string, unknown>>;
+  connect(request: Request): Effect.Effect<SocketSession, unknown, any>;
 }

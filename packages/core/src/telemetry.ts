@@ -1,79 +1,631 @@
-import { ATTR } from "./client/telemetry-names";
-import { redactText, redacting } from "./sensitive";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { formatWithOptions } from "node:util";
 import {
-  context,
-  isSpanContextValid,
-  propagation,
-  ROOT_CONTEXT,
-  SpanKind,
-  SpanStatusCode,
-  trace,
-  type Attributes,
-  type Span,
-} from "@opentelemetry/api";
+  Cause,
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Result,
+  Tracer,
+} from "effect";
+import { FetchHttpClient } from "effect/http";
+import { OtlpSerialization, OtlpTracer } from "effect/observability";
+import { Statement } from "effect/sql";
+import { codeOf, failureOfCause, statusOf } from "./errors";
+import { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
 
-const INSTRUMENTATION_SCOPE = "@brickkit/core";
 const MAX_TEXT_LENGTH = 500;
 const MAX_STATEMENT_LENGTH = 2000;
-const DATABASE_INSTRUMENTED = Symbol.for("brickkit.telemetry.database");
-const FETCH_INSTRUMENTED = Symbol.for("brickkit.telemetry.fetch");
-const SQLITE_STATEMENT_METHODS = ["all", "get", "run", "values"] as const;
+const MAX_LOG_LENGTH = 4000;
+const MAX_LOGS_PER_SPAN = 100;
+const MAX_FINISHED = 10_000;
+const SQL_SPAN = "brick.sql";
+const SQL_TEXT = "db.query.text";
+const SQL_SYSTEM = "db.system.name";
+const SQL_METHOD = "effect.sql.method";
+const FETCH_INSTRUMENTED = Symbol.for("brickkit.core.telemetry.fetch");
 
-type Outcome =
-  | { failed: false; value: unknown }
-  | { failed: true; error: unknown };
+export type SpanAttributes = Record<string, unknown>;
 
-/** Run `fn` as a child of the active span, ending the span when its result settles. */
-export function withSpan<T>(
+export interface SpanEventRecord {
+  name: string;
+  timeMs: number;
+  attributes: SpanAttributes;
+}
+
+/** A span began. The dashboard shows it as a request in flight. */
+export interface SpanStartRecord {
+  phase: "start";
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  name: string;
+  startMs: number;
+  attributes: SpanAttributes;
+}
+
+/** A span ended, with everything the dashboard shows of it. */
+export interface SpanEndRecord {
+  phase: "end";
+  traceId: string;
+  spanId: string;
+  name: string;
+  endMs: number;
+  status: "unset" | "ok" | "error";
+  statusMessage?: string;
+  attributes: SpanAttributes;
+  events: SpanEventRecord[];
+}
+
+/** What the dashboard reads: the records of the CLI's own tracer, in the same shape. */
+export type TelemetryRecord = SpanStartRecord | SpanEndRecord;
+
+/** A span that ended, whole. */
+export interface FinishedSpan {
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  name: string;
+  kind: Tracer.SpanKind;
+  startMs: number;
+  endMs: number;
+  status: "unset" | "error";
+  statusMessage?: string;
+  attributes: SpanAttributes;
+  events: SpanEventRecord[];
+}
+
+/**
+ * The spans of this process, in memory: the finished ones (the newest 10,000)
+ * for whoever reads them, and a feed of start and end records for a dashboard.
+ */
+export class SpanStore {
+  readonly #finished: FinishedSpan[] = [];
+  readonly #listeners = new Set<(records: TelemetryRecord[]) => void>();
+
+  /** Our own subscribers, and those a CLI registered by name before this package loaded. */
+  #audience(): Iterable<(records: TelemetryRecord[]) => void> {
+    const shared = (globalThis as Record<symbol, unknown>)[
+      Symbol.for(GLOBAL_SYMBOL.spanListeners)
+    ] as Set<(records: TelemetryRecord[]) => void> | undefined;
+    return shared?.size ? [...this.#listeners, ...shared] : this.#listeners;
+  }
+
+  /** The finished spans, oldest first. */
+  spans(): readonly FinishedSpan[] {
+    return this.#finished;
+  }
+
+  clear(): void {
+    this.#finished.length = 0;
+  }
+
+  /** Call `listener` with each record as it happens. Returns the function that stops it. */
+  subscribe(listener: (records: TelemetryRecord[]) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** @internal */
+  start(record: SpanStartRecord): void {
+    for (const listener of this.#audience()) listener([record]);
+  }
+
+  /** @internal */
+  finish(span: FinishedSpan): void {
+    this.#finished.push(span);
+    if (this.#finished.length > MAX_FINISHED) this.#finished.shift();
+    const audience = this.#audience();
+    if (audience === this.#listeners && this.#listeners.size === 0) return;
+    const record: SpanEndRecord = {
+      phase: "end",
+      traceId: span.traceId,
+      spanId: span.spanId,
+      name: span.name,
+      endMs: span.endMs,
+      status: span.status,
+      ...(span.statusMessage === undefined
+        ? {}
+        : { statusMessage: span.statusMessage }),
+      attributes: span.attributes,
+      events: span.events,
+    };
+    for (const listener of audience) listener([record]);
+  }
+}
+
+/** Shared through `globalThis`, because the CLI and the app may each hold their own copy of Brick. */
+export const spanStore: SpanStore = ((globalThis as Record<symbol, unknown>)[
+  Symbol.for(GLOBAL_SYMBOL.spans)
+] ??= new SpanStore()) as SpanStore;
+
+const truncate = (text: string, limit = MAX_TEXT_LENGTH) =>
+  text.length > limit ? `${text.slice(0, limit)}…` : text;
+
+const toMs = (nanos: bigint) => Number(nanos) / 1e6;
+const nowNanos = () =>
+  BigInt(Math.round((performance.timeOrigin + performance.now()) * 1e6));
+
+const messageOf = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+type SpanOptions = Parameters<Tracer.Tracer["span"]>[0];
+
+/** A span of the app's tracer: records what the dashboard reads when it starts and ends, and hands it to the OTLP tracer when there is one. */
+class BrickSpan extends Tracer.NativeSpan {
+  readonly #sql: boolean;
+  readonly #options: SpanOptions;
+  readonly #otlp: Tracer.Tracer | undefined;
+  #started = false;
+  #failure: { message: string } | undefined;
+  #logs = 0;
+
+  constructor(options: SpanOptions, otlp?: Tracer.Tracer) {
+    super(options);
+    this.#options = options;
+    this.#otlp = otlp;
+    this.#sql = options.name === SQL_SPAN;
+    queueMicrotask(() => this.#begin());
+  }
+
+  #begin(): void {
+    if (this.#started) return;
+    this.#started = true;
+    const parent = Option.getOrUndefined(this.parent);
+    spanStore.start({
+      phase: "start",
+      traceId: this.traceId,
+      spanId: this.spanId,
+      ...(parent && { parentSpanId: parent.spanId }),
+      name: this.name,
+      startMs: toMs(this.status.startTime),
+      attributes: this.#snapshot(),
+    });
+  }
+
+  #snapshot(): SpanAttributes {
+    const attributes: SpanAttributes = {};
+    for (const [key, value] of this.attributes)
+      attributes[key] =
+        typeof value === "string" ? truncate(value, MAX_LOG_LENGTH) : value;
+    return attributes;
+  }
+
+  override attribute(key: string, value: unknown): void {
+    if (this.status._tag === "Ended") return;
+    if (this.#sql) {
+      if (key === SQL_METHOD) return;
+      if (key === SQL_SYSTEM) return super.attribute(ATTR.dbSystem, value);
+      if (key === SQL_TEXT) {
+        const sql = String(value);
+        const operation = sql.trim().split(/\s+/, 1)[0]?.toUpperCase() || "SQL";
+        Object.assign(this, { name: `SQL ${operation}` });
+        super.attribute(ATTR.dbOperation, operation);
+        return super.attribute(
+          ATTR.dbStatement,
+          truncate(sql, MAX_STATEMENT_LENGTH),
+        );
+      }
+    }
+    super.attribute(key, value);
+  }
+
+  /** Add an `Effect.log` line to the span, up to 100 of them. */
+  log(level: string, message: string): void {
+    if (this.status._tag === "Ended") return;
+    if (++this.#logs > MAX_LOGS_PER_SPAN)
+      return super.attribute(ATTR.logsDropped, this.#logs - MAX_LOGS_PER_SPAN);
+    this.event(SPAN.logEvent, nowNanos(), {
+      [ATTR.logLevel]: level,
+      [ATTR.logMessage]: message,
+    });
+  }
+
+  #fail(error: unknown, endTime: bigint): void {
+    const named = error instanceof Error;
+    this.event(SPAN.exceptionEvent, endTime, {
+      "exception.type": named ? error.name : typeof error,
+      [ATTR.exceptionMessage]: messageOf(error),
+      ...(named && error.stack ? { [ATTR.exceptionStack]: error.stack } : {}),
+    });
+    this.#failure = { message: truncate(messageOf(error)) };
+  }
+
+  #record(cause: Cause.Cause<unknown>, endTime: bigint): void {
+    const found = Cause.findError(cause);
+    const error = failureOfCause(cause);
+    if (error) {
+      super.attribute(ATTR.errorCode, codeOf(error));
+      super.attribute(ATTR.errorStatus, statusOf(error));
+      super.attribute(ATTR.errorMessage, truncate(error.message));
+      if (statusOf(error) >= 500) this.#fail(error, endTime);
+      return;
+    }
+    const defect = Cause.findDefect(cause);
+    const thrown = Result.isSuccess(found)
+      ? found.success
+      : Result.isSuccess(defect)
+        ? defect.success
+        : Cause.squash(cause);
+    if (this.attributes.has(ATTR.action)) {
+      super.attribute(ATTR.errorCode, "INTERNAL_SERVER_ERROR");
+      super.attribute(ATTR.errorStatus, 500);
+      super.attribute(ATTR.errorMessage, "Internal Server Error");
+    }
+    this.#fail(thrown, endTime);
+  }
+
+  override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
+    if (this.status._tag === "Ended") return;
+    this.#begin();
+    if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+      this.#record(exit.cause, endTime);
+    const http = this.attributes.get(ATTR.httpStatus);
+    if (
+      typeof http === "number" &&
+      http >= (this.kind === "client" ? 400 : 500)
+    )
+      this.#failure ??= { message: `HTTP ${http}` };
+    super.end(endTime, exit);
+    const parent = Option.getOrUndefined(this.parent);
+    spanStore.finish({
+      traceId: this.traceId,
+      spanId: this.spanId,
+      ...(parent && { parentSpanId: parent.spanId }),
+      name: this.name,
+      kind: this.kind,
+      startMs: toMs(this.status.startTime),
+      endMs: toMs(endTime),
+      status: this.#failure ? "error" : "unset",
+      ...(this.#failure && { statusMessage: this.#failure.message }),
+      attributes: this.#snapshot(),
+      events: this.events.map(([name, time, attributes]) => ({
+        name,
+        timeMs: toMs(time),
+        attributes,
+      })),
+    });
+    this.#export(endTime, exit);
+  }
+
+  /**
+   * The OTLP tracer makes its span at the end, from this one's final state, and
+   * under its ids, so a trace the exporter sends has the shape the store has.
+   */
+  #export(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
+    if (!this.#otlp) return;
+    const span = this.#otlp.span({ ...this.#options, name: this.name });
+    if (!(span instanceof Tracer.NativeSpan)) {
+      // The exporter's span is its own class, with the same public fields.
+      Object.assign(span, { _traceId: this.traceId, _spanId: this.spanId });
+    } else {
+      span._traceId = this.traceId;
+      span._spanId = this.spanId;
+    }
+    for (const [key, value] of this.attributes) span.attribute(key, value);
+    for (const [name, time, attributes] of this.events)
+      span.event(name, time, attributes);
+    span.end(endTime, exit);
+  }
+}
+
+/**
+ * The span the code running now belongs to. Effect runs each step of a fiber
+ * inside it, so a promise an action starts keeps it across its `await`s.
+ */
+const running = new AsyncLocalStorage<BrickSpan>();
+
+/**
+ * The tracer of an app with `telemetry`. A statement outside any span is not
+ * recorded, as core records none outside a request.
+ */
+const makeBrickTracer = (otlp?: Tracer.Tracer): Tracer.Tracer =>
+  Tracer.make({
+    span: (options) =>
+      options.name === SQL_SPAN && Option.isNone(options.parent)
+        ? new Tracer.NativeSpan(options)
+        : new BrickSpan(options, otlp),
+    context: (primitive, fiber) => {
+      const span = fiber.cache.span;
+      return span instanceof BrickSpan
+        ? running.run(span, () => primitive["~effect/Effect/evaluate"](fiber))
+        : primitive["~effect/Effect/evaluate"](fiber);
+    },
+  });
+
+export const brickTracer: Tracer.Tracer = makeBrickTracer();
+
+/** Provided when the app has `telemetry`: what the stages check before they add a span. */
+export class Telemetry extends Context.Service<Telemetry, SpanStore>()(
+  "@brickkit/core/Telemetry",
+) {}
+
+/**
+ * Turns the app's tracing on: its tracer, the span store, and SQL statements
+ * named `SQL <OPERATION>` with `db.system`, `db.operation` and `db.statement`.
+ */
+export const telemetryLayer: Layer.Layer<Telemetry> = Layer.mergeAll(
+  Layer.succeed(Telemetry)(spanStore),
+  Layer.succeed(Tracer.Tracer)(brickTracer),
+  Layer.succeed(Statement.SpanNameGenerator)(() => SQL_SPAN),
+) as Layer.Layer<Telemetry>;
+
+/** Where `brick({ telemetry: { otlp } })` sends spans, over OTLP/HTTP as JSON. */
+export interface OtlpOptions {
+  /** The traces endpoint, such as `http://localhost:4318/v1/traces`. */
+  url: string;
+  /** Request headers, such as an API key. */
+  headers?: Record<string, string>;
+  /** Names the service in the backend. */
+  resource?: {
+    serviceName?: string;
+    serviceVersion?: string;
+    attributes?: Record<string, unknown>;
+  };
+  /** How often a batch is sent, as a Duration (default `"5 seconds"`). */
+  exportInterval?: Parameters<typeof OtlpTracer.layer>[0]["exportInterval"];
+}
+
+/** The `telemetry` option's object form. */
+export interface TelemetryOptions {
+  /**
+   * Also export spans over OTLP/HTTP (JSON). An object names the endpoint; `true`
+   * reads the standard `OTEL_EXPORTER_OTLP_ENDPOINT` (or `_TRACES_ENDPOINT`),
+   * `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SDK_DISABLED`, and exports only when
+   * `OTEL_TRACES_EXPORTER=otlp`, an endpoint and `OTEL_SERVICE_NAME` are all
+   * set. Spans still go to Brick's store too.
+   */
+  otlp?: true | OtlpOptions;
+}
+
+/**
+ * `telemetryLayer`, and the OTLP export when `otlp` asks for it. The exporter
+ * sends batches in the background and flushes them when the app stops.
+ */
+export const telemetryLayerOf = (
+  otlp?: TelemetryOptions["otlp"],
+): Layer.Layer<Telemetry> => {
+  if (!otlp) return telemetryLayer;
+  const exporter = (
+    otlp === true
+      ? OtlpTracer.layerFromConfig()
+      : OtlpTracer.layer({
+          url: otlp.url,
+          ...(otlp.headers && { headers: otlp.headers }),
+          ...(otlp.resource && { resource: otlp.resource }),
+          ...(otlp.exportInterval && { exportInterval: otlp.exportInterval }),
+        })
+  ).pipe(
+    Layer.provide(OtlpSerialization.layerJson),
+    Layer.provide(FetchHttpClient.layer),
+  );
+  return Layer.effectContext(
+    Effect.gen(function* () {
+      // The exporter's layer holds the OTLP tracer too, though it is typed as the flusher.
+      const built = yield* Layer.build(exporter);
+      const tracer = Context.getOption(
+        built as unknown as Context.Context<Tracer.Tracer>,
+        Tracer.Tracer,
+      );
+      return Context.make(Telemetry, spanStore).pipe(
+        Context.add(
+          Tracer.Tracer,
+          makeBrickTracer(Option.getOrUndefined(tracer)),
+        ),
+        Context.add(Statement.SpanNameGenerator, () => SQL_SPAN),
+      );
+    }),
+  ) as unknown as Layer.Layer<Telemetry>;
+};
+
+const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
+
+/** The caller's span, from a W3C `traceparent` header. */
+function externalParent(
+  header: string | null,
+): Tracer.ExternalSpan | undefined {
+  const match = header ? TRACEPARENT.exec(header) : null;
+  if (!match || /^0+$/.test(match[1]!) || /^0+$/.test(match[2]!))
+    return undefined;
+  return Tracer.externalSpan({
+    traceId: match[1]!,
+    spanId: match[2]!,
+    sampled: (parseInt(match[3]!, 16) & 1) === 1,
+  });
+}
+
+/** The `traceparent` a response carries, so the caller can continue the trace. */
+export const traceparentOf = (span: Tracer.Span) =>
+  `00-${span.traceId}-${span.spanId}-${span.sampled ? "01" : "00"}`;
+
+/**
+ * Run `body` inside a server span for one HTTP request. The span continues the
+ * caller's trace when a W3C `traceparent` arrives. `body` gets the span, so it
+ * can answer with the trace id and record the response.
+ */
+export function traceRequest<A, E, R>(
+  request: Request,
+  method: string,
+  route: string,
+  body: (span: Tracer.Span) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  const parent = externalParent(request.headers.get("traceparent"));
+  return Effect.useSpan(
+    `${method} ${route}`,
+    {
+      kind: "server",
+      ...(parent && { parent }),
+      attributes: {
+        [ATTR.httpMethod]: method,
+        [ATTR.httpRoute]: route,
+        [ATTR.urlPath]: new URL(request.url).pathname,
+      },
+    },
+    (span) =>
+      body(span).pipe(
+        Effect.withParentSpan(span, { captureStackTrace: false }),
+      ),
+  );
+}
+
+/** One socket connection's span: from upgrade to close, the parent of what each callback runs. */
+export interface SocketSpan {
+  readonly span: Tracer.Span;
+  /** Links a trace that only arrives in a frame; a started span cannot be re-parented. */
+  link(traceparent: string): void;
+  /** Ends the span with `attributes`; a `failure` marks it as an error. */
+  end(attributes: SpanAttributes, failure?: unknown): void;
+}
+
+/**
+ * Start `name` as a server span for a WebSocket upgrade, continuing the
+ * caller's trace when a W3C `traceparent` arrives. It stays open until `end`,
+ * so it is made by hand: `Effect.useSpan` would end it with its first callback.
+ */
+export function startSocketSpan(
   name: string,
-  attributes: Attributes,
-  fn: () => T,
-  kind: SpanKind = SpanKind.INTERNAL,
-): T {
-  return trace
-    .getTracer(INSTRUMENTATION_SCOPE)
-    .startActiveSpan(name, { kind, attributes }, (span) =>
-      settle(fn, (outcome) => {
-        if (outcome.failed) recordThrown(span, outcome.error);
-        span.end();
-      }),
+  request: Request,
+  attributes: SpanAttributes,
+  // The app's tracer, which exports over OTLP when the app asks for it.
+  tracer: Tracer.Tracer = brickTracer,
+): SocketSpan {
+  const parent = externalParent(request.headers.get("traceparent"));
+  const span = tracer.span({
+    name,
+    parent: parent ? Option.some(parent) : Option.none(),
+    annotations: Context.empty(),
+    links: [],
+    startTime: nowNanos(),
+    kind: "server",
+    root: !parent,
+    sampled: parent?.sampled ?? true,
+  });
+  const record = (values: SpanAttributes) => {
+    for (const [key, value] of Object.entries(values))
+      span.attribute(key, value);
+  };
+  record({
+    [ATTR.httpMethod]: "GET",
+    [ATTR.urlPath]: new URL(request.url).pathname,
+    ...attributes,
+  });
+  return {
+    span,
+    link(traceparent) {
+      const linked = externalParent(traceparent);
+      if (linked) span.addLinks([{ span: linked, attributes: {} }]);
+    },
+    end(final, failure) {
+      record(final);
+      span.end(
+        nowNanos(),
+        failure === undefined ? Exit.void : Exit.die(failure),
+      );
+    },
+  };
+}
+
+/**
+ * Wrap a raw route handler so each of its requests gets a server span in
+ * Brick's span store (`spanStore`, which `brick dev` and the dashboard read).
+ * For routes you serve yourself around `app.fetch`: they are outside actions
+ * and endpoints, so `brick({ telemetry })` does not reach them. The span
+ * continues the caller's `traceparent`.
+ *
+ * @param route - The route as it should read in the trace, such as `/raw/:id`.
+ * @example
+ * Bun.serve({ routes: { "/hook": traceRoute("/hook", (request) => new Response("ok")) } });
+ */
+export function traceRoute(
+  route: string,
+  handler: (request: Request) => Response | Promise<Response>,
+): (request: Request) => Promise<Response> {
+  return async (request) => {
+    const exit = await Effect.runPromiseExit(
+      traceRequest(request, request.method, route, (span) =>
+        Effect.tryPromise({
+          try: async () => handler(request),
+          catch: (error) => error,
+        }).pipe(
+          Effect.tap((response) =>
+            Effect.sync(() =>
+              recordResponse(
+                span,
+                response,
+                request.headers.get("x-trace-id") ?? span.traceId,
+              ),
+            ),
+          ),
+        ),
+      ).pipe(Effect.provide(telemetryLayer)),
     );
+    // The handler's own error, not Effect's wrapper of it.
+    if (Exit.isSuccess(exit)) return exit.value;
+    throw Cause.squash(exit.cause);
+  };
 }
 
 /**
- * Add a child span for an in-process call, but only inside a request that is
- * already traced. Calls made outside instrumented requests run unchanged.
+ * Record how a request ended: its status and the trace id the caller can quote.
+ * A server fault (5xx) also keeps its code, as the dashboard's errors view lists it.
  */
-export function withCallSpan<T>(
-  name: string,
-  attributes: Attributes,
-  fn: () => T,
-): T {
-  return inTrace() ? withSpan(name, attributes, fn) : fn();
+export function recordResponse(
+  span: Tracer.Span,
+  response: { status: number },
+  traceId: string,
+  failure?: { code: string; status: number; message: string },
+): void {
+  span.attribute(ATTR.httpStatus, response.status);
+  span.attribute(ATTR.traceId, traceId);
+  if (!failure) return;
+  span.attribute(ATTR.errorCode, failure.code);
+  span.attribute(ATTR.errorStatus, failure.status);
+  span.attribute(ATTR.errorMessage, truncate(failure.message));
 }
 
 /**
- * Whether a child span would join a trace: the active span is recording and
- * has a valid context. A non-recording span, such as one from a tracer that
- * never got the registered provider, would make each child a root trace.
+ * Wrap a call of an action in a span. Over HTTP (`wire`) it is `action
+ * <service>.<action>`. In-process it is `rpc <service>.<action>`, and only
+ * inside a call that is already traced. Without `telemetry` it adds nothing.
  */
-function inTrace(): boolean {
-  const span = trace.getActiveSpan();
-  return (
-    Boolean(span?.isRecording()) && isSpanContextValid(span!.spanContext())
+export function traceAction<A, E, R>(
+  service: string,
+  action: string,
+  wire: boolean,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  return Effect.flatMap(
+    Effect.all([
+      Effect.serviceOption(Telemetry),
+      Effect.withFiber((fiber) =>
+        Effect.succeed(fiber.cache.span !== undefined),
+      ),
+    ]),
+    ([telemetry, traced]) =>
+      Option.isNone(telemetry) || (!wire && !traced)
+        ? effect
+        : Effect.withSpan(
+            `${wire ? SPAN.actionPrefix : SPAN.rpcPrefix}${service}.${action}`,
+            {
+              attributes: { [ATTR.service]: service, [ATTR.action]: action },
+            },
+            { captureStackTrace: false },
+          )(effect),
   );
 }
 
 /**
  * Run one try of a schedule as a root span, `schedule <name>`, so the SQL,
  * fetch calls and log lines of the run share its trace. Never a child of
- * whatever context started the tick, such as the request that triggered it.
+ * whatever started the tick, such as the request that triggered it.
  */
-export function traceScheduleRun<T>(
+export function traceScheduleRun<A, E, R>(
   run: { schedule: string; trigger: string; attempt: number; slot: string },
-  fn: () => Promise<T>,
-): Promise<T> {
-  return trace.getTracer(INSTRUMENTATION_SCOPE).startActiveSpan(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  return Effect.useSpan(
     `schedule ${run.schedule}`,
     {
       root: true,
@@ -85,231 +637,50 @@ export function traceScheduleRun<T>(
       },
     },
     (span) =>
-      settle(fn, (outcome) => {
-        span.setAttribute(
-          ATTR.scheduleOutcome,
-          outcome.failed ? "failed" : "succeeded",
-        );
-        if (outcome.failed) recordThrown(span, outcome.error);
-        span.end();
-      }),
+      effect.pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() =>
+            span.attribute(
+              ATTR.scheduleOutcome,
+              Exit.isFailure(exit) ? "failed" : "succeeded",
+            ),
+          ),
+        ),
+        Effect.withParentSpan(span, { captureStackTrace: false }),
+      ),
   );
 }
 
-interface HttpContext {
-  request?: Request;
-  headers?: Record<string, string | undefined>;
-  set?: { status?: unknown; headers?: Record<string, unknown> };
-}
-
-/** What a raw route handler receives from `traceRoute`. Read the body from `request`. */
-export interface RawRouteContext {
-  request: Request;
-  headers: Record<string, string | undefined>;
-  set: { status?: unknown; headers?: Record<string, unknown> };
-  params: Record<string, string>;
-  query: Record<string, string | undefined>;
-}
-
-/**
- * Wrap a raw route handler so each of its requests gets a server span. Use it
- * for routes registered directly on the app, outside actions and endpoints,
- * such as auth or webhook routes. Spans are recorded whenever a tracer provider
- * is registered; `brick({ telemetry })` does not apply to these routes.
- *
- * The wrapper forwards only the fields listed in `RawRouteContext`. Elysia
- * decides what to parse from the handler's destructuring, and forwarding the
- * whole context would parse the body and leave `request.json()` with nothing.
- */
-export function traceRoute<T>(
-  route: string,
-  handler: (context: RawRouteContext) => T,
-): (context: RawRouteContext) => T {
-  return ({ request, headers, set, params, query }) =>
-    traceHttpRequest({ request, headers, set }, request.method, route, () =>
-      handler({ request, headers, set, params, query }),
-    );
-}
-
-/**
- * Wrap one HTTP request in a server span. The span continues the caller's
- * trace when a W3C `traceparent` arrives. Without an `x-trace-id` header, the
- * request id Brick returns is the span's trace id, so clients can find the
- * request in the dashboard.
- */
-export function traceHttpRequest<T>(
-  request: HttpContext,
-  method: string,
-  route: string,
-  fn: () => T,
-): T {
-  const attributes: Attributes = {
-    [ATTR.httpMethod]: method,
-    [ATTR.httpRoute]: route,
-  };
-  if (request.request) {
-    attributes[ATTR.urlPath] = new URL(request.request.url).pathname;
-  }
-  const headers = request.headers ?? {};
-  const parent = propagation.extract(context.active(), headers);
-  return trace
-    .getTracer(INSTRUMENTATION_SCOPE)
-    .startActiveSpan(
-      `${method} ${route}`,
-      { kind: SpanKind.SERVER, attributes },
-      parent,
-      (span) => {
-        if (!headers["x-trace-id"]) {
-          headers["x-trace-id"] = span.spanContext().traceId;
-        }
-        const outgoing: Record<string, string> = {};
-        propagation.inject(context.active(), outgoing);
-        if (request.set?.headers) Object.assign(request.set.headers, outgoing);
-        return settle(fn, (outcome) => {
-          // Raw handlers often return a Response, whose status Elysia's `set` never sees.
-          const status = outcome.failed
-            ? 500
-            : outcome.value instanceof Response
-              ? outcome.value.status
-              : responseStatus(request.set?.status);
-          if (outcome.failed) recordThrown(span, outcome.error);
-          span.setAttribute(ATTR.httpStatus, status);
-          const traceId = headers["x-trace-id"];
-          if (traceId) span.setAttribute(ATTR.traceId, traceId);
-          if (status >= 500) {
-            span.setStatus({
-              code: SpanStatusCode.ERROR,
-              message: `HTTP ${status}`,
-            });
-          }
-          span.end();
-        });
-      },
-    );
-}
-
-/** One socket connection's span: from upgrade to close, active in each callback through `run`. */
-export interface SocketSpan {
-  run<T>(fn: () => T): T;
-  /** Links a trace that only arrives in a frame; a started span cannot be re-parented. */
-  link(traceparent: string): void;
-  fail(error: unknown): void;
-  end(attributes: Attributes): void;
-}
-
-/**
- * Start `name` as a server span for a WebSocket upgrade, continuing the
- * caller's trace when a W3C `traceparent` arrives. It stays open until `end`.
- */
-export function startSocketSpan(
-  name: string,
-  request: Request,
-  attributes: Attributes,
-): SocketSpan {
-  const parent = propagation.extract(
-    context.active(),
-    Object.fromEntries(request.headers),
-  );
-  const span = trace.getTracer(INSTRUMENTATION_SCOPE).startSpan(
-    name,
-    {
-      kind: SpanKind.SERVER,
-      attributes: {
-        [ATTR.httpMethod]: "GET",
-        [ATTR.urlPath]: new URL(request.url).pathname,
-        ...attributes,
-      },
-    },
-    parent,
-  );
-  const active = trace.setSpan(parent, span);
-  return {
-    run: (fn) => context.with(active, fn),
-    link(traceparent) {
-      const linked = trace.getSpanContext(
-        propagation.extract(ROOT_CONTEXT, { traceparent }),
-      );
-      if (linked && isSpanContextValid(linked))
-        span.addLink({ context: linked });
-    },
-    fail: (error) => recordThrown(span, error),
-    end(final) {
-      span.setAttributes(final);
-      span.end();
-    },
-  };
-}
-
-/**
- * Attach a handled failure to the active span. Brick returns these as
- * responses rather than throwing, so only server faults (5xx) mark the span
- * as errored; client errors keep their code as an attribute.
- */
-export function recordFailure(
-  error: unknown,
-  failure: { status: number; code: string; message: string },
-): void {
-  const span = trace.getActiveSpan();
-  if (!span) return;
-  span.setAttributes({
-    [ATTR.errorCode]: failure.code,
-    [ATTR.errorStatus]: failure.status,
-    [ATTR.errorMessage]: truncate(failure.message),
-  });
-  if (failure.status >= 500) recordThrown(span, error);
-}
-
-export function recordWebhook(
+/** Note on the running span which webhook delivered, its event id and what became of it. Never the body or the signature. */
+export const recordWebhook = (
   name: string,
   eventId: string | undefined,
   outcome: string,
-): void {
-  trace.getActiveSpan()?.setAttributes({
+) =>
+  Effect.annotateCurrentSpan({
     [ATTR.webhook]: name,
     ...(eventId === undefined ? {} : { [ATTR.webhookEventId]: eventId }),
     [ATTR.webhookOutcome]: outcome,
   });
-}
 
 /**
- * Record SQL statements as client spans for the database behind a service.
- * Drizzle's logger has no timing, so the hook sits on the driver: each
- * statement is timed where the driver runs it. Statements outside traced
- * requests are not recorded. Calling this again on the same client is a no-op.
+ * Count outbound requests made under a traced call as client spans, with the
+ * method, host, path and status: never the query, credentials, headers or body.
+ * Calling it again does nothing.
  */
-export function instrumentDatabase(db: unknown): void {
-  const client = (db as { $client?: unknown } | undefined)?.$client;
-  // postgres.js clients are callable functions, so accept both shapes.
-  if (
-    (typeof client !== "object" && typeof client !== "function") ||
-    client === null
-  ) {
-    return;
-  }
-  const driver = client as Record<PropertyKey, unknown>;
-  if (driver[DATABASE_INSTRUMENTED]) return;
-  if (typeof driver.prepare === "function") {
-    instrumentBunSqlite(driver as unknown as BunSqliteClient);
-  } else if (typeof driver.unsafe === "function") {
-    instrumentPostgres(driver as unknown as PostgresClient);
-  } else {
-    return;
-  }
-  driver[DATABASE_INSTRUMENTED] = true;
-}
-
 export function instrumentFetch(): void {
   const original = globalThis.fetch as typeof fetch & {
     [FETCH_INSTRUMENTED]?: true;
   };
   if (original[FETCH_INSTRUMENTED]) return;
   // A Proxy keeps fetch's own properties, such as Bun's `fetch.preconnect`.
-  const wrapped = new Proxy(original, {
+  globalThis.fetch = new Proxy(original, {
     get: (target, key) =>
       key === FETCH_INSTRUMENTED ? true : Reflect.get(target, key),
     apply(target, self, args: Parameters<typeof fetch>) {
       const [input, init] = args;
-      if (!inTrace()) return Reflect.apply(target, self, args);
+      const parent = running.getStore();
+      if (!parent) return Reflect.apply(target, self, args);
       let url: URL;
       try {
         url = new URL(input instanceof Request ? input.url : String(input));
@@ -319,23 +690,21 @@ export function instrumentFetch(): void {
       const method = (
         init?.method ?? (input instanceof Request ? input.method : "GET")
       ).toUpperCase();
-      const span = trace.getTracer(INSTRUMENTATION_SCOPE).startSpan(
-        truncate(redactText(`${method} ${url.host}${url.pathname}`)),
-        {
-          kind: SpanKind.CLIENT,
-          attributes: {
-            [ATTR.httpMethod]: method,
-            [ATTR.urlFull]: truncate(
-              redactText(`${url.origin}${url.pathname}`),
-            ),
-            [ATTR.serverAddress]: url.hostname,
-          },
-        },
-        context.active(),
-      );
+      const span = brickTracer.span({
+        name: truncate(`${method} ${url.host}${url.pathname}`),
+        parent: Option.some(parent),
+        annotations: Context.empty(),
+        links: [],
+        startTime: nowNanos(),
+        kind: "client",
+        root: false,
+        sampled: true,
+      });
+      span.attribute(ATTR.httpMethod, method);
+      span.attribute(ATTR.urlFull, truncate(`${url.origin}${url.pathname}`));
+      span.attribute(ATTR.serverAddress, url.hostname);
       const fail = (error: unknown) => {
-        recordThrown(span, error);
-        span.end();
+        span.end(nowNanos(), Exit.die(error));
         throw error;
       };
       let pending: Promise<Response>;
@@ -345,188 +714,54 @@ export function instrumentFetch(): void {
         return fail(error);
       }
       return pending.then((response) => {
-        span.setAttribute(ATTR.httpStatus, response.status);
-        if (response.status >= 400) {
-          span.setStatus({
-            code: SpanStatusCode.ERROR,
-            message: `HTTP ${response.status}`,
-          });
-        }
-        span.end();
+        span.attribute(ATTR.httpStatus, response.status);
+        span.end(nowNanos(), Exit.void);
         return response;
       }, fail);
     },
   });
-  globalThis.fetch = wrapped;
 }
 
-type BunSqliteStatement = Record<
-  (typeof SQLITE_STATEMENT_METHODS)[number],
-  (...args: unknown[]) => unknown
->;
+// ANSI colors and titles, which Better Auth and the like print and a web page shows as stray characters.
+// oxlint-disable no-control-regex
+const ANSI =
+  /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))/g;
+// oxlint-enable no-control-regex
 
-interface BunSqliteClient {
-  prepare: (sql: string) => BunSqliteStatement;
-}
-
-function instrumentBunSqlite(client: BunSqliteClient): void {
-  const prepare = client.prepare.bind(client);
-  client.prepare = (sql: string) => {
-    const statement = prepare(sql);
-    for (const method of SQLITE_STATEMENT_METHODS) {
-      const original = statement[method];
-      if (typeof original !== "function") continue;
-      statement[method] = (...args: unknown[]) =>
-        recordStatement(sql, "sqlite", () => original.apply(statement, args));
-    }
-    return statement;
-  };
-}
-
-interface PostgresQuery {
-  then: (
-    onFulfilled?: (value: unknown) => unknown,
-    onRejected?: (reason: unknown) => unknown,
-  ) => Promise<unknown>;
-}
-
-interface PostgresClient {
-  unsafe: (sql: string, ...rest: unknown[]) => PostgresQuery;
-}
+const render = (args: unknown[]) => {
+  const text = formatWithOptions(
+    { depth: 3, breakLength: 120, maxArrayLength: 50, maxStringLength: 1000 },
+    ...args,
+  ).replace(ANSI, "");
+  return text.length > MAX_LOG_LENGTH
+    ? `${text.slice(0, MAX_LOG_LENGTH)}…`
+    : text;
+};
 
 /**
- * postgres.js returns a query that runs when awaited, and `values()` returns
- * that same object, so overriding `then` on it times the whole round trip.
+ * Record a line on the running span, if a recording one is running. Returns
+ * whether it did, so the caller prints only when it did not. Only a dashboard
+ * collecting logs turns it on (the CLI sets `GLOBAL_SYMBOL.logsCapture`).
  */
-function instrumentPostgres(client: PostgresClient): void {
-  const unsafe = client.unsafe.bind(client);
-  client.unsafe = (sql: string, ...rest: unknown[]) => {
-    const query = unsafe(sql, ...rest);
-    if (!inTrace() || typeof query?.then !== "function") {
-      return query;
-    }
-    const span = startStatementSpan(sql, "postgresql");
-    let finished = false;
-    const finish = (outcome: Outcome) => {
-      if (finished) return;
-      finished = true;
-      if (outcome.failed) recordThrown(span, outcome.error);
-      span.end();
-    };
-    const then = query.then.bind(query);
-    // The query is already thenable; this wraps its own `then` to time the
-    // round trip, so the no-thenable rule does not apply.
-    // oxlint-disable-next-line unicorn/no-thenable
-    query.then = (onFulfilled, onRejected) =>
-      then(
-        (value) => {
-          finish({ failed: false, value });
-          return onFulfilled ? onFulfilled(value) : value;
-        },
-        (error: unknown) => {
-          finish({ failed: true, error });
-          if (onRejected) return onRejected(error);
-          throw error;
-        },
-      );
-    return query;
-  };
+export function recordLog(level: string, args: unknown[]): boolean {
+  if (
+    (globalThis as Record<symbol, unknown>)[
+      Symbol.for(GLOBAL_SYMBOL.logsCapture)
+    ] !== true
+  )
+    return false;
+  const span = running.getStore();
+  if (!span) return false;
+  span.log(level, render(args));
+  return true;
 }
 
-function recordStatement<T>(sql: string, system: string, fn: () => T): T {
-  if (!inTrace()) return fn();
-  return withSpan(
-    statementName(sql),
-    statementAttributes(sql, system),
-    fn,
-    SpanKind.CLIENT,
-  );
-}
-
-function startStatementSpan(sql: string, system: string): Span {
-  return trace
-    .getTracer(INSTRUMENTATION_SCOPE)
-    .startSpan(
-      statementName(sql),
-      { kind: SpanKind.CLIENT, attributes: statementAttributes(sql, system) },
-      context.active(),
-    );
-}
-
-function statementName(sql: string): string {
-  return `SQL ${operationOf(sql)}`;
-}
-
-function statementAttributes(sql: string, system: string): Attributes {
-  return {
-    [ATTR.dbSystem]: system,
-    [ATTR.dbOperation]: operationOf(sql),
-    [ATTR.dbStatement]: truncate(sql, MAX_STATEMENT_LENGTH),
-  };
-}
-
-function operationOf(sql: string): string {
-  return sql.trim().split(/\s+/, 1)[0]?.toUpperCase() || "SQL";
-}
-
-function settle<T>(fn: () => T, done: (outcome: Outcome) => void): T {
-  let result: T;
-  try {
-    result = fn();
-  } catch (error) {
-    done({ failed: true, error });
-    throw error;
-  }
-  if (isPromiseLike(result)) {
-    return result.then(
-      (value) => {
-        done({ failed: false, value });
-        return value;
-      },
-      (error: unknown) => {
-        done({ failed: true, error });
-        throw error;
-      },
-    ) as unknown as T;
-  }
-  done({ failed: false, value: result });
-  return result;
-}
-
-function recordThrown(span: Span, error: unknown): void {
-  if (!(error instanceof Error))
-    span.recordException(redactText(String(error)));
-  else if (!redacting()) span.recordException(error);
-  else
-    span.recordException({
-      code: (error as { code?: string }).code,
-      name: error.name,
-      message: redactText(error.message),
-      stack: error.stack && redactText(error.stack),
-    });
-  span.setStatus({
-    code: SpanStatusCode.ERROR,
-    message: truncate(redactText(messageOf(error))),
-  });
-}
-
-function responseStatus(value: unknown): number {
-  const status = typeof value === "number" ? value : Number(value ?? 200);
-  return Number.isInteger(status) ? status : 200;
-}
-
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as PromiseLike<unknown>).then === "function"
-  );
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function truncate(text: string, limit = MAX_TEXT_LENGTH): string {
-  return text.length > limit ? `${text.slice(0, limit)}…` : text;
-}
+// The CLI's console capture calls this by name; another copy of this package may have set one first, so both record.
+const LOGS_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
+const recordBefore = (globalThis as Record<symbol, unknown>)[LOGS_RECORD] as
+  | ((level: string, args: unknown[]) => boolean)
+  | undefined;
+(globalThis as Record<symbol, unknown>)[LOGS_RECORD] = (
+  level: string,
+  args: unknown[],
+) => recordLog(level, args) || recordBefore?.(level, args) === true;

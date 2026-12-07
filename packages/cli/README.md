@@ -7,11 +7,11 @@ Scalar/Swagger docs, request logging, and MCP routes.
 You need Bun 1.2 or later.
 
 ```sh
-bun add @brickkit/cli @brickkit/effect
+bun add @brickkit/cli @brickkit/core
 ```
 
 ```ts
-import { brick } from "@brickkit/effect";
+import { brick } from "@brickkit/core";
 
 export default brick({ title: "Pages API", version: "1.0.0", services: [] });
 ```
@@ -31,7 +31,7 @@ brick gen client <entry> [--output _brick/contract.ts]
 brick info <entry>
 ```
 
-Every command loads an app made by `brick()` of `@brickkit/effect`. The dashboard
+Every command loads an app made by `brick()` of `@brickkit/core`. The dashboard
 shows its requests, traces, logs, services, sockets and schedules, and
 `brick db generate`, `migrate` and `push` work on its databases through a
 connection of their own.
@@ -39,7 +39,7 @@ connection of their own.
 Build the backend directly from registered services:
 
 ```ts
-import { brick } from "@brickkit/effect";
+import { brick } from "@brickkit/core";
 import { pagesService, billingService } from "./services";
 
 const app = brick({ services: [pagesService, billingService] });
@@ -137,7 +137,7 @@ InlineTOC, Banner), and `components` names a module of your own Effect UI view f
 to add, which the dashboard bundles. Links between pages and local images work as
 they do on a docs site. See `packages/cli/dashboard/README.md`.
 
-For an `@brickkit/effect` app with a `workflowEngine`, a Workflows tab lists the
+For an `@brickkit/core` app with a `workflowEngine`, a Workflows tab lists the
 engine's runs and opens each with its payload, result or error, activity attempts,
 deferreds and clocks. The app serves them as JSON on a loopback port of its own
 (`app.workflowRuns()`) and the dashboard passes requests to it at `/api/workflows`.
@@ -298,7 +298,7 @@ whose default export is a `BrickApp`; construct the app without calling
 
 ```ts
 // src/api/app.ts
-import { brick } from "@brickkit/effect";
+import { brick } from "@brickkit/core";
 import { pagesService } from "./services";
 
 export default brick({ prefix: "/v2", services: [pagesService] });
@@ -343,7 +343,7 @@ For TanStack Start or another embedded server, import the app from
 Vite tracks the entry and its dependencies for backend hot reload. Browser
 imports of this server module are rejected. Add
 `/// <reference types="@brickkit/cli/vite/client" />` to your Vite environment
-declarations. See `examples/pages` for a complete Start integration.
+declarations.
 
 During `vite dev` the plugin also serves the local dashboard at
 `http://127.0.0.1:9400`. Pass `dashboard: { port }` to move it or

@@ -6,10 +6,9 @@ import {
 } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { freezeAsBuiltDeps } from "./deps";
-import { hasIdentity, identityOf } from "./identity";
+import { Effect } from "effect";
 import { SecretRef } from "./secrets";
-import type { Service } from "./types";
+import { StorageError } from "./storage-errors";
 
 /** What `put` returns: the id to keep, and what was stored. */
 export interface StoredFile {
@@ -18,42 +17,34 @@ export interface StoredFile {
   contentType: string;
 }
 
-/** File methods inside one tenant. Ids are the ones `put` returned; nothing takes a key, a path or a URL. */
+/** The files of one tenant. Ids are the ones `put` returned; nothing takes a key, a path or a URL. */
 export interface ScopedFiles {
   /** Stores the file under a new id Brick generates. `contentType` defaults to the file's own type. */
-  put(file: Blob, options?: { contentType?: string }): Promise<StoredFile>;
+  put(
+    file: Blob,
+    options?: { contentType?: string },
+  ): Effect.Effect<StoredFile, StorageError>;
   /** A short-lived signed link that downloads the file as an attachment. `expiresInMs` defaults to 5 minutes. */
   url(
     id: string,
     options?: { expiresInMs?: number; download?: string },
-  ): Promise<string>;
+  ): Effect.Effect<string, StorageError>;
   /** The file, or `undefined` when this tenant has none with that id. */
-  get(id: string): Promise<Blob | undefined>;
+  get(id: string): Effect.Effect<Blob | undefined, StorageError>;
   /** Removes the file; does nothing when this tenant has none with that id. */
-  delete(id: string): Promise<void>;
+  delete(id: string): Effect.Effect<void, StorageError>;
 }
 
 /**
- * The handle of a file storage. In a call, `ctx.deps.<name>` is scoped to the
- * caller's tenant; outside one, name the tenant with `in(tenant)`.
+ * The handle of a file storage. Files are kept per tenant: name the tenant with
+ * `in(tenant)`. Provide the handle from the app's `layer` as a service, and
+ * pass it to `brick({ files })` to have the app serve its local links.
  */
-export interface FileStorage extends ScopedFiles {
+export interface FileStorage {
   readonly kind: "file";
-  /** The files of one tenant, for server code outside a request: a listener, a schedule, a webhook. */
+  /** The files of one tenant. */
   in(tenant: string): ScopedFiles;
 }
-
-/** A file storage as a call sees it in `ctx.deps`: the caller's tenant only, with no `in`. */
-export interface CallFiles extends ScopedFiles {
-  readonly kind: "file";
-}
-
-/** Deps as a call sees them: each file storage scoped to the caller's tenant. */
-export type CallDeps<T> = { [K in keyof T]: CallDep<T[K]> };
-type CallDep<V> = V extends FileStorage ? CallFiles : V;
-
-export type RawDeps<T> = { [K in keyof T]: RawDep<T[K]> };
-type RawDep<V> = V extends CallFiles ? FileStorage : V;
 
 /** A driver for file storage, such as `s3()`. It sees full keys; the handle builds them. */
 export interface FileDriver {
@@ -99,10 +90,6 @@ const S3_READ_IDLE_TIMEOUT_MS = 30_000;
 export const LOCAL_FILES_ROUTE = "/_brick/files";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-const drivers: WeakMap<object, FileDriver> = ((globalThis as any)[
-  Symbol.for("brickkit.storage.files")
-] ??= new WeakMap());
-
 const sha256 = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 
@@ -126,158 +113,109 @@ function attachment(download: string | undefined): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(download)}`;
 }
 
-function scoped(
-  driver: FileDriver,
-  tenant: () => Promise<string>,
-): ScopedFiles {
-  const folder = async () =>
-    `${driver.prefix}${tenantKey(await tenant(), !!driver.local)}/`;
-  const keyOf = async (id: string) => {
-    const at = await folder();
-    return typeof id === "string" && UUID.test(id) ? at + id : undefined;
-  };
+const attempt = <T>(run: () => Promise<T>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: (error) =>
+      new StorageError({
+        message: error instanceof Error ? error.message : String(error),
+      }),
+  });
+
+function scoped(driver: FileDriver, tenant: string): ScopedFiles {
+  const folder = () => `${driver.prefix}${tenantKey(tenant, !!driver.local)}/`;
+  const keyOf = (id: string) =>
+    typeof id === "string" && UUID.test(id) ? folder() + id : undefined;
   return Object.freeze({
-    put: async (file: Blob, options?: { contentType?: string }) => {
-      if (!(file instanceof Blob))
-        throw new TypeError("File storage: put needs a Blob or a File");
-      const at = await folder();
-      const id = crypto.randomUUID();
-      // Normalised as a Blob does (it adds a charset only to a lowercase type), so `put` returns what `get` gives back.
-      const given = (options?.contentType || file.type).toLowerCase();
-      const contentType =
-        new Blob([], { type: given }).type || "application/octet-stream";
-      await driver.write(at + id, file, contentType);
-      return { id, size: file.size, contentType };
-    },
-    url: async (
+    put: (file: Blob, options?: { contentType?: string }) =>
+      attempt(async () => {
+        if (!(file instanceof Blob))
+          throw new TypeError("File storage: put needs a Blob or a File");
+        const at = folder();
+        const id = crypto.randomUUID();
+        // Normalised as a Blob does (it adds a charset only to a lowercase type), so `put` returns what `get` gives back.
+        const given = (options?.contentType || file.type).toLowerCase();
+        const contentType =
+          new Blob([], { type: given }).type || "application/octet-stream";
+        await driver.write(at + id, file, contentType);
+        return { id, size: file.size, contentType };
+      }),
+    url: (
       id: string,
       options: { expiresInMs?: number; download?: string } = {},
-    ) => {
-      const key = await keyOf(id);
-      if (!key)
-        throw new Error(`File storage: ${JSON.stringify(id)} is not a file id`);
-      const expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRY_MS;
-      if (!Number.isSafeInteger(expiresInMs) || expiresInMs <= 0)
-        throw new Error(
-          `File storage: expiresInMs must be a positive integer, got ${expiresInMs}`,
-        );
-      if (expiresInMs > MAX_EXPIRY_MS)
-        throw new Error(
-          `File storage: expiresInMs must be at most 7 days (${MAX_EXPIRY_MS}), got ${expiresInMs}`,
-        );
-      return driver.sign(key, expiresInMs, attachment(options.download));
-    },
-    get: async (id: string) => {
-      const key = await keyOf(id);
-      return key ? driver.read(key) : undefined;
-    },
-    delete: async (id: string) => {
-      const key = await keyOf(id);
-      if (key) await driver.remove(key);
-    },
+    ) =>
+      attempt(async () => {
+        const key = keyOf(id);
+        if (!key)
+          throw new Error(
+            `File storage: ${JSON.stringify(id)} is not a file id`,
+          );
+        const expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRY_MS;
+        if (!Number.isSafeInteger(expiresInMs) || expiresInMs <= 0)
+          throw new Error(
+            `File storage: expiresInMs must be a positive integer, got ${expiresInMs}`,
+          );
+        if (expiresInMs > MAX_EXPIRY_MS)
+          throw new Error(
+            `File storage: expiresInMs must be at most 7 days (${MAX_EXPIRY_MS}), got ${expiresInMs}`,
+          );
+        return driver.sign(key, expiresInMs, attachment(options.download));
+      }),
+    get: (id: string) =>
+      attempt(async () => {
+        const key = keyOf(id);
+        return key ? driver.read(key) : undefined;
+      }),
+    delete: (id: string) =>
+      attempt(async () => {
+        const key = keyOf(id);
+        if (key) await driver.remove(key);
+      }),
   });
 }
 
+/** The driver behind each handle `fileStorage` made. Global, so a second copy of this package finds them. */
+const drivers: WeakMap<object, FileDriver> = ((globalThis as any)[
+  Symbol.for("brickkit.core.storage.files")
+] ??= new WeakMap());
+
 export function fileStorage(driver: FileDriver): FileStorage {
-  const outside = () =>
-    Promise.reject(
-      new Error(
-        "File storage: there is no caller here to take the tenant from. In an action read ctx.deps.<name>; elsewhere name the tenant: files.in(tenantId)",
-      ),
-    );
   const handle: FileStorage = Object.freeze({
     kind: "file",
     in: (tenant: string) => {
       tenantKey(tenant);
-      return scoped(driver, async () => tenant);
+      return scoped(driver, tenant);
     },
-    put: outside,
-    url: outside,
-    get: outside,
-    delete: outside,
   });
   drivers.set(handle, driver);
   return handle;
 }
 
-const fileNames = new WeakMap<object, string[]>();
-const views = new WeakMap<object, { deps: object; ctx: object }>();
-
-export function hasFilesView(ctx: { deps?: unknown }, deps: object): boolean {
-  const view = views.get(ctx.deps as object);
-  return view?.deps === deps && view.ctx === ctx;
-}
-
-export function scopeFiles<T extends Readonly<Record<string, unknown>>>(
-  deps: T,
-  ctx: object,
-): T {
-  let names = fileNames.get(deps);
-  if (!names)
-    fileNames.set(
-      deps,
-      (names = Object.keys(deps).filter((name) =>
-        drivers.has(deps[name] as object),
-      )),
-    );
-  if (!names.length) return deps;
-  const tenant = async () => {
-    const identity = await identityOf(ctx);
-    if (!identity?.tenant)
-      throw new Error(
-        "File storage: this call has no tenant. The service's identity hook must return { id, tenant } for callers that use files; outside a request use files.in(tenantId)",
-      );
-    return identity.tenant;
-  };
-  const copy: Record<string, unknown> = { ...deps };
-  for (const name of names) {
-    const handle = deps[name] as FileStorage;
-    const files: CallFiles = Object.freeze({
-      kind: "file",
-      ...scoped(drivers.get(handle)!, tenant),
-    });
-    copy[name] = files;
-  }
-  const view = freezeAsBuiltDeps(copy);
-  views.set(view, { deps, ctx });
-  return view as T;
-}
-
-export function checkFileStorages(
-  service: Service<any, any>,
-  deps: readonly Readonly<Record<string, unknown>>[],
-): void {
-  if (hasIdentity(service)) return;
-  for (const values of deps) {
-    const name = Object.keys(values).find((key) =>
-      drivers.has(values[key] as object),
-    );
-    if (name)
-      throw new Error(
-        `Service "${service.name}" has file storage "${name}" in its deps or a plugin's but no identity hook. Files are kept per tenant: add identity: (ctx) => ({ id, tenant }) to the service.`,
-      );
-  }
-}
-
 const warned = new WeakSet<FileDriver>();
 
-export function localFileDirs(
-  deps: readonly Readonly<Record<string, unknown>>[],
-): Set<string> {
+/**
+ * The directories the app serves signed links from: those of the file storages
+ * it was given (`brick({ files })`), and no others. Checks each driver, and
+ * warns once about a local one in production.
+ */
+export function localFileDirs(storages: readonly FileStorage[]): Set<string> {
   const dirs = new Set<string>();
-  for (const values of deps)
-    for (const value of Object.values(values)) {
-      const driver = drivers.get(value as object);
-      driver?.check?.();
-      if (!driver?.local) continue;
-      dirs.add(driver.local);
-      if (process.env.NODE_ENV === "production" && !warned.has(driver)) {
-        warned.add(driver);
-        console.warn(
-          `[Brick-TS] A file storage stores files in the local directory ${driver.local} while NODE_ENV is production. Set local only for development and tests.`,
-        );
-      }
+  for (const storage of storages) {
+    const driver = drivers.get(storage);
+    if (!driver)
+      throw new Error(
+        "brick({ files }) takes file storages made with defineStorage({ driver: s3() })",
+      );
+    driver.check?.();
+    if (!driver.local) continue;
+    dirs.add(driver.local);
+    if (process.env.NODE_ENV === "production" && !warned.has(driver)) {
+      warned.add(driver);
+      console.warn(
+        `[Brick-TS] A file storage stores files in the local directory ${driver.local} while NODE_ENV is production. Set local only for development and tests.`,
+      );
     }
+  }
   return dirs;
 }
 
@@ -404,7 +342,7 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
 }
 
 const perProcessLinkKey: Buffer = ((globalThis as any)[
-  Symbol.for("brickkit.storage.files.linkKey")
+  Symbol.for("brickkit.core.storage.files.linkKey")
 ] ??= randomBytes(32));
 const mac = (payload: string) =>
   createHmac("sha256", perProcessLinkKey).update(payload).digest();
@@ -504,9 +442,10 @@ function localDriver(dir: string, prefix: string): FileDriver {
   };
 }
 
+/** Answers `/_brick/files?token=…`: a signed link the local driver made, until it expires. */
 export function localFilesRoute(dirs: ReadonlySet<string>) {
   const byDigest = new Map([...dirs].map((dir) => [sha256(dir), dir]));
-  return async ({ request }: { request: Request }): Promise<Response> => {
+  return async (request: Request): Promise<Response> => {
     const claims = verifyFileLink(
       new URL(request.url).searchParams.get("token"),
     );

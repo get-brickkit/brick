@@ -1,179 +1,175 @@
 import { describe, expect, it } from "bun:test";
-import { Kind, type TSchema } from "@sinclair/typebox";
-import { Check } from "@sinclair/typebox/value";
-import { t } from "../src";
 import { socketChecker } from "../src/client/socket-check";
-import { serializeSocketSchema } from "../src/socket-schema";
 
-// The browser client checks what a socket sends with `socketChecker`, which has
-// no schema library. TypeBox, which a core server builds the schemas with, is
-// its reference: both must give every value the same verdict.
+// The browser client checks what a socket sends with `socketChecker`. Each case
+// lists values TypeBox's `Check` accepts and rejects for the same schema, as the
+// classic suite held it to.
+const S = (kind: string, rest: Record<string, unknown> = {}) => ({
+  __brick_kind: kind,
+  ...rest,
+});
+const num = S("Number", { type: "number" });
+const str = S("String", { type: "string" });
 
-/** What the client used to do with a contract schema: give each node its TypeBox kind back. */
-function restore(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(restore);
-  if (!node || typeof node !== "object") return node;
-  const kind = (node as { __brick_kind?: string }).__brick_kind;
-  const copy = Object.fromEntries(
-    Object.entries(node)
-      .filter(([key]) => key !== "__brick_kind")
-      .map(([key, child]) => [key, restore(child)]),
-  );
-  if (kind) Object.defineProperty(copy, Kind, { value: kind });
-  return copy;
-}
-
-const values: unknown[] = [
-  null,
-  true,
-  false,
-  0,
-  1,
-  -1,
-  2,
-  3,
-  1.5,
-  10,
-  100,
-  Number.NaN,
-  Number.POSITIVE_INFINITY,
-  "",
-  "a",
-  "abc",
-  "abcdef",
-  "ABC",
-  "2020-01-01",
-  [],
-  [1],
-  [1, 1],
-  [1, "a"],
-  ["a", true],
-  ["a", "b"],
-  [{ a: 1 }, { a: 1 }],
-  [[1], [1]],
-  [
-    { a: 1, b: 2 },
-    { b: 2, a: 1 },
-  ],
-  [null, null],
-  {},
-  { a: 1 },
-  { a: "x" },
-  { a: 1, b: "x" },
-  { a: 1, b: 2 },
-  { a: 1, b: undefined },
-  { a: undefined },
-  { b: "x" },
-  { name: "n", age: 3 },
-  { name: "n", extra: true },
-  { "1": "x", "2": "y" },
-  { x: { y: { z: 1 } } },
-  { value: "a", next: { value: "b", next: { value: "c" } } },
-  { value: "a", next: { value: 3 } },
-  { data: { a: [1, { b: null }] } },
-  { children: [{ children: [] }] },
-  { children: [{}] },
-  [[], [[]], [[[]]]],
-];
-
-const cases: Record<string, TSchema> = {
-  string: t.String(),
-  "string limits": t.String({ minLength: 2, maxLength: 4 }),
-  "string pattern": t.String({ pattern: "^a" }),
-  number: t.Number(),
-  "number range": t.Number({ minimum: 1, maximum: 10 }),
-  "number exclusive": t.Number({ exclusiveMinimum: 1, exclusiveMaximum: 10 }),
-  integer: t.Integer(),
-  "integer multiple": t.Integer({ minimum: 0, multipleOf: 2 }),
-  boolean: t.Boolean(),
-  null: t.Null(),
-  never: t.Never(),
-  "literal string": t.Literal("a"),
-  "literal number": t.Literal(1),
-  "literal boolean": t.Literal(true),
-  union: t.Union([t.String(), t.Number()]),
-  "union of literals": t.Union([t.Literal("a"), t.Literal(1), t.Null()]),
-  array: t.Array(t.Number()),
-  "array limits": t.Array(t.Json(), { minItems: 1, maxItems: 2 }),
-  "array unique": t.Array(t.Json(), { uniqueItems: true }),
-  "array of objects unique": t.Array(t.Object({ a: t.Number() }), {
-    uniqueItems: true,
-  }),
-  "array contains": t.Array(t.Union([t.Number(), t.String()]), {
-    contains: t.String(),
-    minContains: 1,
-    maxContains: 1,
-  }),
-  tuple: t.Tuple([t.String(), t.Boolean()]),
-  "empty tuple": t.Tuple([]),
-  object: t.Object({ a: t.Number(), b: t.Optional(t.String()) }),
-  "empty object": t.Object({}),
-  "closed object": t.Object({ a: t.Number() }, { additionalProperties: false }),
-  "typed rest": t.Object(
-    { a: t.Number() },
-    { additionalProperties: t.String() },
-  ),
-  "object limits": t.Object({}, { minProperties: 1, maxProperties: 2 }),
-  "nested object": t.Object({
-    x: t.Object({ y: t.Object({ z: t.Number() }) }),
-  }),
-  record: t.Record(t.String(), t.Number()),
-  "record limits": t.Record(t.String(), t.Json(), {
-    minProperties: 1,
-    maxProperties: 2,
-  }),
-  "numeric keys": t.Record(t.Number(), t.String()),
-  "closed record": t.Record(t.String({ pattern: "^a" }), t.Number(), {
-    additionalProperties: false,
-  }),
-  "record with rest": t.Record(t.String({ pattern: "^a" }), t.Number(), {
-    additionalProperties: t.String(),
-  }),
-  intersect: t.Intersect([
-    t.Object({ a: t.Number() }),
-    t.Object({ b: t.String() }),
-  ]),
-  "intersect closed": t.Intersect(
-    [t.Object({ a: t.Number() }), t.Object({ b: t.Optional(t.String()) })],
-    { unevaluatedProperties: false },
-  ),
-  "intersect typed rest": t.Intersect([t.Object({ a: t.Number() })], {
-    unevaluatedProperties: t.String(),
-  }),
-  recursive: t.Recursive((self) =>
-    t.Object({ value: t.String(), next: t.Optional(self) }),
-  ),
-  tree: t.Recursive((self) => t.Object({ children: t.Array(self) })),
-  json: t.Json(),
-  "json in object": t.Object({ data: t.Json() }),
+const cases: Record<
+  string,
+  { schema: unknown; accepts: unknown[]; rejects: unknown[] }
+> = {
+  "number is finite": {
+    schema: num,
+    accepts: [0, -1, 1.5],
+    rejects: [Number.NaN, Number.POSITIVE_INFINITY, "1", null],
+  },
+  "number range, exclusive bounds and multipleOf": {
+    schema: S("Integer", { exclusiveMinimum: 1, maximum: 10, multipleOf: 2 }),
+    accepts: [2, 10],
+    rejects: [0, 1, 3, 12, 2.5],
+  },
+  "string limits and pattern": {
+    schema: S("String", { minLength: 2, maxLength: 4, pattern: "^a" }),
+    accepts: ["ab", "abcd"],
+    rejects: ["a", "abcde", "ba", 1],
+  },
+  "a string with a format, which the browser cannot check": {
+    schema: S("String", { format: "uuid" }),
+    accepts: [],
+    rejects: ["6f1d2a4e-3b1c-4d5e-8f90-a1b2c3d4e5f6"],
+  },
+  never: { schema: S("Never"), accepts: [], rejects: [null, 0, "", {}] },
+  "literal boolean": {
+    schema: S("Literal", { const: true }),
+    accepts: [true],
+    rejects: [false, "true", 1],
+  },
+  "union of literals and null": {
+    schema: S("Union", {
+      anyOf: [
+        S("Literal", { const: "a" }),
+        S("Literal", { const: 1 }),
+        S("Null"),
+      ],
+    }),
+    accepts: ["a", 1, null],
+    rejects: ["b", 2, undefined],
+  },
+  "array limits and unique items, whatever the key order": {
+    schema: S("Array", {
+      items: S("Object", { properties: { a: num, b: num }, required: [] }),
+      minItems: 1,
+      maxItems: 2,
+      uniqueItems: true,
+    }),
+    accepts: [[{ a: 1 }], [{ a: 1 }, { a: 2 }]],
+    rejects: [
+      [],
+      [{ a: 1 }, { a: 2 }, { a: 3 }],
+      [
+        { a: 1, b: 2 },
+        { b: 2, a: 1 },
+      ],
+    ],
+  },
+  "array contains, counted": {
+    schema: S("Array", {
+      items: S("Union", { anyOf: [num, str] }),
+      contains: str,
+      minContains: 1,
+      maxContains: 1,
+    }),
+    accepts: [["a"], [1, "a"]],
+    rejects: [[], [1], ["a", "b"]],
+  },
+  "tuple and empty tuple": {
+    schema: S("Tuple", {
+      items: [str, S("Boolean")],
+      minItems: 2,
+      maxItems: 2,
+    }),
+    accepts: [["a", true]],
+    rejects: [["a"], ["a", true, 1], [true, "a"]],
+  },
+  "empty tuple": {
+    schema: S("Tuple", { minItems: 0, maxItems: 0 }),
+    accepts: [[]],
+    rejects: [[1]],
+  },
+  "object with an optional key, open": {
+    schema: S("Object", { properties: { a: num, b: str }, required: ["a"] }),
+    accepts: [{ a: 1 }, { a: 1, b: "x" }, { a: 1, b: undefined, c: true }],
+    rejects: [{}, { a: "1" }, { a: 1, b: 2 }, [], null],
+  },
+  "closed object": {
+    schema: S("Object", {
+      properties: { a: num },
+      required: ["a"],
+      additionalProperties: false,
+    }),
+    accepts: [{ a: 1 }],
+    rejects: [{ a: 1, b: "x" }],
+  },
+  "object with a typed rest and property limits": {
+    schema: S("Object", {
+      properties: { a: num },
+      required: ["a"],
+      additionalProperties: str,
+      maxProperties: 2,
+    }),
+    accepts: [{ a: 1 }, { a: 1, b: "x" }],
+    rejects: [
+      { a: 1, b: 2 },
+      { a: 1, b: "x", c: "y" },
+    ],
+  },
+  "closed record": {
+    schema: S("Record", {
+      patternProperties: { "^a": num },
+      additionalProperties: false,
+      minProperties: 1,
+    }),
+    accepts: [{ a: 1, ab: 2 }],
+    rejects: [{}, { a: "1" }, { b: 1 }],
+  },
+  "record with a typed rest": {
+    schema: S("Record", {
+      patternProperties: { "^a": num },
+      additionalProperties: str,
+    }),
+    accepts: [{ a: 1, b: "x" }],
+    rejects: [{ a: 1, b: 2 }],
+  },
+  "intersect, closed": {
+    schema: S("Intersect", {
+      allOf: [
+        S("Object", { properties: { a: num }, required: ["a"] }),
+        S("Object", { properties: { b: str }, required: [] }),
+      ],
+      unevaluatedProperties: false,
+    }),
+    accepts: [{ a: 1 }, { a: 1, b: "x" }],
+    rejects: [{ a: 1, c: true }, { b: "x" }],
+  },
+  "recursive, by $id": {
+    schema: S("Object", {
+      $id: "Node",
+      properties: { value: str, next: S("This", { $ref: "Node" }) },
+      required: ["value"],
+    }),
+    accepts: [{ value: "a", next: { value: "b", next: { value: "c" } } }],
+    rejects: [
+      { value: "a", next: { value: 3 } },
+      { value: "a", next: {} },
+    ],
+  },
 };
 
 describe("socketChecker", () => {
-  for (const [name, schema] of Object.entries(cases))
-    it(`agrees with TypeBox: ${name}`, () => {
-      const contract = JSON.parse(
-        JSON.stringify(serializeSocketSchema(schema)),
-      );
-      const check = socketChecker(contract);
-      const reference = restore(contract) as TSchema;
-      const accepted: unknown[] = [];
-      for (const value of values) {
-        // A check that throws counts as a failed one: the client rejects both.
-        const expected = (() => {
-          try {
-            return Check(reference, value);
-          } catch {
-            return false;
-          }
-        })();
-        expect({ value, valid: check(value) }).toEqual({
-          value,
-          valid: expected,
-        });
-        if (expected) accepted.push(value);
-      }
-      // A case that accepts nothing would agree on everything.
-      expect(accepted.length > 0 || name === "never").toBe(true);
+  for (const [name, { schema, accepts, rejects }] of Object.entries(cases))
+    it(name, () => {
+      const check = socketChecker(schema);
+      for (const value of accepts)
+        expect({ value, valid: check(value) }).toEqual({ value, valid: true });
+      for (const value of rejects)
+        expect({ value, valid: check(value) }).toEqual({ value, valid: false });
     });
 
   it("refuses a schema that is not a socket schema", () => {
@@ -192,16 +188,14 @@ describe("socketChecker", () => {
   });
 
   it("fails a value against a node of an unknown kind", () => {
-    const check = socketChecker({
-      __brick_kind: "Object",
-      properties: { a: { __brick_kind: "Date" } },
-      required: ["a"],
-    });
+    const check = socketChecker(
+      S("Object", { properties: { a: S("Date") }, required: ["a"] }),
+    );
     expect(() => check({ a: 1 })).toThrow("Unknown type");
   });
 
   it("fails a reference nothing defines", () => {
-    const check = socketChecker({ __brick_kind: "This", $ref: "Missing" });
+    const check = socketChecker(S("This", { $ref: "Missing" }));
     expect(() => check(1)).toThrow("Unable to dereference");
   });
 });

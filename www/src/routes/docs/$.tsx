@@ -133,7 +133,7 @@ const clientLoader = browserCollections.docs.createClientLoader({
         </DocsDescription>
         {markdownUrl === "/docs/quickstart.md" && (
           <div className="mb-6 flex flex-wrap items-center gap-3">
-            <InstallCommand command="bun add @brickkit/core @brickkit/crud @brickkit/cli" />
+            <InstallCommand command="bun add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun" />
             <a
               href={repoUrl}
               target="_blank"

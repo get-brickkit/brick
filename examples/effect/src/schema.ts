@@ -1,4 +1,5 @@
-import { integer, scheduleTable, sqliteTable, text } from "@brickkit/core";
+import { scheduleTable } from "@brickkit/core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const monitors = sqliteTable("monitors", {
   id: text("id")

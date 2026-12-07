@@ -11,7 +11,7 @@ import {
   text as sqliteText,
 } from "drizzle-orm/sqlite-core";
 
-const SCHEDULES = Symbol.for("brick.schedules");
+const SCHEDULES = Symbol.for("brickkit.core.schedules");
 
 /** One finished run of a schedule, as the schedule table keeps it. */
 export interface ScheduleRunRecord {
@@ -79,18 +79,18 @@ export type ScheduleRow = ScheduleTable["$inferSelect"];
  * share the schedules: each due time runs once among them, and a restart
  * picks up where the last process stopped.
  *
- * Brick does not create tables for you. Put it in the schema of one of the
+ * Brick does not create tables for you. Put it in the tables of one of the
  * app's databases, and your migration tool (such as drizzle-kit) creates it.
  *
  * @param engine - The database engine, `"sqlite"` or `"postgres"`.
  * @param options - `name` to call the table something other than `brick_schedules`.
  * @returns A Drizzle table.
  * @example
- * import { defineDatabase, outboxTable, scheduleTable } from "@brickkit/core";
+ * import { defineDatabase, scheduleTable } from "@brickkit/core";
  *
  * export const schedules = scheduleTable("postgres");
  * export const database = defineDatabase({
- *   engine: "postgres",
+ *   postgres: process.env.DATABASE_URL!,
  *   tables: { users, schedules },
  * });
  */
@@ -111,6 +111,12 @@ export function scheduleTable(
     engine === "sqlite" ? sqliteSchedules(name) : postgresSchedules(name);
   Object.defineProperty(table, SCHEDULES, { value: { engine } });
   return table;
+}
+
+export function scheduleEngine(table: ScheduleTable): "sqlite" | "postgres" {
+  return (
+    table as unknown as Record<symbol, { engine: "sqlite" | "postgres" }>
+  )[SCHEDULES].engine;
 }
 
 /** Whether a value is a table made by `scheduleTable`. */

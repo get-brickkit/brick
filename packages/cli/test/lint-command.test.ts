@@ -11,13 +11,13 @@ afterEach(async () => {
 });
 
 const S = "src/services";
-// The app's tables come from the drizzle-orm that @brickkit/effect resolves.
+// The app's tables come from the drizzle-orm that @brickkit/core resolves.
 const SQLITE = resolve(
   import.meta.dir,
-  "../../effect/node_modules/drizzle-orm/sqlite-core",
+  "../../core/node_modules/drizzle-orm/sqlite-core",
 );
 /** The app entry; each action file it imports registers itself with its service. */
-const app = (...actions: string[]) => `import { brick } from "@brickkit/effect";
+const app = (...actions: string[]) => `import { brick } from "@brickkit/core";
 ${actions.map((action) => `import "./services/${action}";\n`).join("")}import { orders } from "./services/orders/orders.service";
 import { billing } from "./services/billing/billing.service";
 
@@ -40,7 +40,7 @@ const DUPLICATES = [
 ];
 const BASE: Record<string, string> = {
   "src/app.ts": app(),
-  [`${S}/orders/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/effect";
+  [`${S}/orders/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/core";
 import { ordersTable } from "./tables/orders.table";
 
 export const orders = defineService("orders", {
@@ -64,7 +64,7 @@ export default orders.action({
 });
 `,
   [`${S}/orders/actions/get-summary.test.ts`]: "export {};\n",
-  [`${S}/billing/billing.service.ts`]: `import { defineService } from "@brickkit/effect";
+  [`${S}/billing/billing.service.ts`]: `import { defineService } from "@brickkit/core";
 
 export const billing = defineService("billing");
 `,
@@ -130,7 +130,7 @@ export default invoice.command("refund", {
 `,
     [`${S}/billing/resources/invoice/commands/refund.test.ts`]: "export {};\n",
     [`${S}/billing/lib/report.ts`]: `import { ordersTable } from "../../orders/schema";\n\nexport const source = ordersTable;\n`,
-    "src/extra.ts": `import { brick } from "@brickkit/effect";\n\nexport const second = brick({});\n`,
+    "src/extra.ts": `import { brick } from "@brickkit/core";\n\nexport const second = brick({});\n`,
   });
   const result = await lint(root);
   expect(result.stderr).toBe("");
@@ -182,7 +182,7 @@ it("declared-events checks emitted names against the service's catalog", async (
   const root = await project({
     ...BASE,
     "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/declared-events": "error" } } };\n`,
-    [`${S}/billing/billing.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/effect";
+    [`${S}/billing/billing.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/core";
 import { Schema } from "effect";
 import { sqliteTable, text } from "${SQLITE}";
 
@@ -193,7 +193,7 @@ export const billing = defineService("billing", {
 });
 billing.resource({ name: "invoice", table: invoices, id: invoices.id });
 `,
-    [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/effect";
+    [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/core";
 
 export const ok = () => emitEvent("billing.charged", { id: "1" });
 export const bad = () => emitEvent("billing.refunded", {});

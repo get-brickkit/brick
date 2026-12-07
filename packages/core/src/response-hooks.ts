@@ -1,4 +1,4 @@
-import type { Returns } from "./effect";
+import type { AnyHandled } from "./handler";
 
 /** What `brick({ onResponse })` receives for every response. */
 export interface ResponseHookContext {
@@ -10,27 +10,17 @@ export interface ResponseHookContext {
 
 /** What `brick({ onError })` receives for a request Brick answered with a 5xx. */
 export interface ErrorHookContext {
-  /** What failed: the error an action threw, or a declared error with a 5xx status. */
+  /** What failed: a defect, or a declared failure with a 5xx status. */
   error: unknown;
   request: Request;
   /** The response Brick built: the error JSON, with its trace headers. */
   response: Response;
 }
 
-export type OnResponse = (context: ResponseHookContext) => Returns<unknown>;
-export type OnError = (context: ErrorHookContext) => Returns<Response | void>;
-
-// The error behind each 5xx answer, for `onError`.
-const failures = new WeakMap<object, unknown>();
-
-/** Remember what failed for a request, when the answer is a 5xx. */
-export function noteFailure(request: unknown, error: unknown, status: number) {
-  if (status >= 500 && request instanceof Request) failures.set(request, error);
-}
-
-/** Whether `request` ended in a 5xx with an error, and which. */
-export const failureOf = (request: Request) =>
-  failures.has(request) ? { error: failures.get(request) } : undefined;
+export type OnResponse = (context: ResponseHookContext) => AnyHandled<unknown>;
+export type OnError = (
+  context: ErrorHookContext,
+) => AnyHandled<Response | void>;
 
 /** The same response with other headers. */
 export const withHeaders = (response: Response, headers: Headers) =>

@@ -1,16 +1,26 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { inspect } from "node:util";
-import type { TSchema } from "@sinclair/typebox";
+import { Cause, Context, Effect, Logger, Schema, SchemaAST } from "effect";
+import type { Stage } from "./action";
+import { handler } from "./handler";
+import { defaultLogger } from "./context";
+import { detailsOf, redactedCopy, toFailure } from "./errors";
 
-const SENSITIVE = Symbol.for("brickkit.sensitive");
+const MARK = "brickSensitive";
 
-/** The schema, unchanged in type and validation, marked sensitive. */
-export function Sensitive<T extends TSchema>(schema: T): T {
-  return { ...schema, [SENSITIVE]: true };
+/**
+ * The schema, unchanged in type and validation, marked sensitive. Its value is
+ * kept out of logs and error responses for the rest of the call, an output
+ * field with it is removed unless `reveal` allows it, and OpenAPI marks it
+ * `writeOnly`.
+ *
+ * @example
+ * Schema.Struct({ user: Schema.String, password: Sensitive(Schema.String) })
+ */
+export function Sensitive<S extends Schema.Top>(schema: S): S["Rebuild"] {
+  return schema.annotate({ [MARK]: true, writeOnly: true });
 }
 
-export const isSensitive = (schema: any): boolean =>
-  schema?.[SENSITIVE] === true;
+const isMarked = (ast: SchemaAST.AST) => ast.annotations?.[MARK] === true;
 
 type Segment = string | null | { except: string[] };
 
@@ -22,152 +32,128 @@ interface SensitivePath {
 interface Analysis {
   paths: SensitivePath[];
   publics: { segments: Segment[]; required: boolean }[];
-  ref?: string;
+  /** Where a mark sits under a `Suspend`, which the walk does not follow. */
   hidden?: string;
 }
 
-interface Walk extends Analysis {
-  markedIds: Set<string>;
-  loops: Map<string, string>;
-  external?: string;
+const pointer = (segments: Segment[]) =>
+  segments.map((key) => `/${typeof key === "string" ? key : "*"}`).join("") ||
+  "/";
+
+export const holdsMark = (
+  ast: SchemaAST.AST,
+  seen = new Set<SchemaAST.AST>(),
+): boolean => {
+  if (seen.has(ast)) return false;
+  seen.add(ast);
+  if (isMarked(ast)) return true;
+  const children: readonly SchemaAST.AST[] =
+    ast._tag === "Objects"
+      ? [
+          ...ast.propertySignatures.map(({ type }) => type),
+          ...ast.indexSignatures.map(({ type }) => type),
+        ]
+      : ast._tag === "Arrays"
+        ? [...ast.elements, ...ast.rest]
+        : ast._tag === "Union"
+          ? ast.types
+          : ast._tag === "Suspend"
+            ? [ast.thunk()]
+            : ast._tag === "Declaration"
+              ? ast.typeParameters
+              : [];
+  return children.some((child) => holdsMark(child, seen));
+};
+
+function collect(
+  ast: SchemaAST.AST,
+  segments: Segment[],
+  optional: boolean,
+  walk: Analysis,
+): void {
+  if (isMarked(ast)) {
+    walk.paths.push({ segments, optional });
+    return;
+  }
+  if (ast._tag === "Suspend") {
+    if (holdsMark(ast)) walk.hidden ??= pointer(segments);
+    return;
+  }
+  if (ast._tag === "Union") {
+    for (const branch of ast.types) collect(branch, segments, optional, walk);
+    return;
+  }
+  // A class: its instance holds the fields of the struct it wraps.
+  if (ast._tag === "Declaration") {
+    for (const part of ast.typeParameters)
+      collect(part, segments, optional, walk);
+    return;
+  }
+  if (ast._tag === "Objects") {
+    const declared = ast.propertySignatures.map(({ name }) => String(name));
+    for (const { name, type } of ast.propertySignatures) {
+      const here = [...segments, String(name)];
+      const absentable = type.context?.isOptional === true;
+      if (!isMarked(type))
+        walk.publics.push({ segments: here, required: !absentable });
+      collect(type, here, absentable, walk);
+    }
+    for (const { type } of ast.indexSignatures)
+      collect(
+        type,
+        [...segments, declared.length ? { except: declared } : null],
+        true,
+        walk,
+      );
+    return;
+  }
+  if (ast._tag === "Arrays") {
+    const items: [SchemaAST.AST, Segment][] = [
+      ...ast.elements.map((item, index): [SchemaAST.AST, Segment] => [
+        item,
+        String(index),
+      ]),
+      ...ast.rest.map((item): [SchemaAST.AST, Segment] => [item, null]),
+    ];
+    for (const [item, segment] of items) {
+      if (!isMarked(item))
+        walk.publics.push({ segments: [...segments, segment], required: true });
+      collect(item, [...segments, segment], false, walk);
+    }
+  }
 }
 
-const analyses = new WeakMap<object, Analysis>();
-
-function analyze(schema: unknown): Analysis {
-  if (!schema || typeof schema !== "object") return { paths: [], publics: [] };
-  let analysis = analyses.get(schema);
+const analyses = new WeakMap<SchemaAST.AST, Analysis>();
+function analyze(ast: SchemaAST.AST): Analysis {
+  let analysis = analyses.get(ast);
   if (!analysis) {
-    const walk: Walk = {
-      paths: [],
-      publics: [],
-      markedIds: new Set(),
-      loops: new Map(),
-    };
-    collect(schema, [], false, [], walk);
-    analysis = {
-      paths: walk.paths,
-      publics: walk.publics,
-      hidden: walk.hidden,
-    };
-    if (walk.paths.length || walk.hidden)
-      analysis.ref =
-        walk.external ??
-        [...walk.markedIds].map((id) => walk.loops.get(id)).find(Boolean);
-    analyses.set(schema, analysis);
+    analysis = { paths: [], publics: [] };
+    collect(ast, [], false, analysis);
+    analyses.set(ast, analysis);
   }
   return analysis;
 }
 
-export function sensitivePaths(schema: unknown): SensitivePath[] {
-  return analyze(schema).paths;
+/**
+ * Where a schema marks a field `Sensitive`, as a JSON pointer, or `undefined`
+ * when it marks none. A mark under a `Suspend` is reported at the suspend.
+ */
+export function sensitivePointer(schema: Schema.Top): string | undefined {
+  for (const ast of [
+    Schema.toType(schema).ast,
+    Schema.toCodecJson(schema).ast,
+  ]) {
+    const { paths, hidden } = analyze(ast);
+    if (paths[0]) return pointer(paths[0].segments);
+    if (hidden) return hidden;
+  }
+  return undefined;
 }
 
-const holdsMark = (node: unknown, seen = new Set<unknown>()): boolean => {
-  if (!node || typeof node !== "object" || seen.has(node)) return false;
-  seen.add(node);
-  return (
-    isSensitive(node) ||
-    Object.values(node).some((child) => holdsMark(child, seen))
-  );
-};
-
-function collect(
-  schema: any,
-  segments: Segment[],
-  optional: boolean,
-  ids: string[],
-  walk: Walk,
-): void {
-  if (!schema || typeof schema !== "object") return;
-  if (isSensitive(schema)) {
-    walk.paths.push({ segments, optional });
-    for (const id of ids) walk.markedIds.add(id);
-    return;
-  }
-  if (typeof schema.$ref === "string") {
-    if (!ids.includes(schema.$ref)) walk.external ??= pointer(segments);
-    else if (!walk.loops.has(schema.$ref))
-      walk.loops.set(schema.$ref, pointer(segments));
-  }
-  if (typeof schema.$id === "string") ids = [...ids, schema.$id];
-  const list = schema.type === "array" && !Array.isArray(schema.items);
-  for (const key of Object.keys(schema))
-    if (
-      !WALKED.has(key) ||
-      (key === "items" && !list && !Array.isArray(schema.items))
-    )
-      if (holdsMark(schema[key])) walk.hidden ??= pointer([...segments, key]);
-  const branchesSharingOnePath = [
-    ...(schema.anyOf ?? []),
-    ...(schema.allOf ?? []),
-    ...(schema.oneOf ?? []),
-  ];
-  for (const branch of branchesSharingOnePath)
-    collect(branch, segments, optional, ids, walk);
-  const declared = Object.keys(schema.properties ?? {});
-  const required = new Set<string>(schema.required ?? []);
-  const removable = !(
-    schema.minProperties >
-    declared.filter(
-      (key) => required.has(key) && !isSensitive(schema.properties[key]),
-    ).length
-  );
-  for (const key of declared) {
-    const child = schema.properties[key];
-    if (!isSensitive(child))
-      walk.publics.push({
-        segments: [...segments, key],
-        required: required.has(key),
-      });
-    collect(
-      child,
-      [...segments, key],
-      removable && !required.has(key),
-      ids,
-      walk,
-    );
-  }
-  for (const child of Object.values(schema.patternProperties ?? {}))
-    collect(child, [...segments, null], removable, ids, walk);
-  if (
-    schema.additionalProperties &&
-    typeof schema.additionalProperties === "object"
-  )
-    collect(
-      schema.additionalProperties,
-      [...segments, declared.length ? { except: declared } : null],
-      removable,
-      ids,
-      walk,
-    );
-  const before = walk.paths.length;
-  const items: [unknown, Segment][] = Array.isArray(schema.items)
-    ? schema.items.map((child: unknown, index: number) => [
-        child,
-        String(index),
-      ])
-    : list
-      ? [[schema.items, null]]
-      : [];
-  for (const [child, segment] of items) {
-    if (!isSensitive(child))
-      walk.publics.push({ segments: [...segments, segment], required: true });
-    collect(child, [...segments, segment], false, ids, walk);
-  }
-  if (schema.uniqueItems)
-    for (const path of walk.paths.slice(before)) path.optional = false;
-}
-
-const WALKED = new Set([
-  "anyOf",
-  "allOf",
-  "oneOf",
-  "properties",
-  "patternProperties",
-  "additionalProperties",
-  "items",
-]);
+/** Whether any part of a schema is marked `Sensitive`. */
+export const hasSensitive = (schema: unknown): boolean =>
+  Schema.isSchema(schema) &&
+  sensitivePointer(schema as Schema.Top) !== undefined;
 
 const admits = (segment: Segment, key: string): boolean =>
   segment === null ||
@@ -181,39 +167,6 @@ const overlap = (a: Segment, b: Segment): boolean =>
     : typeof b === "string"
       ? admits(a, b)
       : true;
-
-export const marksKey = (schema: unknown, key: string): boolean =>
-  sensitivePaths(schema).some(
-    ({ segments: [first] }) => first === undefined || admits(first, key),
-  );
-
-/** Whether any part of a schema is marked sensitive. */
-export function hasSensitive(schema: unknown): boolean {
-  const { paths, hidden } = analyze(schema);
-  return paths.length > 0 || hidden !== undefined;
-}
-
-export function writeOnly<T>(schema: T): T {
-  if (!hasSensitive(schema)) return schema;
-  const visit = (node: any): any => {
-    if (Array.isArray(node)) return node.map(visit);
-    if (!node || typeof node !== "object") return node;
-    const copy = { ...node };
-    for (const key of Object.keys(copy)) copy[key] = visit(copy[key]);
-    if (isSensitive(node)) copy.writeOnly = true;
-    return copy;
-  };
-  return visit(schema);
-}
-
-const pointer = (segments: Segment[]) =>
-  segments.map((key) => `/${typeof key === "string" ? key : "*"}`).join("") ||
-  "/";
-
-export function sensitivePointer(schema: unknown): string | undefined {
-  const { paths, hidden } = analyze(schema);
-  return paths[0] ? pointer(paths[0].segments) : hidden;
-}
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
@@ -265,102 +218,57 @@ function omit(
   return copy ?? value;
 }
 
-export type Reveal<TInput = unknown, TContext = any> =
+/**
+ * Whether the call may see a sensitive output field: `true` for every one, or
+ * an Effect (or a generator that yields them) per field, given its JSON
+ * pointer. Anything but `true`, and a failure, removes the field.
+ */
+export type Reveal<TInput = unknown, TCtx = any> =
   | boolean
   | ((args: {
       field: string;
       input: TInput;
-      ctx: TContext;
-    }) => boolean | Promise<boolean>);
+      ctx: TCtx;
+    }) =>
+      | Effect.Effect<boolean, any, never>
+      | Generator<Effect.Effect<any, any, never>, boolean, never>);
 
-export interface Sensitivity {
-  input(input: unknown): void;
-  output(output: unknown, input: unknown, ctx: unknown): Promise<unknown>;
-}
+const values = (value: unknown, paths: SensitivePath[]) => {
+  const all: unknown[] = [];
+  for (const { segments } of paths)
+    if (!segments.length) all.push(value);
+    else
+      for (const [parent, key] of found(value, segments)) all.push(parent[key]);
+  return all;
+};
 
-export function sensitivity(
-  config: {
-    name: string;
-    input?: unknown;
-    output?: unknown;
-    reveal?: Reveal<any>;
-  },
-  service?: string,
-): Sensitivity | undefined {
-  const input = analyze(config.input);
-  const output = analyze(config.output);
-  const inputs = input.paths;
-  const outputs = output.paths;
-  if (!hasSensitive(config.input) && !hasSensitive(config.output))
-    return undefined;
-  const owner = service
-    ? `Service '${service}' action '${config.name}'`
-    : `Action '${config.name}'`;
-  for (const [kind, { ref, hidden }] of [
-    ["input", input],
-    ["output", output],
-  ] as const) {
-    if (ref !== undefined)
+/** Throws when the output could not lose its sensitive fields without breaking its schema. */
+function checkOutput(
+  owner: string,
+  output: Analysis,
+  reveal: Reveal<any> | undefined,
+): void {
+  if (reveal === true) return;
+  for (const path of output.paths) {
+    const at = pointer(path.segments);
+    if (!path.optional)
       throw new Error(
-        `${owner}: the ${kind} schema marks a field t.Sensitive and has a $ref at '${ref}' (t.Recursive, t.Module or t.Ref), which sensitive fields do not follow; move the secret out of the recursive or referenced schema`,
+        `${owner}: sensitive output field '${at}' is removed unless \`reveal\` allows it, so the schema must let it be absent: make it optional in every union branch; an array item cannot be absent (or set \`reveal: true\`)`,
       );
-    if (hidden !== undefined)
+    const exact = JSON.stringify(path.segments);
+    const hit = output.publics.find(
+      ({ segments, required }) =>
+        segments.length === path.segments.length &&
+        segments.every((segment, index) =>
+          overlap(segment, path.segments[index]!),
+        ) &&
+        (required || JSON.stringify(segments) !== exact),
+    );
+    if (hit)
       throw new Error(
-        `${owner}: the ${kind} schema marks a field t.Sensitive under '${hidden}', which sensitive fields do not follow; mark it in properties, items, records or union branches`,
+        `${owner}: sensitive output field '${at}' is removed unless \`reveal\` allows it, and that path also matches the unmarked field '${pointer(hit.segments)}', which would be removed with it; give the secret a name of its own (or set \`reveal: true\`)`,
       );
   }
-  const { reveal = false } = config;
-  if (reveal !== true)
-    for (const path of outputs) {
-      const at = pointer(path.segments);
-      if (!path.optional)
-        throw new Error(
-          `${owner}: sensitive output field '${at}' is removed unless \`reveal\` allows it, so the schema must let it be absent: make it t.Optional in every union or intersect branch, not an array item, a record value or a property under minProperties, nor inside a uniqueItems array (or set \`reveal: true\`)`,
-        );
-      const exact = JSON.stringify(path.segments);
-      const hit = output.publics.find(
-        ({ segments, required }) =>
-          segments.length === path.segments.length &&
-          segments.every((segment, index) =>
-            overlap(segment, path.segments[index]!),
-          ) &&
-          (required || JSON.stringify(segments) !== exact),
-      );
-      if (hit)
-        throw new Error(
-          `${owner}: sensitive output field '${at}' is removed unless \`reveal\` allows it, and that path also matches the unmarked field '${pointer(hit.segments)}', which would be removed with it; give the secret a name of its own (or set \`reveal: true\`)`,
-        );
-    }
-  const values = (value: unknown, paths: SensitivePath[]) => {
-    const all: unknown[] = [];
-    for (const { segments } of paths)
-      if (!segments.length) all.push(value);
-      else
-        for (const [parent, key] of found(value, segments))
-          all.push(parent[key]);
-    return all;
-  };
-  return {
-    input(input) {
-      for (const value of values(input, inputs)) redact(value);
-    },
-    async output(output, input, ctx) {
-      for (const value of values(output, outputs)) redact(value);
-      if (reveal === true) return output;
-      let result = output;
-      for (const { segments } of outputs) {
-        const hidden = new Set<string>();
-        for (const [, , field] of found(output, segments))
-          if (
-            typeof reveal !== "function" ||
-            (await reveal({ field, input, ctx })) !== true
-          )
-            hidden.add(field);
-        if (hidden.size) result = omit(result, segments, hidden);
-      }
-      return result;
-    },
-  };
 }
 
 const MIN_REDACTED_LENGTH = 8;
@@ -369,17 +277,23 @@ const MAX_REDACTED_VALUES = 10_000;
 const MAX_WALKED_ENTRIES = 100;
 const REDACTED = "[REDACTED]";
 const WITHHELD = "[REDACTED: too many sensitive values in this call]";
+const LEAF_DEPTH = 5;
+/** How many `reveal` checks of one call run at once: a list of rows is not one round trip each. */
+const REVEAL_CONCURRENCY = 10;
 
-interface Redactions {
-  values: Set<string>;
+/** The secrets of one call, which its logs and errors have replaced with `[REDACTED]`. */
+export interface Redactions {
+  readonly values: Set<string>;
   count: number;
-  sorted?: string[];
+  sorted?: string[] | undefined;
   full?: boolean;
 }
 
-const redactions = ((globalThis as Record<symbol, unknown>)[
-  Symbol.for("brickkit.redactions")
-] ??= new AsyncLocalStorage<Redactions>()) as AsyncLocalStorage<Redactions>;
+/** The redactions of the running call; nothing outside a call with sensitive fields. */
+export const Redactions = Context.Reference<Redactions | undefined>(
+  "@brickkit/core/Redactions",
+  { defaultValue: () => undefined },
+);
 
 let warned = false;
 
@@ -388,7 +302,7 @@ function add(set: Redactions, value: string): void {
   if (set.count >= MAX_REDACTED_VALUES) {
     if (!warned)
       console.warn(
-        `[brick] A call's redaction set reached ${MAX_REDACTED_VALUES} values, so its log lines are now withheld. A timer or task started inside a call with t.Sensitive fields joins that call's set; bound an input's sensitive records and arrays with maxProperties or maxItems.`,
+        `[brick] A call's redaction set reached ${MAX_REDACTED_VALUES} values, so its log lines are now withheld. Bound an input's sensitive records and arrays with a length check.`,
       );
     warned = true;
     set.full = true;
@@ -403,19 +317,6 @@ function add(set: Redactions, value: string): void {
 const longNumber = (value: number | bigint) =>
   String(value).replace(/\D/g, "").length >= MIN_REDACTED_DIGITS;
 
-/**
- * Keep a secret out of what Brick logs and traces for the rest of the running
- * call: the logger, the span recorder and error responses replace it with
- * `[REDACTED]`. Call it as soon as `execute` loads a secret, before it can be
- * logged. It takes each string and number in the value, as a `t.Sensitive`
- * field's value is taken: booleans, and numbers under 4 digits, are left out.
- * Outside a call with `t.Sensitive` fields it does nothing.
- */
-export function redact(value: unknown): void {
-  const set = redactions.getStore();
-  if (set) register(set, value, new Set());
-}
-
 function register(set: Redactions, value: unknown, seen: Set<object>): void {
   if (typeof value === "string") {
     if (value) add(set, value);
@@ -427,21 +328,28 @@ function register(set: Redactions, value: unknown, seen: Set<object>): void {
   }
 }
 
-export function redacting(): boolean {
-  const set = redactions.getStore();
-  return !!set && (set.full || set.values.size > 0);
-}
+/**
+ * Keep a secret out of what the rest of the call logs: its log lines and its
+ * error responses replace it with `[REDACTED]`. Call it as soon as `execute`
+ * loads a secret, before it can be logged. It takes each string and number in
+ * the value, as a `Sensitive` field's value is taken: booleans, and numbers
+ * under 4 digits, are left out. Outside a call with sensitive fields it does nothing.
+ *
+ * @example
+ * const key = yield* loadKey(input.id);
+ * yield* redact(key);
+ */
+export const redact = (value: unknown): Effect.Effect<void> =>
+  Effect.map(Effect.service(Redactions), (set) => {
+    if (set) register(set, value, new Set());
+  });
 
-export function redactText(text: string): string;
-export function redactText(text: unknown): unknown;
-export function redactText(text: unknown): unknown {
-  const set = redactions.getStore();
-  if (!set || typeof text !== "string") return text;
+export function redactText(set: Redactions, text: string): string {
   if (set.full) return WITHHELD;
   set.sorted ??= [...set.values]
     .filter((value) => value.length >= MIN_REDACTED_LENGTH)
     .sort((a, b) => b.length - a.length);
-  let redacted: string = text;
+  let redacted = text;
   for (const value of set.sorted)
     if (redacted.includes(value))
       redacted = redacted.split(value).join(REDACTED);
@@ -450,15 +358,13 @@ export function redactText(text: unknown): unknown {
 
 function redactLeaf(set: Redactions, value: unknown): unknown {
   if (typeof value === "string")
-    return set.values.has(value) ? REDACTED : redactText(value);
+    return set.values.has(value) ? REDACTED : redactText(set, value);
   if (typeof value === "number" || typeof value === "bigint")
     return longNumber(value) && set.values.has(String(value))
       ? REDACTED
       : value;
   return value;
 }
-
-const LEAF_DEPTH = 5;
 
 function publicFieldsCopy(
   original: object,
@@ -475,9 +381,9 @@ function publicFieldsCopy(
   return copy;
 }
 
-export function redactValues<T>(value: T): T {
-  const set = redactions.getStore();
-  if (!set || (!set.full && !set.values.size)) return value;
+/** A copy of `value` with every secret replaced, as far as a log line shows it; `value` itself when it holds none. */
+export function redactValues<T>(set: Redactions, value: T): T {
+  if (!set.full && !set.values.size) return value;
   const walking = new Set<object>();
   const done = new Map<object, unknown>();
   const visit = (value: any, depth: number): any => {
@@ -533,6 +439,7 @@ export function redactValues<T>(value: T): T {
     }
     if (value instanceof Error) {
       let text = redactText(
+        set,
         String(value.stack || `${value.name}: ${value.message}`),
       );
       if (Object.keys(value).length)
@@ -562,10 +469,9 @@ export function redactValues<T>(value: T): T {
   return visit(value, 0);
 }
 
-export function redactDetails(details: unknown): unknown {
-  const set = redactions.getStore();
-  if (!set || details === undefined || (!set.full && !set.values.size))
-    return details;
+/** An error's `details`, with every secret in its keys and values replaced; withheld once the set is full. */
+export function redactDetails(set: Redactions, details: unknown): unknown {
+  if (details === undefined || (!set.full && !set.values.size)) return details;
   if (set.full) return WITHHELD;
   try {
     const text = JSON.stringify(details);
@@ -586,50 +492,128 @@ export function redactDetails(details: unknown): unknown {
   }
 }
 
-export const outsideRedaction = <T>(fn: () => T): T => redactions.exit(fn);
+/** Where the failures of a call with sensitive fields are logged: the framework's logger, with the secrets replaced. */
+const redactingLogger = (set: Redactions) => ({
+  error: (...args: unknown[]) =>
+    defaultLogger.error(...args.map((arg) => redactValues(set, arg))),
+});
 
-/** Set a property of an error, unless it is read-only (a `DOMException`, a frozen error). */
-function assign(target: any, key: string, value: unknown): void {
-  try {
-    target[key] = value;
-  } catch {}
-}
+/**
+ * `loggers`, each replacing the secrets in what it is given, whichever loggers
+ * the app runs with. A cause is logged as the text of it, so a secret in an
+ * error message is replaced too.
+ */
+const redactingLoggers = (
+  loggers: ReadonlySet<Logger.Logger<unknown, any>>,
+  set: Redactions,
+): ReadonlySet<Logger.Logger<unknown, any>> =>
+  new Set(
+    [...loggers].map((logger) =>
+      Logger.make((options) => {
+        const message = Array.isArray(options.message)
+          ? [...options.message]
+          : [options.message];
+        if (options.cause.reasons.length)
+          message.push(Cause.pretty(options.cause));
+        return logger.log({
+          ...options,
+          message: message.map((part) => redactValues(set, part)),
+          cause: Cause.empty,
+        });
+      }),
+    ),
+  );
 
-const ESCAPED_ERROR_FIELDS = new Set(["message", "stack", "cause", "details"]);
-const MAX_CAUSE_DEPTH = 8;
-
-/** `err`, redacted in place along its cause chain, for whoever logs it outside the call. */
-function redactEscaped(err: unknown): unknown {
-  if (!(err instanceof Error)) return redactValues(err);
-  let e: any = err;
-  for (let n = 0; n < MAX_CAUSE_DEPTH; n++) {
-    assign(e, "message", redactText(e.message));
-    if (e.stack) assign(e, "stack", redactText(e.stack));
-    if ("details" in e) assign(e, "details", redactDetails(e.details));
-    for (const [key, descriptor] of Object.entries(
-      Object.getOwnPropertyDescriptors(e),
-    ))
-      if (
-        descriptor.enumerable &&
-        "value" in descriptor &&
-        !ESCAPED_ERROR_FIELDS.has(key)
-      )
-        assign(e, key, redactValues(descriptor.value));
-    if (!(e.cause instanceof Error)) {
-      if (e.cause !== undefined) assign(e, "cause", redactValues(e.cause));
-      break;
-    }
-    e = e.cause;
-  }
-  return err;
-}
-
-export async function withRedaction<T>(fn: () => Promise<T>): Promise<T> {
-  if (redactions.getStore()) return fn();
-  const set: Redactions = { values: new Set(), count: 0 };
-  try {
-    return await redactions.run(set, fn);
-  } catch (err) {
-    throw redactions.run(set, () => redactEscaped(err));
-  }
+/**
+ * The stage of an action whose input or output has sensitive fields: it
+ * redacts the input's values, runs the rest with `brickLogger` replacing them
+ * in every log line, and
+ * redacted failures, and removes the output's sensitive fields unless
+ * `reveal` allows them. It wraps everything after it, so it sits right
+ * after the input check.
+ *
+ * @throws When a sensitive field could not be removed from the output without breaking its schema.
+ */
+export function sensitiveStage(
+  config: {
+    input?: Schema.ConstraintCodec<any, any> | undefined;
+    output?: Schema.ConstraintCodec<any, any> | undefined;
+    reveal?: Reveal<any> | undefined;
+  },
+  owner: string,
+  /** The span of a generator `reveal`. */
+  span = `${owner}.reveal`,
+): Stage | undefined {
+  const { input, output, reveal = false } = config;
+  const check =
+    typeof reveal === "function" ? handler(span, reveal) : undefined;
+  const inputs = input && analyze(Schema.toType(input).ast);
+  const outputs = output && analyze(Schema.toType(output).ast);
+  for (const [kind, analysis] of [
+    ["input", inputs],
+    ["output", outputs],
+  ] as const)
+    if (analysis?.hidden !== undefined)
+      throw new Error(
+        `${owner}: the ${kind} schema marks a field Sensitive under a Suspend at '${analysis.hidden}', which sensitive fields do not follow; move the secret out of the recursive schema`,
+      );
+  if (!inputs?.paths.length && !outputs?.paths.length) return undefined;
+  if (outputs) checkOutput(owner, outputs, reveal);
+  const wireOutputs = output && analyze(Schema.toCodecJson(output).ast);
+  return {
+    name: "sensitive",
+    run: (call, next) =>
+      Effect.gen(function* () {
+        const set: Redactions = (yield* Effect.service(Redactions)) ?? {
+          values: new Set(),
+          count: 0,
+        };
+        if (inputs)
+          for (const value of values(call.input, inputs.paths))
+            register(set, value, new Set());
+        const result = yield* next(call).pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+            const failure = toFailure(cause, {
+              logger: redactingLogger(set),
+              requestId: call.ctx.requestId,
+            });
+            return Effect.fail(
+              redactedCopy(failure, {
+                message: redactText(set, failure.message),
+                details: redactDetails(set, detailsOf(failure)),
+              }),
+            );
+          }),
+          Effect.updateService(Logger.CurrentLoggers, (loggers) =>
+            redactingLoggers(loggers, set),
+          ),
+          Effect.provideService(Redactions, set),
+        );
+        const paths = (call.wire ? wireOutputs : outputs)?.paths;
+        if (!paths?.length || result instanceof Response) return result;
+        for (const value of values(result, paths))
+          register(set, value, new Set());
+        if (reveal === true) return result;
+        let revealed = result;
+        for (const { segments } of paths) {
+          const fields = [...found(result, segments)].map(
+            ([, , field]) => field,
+          );
+          const allowed = yield* Effect.forEach(
+            fields,
+            (field) =>
+              check
+                ? check({ field, input: call.input, ctx: call.ctx }).pipe(
+                    Effect.catchCause(() => Effect.succeed(false)),
+                  )
+                : Effect.succeed(false),
+            { concurrency: REVEAL_CONCURRENCY },
+          );
+          const hidden = new Set(fields.filter((_, i) => allowed[i] !== true));
+          if (hidden.size) revealed = omit(revealed, segments, hidden);
+        }
+        return revealed;
+      }),
+  };
 }

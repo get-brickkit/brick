@@ -1,95 +1,126 @@
-import type { BaseContext, Logger, Service } from "./types";
-import { createLogger, DEFAULT_LOG_PREFIXES } from "./logger";
-import { dashboardIdentity } from "./dashboard-identity";
-import { attachIdentity } from "./identity";
-import { carryClientRequest } from "./rate-limit";
+import { Context, Effect } from "effect";
+import { DashboardIdentity, dashboardIdentity } from "./dashboard-identity";
+import { recordLog } from "./telemetry";
 
-const DEFAULT_REQUEST = new Request("http://localhost");
-const EMPTY = Object.freeze({});
-const defaultLogger: Logger = createLogger(DEFAULT_LOG_PREFIXES);
-/** Random, so ids never repeat across restarts or processes. */
-const newId = (kind: "tr" | "req") => `${kind}_${crypto.randomUUID()}`;
-
-/**
- * The trace and request ids of an HTTP request: the caller's `x-trace-id` and
- * `x-request-id` headers, else fresh ones. Both are echoed on the response.
- */
-export function requestIds(
-  headers: Record<string, string | undefined> | undefined,
-  set: { headers?: Record<string, unknown> } | undefined,
-): { traceId: string; requestId: string } {
-  const traceId = headers?.["x-trace-id"] || newId("tr");
-  const requestId = headers?.["x-request-id"] || newId("req");
-  if (set?.headers) {
-    set.headers["x-trace-id"] = traceId;
-    set.headers["x-request-id"] = requestId;
-  }
-  return { traceId, requestId };
+/** What Brick's own code logs through, where it has no Effect to log in. Apps log with `Effect.log`. */
+export interface Logger {
+  info: (...args: any[]) => void;
+  warn: (...args: any[]) => void;
+  error: (...args: any[]) => void;
+  debug: (...args: any[]) => void;
 }
 
 /**
- * The framework fields of an action context: what the caller gave, the rest
- * defaulted. A missing trace or request id gets a fresh `tr_`/`req_` one.
+ * A logger that prints to the console, each line starting with `[LEVEL]`. While
+ * a dashboard collects logs, a line logged in a traced call becomes an event on
+ * its span, and is not printed.
  */
-export function baseContext(
-  fields: Partial<BaseContext> & { deps?: Readonly<Record<string, unknown>> },
-): BaseContext & { deps: Readonly<Record<string, unknown>> } {
+export function createLogger(): Logger {
+  const level =
+    (name: keyof Logger, print: (...args: any[]) => void) =>
+    (...args: any[]) => {
+      if (!recordLog(name, args)) print(`[${name.toUpperCase()}]`, ...args);
+    };
   return {
-    request: fields.request ?? DEFAULT_REQUEST,
-    db: fields.db,
-    logger: fields.logger ?? defaultLogger,
-    traceId: fields.traceId ?? newId("tr"),
-    requestId: fields.requestId ?? newId("req"),
-    services: fields.services ?? EMPTY,
-    metadata: fields.metadata ?? EMPTY,
-    deps: fields.deps ?? EMPTY,
-    dashboard: fields.dashboard ?? dashboardIdentity(fields.request),
+    info: level("info", (...args) => console.log(...args)),
+    warn: level("warn", (...args) => console.warn(...args)),
+    error: level("error", (...args) => console.error(...args)),
+    debug: level("debug", (...args) => console.debug(...args)),
   };
 }
 
-type ContextEnvelope = Pick<
-  BaseContext,
-  "caller" | "traceId" | "requestId" | "tenantId" | "dashboard"
-> & { user?: unknown };
-
-export function pickContextEnvelope(
-  context?: Partial<BaseContext> & { user?: unknown },
-): Partial<ContextEnvelope> {
-  if (!context) return {};
-  const envelope: Partial<ContextEnvelope> = {};
-  if (context.caller !== undefined) envelope.caller = context.caller;
-  if (context.user !== undefined) envelope.user = context.user;
-  if (context.traceId !== undefined) envelope.traceId = context.traceId;
-  if (context.requestId !== undefined) envelope.requestId = context.requestId;
-  if (context.tenantId !== undefined) envelope.tenantId = context.tenantId;
-  // In process only: the identity was verified when the outer request arrived.
-  if (context.dashboard !== undefined) envelope.dashboard = context.dashboard;
-  carryClientRequest(envelope, context);
-  return envelope;
+/** The fields every action's `ctx` has. */
+export interface BaseContext {
+  request: Request;
+  traceId: string;
+  requestId: string;
+  /** The name of the service that called this one through `useService(service, { from })`. With `from`, a `caller` in the call's own context is ignored. In-process code that calls `action.run(input, { caller })` or `useService` without `from` sets it freely, as in core: an HTTP request never does, so trust it only for calls from your own code. */
+  caller?: string;
+  /** Set when the request came through the dashboard's `/app/*` proxy, signed by the dashboard. Read it with `yield* DashboardIdentity`. */
+  dashboard?: DashboardIdentity;
 }
 
-const RESOLVED = Symbol("resolved");
-const OWN_DEPS = Symbol("ownDeps");
+/** What a caller of `action.run` may carry into the call's `ctx`. */
+export type CallContext = Partial<BaseContext>;
 
-export function markResolved(
+const DEFAULT_REQUEST = new Request("http://localhost");
+/** The logger of Brick's own code, which `brickLogger` writes through. */
+export const defaultLogger = createLogger();
+const newId = (kind: "tr" | "req") => `${kind}_${crypto.randomUUID()}`;
+
+/**
+ * The caller's `x-trace-id` and `x-request-id` headers, else fresh ids (the
+ * trace id of the request's span, when it has one). Both are echoed on the response.
+ */
+export function requestIds(
+  headers: Headers,
+  spanTraceId?: string,
+): {
+  traceId: string;
+  requestId: string;
+} {
+  return {
+    traceId: headers.get("x-trace-id") || spanTraceId || newId("tr"),
+    requestId: headers.get("x-request-id") || newId("req"),
+  };
+}
+
+/** The framework fields of a context: what the caller gave, the rest defaulted. */
+export function baseContext(fields: CallContext = {}): BaseContext {
+  const request = fields.request ?? DEFAULT_REQUEST;
+  const dashboard = fields.dashboard ?? dashboardIdentity(request);
+  return {
+    request,
+    traceId: fields.traceId ?? newId("tr"),
+    requestId: fields.requestId ?? newId("req"),
+    ...(fields.caller !== undefined && { caller: fields.caller }),
+    ...(dashboard && { dashboard }),
+  };
+}
+
+/** What a running call carries for code that has no `ctx`: `emitEvent` takes the database and trace id from it, and log lines the two ids. */
+export interface CurrentCallValue {
+  readonly db?: unknown;
+  readonly traceId: string;
+  readonly requestId: string;
+}
+
+/** The call whose callback is running. `undefined` in a listener or a schedule. */
+export const CurrentCall = Context.Reference<CurrentCallValue | undefined>(
+  "@brickkit/core/CurrentCall",
+  { defaultValue: () => undefined },
+);
+
+const provisions = new WeakMap<object, Context.Context<never>>();
+
+/** What a call's middleware provided, kept for the callbacks that run later with its `ctx` (a socket's), so each runs with it. */
+export const provisionCall = (
   ctx: object,
-  service: Service<any, any>,
-  ownDeps: Readonly<Record<string, unknown>>,
-): void {
-  const marked = ctx as Record<PropertyKey, unknown>;
-  marked[RESOLVED] = service;
-  marked[OWN_DEPS] = ownDeps;
-  attachIdentity(marked, service, ownDeps);
-}
+  provided: Context.Context<never>,
+): void => void provisions.set(ctx, provided);
 
-export function resolvedDeps(
+/**
+ * Runs `effect` as part of the call `ctx` belongs to: `emitEvent` uses its
+ * database and trace id, and every `Effect.log` line carries its `requestId`
+ * and `traceId`. Anything without both ids is not a call's `ctx` and changes
+ * nothing.
+ */
+export const inCall = <A, E, R>(
   ctx: unknown,
-  service: Service<any, any>,
-): Readonly<Record<string, unknown>> | undefined {
-  const marked = ctx as Record<PropertyKey, any> | undefined;
-  return marked?.[RESOLVED] === service ? marked[OWN_DEPS] : undefined;
-}
-
-export function serviceOf(ctx: object): Service<any, any> | undefined {
-  return (ctx as Record<PropertyKey, any>)[RESOLVED];
-}
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => {
+  const { db, traceId, requestId } = (ctx ?? {}) as Partial<CurrentCallValue>;
+  const provided = provisions.get(ctx as object);
+  const inside =
+    typeof traceId === "string" && typeof requestId === "string"
+      ? effect.pipe(
+          Effect.provideService(CurrentCall, { db, traceId, requestId }),
+          Effect.provideService(
+            DashboardIdentity,
+            (ctx as Partial<BaseContext>).dashboard,
+          ),
+          Effect.annotateLogs({ requestId, traceId }),
+        )
+      : effect;
+  return provided ? Effect.provideContext(inside, provided) : inside;
+};

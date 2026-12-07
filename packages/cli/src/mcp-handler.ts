@@ -1,6 +1,6 @@
-import type { McpToolDefinition } from "@brickkit/effect";
+import type { McpToolDefinition } from "@brickkit/core";
 
-// The dashboard's MCP endpoint, as `createMcpHandler` of `@brickkit/effect`
+// The dashboard's MCP endpoint, as `createMcpHandler` of `@brickkit/core`
 // serves the app's, kept here so the CLI loads no app package (see
 // protocol.ts). test/protocol.test.ts holds it to the package's.
 

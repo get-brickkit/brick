@@ -3,7 +3,7 @@ import type {
   BrickClientAction,
   BrickClientSocket,
 } from "@brickkit/core/client";
-import type { BrickApp } from "@brickkit/effect";
+import type { BrickApp } from "@brickkit/core";
 import { jsonToSocketSchema } from "./effect-schema";
 
 interface ContractAction {
@@ -91,9 +91,9 @@ function withoutFreeRest(node: any): any {
 /**
  * Generate browser metadata and transport types from the app's selected services.
  *
- * The file also types `useService` from `@brickkit/effect`, which a file that
- * cannot import that package (a client-only package) must leave out:
- * `serverTypes: false` writes only the `@brickkit/core/client` footer.
+ * The file also types `useService` from `@brickkit/core`, which a file whose
+ * package has no `effect` (a browser-only package) must leave out, since the
+ * server entry's types need it: `serverTypes: false` writes the contract alone.
  */
 export function generateClientContract(
   app: BrickApp,
@@ -147,16 +147,13 @@ ${schemas.renderContract(namespaceType(types))}
 
 export const contract: AppContract = JSON.parse(${JSON.stringify(JSON.stringify(contract))});
 
-// Types useService(service) on the server from this contract.
-declare module "@brickkit/core/client" {
-  interface BrickServices extends AppContract {}
-}
 ${
   options.serverTypes !== false
-    ? `// An augmented module has to be in the program, even where nothing imports it.
-import type {} from "@brickkit/effect";
+    ? `// Types useService(service) on the server from this contract. An augmented
+// module has to be in the program, even where nothing imports it.
+import type {} from "@brickkit/core";
 
-declare module "@brickkit/effect" {
+declare module "@brickkit/core" {
   interface BrickServices extends AppContract {}
 }
 `

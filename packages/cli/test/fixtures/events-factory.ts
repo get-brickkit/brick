@@ -10,7 +10,7 @@ import {
   defineService,
   emitEvent,
   outboxTable,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 
 const OUTBOX_DDL = `create table if not exists brick_outbox (
   seq integer primary key autoincrement,

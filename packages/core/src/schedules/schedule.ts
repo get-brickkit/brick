@@ -1,3 +1,5 @@
+import type { Effect } from "effect";
+import { handler, type AnyHandled } from "../handler";
 import {
   checkTimeZone,
   nextCron,
@@ -5,7 +7,9 @@ import {
   parseDuration,
   type CronExpression,
 } from "./cron";
-import type { Returns } from "../effect";
+
+/** What a workflow schedule's `run` receives: the run, without `attempt` (a run starts one workflow however often it is tried). */
+export type WorkflowScheduleRun = Omit<ScheduleRun, "attempt">;
 
 /** What a schedule's `run` receives: which run this is. */
 export interface ScheduleRun {
@@ -16,19 +20,13 @@ export interface ScheduleRun {
    * interval, or the moment someone triggered it. Retries of a failed run keep it.
    */
   slot: string;
-  /** `manual` when started with `schedules.trigger(name)` or `brick schedules run`. */
+  /** `manual` when started with `schedules.trigger(name)`. */
   trigger: "schedule" | "manual";
   /** 1 on the first try, 2 on the first retry, and so on. */
   attempt: number;
   /** `<schedule>:<slot>`: the same on every retry, for idempotency keys. */
   runKey: string;
 }
-
-/** What a schedule's workflow receives: the run, without `attempt` (a run starts one workflow however often it is tried). */
-export type ScheduleWorkflowRun = Omit<ScheduleRun, "attempt">;
-
-/** A function marked `"use workflow"`, started once per run of the schedule it is given to. */
-export type ScheduleWorkflow = (run: ScheduleWorkflowRun) => Promise<unknown>;
 
 type When =
   | {
@@ -43,7 +41,8 @@ type When =
     }
   | {
       /**
-       * Run again this long after the last successful run finished: `"6h"`,
+       * Run again this long after the last run finished, once it succeeded or
+       * ran out of tries: `"6h"`,
        * `"15m"`, `"1h30m"`, or milliseconds. The first run is due as soon as a
        * process starts the schedules.
        */
@@ -72,18 +71,23 @@ export type ScheduleConfig = When & {
   enabled?: boolean;
 } & (
     | {
-        /** Runs in the process that claims the due time. Throwing retries it. */
-        run: (run: ScheduleRun) => Returns<void>;
-        workflow?: never;
+        /**
+         * Runs in the process that claims the due time, with the services of the
+         * app's layer. Failing retries it. An Effect, or a generator that yields them.
+         */
+        run: (run: ScheduleRun) => AnyHandled<void>;
+        workflow?: false;
       }
     | {
         /**
-         * A durable workflow started for each due time, on the app's
-         * `events.world`. The run counts as done once the workflow started; the
-         * workflow retries its own steps.
+         * `run` is a durable workflow on the app's `WorkflowEngine`, started for
+         * each due time and named after its run key, so a run that is tried again
+         * starts no second workflow. The run counts as done once the workflow
+         * started; the workflow retries its own steps, and a failure of `run` is
+         * logged and does not retry the due time.
          */
-        workflow: ScheduleWorkflow;
-        run?: never;
+        workflow: true;
+        run: (run: WorkflowScheduleRun) => AnyHandled<void>;
       }
   );
 
@@ -99,43 +103,41 @@ export interface Schedule {
   readonly backoffMs: number;
   readonly jitterMs: number;
   readonly enabled: boolean;
-  readonly run?: (run: ScheduleRun) => Returns<void>;
-  readonly workflow?: ScheduleWorkflow;
+  readonly run: (run: ScheduleRun) => Effect.Effect<void, unknown, any>;
+  /** `run` is a durable workflow: see `ScheduleConfig`. */
+  readonly workflow: boolean;
   /** What decides the due times, as stored with them: a change makes the next one be worked out again. */
   readonly spec: string;
 }
 
 /**
- * Define a schedule: code that runs at set times, in one process among all
+ * Define a schedule: an Effect that runs at set times, in one process among all
  * those that run the app. Pass it to `brick({ events: { schedules } })`.
  *
  * It runs either on a `cron` expression, at fixed wall-clock times in a time
- * zone, or `every` so long, counted from the end of the last successful run.
+ * zone, or `every` so long, counted from the end of the last run (a run that
+ * used up its tries counts too).
  * State lives in the app's `scheduleTable()`, so a due time runs once however
  * many processes there are, and a restart or deploy carries on where it
  * stopped. A due time counts as done only once its run succeeds: a run that
- * throws is retried with a growing delay, and one whose process died is taken
+ * fails is retried with a growing delay, and one whose process died is taken
  * over by another process. A run is never started while the last one is still
  * running; due times that pass in the meantime are skipped.
  *
- * @param config - `name`, `cron` (and `timeZone`) or `every`, `run` or
- * `workflow`, and optionally `catchUp`, `maxAttempts`, `backoff`, `jitter` and
- * `enabled`.
+ * @param config - `name`, `cron` (and `timeZone`) or `every`, `run`, and
+ * optionally `catchUp`, `maxAttempts`, `backoff`, `jitter` and `enabled`.
  * @returns The schedule.
  * @throws When the name is empty or contains `:`, the cron expression or time
- * zone is invalid, or the schedule has both or neither of `cron` and `every`,
- * or of `run` and `workflow`.
+ * zone is invalid, or the schedule has both or neither of `cron` and `every`.
  * @example
- * import { brick, defineSchedule } from "@brickkit/core";
- *
  * const backup = defineSchedule({
  *   name: "db-backup",
  *   cron: "0 *\/6 * * *",
  *   timeZone: "Europe/Berlin",
- *   run: () => backupDatabase(),
+ *   run: () => Backups.use((backups) => backups.run()),
  * });
  *
- * export default brick({ services, events: { schedules: [backup] } });
+ * export default brick({ services, layer, events: { schedules: [backup] } });
  */
 export function defineSchedule(config: ScheduleConfig): Schedule {
   const { name } = config;
@@ -163,12 +165,9 @@ export function defineSchedule(config: ScheduleConfig): Schedule {
       : attempt(() => parseDuration(value, { allowZero: true }));
   if ((config.cron === undefined) === (config.every === undefined))
     fail("give it a cron expression or an interval (every), not both");
-  if ((config.run === undefined) === (config.workflow === undefined))
-    fail("give it a run handler or a workflow, not both");
-  if (config.run !== undefined && typeof config.run !== "function")
-    fail("run must be a function");
-  if (config.workflow !== undefined && typeof config.workflow !== "function")
-    fail('workflow must be a function marked "use workflow"');
+  if (typeof config.run !== "function") fail("run must be a function");
+  if (config.workflow !== undefined && typeof config.workflow !== "boolean")
+    fail("workflow must be true or false");
   const maxAttempts = config.maxAttempts ?? 3;
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1)
     fail("maxAttempts must be a positive integer");
@@ -197,8 +196,8 @@ export function defineSchedule(config: ScheduleConfig): Schedule {
     backoffMs: optionalDuration(config.backoff, 60_000),
     jitterMs: optionalDuration(config.jitter, 0),
     enabled: config.enabled ?? true,
-    ...(config.run ? { run: config.run } : {}),
-    ...(config.workflow ? { workflow: config.workflow } : {}),
+    run: handler(`schedule ${name}.run`, config.run) as Schedule["run"],
+    workflow: config.workflow === true,
   });
 }
 

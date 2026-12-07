@@ -6,6 +6,7 @@ import {
   setSystemTime,
   spyOn,
 } from "bun:test";
+import { Clock, Effect, Layer, ManagedRuntime, Scope } from "effect";
 import {
   brick,
   defineDatabase,
@@ -13,12 +14,15 @@ import {
   defineService,
   DuplicateNameError,
   scheduleTable,
-  syncSchema,
+  spanStore,
+  telemetryLayer,
   type ScheduleConfig,
   type ScheduleRun,
 } from "../src";
-import { Scheduler } from "../src/schedules/scheduler";
-import { track, waitFor } from "./helpers";
+import { createEvents } from "../src/events/hub";
+import { makeScheduler, type Scheduler } from "../src/schedules/scheduler";
+import type { Schedule } from "../src/schedules/schedule";
+import { disposeAfter, SCHEDULES_DDL, sync, waitFor } from "./events-helpers";
 
 afterEach(() => {
   setSystemTime();
@@ -32,52 +36,94 @@ const at = (iso: string) => {
   return date;
 };
 
-function setup(configs: ScheduleConfig[]) {
-  const table = scheduleTable("sqlite");
-  const database = defineDatabase({ tables: { schedules: table } });
-  const db: any = database.getDb();
-  syncSchema([table], db);
+const table = scheduleTable("sqlite");
+
+/** The schedules of an app over a database of their own, built the way `brick` builds them. */
+async function setup(configs: ScheduleConfig[], telemetry = false) {
+  const database = defineDatabase({
+    tables: { schedules: table },
+    sqlite: ":memory:",
+  });
+  const migrate = Layer.effectDiscard(
+    Effect.flatMap(database.Database, (db) => db.run(SCHEDULES_DDL)),
+  ).pipe(Layer.provide(database.layer));
   const service = defineService(`schedules_test_${++serial}`, { database });
-  const app = track(
-    brick({
-      services: [service],
-      events: {
-        schedules: configs.map(defineSchedule),
-        dispatch: { timer: false },
-      },
-      requestLogging: false,
-      docs: false,
-    }),
+  const events = createEvents(
+    {
+      schedules: configs.map(defineSchedule),
+      dispatch: { timer: false },
+    },
+    [service],
+    telemetry,
   );
-  const schedules = app.events!.schedules!;
+  const runtime = disposeAfter(
+    ManagedRuntime.make(
+      events.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            database.layer,
+            migrate,
+            ...(telemetry ? [telemetryLayer] : []),
+          ),
+        ),
+      ),
+    ),
+  );
+  const db = await runtime.runPromise(database.Database);
+  const schedules = events.bind(runtime).schedules!;
   const row = async (name: string) =>
-    (await db.select().from(table)).find((r: any) => r.name === name);
-  return { app, db, table, schedules, row };
+    ((await runtime.runPromise(db.select().from(table) as any)) as any[]).find(
+      (r) => r.name === name,
+    );
+  const setRow = (values: object) =>
+    runtime.runPromise(db.update(table).set(values) as any);
+  /** Another process: a scheduler of its own over the same table. */
+  const process = (
+    list: Schedule[],
+    runner: (
+      schedule: Schedule,
+      run: ScheduleRun,
+    ) => Effect.Effect<void, unknown>,
+    options: { timer: boolean; intervalMs?: number } = { timer: false },
+    over: any = db,
+  ): Scheduler =>
+    makeScheduler({
+      db: over,
+      table,
+      schedules: list,
+      runner,
+      options: { intervalMs: 1000, claimTimeoutMs: 60_000, ...options },
+      scope: Effect.runSync(Scope.make()),
+    });
+  return { runtime, db, schedules, row, setRow, process };
 }
 
 /**
- * `db`, but the first `update` waits for `before` to finish before it runs:
- * another process acting between this one's read and its claim.
+ * `db`, but the first claim (an `update` ending in `returning`) waits for
+ * `before` to finish: another process acting between this one's read and its
+ * claim.
  */
-function beforeFirstUpdate(db: any, before: () => Promise<void>): any {
+function beforeFirstClaim(db: any, before: Effect.Effect<unknown>): any {
   let armed = true;
   const chain = (builder: any): any =>
     new Proxy(builder, {
       get(target, prop) {
         const value = Reflect.get(target, prop);
-        if (prop === "then")
-          return (resolve: any, reject: any) =>
-            before().then(() => target.then(resolve, reject), reject);
-        return typeof value === "function"
-          ? (...args: unknown[]) => chain(value.apply(target, args))
-          : value;
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args);
+          if (prop === "returning" && armed) {
+            armed = false;
+            return Effect.andThen(before, result);
+          }
+          return chain(result);
+        };
       },
     });
   return new Proxy(db, {
     get(target, prop) {
-      if (prop !== "update" || !armed) return Reflect.get(target, prop);
-      armed = false;
-      return (table: unknown) => chain(target.update(table));
+      if (prop !== "update") return Reflect.get(target, prop);
+      return (t: unknown) => chain(target.update(t));
     },
   });
 }
@@ -85,18 +131,20 @@ function beforeFirstUpdate(db: any, before: () => Promise<void>): any {
 /** A run handler that records what it was given. */
 function recorder() {
   const calls: ScheduleRun[] = [];
-  return { calls, run: (run: ScheduleRun) => void calls.push(run) };
+  return { calls, run: (run: ScheduleRun) => sync(() => calls.push(run)) };
 }
 
+const noop = () => Effect.void;
+
 describe("defineSchedule", () => {
-  const run = () => {};
+  const run = noop;
   it("refuses bad declarations", () => {
     const bad: [Partial<ScheduleConfig>, string][] = [
       [{ name: "", every: "1h", run }, "needs a name"],
       [{ name: "a:b", every: "1h", run }, "must not contain ':'"],
       [{ name: "a", run }, "cron expression or an interval"],
       [{ name: "a", cron: "* * * * *", every: "1h", run } as any, "not both"],
-      [{ name: "a", every: "1h" }, "run handler or a workflow"],
+      [{ name: "a", every: "1h" }, "run must be a function"],
       [{ name: "a", cron: "61 * * * *", run }, "outside 0-59"],
       [{ name: "a", cron: "0 0 30 2 *", run }, "never fires"],
       [{ name: "a", cron: "@daily", timeZone: "Mars/Base", run }, "time zone"],
@@ -133,7 +181,7 @@ describe("defineSchedule", () => {
   it("needs one schedule table and unique names", () => {
     const schedule = defineSchedule({ name: "a", every: "1h", run });
     const service = defineService(`schedules_none_${++serial}`, {
-      database: defineDatabase({ tables: {} }),
+      database: defineDatabase({ tables: {}, sqlite: ":memory:" }),
     });
     expect(() =>
       brick({ services: [service], events: { schedules: [schedule] } }),
@@ -144,25 +192,56 @@ describe("defineSchedule", () => {
         events: { schedules: [schedule, schedule] },
       }),
     ).toThrow(DuplicateNameError);
+    const other = defineService(`schedules_two_${++serial}`, {
+      database: defineDatabase({
+        tables: { s: scheduleTable("sqlite", { name: "other_schedules" }) },
+        sqlite: ":memory:",
+      }),
+    });
+    const first = defineService(`schedules_one_${++serial}`, {
+      database: defineDatabase({
+        tables: { s: table },
+        sqlite: ":memory:",
+      }),
+    });
+    expect(() =>
+      brick({ services: [first, other], events: { schedules: [schedule] } }),
+    ).toThrow("several databases hold one");
   });
 });
 
 describe("schedules", () => {
   it("runs nothing until the app's events start", async () => {
     const { calls, run } = recorder();
-    const { app, row } = setup([{ name: "tick", every: "1h", run }]);
+    const { row } = await setup([{ name: "tick", every: "1h", run }]);
     // brick() and the declarations wrote nothing and ran nothing.
     expect(await row("tick")).toBeUndefined();
     expect(calls).toHaveLength(0);
+    const database = defineDatabase({
+      tables: { schedules: table },
+      sqlite: ":memory:",
+    });
+    const app = brick({
+      services: [defineService(`schedules_test_${++serial}`, { database })],
+      events: {
+        schedules: [defineSchedule({ name: "tick", every: "1h", run })],
+        dispatch: { timer: false },
+      },
+      requestLogging: false,
+      docs: false,
+    });
     expect(app.definition.events?.schedules).toEqual([
       { name: "tick", kind: "handler", every: 3_600_000, enabled: true },
     ]);
+    await app.stop();
   });
 
   it("runs an interval at once, then that long after each success", async () => {
     const start = at("2026-01-01T00:00:00Z");
     const { calls, run } = recorder();
-    const { schedules, row } = setup([{ name: "tick", every: "6h", run }]);
+    const { schedules, row } = await setup([
+      { name: "tick", every: "6h", run },
+    ]);
     expect(await schedules.drain()).toBe(1);
     expect(calls[0]).toMatchObject({
       schedule: "tick",
@@ -183,11 +262,11 @@ describe("schedules", () => {
 
   it("runs at the due time in the pattern the docs' Testing section shows", async () => {
     const { calls, run } = recorder();
-    const { schedules } = setup([
+    const { schedules } = await setup([
       { name: "backup", cron: "0 3 * * *", timeZone: "Europe/Berlin", run },
     ]);
     // Drained first at the due time itself, the row is made due the next day.
-    const late = setup([
+    const late = await setup([
       { name: "backup", cron: "0 3 * * *", timeZone: "Europe/Berlin", run },
     ]);
     at("2026-01-01T03:00:00+01:00");
@@ -203,14 +282,13 @@ describe("schedules", () => {
   it("retries at once with zero backoff", async () => {
     at("2026-01-01T00:00:00Z");
     let tries = 0;
-    const { schedules } = setup([
+    const { schedules } = await setup([
       {
         name: "flaky",
         every: "1h",
         backoff: 0,
-        run: () => {
-          if (++tries < 3) throw new Error("not yet");
-        },
+        run: () =>
+          ++tries < 3 ? Effect.fail(new Error("not yet")) : Effect.void,
       },
     ]);
     await schedules.drain();
@@ -220,7 +298,7 @@ describe("schedules", () => {
   it("runs a cron schedule at its times only", async () => {
     at("2026-01-01T00:10:00Z");
     const { calls, run } = recorder();
-    const { schedules } = setup([
+    const { schedules } = await setup([
       { name: "hourly", cron: "0 * * * *", run },
       {
         name: "berlin",
@@ -241,7 +319,7 @@ describe("schedules", () => {
   it("retries a failed run of the same slot with backoff, then moves on", async () => {
     at("2026-01-01T00:00:00Z");
     const attempts: number[] = [];
-    const { schedules, row } = setup([
+    const { schedules, row } = await setup([
       {
         name: "flaky",
         cron: "0 0 * * *",
@@ -249,7 +327,7 @@ describe("schedules", () => {
         maxAttempts: 3,
         run: ({ attempt }) => {
           attempts.push(attempt);
-          throw new Error(`boom ${attempt}`);
+          return Effect.fail(new Error(`boom ${attempt}`));
         },
       },
     ]);
@@ -280,18 +358,71 @@ describe("schedules", () => {
     ]);
   });
 
+  it("counts a run that dies as a failed try", async () => {
+    at("2026-01-01T00:00:00Z");
+    const { schedules } = await setup([
+      {
+        name: "crash",
+        every: "1h",
+        maxAttempts: 1,
+        run: () =>
+          Effect.sync(() => {
+            throw new Error("thrown");
+          }),
+      },
+    ]);
+    await schedules.drain();
+    const [listed] = await schedules.list();
+    expect(listed!.runs.map((r) => [r.outcome, r.error])).toEqual([
+      ["failed", "thrown"],
+    ]);
+  });
+
+  it("logs a failed run as the full cause, not only the message", async () => {
+    at("2026-01-01T00:00:00Z");
+    const logged: unknown[][] = [];
+    const log = spyOn(console, "log").mockImplementation((...args) => {
+      logged.push(args);
+    });
+    const error = spyOn(console, "error").mockImplementation((...args) => {
+      logged.push(args);
+    });
+    try {
+      const { schedules } = await setup([
+        {
+          name: "crash",
+          every: "1h",
+          maxAttempts: 1,
+          run: () =>
+            Effect.sync(() => {
+              throw new Error("thrown by the run");
+            }),
+        },
+      ]);
+      await schedules.drain();
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+    const text = logged.flat().map(String).join("\n");
+    expect(text).toContain("Schedule 'crash' failed (attempt 1)");
+    expect(text).toContain("thrown by the run");
+    // The stack of the defect is in it: the whole cause, not `error.message`.
+    expect(text).toContain("schedules.test.ts");
+  });
+
   it("counts a slot done only after success", async () => {
     at("2026-01-01T00:00:00Z");
     let fail = true;
     const slots: string[] = [];
-    const { schedules, row } = setup([
+    const { schedules, row } = await setup([
       {
         name: "backup",
         every: "1h",
         backoff: "10s",
         run: ({ slot }) => {
           slots.push(slot);
-          if (fail) throw new Error("disk full");
+          return fail ? Effect.fail(new Error("disk full")) : Effect.void;
         },
       },
     ]);
@@ -312,13 +443,13 @@ describe("schedules", () => {
   it("takes over a run whose process died, and runs the slot again", async () => {
     at("2026-01-01T00:00:00Z");
     const { calls, run } = recorder();
-    const { db, table, schedules, row } = setup([
+    const { setRow, schedules, row } = await setup([
       { name: "report", cron: "0 0 * * *", run },
     ]);
     await schedules.drain();
     // Another process claimed the midnight run, then died without finishing.
     at("2026-01-02T00:00:00Z");
-    await db.update(table).set({
+    await setRow({
       runId: "dead-process",
       startedAt: new Date(),
       leaseUntil: new Date(Date.now() + 60_000),
@@ -344,12 +475,12 @@ describe("schedules", () => {
   it("records a crashed run with its own slot when a manual trigger replaces it", async () => {
     at("2026-01-01T00:00:00Z");
     const { calls, run } = recorder();
-    const { db, table, schedules } = setup([
+    const { setRow, schedules } = await setup([
       { name: "report", cron: "0 0 * * *", run },
     ]);
     await schedules.drain();
     at("2026-01-02T00:00:00Z");
-    await db.update(table).set({
+    await setRow({
       runId: "dead-process",
       startedAt: new Date(),
       leaseUntil: new Date(Date.now() + 60_000),
@@ -368,54 +499,57 @@ describe("schedules", () => {
     ]);
   });
 
+  it("traces a run as a root span when telemetry is on", async () => {
+    spanStore.clear();
+    const traced = await setup(
+      [{ name: "report", every: "1h", run: () => Effect.void }],
+      true,
+    );
+    await traced.schedules.drain();
+    const span = spanStore.spans().find((s) => s.name === "schedule report");
+    expect(span?.parentSpanId).toBeUndefined();
+    expect(span?.attributes).toMatchObject({
+      "brick.schedule": "report",
+      "brick.schedule.trigger": "schedule",
+      "brick.schedule.outcome": "succeeded",
+    });
+  });
+
   it("moves to a changed cron time even when the old code finished the last run", async () => {
     // A rolling deploy changes 03:00 to 04:00 while the old process runs 03:00.
     at("2026-01-01T02:00:00Z");
-    const { db, table } = setup([]);
+    const { process } = await setup([]);
     const old = defineSchedule({
       name: "job",
       cron: "0 3 * * *",
-      run: () => {},
+      run: noop,
     });
     const changed = defineSchedule({
       name: "job",
       cron: "0 4 * * *",
-      run: () => {},
+      run: noop,
     });
-    const options = { timer: false, intervalMs: 1000, claimTimeoutMs: 60_000 };
     let release!: () => void;
     const ran: string[] = [];
-    const oldProcess = new Scheduler(
-      db,
-      table,
-      [old],
-      () => {
-        ran.push(`old ${new Date().toISOString()}`);
-        return new Promise<void>((resolve) => (release = resolve));
-      },
-      options,
+    const oldProcess = process([old], () => {
+      ran.push(`old ${new Date().toISOString()}`);
+      return Effect.promise(() => new Promise<void>((r) => (release = r)));
+    });
+    const newProcess = process([changed], () =>
+      sync(() => ran.push(`new ${new Date().toISOString()}`)),
     );
-    const newProcess = new Scheduler(
-      db,
-      table,
-      [changed],
-      async () => {
-        ran.push(`new ${new Date().toISOString()}`);
-      },
-      options,
-    );
-    await oldProcess.drain();
+    await Effect.runPromise(oldProcess.drain);
     at("2026-01-01T03:00:00Z");
-    const running = oldProcess.drain();
+    const running = Effect.runPromise(oldProcess.drain);
     await waitFor(() => ran.length === 1);
-    expect(await newProcess.drain()).toBe(0);
+    expect(await Effect.runPromise(newProcess.drain)).toBe(0);
     release();
     await running;
     // The old process exits; the new one carries on alone.
     at("2026-01-02T03:00:00Z");
-    expect(await newProcess.drain()).toBe(0);
+    expect(await Effect.runPromise(newProcess.drain)).toBe(0);
     at("2026-01-02T04:00:00Z");
-    expect(await newProcess.drain()).toBe(1);
+    expect(await Effect.runPromise(newProcess.drain)).toBe(1);
     expect(ran).toEqual([
       "old 2026-01-01T03:00:00.000Z",
       "new 2026-01-02T04:00:00.000Z",
@@ -425,7 +559,7 @@ describe("schedules", () => {
   it("runs an overdue interval at once with catchUp skip: there is no later time to wait for", async () => {
     at("2026-01-01T00:00:00Z");
     const { calls, run } = recorder();
-    const { schedules } = setup([
+    const { schedules } = await setup([
       { name: "sweep", every: "1h", catchUp: "skip", run },
     ]);
     await schedules.drain();
@@ -441,20 +575,14 @@ describe("schedules", () => {
   it("does not claim a row that changed between reading it and claiming it", async () => {
     at("2026-01-01T00:00:00Z");
     const { calls, run } = recorder();
-    const { db, table, row } = setup([]);
+    const { db, process, setRow, row } = await setup([]);
     const schedule = defineSchedule({ name: "report", cron: "0 0 * * *", run });
-    const options = { timer: false, intervalMs: 1000, claimTimeoutMs: 60_000 };
-    const other = new Scheduler(
-      db,
-      table,
-      [schedule],
-      async (_s, r) => run(r),
-      options,
-    );
-    await other.drain();
+    const runner = (_s: Schedule, r: ScheduleRun) => run(r);
+    const other = process([schedule], runner);
+    await Effect.runPromise(other.drain);
     // A process claimed today's run and died.
     at("2026-01-02T00:00:00Z");
-    await db.update(table).set({
+    await setRow({
       runId: "dead-process",
       startedAt: new Date(),
       leaseUntil: new Date(Date.now() + 60_000),
@@ -463,16 +591,15 @@ describe("schedules", () => {
     at("2026-01-02T00:05:00Z");
     // This process reads the dead claim; before it claims, the other process
     // triggers a manual run, which records the dead try and clears the claim.
-    const raced = new Scheduler(
-      beforeFirstUpdate(db, () => other.trigger("report").then(() => {})),
-      table,
+    const raced = process(
       [schedule],
-      async (_s, r) => run(r),
-      options,
+      runner,
+      { timer: false },
+      beforeFirstClaim(db, Effect.asVoid(other.trigger("report"))),
     );
     // The row changed under it, so it backs off; the next poll claims it.
-    expect(await raced.drain()).toBe(0);
-    expect(await raced.drain()).toBe(1);
+    expect(await Effect.runPromise(raced.drain)).toBe(0);
+    expect(await Effect.runPromise(raced.drain)).toBe(1);
     expect(calls.map((c) => c.trigger)).toEqual(["manual"]);
     const stopped = (await row("report")).runs.filter((r: { error?: string }) =>
       r.error?.includes("stopped"),
@@ -486,7 +613,7 @@ describe("schedules", () => {
     at("2026-01-01T00:30:00Z");
     const once = recorder();
     const skip = recorder();
-    const { schedules } = setup([
+    const { schedules } = await setup([
       { name: "once", cron: "0 * * * *", run: once.run },
       { name: "skip", cron: "0 * * * *", catchUp: "skip", run: skip.run },
     ]);
@@ -511,13 +638,13 @@ describe("schedules", () => {
     at("2026-01-01T00:00:00Z");
     let release!: () => void;
     let entered = 0;
-    const { schedules, row } = setup([
+    const { schedules, row } = await setup([
       {
         name: "slow",
         cron: "*/5 * * * *",
         run: () => {
           entered++;
-          return new Promise<void>((resolve) => (release = resolve));
+          return Effect.promise(() => new Promise<void>((r) => (release = r)));
         },
       },
     ]);
@@ -540,7 +667,7 @@ describe("schedules", () => {
   it("runs on a manual trigger, even when disabled", async () => {
     at("2026-01-01T00:00:00Z");
     const { calls, run } = recorder();
-    const { schedules } = setup([
+    const { schedules } = await setup([
       { name: "off", every: "1m", enabled: false, run },
     ]);
     expect(await schedules.drain()).toBe(0);
@@ -552,7 +679,7 @@ describe("schedules", () => {
 
   it("works out the next time again when the cron expression changes", async () => {
     at("2026-01-01T00:30:00Z");
-    const first = setup([{ name: "job", cron: "0 0 * * *", run: () => {} }]);
+    const first = await setup([{ name: "job", cron: "0 0 * * *", run: noop }]);
     await first.schedules.drain();
     expect((await first.schedules.list())[0]!.nextRunAt).toBe(
       "2026-01-02T00:00:00.000Z",
@@ -560,17 +687,11 @@ describe("schedules", () => {
     const changed = defineSchedule({
       name: "job",
       cron: "0 * * * *",
-      run: () => {},
+      run: noop,
     });
-    const scheduler = new Scheduler(
-      first.db,
-      first.table,
-      [changed],
-      async () => {},
-      { timer: false, intervalMs: 1000, claimTimeoutMs: 60_000 },
-    );
-    await scheduler.drain();
-    expect((await scheduler.list())[0]!.nextRunAt).toBe(
+    const scheduler = first.process([changed], () => Effect.void);
+    await Effect.runPromise(scheduler.drain);
+    expect((await Effect.runPromise(scheduler.list))[0]!.nextRunAt).toBe(
       "2026-01-01T01:00:00.000Z",
     );
   });
@@ -578,60 +699,107 @@ describe("schedules", () => {
   it("gives one of two schedulers each slot", async () => {
     at("2026-01-01T00:00:00Z");
     const ran: string[] = [];
-    const { db, table } = setup([]);
-    const schedule = defineSchedule({
-      name: "once",
-      every: "1h",
-      run: () => {},
-    });
+    const { process } = await setup([]);
+    const schedule = defineSchedule({ name: "once", every: "1h", run: noop });
     const make = (id: string) =>
-      new Scheduler(db, table, [schedule], async () => void ran.push(id), {
-        timer: false,
-        intervalMs: 1000,
-        claimTimeoutMs: 60_000,
-      });
+      process([schedule], () => sync(() => ran.push(id)));
     const [a, b] = [make("a"), make("b")];
-    await Promise.all([a.drain(), b.drain()]);
+    await Promise.all([Effect.runPromise(a.drain), Effect.runPromise(b.drain)]);
     expect(ran).toHaveLength(1);
   });
 
-  it("keeps polling after a tick throws", async () => {
+  it("keeps polling after a tick fails", async () => {
     const ran: number[] = [];
-    const { db, table } = setup([]);
-    const schedule = defineSchedule({
-      name: "tick",
-      every: "1h",
-      run: () => {},
-    });
-    const scheduler = new Scheduler(
-      db,
-      table,
-      [schedule],
-      async () => void ran.push(1),
-      {
-        timer: true,
-        intervalMs: 10,
-        claimTimeoutMs: 60_000,
+    const { db, process } = await setup([]);
+    const schedule = defineSchedule({ name: "tick", every: "1h", run: noop });
+    // The first write of a tick dies, as a bug in a driver would.
+    let broken = false;
+    const flaky = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "insert" && !broken)
+          return () => {
+            broken = true;
+            throw new Error("boom");
+          };
+        return Reflect.get(target, prop);
       },
+    });
+    const scheduler = process(
+      [schedule],
+      () => sync(() => ran.push(1)),
+      { timer: true, intervalMs: 10 },
+      flaky,
     );
-    const byName = (scheduler as any).byName as Map<string, unknown>;
-    const get = byName.get.bind(byName);
-    let thrown = false;
-    byName.get = (name: string) => {
-      if (!thrown) {
-        thrown = true;
-        throw new Error("boom");
-      }
-      return get(name);
-    };
     const spy = spyOn(console, "error").mockImplementation(() => {});
     try {
-      scheduler.start();
+      await Effect.runPromise(scheduler.start);
       await waitFor(() => ran.length === 1);
     } finally {
-      await scheduler.stop();
+      await Effect.runPromise(scheduler.stop);
       spy.mockRestore();
     }
-    expect(thrown).toBe(true);
+    expect(broken).toBe(true);
+  });
+
+  it("starts and stops with the app's events", async () => {
+    const { calls, run } = recorder();
+    const database = defineDatabase({
+      tables: { schedules: table },
+      sqlite: ":memory:",
+    });
+    const migrate = Layer.effectDiscard(
+      Effect.flatMap(database.Database, (db) => db.run(SCHEDULES_DDL)),
+    ).pipe(Layer.provide(database.layer));
+    const app = brick({
+      services: [defineService(`schedules_test_${++serial}`, { database })],
+      layer: migrate,
+      events: {
+        schedules: [defineSchedule({ name: "tick", every: "1h", run })],
+        dispatch: { intervalMs: 10 },
+      },
+      requestLogging: false,
+      docs: false,
+    });
+    await app.events!.start();
+    await waitFor(() => calls.length === 1);
+    await app.stop();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("counts an interval from the end of the last run, when its tries ran out too", async () => {
+    at("2026-01-01T00:00:00Z");
+    const { schedules, row } = await setup([
+      {
+        name: "flaky",
+        every: "1h",
+        maxAttempts: 1,
+        run: () => Effect.fail(new Error("boom")),
+      },
+    ]);
+    await schedules.drain();
+    const state = await row("flaky");
+    expect(state.lastSuccessAt).toBeNull();
+    expect(state.nextAt.toISOString()).toBe("2026-01-01T01:00:00.000Z");
+  });
+
+  it("runs a schedule on the app's clock, not the polling clock", async () => {
+    const appClock = Effect.runSync(Clock.clockWith(Effect.succeed));
+    const seen: unknown[] = [];
+    const { process } = await setup([]);
+    const scheduler = process(
+      [defineSchedule({ name: "tick", every: "1h", run: noop })],
+      () =>
+        Effect.flatMap(Clock.clockWith(Effect.succeed), (clock) =>
+          sync(() => seen.push(clock)),
+        ),
+      { timer: true, intervalMs: 10 },
+    );
+    try {
+      await Effect.runPromise(scheduler.start);
+      await waitFor(() => seen.length === 1);
+    } finally {
+      await Effect.runPromise(scheduler.stop);
+    }
+    expect(seen[0]).toBe(appClock);
   });
 });

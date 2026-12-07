@@ -1,53 +1,64 @@
-import { beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { Effect, Layer } from "effect";
+import { describe, expect, it, spyOn } from "bun:test";
+import { getTableName, sql } from "drizzle-orm";
 import { getTableConfig as pgTableConfig } from "drizzle-orm/pg-core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Effect, Layer, Schema } from "effect";
 import {
   brick,
-  defineAction,
   defineDatabase,
-  defineListener,
   definePlugin,
-  defineSecret,
+  defineListener,
   defineService,
   emitEvent,
-  generateOpenApiSpec,
-  getTableName,
-  resetGlobalRegistry,
-  sqliteTable,
-  syncSchema,
-  t,
-  text,
+  getHostHooks,
+  outboxTable,
+  scheduleTable,
+  satisfiesRange,
+  type BrickApp,
+  type PluginHookArgs,
 } from "../src";
-import { satisfiesRange } from "../src/version";
 import { version } from "../package.json";
-import { postJson, waitFor } from "./helpers";
+import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
+import { get, postJson, track } from "./helpers";
 
-beforeEach(resetGlobalRegistry);
+class Labeller extends Context.Service<Labeller, { label: string }>()(
+  "test/define-plugin/Labeller",
+) {}
+
+const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
+  Effect.runPromise(effect as Effect.Effect<A, E>);
 
 const pages = sqliteTable("dp_pages", { id: text("id").primaryKey() });
+const sqlite = () => defineDatabase({ tables: { pages }, sqlite: ":memory:" });
 function host(engine: "sqlite" | "postgres" = "sqlite") {
-  const sqlite = () => defineDatabase({ tables: { pages } });
   // Postgres is only built here, never connected; typed as SQLite for brevity.
   const database =
     engine === "sqlite"
       ? sqlite()
       : (defineDatabase({
-          engine: "postgres",
-          url: "postgres://unused",
+          tables: { pages },
+          postgres: "postgres://unused",
         }) as unknown as ReturnType<typeof sqlite>);
   const service = defineService("pages", { database });
   const page = service.resource({ name: "page", table: pages, id: pages.id });
   return { database, service, page };
 }
 
+const withDefault = <S extends Schema.Top>(schema: S, value: S["Type"]) =>
+  schema.pipe(Schema.withDecodingDefault(Effect.succeed(value)));
+
 const notes = definePlugin({
   name: "@acme/brick-notes",
   brick: ">=0.10.0",
-  options: t.Object({
-    maxLength: t.Integer({ default: 2000, minimum: 1 }),
-    access: t.Union([t.Literal("public"), t.Literal("signed-in")], {
-      default: "signed-in",
-    }),
+  options: Schema.Struct({
+    maxLength: withDefault(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      2000,
+    ),
+    access: withDefault(
+      Schema.Literals(["public", "signed-in"]),
+      "signed-in" as const,
+    ),
   }),
   tables: ({ table, text, timestamp }) => ({
     notes: table("notes", {
@@ -57,11 +68,9 @@ const notes = definePlugin({
     }),
     tags: table("tags", { id: text("id").primaryKey() }),
   }),
-  events: { added: t.Object({ id: t.String() }) },
-  resource: ({ options, tables, events }) => ({
+  resource: ({ options, tables }) => ({
     noteOptions: options,
     noteTables: tables,
-    noteEvents: events,
   }),
 });
 
@@ -81,6 +90,7 @@ describe("satisfiesRange", () => {
     ["0.12.1", "^0.10.0 || ^0.12.0", true],
     ["5.0.0", "*", true],
     ["0.11.0-beta.2", "^0.11.0", true],
+    // A partial version stands for its whole minor or major.
     ["0.12.5", ">0.12", false],
     ["0.13.0", ">0.12", true],
     ["0.12.5", "<=0.12", true],
@@ -118,6 +128,10 @@ describe("definePlugin manifest", () => {
     expect(() => notes({ access: "everyone" })).toThrow(
       /@acme\/brick-notes: option "access"/,
     );
+    const none = definePlugin({ name: "@acme/none", resource: () => ({}) });
+    expect(() => (none as any)({ extra: 1 })).toThrow(
+      "@acme/none takes no options",
+    );
   });
 
   it("checks requires on the same host", () => {
@@ -148,25 +162,30 @@ describe("definePlugin manifest", () => {
     expect(() => brick({ services: [service], plugins: [notes()] })).toThrow(
       "@acme/brick-notes cannot be installed on the app; use resource.use()",
     );
+    expect(() => definePlugin({ name: "@acme/empty" })).toThrow(
+      'Plugin "@acme/empty" needs a resource, service or app part to install',
+    );
   });
 
-  it("lists capabilities and secrets for the directory and lint", () => {
-    const withSecret = definePlugin({
+  it("lists its capabilities for the directory and lint", () => {
+    const listed = definePlugin({
       name: "@acme/brick-mod",
-      secrets: { key: defineSecret("ACME_MOD_KEY", { default: "dev" }) },
+      description: "A mod",
+      brick: "^0.16.0",
       app: () => {},
-      dashboard: "./dashboard.js",
     });
-    expect(withSecret.info).toMatchObject({
+    expect(listed.info).toMatchObject({
       name: "@acme/brick-mod",
-      secrets: ["ACME_MOD_KEY"],
-      capabilities: ["app", "dashboard"],
+      description: "A mod",
+      brick: "^0.16.0",
+      capabilities: ["app"],
     });
+    expect(notes.info.capabilities).toEqual(["tables", "resource"]);
   });
 });
 
 describe("plugin tables", () => {
-  it("prefixes names, joins the host database and schema sync (sqlite)", async () => {
+  it("prefixes names, joins the host database and works with its queries (sqlite)", async () => {
     const { database, service, page } = host();
     const api = page.use(notes());
     expect(getTableName(api.noteTables.notes)).toBe("page_notes");
@@ -176,38 +195,63 @@ describe("plugin tables", () => {
       "page_notes",
       "page_notes_tags",
     ]);
-    expect(service.introspect().databaseConfig?.plugins).toEqual({
-      page_notes: "@acme/brick-notes",
-      page_notes_tags: "@acme/brick-notes",
+    const migrate = Layer.effectDiscard(
+      Effect.flatMap(database.Database, (db) =>
+        db.run(
+          sql`create table page_notes (id text primary key, target_id text not null, created_at integer not null)`,
+        ),
+      ),
+    ).pipe(Layer.provide(database.layer));
+    const write = service.action({
+      name: "write",
+      execute: ({ ctx }) =>
+        Effect.gen(function* () {
+          yield* ctx.db.insert(api.noteTables.notes).values({
+            id: "n1",
+            targetId: "p1",
+            createdAt: new Date(1_700_000_000_000),
+          });
+          const [row] = yield* ctx.db.select().from(api.noteTables.notes);
+          return row!.createdAt.getTime();
+        }).pipe(Effect.orDie),
     });
-    const db = database.getDb();
-    syncSchema(service);
-    await db.insert(api.noteTables.notes).values({
-      id: "n1",
-      targetId: "p1",
-      createdAt: new Date(1_700_000_000_000),
-    });
-    const [row] = await db.select().from(api.noteTables.notes);
-    expect(row!.createdAt).toEqual(new Date(1_700_000_000_000));
-    // syncSchema(database.tables) sees them too.
-    syncSchema(database.tables, db);
+    const app = track(
+      brick({ services: [service], layer: migrate, requestLogging: false }),
+    );
+    expect(await (await postJson(app, "/api/pages/write")).text()).toBe(
+      "1700000000000",
+    );
+    void write;
   });
 
   it("uses the install prefix and refuses a clash", () => {
-    const { service, page } = host();
+    const { database, service, page } = host();
     const api = page.use(notes({}, { prefix: "blog_" }));
     expect(getTableName(api.noteTables.notes)).toBe("blog_notes");
     const second = service.resource({
       name: "second",
       table: sqliteTable("dp_second", { id: text("id").primaryKey() }),
     });
-    const before = [...service.tables.keys()];
+    const before = Object.keys(database.tables);
     expect(() => second.use(notes({}, { prefix: "blog_" }))).toThrow(
       /table "blog_notes" clashes/,
     );
-    // The failed install left nothing behind.
-    expect([...service.tables.keys()]).toEqual(before);
-    expect(Object.keys(service.events)).toEqual(["notes.added"]);
+    expect(Object.keys(database.tables)).toEqual(before);
+  });
+
+  it("drops the tables of an install whose host setup fails", () => {
+    const { database, service, page } = host();
+    const before = Object.keys(database.tables);
+    const failing = definePlugin({
+      name: "@acme/failing",
+      service: () => {
+        page.use(notes());
+        throw new Error("failed");
+      },
+    });
+    expect(() => service.use(failing())).toThrow("failed");
+    expect(Object.keys(database.tables)).toEqual(before);
+    expect("noteTables" in page).toBe(false);
   });
 
   it("builds Postgres tables for a Postgres host", () => {
@@ -229,86 +273,119 @@ describe("plugin tables", () => {
   });
 });
 
-describe("plugin events", () => {
-  it("join the host catalog under the plugin name", async () => {
-    const { service, page } = host();
-    const api = page.use(notes());
-    expect(api.noteEvents.added.name).toBe("pages.notes.added");
-    expect(Object.keys(service.events)).toEqual(["notes.added"]);
-    expect(service.introspect().events).toEqual([
-      {
-        name: "pages.notes.added",
-        schema: expect.any(Object),
-        plugin: "@acme/brick-notes",
+describe("plugin hooks", () => {
+  it("stores a plugin's hooks on its host, and they can use the app's services", async () => {
+    const seen: string[] = [];
+    const audit = definePlugin({
+      name: "@acme/brick-audit",
+      resource: ({ hooks }) => {
+        hooks.afterCreate(({ row }) =>
+          Effect.gen(function* () {
+            const { label } = yield* Labeller;
+            seen.push(`${label}:${row.id}`);
+          }),
+        );
+        return {};
       },
-    ]);
-    const spec = generateOpenApiSpec({ services: [service] });
-    expect(spec["x-brick-events"]["pages.notes.added"]["x-brick-plugin"]).toBe(
-      "@acme/brick-notes",
+    });
+    const { page, service } = host();
+    expect(getHostHooks(page)).toBeUndefined();
+    page.use(audit());
+    const [hook] = getHostHooks(page)!.afterCreate!;
+    await run(
+      hook!({
+        ctx: {},
+        tx: {},
+        resource: page,
+        row: { id: 1 },
+      } as PluginHookArgs["afterCreate"]).pipe(
+        Effect.provideService(Labeller, { label: "audit" }),
+      ),
     );
-    // Checked against the plugin's schema like any catalog event.
-    const ctx = await service.resolveContext();
-    await expect(
-      emitEvent(ctx, api.noteEvents.added, { id: 1 } as never),
-    ).rejects.toThrow(/does not match its schema/);
+    expect(seen).toEqual(["audit:1"]);
+    expect(getHostHooks(service)).toBeUndefined();
   });
 });
 
 describe("app part and lifecycle", () => {
-  it("starts in install order, stops in reverse, with middleware and listeners", async () => {
+  it("starts in install order, stops in reverse, with middleware", async () => {
     const calls: string[] = [];
     const lifecycle = (name: string) =>
       definePlugin({
         name,
-        options: t.Object({ label: t.String({ default: name }) }),
+        options: Schema.Struct({
+          label: Schema.String.pipe(
+            Schema.withDecodingDefault(Effect.succeed(name)),
+          ),
+        }),
         app: ({ on, options }) => {
-          on("start", async () => {
-            await Bun.sleep(1);
-            calls.push(`start ${options.label}`);
-          });
-          on("stop", () => {
-            calls.push(`stop ${options.label}`);
-          });
+          on(
+            "start",
+            Effect.fn(function* () {
+              yield* Effect.sleep(1);
+              calls.push(`start ${options.label}`);
+            }),
+          );
+          on("stop", () =>
+            Effect.sync(() => void calls.push(`stop ${options.label}`)),
+          );
         },
         resource: () => ({}),
       });
     const first = lifecycle("@acme/first");
     const blocker = definePlugin({
       name: "@acme/blocker",
-      app: ({ middleware, listeners }) => {
+      app: ({ middleware }) => {
         middleware(({ request }) =>
-          new URL(request.url).pathname === "/blocked"
-            ? new Response("no", { status: 418 })
-            : undefined,
+          Effect.succeed(
+            new URL(request.url).pathname === "/blocked"
+              ? new Response("no", { status: 418 })
+              : undefined,
+          ),
         );
-        listeners(
-          defineListener({ name: "plugin-listener", on: "pages.*", run() {} }),
+        middleware(({ request, set }) =>
+          Effect.sync(() => {
+            if (new URL(request.url).pathname !== "/json") return undefined;
+            set.status = 202;
+            set.headers["x-mw"] = "1";
+            return { ok: true };
+          }),
+        );
+        middleware(({ request }) =>
+          new URL(request.url).pathname === "/broken"
+            ? Effect.fail("boom")
+            : Effect.void,
         );
       },
     });
     const { service, page } = host();
     page.use(first());
-    const app = brick({
-      services: [service],
-      requestLogging: false,
-      plugins: [lifecycle("@acme/second")(), blocker()],
-    });
+    const app = track(
+      brick({
+        services: [service],
+        requestLogging: false,
+        plugins: [lifecycle("@acme/second")(), blocker()],
+      }),
+    );
     expect(
-      app.definition.plugins?.map(({ name, scope }) => [name, scope]),
+      app.definition.plugins.map(({ name, scope }) => [name, scope]),
     ).toEqual([
       ["@acme/first", "resource"],
       ["@acme/second", "app"],
       ["@acme/blocker", "app"],
     ]);
-    expect(app.events?.describe().listeners.map((l) => l.name)).toEqual([
-      "plugin-listener",
-    ]);
-    expect((await app.handle(new Request("http://x/blocked"))).status).toBe(
-      418,
-    );
-    expect((await app.handle(new Request("http://x/_health"))).status).toBe(
-      200,
-    );
+    expect((await get(app, "/blocked")).status).toBe(418);
+    const json = await get(app, "/json");
+    expect(json.status).toBe(202);
+    expect(json.headers.get("x-mw")).toBe("1");
+    expect(await json.json()).toEqual({ ok: true });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await get(app, "/broken")).status).toBe(500);
+    } finally {
+      log.mockRestore();
+    }
+    expect((await get(app, "/_health")).status).toBe(200);
     await Promise.all([app.start(), app.start()]);
     await app.stop();
     expect(calls).toEqual([
@@ -317,7 +394,6 @@ describe("app part and lifecycle", () => {
       "stop @acme/second",
       "stop @acme/first",
     ]);
-    await app.events?.stop();
   });
 
   it("refuses a plugin passed to brick() that a resource already installed", () => {
@@ -335,6 +411,13 @@ describe("app part and lifecycle", () => {
       ).toThrow(
         `Plugin @acme/audit is already installed with ${service.name}.${page.name}.use(), which runs its app part too; remove it from brick({ plugins })`,
       );
+    const onApp = definePlugin({ name: "@acme/app", app: () => {} });
+    expect(() => brick({ services: [], plugins: [onApp(), onApp()] })).toThrow(
+      "Plugin @acme/app is installed on the app twice",
+    );
+    expect(() => brick({ services: [], plugins: [{} as never] })).toThrow(
+      "brick({ plugins }) takes instances from definePlugin()",
+    );
   });
 
   it("a failed start stops what started and rethrows", async () => {
@@ -342,59 +425,33 @@ describe("app part and lifecycle", () => {
     const ok = definePlugin({
       name: "@acme/ok",
       app: ({ on }) => {
-        on("start", () => void calls.push("start ok"));
-        on("stop", () => void calls.push("stop ok"));
+        on("start", () => Effect.sync(() => void calls.push("start ok")));
+        on("stop", () => Effect.sync(() => void calls.push("stop ok")));
       },
     });
     const broken = definePlugin({
       name: "@acme/broken",
       requires: ["@acme/ok"],
       app: ({ on }) => {
-        on("start", () => {
-          throw new Error("no connection");
-        });
-        on("stop", () => void calls.push("stop broken"));
+        on("start", () => Effect.fail(new Error("no connection")));
+        on("stop", () => Effect.sync(() => void calls.push("stop broken")));
       },
     });
     expect(() => brick({ services: [], plugins: [broken(), ok()] })).toThrow(
       "@acme/broken requires @acme/ok, installed in brick({ plugins }) before it",
     );
-    const app = brick({
-      services: [],
-      requestLogging: false,
-      plugins: [ok(), broken()],
-    });
+    const app = track(
+      brick({
+        services: [],
+        requestLogging: false,
+        plugins: [ok(), broken()],
+      }),
+    );
     await expect(app.start()).rejects.toThrow("no connection");
     expect(calls).toEqual(["start ok", "stop ok"]);
   });
-  it("serve and listen both refuse to serve when a plugin fails to start", async () => {
-    const broken = definePlugin({
-      name: "@acme/broken",
-      app: ({ on }) =>
-        on("start", () => {
-          throw new Error("no connection");
-        }),
-    });
-    const create = () =>
-      brick({ services: [], requestLogging: false, plugins: [broken()] });
-    await expect(create().serve({ port: 0 })).rejects.toThrow("no connection");
-    const logged = spyOn(console, "error").mockImplementation(() => {});
-    const app = create().listen(0);
-    const url = `http://localhost:${app.server!.port}/openapi.json`;
-    try {
-      await waitFor(() => !app.server);
-      await expect(fetch(url)).rejects.toThrow();
-      expect(logged).toHaveBeenCalled();
-    } finally {
-      logged.mockRestore();
-    }
-  });
 
-  it("releases the app's layer when a plugin fails to start in listen", async () => {
-    let released = false;
-    const layer = Layer.effectDiscard(
-      Effect.addFinalizer(() => Effect.sync(() => void (released = true))),
-    );
+  it("listen refuses to serve when a plugin fails to start", async () => {
     const broken = definePlugin({
       name: "@acme/broken",
       app: ({ on }) =>
@@ -404,12 +461,133 @@ describe("app part and lifecycle", () => {
     const app = brick({
       services: [],
       requestLogging: false,
-      layer: layer as any,
       plugins: [broken()],
     });
     try {
+      const server = app.listen(0);
+      const url = `http://localhost:${server.port}/openapi.json`;
+      for (let wait = 0; wait < 100 && !logged.mock.calls.length; wait++)
+        await Bun.sleep(5);
+      expect(logged).toHaveBeenCalled();
+      await expect(fetch(url)).rejects.toThrow();
+    } finally {
+      logged.mockRestore();
+      await app.stop();
+    }
+  });
+
+  it("listen serves once the plugins have started", async () => {
+    const calls: string[] = [];
+    const slow = definePlugin({
+      name: "@acme/slow",
+      app: ({ on }) => {
+        on(
+          "start",
+          Effect.fn(function* () {
+            yield* Effect.sleep(20);
+            calls.push("started");
+          }),
+        );
+        on("stop", () => Effect.sync(() => void calls.push("stopped")));
+      },
+    });
+    const app = brick({
+      services: [],
+      requestLogging: false,
+      plugins: [slow()],
+    });
+    const server = app.listen(0);
+    try {
+      const response = await fetch(`http://localhost:${server.port}/_health`);
+      expect(response.status).toBe(200);
+      expect(calls).toEqual(["started"]);
+    } finally {
+      await app.stop();
+    }
+    expect(calls).toEqual(["started", "stopped"]);
+  });
+
+  const brokenPlugin = (calls: string[] = []) =>
+    definePlugin({
+      name: "@acme/broken",
+      app: ({ on }) => {
+        on("start", () => Effect.fail(new Error("no connection")));
+        on("stop", () => Effect.sync(() => void calls.push("stop")));
+      },
+    });
+
+  it("serve rejects, and serves nothing, when a plugin fails to start", async () => {
+    const app = brick({
+      services: [],
+      requestLogging: false,
+      plugins: [brokenPlugin()()],
+    });
+    try {
+      await expect(app.serve({ port: 0 })).rejects.toThrow("no connection");
+      expect(app.server).toBeUndefined();
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it("holds a socket upgrade until the plugins have started", async () => {
+    let started = false;
+    let seenAtUpgrade: boolean | undefined;
+    const slow = definePlugin({
+      name: "@acme/slow",
+      app: ({ on }) =>
+        on(
+          "start",
+          Effect.fn(function* () {
+            yield* Effect.sleep(100);
+            started = true;
+          }),
+        ),
+    });
+    const service = defineService("chat");
+    service.socket({
+      name: "live",
+      input: {},
+      output: {},
+      allowMissingOrigin: true,
+      handlers: {},
+      guard: () =>
+        Effect.sync(() => {
+          seenAtUpgrade = started;
+        }),
+    });
+    const app = track(
+      brick({
+        services: [service],
+        docs: false,
+        requestLogging: false,
+        plugins: [slow()],
+      }),
+    );
+    const ws = new WebSocket(
+      `ws://localhost:${app.listen(0).port}/api/chat/live`,
+    );
+    await new Promise((resolve) => (ws.onopen = resolve));
+    ws.close();
+    expect(seenAtUpgrade).toBe(true);
+  });
+
+  it("releases the app's layer when a plugin fails to start in listen", async () => {
+    let released = false;
+    const layer = Layer.effectDiscard(
+      Effect.addFinalizer(() => Effect.sync(() => void (released = true))),
+    );
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    const app = brick({
+      services: [],
+      requestLogging: false,
+      layer,
+      plugins: [brokenPlugin()()],
+    });
+    try {
       app.listen(0);
-      await waitFor(() => logged.mock.calls.length > 0);
+      for (let wait = 0; wait < 100 && !logged.mock.calls.length; wait++)
+        await Bun.sleep(5);
       await Bun.sleep(20);
       expect(released).toBe(true);
     } finally {
@@ -418,337 +596,197 @@ describe("app part and lifecycle", () => {
     }
   });
 
-  it("serve starts plugins, listens, then delivers events; shutdown reverses it", async () => {
+  it("stops the plugins even when a socket dispose fails", async () => {
     const calls: string[] = [];
-    const state = () => (app.server ? "listening" : "not listening");
-    const order = definePlugin({
-      name: "@acme/order",
-      app: ({ on, listeners }) => {
-        on("start", () => void calls.push(`plugins start, ${state()}`));
-        on("stop", () => void calls.push(`plugins stop, ${state()}`));
-        listeners(
-          defineListener({ name: "order-listener", on: "pages.*", run() {} }),
-        );
+    const service = defineService("chat");
+    service.socket({
+      name: "live",
+      input: {},
+      output: {},
+      allowMissingOrigin: true,
+      handlers: {},
+    });
+    const plugin = definePlugin({
+      name: "@acme/ok",
+      app: ({ on }) => {
+        on("start", () => Effect.void);
+        on("stop", () => Effect.sync(() => void calls.push("stop")));
       },
     });
-    const { service } = host();
     const app = brick({
       services: [service],
-      requestLogging: false,
-      plugins: [order()],
-    });
-    const events = app.events!;
-    const start = events.start.bind(events);
-    const stop = events.stop.bind(events);
-    events.start = () => {
-      calls.push(`events start, ${state()}`);
-      start();
-    };
-    events.stop = async () => {
-      calls.push(`events stop, ${state()}`);
-      await stop();
-    };
-    await app.serve({ port: 0 });
-    await app.shutdown(true);
-    expect(calls).toEqual([
-      "plugins start, not listening",
-      "events start, listening",
-      "events stop, listening",
-      "plugins stop, not listening",
-    ]);
-  });
-
-  it("resolves the dashboard extension next to the plugin's file", () => {
-    const plugin = definePlugin({
-      name: "@acme/dash",
-      dashboard: "./fixtures/dashboard.js",
-      app: () => {},
-    });
-    const app = brick({
-      services: [],
+      docs: false,
       requestLogging: false,
       plugins: [plugin()],
+      sockets: {
+        broker: {
+          publish() {},
+          subscribe: () => () => {},
+          close: () => Promise.reject(new Error("broker down")),
+        },
+      },
     });
-    expect(app.definition.plugins?.[0]?.dashboard).toBe(
-      `${import.meta.dir}/fixtures/dashboard.js`,
-    );
+    await app.start();
+    await expect(app.stop()).rejects.toThrow("broker down");
+    expect(calls).toEqual(["stop"]);
+  });
+
+  it("a second listen call stops the server the first opened", async () => {
+    const app = track(brick({ services: [], requestLogging: false }));
+    const first = app.listen(0);
+    app.listen(0);
+    await app.stop();
+    await expect(fetch(new URL("/_health", first.url))).rejects.toThrow();
   });
 });
 
-describe("plugin deps", () => {
-  interface Mailer {
-    send(to: string): string;
-  }
-  const mailer = (from: string): Mailer => ({ send: (to) => `${from}:${to}` });
+describe("plugin services", () => {
+  class Mailer extends Context.Service<Mailer, { send(to: string): string }>()(
+    "test/define-plugin/Mailer",
+  ) {}
+  const mailer = (from: string) =>
+    Layer.succeed(Mailer, { send: (to) => `${from}:${to}` });
   const post = async (
-    app: { handle(request: Request): Promise<Response> },
+    app: Pick<BrickApp, "handle">,
     path: string,
     body: unknown = {},
   ) => (await postJson(app, path, body)).json();
 
-  const seen: Record<string, unknown> = {};
+  const started: string[] = [];
   const notify = definePlugin({
     name: "@acme/brick-notify",
-    deps: { mailer: {} as Mailer },
-    service: ({ service, deps }) => {
-      seen.service = deps.mailer;
+    service: ({ service }) => {
       service.action({
         name: "notifySend",
-        input: t.Object({ to: t.String() }),
-        authorize: ({ ctx }) => typeof ctx.deps.mailer.send === "function",
-        execute: ({ input, ctx }) => ({
-          sent: ctx.deps.mailer.send(input.to),
-          keys: Object.keys(ctx.deps),
-        }),
-      });
-      // A host action it calls with its ctx still gets the host's deps.
-      service.action({
-        name: "relay",
-        execute: ({ ctx }) => service.getAction("own")!.run(undefined, ctx),
+        input: Schema.Struct({ to: Schema.String }),
+        execute: function* ({ input }) {
+          const { send } = yield* Mailer;
+          return { sent: send(input.to) };
+        },
       });
     },
-    resource: ({ resource, routes, deps }) => {
-      seen.resource = deps.mailer;
-      resource.action({
+    resource: ({ resource, routes }) => {
+      routes.action({
         name: "mail",
-        execute: ({ ctx }) => ({ sent: ctx.deps.mailer.send("res") }),
+        method: "POST",
+        path: "/mail",
+        execute: function* () {
+          return { sent: (yield* Mailer).send(resource.name) };
+        },
       });
       routes.endpoint({
         name: "hook",
         path: "/hook",
         method: "POST",
-        handler: ({ ctx }) => ({ sent: ctx.deps.mailer.send("endpoint") }),
+        handler: function* () {
+          return { sent: (yield* Mailer).send("endpoint") };
+        },
       });
       return {};
     },
-    app: ({ deps, on }) => {
-      seen.app = deps.mailer;
-      on("start", (context) => void (seen.start = context.deps.mailer));
+    app: ({ on }) => {
+      on("start", function* () {
+        started.push((yield* Mailer).send("start"));
+      });
     },
   });
 
-  it("gives the plugin's actions the deps passed at install, never the host's", async () => {
-    const service = defineService("mail", {
-      deps: { carrier: "host" },
-    });
-    service.action({
-      name: "own",
-      execute: ({ ctx }) => ({ keys: Object.keys(ctx.deps) }),
-    });
-    const passed = mailer("plugin");
-    service.use(notify({}, { deps: { mailer: passed } }));
-    const app = brick({
-      services: [service],
-      requestLogging: false,
-      docs: false,
-    });
-    expect(seen.service).toBe(passed);
+  it("gives the plugin's actions the services of the app's layer", async () => {
+    const service = defineService("mail");
+    service.use(notify());
+    const app = track(
+      brick({
+        services: [service],
+        layer: mailer("app"),
+        requestLogging: false,
+        docs: false,
+      }),
+    );
     expect(await post(app, "/api/mail/notify-send", { to: "a" })).toEqual({
-      sent: "plugin:a",
-      keys: ["mailer"],
+      sent: "app:a",
     });
-    expect(await post(app, "/api/mail/own")).toEqual({ keys: ["carrier"] });
-    // A direct call too.
-    expect(
-      await (service.getAction("notifySend") as any).run({ to: "b" }),
-    ).toEqual({ sent: "plugin:b", keys: ["mailer"] });
-    expect(await (service.getAction("relay") as any).run()).toEqual({
-      keys: ["carrier"],
-    });
+    started.length = 0;
     await app.start();
-    expect(seen.app).toBe(passed);
-    expect(seen.start).toBe(passed);
-    await app.stop();
+    expect(started).toEqual(["app:start"]);
   });
 
-  it("reaches resource actions, endpoints and the setup's deps", async () => {
+  it("reaches resource actions and endpoints", async () => {
     const { service, page } = host();
-    const passed = mailer("res");
-    page.use(notify({}, { deps: { mailer: passed } }));
-    expect(seen.resource).toBe(passed);
-    const app = brick({
-      services: [service],
-      requestLogging: false,
-      docs: false,
-    });
+    page.use(notify());
+    const app = track(
+      brick({
+        services: [service],
+        layer: mailer("res"),
+        requestLogging: false,
+        docs: false,
+      }),
+    );
     expect(await post(app, "/api/pages/page/mail")).toEqual({
-      sent: "res:res",
+      sent: "res:page",
     });
     expect(await post(app, "/api/pages/page/hook")).toEqual({
       sent: "res:endpoint",
     });
   });
 
-  it("gives a plugin without deps an empty ctx.deps, not the host's", async () => {
-    const plain = definePlugin({
-      name: "@acme/plain",
-      service: ({ service }) => {
-        service.action({
-          name: "plainKeys",
-          execute: ({ ctx }) => ({ keys: Object.keys(ctx.deps) }),
-        });
+  it("reaches a plugin's listener", async () => {
+    const database = defineDatabase({
+      tables: {
+        outbox: outboxTable("sqlite"),
+        schedules: scheduleTable("sqlite"),
       },
+      sqlite: ":memory:",
     });
-    const service = defineService("plainhost", {
-      deps: { carrier: "host" },
-    });
-    service.use(plain());
-    const app = brick({
-      services: [service],
-      requestLogging: false,
-      docs: false,
-    });
-    expect(await post(app, "/api/plainhost/plain-keys")).toEqual({ keys: [] });
-  });
-
-  it("fails at install when a dep is missing, naming it and how to pass it", () => {
-    expect(() => (notify as any)()).toThrow(
-      "@acme/brick-notify needs deps.mailer; pass it when installing: notify(options, { deps: { mailer } })",
-    );
-    expect(() => (notify as any)({}, { deps: { mailer: undefined } })).toThrow(
-      "needs deps.mailer",
-    );
-  });
-
-  it("fails at install on deps the plugin does not declare", () => {
-    expect(() =>
-      (notify as any)({}, { deps: { mailer: mailer("x"), extra: 1, more: 2 } }),
-    ).toThrow(
-      "@acme/brick-notify does not declare deps.extra, deps.more; it takes mailer",
-    );
-    const none = definePlugin({ name: "@acme/none", app: () => {} });
-    expect(() => (none as any)({}, { deps: { mailer: 1 } })).toThrow(
-      "@acme/none does not declare deps.mailer; it takes no deps",
-    );
-    expect(notify.info.deps).toEqual(["mailer"]);
-  });
-
-  it("runs a plugin's sockets with the plugin's deps", async () => {
-    const live = definePlugin({
-      name: "@acme/live",
-      deps: { mailer: {} as Mailer },
-      service: ({ service }) => {
-        service.socket({
-          name: "live",
-          input: {},
-          handlers: {},
-          output: { hello: t.Object({ sent: t.String() }) },
-          allowMissingOrigin: true,
-          authorize: ({ ctx }) => Object.keys(ctx.deps).join() === "mailer",
-          open: ({ ctx, socket }) =>
-            socket.send("hello", { sent: ctx.deps.mailer.send("socket") }),
-        });
-      },
-    });
-    const service = defineService("livehost", {
-      deps: { carrier: "host" },
-    });
-    service.use(live({}, { deps: { mailer: mailer("plugin") } }));
-    const app = brick({
-      services: [service],
-      requestLogging: false,
-      docs: false,
-    }).listen(0);
-    try {
-      const ws = new WebSocket(
-        `ws://localhost:${app.server!.port}/api/livehost/live`,
-      );
-      const first = await new Promise<unknown>((resolve, reject) => {
-        ws.onmessage = ({ data }) => resolve(JSON.parse(String(data)));
-        ws.onclose = () => reject(new Error("closed"));
-      });
-      ws.close();
-      expect(first).toMatchObject({ data: { sent: "plugin:socket" } });
-    } finally {
-      await app.stop(true);
-    }
-  });
-
-  it("gives a host action called with a plugin's ctx the host's deps, over HTTP and outside brick()", async () => {
-    const relay = definePlugin({
-      name: "@acme/relay",
-      deps: { mailer: {} as Mailer },
-      service: ({ service }) => {
-        service.action({
-          name: "relayOwn",
-          execute: async ({ ctx }) => ({
-            plugin: ctx.deps.mailer.send("a"),
-            host: await service.getAction("own")!.run(undefined, ctx),
+    const migrate = Layer.effectDiscard(
+      Effect.flatMap(database.Database, (db: any) =>
+        Effect.andThen(db.run(OUTBOX_DDL), db.run(SCHEDULES_DDL)),
+      ),
+    ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
+    const service = defineService("listened", { database });
+    const seen: string[] = [];
+    const listening = definePlugin({
+      name: "@acme/brick-listening",
+      app: ({ listeners }) => {
+        listeners(
+          defineListener({
+            name: "mailed",
+            on: "*",
+            run: function* () {
+              seen.push((yield* Mailer).send("listener"));
+            },
           }),
-        });
+        );
       },
     });
-    const service = defineService("bare", {
-      deps: { mailer: mailer("host") },
-    });
-    service.action({
-      name: "own",
-      execute: ({ ctx }) => ctx.deps.mailer.send("a"),
-    });
-    service.use(relay({}, { deps: { mailer: mailer("plugin") } }));
-    const expected = { plugin: "plugin:a", host: "host:a" };
-    const app = brick({
-      services: [service],
-      requestLogging: false,
-      docs: false,
-    });
-    expect(await post(app, "/api/bare/relay-own")).toEqual(expected);
-    expect(await (service.getAction("relayOwn") as any).run()).toEqual(
-      expected,
-    );
-    expect(
-      await service.getAction("relayOwn")!.execute({
-        ctx: { deps: { mailer: mailer("fake") } } as any,
+    const app = track(
+      brick({
+        services: [service],
+        plugins: [listening()],
+        layer: Layer.mergeAll(mailer("app"), migrate),
+        events: { dispatch: { timer: false } },
+        requestLogging: false,
+        docs: false,
       }),
-    ).toEqual({ plugin: "fake:a", host: "host:a" });
-  });
-
-  it("keeps a nested install's deps on its own actions, and the outer's on the rest", async () => {
-    const inner = definePlugin({
-      name: "@acme/inner",
-      deps: { mailer: {} as Mailer },
-      service: ({ service }) => {
-        service.action({
-          name: "innerSend",
-          execute: ({ ctx }) => ({ sent: ctx.deps.mailer.send("i") }),
-        });
-      },
-    });
-    const outer = definePlugin({
-      name: "@acme/outer",
-      deps: { mailer: {} as Mailer },
-      service: ({ service }) => {
-        service.use(inner({}, { deps: { mailer: mailer("inner") } }));
-        service.action({
-          name: "outerSend",
-          execute: ({ ctx }) => ({ sent: ctx.deps.mailer.send("o") }),
-        });
-      },
-    });
-    const service = defineService("nested_deps");
-    service.use(outer({}, { deps: { mailer: mailer("outer") } }));
-    expect(await (service.getAction("innerSend") as any).run()).toEqual({
-      sent: "inner:i",
-    });
-    expect(await (service.getAction("outerSend") as any).run()).toEqual({
-      sent: "outer:o",
-    });
-  });
-
-  it("refuses one action object shared by two installs with different deps", () => {
-    const shared = defineAction({ name: "shared", execute: () => null });
-    const sharing = definePlugin({
-      name: "@acme/sharing",
-      deps: { mailer: {} as Mailer },
-      service: ({ service }) => {
-        service.action(shared);
-      },
-    });
-    defineService("one").use(sharing({}, { deps: { mailer: mailer("a") } }));
-    expect(() =>
-      defineService("two").use(sharing({}, { deps: { mailer: mailer("b") } })),
-    ).toThrow(
-      '@acme/sharing: action "shared" is already bound to the deps of another install; create the action inside the setup so each install gets its own',
     );
+    await app.runPromise(emitEvent("listened.ping", {}));
+    await app.events!.drain();
+    expect(seen).toEqual(["app:listener"]);
+  });
+
+  it("fails a call when the app does not provide the service", async () => {
+    const service = defineService("unprovided");
+    service.use(notify());
+    const app = track(
+      brick({ services: [service], requestLogging: false, docs: false }),
+    );
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(
+        (await postJson(app, "/api/unprovided/notify-send", { to: "a" }))
+          .status,
+      ).toBe(500);
+    } finally {
+      log.mockRestore();
+    }
   });
 });

@@ -35,7 +35,7 @@ npm install @brickkit/core
     expect(markdown).toContain("**pnpm**");
     expect(markdown).toContain("**npm**");
     expect(markdown).toContain(
-      "pnpm add @brickkit/core @brickkit/crud @brickkit/cli",
+      "pnpm add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun",
     );
     expect(markdown).toContain("POST   /api/pages/page/query");
   });

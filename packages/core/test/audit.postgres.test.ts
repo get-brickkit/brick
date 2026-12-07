@@ -1,37 +1,52 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { pgTable, text } from "drizzle-orm/pg-core";
+import { Context, Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
 import {
   auditTable,
   defineDatabase,
   defineService,
+  middleware,
   recordAudit,
-  resetGlobalRegistry,
-  runInTransaction,
-  t,
+  syncSchema,
 } from "../src";
-import { requireService } from "./helpers";
+import {
+  cleanupAfterAll,
+  messagesOf,
+  requireDatabase,
+  unique,
+  useDatabase,
+} from "./postgres";
 
-const url = requireService("TEST_DATABASE_URL", "audit.postgres");
-const suite = url ? describe : describe.skip;
-
-beforeEach(resetGlobalRegistry);
-
-const databases: { close?(): void | Promise<void> }[] = [];
-const created: string[] = [];
-afterAll(async () => {
-  const [first] = databases as any[];
-  if (first)
-    for (const sql of created.reverse())
-      await first.getDb().$client.unsafe(sql);
-  await Promise.all(databases.map((database) => database.close?.()));
+/** The caller named by `x-session`; none is an anonymous caller, recorded with no actor. */
+class Session extends Context.Service<Session, { id: string | null }>()(
+  "test/Session",
+) {}
+const Caller = middleware({
+  provides: Session,
+  resolve: ({ request }) =>
+    Effect.succeed({ id: request.headers.get("x-session") }),
+  identity: ({ id }) => (id ? { id, label: `${id}@x`, tenant: "acme" } : null),
 });
 
-let serial = 0;
+const url = requireDatabase("audit.postgres");
+const suite = url ? describe : describe.skip;
+useDatabase();
+
+const runtimes: { dispose(): Promise<void> }[] = [];
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0)) await runtime.dispose();
+});
+
+const docs = (path: string) =>
+  readFileSync(
+    new URL(`../../../www/content/docs/(brick)/${path}`, import.meta.url),
+    "utf8",
+  );
+
 async function setup() {
-  const suffix = `${Date.now().toString(36)}_${++serial}_${randomUUID().slice(0, 6)}`;
+  const suffix = unique();
   const ordersName = `orders_${suffix}`;
   const auditName = `audit_${suffix}`;
   const orders = pgTable(ordersName, {
@@ -39,47 +54,55 @@ async function setup() {
     status: text("status").notNull(),
   });
   const auditLog = auditTable("postgres", { name: auditName });
+  cleanupAfterAll(
+    `drop table if exists "${ordersName}", "${auditName}" cascade`,
+  );
   const database = defineDatabase({
-    engine: "postgres",
-    url,
+    postgres: url!,
+    tables: { orders, auditLog },
     max: 5,
-    tables: { [ordersName]: orders, [auditName]: auditLog },
   });
-  databases.push(database);
-  const db: any = database.getDb();
-  const sql = (text: string) => db.$client.unsafe(text);
-  await sql(`
-    CREATE TABLE ${ordersName} (id text PRIMARY KEY, status text NOT NULL);
-    CREATE TABLE ${auditName} (
-      seq bigserial PRIMARY KEY, id text NOT NULL UNIQUE, at timestamptz NOT NULL,
-      service text NOT NULL, action text NOT NULL, resource text, record_id text,
-      actor_id text, actor_label text, tenant text, trace_id text, request_id text,
-      meta jsonb
-    );`);
-  created.push(`DROP TABLE IF EXISTS ${ordersName}, ${auditName} CASCADE`);
-  await sql(`INSERT INTO ${ordersName} VALUES ('o1', 'paid')`);
   const service = defineService(`shop_${suffix}`, {
     database,
-    context: ({ request }) => ({ session: request.headers.get("x-session") }),
-    identity: (ctx) =>
-      ctx.session
-        ? { id: ctx.session, label: `${ctx.session}@x`, tenant: "acme" }
-        : null,
+    middleware: [Caller],
   });
-  const order = service.resource({ name: "order", table: orders });
+  const runtime = ManagedRuntime.make(
+    Layer.merge(
+      database.layer,
+      Layer.effectDiscard(syncSchema(database)).pipe(
+        Layer.provide(database.layer),
+      ),
+    ),
+  );
+  runtimes.push(runtime);
+  const db: any = await runtime.runPromise(database.Database);
+  const run = (effect: Effect.Effect<any, any, any>): Promise<any> =>
+    runtime.runPromise(effect);
+  // The driver prepares a text, so it holds one statement. A script with a
+  // function body (`$$`) is split at its blank lines, any other at its `;`.
+  const sqlRun = async (text: string): Promise<any[]> => {
+    let rows: any[] = [];
+    for (const statement of text.includes("$$")
+      ? text.split(/\n\s*\n/)
+      : text.split(/;\s*(?:\n|$)/))
+      if (statement.trim())
+        rows = (await run(db.execute(sql.raw(statement)))).rows;
+    return rows;
+  };
+  await sqlRun(`insert into "${ordersName}" values ('o1', 'paid')`);
   return {
     suffix,
     service,
-    order,
     orders,
+    auditLog,
     auditName,
-    sql,
-    created,
     db,
-    rows: async (): Promise<any[]> =>
-      sql(`SELECT * FROM ${auditName} ORDER BY seq`),
+    run,
+    sqlRun,
+    rows: (): Promise<any[]> =>
+      run(db.select().from(auditLog).orderBy(asc(auditLog.seq))),
     status: async (): Promise<string> =>
-      (await sql(`SELECT status FROM ${ordersName}`))[0].status,
+      (await sqlRun(`select status from "${ordersName}"`))[0].status,
   };
 }
 
@@ -89,76 +112,50 @@ const as = (session?: string) => ({
   }),
 });
 
+/** A logger layer that collects what the call logs, each line as the arguments it was given. */
+const spyLogs = (lines: unknown[][]) =>
+  Logger.layer([
+    Logger.make(({ message }) => {
+      lines.push(Array.isArray(message) ? message : [message]);
+    }),
+  ]);
+
 suite("audit log on Postgres", () => {
   it("records a plain action, and meta as JSON", async () => {
     const made = await setup();
     const act = made.service.action({
       name: "refund",
-      input: t.Object({ id: t.String() }),
+      input: Schema.Struct({ id: Schema.String }),
       audit: { resource: "order", record: ({ input }) => input.id },
-      execute: () => "ok",
+      execute: () => Effect.void,
     });
     const meta = made.service.action({
       name: "annotate",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { recordId: 7, meta: { reason: "late", n: 2 } }),
+        recordAudit(ctx, { recordId: 7, meta: { reason: "late", n: 2 } }).pipe(
+          Effect.orDie,
+        ),
     });
-    await act.run({ id: "o1" }, as("u1"));
-    await meta.run(undefined, as("u1"));
+    await made.run(act.run({ id: "o1" }, as("u1")));
+    await made.run(meta.run(undefined, as("u1")));
     const [first, second] = await made.rows();
     expect(first).toMatchObject({
       action: "refund",
       resource: "order",
-      record_id: "o1",
-      actor_id: "u1",
-      actor_label: "u1@x",
+      recordId: "o1",
+      actorId: "u1",
+      actorLabel: "u1@x",
       tenant: "acme",
       meta: null,
     });
-    expect(Math.abs(new Date(first.at).getTime() - Date.now())).toBeLessThan(
-      5000,
-    );
-    expect(first.trace_id).toBeString();
+    expect(first.at).toBeInstanceOf(Date);
+    expect(Math.abs(first.at.getTime() - Date.now())).toBeLessThan(5000);
+    expect(first.traceId).toBeString();
     expect(second).toMatchObject({
       action: "annotate",
-      record_id: "7",
+      recordId: "7",
       meta: { reason: "late", n: 2 },
     });
-  });
-
-  it("records a command in its transaction: it commits, or rolls back, with the write", async () => {
-    const made = await setup();
-    const ship = made.order.command("ship", {
-      access: "public",
-      decide: () => ({ set: { status: "shipped" } }),
-    });
-    await ship.run({ id: "o1" }, as("u1"));
-    expect(await made.status()).toBe("shipped");
-    expect(await made.rows()).toEqual([
-      expect.objectContaining({
-        action: "order.ship",
-        resource: "order",
-        record_id: "o1",
-      }),
-    ]);
-
-    const g = `guard_${made.suffix}`;
-    await made.sql(`
-      CREATE TABLE ${g}_parent (id int PRIMARY KEY);
-      CREATE TABLE ${g} (v int REFERENCES ${g}_parent(id) DEFERRABLE INITIALLY DEFERRED);
-      CREATE FUNCTION ${g}_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO ${g} VALUES (999); RETURN NEW; END $$;
-      CREATE TRIGGER ${g}_trg AFTER INSERT ON ${made.auditName} FOR EACH ROW EXECUTE FUNCTION ${g}_fn();`);
-    made.created.push(
-      `DROP TABLE IF EXISTS ${g}, ${g}_parent CASCADE`,
-      `DROP FUNCTION IF EXISTS ${g}_fn() CASCADE`,
-    );
-    const again = made.order.command("again", {
-      access: "public",
-      decide: () => ({ set: { status: "again" } }),
-    });
-    await expect(again.run({ id: "o1" }, as("u1"))).rejects.toThrow();
-    expect(await made.status()).toBe("shipped");
-    expect(await made.rows()).toHaveLength(1);
   });
 
   it("recordAudit with tx commits, or rolls back, with the transaction", async () => {
@@ -166,25 +163,33 @@ suite("audit log on Postgres", () => {
     const make = (fail: boolean) =>
       made.service.action({
         name: fail ? "failing" : "refund",
-        execute: async ({ ctx }) => {
-          await runInTransaction(ctx.db, async (tx) => {
-            await tx
-              .update(made.orders)
-              .set({ status: "refunded" })
-              .where(eq(made.orders.id, "o1"));
-            await recordAudit(
-              ctx,
-              { resource: "order", recordId: "o1", meta: { why: "x" } },
-              { tx },
-            );
-            if (fail) throw new Error("after the audit insert");
-          });
-        },
+        execute: ({ ctx }) =>
+          ctx.db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* tx
+                  .update(made.orders)
+                  .set({ status: "refunded" })
+                  .where(eq(made.orders.id, "o1"));
+                yield* recordAudit(
+                  ctx,
+                  { resource: "order", recordId: "o1", meta: { why: "x" } },
+                  { tx },
+                );
+                if (fail)
+                  return yield* Effect.fail(
+                    new Error("after the audit insert"),
+                  );
+              }),
+            )
+            .pipe(Effect.orDie),
       });
-    await expect(make(true).run(undefined, as("u1"))).rejects.toThrow();
+    await expect(
+      made.run(make(true).run(undefined, as("u1"))),
+    ).rejects.toThrow();
     expect(await made.rows()).toEqual([]);
     expect(await made.status()).toBe("paid");
-    await make(false).run(undefined, as("u1"));
+    await made.run(make(false).run(undefined, as("u1")));
     expect(await made.rows()).toEqual([
       expect.objectContaining({ action: "refund", meta: { why: "x" } }),
     ]);
@@ -195,37 +200,61 @@ suite("audit log on Postgres", () => {
     const made = await setup();
     const act = made.service.action({
       name: "refund",
-      execute: async ({ ctx }) => {
-        await runInTransaction(ctx.db, async (outer) => {
-          await runInTransaction(outer, async (inner) => {
-            await recordAudit(ctx, { recordId: "o1" }, { tx: inner });
-            throw new Error("savepoint rolled back");
-          }).catch(() => {});
-        });
-        await runInTransaction(ctx.db, async (tx) => {
-          await recordAudit(ctx, { recordId: "o1" }, { tx });
-          throw new Error("rolled back");
-        }).catch(() => {});
-      },
+      execute: ({ ctx }) =>
+        Effect.gen(function* () {
+          yield* ctx.db
+            .transaction(() =>
+              Effect.gen(function* () {
+                yield* ctx.db
+                  .transaction((inner: any) =>
+                    Effect.gen(function* () {
+                      yield* recordAudit(
+                        ctx,
+                        { recordId: "o1" },
+                        { tx: inner },
+                      );
+                      return yield* Effect.fail("savepoint rolled back");
+                    }),
+                  )
+                  .pipe(Effect.ignore);
+              }),
+            )
+            .pipe(Effect.ignore);
+          yield* ctx.db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* recordAudit(ctx, { recordId: "o1" }, { tx });
+                return yield* Effect.fail("rolled back");
+              }),
+            )
+            .pipe(Effect.ignore);
+        }),
     });
-    await act.run(undefined, as("u1"));
+    await made.run(act.run(undefined, as("u1")));
     expect(await made.rows()).toEqual([
-      expect.objectContaining({ action: "refund", record_id: null }),
+      expect.objectContaining({ action: "refund", recordId: null }),
     ]);
   });
 
   it("does not deadlock when an action, or recordAudit without tx, runs inside a transaction", async () => {
     const made = await setup();
-    const inner = made.service.action({ name: "inner", execute: () => "in" });
+    const inner = made.service.action({
+      name: "inner",
+      execute: () => Effect.succeed("in"),
+    });
     const outer = made.service.action({
       name: "outer",
       execute: ({ ctx }) =>
-        runInTransaction(ctx.db, async () => {
-          await inner.run(undefined, ctx);
-          await recordAudit(ctx, { action: "inside" });
-        }),
+        ctx.db
+          .transaction(() =>
+            Effect.gen(function* () {
+              yield* inner.run(undefined, ctx);
+              yield* recordAudit(ctx, { action: "inside" });
+            }),
+          )
+          .pipe(Effect.orDie),
     });
-    await outer.run(undefined, as("u1"));
+    await made.run(outer.run(undefined, as("u1")));
     expect((await made.rows()).map((row) => row.action).sort()).toEqual([
       "inner",
       "inside",
@@ -233,116 +262,115 @@ suite("audit log on Postgres", () => {
     ]);
   });
 
+  it("keeps the result, and logs the row, when the audit insert of a plain action fails", async () => {
+    const made = await setup();
+    const act = made.service.action({
+      name: "act",
+      execute: () => Effect.succeed("kept"),
+    });
+    await made.sqlRun(`drop table "${made.auditName}"`);
+    const errors: unknown[][] = [];
+    expect(
+      await made.run(
+        act.run(undefined, as("u1")).pipe(Effect.provide(spyLogs(errors))),
+      ),
+    ).toBe("kept");
+    expect(errors).toHaveLength(1);
+  });
+
   it("records with the grants in the docs, and a plain action leaves no row without USAGE on the sequence", async () => {
     const made = await setup();
-    const docs = readFileSync(
-      new URL(
-        "../../../www/content/docs/(brick)/audit-log.mdx",
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    const grants = docs.match(
+    const grants = docs("audit-log.mdx").match(
       /```sql title="Postgres grants"\n([\s\S]*?)```/,
     )?.[1];
     expect(grants).toBeString();
     const role = `app_${made.suffix}`;
-    await made.sql(`CREATE ROLE ${role} LOGIN PASSWORD 'pw'`);
-    made.created.push(`DROP OWNED BY ${role}; DROP ROLE IF EXISTS ${role}`);
-    await made.sql(`GRANT USAGE ON SCHEMA public TO ${role}`);
+    await made.sqlRun(`create role ${role} login password 'pw'`);
+    cleanupAfterAll(`drop owned by ${role}`, `drop role if exists ${role}`);
+    await made.sqlRun(`grant usage on schema public to ${role}`);
     const asRole = new URL(url!);
     asRole.username = role;
     asRole.password = "pw";
-    const database = defineDatabase({
-      engine: "postgres",
-      url: asRole.toString(),
+    const restricted = defineDatabase({
+      postgres: asRole.toString(),
       max: 2,
-      tables: {
-        [made.auditName]: auditTable("postgres", { name: made.auditName }),
-      },
+      tables: { [made.auditName]: made.auditLog },
     });
-    databases.push(database);
     const service = defineService(`role_${made.suffix}`, {
-      database,
-      identity: () => ({ id: "u1" }),
+      database: restricted,
+      middleware: [
+        middleware({
+          provides: Session,
+          resolve: () => Effect.succeed({ id: "u1" }),
+          identity: ({ id }) => (id ? { id } : null),
+        }),
+      ],
     });
-    const act = service.action({ name: "act", execute: () => "ok" });
+    const act = service.action({
+      name: "act",
+      execute: () => Effect.succeed("ok"),
+    });
+    const runtime = ManagedRuntime.make(restricted.layer);
+    runtimes.push(runtime);
     const errors: unknown[][] = [];
-    const logger = {
-      info() {},
-      warn() {},
-      debug() {},
-      error: (...args: unknown[]) => void errors.push(args),
-    };
-    const ctx = { logger } as never;
+    const call = () =>
+      runtime.runPromise(
+        act
+          .run(undefined)
+          .pipe(Effect.provide(spyLogs(errors))) as Effect.Effect<
+          any,
+          any,
+          never
+        >,
+      );
 
-    await made.sql(`GRANT INSERT, SELECT ON ${made.auditName} TO ${role}`);
-    expect(await act.run(undefined, ctx)).toBe("ok");
+    await made.sqlRun(`grant insert, select on "${made.auditName}" to ${role}`);
+    expect(await call()).toBe("ok");
     expect(errors).toHaveLength(1);
     expect(await made.rows()).toEqual([]);
 
-    await made.sql(
+    await made.sqlRun(
       grants!
-        .replaceAll("brick_audit", made.auditName)
+        .replaceAll("brick_audit_seq_seq", `${made.auditName}_seq_seq`)
+        .replaceAll("brick_audit", `"${made.auditName}"`)
         .replaceAll("app_role", role),
     );
-    expect(await act.run(undefined, ctx)).toBe("ok");
+    expect(await call()).toBe("ok");
     expect(errors).toHaveLength(1);
     expect(await made.rows()).toEqual([
-      expect.objectContaining({ action: "act", actor_id: "u1" }),
+      expect.objectContaining({ action: "act", actorId: "u1" }),
     ]);
-  });
-
-  it("keeps the result when the audit insert of a plain action fails", async () => {
-    const made = await setup();
-    const act = made.service.action({ name: "act", execute: () => "kept" });
-    await made.sql(`DROP TABLE ${made.auditName}`);
-    const errors: unknown[][] = [];
-    const logger = {
-      info() {},
-      warn() {},
-      debug() {},
-      error: (...args: unknown[]) => void errors.push(args),
-    };
-    expect(await act.run(undefined, { ...as("u1"), logger })).toBe("kept");
-    expect(errors).toHaveLength(1);
   });
 
   it("refuses UPDATE, DELETE and TRUNCATE with the trigger in the docs, and still inserts", async () => {
     const made = await setup();
-    const docs = readFileSync(
-      new URL(
-        "../../../www/content/docs/(brick)/audit-log.mdx",
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    const trigger = docs.match(/```sql title="Postgres"\n([\s\S]*?)```/)?.[1];
+    const trigger = docs("audit-log.mdx").match(
+      /```sql title="Postgres"\n([\s\S]*?)```/,
+    )?.[1];
     expect(trigger).toBeString();
-    await made.sql(trigger!.replaceAll("brick_audit", made.auditName));
-    made.created.push(
-      `DROP FUNCTION IF EXISTS ${made.auditName}_append_only() CASCADE`,
+    await made.sqlRun(trigger!.replaceAll("brick_audit", made.auditName));
+    cleanupAfterAll(
+      `drop function if exists "${made.auditName}_append_only"() cascade`,
     );
-    const act = made.service.action({ name: "act", execute: () => "ok" });
-    await act.run(undefined, as("u1"));
-    await act.run(undefined, as("u1"));
+    const act = made.service.action({
+      name: "act",
+      execute: () => Effect.succeed("ok"),
+    });
+    await made.run(act.run(undefined, as("u1")));
+    await made.run(act.run(undefined, as("u1")));
     for (const statement of [
-      `UPDATE ${made.auditName} SET actor_id = 'someone-else'`,
-      `DELETE FROM ${made.auditName}`,
-      `DELETE FROM ${made.auditName} WHERE seq = 1`,
-      `TRUNCATE ${made.auditName}`,
+      `update "${made.auditName}" set actor_id = 'someone-else'`,
+      `delete from "${made.auditName}"`,
+      `delete from "${made.auditName}" where seq = 1`,
+      `truncate "${made.auditName}"`,
     ]) {
-      const outcome = await Promise.resolve(made.sql(statement)).then(
-        () => "ran",
-        (error: Error) => error.message,
-      );
+      const outcome = await made
+        .sqlRun(statement)
+        .then(() => "ran", messagesOf);
       expect(outcome).toContain("append-only");
     }
-    expect((await made.rows()).map((row) => row.actor_id)).toEqual([
-      "u1",
-      "u1",
-    ]);
-    await act.run(undefined, as("u1"));
+    expect((await made.rows()).map((row) => row.actorId)).toEqual(["u1", "u1"]);
+    await made.run(act.run(undefined, as("u1")));
     expect(await made.rows()).toHaveLength(3);
   });
 });

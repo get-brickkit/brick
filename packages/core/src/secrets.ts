@@ -16,7 +16,7 @@
  *
  * Resolution order per secret: test/session override → source (`process.env`
  * by default) → declared `default`. `resolveSecrets()` validates every
- * registered secret at boot and throws listing all missing and invalid ones.
+ * registered secret at boot and throws listing all missing required ones.
  */
 
 import { definitionSite } from "./definition-site";

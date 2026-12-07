@@ -1,117 +1,184 @@
-import { beforeEach, expect, it } from "bun:test";
+import { expect, it } from "bun:test";
+import { Context, Effect, Schema } from "effect";
 import {
+  Unauthorized,
   brick,
-  defineDatabase,
-  defineResourcePlugin,
   defineService,
-  defineServicePlugin,
-  getActionRoute,
-  kebabCase,
-  resetGlobalRegistry,
-  sqliteTable,
-  t,
-  text,
+  middleware,
+  type HttpMethod,
 } from "../src";
+import { track } from "./helpers";
 
-beforeEach(resetGlobalRegistry);
+const METHODS: HttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
-const items = sqliteTable("route_items", { id: text("id").primaryKey() });
-
-const routesOf = (app: ReturnType<typeof brick>) =>
-  app.definition.routes.map((route) => `${route.method} ${route.path}`);
-
-it("turns declared names into kebab-case segments", () => {
-  expect(kebabCase("orderBilling")).toBe("order-billing");
-  expect(kebabCase("getSummary")).toBe("get-summary");
-  expect(kebabCase("importCSV")).toBe("import-csv");
-  expect(kebabCase("orderItem")).toBe("order-item");
-  expect(kebabCase("already-kebab")).toBe("already-kebab");
-  expect(kebabCase("admin.resetAll")).toBe("admin.reset-all");
+it("exposes only the effective action path and method, over HTTP and in OpenAPI", async () => {
+  for (const customPath of [false, true]) {
+    for (const method of [...METHODS, undefined]) {
+      const service = defineService("records");
+      service.action({
+        name: "get_document",
+        method,
+        ...(customPath ? { path: "/documents/:name" } : {}),
+        input: Schema.Struct({ name: Schema.String, field: Schema.String }),
+        output: Schema.String,
+        execute: ({ input }) => Effect.succeed(`${input.name}:${input.field}`),
+      });
+      const effective = method ?? "POST";
+      const path = customPath
+        ? "/v2/records/documents/CRMDeal"
+        : "/v2/records/get_document";
+      const app = track(
+        brick({ services: [service], prefix: "/v2", requestLogging: false }),
+      );
+      expect(app.definition.routes).toHaveLength(1);
+      expect(app.definition.routes[0]).toMatchObject({
+        method: effective,
+        path: customPath ? "/v2/records/documents/:name" : path,
+      });
+      for (const requestMethod of METHODS) {
+        const queryOnly = requestMethod === "GET" || requestMethod === "DELETE";
+        const input: Record<string, string> = customPath
+          ? { field: "title" }
+          : { name: "CRMDeal", field: "title" };
+        const response = await app.handle(
+          new Request(
+            `http://localhost${path}${queryOnly ? `?${new URLSearchParams(input)}` : ""}`,
+            {
+              method: requestMethod,
+              ...(queryOnly
+                ? {}
+                : {
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(input),
+                  }),
+            },
+          ),
+        );
+        expect(response.status).toBe(requestMethod === effective ? 200 : 404);
+        if (response.status === 200)
+          expect(await response.text()).toBe("CRMDeal:title");
+      }
+      const spec = await (
+        await app.handle(new Request("http://localhost/openapi.json"))
+      ).json();
+      const specPath = customPath ? "/v2/records/documents/{name}" : path;
+      expect(Object.keys(spec.paths)).toEqual([specPath]);
+      expect(Object.keys(spec.paths[specPath])).toEqual([
+        effective.toLowerCase(),
+      ]);
+      const operation = spec.paths[specPath][effective.toLowerCase()];
+      if (customPath) {
+        expect(operation.parameters).toContainEqual({
+          name: "name",
+          in: "path",
+          required: true,
+          schema: { type: "string" },
+        });
+        expect(
+          operation.requestBody?.content["application/json"].schema.properties
+            .name,
+        ).toBeUndefined();
+      }
+      if (effective === "GET" || effective === "DELETE") {
+        expect(operation.requestBody).toBeUndefined();
+        expect(operation.parameters).toContainEqual({
+          name: "field",
+          in: "query",
+          required: true,
+          schema: { type: "string" },
+        });
+      } else {
+        expect(
+          operation.requestBody.content["application/json"].schema.properties
+            .field,
+        ).toEqual({ type: "string" });
+      }
+    }
+  }
 });
 
-it("mounts service actions, explicit relative paths, sockets and plugin scopes on the owner tree", () => {
-  const service = defineService("orderBilling", {
-    database: defineDatabase({ tables: { items } }),
-  });
-  const summary = service.action({
-    name: "getSummary",
-    method: "GET",
-    execute: () => 1,
-  });
-  service.action({
-    name: "byId",
-    method: "GET",
-    path: "/:id/summary",
-    input: t.Object({ id: t.String() }),
-    execute: () => 1,
-  });
-  service.socket({ name: "liveFeed", input: {}, output: {}, handlers: {} });
-  service.use(
-    defineServicePlugin({
-      name: "scopes",
-      setup({ routes }) {
-        routes.action({
-          name: "status",
-          method: "GET",
-          path: "/status",
-          execute: () => 1,
-        });
-        routes.action({
-          name: "ping",
-          method: "GET",
-          path: "/ping",
-          scope: "app",
-          execute: () => 1,
-        });
-        return {};
-      },
-    }),
+it("defaults read-like names to POST without inferring other methods", () => {
+  const service = defineService("defaults");
+  for (const name of [
+    "get_document",
+    "list_documents",
+    "find_document",
+    "read_document",
+  ])
+    service.action({ name, execute: () => Effect.succeed("ok") });
+  const app = track(brick({ services: [service], requestLogging: false }));
+  expect(app.definition.routes).toHaveLength(4);
+  expect(app.definition.routes.every((route) => route.method === "POST")).toBe(
+    true,
   );
-  service.resource({ name: "orderItem", table: items }).use(
-    defineResourcePlugin({
-      name: "tags",
-      setup({ routes }) {
-        routes.action({
-          name: "tags",
-          method: "GET",
-          path: "/tags",
-          execute: () => 1,
-        });
-        return {};
-      },
-    }),
-  );
-  expect(getActionRoute(summary)).toEqual({
-    method: "GET",
-    path: "/api/order-billing/get-summary",
+});
+
+it("marks a route as authorized when the middleware or a guard protects it, and context when there is a middleware", () => {
+  class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+  const Authenticated = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: () => Effect.succeed({ id: "u" }),
   });
-  const app = brick({ services: [service], docs: false });
-  // Canonical order: by route key (#107).
-  expect(routesOf(app)).toEqual([
-    "GET /api/order-billing/:id/summary",
-    "GET /api/order-billing/get-summary",
-    "GET /api/order-billing/order-item/tags",
-    "GET /api/order-billing/status",
-    "GET /api/ping",
+  const secure = defineService("secure", { middleware: [Authenticated] });
+  secure.action({ name: "behind", execute: () => Effect.void });
+  secure.action({ name: "open", public: true, execute: () => Effect.void });
+  const plain = defineService("plain");
+  plain.action({
+    name: "guarded",
+    guard: () => Effect.void,
+    execute: () => Effect.void,
+  });
+  plain.action({ name: "bare", execute: () => Effect.void });
+  const app = track(
+    brick({ services: [secure, plain], requestLogging: false }),
+  );
+  const routes = Object.fromEntries(
+    app.definition.routes.map((route) => [
+      `${route.service}.${route.action}`,
+      route,
+    ]),
+  );
+  expect(routes["secure.behind"]).toMatchObject({
+    authorize: true,
+    context: true,
+  });
+  expect(routes["secure.open"]).toMatchObject({
+    authorize: false,
+    context: true,
+  });
+  expect(routes["plain.guarded"]).toMatchObject({
+    authorize: true,
+    context: false,
+  });
+  expect(routes["plain.bare"]).toMatchObject({
+    authorize: false,
+    context: false,
+  });
+});
+
+it("names routes in kebab-case and leaves out an action whose route another holds", () => {
+  const service = defineService("billing");
+  service.action({ name: "importCSV", execute: () => Effect.void });
+  service.action({ name: "b", path: "/same", execute: () => Effect.void });
+  service.action({ name: "a", path: "/same", execute: () => Effect.void });
+  const app = track(brick({ services: [service], requestLogging: false }));
+  expect(
+    app.definition.routes.map(
+      (route) => `${route.method} ${route.path} ${route.action}`,
+    ),
+  ).toEqual([
+    "POST /api/billing/import-csv importCSV",
+    "POST /api/billing/same a",
   ]);
-  expect(app.definition.sockets[0]?.path).toBe("/api/order-billing/live-feed");
 });
 
-it("fails at startup when an action, a resource and a socket share a segment", () => {
-  const actionAndResource = defineService("shop", {
-    database: defineDatabase({ tables: { items } }),
-  });
-  actionAndResource.resource({ name: "orderItem", table: items });
-  actionAndResource.action({ name: "order-item", execute: () => 1 });
-  expect(() => brick({ services: [actionAndResource] })).toThrow(
-    'duplicate name "order-item" in service "shop"',
-  );
-
-  resetGlobalRegistry();
-  const socketAndAction = defineService("chat");
-  socketAndAction.socket({ name: "live", input: {}, output: {}, handlers: {} });
-  socketAndAction.action({ name: "live", execute: () => 1 });
-  expect(() => brick({ services: [socketAndAction] })).toThrow(
-    /duplicate name "live" in service "chat": socket "live" and action "live"/,
-  );
+it("refuses duplicate service names and actions that share a URL segment", () => {
+  const a = defineService("same");
+  const b = defineService("same");
+  expect(() => brick({ services: [a, b] })).toThrow('duplicate service "same"');
+  const c = defineService("segments");
+  c.action({ name: "importCsv", execute: () => Effect.void });
+  c.action({ name: "import-csv", execute: () => Effect.void });
+  expect(() => brick({ services: [c] })).toThrow('duplicate name "import-csv"');
 });

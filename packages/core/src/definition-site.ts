@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { DuplicateNameError } from "./types";
+import { DuplicateNameError } from "./errors";
 
 // The package root (src/ or dist/ is beneath it), so Brick's own frames are skipped.
 const brickRoot = fileURLToPath(new URL("..", import.meta.url));

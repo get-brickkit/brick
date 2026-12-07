@@ -1,11 +1,5 @@
 // The errors a Brick server sends and the typed client rebuilds. Browser-safe.
 
-/** What an action or socket declares for one error code. */
-export interface ErrorDefinition {
-  status?: number;
-  message: string;
-}
-
 export interface ValidationErrorItem {
   path: string;
   message: string;

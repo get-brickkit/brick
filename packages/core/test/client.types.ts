@@ -1,37 +1,44 @@
-import { defineAction, t } from "../src";
 import type {
   BrickClient,
+  BrickClientAction,
   InferActionErrorCodes,
   InferActionInput,
 } from "../src/client";
 
-const listPages = defineAction({
-  name: "page.list",
-  input: t.Object({ limit: t.Optional(t.Number()) }),
-  execute: async () => [],
-});
-const createPage = defineAction({
-  name: "page.create",
-  input: t.Object({ title: t.String(), content: t.String() }),
-  errors: { SLUG_EXISTS: { status: 409, message: "Slug already taken" } },
-  execute: async ({ input }) => ({ id: "pg_1", title: input.title }),
-});
-const charge = defineAction({
-  name: "charge",
-  input: t.Object({ amount: t.Number() }),
-  execute: async () => ({ ok: true }),
-});
-type AppServer = {
-  page: { list: typeof listPages; create: typeof createPage };
-  billing: { charge: typeof charge };
+/** A contract as `brick gen client` types it. */
+type AppContract = {
+  page: {
+    list: BrickClientAction<{ limit?: number } | undefined, unknown[]>;
+    create: BrickClientAction<
+      { title: string; content: string },
+      { id: string; title: string },
+      { SLUG_EXISTS: { message: string; status: 409 } }
+    >;
+  };
+  billing: { charge: BrickClientAction<{ amount: number }, { ok: boolean }> };
 };
 
-export const listInput: InferActionInput<typeof listPages> = { limit: 10 };
-export const code: InferActionErrorCodes<typeof createPage> = "SLUG_EXISTS";
+export const listInput: InferActionInput<AppContract["page"]["list"]> = {
+  limit: 10,
+};
+export const code: InferActionErrorCodes<AppContract["page"]["create"]> =
+  "SLUG_EXISTS";
+// @ts-expect-error only declared codes
+export const unknownCode: InferActionErrorCodes<AppContract["page"]["create"]> =
+  "NOPE";
 
-export function typeChecks(api: BrickClient<AppServer>) {
+export async function typeChecks(api: BrickClient<AppContract>) {
+  // An input that may be undefined can be left out.
+  await api.page.list();
+  const created: { id: string; title: string } = await api.page.create({
+    title: "Hello",
+    content: "World",
+  });
+  void created;
   // @ts-expect-error title must be a string
   void api.page.create({ title: 123, content: "World" });
+  // @ts-expect-error a required input cannot be left out
+  void api.page.create();
   // @ts-expect-error amount is required
   void api.billing.charge({});
   // @ts-expect-error unknown namespaces do not exist

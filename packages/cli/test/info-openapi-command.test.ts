@@ -111,7 +111,7 @@ it("info exports effective routes matching the live server", async () => {
       "-e",
       `
     import app from ${JSON.stringify(infoEntry)};
-    import { brick } from "@brickkit/effect";
+    import { brick } from "@brickkit/core";
     const prefixed = brick({ services: [...app.definition.services], prefix: "/v9", requestLogging: false });
     const original = app.architecture();
     const { port } = app.listen(0);

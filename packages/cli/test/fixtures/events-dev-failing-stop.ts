@@ -4,7 +4,7 @@ import {
   defineListener,
   defineService,
   emitEvent,
-} from "@brickkit/effect";
+} from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
 
 const { database } = eventsDatabase();

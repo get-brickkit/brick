@@ -6,7 +6,7 @@ import { capture, freePort, settle, tempProject, waitFor } from "./helpers";
 function appSource(revision: number, telemetry = true, documentation = "") {
   return `// revision ${revision}
 import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 
 const demo = defineService("demo");
 demo.action({

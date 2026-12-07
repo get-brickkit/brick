@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { brick, defineService } from "@brickkit/effect";
+import { brick, defineService } from "@brickkit/core";
 
 const service = defineService("socket_fixture");
 service.socket({

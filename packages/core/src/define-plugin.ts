@@ -1,23 +1,13 @@
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Static, TSchema } from "@sinclair/typebox";
-import { Value } from "@sinclair/typebox/value";
+import { Schema, SchemaIssue } from "effect";
 import { getTableName, type Table } from "drizzle-orm";
-import { actionMeta } from "./action-meta";
-import { freezeAsBuiltDeps } from "./deps";
-import type { Returns } from "./effect";
-import type { CallDeps } from "./file-storage";
-import { portOf } from "./service-port";
-import type { EventCatalog, EventRef, EventRefs } from "./events/catalog";
+import type { AnySchema } from "./action";
+import type { BaseContext } from "./context";
+import { handler, type AnyHandled } from "./handler";
+import type { EventRef, EventRefs } from "./events/catalog";
 import type { EventListener } from "./events/types";
-import { hasPlugin, validateName } from "./plugin";
-import {
-  PLUGIN_KIND,
-  PLUGIN_COMMIT,
-  type PluginRouteRegistrar,
-  type ResourcePlugin,
-  type ServicePlugin,
-} from "./plugin-types";
+import { INTERNALS, type Internals } from "./plugin-app";
 import {
   addHostHooks,
   HOOK_NAMES,
@@ -29,46 +19,43 @@ import {
   setPluginOwner,
   type PluginTableBuilders,
 } from "./plugin-tables";
-import { brickVersion, satisfiesRange } from "./version";
-import { INTERNALS, type Internals } from "./plugin-app";
+import { hasPlugin } from "./plugin";
+import {
+  PLUGIN_COMMIT,
+  PLUGIN_KIND,
+  type PluginRouteRegistrar,
+  type ResourcePlugin,
+  type ServicePlugin,
+} from "./plugin-types";
+import type { AnyResource, Resource } from "./resource";
 import { definitionSite } from "./definition-site";
 import type { SecretRef } from "./secrets";
-import { validateWithSchema } from "./typebox";
-import type { Action, BaseContext, Resource, Service } from "./types";
+import { sensitivePointer } from "./sensitive";
+import type { AnyService, Service } from "./service";
+import { internalsOf } from "./service-internals";
+import { brickVersion, satisfiesRange } from "./version";
 
 /*
  * definePlugin: one plugin with a manifest Brick checks (name, supported Brick
  * versions, required plugins, typed options, secrets) and a place for each
  * capability: owned tables, catalog events, host CRUD hooks, routes, and an
- * app part with start/stop lifecycle, middleware and listeners. Installing on
- * a service or resource reuses `installPlugin`, so route registration,
- * collision checks and rollback are the same as for the older two kinds.
+ * app part with start/stop lifecycle and middleware. Installing on a service or resource reuses
+ * `installPlugin`, so route registration, collision checks and rollback are the
+ * same as for the other two kinds.
  */
 
 type Secrets = Record<string, SecretRef<any>>;
-type OptionsOf<O> = O extends TSchema ? Static<O> : {};
+type Events = Record<string, AnySchema>;
+type OptionsOf<O> = O extends AnySchema ? O["Type"] : {};
+type OptionsInput<O> = O extends AnySchema ? Partial<O["Encoded"]> : {};
 
-/**
- * The context of a plugin's actions, endpoints and hooks: the host's request
- * context, loosely typed, with `deps` set to the plugin's own declared deps.
- */
-export type PluginContext<P extends Record<string, unknown> = {}> =
-  BaseContext<any> & PluginServiceContext<P>;
-/** A plugin's view of its host's service context: loose, except `deps`, which is the plugin's. */
-export type PluginServiceContext<P extends Record<string, unknown> = {}> = {
-  [key: string]: any;
-  /** The values passed for the plugin's `deps` when it was installed; a file storage scoped to the caller's tenant. */
-  deps: CallDeps<P>;
-};
+/** A plugin's view of its host's service context: loose. */
+export type PluginServiceContext = { [key: string]: any };
+/** The context of a plugin's actions, endpoints and hooks. */
+export type PluginContext = BaseContext & PluginServiceContext;
 
 /** What every setup callback receives. */
-export interface PluginSetupContext<
-  O,
-  S,
-  T,
-  E extends EventCatalog,
-  P extends Record<string, unknown> = {},
-> {
+export interface PluginSetupContext<O, S, T, E extends Events> {
   /** The validated options, defaults filled in. */
   options: O;
   /** The declared secrets, to read when they are needed. */
@@ -77,69 +64,54 @@ export interface PluginSetupContext<
   tables: T;
   /** The plugin's events, as `emitEvent` and `defineListener` take them. */
   events: EventRefs<E>;
-  /** The values passed for `deps` when the plugin was installed. */
-  deps: P;
-  /** The host service. Actions registered on it read the plugin's deps as `ctx.deps`. */
-  service: Service<any, PluginServiceContext<P>>;
-  routes: PluginRouteRegistrar<PluginContext<P>>;
+  /** The host service. */
+  service: Service<string, PluginServiceContext, never>;
+  routes: PluginRouteRegistrar<PluginContext>;
   /** The host's CRUD writes: on a service, those of all its resources. */
-  hooks: PluginHooks<PluginContext<P>>;
+  hooks: PluginHooks<PluginContext>;
 }
 
 /** The lifecycle context of `on("start")` and `on("stop")`. */
-export interface PluginLifecycleContext<
-  O,
-  S,
-  P extends Record<string, unknown> = {},
-> {
+export interface PluginLifecycleContext<O, S> {
   options: O;
   secrets: S;
-  deps: P;
 }
 
+type AppHook = AnyHandled<void>;
+
 /** What `app` receives: the app-wide part of a plugin. */
-export interface PluginAppContext<
-  O,
-  S,
-  P extends Record<string, unknown> = {},
-> {
+export interface PluginAppContext<O, S> {
   options: O;
   secrets: S;
-  /** The values passed for `deps` when the plugin was installed. */
-  deps: P;
   /**
-   * Run when the app starts (`app.start()`, which `listen`, `brick dev` and
-   * `brick start` call) in install order, and when it stops in reverse order.
+   * Run when the app starts (`app.start()`, which `listen` calls) in install
+   * order, and when it stops in reverse order.
    */
   on(
     event: "start" | "stop",
-    handler: (context: PluginLifecycleContext<O, S, P>) => Returns<void>,
+    handler: (context: PluginLifecycleContext<O, S>) => AppHook,
   ): void;
   /**
-   * Run before every request is routed. Return a `Response` (or any value) to
-   * answer it here; return nothing to let it through.
+   * Run before every request is routed. Succeed with a `Response` (or any
+   * value) to answer it here; with nothing to let it through.
    */
   middleware(
     handler: (context: {
       request: Request;
       set: { status?: number | string; headers: Record<string, string> };
-    }) => unknown,
+    }) => AnyHandled<unknown>,
   ): void;
-  /**
-   * Event listeners to add to the app's `events`. `useDeps()` in their `run`,
-   * and in the steps of their `workflow`, returns the plugin's deps.
-   */
+  /** Event listeners to add to the app's `events`. */
   listeners(...listeners: EventListener[]): void;
 }
 
 export interface PluginManifest<
-  O extends TSchema | undefined = undefined,
+  O extends AnySchema | undefined = undefined,
   S extends Secrets = {},
   T extends Record<string, Table> = {},
-  E extends EventCatalog = {},
+  E extends Events = {},
   RA extends object = {},
   SA = unknown,
-  P extends Record<string, unknown> = {},
 > {
   /** The npm package name, scoped: `@acme/brick-comments`. */
   name: string;
@@ -148,44 +120,36 @@ export interface PluginManifest<
   brick?: string;
   /** Plugins that must be installed on the same host first, by name. */
   requires?: readonly string[];
-  /** A TypeBox schema for the options; defaults fill what the user leaves out. */
+  /** A Schema for the options; its decoding defaults fill what the user leaves out. */
   options?: O;
   /** Secrets it reads, from `defineSecret`. */
   secrets?: S;
   /**
-   * What it needs from the app, by name, each with a placeholder of its type:
-   * `{ mailer: {} as Mailer }`. Only the names and types are used. The user passes
-   * the values when installing: `notify(options, { deps: { mailer } })`. Setup
-   * parts read them as `deps`, the plugin's actions as `ctx.deps`.
-   */
-  deps?: P;
-  /**
-   * Tables it owns. They are created in the host service's database for its
-   * engine, named `<host>_<table>` (or with the install's `prefix`), and join
-   * schema sync and migrations through `database.tables`.
+   * Tables it owns. They are created for the host database's engine, named
+   * `<host>_<table>` (or with the install's `prefix`), and join its `tables`.
    */
   tables?: (builders: PluginTableBuilders) => T;
   /** Events it emits; they join the host catalog as `<plugin>.<event>`. */
   events?: E;
   /** Installed with `resource.use()`; returns what the resource gains. */
   resource?: (
-    context: PluginSetupContext<OptionsOf<O>, S, T, E, P> & {
-      resource: Resource<any, PluginContext<P>, any>;
+    context: PluginSetupContext<OptionsOf<O>, S, T, E> & {
+      resource: Resource<any, PluginContext, any>;
     },
   ) => RA & (RA extends PromiseLike<unknown> ? never : unknown);
   /** Installed with `service.use()`; returns what `use` hands back. */
   service?: (
-    context: PluginSetupContext<OptionsOf<O>, S, T, E, P>,
+    context: PluginSetupContext<OptionsOf<O>, S, T, E>,
   ) => SA & (SA extends PromiseLike<unknown> ? never : unknown);
   /**
-   * The app-wide part: lifecycle, middleware and listeners. Runs once per
-   * plugin instance when `brick()` creates the app, whether the plugin was
-   * installed with `brick({ plugins })`, `service.use()` or `resource.use()`.
+   * The app-wide part: lifecycle, middleware and listeners. Runs once per plugin instance
+   * when `brick()` creates the app, whether the plugin was installed with
+   * `brick({ plugins })`, `service.use()` or `resource.use()`.
    */
-  app?: (context: PluginAppContext<OptionsOf<O>, S, P>) => void;
+  app?: (context: PluginAppContext<OptionsOf<O>, S>) => void;
   /**
    * A dashboard extension module (`defineDashboard`), relative to the file
-   * that calls `definePlugin`. `brick dev` merges it with the app's own.
+   * that calls `definePlugin`. The dashboard merges it with the app's own.
    */
   dashboard?: string;
 }
@@ -199,13 +163,12 @@ export interface PluginInstallOptions {
 /** What the plugin's capabilities are, read from its manifest. */
 export interface PluginInfo {
   readonly name: string;
-  readonly description?: string;
-  readonly brick?: string;
+  readonly description?: string | undefined;
+  readonly brick?: string | undefined;
   readonly requires: readonly string[];
-  readonly options?: TSchema;
+  readonly options?: AnySchema | undefined;
+  /** The names of the secrets it declares. */
   readonly secrets: readonly string[];
-  /** The names of the deps it declares, passed when installing. */
-  readonly deps: readonly string[];
   readonly capabilities: readonly (
     | "tables"
     | "events"
@@ -227,19 +190,12 @@ export type PluginInstance<
 
 /** `definePlugin`'s result: call it with options to get an instance. */
 export type PluginFactory<
-  O extends TSchema | undefined,
+  O extends AnySchema | undefined,
   RA extends object,
   SA,
-  P extends Record<string, unknown> = {},
 > = ((
-  // shortcut: every option is optional in the type (TypeBox types carry no
-  // defaults); a required one without a default fails when installed.
-  ...args: {} extends P
-    ? [options?: Partial<OptionsOf<O>>, install?: PluginInstallOptions]
-    : [
-        options: Partial<OptionsOf<O>> | undefined,
-        install: PluginInstallOptions & { deps: P },
-      ]
+  options?: OptionsInput<O>,
+  install?: PluginInstallOptions,
 ) => PluginInstance<RA, SA>) & { readonly info: PluginInfo };
 
 const toWords = (name: string) =>
@@ -257,8 +213,8 @@ const snake = (value: string) =>
  * `brick({ plugins })`; scope comes from where it is installed.
  *
  * @param manifest - `name`, `brick` (semver range), `requires`, `options`
- * (TypeBox), `secrets`, `tables`, `events`, the `resource`, `service` and `app`
- * parts, and a `dashboard` extension.
+ * (Schema), `secrets`, `tables`, `events`, the `resource`, `service`
+ * and `app` parts, and a `dashboard` extension.
  * @returns A factory: `comments({ maxLength: 500 })` validates the options and
  * the Brick version and returns an instance to install.
  * @throws From the factory, when the running Brick is outside `brick` or an
@@ -267,9 +223,10 @@ const snake = (value: string) =>
  * @example
  * export const audit = definePlugin({
  *   name: "@acme/brick-audit",
- *   brick: "^0.12.0",
- *   requires: ["@brickkit/crud"],
- *   options: t.Object({ table: t.String({ default: "audit" }) }),
+ *   requires: ["@brickkit/core/crud"],
+ *   options: Schema.Struct({
+ *     table: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("audit"))),
+ *   }),
  *   tables: ({ table, text, timestamp }) => ({
  *     log: table("log", { id: text("id").primaryKey(), at: timestamp("at").notNull() }),
  *   }),
@@ -283,27 +240,37 @@ const snake = (value: string) =>
  * page.use(audit());
  */
 export function definePlugin<
-  O extends TSchema | undefined = undefined,
+  O extends AnySchema | undefined = undefined,
   S extends Secrets = {},
   T extends Record<string, Table> = {},
-  const E extends EventCatalog = {},
+  const E extends Events = {},
   RA extends object = {},
   SA = unknown,
-  P extends Record<string, unknown> = {},
->(
-  manifest: PluginManifest<O, S, T, E, RA, SA, P>,
-): PluginFactory<O, RA, SA, P> {
+>(manifest: PluginManifest<O, S, T, E, RA, SA>): PluginFactory<O, RA, SA> {
   const { name } = manifest;
-  validateName(name);
+  if (!name || name.trim() !== name)
+    throw new Error(
+      "Plugin and route names must be nonempty and have no surrounding whitespace",
+    );
   if (!manifest.resource && !manifest.service && !manifest.app)
     throw new Error(
       `Plugin "${name}" needs a resource, service or app part to install`,
     );
-  for (const key of Object.keys(manifest.events ?? {}))
+  for (const [key, schema] of Object.entries(manifest.events ?? {})) {
     if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(key))
       throw new Error(
         `Event "${key}" of plugin "${name}" must be a plain name such as added`,
       );
+    if (!Schema.isSchema(schema))
+      throw new Error(
+        `Event "${key}" of plugin "${name}" needs a payload schema, such as Schema.Struct({ ... })`,
+      );
+    const at = sensitivePointer(schema);
+    if (at)
+      throw new Error(
+        `Event "${key}" of plugin "${name}" marks '${at}' Sensitive, which event payloads do not support yet; carry an id and load the secret in the listener`,
+      );
+  }
   const site = definitionSite()?.replace(/:\d+$/, "");
   const dashboard =
     manifest.dashboard === undefined
@@ -313,6 +280,10 @@ export function definePlugin<
         : isAbsolute(manifest.dashboard) || !site
           ? resolve(manifest.dashboard)
           : resolve(dirname(site), manifest.dashboard);
+  const words = toWords(name);
+  const tableSpace = snake(words.join("_"));
+  if (!tableSpace)
+    throw new Error(`Plugin "${name}" needs letters or digits in its name`);
   const info: PluginInfo = Object.freeze({
     name,
     description: manifest.description,
@@ -322,27 +293,21 @@ export function definePlugin<
     secrets: Object.freeze(
       Object.values(manifest.secrets ?? {}).map((secret) => secret.name),
     ),
-    deps: Object.freeze(Object.keys(manifest.deps ?? {})),
     capabilities: Object.freeze(
       (
         ["tables", "events", "resource", "service", "app", "dashboard"] as const
       ).filter((key) => manifest[key] !== undefined),
     ),
   });
-  const words = toWords(name);
-  // `comments` for events (`comments.added`), `comments` for tables.
-  const eventSpace = words
+  const camelName = words
     .map((word, index) =>
       index ? word[0]!.toUpperCase() + word.slice(1) : word,
     )
     .join("");
-  const tableSpace = snake(words.join("_"));
-  if (!eventSpace)
-    throw new Error(`Plugin "${name}" needs letters or digits in its name`);
 
   const factory = (
-    input: Partial<OptionsOf<O>> = {},
-    install: PluginInstallOptions & { deps?: Record<string, unknown> } = {},
+    input: Record<string, unknown> = {},
+    install: PluginInstallOptions = {},
   ): PluginInstance<RA, SA> => {
     const version = brickVersion();
     if (manifest.brick && version && !satisfiesRange(version, manifest.brick))
@@ -350,19 +315,17 @@ export function definePlugin<
         `${name} supports Brick ${manifest.brick}; this app runs ${version}`,
       );
     const options = checkOptions(name, manifest.options, input);
-    const deps = checkDeps(name, eventSpace, manifest.deps, install.deps);
     const secrets = (manifest.secrets ?? {}) as S;
     const internals: Internals = {
       manifest,
       options,
-      deps,
       install,
-      dashboard,
+      ...(dashboard !== undefined && { dashboard }),
       installs: [],
     };
     const setup = (context: {
-      service: Service<any, any>;
-      resource?: Resource<any, any, any>;
+      service: AnyService;
+      resource?: AnyResource;
       routes: PluginRouteRegistrar<any>;
       [PLUGIN_COMMIT]?: (commit: () => void) => void;
     }) => {
@@ -388,11 +351,10 @@ export function definePlugin<
             `${name} requires ${required}, installed on ${where} before it`,
           );
 
-      // Tables: built for the host's engine, registered with the service now
-      // (rolled back with it), added to its database once installed.
+      // Tables: built for the host's engine now, added to its database once installed.
       let tables = {} as T;
       if (manifest.tables) {
-        const database = service.getDatabaseHandle?.();
+        const { database } = service;
         if (!database)
           throw new Error(
             `${name} owns tables, so service "${service.name}" needs a database`,
@@ -407,9 +369,10 @@ export function definePlugin<
           ),
         );
         const taken = new Set(
-          [...service.tables.values(), ...Object.values(database.tables)].map(
-            (table) => getTableName(table),
-          ),
+          [
+            ...service.listResources().map((item) => item.table),
+            ...Object.values(database.tables),
+          ].map((table) => getTableName(table as Table)),
         );
         for (const table of Object.values(tables)) {
           const tableName = getTableName(table);
@@ -419,7 +382,6 @@ export function definePlugin<
             );
           taken.add(tableName);
           setPluginOwner(table, name);
-          portOf(service).registerTable(table);
         }
       }
 
@@ -428,15 +390,15 @@ export function definePlugin<
       const catalog = service.events as Record<string, EventRef>;
       const events: Record<string, EventRef> = {};
       for (const [key, schema] of Object.entries(manifest.events ?? {})) {
-        const existing = catalog[`${eventSpace}.${key}`];
+        const existing = catalog[`${camelName}.${key}`];
         if (existing && existing.plugin !== name)
           throw new Error(
-            `${name} event "${eventSpace}.${key}" is already in the catalog of service "${service.name}"`,
+            `${name} event "${camelName}.${key}" is already in the catalog of service "${service.name}"`,
           );
         events[key] =
           existing ??
           Object.freeze({
-            name: `${service.name}.${eventSpace}.${key}`,
+            name: `${service.name}.${camelName}.${key}`,
             service: service.name,
             schema,
             plugin: name,
@@ -450,58 +412,38 @@ export function definePlugin<
           (fn: (args: any) => unknown) => {
             if (typeof fn !== "function")
               throw new Error(`${name}: hooks.${hook} needs a function`);
-            (added[hook] ??= []).push((args) =>
-              fn({ ...args, ctx: { ...args.ctx, deps } }),
-            );
+            // A generator hook runs as `Effect.fn("<plugin>.<hook>")`.
+            const run = handler(`${name}.${hook}`, fn);
+            (added[hook] ??= []).push(run);
           },
         ]),
       ) as unknown as PluginHooks<any>;
 
       const routes: PluginRouteRegistrar<any> = {
         action: (config: any) => context.routes.action(config),
-        endpoint: (config) =>
-          context.routes.endpoint({
-            ...config,
-            handler: (args) =>
-              config.handler({ ...args, ctx: { ...args.ctx, deps } }),
-          }),
+        endpoint: (config) => context.routes.endpoint(config),
         claim: (segment) => context.routes.claim(segment),
       };
-      const before = new Set<unknown>([
-        ...service.listActions(),
-        ...service.listTools(),
-        ...service.listSockets(),
-        ...service.listRawSockets(),
-      ]);
-      const started = bindings;
       const api = part({
         options: options as never,
         secrets,
         tables,
         events: events as EventRefs<E>,
-        deps: deps as P,
         service: service as never,
         resource: resource as never,
         routes,
         hooks,
       });
-      // Every action and socket the setup added (its own, its resources', crud's) runs with the plugin's deps.
-      for (const action of [...service.listActions(), ...service.listTools()])
-        if (!before.has(action)) bindPluginDeps(name, action, deps, started);
-      for (const socket of service.listSockets())
-        if (!before.has(socket)) socket.deps ??= deps;
-      for (const socket of service.listRawSockets())
-        if (!before.has(socket)) socket.deps ??= deps;
-
       context[PLUGIN_COMMIT]?.(() => {
-        const database = service.getDatabaseHandle?.();
         for (const table of Object.values(tables))
-          database?.addTable?.(getTableName(table), table);
+          (service.database!.tables as Record<string, unknown>)[
+            getTableName(table)
+          ] = table;
         if (Object.keys(events).length)
-          portOf(service).addEvents(
+          internalsOf(service).addEvents(
             Object.fromEntries(
               Object.entries(events).map(([key, ref]) => [
-                `${eventSpace}.${key}`,
+                `${camelName}.${key}`,
                 ref,
               ]),
             ),
@@ -510,7 +452,7 @@ export function definePlugin<
         internals.installs.push({
           scope: resource ? "resource" : "service",
           service: service.name,
-          resource: resource?.name,
+          ...(resource && { resource: resource.name }),
         });
         internals.order ??= ++installCount;
       });
@@ -525,66 +467,12 @@ export function definePlugin<
       [INTERNALS]: internals,
     }) as unknown as PluginInstance<RA, SA>;
   };
-  return Object.assign(factory, { info });
-}
-
-/** Counts bindings, so a setup can tell a nested install's from an earlier one's. */
-let bindings = 0;
-/**
- * Run an action with the plugin's deps as `ctx.deps`: context resolution
- * reads them from its metadata. A nested definePlugin binds its own actions
- * first, so they keep its deps.
- *
- * @throws When the action is already bound to another install's deps: one
- * action object shared by two installs could only run with one of them.
- */
-function bindPluginDeps(
-  plugin: string,
-  action: Action<any, any, any, any>,
-  deps: Readonly<Record<string, unknown>>,
-  started: number,
-) {
-  const meta = actionMeta(action);
-  if (meta.deps) {
-    if (meta.deps.values === deps || meta.deps.at > started) return;
-    throw new Error(
-      `${plugin}: action "${action.name}" is already bound to the deps of another install; create the action inside the setup so each install gets its own`,
-    );
-  }
-  meta.deps = { values: deps, at: ++bindings };
-}
-
-function checkDeps(
-  plugin: string,
-  /** The plugin's factory as the user imports it (its camelCase name), for the hint. */
-  camelName: string,
-  declaredDeps: Record<string, unknown> | undefined,
-  given: unknown = {},
-): Readonly<Record<string, unknown>> {
-  if (given === null || typeof given !== "object" || Array.isArray(given))
-    throw new Error(`${plugin}: deps must be an object`);
-  const declared = Object.keys(declaredDeps ?? {});
-  const provided = given as Record<string, unknown>;
-  const extra = Object.keys(provided).filter((key) => !declared.includes(key));
-  if (extra.length)
-    throw new Error(
-      `${plugin} does not declare ${extra.map((key) => `deps.${key}`).join(", ")}; ${
-        declared.length ? `it takes ${declared.join(", ")}` : "it takes no deps"
-      }`,
-    );
-  const missing = declared.filter((key) => provided[key] === undefined);
-  if (missing.length)
-    throw new Error(
-      `${plugin} needs ${missing.map((key) => `deps.${key}`).join(", ")}; pass it when installing: ${camelName}(options, { deps: { ${missing.join(", ")} } })`,
-    );
-  return freezeAsBuiltDeps(
-    Object.fromEntries(declared.map((key) => [key, provided[key]])),
-  );
+  return Object.assign(factory, { info }) as never;
 }
 
 function checkOptions(
   plugin: string,
-  schema: TSchema | undefined,
+  schema: AnySchema | undefined,
   input: unknown,
 ): Record<string, unknown> {
   if (input === null || typeof input !== "object" || Array.isArray(input))
@@ -594,17 +482,27 @@ function checkOptions(
       throw new Error(`${plugin} takes no options`);
     return {};
   }
-  const value = Value.Default(schema, structuredClone(input));
-  const result = validateWithSchema(schema, value);
-  if (!result.success) {
-    const [first] = result.errors;
-    const option = first!.path.replace(/^\//, "").replaceAll("/", ".");
+  try {
+    return Schema.decodeUnknownSync(schema)(input) as Record<string, unknown>;
+  } catch (error) {
+    if (!Schema.isSchemaError(error)) throw error;
+    const [first] = SchemaIssue.makeFormatterStandardSchemaV1()(
+      error.issue,
+    ).issues;
+    const option = (first?.path ?? [])
+      .map((item) =>
+        String(
+          typeof item === "object" && item !== null && "key" in item
+            ? item.key
+            : item,
+        ),
+      )
+      .join(".");
     throw new Error(
-      `${plugin}: option ${option ? `"${option}"` : ""} ${first!.message}`.replace(
+      `${plugin}: option ${option ? `"${option}"` : ""} ${first?.message ?? "is invalid"}`.replace(
         /\s+/g,
         " ",
       ),
     );
   }
-  return value as Record<string, unknown>;
 }

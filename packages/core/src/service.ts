@@ -1,66 +1,40 @@
-import type { TSchema } from "@sinclair/typebox";
-import { installPlugin, isInstallingPlugin } from "./plugin";
-import type { ServicePlugin } from "./plugin-types";
-import type { BunSQLiteDatabase } from "./db/sqlite";
-import type {
-  Service,
-  ServiceOptions,
-  Action,
-  Tool,
-  ActionErrorDefinition,
-  ServiceSchema,
-  BaseContext,
-  Resource,
-  PreparationContribution,
-} from "./types";
-import { DuplicateNameError } from "./types";
-import { defineTool, isTool } from "./tool";
-import { defineAction } from "./action";
-import { sensitivity } from "./sensitive";
-import { claimName, definitionSite } from "./definition-site";
-import { getGlobalRegistry } from "./registry";
-import { getTableName, isDatabaseHandle, type DatabaseHandle } from "./db";
-import { checkRecordAccess, defineResource } from "./resource";
-import { actionMeta } from "./action-meta";
-import { actionOwners } from "./routes";
-import type { ServicePort } from "./service-port";
-import { isOutboxTable, type OutboxTable } from "./events/outbox";
-import { isScheduleTable, type ScheduleTable } from "./schedules/table";
-import type { ServiceEvents } from "./events/types";
+import type { ErrorClasses } from "./errors";
+import { Effect } from "effect";
+import { type Yielded } from "./handler";
 import {
-  checkEvent,
-  eventRefs,
-  type EventCatalog,
-  type EventRef,
-} from "./events/catalog";
-import { getActionAccess } from "./access";
-import { pluginOwner } from "./plugin-tables";
+  createAction,
+  type Action,
+  type ActionConfig,
+  type AnyAction,
+  type AnySchema,
+} from "./action";
+import type {
+  AnyMiddleware,
+  Needed,
+  NoneOf,
+  Provided,
+  Supplied,
+} from "./middleware";
 import {
   baseContext,
-  markResolved,
-  pickContextEnvelope,
-  resolvedDeps,
+  provisionCall,
+  type BaseContext,
+  type CallContext,
 } from "./context";
-import { freezeAsBuiltDeps, depsOverride } from "./deps";
-import { hasFilesView, scopeFiles, type CallDeps } from "./file-storage";
-import { checkRateLimits, rateLimitsOf } from "./rate-limit";
-import {
-  auditStage,
-  inlineAudit,
-  isAuditTable,
-  recordInline,
-  type AuditTable,
-} from "./audit";
-import { addHostHooks } from "./plugin-hooks";
-import { hasIdentity } from "./identity";
-import { settle } from "./effect";
-import {
-  checkWebhook,
-  defineWebhookMeta,
-  isWebhook,
-  webhookOf,
-} from "./webhook";
-import type { NamedService } from "./rpc";
+import { rejectRemoved } from "./guard";
+import { resolveAll } from "./middleware";
+import type { DatabaseHandle, DatabaseService } from "./db";
+import { carryClientRequest } from "./rate-limit";
+import { getGlobalRegistry } from "./registry";
+import { bindAction, isStandalone } from "./standalone";
+import { DuplicateNameError } from "./errors";
+import { claimName, definitionSite } from "./definition-site";
+import { auditTableOf, bindAuditTarget, type AuditOptions } from "./audit";
+import { defineEvents, type EventRef, type EventRefs } from "./events/catalog";
+import type { RateLimits } from "./rate-limit";
+import type { Reveal } from "./sensitive";
+import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
+import type { KeyValueStorage } from "./storage";
 import { defineServiceSocket } from "./socket";
 import {
   defineRawSocket,
@@ -70,646 +44,611 @@ import {
   type RegisteredRawSocket,
 } from "./raw-socket";
 import type {
-  BrickSocketConfig,
   BrickSocketHandle,
+  RegisteredSocket,
+  SocketConfig,
   SocketPayloads,
   SocketSchemas,
-  RegisteredSocket,
 } from "./socket-types";
+import { installPlugin } from "./plugin";
+import type { ServicePlugin } from "./plugin-types";
+import {
+  defineResource,
+  type AnyResource,
+  type Resource,
+  type ResourceConfig,
+  type ResourceIdentity,
+  type ResourceTypeOptions,
+} from "./resource";
+import { setInternals } from "./service-internals";
+import {
+  defineTool,
+  isTool,
+  type AnyTool,
+  type Tool,
+  type ToolOptions,
+} from "./tool";
 
-// The public overloads of `action`, `tool` and `resource`; the class implements them once, untyped.
-// Safe: the interface only adds signatures of methods the class defines.
-// oxlint-disable-next-line typescript/no-unsafe-declaration-merging
-export interface ServiceImpl<
-  TDb = BunSQLiteDatabase<Record<string, unknown>>,
-  TServiceContext extends Record<string, any> = Record<string, any>,
-> extends Pick<
-  Service<TDb, TServiceContext>,
-  "action" | "tool" | "resource" | "webhook"
-> {}
-export class ServiceImpl<
-  TDb = BunSQLiteDatabase<Record<string, unknown>>,
-  TServiceContext extends Record<string, any> = Record<string, any>,
-> implements ServicePort<TDb, TServiceContext> {
-  readonly name: string;
-  readonly options: ServiceOptions<TServiceContext, TDb>;
-  private readonly actions = new Map<string, Action<any, any, any, any>>();
-  private readonly tools = new Map<string, Tool<any, any, any, any>>();
-  readonly tables = new Map<string, any>();
-  private readonly sockets = new Map<string, RegisteredSocket>();
-  private readonly rawSockets = new Map<string, RegisteredRawSocket>();
-  private readonly resources = new Map<
-    string,
-    Resource<any, BaseContext<TDb> & TServiceContext>
-  >();
-  private readonly preparations = new Map<string, PreparationContribution>();
-  /** Where each `kind:name` was defined, to reject duplicates from another file. */
-  private readonly sites = new Map<string, string | undefined>();
-  private database?: DatabaseHandle<TDb>;
-  private auditTable?: AuditTable;
-  private auditHooked = false;
-  private _isBuilt = false;
-  private _events: Readonly<Record<string, EventRef>>;
-  /** What a write needs to record events. Set by `brick({ events })`. */
-  recorder?: ServiceEvents;
-  readonly deps: Readonly<Record<string, unknown>>;
+type DbPart<TDb> = [TDb] extends [undefined] ? {} : { db: TDb };
+type DbRequirement<TDb> = [TDb] extends [undefined]
+  ? never
+  : DatabaseService<TDb>;
 
-  constructor(
-    name: string,
-    options: ServiceOptions<TServiceContext, TDb> = {},
-  ) {
-    this.name = name;
-    this.options = options;
-    this.deps = ownDeps(name, options.deps);
-    this._events = eventRefs(name, options.events);
-    for (const key of Object.keys(this._events)) this.claim("event", key);
-    if (options.database !== undefined && !isDatabaseHandle(options.database)) {
-      throw new Error("Service database must be created with defineDatabase()");
-    }
-    this.database = options.database;
-    this.watchAudit();
-  }
+/** The `ctx` of an action: the request fields, and `db` when the service has a database. */
+export type ServiceContext<TDb> = BaseContext & DbPart<TDb>;
 
-  private watchAudit(): void {
-    this.auditTable = Object.values(this.database?.tables ?? {}).find(
-      isAuditTable,
-    );
-    if (!this.auditTable || this.auditHooked) return;
-    this.auditHooked = true;
-    const record = (
-      operation: "create" | "update" | "delete",
-      { ctx, tx, resource, row, id }: any,
-    ) => {
-      const audit = inlineAudit();
-      return (
-        audit &&
-        recordInline(audit, tx, ctx, {
-          action: `${resource.name}.${operation}`,
-          resource: resource.name,
-          recordId: row ? row[resource.idField] : id,
-        })
-      );
-    };
-    addHostHooks(this, {
-      afterCreate: [(args) => record("create", args)],
-      afterUpdate: [(args) => record("update", args)],
-      afterDelete: [(args) => record("delete", args)],
-    });
-  }
-
-  /** The declared events: `service.events.<name>`. */
-  get events(): Readonly<Record<string, EventRef>> {
-    return this._events;
-  }
-
-  use<A>(plugin: ServicePlugin<this, A>): A {
-    return installPlugin(this, undefined, plugin) as A;
-  }
-
-  get db(): TDb | undefined {
-    return this.getDb();
-  }
-
-  get isBuilt(): boolean {
-    return this._isBuilt;
-  }
-
-  /** Every definition change passes here, so cached architecture and OpenAPI are rebuilt. */
-  touch(): void {
-    getGlobalRegistry().touch();
-  }
-
-  snapshot(): () => void {
-    const maps = [
-      this.actions,
-      this.tools,
-      this.tables,
-      this.sockets,
-      this.rawSockets,
-      this.resources,
-      this.preparations,
-      this.sites,
-    ] as Map<unknown, unknown>[];
-    const saved = maps.map((map) => new Map(map));
-    const events = this._events;
-    const properties = new Map(
-      [...this.resources.values()].map((item) => [
-        item,
-        Object.getOwnPropertyDescriptors(item),
-      ]),
-    );
-    return () => {
-      maps.forEach((map, index) => {
-        map.clear();
-        for (const [key, value] of saved[index]!) map.set(key, value);
-      });
-      this._events = events;
-      for (const [item, own] of properties) {
-        for (const key of Reflect.ownKeys(item))
-          if (!Object.hasOwn(own, key)) Reflect.deleteProperty(item, key);
-        Object.defineProperties(item, own);
-      }
-      this.touch();
-    };
-  }
-
-  addEvents(refs: Readonly<Record<string, EventRef>>): void {
-    this._events = Object.freeze({ ...this._events, ...refs });
-    this.touch();
-  }
-
+export interface ServiceOptions<
+  TDb,
+  TMiddleware extends readonly AnyMiddleware[] = readonly [],
+  TEvents = {},
+> {
+  /** From `defineDatabase`. `ctx.db` is its database. */
+  readonly database?: DatabaseHandle<TDb, any>;
+  /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `defineStorage`. */
+  readonly storage?: KeyValueStorage;
   /**
-   * Closes declarations after plugins have registered their actions and preparations.
+   * What runs once per call, in order, after the input is checked: each
+   * resolves a value from the request, such as the caller, and provides it as a
+   * service to the guard and the handler. An action skips them with
+   * `public: true`. See `middleware`.
    */
-  build(): this {
-    if (isInstallingPlugin(this))
-      throw new Error("Cannot build a service during plugin setup");
-    if (this._isBuilt) return this;
-    for (const action of this.actions.values()) {
-      const info = actionMeta(action).resourceAction;
-      const resource = info?.record && this.resources.get(info.resource);
-      if (resource) checkRecordAccess(resource, info);
-    }
-    for (const action of [...this.actions.values(), ...this.tools.values()]) {
-      const deps = actionMeta(action).deps?.values ?? this.deps;
-      if (webhookOf(action)) checkWebhook(this, action, deps);
-      else checkRateLimits(this, action, deps);
-    }
-    if (this.auditTable && !hasIdentity(this))
-      throw new Error(
-        `Service "${this.name}": its database holds an audit table, but the service declares no identity, so the log would not say who. Add identity: (ctx) => ctx.user && { id: ctx.user.id } to defineService("${this.name}", { ... }).`,
-      );
-    this._isBuilt = true;
-    return this;
-  }
+  readonly middleware?: TMiddleware;
+  /**
+   * The service's event catalog: a payload schema per event name. Each becomes
+   * `service.events.<name>`, recorded as `<service>.<name>`. With a catalog, the
+   * service records only these events (and the CRUD events of its resources).
+   */
+  readonly events?: TEvents;
+}
 
-  private claim(kind: string, name: string): void {
-    claimName(
-      this.sites,
-      `${kind} "${name}" in service "${this.name}"`,
-      `${kind}:${name}`,
-      definitionSite(),
-    );
-  }
+type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
 
-  contributePreparation(contribution: PreparationContribution): void {
-    if (this._isBuilt)
-      throw new Error("Preparations must be registered before service build");
-    if (this.preparations.has(contribution.name))
-      throw new Error(`Duplicate preparation '${contribution.name}'`);
-    this.preparations.set(contribution.name, contribution);
-    this.touch();
-  }
+/** The options of an action that sit beside what `ActionConfig` declares. */
+export interface ActionFeatures<TInput, TOutput, TCtx> {
+  /** At most `max` calls per `windowMs`, per key, counted in the service's or the app's key-value storage. A call over it fails with `RATE_LIMITED` (429). */
+  readonly rateLimit?: RateLimits<InputType<TInput>, TCtx>;
+  /** Whether a call may see the output's `Sensitive` fields: `true`, or a check per field. */
+  readonly reveal?: Reveal<InputType<TInput>, TCtx>;
+  /** What the audit row says of the call, or `false` for no row. */
+  readonly audit?:
+    | false
+    | AuditOptions<
+        InputType<TInput>,
+        TOutput extends AnySchema ? TOutput["Type"] : any
+      >;
+}
 
-  listPreparations(): PreparationContribution[] {
-    return [...this.preparations.values()];
-  }
-  prepareContributions(): void {
-    for (const contribution of this.preparations.values())
-      contribution.prepare();
-  }
-
-  registerTable(table: any): this {
-    this.tables.set(getTableName(table), table);
-    this.touch();
-    return this;
-  }
-
-  resource(config: any): any {
-    if (this._isBuilt)
-      throw new Error("Resources must be registered before service build");
-    this.claim("resource", config.name);
-    const resourceInstance = defineResource(this, config);
-    this.resources.set(resourceInstance.name, resourceInstance as any);
-    this.touch();
-    return resourceInstance;
-  }
-
-  getResource(
-    name: string,
-  ): Resource<any, BaseContext<TDb> & TServiceContext> | undefined {
-    return this.resources.get(name);
-  }
-
-  listResources(): Resource<any, BaseContext<TDb> & TServiceContext>[] {
-    return Array.from(this.resources.values());
-  }
-
-  action(actionOrConfig: any): any {
-    const isActionFunction =
-      typeof actionOrConfig === "function" && "config" in actionOrConfig;
-    if (!isActionFunction) sensitivity(actionOrConfig, this.name);
-    const actionInstance: Action<any, any, any, any> = isActionFunction
-      ? actionOrConfig
-      : defineAction(actionOrConfig);
-
-    const previous = this.actions.get(actionInstance.name);
-    if (previous !== actionInstance) this.claim("action", actionInstance.name);
-    if (previous && isWebhook(previous) !== isWebhook(actionInstance))
-      throw new DuplicateNameError(
-        `Service '${this.name}': "${actionInstance.name}" is defined both as a webhook and as an action. Give one of them another name: an action of the same name would answer in place of the webhook, without its check.`,
-      );
-    if (isTool(actionInstance)) actionInstance.config.http = true;
-    actionInstance.serviceName = this.name;
-    actionMeta(actionInstance).service = this;
-    this.actions.set(actionInstance.name, actionInstance);
-    this.touch();
-    return isActionFunction ? this : actionInstance;
-  }
-
-  webhook(config: any): any {
-    const webhook = defineWebhookMeta(this.name, config);
-    const {
-      verify: _verify,
-      eventId: _eventId,
-      replay: _replay,
-      maxBodyBytes: _maxBodyBytes,
-      ...action
-    } = config;
-    const instance = defineAction({
-      ...action,
-      method: config.method ?? "POST",
-    });
-    actionMeta(instance).webhook = webhook;
-    this.action(instance);
-    return instance;
-  }
-
-  tool(toolOrConfig: any): any {
-    const existing = isTool(toolOrConfig);
-    if (!existing) sensitivity(toolOrConfig, this.name);
-    const tool = existing ? toolOrConfig : defineTool(toolOrConfig);
-    this.claim("tool", tool.name);
-    tool.serviceName = this.name;
-    actionMeta(tool).service = this;
-    this.tools.set(tool.name, tool);
-    if (tool.config.http) this.action(tool);
-    this.touch();
-    return existing ? this : tool;
-  }
-
-  getTool(name: string): Tool<any, any, any, any> | undefined {
-    return this.tools.get(name);
-  }
-
+/** A named group of actions that share a database and their middleware. */
+export interface Service<
+  TName extends string,
+  TCtx,
+  TRequirement,
+  TEvents extends Record<string, AnySchema> = any,
+  TMiddleware extends readonly AnyMiddleware[] = any,
+> {
+  readonly name: TName;
+  /** The declared events: `service.events.<name>`, for `defineListener({ on })` and `emitEvent`. */
+  readonly events: EventRefs<TEvents>;
+  /** Whether it declared an event catalog, so it records only events from it. */
+  readonly hasCatalog: boolean;
+  readonly database: DatabaseHandle<any, any> | undefined;
+  /** Its own key-value storage, if it has one; else the app's serves it. */
+  readonly storage: KeyValueStorage | undefined;
+  /** What runs before each of its calls, in order. */
+  readonly middleware: TMiddleware;
+  /** Whether it has a middleware, which resolves values from the request. */
+  readonly hasContext: boolean;
+  /** Whether a middleware declares an `identity`. */
+  readonly hasIdentity: boolean;
+  /** Register an action made elsewhere, such as a tool, to serve it over HTTP too. */
+  action(action: AnyAction): this;
+  /**
+   * Declare an action on the service. Its `input` and `output` come from the
+   * schemas, its error classes from `errors`, and `ctx` from the service. It
+   * runs behind the service's middleware, so it needs what they provide
+   * (`yield* Actor`) and so does `run`.
+   */
+  action<
+    TInput extends AnySchema | undefined = undefined,
+    TOutput extends AnySchema | undefined = undefined,
+    const TErrors extends ErrorClasses = readonly [],
+    A = never,
+    E = never,
+    R = never,
+    G extends Yielded = never,
+    EG = never,
+    RG = never,
+    GG extends Yielded = never,
+  >(
+    config: ActionConfig<
+      TInput,
+      TOutput,
+      TErrors,
+      TCtx,
+      A,
+      E,
+      R,
+      G,
+      EG,
+      RG,
+      GG
+    > &
+      ActionFeatures<TInput, TOutput, TCtx> & { readonly public?: false },
+  ): Action<
+    TInput,
+    TOutput,
+    TErrors,
+    A,
+    | R
+    | RG
+    | Effect.Services<G | GG>
+    | TRequirement
+    | Supplied<TMiddleware>
+    | Needed<TMiddleware>
+  >;
+  /** A public action: it skips the middleware, so its handler and guard cannot need what the middleware provides. */
+  action<
+    TInput extends AnySchema | undefined = undefined,
+    TOutput extends AnySchema | undefined = undefined,
+    const TErrors extends ErrorClasses = readonly [],
+    A = never,
+    E = never,
+    R = never,
+    G extends Yielded = never,
+    EG = never,
+    RG = never,
+    GG extends Yielded = never,
+  >(
+    config: ActionConfig<
+      TInput,
+      TOutput,
+      TErrors,
+      TCtx,
+      A,
+      E,
+      R,
+      G,
+      EG,
+      RG,
+      GG
+    > &
+      ActionFeatures<TInput, TOutput, TCtx> & {
+        readonly public: true;
+      } & NoneOf<R | RG | Effect.Services<G | GG>, Provided<TMiddleware>>,
+  ): Action<
+    TInput,
+    TOutput,
+    TErrors,
+    A,
+    R | RG | Effect.Services<G | GG> | TRequirement
+  >;
+  /**
+   * Declare a webhook: a route a provider calls. It skips the service's
+   * middleware, as a public action does: `verify` is its check, and `execute`
+   * provides the system actor to any action it runs. `verify` checks the raw body
+   * first and nothing else runs until it accepts; then the payload is checked
+   * against `input`, a delivery already handled is answered `{ duplicate: true }`,
+   * and `execute` runs. Unless `replay` is `false`, the service's or the app's key-value
+   * storage remembers the event ids.
+   *
+   * @example
+   * export const push = hooks.webhook({
+   *   name: "push",
+   *   verify: hmacSignature({ secret, header: "x-hub-signature-256", prefix: "sha256=" }),
+   *   eventId: ({ headers }) => Effect.succeed(headers.get("x-delivery") ?? undefined),
+   *   input: Schema.Struct({ action: Schema.String }),
+   *   execute: ({ input }) => Effect.log(input.action),
+   * });
+   */
+  webhook<
+    TInput extends AnySchema,
+    const TErrors extends ErrorClasses = readonly [],
+    A = never,
+    E = never,
+    R = never,
+    G extends Yielded = never,
+  >(
+    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G> &
+      NoneOf<R | Effect.Services<G>, Provided<TMiddleware>>,
+  ): Action<
+    TInput,
+    undefined,
+    TErrors,
+    A,
+    R | Effect.Services<G> | TRequirement
+  >;
+  getAction(name: string): AnyAction | undefined;
+  listActions(): AnyAction[];
+  /**
+   * Declare a WebSocket on the service, served at `/api/<service>/<socket>`
+   * by `app.listen`. Its events are typed by Schemas, its handlers return Effects.
+   * The result sends to rooms: `yield* live.emit("doc:1", "message", payload)`.
+   */
   socket<
     const I extends SocketSchemas,
     const O extends SocketSchemas,
-    const E extends Record<string, ActionErrorDefinition> = {},
+    const TErrors extends ErrorClasses = readonly [],
   >(
-    config: BrickSocketConfig<I, O, BaseContext<TDb> & TServiceContext, E>,
-  ): BrickSocketHandle<SocketPayloads<O>> {
-    if (this._isBuilt)
-      throw new Error("Sockets must be declared before service build");
-    this.claim("socket", config.name);
-    const socket: RegisteredSocket = defineServiceSocket(
-      this.name,
-      config,
-      (request) => resolveServiceContext(this, { request }, socket.deps),
-    );
-    this.sockets.set(config.name, socket);
-    this.touch();
-    return socket.handle;
-  }
-
-  listSockets(): RegisteredSocket[] {
-    return [...this.sockets.values()];
-  }
-
+    config: SocketConfig<I, O, TCtx, TErrors>,
+  ): BrickSocketHandle<SocketPayloads<O>>;
+  listSockets(): RegisteredSocket[];
+  /**
+   * Declare a route for a third party's WebSocket client, such as a telephony
+   * media stream: a plain upgrade without `brick.v1`, with frames exactly as
+   * sent. Served at `/api/<service>/<name>` by `app.listen`, and shown only by
+   * `app.rawSockets()`. `ctx` is resolved once at the upgrade. Callbacks return
+   * Effects, `schema` is an Effect Schema.
+   */
   rawSocket<
-    const Schema extends TSchema | undefined = undefined,
+    const S extends AnySchema | undefined = undefined,
     Parsed = never,
     State = {},
   >(
     config: RawSocketConfig<
-      BaseContext<TDb> & TServiceContext,
+      TCtx,
       State,
-      RawSocketMessage<Schema, Parsed>,
-      Schema,
+      RawSocketMessage<S, Parsed>,
+      S,
       Parsed
     >,
-  ): RawSocketHandle {
-    if (this._isBuilt)
-      throw new Error("Sockets must be declared before service build");
-    this.claim("socket", config.name);
-    const socket: RegisteredRawSocket = defineRawSocket(config, (request) =>
-      resolveServiceContext(this, { request }, socket.deps),
-    );
-    this.rawSockets.set(config.name, socket);
-    this.touch();
-    return socket.handle;
-  }
-
-  listRawSockets(): RegisteredRawSocket[] {
-    return [...this.rawSockets.values()];
-  }
-
-  listTools(): Tool<any, any, any, any>[] {
-    return Array.from(this.tools.values());
-  }
-
-  getAction(name: string): Action<any, any, any, any> | undefined {
-    return this.actions.get(name);
-  }
-
-  listActions(): Action<any, any, any, any>[] {
-    return Array.from(new Set(this.actions.values()));
-  }
-
-  getDb(): TDb | undefined {
-    return this.database?.getDb();
-  }
-
-  /** The handle from `defineDatabase`, without connecting. */
-  getDatabaseHandle(): DatabaseHandle<TDb> | undefined {
-    return this.database;
-  }
-
-  getOutbox(): OutboxTable | undefined {
-    return Object.values(this.database?.tables ?? {}).find(isOutboxTable);
-  }
-
-  getScheduleTable(): ScheduleTable | undefined {
-    return Object.values(this.database?.tables ?? {}).find(isScheduleTable);
-  }
-
-  getAuditTable(): AuditTable | undefined {
-    return this.auditTable;
-  }
-
-  setRecorder(recorder: ServiceEvents | undefined): void {
-    this.recorder = recorder;
-  }
-
-  get hasCatalog(): boolean {
-    return this.options.events !== undefined;
-  }
-
-  /** @throws When the event is not in the catalog or its payload does not match. */
-  checkEvent(name: string, payload: unknown): void {
-    checkEvent(this, name, payload);
-  }
-
-  setDb(database: DatabaseHandle<TDb>): void {
-    if (!isDatabaseHandle(database))
-      throw new Error("Use defineDatabase() to set a service database");
-    this.database = database;
-    this.watchAudit();
-    this.touch();
-  }
-
+  ): RawSocketHandle;
+  listRawSockets(): RegisteredRawSocket[];
   /**
-   * Resolves the complete service execution context once per incoming request.
-   * Merges framework BaseContext with the service's custom context hook.
-   * Always rebuilds context for this service to prevent caller context from overriding.
+   * Declare a tool: an action that AI agents call through MCP. It is not an
+   * HTTP route unless `http` is set or the tool is registered with `action`.
    */
-  resolveContext(
-    callCtx?: Partial<BaseContext<TDb> & TServiceContext>,
-    pluginDeps?: Readonly<Record<string, unknown>>,
-  ): Promise<BaseContext<TDb> & TServiceContext> {
-    return resolveServiceContext(this, callCtx, pluginDeps);
-  }
-
-  introspect(): ServiceSchema {
-    const databaseConfig = this.database
-      ? {
-          name: this.database.name,
-          engine: this.database.engine,
-          tables: Object.keys(this.database.tables),
-          ...pluginTables(this.database.tables),
-        }
-      : undefined;
-    // The schema is data. A function among the options (such as `context`)
-    // cannot cross to the dev dashboard: structured clone
-    // refuses the whole architecture. JSON keeps the data and drops the rest.
-    const {
-      database: _database,
-      events: _events,
-      deps: _deps,
-      ...config
-    } = this.options;
-    const options: ServiceSchema["options"] = JSON.parse(
-      JSON.stringify(config),
-    );
-    return {
-      name: this.name,
-      options,
-      hasDatabase: Boolean(this.database),
-      sockets: this.listSockets().map((socket) => socket.schema),
-      databaseConfig,
-      actions: this.listActions().map((act) => {
-        const access = getActionAccess(act);
-        return {
-          name: act.name,
-          serviceName: this.name,
-          ...actionOwners(act),
-          description: act.config.description,
-          inputSchema: act.config.input,
-          outputSchema: act.config.output,
-          hasAuthorize: access.hasAuthorize,
-          hasScope: access.hasScope,
-          accessPolicy: access.policy,
-          errors: act.config.errors,
-          ...(auditStage(this as ServicePort<any, any>, act) && {
-            audited: true,
-          }),
-          ...(rateLimitsOf(act.config) && {
-            rateLimit: rateLimitsOf(act.config)!.map(({ max, windowMs }) => ({
-              max,
-              windowMs,
-            })),
-          }),
-          ...(webhookOf(act) && { webhook: true as const }),
-          emits: act.config.emits,
-          tags: act.config.tags,
-        };
-      }),
-      tools: this.listTools().map((tool) => ({ name: tool.name })),
-      ...(this.hasCatalog || Object.keys(this.events).length
-        ? {
-            events: Object.values(this.events).map((ref) => ({
-              name: ref.name,
-              schema: JSON.parse(JSON.stringify(ref.schema)),
-              ...(ref.plugin ? { plugin: ref.plugin } : {}),
-            })),
-          }
-        : {}),
-      resources: this.listResources().map((res) => ({
-        name: res.name,
-      })),
-    };
-  }
+  tool<
+    TInput extends AnySchema | undefined = undefined,
+    TOutput extends AnySchema | undefined = undefined,
+    const TErrors extends ErrorClasses = readonly [],
+    A = never,
+    E = never,
+    R = never,
+    G extends Yielded = never,
+    EG = never,
+    RG = never,
+    GG extends Yielded = never,
+  >(
+    config: ActionConfig<
+      TInput,
+      TOutput,
+      TErrors,
+      TCtx,
+      A,
+      E,
+      R,
+      G,
+      EG,
+      RG,
+      GG
+    > &
+      ToolOptions & { readonly public?: false },
+  ): Tool<
+    TInput,
+    TOutput,
+    TErrors,
+    A,
+    | R
+    | RG
+    | Effect.Services<G | GG>
+    | TRequirement
+    | Supplied<TMiddleware>
+    | Needed<TMiddleware>
+  >;
+  /** A public tool skips the middleware, so it cannot need what the middleware provides. */
+  tool<
+    TInput extends AnySchema | undefined = undefined,
+    TOutput extends AnySchema | undefined = undefined,
+    const TErrors extends ErrorClasses = readonly [],
+    A = never,
+    E = never,
+    R = never,
+    G extends Yielded = never,
+    EG = never,
+    RG = never,
+    GG extends Yielded = never,
+  >(
+    config: ActionConfig<
+      TInput,
+      TOutput,
+      TErrors,
+      TCtx,
+      A,
+      E,
+      R,
+      G,
+      EG,
+      RG,
+      GG
+    > &
+      ToolOptions & { readonly public: true } & NoneOf<
+        R | RG | Effect.Services<G | GG>,
+        Provided<TMiddleware>
+      >,
+  ): Tool<
+    TInput,
+    TOutput,
+    TErrors,
+    A,
+    R | RG | Effect.Services<G | GG> | TRequirement
+  >;
+  /** Register a tool made with `defineTool`. */
+  tool(tool: AnyTool): this;
+  getTool(name: string): AnyTool | undefined;
+  listTools(): AnyTool[];
+  /** Declare a resource: a table and its entity, which plugins extend with `use`. */
+  resource<TTable, const O extends ResourceTypeOptions>(
+    config: ResourceConfig<TTable> &
+      O &
+      Record<Exclude<keyof O, keyof ResourceConfig>, never>,
+  ): Resource<
+    TTable,
+    TCtx,
+    ResourceIdentity<TTable, O>,
+    EventRefs<TEvents>,
+    TRequirement | Supplied<TMiddleware> | Needed<TMiddleware>
+  >;
+  getResource(name: string): AnyResource | undefined;
+  listResources(): AnyResource[];
+  /** Install a plugin. It returns the API the plugin contributed. */
+  use<A>(plugin: ServicePlugin<this, A>): A;
+  /** Builds the `ctx` of a call: the request fields and `db`. A `ctx` this service built is returned as it is. */
+  resolveContext(call?: CallContext): Effect.Effect<TCtx, unknown, any>;
+  /** `resolveContext` for a request, with the service's middleware resolved from it: the callbacks that run with the `ctx` it returns (a socket's) get what the middleware provides. */
+  resolveRequest(
+    call: CallContext & { request: Request },
+  ): Effect.Effect<TCtx, unknown, any>;
 }
 
-/** `plugins`: which plugin owns each table it contributed, by table key. */
-function pluginTables(tables: Record<string, unknown>) {
-  const owners = Object.entries(tables).flatMap(([key, table]) => {
-    const plugin = pluginOwner(table);
-    return plugin ? [[key, plugin] as const] : [];
-  });
-  return owners.length ? { plugins: Object.fromEntries(owners) } : {};
-}
-
-function isPlainObject(value: unknown): value is object {
-  if (value === null || typeof value !== "object") return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function ownDeps(service: string, deps: unknown = {}) {
-  if (!isPlainObject(deps))
-    throw new Error(
-      `Service "${service}": deps must be a plain object of values by name, such as { carrier: createCarrier() }`,
-    );
-  const snapshot: Record<string, unknown> = { ...deps };
-  for (const [name, value] of Object.entries(snapshot))
-    if (value === undefined)
-      throw new Error(
-        `Service "${service}": dep "${name}" is undefined; pass a value or leave it out`,
-      );
-  return freezeAsBuiltDeps(snapshot);
-}
-
-function withOverride(
-  deps: Readonly<Record<string, unknown>>,
-  override: Record<string, unknown> | undefined,
-) {
-  return freezeAsBuiltDeps({ ...deps, ...override });
-}
-
-function frameworkDeps(
-  service: { deps: Readonly<Record<string, unknown>> },
-  override: Record<string, unknown> | undefined,
-  pluginDeps: Readonly<Record<string, unknown>> | undefined,
-) {
-  return override && !pluginDeps
-    ? withOverride(service.deps, override)
-    : service.deps;
-}
-
-const alreadyHoldsDeps = (ctx: { deps?: unknown }, deps: object) =>
-  ctx.deps === deps || hasFilesView(ctx, deps);
+export type AnyService = Service<string, any, any, any, any>;
 
 /**
- * The context of a call to one of the service's actions or sockets. The one
- * rule for which deps it sees: those of the plugin install that created the
- * action or socket (`pluginDeps`), else the service's own. The service's
- * `context` hook always sees the service's own.
- */
-async function resolveServiceContext<
-  TDb,
-  TServiceContext extends Record<string, any>,
->(
-  service: ServiceImpl<TDb, TServiceContext>,
-  callCtx?: Partial<BaseContext<TDb>> & { user?: unknown },
-  pluginDeps?: Readonly<Record<string, unknown>>,
-): Promise<BaseContext<TDb> & TServiceContext> {
-  // Only a context this service resolved itself is accepted as it is.
-  const ownDeps = resolvedDeps(callCtx, service);
-  if (ownDeps) {
-    const deps = pluginDeps ?? ownDeps;
-    if (alreadyHoldsDeps(callCtx as { deps?: unknown }, deps))
-      return callCtx as BaseContext<TDb> & TServiceContext;
-    const ctx: any = { ...callCtx };
-    ctx.deps = scopeFiles(deps, ctx);
-    return ctx;
-  }
-  const override = depsOverride(callCtx);
-  const framework = baseContext({
-    request: callCtx?.request,
-    // Always this service's own database, never the caller's.
-    db: service.getDb(),
-    logger: callCtx?.logger,
-    traceId: callCtx?.traceId,
-    requestId: callCtx?.requestId,
-    services: callCtx?.services,
-    metadata: callCtx?.metadata,
-    dashboard: callCtx?.dashboard,
-    deps: frameworkDeps(service, override, pluginDeps),
-  });
-  const fullBaseCtx = {
-    ...framework,
-    ...pickContextEnvelope(callCtx),
-  };
-
-  const resolvedExtra = service.options.context
-    ? await settle(service.options.context(fullBaseCtx), true)
-    : {};
-  const finalCtx: any = {
-    ...fullBaseCtx,
-    ...resolvedExtra,
-    deps: pluginDeps
-      ? override
-        ? withOverride(pluginDeps, override)
-        : pluginDeps
-      : framework.deps,
-  };
-  markResolved(finalCtx, service, framework.deps);
-  finalCtx.deps = scopeFiles(finalCtx.deps, finalCtx);
-  return finalCtx;
-}
-
-/**
- * Declare a service: a named group of actions, tools, and resources with its own
- * database and request context. It is registered globally, so `brick()`, the
- * OpenAPI generator, and `useService` find it by name.
+ * Declare a service. Its name is its segment of every action route
+ * (`/api/<name>/<action>`).
  *
- * Add actions with `service.action(...)`, tools with `service.tool(...)`,
- * resources with `service.resource(...)`, and plugins with `service.use(...)`.
- *
- * @param name - Unique name. It is the service's segment of every action route
- * (`/api/<name>/<action>`) and appears in OpenAPI and the dashboard. Defining it
- * again from the same file (a dev reload) replaces it; from another file throws.
- * @param options - `database` (a handle from `defineDatabase`), `deps` (the
- * values the service's code uses, such as clients, read as `ctx.deps`),
- * `context` (adds fields such as the signed-in user to every action's `ctx`),
- * `identity` (who the caller is and their tenant, from that `ctx`, for the
- * features that need it),
- * `events` (the event catalog: a payload schema per event name, recorded as
- * `<service>.<name>` and offered as `service.events.<name>`).
- * @returns The service.
  * @example
- * import { defineDatabase, defineService, t } from "@brickkit/core";
- *
- * const database = defineDatabase({ tables: { pages } });
- *
- * export const pagesService = defineService("pages", {
- *   database,
- *   // Added to `ctx` in every action of this service.
- *   context: async ({ request }) => ({ user: await readUser(request) }),
- * });
- *
- * pagesService.action({
- *   name: "list",
- *   input: t.Object({ limit: t.Optional(t.Number()) }),
- *   output: t.Array(t.Object({ id: t.String(), title: t.String() })),
- *   execute: ({ input, ctx }) =>
- *     ctx.db.select().from(pages).limit(input.limit ?? 20),
+ * const pages = defineService("pages", { database, middleware: [Authenticated] });
+ * export const getPage = pages.action({
+ *   name: "get",
+ *   method: "GET",
+ *   input: Schema.Struct({ id: Schema.String }),
+ *   output: Page,
+ *   execute: function* ({ input, ctx }) {
+ *     const [page] = yield* ctx.db.select().from(tables.pages).where(eq(tables.pages.id, input.id));
+ *     return page ?? (yield* new NotFound({ message: "No such page" }));
+ *   },
  * });
  */
 export function defineService<
-  TDb = BunSQLiteDatabase<Record<string, unknown>>,
-  TServiceContext extends Record<string, any> = Record<string, any>,
-  const TEvents extends EventCatalog = {},
-  const TName extends string = string,
-  TDeps extends object = {},
+  const TName extends string,
+  TDb = undefined,
+  const TMiddleware extends readonly AnyMiddleware[] = readonly [],
+  const TEvents extends Record<string, AnySchema> = {},
 >(
   name: TName,
-  options?: ServiceOptions<TServiceContext, TDb, TDeps> & {
-    events?: TEvents;
-  },
+  options: ServiceOptions<TDb, TMiddleware, TEvents> = {},
 ): Service<
-  TDb,
-  [keyof TDeps] extends [never]
-    ? TServiceContext
-    : TServiceContext & { deps: CallDeps<TDeps> },
-  TEvents
-> &
-  NamedService<TName> {
-  const service = new ServiceImpl<TDb, TServiceContext>(
+  TName,
+  ServiceContext<TDb>,
+  DbRequirement<TDb>,
+  TEvents,
+  TMiddleware
+> {
+  const actions = new Map<string, AnyAction>();
+  const sockets = new Map<string, RegisteredSocket>();
+  const rawSockets = new Map<string, RegisteredRawSocket>();
+  const tools = new Map<string, AnyTool>();
+  const resources = new Map<string, AnyResource>();
+  const resolved = new WeakSet<object>();
+  rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
+  const { database } = options;
+  const middleware = options.middleware ?? ([] as unknown as TMiddleware);
+  const hasIdentity = middleware.some(({ identity }) => identity !== undefined);
+  const touch = () => getGlobalRegistry().touch();
+  let events: Readonly<Record<string, EventRef>> = defineEvents(
     name,
-    options as ServiceOptions<TServiceContext, TDb>,
+    options.events ?? {},
   );
+  const auditTable = auditTableOf(database);
+  if (auditTable && !hasIdentity)
+    throw new Error(
+      `Service "${name}": its database holds an audit table, but no middleware of the service declares an identity, so the log would not say who. Add identity: (actor) => ({ id: actor.id }) to the middleware in defineService("${name}", { middleware: [...] }).`,
+    );
+  const resolveContext = (call?: CallContext) =>
+    call && resolved.has(call)
+      ? Effect.succeed(call)
+      : Effect.gen(function* () {
+          const db = database && (yield* database.Database);
+          const ctx: Record<string, any> = {
+            ...baseContext(call),
+            ...(database && { db }),
+          };
+          carryClientRequest(ctx, call);
+          resolved.add(ctx);
+          if (auditTable) bindAuditTarget(ctx, name, auditTable);
+          return ctx;
+        });
+  // A socket's callbacks run long after the upgrade: they run with what the middleware provided then.
+  const resolveRequest = (call: CallContext & { request: Request }) =>
+    Effect.gen(function* () {
+      const ctx = yield* resolveContext(call);
+      provisionCall(
+        ctx as object,
+        yield* resolveAll(name, middleware, call.request, true),
+      );
+      return ctx;
+    });
+  // Where each action was defined: the same file again replaces it (a dev reload), another file throws, as in core.
+  const sites = new Map<string, string | undefined>();
+  const place = (action: AnyAction, site: string | undefined) => {
+    const previous = actions.get(action.name);
+    if (previous === action) return;
+    if (previous && isWebhook(previous) !== isWebhook(action))
+      throw new DuplicateNameError(
+        `Brick: duplicate action "${action.name}" in service "${name}": it is defined both as a webhook and as an action. Give one of them another name: an action of the same name would answer in place of the webhook, without its check.`,
+      );
+    claimName(
+      sites,
+      `action "${action.name}" in service "${name}"`,
+      action.name,
+      site,
+    );
+  };
+  const register = (
+    config: { name: string },
+    create: (host: any, config: any) => AnyAction,
+  ) => {
+    const site = definitionSite();
+    const action = create(service, config);
+    place(action, site);
+    actions.set(config.name, action);
+    touch();
+    return action;
+  };
+  const service = {
+    name,
+    database,
+    storage: options.storage,
+    middleware,
+    hasContext: middleware.length > 0,
+    hasIdentity,
+    get events() {
+      return events;
+    },
+    hasCatalog: options.events !== undefined,
+    action(config: any) {
+      const existing = typeof config.run === "function";
+      const site = definitionSite();
+      const action = existing ? config : createAction(service, config);
+      // Bind first: an action another service holds must not leave its name claimed here.
+      if (isStandalone(action))
+        bindAction(action, service, isTool(action) ? "Tool" : "Action");
+      place(action, site);
+      actions.set(config.name, action);
+      touch();
+      return existing ? service : action;
+    },
+    webhook: (config: any) => register(config, createWebhook),
+    getAction: (actionName: string) => actions.get(actionName),
+    listActions: () => [...actions.values()],
+    socket(config: SocketConfig<any, any, any, any>) {
+      if (sockets.has(config.name) || rawSockets.has(config.name))
+        throw new DuplicateNameError(
+          `Brick: duplicate socket "${config.name}" in service "${name}"`,
+        );
+      rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
+        "authorize",
+      ]);
+      // A public socket skips the middleware, so it opens with no actor and its guard decides.
+      const socket = defineServiceSocket(
+        name,
+        config,
+        (request) =>
+          config.public
+            ? resolveContext({ request })
+            : resolveRequest({ request }),
+        !config.public && middleware.length > 0,
+      );
+      sockets.set(config.name, socket);
+      touch();
+      return socket.handle;
+    },
+    listSockets: () => [...sockets.values()],
+    rawSocket(config: RawSocketConfig<any, any, any, any, any>) {
+      // A raw and a Brick socket share one name and one route namespace.
+      if (sockets.has(config.name) || rawSockets.has(config.name))
+        throw new DuplicateNameError(
+          `Brick: duplicate socket "${config.name}" in service "${name}"`,
+        );
+      rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
+        "authorize",
+      ]);
+      const socket: RegisteredRawSocket = defineRawSocket(
+        name,
+        config,
+        (request) =>
+          config.public
+            ? resolveContext({ request })
+            : resolveRequest({ request }),
+      );
+      rawSockets.set(config.name, socket);
+      touch();
+      return socket.handle;
+    },
+    listRawSockets: () => [...rawSockets.values()],
+    tool(config: any) {
+      const existing = isTool(config);
+      const tool: AnyTool = existing ? config : defineTool(config);
+      const previous = tools.get(tool.name);
+      if (previous && previous !== tool)
+        throw new DuplicateNameError(
+          `Brick: duplicate tool "${tool.name}" in service "${name}"`,
+        );
+      bindAction(tool, service, "Tool");
+      if (tool.config.http) service.action(tool);
+      tools.set(tool.name, tool);
+      touch();
+      return existing ? service : tool;
+    },
+    getTool: (toolName: string) => tools.get(toolName),
+    listTools: () => [...tools.values()],
+    resource(config: any) {
+      if (resources.has(config.name))
+        throw new DuplicateNameError(
+          `Brick: duplicate resource "${config.name}" in service "${name}"`,
+        );
+      const resource = defineResource(service as any, config);
+      resources.set(config.name, resource);
+      touch();
+      return resource;
+    },
+    getResource: (resourceName: string) => resources.get(resourceName),
+    listResources: () => [...resources.values()],
+    use: (plugin: ServicePlugin<any, any>) =>
+      installPlugin(service as any, undefined, plugin),
+    resolveContext,
+    resolveRequest,
+  };
+  setInternals(service, {
+    addEvents(refs) {
+      events = Object.freeze({ ...events, ...refs });
+    },
+    snapshot() {
+      const savedEvents = events;
+      const maps = [
+        actions,
+        sockets,
+        rawSockets,
+        tools,
+        resources,
+        sites,
+      ] as Map<unknown, unknown>[];
+      const saved = maps.map((map) => new Map(map));
+      const tables = database && new Set(Object.keys(database.tables));
+      const properties = new Map(
+        [...resources.values()].map((item) => [
+          item,
+          Object.getOwnPropertyDescriptors(item),
+        ]),
+      );
+      return () => {
+        events = savedEvents;
+        maps.forEach((map, index) => {
+          map.clear();
+          for (const [key, value] of saved[index]!) map.set(key, value);
+        });
+        for (const key of Object.keys(database?.tables ?? {}))
+          if (!tables!.has(key))
+            delete (database!.tables as Record<string, unknown>)[key];
+        for (const [item, own] of properties) {
+          for (const key of Reflect.ownKeys(item))
+            if (!Object.hasOwn(own, key)) Reflect.deleteProperty(item, key);
+          Object.defineProperties(item, own);
+        }
+        touch();
+      };
+    },
+  });
   getGlobalRegistry().register(service as any);
   return service as any;
 }
