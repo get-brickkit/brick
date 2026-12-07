@@ -1,9 +1,0 @@
-node_modules/
-dist/
-.env
-*.log
-.turbo/
-.DS_Store
-.vercel/
-.output/
-.tanstack/

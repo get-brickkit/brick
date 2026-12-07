@@ -8,47 +8,24 @@
   },
   "workspaces": [
     "packages/*",
-    "examples/showcase",
-    "examples/extensions",
-    "examples/events",
-    "examples/board",
     "examples/effect",
-    "examples/websocket",
-    "www",
-    "examples/pages"
+    "www"
   ],
   "scripts": {
     "prepare": "lefthook install",
     "check": "bun run lint && bun run format:check && bun run build && bun run typecheck && bun run test",
     "build": "bun run --filter './packages/*' build",
     "release": "bun scripts/release.ts",
-    "test": "bun test --parallel packages examples/extensions/test examples/websocket/test scripts --path-ignore-patterns='**/*-world/**' && bun run --cwd examples/events test && bun run --cwd examples/effect test",
+    "test": "bun test --parallel packages scripts && bun run --cwd examples/effect test",
     "typecheck": "bun run --filter './packages/*' typecheck",
-    "build:worlds": "bun run --filter '@brickkit/*-world' build",
-    "test:worlds": "bun run --filter '@brickkit/*-world' test",
-    "test:e2e": "bun run --filter '@brickkit/*-world' test:e2e",
     "check:www": "bun run build && bun run --cwd www lint && bun run --cwd www types:check && bun run --cwd www docs:check",
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",
-    "format:check": "oxfmt --check .",
-    "pages:dev": "bun run build && bun run --cwd examples/pages dev",
-    "pages:test": "bun run build && bun run --cwd examples/pages test",
-    "pages:typecheck": "bun run build && bun run --cwd examples/pages typecheck",
-    "pages:build": "bun run build && bun run --cwd examples/pages build"
+    "format:check": "oxfmt --check ."
   },
   "overrides": {
     "@hono/node-server": "2.1.6",
-    "@workflow/world-local": {
-      "undici": "7.30.1"
-    },
-    "@workflow/world-vercel": {
-      "undici": "7.30.1"
-    },
-    "@brickkit/effect": {
-      "drizzle-orm": "1.0.0-rc.6"
-    },
-    "drizzle-orm": "0.45.4",
     "esbuild": "0.28.2",
     "fflate": "0.7.5",
     "hono": "4.13.16",
@@ -58,7 +35,6 @@
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",
-    "elysia": "2.0.0-rc.1",
     "lefthook": "^2.2.2",
     "oxfmt": "^0.78.0",
     "oxlint": "^1.93.0",
