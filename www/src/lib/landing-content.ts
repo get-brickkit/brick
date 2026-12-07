@@ -371,21 +371,32 @@ Schemas come from effect/Schema. Callbacks are generator functions or return Eff
 
 Then STOP and ASK ME what I want to build. After each change run \`bunx brick lint\`, \`bunx tsc --noEmit\` and \`bun test\`, and fix what they report before you move on.`;
 
-export const agentResult = `# The agent calls the dashboard's list_errors tool
+export const agentResult = `# The agent calls the dashboard's list_requests tool
 {
-  "total": 1,
-  "errors": [
+  "source": "memory",
+  "total": 3,
+  "requests": [
     {
-      "time": "2026-12-07T19:44:05.593Z",
-      "code": "INTERNAL_SERVER_ERROR",
-      "kind": "request",
-      "message": "Failed query: select \\"id\\", \\"item\\", \\"total\\", \\"status\\" from \\"orders\\" where \\"orders\\".\\"id\\" = ?",
-      "status": 500,
-      "route": "/api/shop/ship",
+      "time": "2026-12-07T20:11:46.414Z",
+      "endpoint": "POST /api/shop/reserve",
+      "status": 409,
+      "outcome": "client",
+      "durationMs": 1.4,
       "service": "shop",
-      "action": "ship",
-      "traceId": "a152e7888f66d083a984fd91526402f4",
-      "stack": "..."
-    }
+      "action": "reserve",
+      "message": "Sold out",
+      "traceId": "3cb3ddab9ba33ba343cf20c357eaec70"
+    },
+    {
+      "time": "2026-12-07T20:11:46.402Z",
+      "endpoint": "POST /api/shop/reserve",
+      "status": 200,
+      "outcome": "ok",
+      "durationMs": 0.7,
+      "service": "shop",
+      "action": "reserve",
+      "traceId": "1f546ac0e10bfca02037e1b9afbe9b83"
+    },
+    ...
   ]
 }`;
