@@ -17,6 +17,7 @@
     "gen",
     "lint",
     "info",
+    "add",
     "vite"
   ]
 }

@@ -16,12 +16,16 @@ Fetch `https://www.brickkit.dev/llms.txt` and follow the relevant markdown links
 - `/docs/reference/cheatsheet.md` has the most-used calls in one page, each in a block that compiles. `/docs/reference/api.md` lists every export with its signature, and `/docs/reference/wire-format.md` and `/docs/reference/errors.md` define the HTTP and error JSON.
 - The topic pages show the API for each area below: `/docs/services-and-actions.md`, `/docs/input-and-output.md`, `/docs/errors.md`, `/docs/guards.md`, `/docs/layers-and-dependencies.md`, `/docs/database.md`, `/docs/resources-and-crud.md`, `/docs/events-and-listeners.md`, `/docs/schedules.md`, `/docs/workflows.md`, `/docs/background-tasks.md`, `/docs/process-roles.md`, `/docs/websockets.md`, `/docs/webhooks.md`, `/docs/files-and-storage.md`, `/docs/tools-and-mcp.md`, `/docs/testing.md`, `/docs/routes-and-http.md`, `/docs/patches.md`, and `/docs/client.md` for the typed client.
 - `/docs/guides.md` links one recipe per task, such as `/docs/guides/paginate-results.md`, `/docs/guides/add-better-auth.md` and `/docs/guides/test-an-action.md`.
-- `/docs/cli.md` covers each `brick` command, and `/docs/dashboard/mcp-for-agents.md` covers the dashboard's MCP.
+- `/docs/cli.md` covers each `brick` command (`/docs/cli/add.md` for `brick add`), and `/docs/dashboard/mcp-for-agents.md` covers the dashboard's MCP.
 - `/docs/upgrade-from-0-16.md` shows before and after code for every area, for a project that still runs 0.16.
 
 ## Start a project
 
 `bunx @brickkit/cli new my-app --yes` writes a working app in `my-app`: Bun, SQLite (`--db postgres` adds a `docker-compose.yml`), a sample todos service in the `layout` folders, tests, the `recommended` and `layout` lint presets, and `AGENTS.md`. It installs the packages and writes the first migration, unless `--no-install`; `--no-agent` and `--no-git` skip the agent files and `git init`. Without `--yes` it asks. It never writes into a folder that holds files, except `.git` and `.DS_Store`, and the todos `crud` is public until you add sign-in and a rate limit. Read `/docs/cli/new.md` for what it writes.
+
+## Add definitions with the CLI
+
+Add a definition with `brick add <kind> <name>` instead of writing its file by hand: kinds are `service`, `action`, `resource`, `command`, `listener`, `schedule`, `workflow`, `socket`, `tool` and `webhook`. It puts the file in the folder, with the suffix, that `brick lint` (preset `layout`) expects, registers it where the app needs it (`brick({ services })`, `events.listeners`, `events.schedules`, a service's `tables`), and writes a test stub beside an action or command. `--service <name>` picks the owner (the only service is the default), `--resource <name>` the resource of an action or command, `--dry-run` prints what it would write. It never overwrites a file, and it refuses a reserved word or a name that clashes with an import or declaration, before it writes anything. An action in a service with no middleware gets `public: true`, and `rateLimit` when the app has a `storage` (otherwise a `note:` says to add both); a schedule is refused until a database has a `scheduleTable()`, and a new command, and a tool in a service with no middleware, refuses every call until you replace its `guard`. When it cannot edit a file safely it prints `add this yourself: ...`: do that, then run `brick lint`, `tsc --noEmit` and `bun test`. Read its `note:` lines (an outbox table, a webhook secret, the workflow engine layer). `/docs/cli/add.md` has the details.
 
 ## Write Effect code
 
