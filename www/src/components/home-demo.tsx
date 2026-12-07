@@ -1,10 +1,11 @@
 import { Link } from "@tanstack/react-router";
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
 import * as React from "react";
 import type { ReactNode } from "react";
 
 import { SourceCode } from "@/components/source-code";
 import { trackEvent } from "@/lib/analytics";
+import { useCopy } from "@/lib/clipboard";
 import type { Demo, Pane, Result, Shots } from "@/lib/landing-content";
 
 export function SectionHeading({
@@ -217,7 +218,8 @@ export function DemoSection({ demo }: { demo: Demo }) {
 
 /** A prompt to paste into a coding agent, with a copy button. */
 export function CopyPrompt({ prompt }: { prompt: string }) {
-  const [copied, setCopied] = React.useState(false);
+  const text = React.useRef<HTMLPreElement>(null);
+  const { status, copy } = useCopy(prompt, text);
   return (
     <figure className="demo-window demo-prompt">
       <figcaption className="demo-window-bar">
@@ -230,22 +232,26 @@ export function CopyPrompt({ prompt }: { prompt: string }) {
           className="demo-copy"
           aria-live="polite"
           onClick={() =>
-            void navigator.clipboard.writeText(prompt).then(() => {
-              trackEvent("copy-agent-prompt");
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
+            void copy().then((ok) => {
+              if (ok) trackEvent("copy-agent-prompt");
             })
           }
         >
-          {copied ? (
+          {status === "copied" ? (
             <CheckIcon className="size-3.5" aria-hidden="true" />
+          ) : status === "failed" ? (
+            <XIcon className="size-3.5" aria-hidden="true" />
           ) : (
             <CopyIcon className="size-3.5" aria-hidden="true" />
           )}
-          {copied ? "Copied" : "Copy prompt"}
+          {status === "copied"
+            ? "Copied"
+            : status === "failed"
+              ? "Copy failed, press Ctrl+C"
+              : "Copy prompt"}
         </button>
       </figcaption>
-      <pre role="region" aria-label="Agent prompt" tabIndex={0}>
+      <pre ref={text} role="region" aria-label="Agent prompt" tabIndex={0}>
         {prompt}
       </pre>
     </figure>
