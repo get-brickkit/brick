@@ -1,5 +1,112 @@
 ---
-title: "Use with React and TanStack Start"
-description: "Wire the client into a React or TanStack Start app."
-draft: true
+title: React and TanStack Start
+description: The two ways to run Brick behind a React frontend, on its own server or inside TanStack Start, and what each one changes.
+snippets: checked
 ---
+
+A React app talks to Brick through the same client either way. What changes is where Brick runs: as its own server on its own port, or inside the TanStack Start server on the same origin as the pages.
+
+```ts title="src/api.ts"
+import { createBrickQueryClient } from "@brickkit/core/tanstack-query";
+import type { BrickClientAction } from "@brickkit/core/client";
+
+type AppContract = {
+  orders: {
+    order: { get: BrickClientAction<{ id: string }, { id: string }, {}> };
+  };
+};
+declare const contract: AppContract;
+// ---cut---
+// import { contract } from "../_brick/contract";
+
+export const api = createBrickQueryClient({
+  baseUrl: import.meta.env.VITE_API_URL ?? "http://localhost:3000",
+  contract,
+  fetch: (input, init) => fetch(input, { ...init, credentials: "include" }),
+});
+```
+
+Create the client once in a module and import it where you need it. It holds no state besides its options, so one instance serves the whole app. The `QueryClient` from TanStack Query goes in a `QueryClientProvider` as usual. See [TanStack Query](/docs/client/tanstack-query) for the helpers.
+
+## Brick on its own server
+
+The frontend and the API are two processes on two ports. Run both with one command, so the contract is written before the frontend starts:
+
+```sh
+brick dev src/app.ts --client web/src/contract.ts --frontend "bun run --cwd web dev"
+```
+
+The browser now calls another origin. Two settings follow from that:
+
+- Set `cors` on the app to the frontend's origin. For cookies, use `cors: { origin: "http://localhost:5173", credentials: true }`, and send them with `credentials: "include"` in the client's `fetch`, as above.
+- Add the frontend's origin to each socket's `allowedOrigins`. A socket accepts only its own origin by default.
+
+This layout deploys the API and the frontend apart, scales them apart, and works with any frontend framework. Every request crosses origins, so each one pays for CORS, and cookies need `SameSite` settings that cover both hosts.
+
+## Brick inside TanStack Start
+
+The `brickClient` Vite plugin can also serve the app to your own server code, through the module `virtual:brick-app`. Add the plugin before `tanstackStart()`:
+
+```ts nocheck title="vite.config.ts"
+import { brickClient } from "@brickkit/cli/vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [
+    brickClient({ entry: "./src/api/app.ts" }),
+    tanstackStart(),
+    react(),
+  ],
+});
+```
+
+Then send Brick's paths to `app.fetch` in a custom server entry, and let Start answer the rest:
+
+```ts nocheck title="src/server.ts"
+import {
+  createStartHandler,
+  defaultStreamHandler,
+} from "@tanstack/react-start/server";
+import { createServerEntry } from "@tanstack/react-start/server-entry";
+import app from "virtual:brick-app";
+
+const start = createStartHandler(defaultStreamHandler);
+
+export default createServerEntry({
+  fetch(request) {
+    const { pathname } = new URL(request.url);
+    return pathname.startsWith("/api/") ? app.fetch(request) : start(request);
+  },
+});
+```
+
+Add `/// <reference types="@brickkit/cli/vite/client" />` to your Vite type declarations so TypeScript knows `virtual:brick-app`. The plugin refuses to load that module in browser code, so the server cannot leak into a client bundle. Brick's other paths, such as `/openapi.json` or `/mcp`, need their own lines in the condition if you use them.
+
+The pages and the API now share an origin. In the browser, set `baseUrl` to `window.location.origin`. During server rendering there is no `window`, so give the server's own URL:
+
+```ts
+const baseUrl =
+  typeof window !== "undefined"
+    ? window.location.origin
+    : "http://localhost:3000";
+```
+
+During `vite dev`, an edit to any file that the entry imports reloads the app and rewrites the contract. The plugin also serves the local [dashboard](/docs/dashboard) on port 9400.
+
+## What `app.fetch` does not do
+
+`app.fetch` answers HTTP. Mounted this way, the app gives up the parts that need a server of its own:
+
+- Sockets do not work, because they need the upgrade that `app.listen()` handles. Serve sockets from a separate Brick process.
+- Event delivery and schedules do not start. Run a worker with `brick worker`, or call `app.start()` and `app.events?.start()` yourself.
+- Plugins' `start` hooks run only when something calls `app.start()`.
+
+One process and one origin make deploys and cookies plain. The price is the list above, and the API restarts whenever the frontend server does.
+
+## Next
+
+- [Mount Brick in TanStack Start](/docs/guides/mount-brick-in-tanstack-start) is the full recipe, from install to deploy.
+- [Process roles](/docs/process-roles) explains the web and worker processes that run events and schedules.
+- [Sockets](/docs/client/sockets) covers the socket client and the origin rule.

@@ -1,5 +1,183 @@
 ---
-title: "Calls and errors"
-description: "Call actions and handle typed errors."
-draft: true
+title: Calls and errors
+description: The request each client call sends, the options it takes, and the errors it can reject with.
+snippets: checked
 ---
+
+Each call returns a promise. It resolves with the action's output and rejects with an `Error` whose `name` tells you what went wrong.
+
+```ts
+import {
+  createBrickClient,
+  type BrickClientAction,
+} from "@brickkit/core/client";
+
+type Order = { id: string; item: string; quantity: number };
+type AppContract = {
+  orders: {
+    create: BrickClientAction<
+      { item: string; quantity: number },
+      Order,
+      { OUT_OF_STOCK: { message: string; status: 409 } }
+    >;
+  };
+};
+declare const contract: AppContract;
+const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+// ---cut---
+try {
+  const order = await api.orders.create({ item: "mug", quantity: 2 });
+  console.log(order.id);
+} catch (error) {
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === "OUT_OF_STOCK"
+  ) {
+    console.log("Sold out");
+  } else {
+    throw error;
+  }
+}
+```
+
+## The method decides where the input goes
+
+The client reads the method and path of each action from the contract. For `GET` and `DELETE`, it sends the input as a query string. For `POST`, `PUT`, and `PATCH`, it sends the input as a JSON body.
+
+- A path parameter such as `:id` in `/api/orders/order/:id` is filled from the input field of the same name, and the field is removed from the rest of the input.
+- A query string holds one pair per field. An array repeats the key, and an object is sent as JSON text.
+- If a body field holds a `Blob` or `File`, the client sends `multipart/form-data` instead of JSON, and `fetch` sets the boundary.
+- A missing path parameter throws before any request is sent.
+
+## Options apply per client and per call
+
+`createBrickClient` takes the defaults for every call:
+
+| Option      | Default            | Effect                                                                              |
+| ----------- | ------------------ | ----------------------------------------------------------------------------------- |
+| `baseUrl`   | required           | The server origin. A trailing slash is removed.                                     |
+| `contract`  | none               | The generated routes. Without it, every call is `POST {prefix}/<service>/<action>`. |
+| `prefix`    | `"/api"`           | Used only for calls without a contract. Must match `brick({ prefix })`.             |
+| `headers`   | none               | An object, or a function that runs before each call and may return a promise.       |
+| `fetch`     | `globalThis.fetch` | The function that sends the request.                                                |
+| `signal`    | none               | An `AbortSignal` for every call.                                                    |
+| `timeoutMs` | none               | A time limit in milliseconds for every call.                                        |
+
+A function in `headers` runs again for each call, so a token that rotates stays current:
+
+```ts
+import {
+  createBrickClient,
+  type BrickClientAction,
+} from "@brickkit/core/client";
+
+type AppContract = {
+  orders: { create: BrickClientAction<{ item: string }, { id: string }, {}> };
+};
+declare const contract: AppContract;
+declare function getSessionToken(): Promise<string | null>;
+// ---cut---
+const api = createBrickClient({
+  baseUrl: "https://api.example.com",
+  contract,
+  headers: async (): Promise<Record<string, string>> => {
+    const token = await getSessionToken();
+    return token ? { authorization: `Bearer ${token}` } : {};
+  },
+  fetch: (input, init) => fetch(input, { ...init, credentials: "include" }),
+});
+```
+
+The second argument of a call overrides the defaults for that call. Its `headers` merge over the client's headers. Its `signal` replaces the client's signal, and its `timeoutMs` replaces the client's timeout:
+
+```ts
+import {
+  createBrickClient,
+  type BrickClientAction,
+} from "@brickkit/core/client";
+
+type AppContract = {
+  orders: { create: BrickClientAction<{ item: string }, { id: string }, {}> };
+};
+declare const contract: AppContract;
+const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+// ---cut---
+const controller = new AbortController();
+await api.orders.create(
+  { item: "mug" },
+  {
+    signal: controller.signal,
+    timeoutMs: 5_000,
+    headers: { "x-request-id": "r-42" },
+  },
+);
+```
+
+## A failed call rejects with one of four errors
+
+The client looks at the response body to decide what to reject with. The error JSON that a Brick server sends always has a `name`, a `code`, a `message`, and a `status`.
+
+| `error.name`           | When                                                                              | Fields                                    |
+| ---------------------- | --------------------------------------------------------------------------------- | ----------------------------------------- |
+| `ActionExecutionError` | The body has a string `code`: a declared error, a guard, `NOT_FOUND`, and others. | `code`, `status`, `message`, `details`    |
+| `ValidationError`      | The body has `name: "ValidationError"`. `code` is `VALIDATION_FAILED`.            | `code`, `status`, `message`, `errors`     |
+| `BrickServerError`     | A 5xx response without a Brick error body, such as a proxy's 502 page.            | `status`, `url`, `body`                   |
+| `BrickTransportError`  | A network failure, a body that is not JSON, a timeout, or another 4xx.            | `status` (if any), `url`, `body`, `cause` |
+
+An unexpected failure inside an action still answers with a body that has `code: "INTERNAL_SERVER_ERROR"` and status 500. The client rejects with `ActionExecutionError` for it, not `BrickServerError`.
+
+Each entry in `ValidationError.errors` has a `path`, such as `/quantity`, and a `message`. Use it to show the message next to the form field.
+
+When the call's signal aborts, the native `AbortError` rejects unchanged, so `error.name === "AbortError"` works as it does with `fetch`. A `timeoutMs` that runs out rejects with `BrickTransportError`, and its `cause` is the `TimeoutError`.
+
+## Narrow on `name` and `code`
+
+`@brickkit/core/client` exports `BrickTransportError` and `BrickServerError` as classes, with the type guards `isBrickTransportError` and `isBrickServerError`. It does not export the classes for `ActionExecutionError` and `ValidationError`, so check `error.name` for those. `InferActionFailure` gives the type of an action's failure, with its declared codes and the standard codes:
+
+```ts
+import {
+  createBrickClient,
+  isBrickServerError,
+  isBrickTransportError,
+  type BrickClientAction,
+  type InferActionFailure,
+} from "@brickkit/core/client";
+
+type CreateOrder = BrickClientAction<
+  { item: string; quantity: number },
+  { id: string },
+  { OUT_OF_STOCK: { message: string; status: 409 } }
+>;
+type AppContract = { orders: { create: CreateOrder } };
+declare const contract: AppContract;
+const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+// ---cut---
+try {
+  await api.orders.create({ item: "mug", quantity: 0 });
+} catch (error) {
+  if (error instanceof Error && error.name === "ActionExecutionError") {
+    const failure = error as InferActionFailure<CreateOrder>;
+    // "OUT_OF_STOCK" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | ...
+    console.log(failure.code, failure.status, failure.details);
+  } else if (error instanceof Error && error.name === "ValidationError") {
+    console.log("Invalid input", error.message);
+  } else if (isBrickServerError(error)) {
+    console.log("Server failed", error.status);
+  } else if (isBrickTransportError(error)) {
+    console.log("Request failed", error.status, error.cause);
+  }
+}
+```
+
+In a project with a generated contract, write the action type as `AppContract["orders"]["create"]`. `InferActionErrorCodes` gives the declared codes alone, and `InferActionInput` and `InferActionOutput` give the other two types.
+
+## The client does not retry
+
+A call sends one request. The client never retries a failed call, because a retried `POST` can run an action twice. Retry in your own code, or let [TanStack Query](/docs/client/tanstack-query) retry the queries that are safe to repeat.
+
+## Next
+
+- [Errors](/docs/errors) explains how an action declares the errors that the client receives.
+- [Routes and HTTP](/docs/routes-and-http) explains how actions get their methods and paths.
+- [TanStack Query](/docs/client/tanstack-query) wraps the same calls in query and mutation options.
