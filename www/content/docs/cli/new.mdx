@@ -1,0 +1,126 @@
+---
+title: new
+description: How brick new creates a working Brick app in a new folder, with the database, agent files, install and git steps it asks about.
+snippets: checked
+---
+
+`brick new` writes a Brick app into a new folder, installs its packages, writes its first migration, and starts a git repository. The app starts with `bun dev` and passes `bun run lint`, `bun run typecheck` and `bun test` as it is.
+
+```sh
+bunx @brickkit/cli new my-app
+cd my-app
+bun dev
+```
+
+With `@brickkit/cli` installed in a project, the command is `brick new`. `bunx` runs the CLI without installing it first, so it is the way to start.
+
+## The command asks for what the flags leave out
+
+Without `--yes`, it asks one question for each option that a flag did not set. It needs a terminal for that, and stops with a message when there is none.
+
+| Question                | Flag                        | Default | What it changes                                                                                                                                                |
+| :---------------------- | :-------------------------- | :------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Project name            | the `[name]` argument       | none    | The folder, and the `name` in `package.json`. A path such as `apps/api` makes the folder `apps/api` and the package `api`. `.` writes into the current folder. |
+| Database                | `--db sqlite\|postgres`     | SQLite  | The driver, the table and outbox code, and for Postgres a `docker-compose.yml`.                                                                                |
+| Template                | `--template api`            | `api`   | What the app contains. `fullstack` is coming soon, and stops with a message.                                                                                   |
+| Set up a coding agent   | `--no-agent` turns it off   | yes     | The Brick skill, `AGENTS.md`, `CLAUDE.md` and `.mcp.json`.                                                                                                     |
+| Install the packages    | `--no-install` turns it off | yes     | `bun install`, then `brick db generate --name init`.                                                                                                           |
+| Create a git repository | `--no-git` turns it off     | yes     | `git init` and a first commit. A folder that has `.git` keeps it.                                                                                              |
+
+`--yes` asks nothing. Each option that no flag set takes its default, and the name must be given. This is the form for scripts, CI and coding agents:
+
+```sh
+bunx @brickkit/cli new my-app --yes
+bunx @brickkit/cli new my-app --yes --db postgres --no-git
+```
+
+The folder must not exist or must be empty. A folder that holds only `.git` and `.DS_Store` counts as empty, so `git clone <empty-repo> && cd <empty-repo> && brick new .` works. `brick new` never writes into a folder that holds other files, and it checks the folder before it asks a question. A name must be lowercase letters, digits, `-`, `.` and `_`, and start with a letter or a digit, because it is also the package name. A scoped name such as `@acme/shop` is refused: pass the folder name, then rename the package in `package.json`.
+
+## The api template is a small todos service
+
+The `api` template has one service with one of each part of an app:
+
+```text
+my-app/
+├── brick.config.ts                        # lint presets: recommended and layout
+├── package.json                           # dev, start, test, lint, typecheck, db:generate, db:migrate
+├── tsconfig.json
+├── .env  .env.example  .env.test          # .env is a copy of .env.example
+├── .gitignore
+├── README.md
+├── src/
+│   ├── app.ts                             # the one brick() call, and the layer that migrates
+│   ├── secrets.ts                         # the only place that reads the environment
+│   └── services/todos/
+│       ├── todos.service.ts               # defineService and defineDatabase
+│       ├── todos.events.ts                # the completed event
+│       ├── actions/
+│       │   ├── get-summary.action.ts      # an action
+│       │   └── get-summary.test.ts
+│       ├── resources/todo/
+│       │   ├── todos.table.ts             # the Drizzle table
+│       │   ├── todo.resource.ts           # the resource and crud()
+│       │   └── commands/
+│       │       ├── complete.command.ts    # a command that records the event
+│       │       └── complete.test.ts
+│       ├── listeners/
+│       │   └── log-completed.listener.ts  # reacts to the event after the commit
+│       └── tables/
+│           └── outbox.table.ts            # where events are recorded
+├── _brick/services.gen.ts                 # generated: imports every definition file
+└── drizzle/main/                          # the first migration, from brick db generate
+```
+
+The folders and file names follow the [project structure](/docs/project-structure), and `brick.config.ts` turns on the `layout` lint preset that checks them. The routes are:
+
+| Route                               | What it is                                                            |
+| :---------------------------------- | :-------------------------------------------------------------------- |
+| `POST /api/todos/todo`              | `crud` creates a todo. `crud` also adds list, get, update and delete. |
+| `GET /api/todos/get-summary`        | The action: how many todos are open and done.                         |
+| `POST /api/todos/todo/:id/complete` | The command: marks a todo done and records `todos.completed`.         |
+
+The `crud` is `access: "public"`: anyone who can reach the API can create, edit and delete todos, 60 calls a minute per IP for each operation. A title must be 1 to 200 characters. The README of the app has a "Before you deploy" section that lists what to add first: sign-in on the `todos` service, a rate limit, and the database setting.
+
+The tests run the app in process with `TestApp.layer`. `src/app.ts` exports its options as `appOptions` for them, so a test builds the same app the server runs.
+
+## Postgres adds a compose file
+
+With `--db postgres`, `src/secrets.ts` reads `DATABASE_URL` through `defineSecret`, `src/services/todos/todos.service.ts` passes it to `defineDatabase`, the tables use `drizzle-orm/pg-core`, and the project gets a `docker-compose.yml`:
+
+```sh
+docker compose up -d
+bun dev
+```
+
+The compose file starts Postgres 19 on port 5432 with a database called `app`, and creates a second one, `app_test`, which `.env.test` gives to `bun test`. The tests do not empty their tables: each one reads only what it wrote, so `bun test` leaves rows in `app_test`.
+
+## The agent files keep a coding agent on the Brick API
+
+By default, the app contains what a coding agent needs:
+
+| File        | What it holds                                                                                                                                                                                                        |
+| :---------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AGENTS.md` | The commands to run after each change and the rules of the Brick API. It points at the Brick skill and the docs.                                                                                                     |
+| `CLAUDE.md` | One line, `@AGENTS.md`, so Claude Code reads the same file.                                                                                                                                                          |
+| `.mcp.json` | The dashboard's [MCP server](/docs/dashboard/mcp-for-agents), `http://127.0.0.1:9400/mcp`, while `bun dev` runs.                                                                                                     |
+| the skill   | `skills` is a dev dependency, and `prepare` runs `skills sync -y`. Each `bun install` links `node_modules/@brickkit/core/dist/skills/brick` into `.agents/skills/brick`, so the skill matches the installed version. |
+
+`--no-agent` leaves out all four, and `skills` with them. [For AI agents](/docs/for-ai-agents) explains each part.
+
+## What it runs after it writes the files
+
+1. `git init`, first, so a failed install still leaves a repository. A folder that already has `.git` keeps it. When `git init` fails, it prints a warning and the command goes on.
+2. `bun install` in the new folder. Skip it with `--no-install`, then run it yourself.
+3. `brick db generate --name init`, which writes the first migration into `drizzle/main`. The app applies it when it starts. Without `--no-install`, this step runs after the install, because it needs the packages.
+4. A first commit of every file, the lockfiles `bun.lock` and `skills-lock.json` among them. It runs only in a repository that `brick new` created. When it fails, for example because git has no user name, it prints a warning and the files stay uncommitted.
+
+When a step fails, the files stay in the folder, and the message names the step and the folder. Run the step again there.
+
+The packages come from the version of `@brickkit/cli` that runs the command: `@brickkit/core` and `@brickkit/cli` at `^<that version>`, and the peers of `@brickkit/core` at the ranges it asks for.
+
+## Exit codes
+
+| Code | When                                                                                                                                                               |
+| :--- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | The app was written and every step finished.                                                                                                                       |
+| `1`  | A flag or the name was wrong, the folder holds files, there was no terminal to ask in, you pressed `Ctrl+C` at a question, or an install or migration step failed. |

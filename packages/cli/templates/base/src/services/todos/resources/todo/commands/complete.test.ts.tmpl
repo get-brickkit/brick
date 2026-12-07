@@ -1,0 +1,33 @@
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect } from "effect";
+import { appOptions } from "../../../../../app";
+import { todoCrud } from "../todo.resource";
+import { complete } from "./complete.command";
+
+const app = TestApp.layer({
+  ...appOptions,
+  events: { ...appOptions.events, dispatch: { timer: false } },
+});
+
+test("complete marks a todo done and delivers the event", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { app } = yield* TestApp;
+      const created = yield* todoCrud.create.run({ title: "Write tests" });
+      yield* complete.run({ id: created.id });
+      expect((yield* todoCrud.get.run({ id: created.id })).done).toBe(true);
+      // The listener runs after the commit, when the test delivers what is due.
+      expect(yield* Effect.promise(() => app.events!.drain())).toBeGreaterThan(0);
+    }).pipe(Effect.provide(app)),
+  ));
+
+test("complete refuses a todo that is already done", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const created = yield* todoCrud.create.run({ title: "Once" });
+      yield* complete.run({ id: created.id });
+      const error = yield* complete.run({ id: created.id }).pipe(Effect.flip);
+      expect(error._tag).toBe("AlreadyCompleted");
+    }).pipe(Effect.provide(app)),
+  ));

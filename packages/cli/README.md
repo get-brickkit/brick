@@ -18,10 +18,12 @@ export default brick({ title: "Pages API", version: "1.0.0", services: [] });
 
 ## Commands
 
-Every command except `dev` and `start` takes a required `<entry>`: a module
+`brick new` creates an app in a new folder: `bunx @brickkit/cli new my-app`.
+Every other command except `dev` and `start` takes a required `<entry>`: a module
 whose default export is a `BrickApp` that does not call `.listen()`.
 
 ```sh
+brick new [name] [--yes] [--db sqlite|postgres] [--no-agent] [--no-install] [--no-git]
 brick dev [entry] [--port 4000] [--dashboard-port 9400] [--history-days 90] [--no-dashboard]
 brick start [entry] [--port 4000]
 brick build <entry> [--outdir dist/brick] [--port <number>]

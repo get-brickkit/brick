@@ -38,6 +38,15 @@ import { writeServiceManifest } from "./manifest";
 import { runLint } from "./lint";
 import { runDbCommand } from "./db";
 import { runEventsCommand } from "./events";
+import {
+  createApp,
+  DATABASES,
+  nextSteps,
+  resolveOptions,
+  TEMPLATES,
+  type Database,
+  type Template,
+} from "./new";
 import { runSchedulesCommand } from "./schedules";
 import { commanderOutput, Layout, type CommandLayout } from "./cli-output";
 import cliPkg from "../package.json";
@@ -696,6 +705,89 @@ const dbPush = Command.make(
   layout({ args: "[entry]", options: true }),
 );
 
+const choice = <A extends string>(name: string, values: readonly A[]) =>
+  Flag.String(name).pipe(
+    Flag.withMetavar(values.join("|")),
+    Flag.mapTryCatch((text) => {
+      if (!values.includes(text as A))
+        throw new Error(
+          `--${name} must be one of ${values.join(", ")} (got '${text}')`,
+        );
+      return text as A;
+    }, message),
+    Flag.optional,
+  );
+
+const newApp = Command.make(
+  "new",
+  {
+    database: choice<Database>("db", DATABASES).pipe(
+      Flag.withDescription(
+        "Database: sqlite (default) or postgres, which adds a docker-compose.yml",
+      ),
+    ),
+    template: choice<Template>("template", TEMPLATES).pipe(
+      Flag.withDescription(
+        "Template: api (default), or fullstack (coming soon)",
+      ),
+    ),
+    yes: toggle(
+      "yes",
+      "Ask nothing: take the default for each option the flags leave out",
+    ),
+    noAgent: toggle(
+      "no-agent",
+      "Skip the Brick skill, AGENTS.md, CLAUDE.md and .mcp.json",
+    ),
+    noInstall: toggle("no-install", "Do not run bun install"),
+    noGit: toggle("no-git", "Do not run git init"),
+    name: Argument.String("name").pipe(
+      Argument.withDescription("Folder and package name of the new app"),
+      Argument.variadic(),
+    ),
+  },
+  Effect.fn(function* (opts) {
+    const name = yield* positional(["brick", "new"], opts.name);
+    const options = yield* resolveOptions(
+      {
+        name,
+        database: Option.getOrUndefined(opts.database),
+        template: Option.getOrUndefined(opts.template),
+        agent: opts.noAgent ? false : undefined,
+        install: opts.noInstall ? false : undefined,
+        git: opts.noGit ? false : undefined,
+      },
+      opts.yes,
+    ).pipe(
+      // Ctrl+C at a question.
+      Effect.catchTag("QuitError", () =>
+        Effect.sync(() => console.log("Cancelled.")).pipe(
+          Effect.andThen(Effect.fail(new Printed())),
+        ),
+      ),
+    );
+    const dir = yield* attempt(() =>
+      createApp(options, process.cwd(), {
+        core: `^${CLI_VERSION}`,
+        cli: `^${CLI_VERSION}`,
+      }),
+    );
+    console.log(nextSteps(options, dir));
+  }),
+).pipe(
+  Command.withDescription("Create a Brick app in a new folder"),
+  layout({
+    args: "[name]",
+    options: true,
+    after: `
+Examples:
+  brick new my-app                          # asks for each option
+  brick new my-app --yes                    # SQLite, api template, no questions
+  brick new my-app --yes --db postgres --no-git
+`,
+  }),
+);
+
 const lint = Command.make(
   "lint",
   { entry: entryArgument("entry", ENTRY_HELP) },
@@ -774,6 +866,7 @@ const db = Command.make("db").pipe(
 
 const program = brickCommand.pipe(
   Command.withSubcommands([
+    newApp,
     dev,
     start,
     worker,
@@ -787,6 +880,7 @@ const program = brickCommand.pipe(
     helpCommand(
       [],
       new Set([
+        "new",
         "dev",
         "start",
         "worker",

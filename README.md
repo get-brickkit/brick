@@ -31,6 +31,12 @@ bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6
 bun add -d @brickkit/cli
 ```
 
+Or create a working app, with a database, tests and lint, in a new folder:
+
+```sh
+bunx @brickkit/cli new my-app
+```
+
 ## Build a minimal API
 
 Define a service, mount it, and start the server.

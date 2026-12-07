@@ -25,14 +25,20 @@ curl localhost:4000/api/notes/list -H 'authorization: Bearer alice-token'
 
 ## 1. Create the project
 
-Make a folder, initialize a Bun project and install Brick:
+Create the project from the `api` template. `brick new` writes the folder, installs the packages, and sets up the lint rules and the agent files, which this tutorial does not need:
 
 ```sh
-mkdir notes && cd notes
-bun init -y
-bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
-bun add -d @brickkit/cli
+bunx @brickkit/cli new notes --yes --no-agent
+cd notes
 ```
+
+The template holds a sample todos service with its own folders, tests and migration. This tutorial writes a notes service in a few flat files instead, so delete the sample:
+
+```sh
+rm -r src/services src/secrets.ts drizzle _brick .env .env.example .env.test brick.config.ts
+```
+
+The project keeps its `package.json`, its packages and its `tsconfig.json`.
 
 Create `src/notes.ts` with an empty `notes` service:
 
@@ -42,7 +48,7 @@ import { defineService } from "@brickkit/core";
 export const notesService = defineService("notes");
 ```
 
-Create `src/app.ts`, which serves it:
+Replace `src/app.ts`, which serves it:
 
 ```ts title="src/app.ts"
 import { brick } from "@brickkit/core";
