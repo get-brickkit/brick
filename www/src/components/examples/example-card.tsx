@@ -1,7 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRightIcon } from "lucide-react";
 import { trackEvent } from "@/lib/analytics";
-import { type Example, exampleSummary } from "@/lib/examples";
+import type { Example } from "@/lib/examples";
 
 export function ExampleCard({ example }: { readonly example: Example }) {
   return (
@@ -11,12 +10,9 @@ export function ExampleCard({ example }: { readonly example: Example }) {
       onClick={() => trackEvent("example-open", { slug: example.slug })}
       className="group flex flex-col rounded-lg border bg-card p-6 transition-colors hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
     >
-      <div className="flex items-start justify-between gap-4">
-        <h2 className="text-2xl font-medium tracking-tight transition-colors group-hover:text-gopher">
-          {example.title}
-        </h2>
-        <ArrowUpRightIcon className="mt-1 size-5 shrink-0 transition-colors group-hover:text-gopher" />
-      </div>
+      <h2 className="text-2xl font-medium tracking-tight transition-colors group-hover:text-gopher">
+        {example.title}
+      </h2>
       <p className="mt-3 flex-1 leading-relaxed text-muted-foreground">
         {example.description}
       </p>
@@ -27,15 +23,6 @@ export function ExampleCard({ example }: { readonly example: Example }) {
           </li>
         ))}
       </ul>
-      <ul className="mt-5 space-y-1.5 text-sm text-muted-foreground">
-        {example.features.slice(0, 3).map((feature) => (
-          <li key={feature}>— {feature}</li>
-        ))}
-      </ul>
-      <p className="mt-5 flex items-center justify-between gap-3 border-t pt-4 text-xs text-muted-foreground">
-        <span>{exampleSummary(example)}</span>
-        {example.demo && <span className="text-gopher-ink">Live demo</span>}
-      </p>
     </Link>
   );
 }
