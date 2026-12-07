@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import manifest from "../packages/effect/package.json";
@@ -18,9 +18,13 @@ const run = (cmd: string[], cwd: string) => {
 it("ships skills/brick/SKILL.md in the @brickkit/effect tarball", () => {
   const out = mkdtempSync(join(tmpdir(), "brick-pack-"));
   try {
-    // Packs the dist that `bun run check` and CI build before the tests. A build
-    // here would clean and rewrite that dist while other test files run the CLI
-    // on it, and take every core for seconds.
+    // Packs the dist that `bun run check`, CI and the release workflow build before
+    // the tests. A build here would clean and rewrite that dist while other test
+    // files run the CLI on it, and take every core for seconds.
+    if (!existsSync(join(pkg, "dist/index.js")))
+      throw new Error(
+        "Build @brickkit/effect first: bun run --cwd packages/effect build",
+      );
     run(["bun", "pm", "pack", "--destination", out], pkg);
     const tarball = join(out, `brickkit-effect-${manifest.version}.tgz`);
     const entry = "package/dist/skills/brick/SKILL.md";
