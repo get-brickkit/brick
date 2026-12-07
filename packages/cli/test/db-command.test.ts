@@ -418,7 +418,10 @@ describe("brick db on SQLite", () => {
       BRICK_DB_FILE: join(root, "app.db"),
     });
     expect(result.code).toBe(1);
-    expect(result.out).toContain("run `brick db generate` first");
+    // A user's mistake prints one line, not a stack.
+    expect(result.out.trim()).toBe(
+      `Brick: no migrations in ${join(root, "none", "notes")}; run \`brick db generate\` first.`,
+    );
   });
 
   it("keeps the rows that reference a table a push rebuilds", async () => {
@@ -457,9 +460,10 @@ describe("brick db on SQLite", () => {
     expect((await runDb("push", { ...env, BRICK_DB_V2: "1" })).code).toBe(0);
     db.run("INSERT INTO notes VALUES ('1', 'b', 't')");
     // Back to v1 drops the title column.
-    const refused = await runDb("push", env);
+    const refused = await brick(["push"], env);
     expect(refused.code).toBe(1);
     expect(refused.out).toContain("--force");
+    expect(refused.out).not.toContain("Fatal error");
     expect((await brick(["push", "--force"], env)).code).toBe(0);
     expect(db.query("SELECT * FROM notes").all()).toEqual([
       { id: "1", body: "b" },

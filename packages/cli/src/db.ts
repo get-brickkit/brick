@@ -11,6 +11,7 @@ import {
 import { dirname, join } from "node:path";
 import type { AnyDatabaseHandle, BrickApp } from "@brickkit/core";
 import { Cause, Effect, Exit } from "effect";
+import { ConfigError } from "./config";
 import type { Hint, MissingHint } from "drizzle-kit/api-postgres";
 
 /**
@@ -166,11 +167,11 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
   const names = new Set<string>();
   for (const entry of databases) {
     if (entry.handle.name === undefined && entry.services > 1)
-      throw new Error(
+      throw new ConfigError(
         `Brick: services share a database without a name, so its migrations folder would follow service order; give it \`defineDatabase({ name })\`.`,
       );
     if (names.has(entry.name))
-      throw new Error(
+      throw new ConfigError(
         `Brick: two databases are named "${entry.name}"; give each \`defineDatabase({ name })\` its own name, or share one handle between the services.`,
       );
     names.add(entry.name);
@@ -203,13 +204,13 @@ export async function runDbCommand(
 ): Promise<void> {
   const databases = appDatabases(app);
   if (!databases.length)
-    throw new Error("Brick: the app has no database with tables.");
+    throw new ConfigError("Brick: the app has no database with tables.");
   // All or nothing: a folder without migrations stops migrate before any database moves.
   if (command === "migrate")
     for (const entry of databases) {
       const folder = join(options.out, entry.name);
       if (!hasMigrations(folder))
-        throw new Error(
+        throw new ConfigError(
           `Brick: no migrations in ${folder}; run \`brick db generate\` first.`,
         );
     }
@@ -322,7 +323,7 @@ const migrationFolders = (folder: string) => {
     : [];
   const untimed = names.find((name) => !/^\d{14}_/.test(name));
   if (untimed)
-    throw new Error(
+    throw new ConfigError(
       `Brick: ${join(folder, untimed)} does not start with a time (YYYYMMDDHHMMSS_); drizzle orders migrations by it. Rename the folder.`,
     );
   return names;
@@ -358,16 +359,18 @@ const journalEntries = (folder: string) => {
     JSON.parse(readFileSync(file, "utf8")) as { entries?: unknown }
   )?.entries as { tag: string; when: number }[] | undefined;
   if (!Array.isArray(entries))
-    throw new Error(`Brick: ${file} has no entries list; restore it from git.`);
+    throw new ConfigError(
+      `Brick: ${file} has no entries list; restore it from git.`,
+    );
   const second = (when: number) => when - (when % 1000);
   return entries.map(({ tag, when }, index) => {
     if (typeof tag !== "string" || !Number.isInteger(when))
-      throw new Error(
+      throw new ConfigError(
         `Brick: entry ${index} of ${file} needs a string tag and a number when.`,
       );
     const before = entries[index - 1];
     if (before && second(when) < second(before.when))
-      throw new Error(
+      throw new ConfigError(
         `Brick: in ${file}, ${tag} is older than ${before.tag} before it, so drizzle 1.0 would run it first. Set its \`when\` to at least one second after the \`when\` of ${before.tag}.`,
       );
     const tied = [before, entries[index + 1]].some(
@@ -408,7 +411,7 @@ function upgradeFolder(folder: string, label: string): boolean {
   );
   const taken = moves.find(([, to]) => existsSync(to));
   if (taken)
-    throw new Error(
+    throw new ConfigError(
       `Brick: moving ${taken[0]} would overwrite ${taken[1]}. Nothing was moved; move or remove one of them.`,
     );
   for (const [from, to] of moves) {
@@ -589,7 +592,7 @@ async function answering<T>(
       if (losses.length && !force) {
         for (const { kind, entity } of losses)
           console.log(`${kind} ${entity.join(".")}: its data would be lost`);
-        throw new Error(
+        throw new ConfigError(
           `Brick: pushing ${database} would lose data (see above). Rerun with --force to apply it, or use \`brick db generate\` and edit the migration.`,
         );
       }

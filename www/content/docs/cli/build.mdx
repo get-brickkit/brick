@@ -56,7 +56,7 @@ Run: bun /work/uptime/dist/brick/server.js
 
 ## The built server runs the app as it was written
 
-`server.js` serves the app with the options you gave `brick()`: prefix, docs, request logging, events, and the production dashboard. The build flags cannot change those. `--prefix` and `--no-request-logging` still parse, but they stop the build with an error that points to `brick()`.
+`server.js` serves the app with the options you gave `brick()`: prefix, docs, request logging, events, and the production dashboard. The build flags cannot change those.
 
 The built server picks its port from `PORT`, then from `--port` at build time, then `4000`. It reads `BRICK_ROLE` as `brick start` does, so one bundle can run as the API and as the worker:
 
@@ -83,13 +83,11 @@ The production dashboard is the one part that stays outside. Its pages ship as f
 | `--outdir <dir>`               | `build.outdir`, `dist/brick` | The output folder.                                               |
 | `--port <number>`              | `4000`                       | The port the built server uses when `PORT` is not set.           |
 | `--dashboard-extension <file>` | `dashboard.extension`        | A dashboard extension module to build into `<outdir>/dashboard`. |
-| `--prefix <path>`              | none                         | Removed. Fails the build. Set `prefix` in `brick()`.             |
-| `--no-request-logging`         | none                         | Removed. Fails the build. Set `requestLogging` in `brick()`.     |
 | `--config <path>`              | nearest `brick.config.ts`    | The config file to read.                                         |
 
 ## Config keys
 
-`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build, for the same reason as `--no-request-logging`.
+`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build: set `requestLogging` in `brick()` instead.
 
 ## Exit codes
 
