@@ -29,15 +29,14 @@ function Blog() {
           Things you can build.
         </h1>
         <p className="mt-6 max-w-xl text-lg text-muted-foreground">
-          Follow each framework upgrade and learn how to build typed backends,
-          APIs, and tools with BrickKit.
+          Guides for building backends with Brick: typed APIs, workflows, and
+          the tools around them.
         </p>
       </header>
       <section aria-label="Blog posts" className="border-t border-border">
         {posts.length === 0 && (
           <p className="py-9 text-muted-foreground">
-            No posts yet. The blog restarts with Brick 0.17. Until then, release
-            notes are on{" "}
+            Guides are on the way. Release notes are on{" "}
             <a className="underline" href={`${site.repo}/releases`}>
               GitHub
             </a>

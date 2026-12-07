@@ -7,11 +7,20 @@ export type CopyStatus = "idle" | "copied" | "failed";
  * denied permission), select `fallback` so the reader only presses Cmd/Ctrl+C.
  */
 export async function copyText(
-  text: string,
+  text: string | Promise<string>,
   fallback?: Element | null,
 ): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(text);
+    // Safari only allows a write inside the click, so a pending text goes in as a promise.
+    if (typeof text !== "string" && typeof ClipboardItem !== "undefined") {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })),
+        }),
+      ]);
+    } else {
+      await navigator.clipboard.writeText(await text);
+    }
     return true;
   } catch {
     const view = fallback?.ownerDocument.defaultView;
@@ -28,14 +37,17 @@ export async function copyText(
 
 /** Copy state for a button: "copied" or "failed" for 1.5 s, then "idle". */
 export function useCopy(
-  text: string,
+  text: string | (() => Promise<string>),
   fallback: React.RefObject<Element | null>,
 ) {
   const [status, setStatus] = React.useState<CopyStatus>("idle");
   const timer = React.useRef<ReturnType<typeof setTimeout>>(undefined);
   React.useEffect(() => () => clearTimeout(timer.current), []);
   const copy = async () => {
-    const ok = await copyText(text, fallback.current);
+    const ok = await copyText(
+      typeof text === "string" ? text : text(),
+      fallback.current,
+    );
     setStatus(ok ? "copied" : "failed");
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setStatus("idle"), ok ? 1500 : 4000);

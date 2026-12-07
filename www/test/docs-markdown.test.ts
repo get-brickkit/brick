@@ -3,6 +3,7 @@ import {
   assertRendered,
   renderDocsMarkdown,
 } from "../scripts/check-docs-markdown";
+import { blogPrompt } from "../src/lib/blog-prompt";
 
 describe("documentation markdown", () => {
   test("flattens code tabs without losing examples", () => {
@@ -141,5 +142,29 @@ describe("assertRendered", () => {
     assertRendered(
       "A `<Tabs>` in code, {braces} in prose, and a < b.\n\n```tsx\n<Tabs />\n```\n",
     );
+  });
+});
+
+describe("blog prompt", () => {
+  test("opens with the preamble and keeps the post's code blocks", () => {
+    const prompt = blogPrompt(
+      "How to add a thing",
+      renderDocsMarkdown(`<Callout title="Heads up">Bun only.</Callout>
+
+## Step 1
+
+\`\`\`ts
+export const thing = 1;
+\`\`\`
+`),
+    );
+    expect(prompt).toStartWith("You are working in my project.");
+    expect(prompt).toContain(
+      "`bunx brick lint`, `bunx tsc --noEmit` and `bun test`",
+    );
+    expect(prompt).toContain("# How to add a thing");
+    expect(prompt).toContain("```ts\nexport const thing = 1;\n```");
+    expect(prompt).toContain("> Heads up");
+    expect(prompt).not.toContain("<Callout");
   });
 });

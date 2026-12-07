@@ -213,14 +213,16 @@ export async function checkSnippets(snippets: Snippet[]): Promise<string[]> {
 
 if (import.meta.main) {
   const started = Date.now();
-  const root = join(wwwRoot, "content/docs");
   const snippets: Snippet[] = [];
   let pages = 0;
-  for await (const path of new Bun.Glob("**/*.mdx").scan(root)) {
-    const file = join(root, path);
-    const found = extractSnippets(file, readFileSync(file, "utf8"));
-    if (found.length > 0) pages++;
-    snippets.push(...found);
+  for (const dir of ["content/docs", "content/blog"]) {
+    const root = join(wwwRoot, dir);
+    for await (const path of new Bun.Glob("**/*.mdx").scan(root)) {
+      const file = join(root, path);
+      const found = extractSnippets(file, readFileSync(file, "utf8"));
+      if (found.length > 0) pages++;
+      snippets.push(...found);
+    }
   }
   // The home page shows these without a docs page around them.
   const home = join(wwwRoot, "src/lib");

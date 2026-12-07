@@ -113,7 +113,10 @@ const NOCHECK = /(?:^|\s)nocheck(?:=(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)/;
 
 export function remarkDocsMarkdown() {
   return (tree: Root, file: Parameters<typeof replaceSource>[0]) => {
-    if (file.path && !file.path.replaceAll("\\", "/").includes("content/docs/"))
+    if (
+      file.path &&
+      !/content\/(docs|blog)\//.test(file.path.replaceAll("\\", "/"))
+    )
       return;
     const exports = new Map<string, Expression>();
     visit(tree, "mdxjsEsm", (node) => {

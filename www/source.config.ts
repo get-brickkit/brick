@@ -41,12 +41,16 @@ export const blog = defineDocs({
   dir: "content/blog",
   docs: {
     lastModified: true,
+    postprocess: {
+      includeProcessedMarkdown: docsMarkdownOptions,
+    },
     schema: pageSchema.extend({
       description: z.string(),
       date: z.iso.date(),
       category: z.enum(["release", "guide"]),
       author: z.string().default("BrickKit team"),
       version: z.string().optional(),
+      snippets: z.literal("checked").optional(),
     }),
   },
 });
