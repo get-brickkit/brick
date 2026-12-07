@@ -230,6 +230,7 @@ it("moves named schemas to components and points refs at them", () => {
       .schema,
   ).toEqual({
     $ref: "#/components/schemas/DealEncoded",
+    unevaluatedProperties: false,
   });
   expect(
     spec.paths["/api/deals/list"].get.parameters.map((p: any) => p.name),
@@ -318,4 +319,46 @@ it("describes Schema.Json and Schema.MutableJson as a recursive JSON value, not 
   expect(input.properties.mutable).toEqual({
     $ref: "#/components/schemas/Json",
   });
+});
+
+it("closes a request body the way `strict` refuses extra keys", () => {
+  const service = defineService("orders");
+  const Meta = Schema.Struct({ a: Schema.String });
+  const Named = Schema.Struct({ title: Schema.String }).annotate({
+    identifier: "NewOrder",
+  });
+  const input = Schema.Struct({ title: Schema.String, meta: Meta });
+  service.action({ name: "root", input, execute: () => Effect.void });
+  service.action({
+    name: "deep",
+    strict: "deep",
+    input,
+    execute: () => Effect.void,
+  });
+  service.action({
+    name: "loose",
+    strict: false,
+    input,
+    execute: () => Effect.void,
+  });
+  service.action({ name: "named", input: Named, execute: () => Effect.void });
+  const spec = generateOpenApiSpec({ services: [service] });
+  const body = (name: string) =>
+    spec.paths[`/api/orders/${name}`].post.requestBody.content[
+      "application/json"
+    ].schema;
+  const closed = (schema: any) => [
+    schema.additionalProperties,
+    schema.properties.meta?.additionalProperties,
+  ];
+  // `true` refuses extra keys at the root only; nested ones are dropped.
+  expect(closed(body("root"))).toEqual([false, true]);
+  expect(closed(body("deep"))).toEqual([false, false]);
+  expect(closed(body("loose"))).toEqual([true, true]);
+  // A named schema may describe an output too: the body closes it where it points at it.
+  expect(body("named")).toEqual({
+    $ref: "#/components/schemas/NewOrder",
+    unevaluatedProperties: false,
+  });
+  expect(spec.components.schemas.NewOrder.additionalProperties).toBe(true);
 });

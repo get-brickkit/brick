@@ -10,9 +10,15 @@ const get: BrickClientAction<{ id: string }, { id: string }> = {
   serviceName: "records",
   config: { method: "GET", path: "/records/:id" },
 };
+const search: BrickClientAction<{ q?: string }, { id: string }[]> = {
+  kind: "action",
+  name: "search",
+  serviceName: "records",
+  config: { method: "GET", path: "/records/search" },
+};
 const api = createBrickQueryClient({
   baseUrl: "https://example.test",
-  contract: { records: { get } },
+  contract: { records: { get, search } },
 });
 
 // Checked by tsc, without invoking Vue composables outside a setup scope.
@@ -36,6 +42,9 @@ function vueQueryConsumer() {
   const invalidId: number = plain.data.value!.id;
   // @ts-expect-error Required action input remains required.
   api.records.get.queryOptions();
+  // An input whose fields are all optional can be left out.
+  api.records.search.queryOptions();
+  void api.records.search();
 
   const cache = new QueryClient();
   const cached = cache.getQueryData(

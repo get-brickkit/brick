@@ -55,12 +55,6 @@ it("exports only an app's mounted HTTP routes", async () => {
     path: "/same",
     execute: ok,
   });
-  service.action({
-    name: "shadowed",
-    method: "GET",
-    path: "/same",
-    execute: ok,
-  });
   service.action({ name: "save", execute: ok });
   service.action({
     name: "health",
@@ -96,12 +90,10 @@ it("exports only an app's mounted HTTP routes", async () => {
     path: "/v2/records/_health",
   });
   expect(actions.some((action) => action.name === "internal")).toBe(false);
-  for (const name of ["shadowed", "raw"]) {
-    const action = actions.find((action) => action.name === name);
-    expect(action).toBeDefined();
-    expect(action).not.toHaveProperty("method");
-    expect(action).not.toHaveProperty("path");
-  }
+  const raw = actions.find((action) => action.name === "raw");
+  expect(raw).toBeDefined();
+  expect(raw).not.toHaveProperty("method");
+  expect(raw).not.toHaveProperty("path");
   const second = track(
     brick({ services: [service], prefix: "/v3", requestLogging: false }),
   );

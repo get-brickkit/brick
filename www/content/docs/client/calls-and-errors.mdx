@@ -49,6 +49,7 @@ The client reads the method and path of each action from the contract. For `GET`
 - A query string holds one pair per field. An array repeats the key, and an object is sent as JSON text.
 - If a body field holds a `Blob` or `File`, the client sends `multipart/form-data` instead of JSON, and `fetch` sets the boundary.
 - A missing path parameter throws before any request is sent.
+- An action with no input, or whose input fields are all optional, can be called with no argument, such as `api.orders.list()`. The server reads a missing input as `{}`.
 
 ## Options apply per client and per call
 

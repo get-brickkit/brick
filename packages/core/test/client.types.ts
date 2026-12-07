@@ -9,6 +9,8 @@ import type {
 type AppContract = {
   page: {
     list: BrickClientAction<{ limit?: number } | undefined, unknown[]>;
+    // As `brick gen client` types an input whose fields are all optional.
+    search: BrickClientAction<{ q?: string; limit?: number }, unknown[]>;
     create: BrickClientAction<
       { title: string; content: string },
       { id: string; title: string },
@@ -30,6 +32,10 @@ export const unknownCode: InferActionErrorCodes<AppContract["page"]["create"]> =
 export async function typeChecks(api: BrickClient<AppContract>) {
   // An input that may be undefined can be left out.
   await api.page.list();
+  // So can an input whose fields are all optional: the server reads it as `{}`.
+  await api.page.search();
+  // @ts-expect-error q must be a string
+  void api.page.search({ q: 1 });
   const created: { id: string; title: string } = await api.page.create({
     title: "Hello",
     content: "World",
