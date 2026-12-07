@@ -291,7 +291,7 @@ export function workflowEngine(
 
     /**
      * Ends the execution, `failed` when its result is a failure, with the result,
-     * which `poll` reads once the process that ran it is gone, and the cause.
+     * which `poll` reads from the moment it is written, and the cause.
      */
     const finish = (name: string, executionId: string, result: Run) =>
       Effect.flatMap(store.get(executionKey(name, executionId)), (row) =>
@@ -878,7 +878,11 @@ export function workflowEngine(
             const state = executions.get(executionId);
             if (!state) return saved(workflow._tag, executionId);
             const exit = state.fiber?.pollUnsafe();
-            if (!exit) return Effect.succeedNone;
+            // A run that ended is saving its end inside its fiber: once the row has the result, answer from it.
+            if (!exit)
+              return state.finished
+                ? saved(workflow._tag, executionId)
+                : Effect.succeedNone;
             return exit._tag === "Success"
               ? Effect.succeedSome(exit.value)
               : Effect.die(exit.cause);
