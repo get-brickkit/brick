@@ -47,6 +47,8 @@ A declared error is a `Schema.TaggedError` with an `httpApiStatus` annotation be
 - The `code` is the tag in screaming snake case: `OutOfStock` is `OUT_OF_STOCK`. A `brickCode` annotation sets another code.
 - The `details` are the error's other fields: `{ "sku": "mug" }`.
 
+A declared error is an expected outcome, so Brick logs no stack trace for it. A 4xx is not logged. A 5xx, such as a `502` when an upstream service refuses, is logged as one line with its code, status and message, plus the error's `cause` when it has one.
+
 The call above answers:
 
 ```json
