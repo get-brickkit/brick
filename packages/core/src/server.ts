@@ -1,5 +1,6 @@
 import {
   Cause,
+  Clock,
   Effect,
   Exit,
   type Fiber,
@@ -1144,9 +1145,17 @@ export function brick<
             "GET",
             LOCAL_FILES_ROUTE,
             serve((_, web) =>
-              Effect.promise(() => localFilesRoute(localDirs)(web)).pipe(
-                Effect.map(HttpServerResponse.fromWeb),
-              ),
+              Effect.gen(function* () {
+                // The app's own clock, which a test replaces with a `TestClock`.
+                const now = yield* Clock.currentTimeMillis.pipe(
+                  Effect.provideContext(yield* runtime.contextEffect),
+                );
+                return HttpServerResponse.fromWeb(
+                  yield* Effect.promise(() =>
+                    localFilesRoute(localDirs)(web, now),
+                  ),
+                );
+              }),
             ),
           ),
         ]

@@ -82,7 +82,7 @@ Methods fail with `StorageError`. You do not declare it in the action's `errors`
 
 Nothing connects and no credential is read until the first call, so `brick info` and `brick gen` can import the app without them. Give the credentials `s3:ListBucket` as well as `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject`. Without `ListBucket`, S3 answers a missing file with 403 instead of 404, and `get` fails instead of returning `undefined`.
 
-A signed link is a bearer credential until it expires, so do not log it. Brick's own errors never include one.
+A signed link is a bearer credential until it expires, so do not log it. Brick's own errors never include one. A local link dates and expires on the Effect `Clock`, so `TestClock.adjust` ends one in a test.
 
 ## Local mode writes to a directory
 
