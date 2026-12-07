@@ -38,7 +38,7 @@ coverage/
 
 # Brick-TS local dev cache & state
 .brick/
-_brick/
+**/_brick/contract.ts
 *.db
 *.sqlite
 *.sqlite-journal

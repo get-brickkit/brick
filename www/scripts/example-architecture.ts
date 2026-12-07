@@ -1,7 +1,6 @@
 // Runs inside one example directory (cwd) and prints its architecture as JSON.
 // Usage: bun example-architecture.ts <entry>
 // The generator runs this in a subprocess so example code never reaches the site.
-import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -9,13 +8,10 @@ const entry = process.argv[2];
 if (!entry) throw new Error("Usage: example-architecture.ts <entry>");
 
 // Use the example's own @brickkit/core, as the example's code does.
-const require = createRequire(resolve("package.json"));
-const core = await import(
-  pathToFileURL(require.resolve("@brickkit/core")).href
-);
-const drizzle = await import(
-  pathToFileURL(require.resolve("drizzle-orm")).href
-).catch(() => undefined);
+const fromExample = (specifier: string) =>
+  pathToFileURL(Bun.resolveSync(specifier, process.cwd())).href;
+const core = await import(fromExample("@brickkit/core"));
+const drizzle = await import(fromExample("drizzle-orm")).catch(() => undefined);
 
 const mod = await import(pathToFileURL(resolve(entry)).href);
 

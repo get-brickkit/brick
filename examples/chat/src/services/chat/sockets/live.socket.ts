@@ -1,0 +1,40 @@
+import { eq } from "drizzle-orm";
+import { Schema } from "effect";
+import { chat } from "../chat.service";
+import { allowChatter, Chatter } from "../chatter";
+import { Message } from "../message";
+import { RoomId } from "../room-id";
+import { rooms } from "../resources/room/rooms.table";
+
+const ROOM_PREFIX = "room:";
+
+export const roomChannel = (roomId: string) => `${ROOM_PREFIX}${roomId}`;
+
+const Typing = Schema.Struct({
+  roomId: RoomId,
+  nickname: Schema.String,
+});
+
+export const live = chat.socket({
+  name: "live",
+  input: { typing: Schema.Struct({ roomId: RoomId }) },
+  output: { message: Message, typing: Typing },
+  guard: () => allowChatter,
+  join: function* ({ ctx, room }) {
+    if (!room.startsWith(ROOM_PREFIX)) return false;
+    const [found] = yield* ctx.db
+      .select({ id: rooms.id })
+      .from(rooms)
+      .where(eq(rooms.id, room.slice(ROOM_PREFIX.length)));
+    return found !== undefined;
+  },
+  handlers: {
+    typing: function* ({ input, socket }) {
+      const { nickname } = yield* Chatter;
+      yield* socket.emit(roomChannel(input.roomId), "typing", {
+        roomId: input.roomId,
+        nickname,
+      });
+    },
+  },
+});

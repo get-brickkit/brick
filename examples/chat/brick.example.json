@@ -1,0 +1,16 @@
+{
+  "title": "Realtime chat",
+  "description": "A small chat backend: rooms with CRUD, a validated post action that emits an event, a socket that pushes new messages and typing to a room, cursor history and a retention schedule.",
+  "tags": ["Sockets", "Events", "CRUD", "Schedules", "SQLite"],
+  "features": [
+    "A rooms resource from crud(), with a middleware that reads the nickname and a guard that reserves names",
+    "A postMessage action with a validated body, a per-chatter rate limit and a typed RoomNotFound error, recording a MessagePosted event with the write",
+    "A listener that broadcasts each event to the room's socket subscribers",
+    "A live socket on brick.v1: join checks the room exists, and typing reaches the room",
+    "A keyset-paged history action and a schedule that prunes old messages in batches",
+    "Tests on the typed client, a real socket and a TestClock"
+  ],
+  "entry": "src/app.ts",
+  "run": ["bun run --cwd examples/chat dev"],
+  "runNote": "The server listens on port 4100 and keeps its data in .data/chat.sqlite."
+}

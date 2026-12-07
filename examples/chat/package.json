@@ -1,0 +1,26 @@
+{
+  "name": "brick-chat-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gen": "brick gen",
+    "dev": "brick dev --no-dashboard --port 4100",
+    "start": "brick start",
+    "test": "brick gen && bun test test",
+    "typecheck": "brick gen && tsc --noEmit -p .",
+    "lint": "brick lint",
+    "client": "bun scripts/client.ts"
+  },
+  "dependencies": {
+    "@brickkit/cli": "workspace:*",
+    "@brickkit/core": "workspace:*",
+    "@effect/sql-sqlite-bun": "4.1.7",
+    "drizzle-orm": "1.0.0-rc.6",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "oxlint": "^1.93.0",
+    "typescript": "^7.0.2"
+  }
+}
