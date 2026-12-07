@@ -38,6 +38,8 @@ Every limit in a list applies. Here a client gets 20 tries a minute from one add
 
 Each limit is a fixed window. Brick counts it in a key-value storage, the service's own `storage` or else the app's. An action with `rateLimit` in an app with neither fails with a message that says to add one. Use `memory()` in tests and on one process, and `redis()` when several processes serve the app, so they share one count. See [Files and storage](/docs/files-and-storage#key-value-storage-holds-counters-and-markers).
 
+A `memory()` window follows the Effect `Clock`, so in a test `TestClock.adjust` ends it. A `redis()` window follows the Redis server's clock, which `TestClock` does not move.
+
 When Redis cannot be reached, Brick counts in the process's memory, probes Redis once a second, and goes back once it answers. A Redis outage lets more calls through across processes, but never refuses every call.
 
 ## `per` picks whose calls count together

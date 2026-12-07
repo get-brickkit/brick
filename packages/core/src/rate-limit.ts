@@ -1,5 +1,5 @@
 import { isIPv4, isIPv6 } from "node:net";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import type { Stage } from "./action";
 import { CurrentIdentity, type Identity } from "./actor";
 import { RateLimited } from "./errors";
@@ -238,10 +238,9 @@ function increment(
   key: string,
   windowMs: number,
 ): Effect.Effect<Counter, StorageError> {
-  return Effect.suspend(() => {
-    let fallback = fallbacks.get(storage);
+  return Effect.flatMap(Clock.currentTimeMillis, (now) => {
+    const fallback = fallbacks.get(storage);
     if (fallback) {
-      const now = Date.now();
       if (fallback.active) {
         if (now >= fallback.probeAt) {
           fallback.probeAt = now + PROBE_MS;
@@ -257,7 +256,6 @@ function increment(
     return storage.increment(key, windowMs).pipe(
       Effect.catchTag("StorageUnavailableError", (error) =>
         Effect.sync(() => {
-          const now = Date.now();
           let current = fallbacks.get(storage);
           if (!current)
             fallbacks.set(
