@@ -38,6 +38,7 @@ export type Action =
 
 export const initialState: DashboardState = {
   traces: [],
+  jobs: [],
   failures: [],
   reloads: [],
   architecture: null,
@@ -77,6 +78,11 @@ export function reduce(state: DashboardState, action: Action): DashboardState {
         traces: [action.trace, ...state.traces].slice(0, LIVE_LIMITS.traces),
       };
     }
+    case "job":
+      return {
+        ...state,
+        jobs: [action.trace, ...state.jobs].slice(0, LIVE_LIMITS.jobs),
+      };
     case "failure":
       return {
         ...state,

@@ -491,7 +491,16 @@ sqlite3 notes.sqlite "select name, listener, status from brick_outbox"
 notes.created|log-created|delivered
 ```
 
-The event reached the `log-created` listener. The `Note created` line from `Effect.log` does not show today. Under `brick dev` with telemetry on, a listener's log lines reach neither the terminal nor the [Logs view](/docs/dashboard/logs). The outbox row is the check. In the dashboard, the trace of the request shows both `SQL INSERT` statements between one `BEGIN` and `COMMIT`.
+The event reached the `log-created` listener. The terminal running `brick dev` prints the listener's line, followed by the ids of the request that created the note:
+
+```text
+[INFO] Note created: Call mom {
+  requestId: "req_…",
+  traceId: "…",
+}
+```
+
+The [Logs view](/docs/dashboard/logs) of the dashboard lists the line too, under `listener log-created`. The trace of the request shows both `SQL INSERT` statements between one `BEGIN` and `COMMIT`.
 
 ## 6. Purge old notes every night
 
@@ -580,7 +589,11 @@ NAME             WHEN       NEXT RUN                  LAST RUN
 purge-old-notes  0 3 * * *  2026-12-08T03:00:00.000Z  succeeded 2026-12-07T17:31:20.850Z
 ```
 
-The `LAST RUN` column is the check. The `Purged` log line does not show today, for the same reason as the listener's line in step 5.
+The `LAST RUN` column is the check. The terminal running `brick dev` prints the run's line, and the Logs view lists it under `schedule purge-old-notes`:
+
+```text
+[INFO] Purged 0 old notes
+```
 
 ## 7. Test the actions
 

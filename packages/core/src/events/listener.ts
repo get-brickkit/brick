@@ -109,8 +109,8 @@ export function defineListener(
   const refs = new Map(
     items.filter(isEventRef).map((ref) => [ref.name, ref] as const),
   );
-  // A generator `run` runs as `Effect.fn("listener <name>")`.
-  const run = handler(`listener ${config.name}`, config.run);
+  // A generator `run` runs as `Effect.fn("<name>")`, inside the delivery's `listener <name>` span.
+  const run = handler(config.name, config.run);
   return Object.freeze({
     name: config.name,
     on: Object.freeze(on),

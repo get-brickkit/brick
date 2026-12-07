@@ -1,10 +1,11 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { Effect, Logger, Schema } from "effect";
 import {
   GLOBAL_SYMBOL,
   brick,
+  brickLogger,
   defineDatabase,
   defineService,
   hmacSignature,
@@ -503,6 +504,41 @@ describe("the dashboard's feed", () => {
         record.phase === "start" && record.name === "action users.getUser",
     );
     expect(action).toMatchObject({ parentSpanId: start?.spanId });
+  });
+
+  it("records a schedule run's Effect.log line on its span, and still prints it once", async () => {
+    const key = Symbol.for(GLOBAL_SYMBOL.logsCapture);
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    (globalThis as Record<symbol, unknown>)[key] = true;
+    try {
+      const run = traceScheduleRun(
+        {
+          schedule: "purge",
+          trigger: "schedule",
+          attempt: 1,
+          slot: "2026-01-01T00:00:00.000Z",
+        },
+        Effect.log("purged 3"),
+      );
+      await Effect.runPromise(
+        run.pipe(
+          Effect.provide(telemetryLayer),
+          Effect.provide(Logger.layer([brickLogger])),
+        ),
+      );
+      expect(
+        log.mock.calls.filter((call) => call.includes("purged 3")),
+      ).toEqual([["[INFO]", "purged 3"]]);
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[key];
+      log.mockRestore();
+    }
+    const logs = spanNamed("schedule purge").events.filter(
+      (event) => event.name === "log",
+    );
+    expect(logs.map((event) => event.attributes)).toEqual([
+      { "log.level": "info", "log.message": "purged 3" },
+    ]);
   });
 
   it("turns Effect.log lines into span events while a dashboard collects logs", async () => {

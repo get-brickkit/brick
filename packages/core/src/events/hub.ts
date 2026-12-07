@@ -15,7 +15,7 @@ import {
   type OutboxCounts,
 } from "./dispatcher";
 import { newEventId } from "./id";
-import { traceScheduleRun } from "../telemetry";
+import { traceListenerDelivery, traceScheduleRun } from "../telemetry";
 import {
   listenerWorkflow,
   requireEngine,
@@ -338,10 +338,12 @@ export function createEvents(
                   Effect.flatMap(starter(`listener:${name}`), (found) =>
                     found.start(event),
                   )
-              : (delivery) =>
-                  Effect.suspend(() => run(delivery)).pipe(
+              : (delivery) => {
+                  const ran = Effect.suspend(() => run(delivery)).pipe(
                     Effect.provideContext(context),
-                  ),
+                  );
+                  return telemetry ? traceListenerDelivery(delivery, ran) : ran;
+                },
           };
           deliverables.set(name, found);
         }

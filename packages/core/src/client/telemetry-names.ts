@@ -33,6 +33,10 @@ export const ATTR = {
   scheduleAttempt: "brick.schedule.attempt",
   scheduleSlot: "brick.schedule.slot",
   scheduleOutcome: "brick.schedule.outcome",
+  /** A listener delivery: the listener, the event and which try. */
+  listener: "brick.listener",
+  listenerEvent: "brick.listener.event",
+  listenerAttempt: "brick.listener.attempt",
   /** A `background` run: the name it was given. */
   background: "brick.background",
   /** A raw socket connection: its route name, id, frames and bytes received, and close code. */

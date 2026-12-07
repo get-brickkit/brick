@@ -37,6 +37,7 @@ const trace = {
 
 const snapshot = {
   traces: [trace],
+  jobs: [],
   failures: [],
   reloads: [],
   architecture: null,

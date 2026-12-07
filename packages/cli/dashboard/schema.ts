@@ -157,6 +157,7 @@ export const PeerSyncStatus = Schema.Struct({
 
 export const DashboardSnapshot = Schema.Struct({
   traces: Schema.Array(TraceSummary),
+  jobs: Schema.Array(TraceSummary),
   failures: Schema.Array(FailureSummary),
   reloads: Schema.Array(ReloadSummary),
   architecture: Schema.NullOr(ArchitectureSnapshot),
@@ -174,6 +175,7 @@ export const DashboardSnapshot = Schema.Struct({
 /** The telemetry events of `/api/events`, each sent under its `type`. */
 export const DevTelemetryEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("trace"), trace: TraceSummary }),
+  Schema.Struct({ type: Schema.Literal("job"), trace: TraceSummary }),
   Schema.Struct({ type: Schema.Literal("failure"), failure: FailureSummary }),
   Schema.Struct({ type: Schema.Literal("reload"), reload: ReloadSummary }),
   Schema.Struct({

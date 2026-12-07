@@ -195,16 +195,21 @@ export const LogRow = LogRowDef.make({
             action("Only lines of this request", Crosshair)
               .key("only")
               .on("click", LogRowMessage.ClickedOnlyRequest()),
-            h.a
-              .key("open")
-              .attr(
-                "href",
-                AppRoute.Request.href({ params: { traceId: entry.traceId } }),
-              )
-              .attr("aria-label", "Open the request")
-              .attr("title", "Open the request")
-              .class(ACTION)
-              .children(icon(h, ArrowUpRight, "size-3.5")),
+            // A schedule's or listener's line has no request to open.
+            entry.method
+              ? h.a
+                  .key("open")
+                  .attr(
+                    "href",
+                    AppRoute.Request.href({
+                      params: { traceId: entry.traceId },
+                    }),
+                  )
+                  .attr("aria-label", "Open the request")
+                  .attr("title", "Open the request")
+                  .class(ACTION)
+                  .children(icon(h, ArrowUpRight, "size-3.5"))
+              : null,
           ),
       );
   },

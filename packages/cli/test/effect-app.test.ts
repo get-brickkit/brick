@@ -531,8 +531,8 @@ export const pg = () => import("@effect/sql-pg");
     const [hello] = architecture.schema.services;
     expect(hello.name).toBe("hello");
     expect(hello.sockets.map((socket: any) => socket.name)).toEqual(["live"]);
-    // Logs are the dashboard's, not the console's.
-    expect(read()).not.toContain("greeting Zed");
+    // The dashboard shows the line, and the console still prints it once.
+    expect(read().split("greeting Zed")).toHaveLength(2);
 
     const mcp = (method: string, params?: object) =>
       fetch(`${dashboard}/mcp`, {

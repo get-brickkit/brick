@@ -3,6 +3,7 @@ import type { ApiDocument } from "@brickkit/core";
 import {
   ATTR,
   LIVE_LIMITS,
+  SPAN,
   type ApiSnapshot,
   type ArchitectureSchema,
   type ArchitectureSnapshot,
@@ -62,6 +63,7 @@ interface TraceEntry {
  */
 export class DevTelemetryStore {
   readonly #traces = new Map<string, TraceEntry>();
+  readonly #jobs: TraceSummary[] = [];
   readonly #failures: FailureSummary[] = [];
   #peers: PeerSyncStatus[] | undefined;
   readonly #reloads: ReloadSummary[] = [];
@@ -100,9 +102,12 @@ export class DevTelemetryStore {
     for (const entry of touched) {
       const trace = summarize(entry);
       if (!isListedRequest(trace)) {
-        // A finished background span would only crowd requests out of the cap.
-        if (entry.rootSpanId !== undefined && entry.endMs !== undefined)
+        // A finished background span would only crowd requests out of the cap;
+        // one that logged is kept apart, for the Logs view.
+        if (entry.rootSpanId !== undefined && entry.endMs !== undefined) {
           this.#traces.delete(entry.traceId);
+          if (hasLogLines(trace)) this.#addJob(trace);
+        }
         continue;
       }
       this.#emit({ type: "trace", trace });
@@ -112,6 +117,12 @@ export class DevTelemetryStore {
         this.#history?.saveTrace(trace);
       }
     }
+  }
+
+  #addJob(trace: TraceSummary): void {
+    this.#jobs.unshift(trace);
+    if (this.#jobs.length > LIMITS.jobs) this.#jobs.length = LIMITS.jobs;
+    this.#emit({ type: "job", trace });
   }
 
   recordWorkerError(
@@ -240,6 +251,7 @@ export class DevTelemetryStore {
         .reverse()
         .map(summarize)
         .filter(isListedRequest),
+      jobs: [...this.#jobs],
       failures: [...this.#failures],
       reloads: [...this.#reloads],
       architecture: this.#architecture,
@@ -433,6 +445,11 @@ export class DevTelemetryStore {
     }
   }
 }
+
+const hasLogLines = (trace: TraceSummary) =>
+  trace.spans.some((span) =>
+    span.events.some((event) => event.name === SPAN.logEvent),
+  );
 
 function summarize(entry: TraceEntry): TraceSummary {
   const spans = [...entry.spans.values()].sort((a, b) => a.startMs - b.startMs);

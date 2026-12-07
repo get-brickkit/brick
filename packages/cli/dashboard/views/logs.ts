@@ -1,6 +1,7 @@
 /*
- * What actions, tools, and endpoints logged with `ctx.logger` (or `console`)
- * while handling this run's requests, newest first. Finding one line is the
+ * What actions, tools, and endpoints logged with `Effect.log` (or `console`)
+ * while handling this run's requests, and what its schedules, listeners and
+ * background loops logged, newest first. Finding one line is the
  * point: a search with phrases, `level:`, `route:`, `action:`, and `trace:`,
  * counts at each level, how far back to look, and a pause so the list holds
  * still while it is read. Each line links to its request.
@@ -91,13 +92,21 @@ export const PersistLogPrefs = Command.make(
     }).pipe(Effect.as(Component.noop)),
 );
 
-/** The lines of the requests kept, built again only when the requests change. */
+/** The lines of the requests and jobs kept, built again only when they change. */
 let lastTraces: TraceSummary[] | undefined;
+let lastJobs: TraceSummary[] | undefined;
 let lastLines: ReturnType<typeof collectLogs> = [];
-const linesOf = (traces: TraceSummary[]) => {
-  if (lastTraces !== traces) {
+const linesOf = ({
+  traces,
+  jobs,
+}: {
+  traces: TraceSummary[];
+  jobs: TraceSummary[];
+}) => {
+  if (lastTraces !== traces || lastJobs !== jobs) {
     lastTraces = traces;
-    lastLines = collectLogs(traces, LIMIT);
+    lastJobs = jobs;
+    lastLines = collectLogs([...traces, ...jobs], LIMIT);
   }
   return lastLines;
 };
@@ -157,8 +166,7 @@ export const LogsView = LogsViewDef.make({
           PersistLogPrefs.make({ levels: next, since: $.model.since }),
         );
       },
-      ClickedPause: () =>
-        $.evolve({ frozen: linesOf($.reads.dashboard.traces) }),
+      ClickedPause: () => $.evolve({ frozen: linesOf($.reads.dashboard) }),
       ClickedResume: () => $.evolve({ frozen: null }),
       ClickedShowMore: () => $.evolve({ limit: (limit) => limit + PAGE }),
       ClickedClearFilters: () =>
@@ -189,7 +197,7 @@ export const LogsView = LogsViewDef.make({
       ),
   ],
   view: (h, model) => {
-    const live = linesOf(h.reads.dashboard.traces);
+    const live = linesOf(h.reads.dashboard);
     const source = model.frozen ?? live;
     const fresh = (() => {
       if (model.frozen === null) return 0;
