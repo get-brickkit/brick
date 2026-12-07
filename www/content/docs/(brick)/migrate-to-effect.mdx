@@ -2074,6 +2074,7 @@ A tool marked `dashboard: true` is served to the dashboard's MCP (`/mcp` of `bri
 - **No `deps`.** A plugin that needs a client defines its own `Context.Service`, reads it with `yield*` in its actions, listeners and hooks, and the app provides it in its layer. The install takes no `{ deps }`.
 - **`brick` is checked against `@brickkit/effect`'s version.**
 - **`requires: ["@brickkit/crud"]` has no meaning**, since `crud` is not a plugin. Drop it.
+- **The plugin id of the CRUD routes is `@brickkit/core/crud`**, not `@brickkit/crud`. It shows as `plugin` in the contract and `info`, and as `x-brick-plugin` in OpenAPI.
 - **Host hooks run through `crud`** (see [CRUD](#crud)).
 
 <Tabs items={["Before", "After"]}>

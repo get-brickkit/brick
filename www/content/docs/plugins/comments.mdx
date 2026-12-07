@@ -20,7 +20,7 @@ import { crud } from "@brickkit/crud";
 export const comments = definePlugin({
   name: "@brick-examples/comments",
   brick: "^0.11.0",
-  requires: ["@brickkit/crud"],
+  requires: ["@brickkit/core/crud"],
   options: t.Object({
     maxLength: t.Integer({
       default: 2000,

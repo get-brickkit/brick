@@ -19,7 +19,7 @@ import { definePlugin } from "@brickkit/core";
 export const history = definePlugin({
   name: "@acme/brick-history",
   brick: "^0.11.0",
-  requires: ["@brickkit/crud"],
+  requires: ["@brickkit/core/crud"],
 
   // Created in the host's database as <resource>_history.
   tables: ({ table, text, timestamp, json }) => ({

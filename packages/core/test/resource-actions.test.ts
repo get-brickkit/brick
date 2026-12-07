@@ -336,7 +336,9 @@ test("crud refuses to install over a resource action that took one of its segmen
       access: "public",
       fields: { id: { read: true } },
     }),
-  ).toThrow(/duplicate name "order.count".*"count" is a @brickkit\/crud route/);
+  ).toThrow(
+    /duplicate name "order.count".*"count" is a @brickkit\/core\/crud route/,
+  );
 });
 
 test("rejects a bad action name, access on a plain action, a path without :id, and an input that is not a struct", () => {

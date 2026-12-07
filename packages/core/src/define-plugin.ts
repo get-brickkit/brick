@@ -223,7 +223,7 @@ const snake = (value: string) =>
  * @example
  * export const audit = definePlugin({
  *   name: "@acme/brick-audit",
- *   requires: ["@brickkit/crud"],
+ *   requires: ["@brickkit/core/crud"],
  *   options: Schema.Struct({
  *     table: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("audit"))),
  *   }),

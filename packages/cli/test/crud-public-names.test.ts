@@ -27,7 +27,7 @@ it("plugin client contract, OpenAPI and IR use public names (issue #27)", async 
     .resource({ name: "page", table: pages, id: pages.id })
     .use(
       defineResourcePlugin({
-        name: "@brickkit/crud",
+        name: "@brickkit/core/crud",
         setup({ routes }) {
           const list = routes.action({
             name: "list",
@@ -52,21 +52,21 @@ it("plugin client contract, OpenAPI and IR use public names (issue #27)", async 
     // Typed client calls api.pages.page.list (public namespace).
     expect(Object.keys(contract.pages.page)).toEqual(["list"]);
     expect(contract.pages.page.list.name).toBe("page.list");
-    expect(contract.pages.page.list.plugin).toBe("@brickkit/crud");
+    expect(contract.pages.page.list.plugin).toBe("@brickkit/core/crud");
     expect(contract.pages.page.list.resource).toBe("page");
     const namesInContract = JSON.stringify(
       Object.values(contract.pages.page as Record<string, any>).map(
         (m: any) => m.name,
       ),
     );
-    expect(namesInContract).not.toContain("@brickkit/crud");
+    expect(namesInContract).not.toContain("@brickkit/core/crud");
 
     const spec = generateOpenApiSpec({ services: [service], prefix: "/api" });
     const ops = Object.values(spec.paths).flatMap((p) =>
       Object.values(p as Record<string, unknown>),
     ) as any[];
     expect(ops).toHaveLength(1);
-    expect(ops[0].operationId).not.toContain("@brickkit/crud");
+    expect(ops[0].operationId).not.toContain("@brickkit/core/crud");
     expect(ops[0].summary).toBe("pages.page.list");
 
     expect(app.definition.routes.map((r) => r.action)).toEqual(["page.list"]);

@@ -2,7 +2,7 @@ import type { HttpMethod } from "./action";
 
 /** Where a plugin mounted one of its actions. */
 export interface PluginRouteBinding {
-  /** The plugin's name (`@brickkit/crud`). Kept apart from the action's public name. */
+  /** The plugin's name (`@brickkit/core/crud`). Kept apart from the action's public name. */
   plugin: string;
   service: string;
   resource?: string | undefined;

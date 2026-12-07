@@ -115,14 +115,14 @@ test("two routes may not take the same method and path", () => {
   expect(() => f.app()).toThrow("duplicate plugin route 'POST");
 });
 
-test("reports each action as owned by @brickkit/crud, with the path of the typed client", () => {
+test("reports each action as owned by @brickkit/core/crud, with the path of the typed client", () => {
   const f = fresh();
   const api: any = crud(f.service, options);
   expect(getPluginActionRoute(api.list)).toEqual({
     path: `/api/${f.service.name}/note/query`,
     method: "POST",
     clientPath: [f.service.name, "note", "list"],
-    plugin: "@brickkit/crud",
+    plugin: "@brickkit/core/crud",
     resource: "note",
   });
   expect(getPluginActionRoute(api.get)).toMatchObject({

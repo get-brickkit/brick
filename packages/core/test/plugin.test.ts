@@ -560,7 +560,7 @@ describe("plugin installation", () => {
     const resource = service.resource({ name: "page", table: pages });
     const api = resource.use(
       defineResourcePlugin({
-        name: "@brickkit/crud",
+        name: "@brickkit/core/crud",
         setup({ routes }) {
           const list = routes.action({
             name: "list",
@@ -590,7 +590,7 @@ describe("plugin installation", () => {
         .sort(),
     ).toEqual(["page.get", "page.list"]);
     expect(getPluginActionRoute(api.list)).toMatchObject({
-      plugin: "@brickkit/crud",
+      plugin: "@brickkit/core/crud",
       resource: "page",
     });
     const spec = generateOpenApiSpec({ services: [service] });
@@ -599,9 +599,9 @@ describe("plugin installation", () => {
     ) as any[];
     expect(operations.length).toBe(2);
     for (const operation of operations) {
-      expect(operation.operationId).not.toContain("@brickkit/crud");
-      expect(operation.summary).not.toContain("@brickkit/crud");
-      expect(operation["x-brick-plugin"]).toBe("@brickkit/crud");
+      expect(operation.operationId).not.toContain("@brickkit/core/crud");
+      expect(operation.summary).not.toContain("@brickkit/core/crud");
+      expect(operation["x-brick-plugin"]).toBe("@brickkit/core/crud");
     }
     expect(JSON.stringify(operations)).toContain("page.list");
     const hello = defineService("hello_host").use(

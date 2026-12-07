@@ -109,7 +109,7 @@ export interface BrickClientAction<
   kind: "action";
   name: string;
   serviceName: string;
-  /** Owning plugin descriptor name for plugin actions (e.g. `@brickkit/crud`). */
+  /** Owning plugin descriptor name for plugin actions (e.g. `@brickkit/core/crud`). */
   plugin?: string;
   /** Owning resource name for resource actions (e.g. `page`). */
   resource?: string;

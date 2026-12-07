@@ -56,7 +56,7 @@ const methods: Record<
   bulkDelete: { method: "POST", path: "/bulk-delete" },
 };
 
-const CRUD_PLUGIN = "@brickkit/crud";
+const CRUD_PLUGIN = "@brickkit/core/crud";
 
 const writes = new Set<Operation | BulkOperation>([
   "create",
