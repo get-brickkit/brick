@@ -64,11 +64,10 @@ jobs:
           --health-cmd "redis-cli ping" --health-interval 1s
           --health-timeout 5s --health-retries 50
     env:
-      # Without it every *.postgres.test.ts suite of core, crud and effect (and
-      # the other Postgres-gated tests) skips, and under CI fails instead.
+      # Without it every *.postgres.test.ts suite of core (and the other
+      # Postgres-gated tests) skips, and under CI fails instead.
       TEST_DATABASE_URL: postgres://brick:brick@localhost:5432/brick_test
-      # Turns on examples/events' workflow tests (a Redis world) and points
-      # core's Redis socket broker tests at the redis service.
+      # Points core's Redis socket broker tests at the redis service.
       REDIS_URL: redis://localhost:6379/9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,37 +88,9 @@ jobs:
           name: test-timings-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-timings-${{ matrix.shard }}.json
           if-no-files-found: ignore
-      # The rest of `bun run test`, from the examples' own folders: the Workflow
-      # SDK resolves from the working directory, and their workflow transform
-      # would leak into other test files.
+      # The rest of `bun run test`, from the example's own folder.
       - if: matrix.shard == 1
-        run: bun run --cwd examples/events test && bun run --cwd examples/effect test
-
-  # Each Redis world against the redis service. REDIS_TEST_URL replaces the
-  # testcontainer test/global-setup.ts would start, which uses the same image.
-  worlds:
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        world: [redis-world, bullmq-world]
-    services:
-      redis:
-        image: redis:7-alpine
-        ports: ["6379:6379"]
-        options: >-
-          --health-cmd "redis-cli ping" --health-interval 1s
-          --health-timeout 5s --health-retries 50
-    env:
-      REDIS_TEST_URL: redis://localhost:6379
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      # bullmq-world imports redis-world's build.
-      - run: bun run build:worlds
-      - run: bun run --cwd packages/${{ matrix.world }} test
+        run: bun run --cwd examples/effect test
 
   www:
     runs-on: ubuntu-24.04
@@ -131,15 +102,3 @@ jobs:
       # Builds the packages first: the docs generate example architecture from
       # the built @brickkit/core.
       - run: bun run check:www
-
-  # The worlds' e2e and chaos suites start their own redis-server; too slow for every PR.
-  e2e:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y redis-server
-      - uses: ./.github/actions/setup
-      - run: bun run build:worlds && bun run test:e2e

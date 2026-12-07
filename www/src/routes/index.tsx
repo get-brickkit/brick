@@ -10,7 +10,7 @@ import { DitherCanvas, type Field } from "@/components/pixel-field";
 import { SourceCode } from "@/components/source-code";
 import { manifesto } from "@/lib/manifesto";
 import { site } from "@/lib/site";
-import usersSource from "../../../examples/showcase/src/services/users.ts?raw";
+import { usersSource } from "@/lib/hero-source";
 
 export const Route = createFileRoute("/")({
   head: () => ({

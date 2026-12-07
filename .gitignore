@@ -56,18 +56,11 @@ Thumbs.db
 docs/
 !/www/content/docs/
 !/www/src/routes/docs/
-!/examples/pages/src/routes/docs/
-!/examples/pages/src/content/docs/
-!/examples/pages/docs/
 !/packages/cli/dashboard/components/docs/
 
 .openqodex/
 
 # Built dev dashboard (packages/cli)
 dashboard-dist/
-
-# Workflow SDK build output and SWC cache
-.well-known/workflow/
-.swc/
 
 .hallmark/

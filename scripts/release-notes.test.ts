@@ -47,10 +47,13 @@ function fixture() {
     }
   };
   write();
-  // Every published package carries the lockstep version; the change itself lands in the first.
+  // Every published package carries the lockstep version; the change itself lands in the last.
   const commit = (subject: string, version: string) => {
     write(version);
-    writeFileSync(join(root, "packages", packages[0]!.dir, "change"), subject);
+    writeFileSync(
+      join(root, "packages", packages.at(-1)!.dir, "change"),
+      subject,
+    );
     git("add", ".");
     git("commit", "--allow-empty", "-m", subject);
   };
@@ -81,7 +84,6 @@ test("beta notes include only changes since the previous beta and omit maintenan
     "formatting",
     "chore(release)",
     "Other Changes",
-    "## @brickkit/crud",
     "## @brickkit/cli",
   ]) {
     expect(output).not.toContain(noise);
@@ -100,18 +102,15 @@ test("stable notes include beta features and preserve breaking change markers", 
   expect(notes()).toContain("v0.2.4...v0.3.0");
 });
 
-test("notes list changes to the world packages", () => {
+test("notes list changes under the package they touch", () => {
   const { root, git, commit, notes } = fixture();
   commit("chore(release): v0.8.1", "0.8.1");
   git("tag", "v0.8.1");
-  for (const pkg of ["bullmq-world", "redis-world"]) {
-    writeFileSync(join(root, "packages", pkg, "index.ts"), pkg);
-    git("add", ".");
-    git("commit", "-m", `feat(${pkg}): start a run once`);
-  }
+  writeFileSync(join(root, "packages/cli/index.ts"), "cli");
+  git("add", ".");
+  git("commit", "-m", "feat(cli): start a run once");
   const output = notes();
-  expect(output).toContain("## @brickkit/bullmq-world");
-  expect(output).toContain("## @brickkit/redis-world");
+  expect(output).toContain("## @brickkit/cli");
   expect(output).not.toContain("## @brickkit/core");
 });
 

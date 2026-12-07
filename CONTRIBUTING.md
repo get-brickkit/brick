@@ -1,10 +1,10 @@
-# Contribute to Brick-TS
+# Contribute to Brick
 
 This guide gets your first change merged. It covers setup, where code lives, and the checks that must pass.
 
 ## Set up
 
-You need Bun 1.2 or later and, for the pages app only, a local Postgres server.
+You need Bun 1.2 or later. A local Postgres server is optional: it runs the Postgres suites.
 
 ```sh
 bun install
@@ -14,18 +14,14 @@ bun install
 
 ## Decide where your change lives
 
-- `packages/core/` is services, actions, the `brick()` server, and the typed client in `@brickkit/core/client`.
-- `packages/cli/` is the `brick` binary: `dev`, `start`, `build`, `gen`, and `info`. Details live in `packages/cli/README.md`.
-- `packages/crud/` is the opt-in CRUD plugin.
-- `packages/effect/` is `@brickkit/effect`, Brick rebuilt on Effect alone. A feature change goes to both it and core: see `CLAUDE.md`.
-- `packages/redis-world/` and `packages/bullmq-world/` are the Workflow SDK worlds that run workflow listeners. Their tests need Redis: `bun run test:worlds`.
+- `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, schedules, workflows, sockets, `brick()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`.
+- `packages/cli/` is `@brickkit/cli`, the `brick` binary: `dev`, `start`, `build`, `gen`, `lint`, `db` and `info`. Details live in `packages/cli/README.md`.
 - `www/` is the docs site. Content lives in `www/content/docs`. The agent skill lives in `skills/brick/SKILL.md`.
-- `examples/events/` is the events and workflows example, with tests that run over both worlds.
-- `examples/pages/` is the full app: TanStack Start frontend with the Brick API mounted in process. It uses workspace packages, so no npm publish is needed to try a framework change.
+- `examples/effect/` is a small uptime checker that uses the workspace packages, so no npm publish is needed to try a framework change.
 
 ## Make a first change
 
-Good starters are labeled `good first issue`. Issues 70 to 80 are small backlog tasks with acceptance criteria.
+Good starters are labeled `good first issue`.
 
 Keep the change to one package or the site. Do not mix a framework change with a site redesign in one pull request.
 
@@ -39,30 +35,32 @@ bun run --filter @brickkit/core typecheck
 bun run check
 ```
 
-`bun run check` runs lint, format check, build, typecheck, and tests for the framework packages.
+`bun run check` runs lint, format check, build, typecheck, and tests for the packages and the example.
 
-For the site, run these from `www/`:
-
-```sh
-bun run lint
-bun run types:check
-bun run docs:check
-```
-
-For the pages app, build the framework first, then run the app commands from the root:
+For the site, run these from the root:
 
 ```sh
-bun run pages:typecheck
-TEST_DATABASE_URL=postgresql://localhost:5432/drafton_test bun run pages:test
+bun run check:www
+bun run --cwd www docs:check
 ```
 
-The pages tests create the test database if it is missing and truncate its tables between tests. Use a dedicated test database. Postgres setup and environment variables are documented in `examples/pages/README.md`.
+The Postgres suites (`*.postgres.test.ts`) skip unless `TEST_DATABASE_URL` points at a database. They write to the database, so use a dedicated one:
+
+```sh
+TEST_DATABASE_URL=postgres://localhost:5432/brick_test bun test packages/core
+```
+
+`REDIS_URL` does the same for the Redis socket broker tests. CI sets both and fails a suite that would skip.
 
 Format with `bun run format` from the package directory or the root. Shared config lives in `.oxlintrc.json` and `.oxfmtrc.json`. Generated files and build output are excluded.
 
+## Test the wire
+
+`packages/core/test/fixtures/wire` holds what Brick 0.16 answered: routes, JSON, headers and socket frames. `wire.test.ts`, `crud-wire.test.ts`, `resource-wire.test.ts` and `openapi-wire.test.ts` hold the current code to them, so apps and typed clients written for 0.16 keep working. Change a fixture only when the wire changes on purpose, and say so in the pull request.
+
 ## Know what the hooks run
 
-The hooks are defined in `lefthook.yml` and run on pre-commit. They check staged whitespace, run `bun run check` (lint, format check, build, typecheck and tests, the same pipeline CI runs), and, when site files change, run `bun run check:www`. There is no pre-push hook. To run the site checks on demand, run `bun run check:www` from the root.
+The hooks are defined in `lefthook.yml` and run on pre-commit. They check staged whitespace, run `bun run check` (lint, format check, build, typecheck and tests, the same pipeline CI runs), and, when site files change, run `bun run check:www`. There is no pre-push hook.
 
 ## Send the pull request
 
