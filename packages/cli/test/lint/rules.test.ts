@@ -435,6 +435,29 @@ const CASES: Record<string, Case[]> = {
       code: `s.socket({ name: "a", guard: () => Effect.void });\ns.socket({ name: "b", public: true });\n`,
       errors: 2,
     },
+    {
+      // The service's middleware authenticates the socket, as it does for public-rate-limit.
+      file: "src/c.ts",
+      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.socket({ name: "a", join: () => true });\n`,
+      errors: 0,
+    },
+    {
+      // Middleware does not cover `join`, and `public: true` skips the middleware.
+      file: "src/d.ts",
+      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.socket({ name: "a" });\ns.socket({ name: "b", public: true, join: () => true });\n`,
+      errors: 2,
+    },
+    {
+      // No middleware, or a service this file cannot see: the socket needs its own guard.
+      file: "src/e.ts",
+      code: `const s = defineService("s", {});\ns.socket({ name: "a", join: () => true });\n`,
+      errors: 1,
+    },
+    {
+      file: "src/f.ts",
+      code: `import { s } from "./elsewhere";\ns.socket({ name: "a", join: () => true });\n`,
+      errors: 1,
+    },
   ],
   "no-wildcard-origins": [
     {

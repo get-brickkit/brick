@@ -392,11 +392,14 @@ accounts.action({
 
 ### socket-guard
 
-A socket declares `guard` and `join`, so it decides who may connect and which rooms they enter.
+A socket declares `join`, so it decides which rooms a connection enters. It also declares `guard`, so it decides who may connect, unless its service has `middleware` that authenticates the socket. The service's middleware runs before `guard`, so it counts here as it does for `public-rate-limit`. `public: true` skips the middleware, so a public socket needs its own `guard`. The rule does not count middleware on a service it cannot read.
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
-// Flagged: Socket declares no guard or join; add them.
+// Flagged: Socket declares no guard or join; add them (or give the service middleware).
 chat.socket({ name: "live", input: { say: Schema.String } /* ... */ });
+
+// Correct, when the chat service has middleware:
+chat.socket({ name: "live", join: joinRoom /* ... */ });
 ```
 
 ### no-wildcard-origins

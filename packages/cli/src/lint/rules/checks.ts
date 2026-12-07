@@ -491,23 +491,33 @@ export const checkRules: Record<string, Rule> = {
     },
   ),
 
-  "socket-guard": rule("Sockets declare guard and join.", (context) => {
-    if (skip(context)) return {};
-    return {
-      CallExpression(node: Node) {
-        const definition = definitionOf(node);
-        if (definition?.kind !== "socket") return;
-        const missing = ["guard", "join"].filter(
-          (key) => !getProperty(definition.config, key),
-        );
-        if (missing.length)
-          context.report({
-            node: definition.nameNode ?? node,
-            message: `Socket declares no ${missing.join(" or ")}; add ${missing.length > 1 ? "them" : "it"}.`,
-          });
-      },
-    };
-  }),
+  "socket-guard": rule(
+    "Sockets declare join, and guard unless the service's middleware authenticates them.",
+    (context) => {
+      if (skip(context)) return {};
+      return {
+        CallExpression(node: Node) {
+          const definition = definitionOf(node);
+          if (definition?.kind !== "socket") return;
+          // The service's middleware runs before `guard` and refuses unauthenticated sockets,
+          // unless `public: true` skips it. As in public-rate-limit, only a service we can read counts.
+          const authenticated =
+            getProperty(definition.config, "public")?.value?.value !== true &&
+            serviceHasMiddleware(context, node, definition.owner) === true;
+          const missing = ["guard", "join"].filter(
+            (key) =>
+              !getProperty(definition.config, key) &&
+              !(key === "guard" && authenticated),
+          );
+          if (missing.length)
+            context.report({
+              node: definition.nameNode ?? node,
+              message: `Socket declares no ${missing.join(" or ")}; add ${missing.length > 1 ? "them" : "it"}${missing.includes("guard") ? " (or give the service middleware)" : ""}.`,
+            });
+        },
+      };
+    },
+  ),
 
   "no-wildcard-origins": rule(
     'No "*" in allowedOrigins or trustedOrigins.',
