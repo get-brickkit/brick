@@ -159,6 +159,7 @@ export function defineServiceSocket<
   const rooms = traced("rooms", config.rooms);
   const join = traced("join", config.join);
   const open = traced("open", config.open);
+  const leave = traced("leave", config.leave);
   const close = traced("close", config.close);
   if ([...Object.keys(input), ...Object.keys(output)].some(isControlEvent))
     throw new Error("Socket event names starting with $ are reserved");
@@ -181,6 +182,10 @@ export function defineServiceSocket<
   const inputs = socketCodecs(input);
   const outputs = socketCodecs(output);
   const typed = (wire: SocketWire): BrickSocketSender<any> => ({
+    id: wire.id,
+    get rooms() {
+      return wire.rooms;
+    },
     emit: handle.emit,
     kick: handle.kick,
     send: (event, payload) =>
@@ -302,11 +307,17 @@ export function defineServiceSocket<
                 socket: typed(wire) as BrickSocketSender<SocketPayloads<O>>,
               });
             }),
-          join: (room) =>
+          join: (room, wire) =>
             Effect.gen(function* () {
               const ctx = yield* context(request);
-              return join ? yield* join({ ctx, room }) : false;
+              return join
+                ? yield* join({ ctx, room, socket: typed(wire) })
+                : false;
             }),
+          leave: (room, wire) =>
+            leave
+              ? leave({ ctx: initial, room, socket: typed(wire) })
+              : Effect.void,
           close: (wire, code, reason) =>
             close
               ? close({

@@ -55,6 +55,8 @@ interface Connection {
   closed: boolean;
   /** Every room topic the connection is in. */
   rooms: Set<string>;
+  /** The room names it was in when it closed, which `socket.rooms` keeps reporting. */
+  finalRooms?: ReadonlySet<string>;
   /** The topics the client joined, which it may leave. */
   requested: Set<string>;
   /** Emits that arrive for a replay room while its history is read; sent after it. */
@@ -331,6 +333,9 @@ function mountSocket(
         room: roomOf(message.topic),
         ...(message.reason !== undefined ? { reason: message.reason } : {}),
       });
+      attempt(
+        connection.session.leave(roomOf(message.topic), connection.wire),
+      ).catch((error: unknown) => fail(connection.ws, error));
     }
   };
   /** `$join` and `$leave`, acknowledged with the same event. */
@@ -344,7 +349,10 @@ function mountSocket(
       throw new SocketDenied();
     const topic = definition.topic(name);
     if (event === SOCKET_CONTROL.leave) {
-      if (connection.requested.has(topic)) leave(connection, topic);
+      if (connection.requested.has(topic)) {
+        leave(connection, topic);
+        await attempt(connection.session.leave(name, connection.wire));
+      }
       control(connection.ws, SOCKET_CONTROL.leave, { room: name });
       return;
     }
@@ -352,7 +360,7 @@ function mountSocket(
     const ok =
       connection.rooms.has(topic) ||
       (connection.rooms.size < definition.maxRooms &&
-        (await attempt(connection.session.join(name))));
+        (await attempt(connection.session.join(name, connection.wire))));
     if (!isOpen()) return;
     const replay = definition.replay;
     let seq: string | undefined;
@@ -452,7 +460,14 @@ function mountSocket(
         : new Response("Socket upgrade failed", { status: 400 });
     },
     async open(ws) {
+      const id = crypto.randomUUID();
       const wire: SocketWire = {
+        id,
+        get rooms() {
+          return (
+            connection.finalRooms ?? new Set([...connection.rooms].map(roomOf))
+          );
+        },
         get isOpen() {
           return !connection.closed && ws.readyState === 1;
         },
@@ -568,6 +583,7 @@ function mountSocket(
     async close(ws, code, reason) {
       const connection = ws.data.connection;
       if (!connection || connection.closed) return;
+      connection.finalRooms = new Set([...connection.rooms].map(roomOf));
       connection.closed = true;
       for (const topic of connection.rooms) leave(connection, topic);
       try {

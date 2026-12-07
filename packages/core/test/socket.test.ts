@@ -1325,3 +1325,71 @@ it("opens a public socket without the service's middleware", async () => {
   expect(await reply).toEqual({ event: "message", data: "hi" });
   expect(await upgradeStatus(base + "/v2/chat/private")).toBe(403);
 });
+
+it("gives a handler a stable socket id and the rooms of the connection, and calls leave", async () => {
+  const log: string[] = [];
+  const ids = new Set<string>();
+  const service = defineService("presence", { middleware: [AnyCaller] });
+  const live = service.socket({
+    name: "live",
+    input: { ping: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    rooms: function* () {
+      return [`user:${(yield* Actor).id}`];
+    },
+    join: ({ room, socket }) =>
+      Effect.sync(() => {
+        ids.add(socket.id);
+        log.push(`join ${room} [${[...socket.rooms]}]`);
+        return room.startsWith("doc:");
+      }),
+    leave: ({ room, socket }) =>
+      Effect.sync(() => {
+        ids.add(socket.id);
+        log.push(`leave ${room} [${[...socket.rooms]}]`);
+      }),
+    close: ({ socket }) =>
+      Effect.sync(() => {
+        ids.add(socket.id);
+        log.push(`close [${[...socket.rooms]}]`);
+      }),
+    handlers: {
+      ping: ({ socket }) =>
+        Effect.sync(() => {
+          ids.add(socket.id);
+          log.push(`ping [${[...socket.rooms]}]`);
+        }),
+    },
+  });
+  const url = startOne(service);
+  const ws = await open(url + "/v2/presence/live", { "x-user": "a" });
+  await joinRaw(ws, "doc:1");
+  await joinRaw(ws, "doc:2");
+  ws.send(JSON.stringify({ event: "ping", data: "x" }));
+  const left = next(ws, "$leave");
+  ws.send(JSON.stringify({ event: "$leave", data: { room: "doc:1" } }));
+  await left;
+  const kicked = next(ws, "$left");
+  await run(live.kick("doc:2"));
+  await kicked;
+  await joinRaw(ws, "doc:3");
+  ws.close();
+  await waitFor(() => log.some((line) => line.startsWith("close")));
+  expect(log).toEqual([
+    "join doc:1 [user:a]",
+    "join doc:2 [user:a,doc:1]",
+    "ping [user:a,doc:1,doc:2]",
+    "leave doc:1 [user:a,doc:2]",
+    "leave doc:2 [user:a]",
+    "join doc:3 [user:a]",
+    "close [user:a,doc:3]",
+  ]);
+  // One connection, one id, whichever callback sees it.
+  expect(ids.size).toBe(1);
+  expect([...ids][0]).toMatch(/^[0-9a-f-]{36}$/);
+  const other = await open(url + "/v2/presence/live", { "x-user": "b" });
+  other.send(JSON.stringify({ event: "ping", data: "x" }));
+  await waitFor(() => log.at(-1) === "ping [user:b]");
+  expect(ids.size).toBe(2);
+});

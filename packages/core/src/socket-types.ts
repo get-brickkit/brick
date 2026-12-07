@@ -37,6 +37,14 @@ export interface BrickSocketSender<Events> extends Pick<
   /** Locally accepts a message. Does not acknowledge remote delivery. An invalid payload or a closed socket is a defect. */
   send(...args: SocketEventArgs<Events>): Effect.Effect<void>;
   close(): Effect.Effect<void>;
+  /** Names this connection for as long as it lasts, in every callback that sees it. Not sent to the client. */
+  readonly id: string;
+  /**
+   * The rooms the connection is in now, server and client joined, read each time.
+   * In `join` the room being decided is not in it yet, in `leave` the room left is
+   * gone, and in `close` it holds the rooms the connection was in when it closed.
+   */
+  readonly rooms: ReadonlySet<string>;
 }
 
 export interface SocketReplay {
@@ -76,7 +84,21 @@ export interface SocketConfig<
   /** Rooms the connection is put in when it opens. */
   readonly rooms?: (params: { ctx: Ctx }) => AnyHandled<readonly string[]>;
   /** Decides each room a client asks to join. Without it, client joins are refused. */
-  readonly join?: (params: { ctx: Ctx; room: string }) => AnyHandled<boolean>;
+  readonly join?: (params: {
+    ctx: Ctx;
+    room: string;
+    socket: BrickSocketSender<SocketPayloads<O>>;
+  }) => AnyHandled<boolean>;
+  /**
+   * Runs after a connection leaves a room: the client left it, or a `kick` removed it. It is
+   * not called for the rooms a closing connection held (`close` sees them in `socket.rooms`).
+   * `ctx` is the one the connection opened with. A failure closes the connection with `1011` and is logged.
+   */
+  readonly leave?: (params: {
+    ctx: Ctx;
+    room: string;
+    socket: BrickSocketSender<SocketPayloads<O>>;
+  }) => AnyHandled<void>;
   /** Rooms one connection can be in at once (default 100). */
   readonly maxRooms?: number;
   /** Keep recent emits per room so a reconnecting client gets what it missed. Off by default. */
@@ -158,6 +180,10 @@ export interface SocketBroker {
 /** What the server knows of one connection's wire. */
 export interface SocketWire {
   readonly isOpen: boolean;
+  /** Names the connection, as `socket.id`. */
+  readonly id: string;
+  /** The names of the rooms the connection is in now, or was in when it closed. */
+  readonly rooms: ReadonlySet<string>;
   /** Sends an encoded frame. Throws when the socket is closed or its buffer is full. */
   send(frame: string): void;
   close(): void;
@@ -174,7 +200,9 @@ export interface SocketSession {
     data: unknown,
     wire: SocketWire,
   ): Effect.Effect<void, unknown, any>;
-  join(room: string): Effect.Effect<boolean, unknown, any>;
+  join(room: string, wire: SocketWire): Effect.Effect<boolean, unknown, any>;
+  /** After the connection left `room`, which is no longer in `wire.rooms`. */
+  leave(room: string, wire: SocketWire): Effect.Effect<void, unknown, any>;
   close(
     wire: SocketWire,
     code: number,
