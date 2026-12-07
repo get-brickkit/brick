@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
 
 export interface EmailMessage {
   readonly to: string;
@@ -8,9 +8,18 @@ export interface EmailMessage {
   readonly idempotencyKey: string;
 }
 
+export class EmailUnavailable extends Schema.TaggedError<EmailUnavailable>()(
+  "EmailUnavailable",
+  { message: Schema.String },
+) {}
+
 export class Email extends Context.Service<
   Email,
-  { readonly send: (message: EmailMessage) => Effect.Effect<void> }
+  {
+    readonly send: (
+      message: EmailMessage,
+    ) => Effect.Effect<void, EmailUnavailable>;
+  }
 >()("billing/Email") {}
 
 export const ConsoleEmail = Layer.succeed(Email)({

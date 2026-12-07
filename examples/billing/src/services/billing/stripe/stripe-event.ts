@@ -1,42 +1,35 @@
 import { Schema } from "effect";
 import { SubscriptionStatus } from "../subscription-status";
 
-const CheckoutSession = Schema.Union([
-  Schema.Struct({
-    mode: Schema.Literal("subscription"),
-    customer: Schema.String,
-    customer_details: Schema.Struct({ email: Schema.String }),
-    subscription: Schema.String,
-    payment_status: Schema.String,
-    metadata: Schema.Struct({ plan: Schema.String }),
-  }),
-  Schema.Struct({ mode: Schema.Literals(["payment", "setup"]) }),
-]);
-
 const Subscription = Schema.Struct({
   id: Schema.String,
+  customer: Schema.String,
   status: SubscriptionStatus,
+  created: Schema.Number,
   items: Schema.Struct({
     data: Schema.NonEmptyArray(
-      Schema.Struct({ current_period_end: Schema.Number }),
+      Schema.Struct({
+        current_period_end: Schema.Number,
+        price: Schema.Struct({
+          id: Schema.String,
+          lookup_key: Schema.NullOr(Schema.String),
+        }),
+      }),
     ),
   }),
 });
 
 const Invoice = Schema.Struct({
   id: Schema.String,
-  customer: Schema.String,
+  customer_email: Schema.NullOr(Schema.String),
 });
 
 const HandledEvent = Schema.Union([
   Schema.Struct({
     id: Schema.String,
-    type: Schema.Literal("checkout.session.completed"),
-    data: Schema.Struct({ object: CheckoutSession }),
-  }),
-  Schema.Struct({
-    id: Schema.String,
+    created: Schema.Number,
     type: Schema.Literals([
+      "customer.subscription.created",
       "customer.subscription.updated",
       "customer.subscription.deleted",
     ]),
@@ -44,6 +37,7 @@ const HandledEvent = Schema.Union([
   }),
   Schema.Struct({
     id: Schema.String,
+    created: Schema.Number,
     type: Schema.Literal("invoice.payment_failed"),
     data: Schema.Struct({ object: Invoice }),
   }),
@@ -65,6 +59,4 @@ const IgnoredEvent = Schema.Struct({
 export const StripeEvent = Schema.Union([HandledEvent, IgnoredEvent]);
 export const isHandledEvent = Schema.is(HandledEvent);
 
-export type CheckoutSession = typeof CheckoutSession.Type;
 export type Subscription = typeof Subscription.Type;
-export type Invoice = typeof Invoice.Type;

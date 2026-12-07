@@ -8,7 +8,7 @@
     "dev": "brick dev",
     "start": "brick start",
     "typecheck": "brick gen manifest && tsc --noEmit -p .",
-    "lint": "brick lint",
+    "lint": "oxlint . && brick lint",
     "format": "oxfmt .",
     "format:check": "oxfmt --check ."
   },

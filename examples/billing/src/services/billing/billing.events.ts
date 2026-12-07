@@ -2,7 +2,8 @@ import { Schema } from "effect";
 
 export const billingEvents = {
   paymentFailed: Schema.Struct({
-    customerId: Schema.String,
+    eventId: Schema.String,
     invoiceId: Schema.String,
+    email: Schema.String,
   }),
 };

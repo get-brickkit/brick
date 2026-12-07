@@ -2,47 +2,40 @@ import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
 import {
   billingApp,
-  checkoutCompleted,
   secondsAgo,
   signedRequest,
+  subscriptionEvent,
 } from "./support";
 
+const created = (id: string) =>
+  subscriptionEvent(id, "customer.subscription.created");
 const missing = { status: 404 };
 
 describe("the Stripe webhook", () => {
   it("accepts a signed event and stores the subscription", () =>
     billingApp().run((app) =>
       Effect.gen(function* () {
-        const answer = yield* app.deliver(checkoutCompleted("evt_1"));
-        expect(answer.status).toBe(200);
-        const stored = yield* app.subscription("cus_1");
-        expect(stored).toMatchObject({
-          status: 200,
-          body: {
-            id: "sub_1",
-            plan: "pro",
-            status: "active",
-            currentPeriodEnd: null,
-          },
-        });
+        const answer = yield* app.deliver(created("evt_1"));
+        expect(answer).toEqual({ status: 200, body: { ok: true } });
+        expect(yield* app.subscription()).toMatchObject({ status: 200 });
       }),
     ));
 
   it("refuses a signature made with another secret", () =>
     billingApp().run((app) =>
       Effect.gen(function* () {
-        const answer = yield* app.deliver(checkoutCompleted("evt_1"), {
+        const answer = yield* app.deliver(created("evt_1"), {
           secret: "whsec_someone_else",
         });
         expect(answer.status).toBe(401);
-        expect(yield* app.subscription("cus_1")).toMatchObject(missing);
+        expect(yield* app.subscription()).toMatchObject(missing);
       }),
     ));
 
   it("refuses a delivery with no signature header", () =>
     billingApp().run((app) =>
       Effect.gen(function* () {
-        const { url, method, body } = signedRequest(checkoutCompleted("evt_1"));
+        const { url, method, body } = signedRequest(created("evt_1"));
         const answer = yield* app.send(
           new Request(url, { method, body, headers: {} }),
         );
@@ -53,21 +46,32 @@ describe("the Stripe webhook", () => {
   it("refuses a correctly signed event whose timestamp is outside the tolerance", () =>
     billingApp().run((app) =>
       Effect.gen(function* () {
-        const answer = yield* app.deliver(checkoutCompleted("evt_1"), {
+        const answer = yield* app.deliver(created("evt_1"), {
           timestamp: secondsAgo(10 * 60),
         });
         expect(answer.status).toBe(401);
-        expect(yield* app.subscription("cus_1")).toMatchObject(missing);
+        expect(yield* app.subscription()).toMatchObject(missing);
       }),
     ));
 
   it("runs an event once, however often Stripe sends it", () =>
     billingApp().run((app) =>
       Effect.gen(function* () {
-        const first = yield* app.deliver(checkoutCompleted("evt_1"));
-        const again = yield* app.deliver(checkoutCompleted("evt_1"));
+        const first = yield* app.deliver(created("evt_1"));
+        const again = yield* app.deliver(created("evt_1"));
         expect(first.body).toEqual({ ok: true });
         expect(again).toEqual({ status: 200, body: { duplicate: true } });
+      }),
+    ));
+
+  it("answers 409 to a copy that arrives while the first is still running, so Stripe retries it", () =>
+    billingApp().run((app) =>
+      Effect.gen(function* () {
+        const answers = yield* Effect.all(
+          [app.deliver(created("evt_1")), app.deliver(created("evt_1"))],
+          { concurrency: "unbounded" },
+        );
+        expect(answers.map(({ status }) => status).sort()).toEqual([200, 409]);
       }),
     ));
 
@@ -76,23 +80,10 @@ describe("the Stripe webhook", () => {
       Effect.gen(function* () {
         const answer = yield* app.deliver({
           id: "evt_9",
-          type: "charge.succeeded",
-          data: { object: { id: "ch_1" } },
-        });
-        expect(answer).toEqual({ status: 200, body: { ok: true } });
-      }),
-    ));
-
-  it("acknowledges a one-time Checkout payment and stores no subscription", () =>
-    billingApp().run((app) =>
-      Effect.gen(function* () {
-        const answer = yield* app.deliver({
-          id: "evt_1",
           type: "checkout.session.completed",
-          data: { object: { id: "cs_2", mode: "payment", customer: null } },
+          data: { object: { id: "cs_1", mode: "subscription" } },
         });
         expect(answer).toEqual({ status: 200, body: { ok: true } });
-        expect(yield* app.subscription("cus_1")).toMatchObject(missing);
       }),
     ));
 
@@ -101,8 +92,9 @@ describe("the Stripe webhook", () => {
       Effect.gen(function* () {
         const answer = yield* app.deliver({
           id: "evt_1",
-          type: "checkout.session.completed",
-          data: { object: { mode: "subscription", customer: "cus_1" } },
+          created: 1_790_000_000,
+          type: "customer.subscription.created",
+          data: { object: { id: "sub_1", customer: "cus_ada" } },
         });
         expect(answer.status).toBe(400);
       }),

@@ -1,4 +1,4 @@
-import { brick, defineStorage, memory } from "@brickkit/core";
+import { brick, defineStorage, memory, redis } from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { ConsoleEmail } from "./email";
@@ -8,6 +8,8 @@ import { sendDunningEmail } from "./services/billing/listeners/send-dunning-emai
 export default brick({
   services: [billing],
   layer: Layer.merge(Migrated, ConsoleEmail),
-  storage: defineStorage({ driver: memory() }),
+  storage: defineStorage({
+    driver: process.env.REDIS_URL ? redis() : memory(),
+  }),
   events: { listeners: [sendDunningEmail] },
 });

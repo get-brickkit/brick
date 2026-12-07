@@ -1,23 +1,25 @@
 import { NotFound } from "@brickkit/core";
 import { desc, eq } from "drizzle-orm";
 import { Schema } from "effect";
+import { Actor } from "../../../auth";
 import { billing } from "../billing.service";
 import { SubscriptionStatus } from "../subscription-status";
 import { subscriptions } from "../tables/subscriptions.table";
 
 export const getSubscription = billing.action({
   name: "getSubscription",
-  description: "The newest subscription of a customer: its plan and status.",
+  description: "The newest subscription of the signed-in customer.",
   method: "GET",
-  input: Schema.Struct({ customerId: Schema.String }),
+  input: Schema.Struct({}),
   output: Schema.Struct({
     id: Schema.String,
     plan: Schema.String,
     status: SubscriptionStatus,
-    currentPeriodEnd: Schema.NullOr(Schema.Date),
+    currentPeriodEnd: Schema.Date,
   }),
   rateLimit: { per: "ip", max: 60, windowMs: 60_000 },
-  execute: function* ({ input, ctx }) {
+  execute: function* ({ ctx }) {
+    const actor = yield* Actor;
     const [subscription] = yield* ctx.db
       .select({
         id: subscriptions.id,
@@ -26,7 +28,7 @@ export const getSubscription = billing.action({
         currentPeriodEnd: subscriptions.currentPeriodEnd,
       })
       .from(subscriptions)
-      .where(eq(subscriptions.customerId, input.customerId))
+      .where(eq(subscriptions.customerId, actor.customerId))
       .orderBy(desc(subscriptions.createdAt))
       .limit(1);
     if (!subscription)

@@ -12,3 +12,9 @@ export const subscriptionStatuses = [
 ] as const;
 
 export const SubscriptionStatus = Schema.Literals(subscriptionStatuses);
+
+/** A subscription in one of these statuses never comes back. */
+export const finalStatuses: (typeof SubscriptionStatus.Type)[] = [
+  "canceled",
+  "incomplete_expired",
+];

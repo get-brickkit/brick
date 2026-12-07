@@ -3,52 +3,73 @@ import { defineStorage, memory } from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
 import "../_brick/services.gen";
-import { Email, type EmailMessage } from "../src/email";
+import { Email, type EmailMessage, EmailUnavailable } from "../src/email";
 import { stripeWebhookSecret } from "../src/secrets";
 import { billing, Migrated } from "../src/services/billing/billing.service";
 import { sendDunningEmail } from "../src/services/billing/listeners/send-dunning-email.listener";
 
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
 
-export const checkoutCompleted = (id: string, subscription = "sub_1") => ({
-  id,
-  object: "event",
-  type: "checkout.session.completed",
-  data: {
-    object: {
-      id: "cs_1",
-      mode: "subscription",
-      customer: "cus_1",
-      customer_details: { email: "ada@example.com", name: "Ada" },
-      subscription,
-      payment_status: "paid",
-      metadata: { plan: "pro" },
-    },
-  },
-});
-
 export const subscriptionEvent = (
   id: string,
-  type: "customer.subscription.updated" | "customer.subscription.deleted",
-  status: string,
-  periodEnd = 1_800_000_000,
+  type:
+    | "customer.subscription.created"
+    | "customer.subscription.updated"
+    | "customer.subscription.deleted",
+  subscription: {
+    readonly status?: string;
+    readonly lookupKey?: string | null;
+    readonly periodEnd?: number;
+    readonly customer?: string;
+  } = {},
+  created = 1_790_000_000,
 ) => ({
   id,
+  object: "event",
+  created,
   type,
   data: {
     object: {
       id: "sub_1",
-      customer: "cus_1",
-      status,
-      items: { data: [{ id: "si_1", current_period_end: periodEnd }] },
+      object: "subscription",
+      customer: subscription.customer ?? "cus_ada",
+      status: subscription.status ?? "active",
+      created: 1_789_000_000,
+      items: {
+        data: [
+          {
+            id: "si_1",
+            current_period_end: subscription.periodEnd ?? 1_800_000_000,
+            price: {
+              id: "price_1",
+              lookup_key:
+                subscription.lookupKey === undefined
+                  ? "pro"
+                  : subscription.lookupKey,
+            },
+          },
+        ],
+      },
     },
   },
 });
 
-export const paymentFailed = (id: string) => ({
+export const paymentFailed = (
+  id: string,
+  customerEmail: string | null = "ada@example.com",
+) => ({
   id,
+  object: "event",
+  created: 1_790_000_000,
   type: "invoice.payment_failed",
-  data: { object: { id: "in_1", customer: "cus_1", amount_due: 1900 } },
+  data: {
+    object: {
+      id: "in_1",
+      customer: "cus_ada",
+      customer_email: customerEmail,
+      amount_due: 1900,
+    },
+  },
 });
 
 export interface Delivery {
@@ -91,16 +112,25 @@ export interface BillingApp {
     event: unknown,
     delivery?: Delivery,
   ) => Effect.Effect<Answer>;
-  readonly subscription: (customerId: string) => Effect.Effect<Answer>;
+  /** Reads the subscription as the holder of `token`. Default: Ada's token. */
+  readonly subscription: (token?: string) => Effect.Effect<Answer>;
   /** Delivers the events that are due to their listeners. */
   readonly drain: Effect.Effect<number>;
 }
 
-/** The app with an email recorder in place of the console. Each call has its own database, event ids and recorder. */
-export function billingApp() {
+/** The app with an email recorder in place of the console, which refuses the first `emailFailures` messages. Each call has its own database, event ids and recorder. */
+export function billingApp(emailFailures = 0) {
   const sent: EmailMessage[] = [];
+  let failuresLeft = emailFailures;
   const RecordingEmail = Layer.succeed(Email)({
-    send: (message) => Effect.sync(() => void sent.push(message)),
+    send: (message) =>
+      Effect.suspend(() =>
+        failuresLeft-- > 0
+          ? Effect.fail(
+              new EmailUnavailable({ message: "The mail service is down" }),
+            )
+          : Effect.sync(() => void sent.push(message)),
+      ),
   });
   const layer = TestApp.layer({
     services: [billing],
@@ -124,11 +154,11 @@ export function billingApp() {
         yield* test({
           send,
           deliver: (event, delivery) => send(signedRequest(event, delivery)),
-          subscription: (customerId) =>
+          subscription: (token = "ada-token") =>
             send(
-              new Request(
-                `http://localhost/api/billing/get-subscription?customerId=${customerId}`,
-              ),
+              new Request("http://localhost/api/billing/get-subscription", {
+                headers: { authorization: `Bearer ${token}` },
+              }),
             ),
           drain: Effect.promise(() => events.drain()),
         });

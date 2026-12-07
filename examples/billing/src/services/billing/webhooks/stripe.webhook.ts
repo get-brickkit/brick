@@ -2,31 +2,37 @@ import { emitEvent, stripeSignature } from "@brickkit/core";
 import { Effect } from "effect";
 import { stripeWebhookSecret } from "../../../secrets";
 import { billing } from "../billing.service";
-import { checkoutCompleted } from "../stripe/checkout-completed";
+import { recordSubscription } from "../stripe/record-subscription";
 import { isHandledEvent, StripeEvent } from "../stripe/stripe-event";
-import { subscriptionChanged } from "../stripe/subscription-changed";
 
 export const stripe = billing.webhook({
   name: "stripe",
   verify: stripeSignature({ secret: stripeWebhookSecret }),
   input: StripeEvent,
   eventId: ({ input }) => Effect.succeed(input.id),
-  execute: function* ({ input }) {
+  execute: function* ({ input, ctx }) {
     if (!isHandledEvent(input)) return;
     switch (input.type) {
-      case "checkout.session.completed":
-        yield* checkoutCompleted(input.data.object);
-        break;
+      case "customer.subscription.created":
       case "customer.subscription.updated":
       case "customer.subscription.deleted":
-        yield* subscriptionChanged(input.data.object);
+        yield* recordSubscription(ctx.db, input.data.object, input.created);
         break;
-      case "invoice.payment_failed":
+      case "invoice.payment_failed": {
+        const { id: invoiceId, customer_email: email } = input.data.object;
+        if (email === null) {
+          yield* Effect.logWarning(
+            `Invoice ${invoiceId} has no customer email, so no dunning email goes out`,
+          );
+          break;
+        }
         yield* emitEvent(billing.events.paymentFailed, {
-          customerId: input.data.object.customer,
-          invoiceId: input.data.object.id,
+          eventId: input.id,
+          invoiceId,
+          email,
         });
         break;
+      }
     }
   },
 });
