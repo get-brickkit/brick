@@ -5,7 +5,12 @@ import { rejectRemoved } from "../guard";
 import type { AnySchema } from "../action";
 import { actionMeta, type PluginRouteBinding } from "../action-meta";
 import { inlineAuditOptions, isAuditTable } from "../audit";
-import { claimSegment, copyControls, validatePath } from "../plugin";
+import {
+  claimSegment,
+  copyControls,
+  recordInstall,
+  validatePath,
+} from "../plugin";
 import { getHostHooks } from "../plugin-hooks";
 import { hasSensitive } from "../sensitive";
 import type { AnyMiddleware, Needed, Supplied } from "../middleware";
@@ -453,5 +458,6 @@ export function crud<
         throw new Error(
           `Plugin '${CRUD_PLUGIN}' has an override for an unknown route`,
         );
+  recordInstall(service, resource, CRUD_PLUGIN);
   return api as any;
 }

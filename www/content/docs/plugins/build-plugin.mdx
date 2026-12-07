@@ -92,7 +92,7 @@ satisfiesRange("0.18.1", "^0.17.0 || ^0.18.0"); // true
 
 ### Required plugins
 
-`requires` lists other plugins by name. Each one must be installed on the same host before this one. For `brick({ plugins })`, each must come earlier in the array. Requiring `@brickkit/core/crud` does not work in 0.17, because `crud()` records no install. [Built-in plugins](/docs/plugins/built-in) explains the workaround.
+`requires` lists other plugins by name. Each one must be installed on the same host before this one. For `brick({ plugins })`, each must come earlier in the array. A plugin that needs the CRUD routes requires `@brickkit/core/crud`, which `crud()` records on its resource.
 
 ## Tables are built for the host's engine
 
