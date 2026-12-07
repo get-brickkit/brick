@@ -1,10 +1,12 @@
 # Lint, typecheck, build and test every package and the docs site.
+# Every job starts at once and none waits on another.
 name: CI
 
 on:
   pull_request:
+  # Pushes to the branches PRs target also save the caches those PRs restore.
   push:
-    branches: [main]
+    branches: [main, beta]
   workflow_dispatch:
 
 permissions:
@@ -15,8 +17,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  packages:
+  # The small checks, each in its own step so one run lists every failure.
+  checks:
     runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bun run lint
+      - if: ${{ !cancelled() }}
+        run: bun run format:check
+
+  types:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # The packages typecheck against each other's built declarations.
+      - run: bun run build
+      - run: bun run typecheck
+
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:17-alpine
@@ -26,37 +55,71 @@ jobs:
           POSTGRES_DB: brick_test
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U brick" --health-interval 5s
-          --health-timeout 5s --health-retries 10
+          --health-cmd "pg_isready -U brick" --health-interval 1s
+          --health-timeout 5s --health-retries 50
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
         options: >-
-          --health-cmd "redis-cli ping" --health-interval 5s
-          --health-timeout 5s --health-retries 10
+          --health-cmd "redis-cli ping" --health-interval 1s
+          --health-timeout 5s --health-retries 50
     env:
       # Without it every *.postgres.test.ts suite of core, crud and effect (and
       # the other Postgres-gated tests) skips, and under CI fails instead.
-      # REDIS_TEST_URL stays unset, so the world tests start their own Redis
-      # testcontainer instead of sharing the redis service.
       TEST_DATABASE_URL: postgres://brick:brick@localhost:5432/brick_test
+      # Turns on examples/events' workflow tests (a Redis world) and points
+      # core's Redis socket broker tests at the redis service.
+      REDIS_URL: redis://localhost:6379/9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - run: bun install --frozen-lockfile
-      # REDIS_URL turns on examples/events' workflow tests (a Redis world) and
-      # points core's Redis socket broker tests at the redis service. The
-      # test script runs them from the example's folder: the Workflow SDK
-      # resolves from the working directory, and their workflow transform would
-      # leak into other test files.
-      - run: bun run check
+      - uses: ./.github/actions/setup
+      - run: bun run build
+      # Runs this shard's share of `bun run test`, and fails unless it ran
+      # exactly those files. The shards together hold every file.
+      - run: bun scripts/test-shard.ts ${{ matrix.shard }} 3
         env:
-          REDIS_URL: redis://localhost:6379/9
-      - run: bun run test:worlds
+          TEST_SHARD_TIMINGS: ${{ runner.temp }}/test-timings-${{ matrix.shard }}.json
+      # Every run keeps its file times; merge a main or beta run's into
+      # scripts/test-timings.json to rebalance the shards.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-timings-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-timings-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+      # The rest of `bun run test`, from the examples' own folders: the Workflow
+      # SDK resolves from the working directory, and their workflow transform
+      # would leak into other test files.
+      - if: matrix.shard == 1
+        run: bun run --cwd examples/events test && bun run --cwd examples/effect test
+
+  # Each Redis world against the redis service. REDIS_TEST_URL replaces the
+  # testcontainer test/global-setup.ts would start, which uses the same image.
+  worlds:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        world: [redis-world, bullmq-world]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 1s
+          --health-timeout 5s --health-retries 50
+    env:
+      REDIS_TEST_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # bullmq-world imports redis-world's build.
+      - run: bun run build:worlds
+      - run: bun run --cwd packages/${{ matrix.world }} test
 
   www:
     runs-on: ubuntu-24.04
@@ -64,10 +127,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       # Builds the packages first: the docs generate example architecture from
       # the built @brickkit/core.
       - run: bun run check:www
@@ -80,9 +140,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
       - run: sudo apt-get update && sudo apt-get install -y redis-server
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - run: bun run build:worlds && bun run test:e2e

@@ -116,7 +116,7 @@ test("every published package has its own test script", async () => {
 
 test("release validation provides the database and broker required by core tests", async () => {
   const ci = await readWorkflow("ci.yml");
-  expect(validate!.services).toEqual(ci.jobs.packages!.services);
+  expect(validate!.services).toEqual(ci.jobs.test!.services);
   expect(validate!.env?.TEST_DATABASE_URL).toBe(
     "postgres://brick:brick@localhost:5432/brick_test",
   );

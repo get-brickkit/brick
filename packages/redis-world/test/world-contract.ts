@@ -1,10 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { getQueueTopicPrefix, type QueuePrefix } from "@workflow/world";
-import { createTestSuite } from "@workflow/world-testing";
+// `createTestSuite`'s suites, deep-imported so the parts below can split them.
+import { addition } from "@workflow/world-testing/dist/src/addition.mjs";
+import { errors } from "@workflow/world-testing/dist/src/errors.mjs";
+import { eventIds } from "@workflow/world-testing/dist/src/event-ids.mjs";
 // Opt-in suite: `createTestSuite` does not include it in 4.1.20, so it has to
 // be deep-imported. It asserts the world honours WORKFLOW_MAX_EVENTS via
 // EventResult.maxEvents.
 import { eventLimit } from "@workflow/world-testing/dist/src/event-limit.mjs";
+import { hooks } from "@workflow/world-testing/dist/src/hooks.mjs";
+import { idempotency } from "@workflow/world-testing/dist/src/idempotency.mjs";
+import { inBandFence } from "@workflow/world-testing/dist/src/in-band-fence.mjs";
+import { inlineExecution } from "@workflow/world-testing/dist/src/inline-execution.mjs";
+import { lineage } from "@workflow/world-testing/dist/src/lineage.mjs";
+import { nullByte } from "@workflow/world-testing/dist/src/null-byte.mjs";
+import { queueAuth } from "@workflow/world-testing/dist/src/queue-auth.mjs";
+import { resolveData } from "@workflow/world-testing/dist/src/resolve-data.mjs";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import type {
@@ -16,41 +27,64 @@ import { describeRedis, gate, redisUrl } from "./helpers.js";
 
 /** A Redis-backed world package, as the contract below drives it. */
 export interface WorldUnderTest {
-  /** The package name, which the upstream spec suite loads. */
-  packageName: string;
   createWorld(config: Partial<RedisBackedWorldConfig>): RedisBackedWorld;
   /** Config, beyond `keyPrefix`, that gives a world a queue of its own. */
   isolate(id: string): object;
 }
 
 /**
- * The behaviour every Redis-backed world shares, whatever its queue. Each world
- * package runs it against its own `createWorld`.
+ * The upstream world spec (`createTestSuite` and `eventLimit`) in three parts
+ * of about 11 s each. Each part is its own test file, so they run side by side.
+ * upstream-parts.test.ts fails if `createTestSuite` gains a suite they miss.
  */
-export function worldContract({
-  packageName,
-  createWorld,
-  isolate,
-}: WorldUnderTest): void {
-  describeRedis("upstream world spec", () => {
+export const UPSTREAM_PARTS = [
+  [queueAuth],
+  [hooks, inlineExecution],
+  [
+    errors,
+    lineage,
+    inBandFence,
+    addition,
+    eventIds,
+    idempotency,
+    nullByte,
+    resolveData,
+    eventLimit,
+  ],
+] as const;
+
+/** Runs one part of the upstream world spec against `packageName`. */
+export function upstreamSpec(packageName: string, part: 0 | 1 | 2): void {
+  describeRedis(`upstream world spec, part ${part + 1}`, () => {
     // The spec's server processes, started inside its tests, read the connection from the environment.
+    // The parts run at once against one Redis, so each gets its own keys and queues.
     const saved = {
       WORKFLOW_REDIS_URL: process.env.WORKFLOW_REDIS_URL,
       REDIS_URL: process.env.REDIS_URL,
+      WORKFLOW_REDIS_KEY_PREFIX: process.env.WORKFLOW_REDIS_KEY_PREFIX,
+      WORKFLOW_REDIS_JOB_PREFIX: process.env.WORKFLOW_REDIS_JOB_PREFIX,
     };
     beforeAll(() => {
+      const id = randomUUID();
       process.env.WORKFLOW_REDIS_URL = redisUrl;
       process.env.REDIS_URL = redisUrl;
+      process.env.WORKFLOW_REDIS_KEY_PREFIX = `spec:${id}:`;
+      process.env.WORKFLOW_REDIS_JOB_PREFIX = `spec_${id}_`;
     });
     afterAll(() => {
       for (const [name, value] of Object.entries(saved))
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
     });
-    createTestSuite(packageName);
-    eventLimit(packageName);
+    for (const suite of UPSTREAM_PARTS[part]) suite(packageName);
   });
+}
 
+/**
+ * The behaviour every Redis-backed world shares, whatever its queue. Each world
+ * package runs it against its own `createWorld`.
+ */
+export function worldContract({ createWorld, isolate }: WorldUnderTest): void {
   describeRedis("config from the environment", () => {
     afterEach(() => {
       vi.unstubAllEnvs();
