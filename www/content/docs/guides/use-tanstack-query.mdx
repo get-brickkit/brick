@@ -1,0 +1,163 @@
+---
+title: Use TanStack Query
+description: Cache Brick actions with TanStack Query, and refetch a list after a mutation changes it.
+snippets: checked
+---
+
+You will load a list with `useQuery`, add to it with `useMutation`, and refetch the list when the mutation succeeds. `@brickkit/core/tanstack-query` builds the query keys, query functions, and mutation functions from your Brick contract.
+
+This guide uses the todo app from [Mount Brick in TanStack Start](/docs/guides/mount-brick-in-tanstack-start): a `todo` service with a `GET` action `list` and a `POST` action `add`, served under `/api`, with the contract in `_brick/contract.ts`. Install TanStack Query:
+
+```sh
+bun add @tanstack/react-query @tanstack/query-core
+```
+
+## Create the query client
+
+`createBrickQueryClient` takes the same options as `createBrickClient`. Each action in it is still a function you can call, and it also has `queryOptions`, `mutationOptions`, and `queryKey`.
+
+```ts nocheck title="src/lib/api.ts"
+import { createBrickQueryClient } from "@brickkit/core/tanstack-query";
+import { contract } from "../../_brick/contract";
+
+export const api = createBrickQueryClient({
+  baseUrl:
+    typeof window === "undefined"
+      ? (process.env.APP_URL ?? "http://localhost:3000")
+      : window.location.origin,
+  contract,
+});
+```
+
+## Provide a `QueryClient`
+
+TanStack Query keeps its cache in a `QueryClient`. Create one per browser session in the root route and pass it to `QueryClientProvider`. `useState` keeps the same client across renders.
+
+```tsx nocheck title="src/routes/__root.tsx"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  HeadContent,
+  Outlet,
+  Scripts,
+  createRootRoute,
+} from "@tanstack/react-router";
+import { useState } from "react";
+
+export const Route = createRootRoute({
+  head: () => ({ meta: [{ charSet: "utf-8" }, { title: "Todos" }] }),
+  component: Root,
+});
+
+function Root() {
+  const [queryClient] = useState(() => new QueryClient());
+  return (
+    <html lang="en">
+      <head>
+        <HeadContent />
+      </head>
+      <body>
+        <QueryClientProvider client={queryClient}>
+          <Outlet />
+        </QueryClientProvider>
+        <Scripts />
+      </body>
+    </html>
+  );
+}
+```
+
+## Query and mutate in a component
+
+`api.todo.list.queryOptions({ input })` returns a `queryKey` and a `queryFn`. Pass them to `useQuery`, and add any other TanStack option beside them. `api.todo.add.mutationOptions()` returns a `mutationKey` and a `mutationFn` that takes the action's input.
+
+```tsx nocheck title="src/routes/index.tsx"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
+import { api } from "../lib/api";
+
+export const Route = createFileRoute("/")({ component: Todos });
+
+function Todos() {
+  const queryClient = useQueryClient();
+  const [title, setTitle] = useState("");
+  const todos = useQuery(api.todo.list.queryOptions({ input: {} }));
+  const add = useMutation({
+    ...api.todo.add.mutationOptions(),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: api.todo.list.queryKey() }),
+  });
+  return (
+    <main>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          add.mutate({ title });
+          setTitle("");
+        }}
+      >
+        <input
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+        <button type="submit">Add</button>
+      </form>
+      <ul>
+        {todos.data?.map((todo) => (
+          <li key={todo.id}>{todo.title}</li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+```
+
+`todos.data` has the action's output type, `{ id: number; title: string; done: boolean }[]`. `add.mutate` accepts only `{ title: string }`. A failed call puts the client's error in `todos.error` or `add.error`, with the wire `code` and `status`.
+
+Brick does not know which queries a mutation changes, so `onSuccess` says it. `api.todo.list.queryKey()` with no input is the key of every `list` query, whatever its input. To refetch one input only, pass it: `api.todo.list.queryKey({ input: { done: false } })`, with `exact: true` in `invalidateQueries`.
+
+## Run it
+
+Start the app with `vite dev` and open it. Type a title and press **Add**. The browser sends `POST /api/todo/add`. The mutation succeeds, the `list` query is invalidated, and the browser sends `GET /api/todo/list` again. The new todo appears in the list.
+
+## Use the same options outside React
+
+The options work with any `QueryClient` method, such as a route loader that calls `ensureQueryData` or a script. This script reads the open todos, adds one, invalidates every `list` query, and reads again:
+
+```ts nocheck title="scripts/todos.ts"
+import { QueryClient } from "@tanstack/query-core";
+import { api } from "../src/lib/api";
+
+const queryClient = new QueryClient();
+const open = api.todo.list.queryOptions({ input: { done: false } });
+
+console.log(await queryClient.fetchQuery(open));
+await api.todo.add({ title: "Water the plants" });
+await queryClient.invalidateQueries({ queryKey: api.todo.list.queryKey() });
+console.log(queryClient.getQueryState(open.queryKey)?.isInvalidated);
+console.log(await queryClient.fetchQuery(open));
+```
+
+```sh
+APP_URL=http://localhost:3000 bun scripts/todos.ts
+```
+
+```txt
+[]
+true
+[
+  {
+    id: 1,
+    title: "Water the plants",
+    done: false,
+  }
+]
+```
+
+The query key holds the server URL, the prefix, the action, and the input, so different actions and inputs never share a cache entry. Headers are not in the key. When the signed-in user changes, call `queryClient.clear()`.
+
+## Next
+
+- [TanStack Query](/docs/client/tanstack-query) explains the keys, cancellation, and request options.
+- [Calls and errors](/docs/client/calls-and-errors) lists the errors a call can reject with.
+- [Mount Brick in TanStack Start](/docs/guides/mount-brick-in-tanstack-start) serves the API that this guide calls.

@@ -1,0 +1,156 @@
+---
+title: Verify Stripe webhooks
+description: Accept Stripe events only when their signature checks out, and run each event once.
+snippets: checked
+---
+
+You will add a route that receives Stripe events, refuses any delivery whose `Stripe-Signature` header does not match, and runs each event once even when Stripe sends it twice.
+
+You need a Brick app and the signing secret of a Stripe webhook endpoint (it starts with `whsec_`). The [quickstart](/docs/quickstart) sets up an app.
+
+## Write a verifier for the Stripe signature
+
+Stripe sends a header such as `Stripe-Signature: t=1798765432,v1=5257a8...`. The `v1` value is an HMAC-SHA256 of the timestamp, a period, and the raw body, keyed with your signing secret. Brick's `hmacSignature` signs the body alone, so it cannot check this scheme. A webhook's `verify` option also takes your own function: it receives the raw body and the headers, and returns `true` to accept the delivery or `false` to refuse it.
+
+Put the verifier and the webhook in `src/app.ts`:
+
+```ts title="src/app.ts"
+import { createHmac, timingSafeEqual } from "node:crypto";
+import {
+  brick,
+  defineSecret,
+  defineService,
+  defineStorage,
+  memory,
+  type WebhookVerifier,
+} from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const signingSecret = defineSecret("STRIPE_WEBHOOK_SECRET");
+const toleranceSeconds = 5 * 60;
+
+const stripeSignature: WebhookVerifier = ({ rawBody, headers }) =>
+  Effect.sync(() => {
+    const header = headers.get("stripe-signature");
+    if (!header) return false;
+    let timestamp = "";
+    const signatures: string[] = [];
+    for (const entry of header.split(",")) {
+      const [key, value] = entry.split("=", 2);
+      if (key === "t" && value) timestamp = value;
+      if (key === "v1" && value) signatures.push(value);
+    }
+    if (!/^\d+$/.test(timestamp) || signatures.length === 0) return false;
+    const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+    if (age > toleranceSeconds) return false;
+    const expected = createHmac("sha256", signingSecret.require())
+      .update(`${timestamp}.`)
+      .update(rawBody)
+      .digest();
+    return signatures.some((signature) => {
+      const given = Buffer.from(signature, "hex");
+      return (
+        given.length === expected.length && timingSafeEqual(given, expected)
+      );
+    });
+  });
+
+const StripeEvent = Schema.Struct({
+  id: Schema.String,
+  type: Schema.String,
+  data: Schema.Struct({ object: Schema.Unknown }),
+});
+
+const billing = defineService("billing");
+
+billing.webhook({
+  name: "stripe",
+  verify: stripeSignature,
+  input: StripeEvent,
+  eventId: ({ input }) => Effect.succeed(input.id),
+  execute: function* ({ input }) {
+    yield* Effect.log(`Stripe event ${input.id}: ${input.type}`);
+    return { received: true };
+  },
+});
+
+export default brick({
+  services: [billing],
+  storage: defineStorage({ driver: memory() }),
+});
+```
+
+The verifier follows Stripe's rules:
+
+- It reads only the `t` and `v1` entries and ignores the others, such as the `v0` test signature.
+- It accepts the delivery when any `v1` entry matches. Stripe sends one `v1` per active secret while you roll the secret.
+- It compares in constant time with `timingSafeEqual`.
+- It refuses a timestamp more than 5 minutes from now, as Stripe's own libraries do.
+
+The webhook serves `POST /api/billing/stripe`. Brick runs `verify` on the raw body before it parses anything, and answers 401 when the verifier returns `false`. Properties of the event that `StripeEvent` does not declare are dropped.
+
+`eventId` reads the Stripe event id from the signed body. Brick stores each handled id for 7 days, so a second delivery of `evt_...` answers 200 without running `execute`. The ids live in the app's `storage`. The `memory()` driver keeps them in one process. With more than one process, use `redis()` so every process sees the same ids.
+
+## Set the signing secret
+
+Add the secret to `.env`. Bun loads it into the environment, and `signingSecret.require()` reads it at each delivery.
+
+```sh title=".env"
+STRIPE_WEBHOOK_SECRET=whsec_test_123
+```
+
+## Send a signed event
+
+Start the app:
+
+```sh
+brick dev src/app.ts
+```
+
+In a second terminal, sign a test event with `openssl` the way Stripe does, and send it:
+
+```sh
+SECRET=whsec_test_123
+BODY='{"id":"evt_1","type":"checkout.session.completed","data":{"object":{"id":"cs_1"}}}'
+T=$(date +%s)
+SIG=$(printf '%s' "$T.$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')
+curl -i http://localhost:4000/api/billing/stripe \
+	-H "content-type: application/json" \
+	-H "stripe-signature: t=$T,v1=$SIG" \
+	-d "$BODY"
+```
+
+The route accepts it:
+
+```txt
+HTTP/1.1 200 OK
+{"received":true}
+```
+
+The first terminal logs the event:
+
+```txt
+[INFO] Stripe event evt_1: checkout.session.completed
+```
+
+Run the same `curl` again. Brick finds `evt_1` in storage and does not run `execute` a second time:
+
+```txt
+HTTP/1.1 200 OK
+{"duplicate":true}
+```
+
+Change the signature to `v1=deadbeef` and send it once more. The verifier refuses it:
+
+```txt
+HTTP/1.1 401 Unauthorized
+{"name":"ActionExecutionError","code":"UNAUTHORIZED","message":"Webhook verification failed","status":401,"requestId":"req_0b0738fa-2aad-4ee8-8caf-51084b4e3df3"}
+```
+
+To send real events, run `stripe listen --forward-to localhost:4000/api/billing/stripe` with the Stripe CLI and put the `whsec_` secret it prints in `.env`.
+
+## Next
+
+- [Webhooks](/docs/webhooks) explains verification, event ids, and the built-in verifiers.
+- [Configuration and secrets](/docs/configuration-and-secrets) explains `defineSecret`.
+- [Send email with Resend](/docs/guides/send-email-with-resend) calls an outside API from a service.
