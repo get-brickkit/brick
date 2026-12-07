@@ -384,7 +384,28 @@ export async function createApp(
       },
     ));
   if (options.install) {
-    await run("bun install", [process.execPath, "install"], dir);
+    // The app's `prepare` runs `skills sync`, which refuses to write a new
+    // skills-lock.json in CI. A new app has none yet, so sync it here unfrozen.
+    await run(
+      "bun install",
+      [
+        process.execPath,
+        "install",
+        ...(options.agent ? ["--ignore-scripts"] : []),
+      ],
+      dir,
+    );
+    if (options.agent)
+      await run(
+        "skills sync",
+        [
+          join(dir, "node_modules/.bin/skills"),
+          "sync",
+          "-y",
+          "--no-frozen-lockfile",
+        ],
+        dir,
+      );
     await run(
       "brick db generate",
       [
