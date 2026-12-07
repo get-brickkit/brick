@@ -15,7 +15,7 @@ const run = (cmd: string[], cwd: string) => {
 
 // `skills sync` finds the agent skill in node_modules, so the published tarball
 // must carry the repository's skills/brick/SKILL.md, unchanged.
-it("ships skills/brick/SKILL.md in the @brickkit/core tarball", () => {
+it("ships skills/brick/SKILL.md and the LICENSE in the @brickkit/core tarball", () => {
   const out = mkdtempSync(join(tmpdir(), "brick-pack-"));
   try {
     // Packs the dist that `bun run check`, CI and the release workflow build before
@@ -28,7 +28,9 @@ it("ships skills/brick/SKILL.md in the @brickkit/core tarball", () => {
     run(["bun", "pm", "pack", "--destination", out], pkg);
     const tarball = join(out, `brickkit-core-${manifest.version}.tgz`);
     const entry = "package/dist/skills/brick/SKILL.md";
-    expect(run(["tar", "-tzf", tarball], out)).toContain(entry);
+    const listing = run(["tar", "-tzf", tarball], out);
+    expect(listing).toContain(entry);
+    expect(listing).toContain("package/LICENSE");
     expect(run(["tar", "-xzOf", tarball, entry], out)).toBe(
       readFileSync(join(root, "skills/brick/SKILL.md"), "utf8"),
     );
