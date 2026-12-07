@@ -1,0 +1,131 @@
+---
+title: Deploy with Docker
+description: Package a Brick app on PostgreSQL into a Docker image that applies its migrations at boot and reports its health.
+snippets: checked
+---
+
+You will build a Docker image on the official Bun image. The container applies the database migrations, then starts the app with `brick start` on the port in `PORT`. Docker checks the container's health at `/_health`.
+
+You need a Brick app on PostgreSQL with `@brickkit/cli` and `@effect/sql-pg` in its `dependencies`, Docker, and a PostgreSQL database that the container can reach.
+
+## Read the database URL from the environment
+
+The image is the same in every environment, so the app reads its database URL from `DATABASE_URL`.
+
+```ts title="src/app.ts"
+import { brick, defineDatabase, defineService } from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { Schema } from "effect";
+
+const notes = pgTable("notes", {
+  id: text("id").primaryKey(),
+  body: text("body").notNull(),
+});
+
+const database = defineDatabase({
+  postgres: process.env.DATABASE_URL ?? "postgres://localhost:5432/notes",
+  tables: { notes },
+});
+
+const notebook = defineService("notebook", { database });
+
+notebook.action({
+  name: "add",
+  input: Schema.Struct({ body: Schema.String }),
+  output: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    const id = crypto.randomUUID();
+    yield* ctx.db.insert(notes).values({ id, body: input.body });
+    return { id };
+  },
+});
+
+export default brick({ services: [notebook] });
+```
+
+## Generate the migrations
+
+Write the SQL for the tables into `drizzle/`. The image copies that folder.
+
+```sh
+DATABASE_URL=postgres://localhost:5432/notes brick db generate src/app.ts --name create_notes
+```
+
+```txt
+notebook (postgres): wrote /path/to/app/drizzle/notebook/0000_create_notes.sql
+```
+
+Each database gets its own folder, named after `defineDatabase({ name })` or, without a name, after the service. Commit the folder. Run the command again after each schema change.
+
+## Write the Dockerfile
+
+```dockerfile title="Dockerfile"
+FROM oven/bun:1
+WORKDIR /usr/src/app
+
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production
+
+COPY src ./src
+COPY drizzle ./drizzle
+
+ENV NODE_ENV=production
+ENV PORT=3000
+EXPOSE 3000
+USER bun
+
+HEALTHCHECK --interval=10s --timeout=3s \
+	CMD bun -e "const r = await fetch('http://localhost:' + process.env.PORT + '/_health'); process.exit(r.ok ? 0 : 1)"
+
+CMD ["sh", "-c", "bun run brick db migrate src/app.ts && exec bun run brick start src/app.ts"]
+```
+
+- `bun install --production` keeps `@brickkit/cli`, which the container runs, because it is in `dependencies`.
+- `brick db migrate` applies the migrations that have not run yet and records them in the database. On a database that is up to date, it changes nothing.
+- `exec` makes `brick start` the container's main process, so `docker stop` sends it `SIGTERM`. Brick then stops the server, closes the database connections, and exits.
+- `brick start` listens on `PORT`. The `--port` flag overrides it.
+- The health check calls `/_health` with `bun -e`, so the image needs no `curl`. Brick answers with `200` and `{"status":"ok"}`.
+
+Keep local files out of the image with a `.dockerignore`:
+
+```txt title=".dockerignore"
+node_modules
+.env
+.git
+*.db
+```
+
+## Build and run the image
+
+```sh
+docker build --pull -t notes .
+docker run -d -p 3000:3000 -e DATABASE_URL=postgres://notes:secret@db.example.com:5432/notes notes
+```
+
+The container logs the migration, then the server:
+
+```txt
+notebook (postgres): migrations in /usr/src/app/drizzle/notebook applied
+⚡ API Gateway running on: http://localhost:3000
+🩺 Health check:        http://localhost:3000/_health
+```
+
+Call the health check and the action:
+
+```sh
+curl localhost:3000/_health
+curl -X POST localhost:3000/api/notebook/add -H 'content-type: application/json' -d '{"body":"Ship it"}'
+```
+
+```txt
+{"status":"ok","uptime":5.698327834,"timestamp":1796665191100}
+{"id":"c9d77345-b291-448b-8af2-e466e3a6f94b"}
+```
+
+`brick db migrate` takes no lock. When several containers start at once against one database, run the migration once as a release step, and start the containers with `brick start` alone.
+
+## Next
+
+- [The `brick start` command](/docs/cli/start) lists its flags.
+- [Migrations](/docs/migrations) explains how to generate and apply migrations.
+- [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) splits the app into two containers.

@@ -1,0 +1,182 @@
+---
+title: Test against PostgreSQL
+description: Run your action tests on a real PostgreSQL database, empty the tables before each test, and skip the tests when no database is set.
+snippets: checked
+---
+
+You will run an action's tests on a PostgreSQL test database. Each test starts with empty tables. Without a database URL, the tests skip on your machine and fail in CI.
+
+You need a Brick app on PostgreSQL with `@effect/sql-pg` installed, and a PostgreSQL server you can create a database on. [Test an action](/docs/guides/test-an-action) shows the same tests on SQLite.
+
+## Read the URL from the environment
+
+The app reads its database URL from `DATABASE_URL`. `defineDatabase` does not connect until the app starts, so importing the app in a test opens no connection.
+
+```ts title="src/app.ts"
+import {
+  Unauthorized,
+  brick,
+  defineDatabase,
+  defineService,
+  middleware,
+  syncSchema,
+} from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { Context, Effect, Layer, Schema } from "effect";
+
+export const orders = pgTable("orders", {
+  id: text("id").primaryKey(),
+  item: text("item").notNull(),
+  placedBy: text("placed_by").notNull(),
+});
+
+export const database = defineDatabase({
+  postgres: process.env.DATABASE_URL ?? "postgres://localhost:5432/shop",
+  tables: { orders },
+});
+
+export class Actor extends Context.Service<Actor, { id: string }>()(
+  "app/Actor",
+) {}
+
+// Reads the caller from a header. Replace it with your session lookup.
+const signedIn = middleware({
+  provides: Actor,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user-id");
+    return id
+      ? Effect.succeed({ id })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+
+export const shop = defineService("shop", { database, middleware: [signedIn] });
+
+export const placeOrder = shop.action({
+  name: "placeOrder",
+  input: Schema.Struct({ item: Schema.String }),
+  output: Schema.Struct({ id: Schema.String, item: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    const actor = yield* Actor;
+    const id = crypto.randomUUID();
+    yield* ctx.db
+      .insert(orders)
+      .values({ id, item: input.item, placedBy: actor.id });
+    return { id, item: input.item };
+  },
+});
+
+// Creates the tables at startup. Use migrations in production.
+export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({ services: [shop], layer: migrated });
+```
+
+## Point the tests at a test database
+
+The tests empty the tables, so they must never run against your development database. Give them their own variable, `TEST_DATABASE_URL`. `bun test` loads `.env.test`, which sets `DATABASE_URL` from it:
+
+```sh title=".env.test"
+DATABASE_URL=${TEST_DATABASE_URL}
+```
+
+When `TEST_DATABASE_URL` is unset, `DATABASE_URL` is empty, so a test can never reach the database in `.env`.
+
+Create the test database:
+
+```sh
+createdb shop_test
+```
+
+## Write the tests
+
+The `reset` layer runs after `migrated` has created the tables, and empties them with `truncate`. Each test builds the app, so each test starts clean.
+
+```ts nocheck title="test/shop.test.ts"
+import { describe, expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { sql } from "drizzle-orm";
+import { Effect, Layer } from "effect";
+import {
+  Actor,
+  database,
+  migrated,
+  orders,
+  placeOrder,
+  shop,
+} from "../src/app";
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url && process.env.CI)
+  throw new Error("Set TEST_DATABASE_URL to run the PostgreSQL tests");
+
+// Empties the tables after creating them, so each test starts clean.
+const reset = Layer.effectDiscard(
+  Effect.flatMap(database.Database, (db) =>
+    db.execute(sql`truncate table ${orders}`),
+  ),
+).pipe(Layer.provide(Layer.merge(database.layer, migrated)));
+
+const app = TestApp.layer({ services: [shop], layer: reset });
+const ada = Layer.succeed(Actor)({ id: "ada" });
+
+describe.skipIf(!url)("shop on PostgreSQL", () => {
+  test("placeOrder saves one row", async () => {
+    const test = Effect.gen(function* () {
+      const order = yield* placeOrder.run({ item: "Desk lamp" });
+      const db = yield* database.Database;
+      const rows = yield* db.select().from(orders);
+      expect(rows).toEqual([
+        { id: order.id, item: "Desk lamp", placedBy: "ada" },
+      ]);
+    });
+    await Effect.runPromise(
+      test.pipe(Effect.provide(Layer.mergeAll(app, ada))),
+    );
+  });
+
+  test("the next test starts with an empty table", async () => {
+    const test = Effect.gen(function* () {
+      const db = yield* database.Database;
+      expect(yield* db.select().from(orders)).toEqual([]);
+    });
+    await Effect.runPromise(test.pipe(Effect.provide(app)));
+  });
+});
+```
+
+`describe.skipIf` skips the tests when `TEST_DATABASE_URL` is unset. In CI, a skipped suite passes and hides that nothing ran, so the file throws when `CI` is set and the URL is not.
+
+The tests share one database, so run them one at a time. `bun test` does that by default. Do not mark them `test.concurrent`.
+
+## Run the tests
+
+```sh
+TEST_DATABASE_URL=postgres://localhost:5432/shop_test bun test
+```
+
+```txt
+ 2 pass
+ 0 fail
+ 2 expect() calls
+Ran 2 tests across 1 file. [271.00ms]
+```
+
+Without the variable, both tests skip:
+
+```txt
+ 0 pass
+ 2 skip
+ 0 fail
+Ran 2 tests across 1 file. [742.00ms]
+```
+
+With `CI=1` and no variable, the run fails with `error: Set TEST_DATABASE_URL to run the PostgreSQL tests`.
+
+## Next
+
+- [Testing](/docs/testing) explains what `TestApp.layer` provides.
+- [Migrations](/docs/migrations) replaces `syncSchema` in production.
+- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) shows how schedules behave on PostgreSQL in a test.

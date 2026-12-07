@@ -1,0 +1,137 @@
+---
+title: Run the API and the worker separately
+description: Serve HTTP from one process and deliver events and run schedules from another, both on one PostgreSQL database.
+snippets: checked
+---
+
+You will run one app as two processes. The API process serves HTTP and records events. The worker process delivers the events to their listeners and runs the schedules. Listeners and schedules then use the worker's CPU and memory, not the API's, and you can scale each process on its own.
+
+You need a Brick app on PostgreSQL with `@effect/sql-pg` installed. The [quickstart](/docs/quickstart) sets up an app.
+
+## Record events in the database
+
+Both processes load the same app and connect to the same database. The API writes each event to the outbox table. The worker reads the outbox and calls the listeners. Add `outboxTable("postgres")` to the database for that. To commit the event with the order or not at all, wrap both writes in `runInTransaction`, as [Run a transaction](/docs/guides/run-a-transaction) shows.
+
+```ts title="src/app.ts"
+import {
+  brick,
+  defineDatabase,
+  defineListener,
+  defineService,
+  emitEvent,
+  outboxTable,
+  syncSchema,
+} from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { Effect, Layer, Schema } from "effect";
+
+const orders = pgTable("orders", {
+  id: text("id").primaryKey(),
+  item: text("item").notNull(),
+});
+
+const database = defineDatabase({
+  postgres: process.env.DATABASE_URL ?? "postgres://localhost:5432/shop",
+  tables: { orders, outbox: outboxTable("postgres") },
+});
+
+const shop = defineService("shop", {
+  database,
+  events: {
+    orderPlaced: Schema.Struct({ id: Schema.String, item: Schema.String }),
+  },
+});
+
+shop.action({
+  name: "placeOrder",
+  input: Schema.Struct({ item: Schema.String }),
+  output: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    const id = crypto.randomUUID();
+    yield* ctx.db.insert(orders).values({ id, item: input.item });
+    yield* emitEvent(shop.events.orderPlaced, { id, item: input.item });
+    yield* Effect.log(`Placed order ${id}`);
+    return { id };
+  },
+});
+
+const confirm = defineListener({
+  name: "send-confirmation",
+  on: shop.events.orderPlaced,
+  run: ({ payload }) =>
+    Effect.log(`Sending confirmation for ${payload.item} (${payload.id})`),
+});
+
+// Creates the tables at startup. Use migrations in production.
+const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({
+  services: [shop],
+  layer: migrated,
+  events: { listeners: [confirm] },
+});
+```
+
+`syncSchema` creates the tables when each process starts. In production, apply migrations once before you start the processes. [Deploy with Docker](/docs/guides/deploy-with-docker) shows how.
+
+## Start the API
+
+`--role api` serves HTTP and records events, but delivers none and runs no schedules.
+
+```sh
+export DATABASE_URL=postgres://localhost:5432/shop
+brick start src/app.ts --role api
+```
+
+## Start the worker
+
+In a second terminal, start the worker with the same `DATABASE_URL`:
+
+```sh
+export DATABASE_URL=postgres://localhost:5432/shop
+brick worker src/app.ts
+```
+
+```txt
+🧱 Brick-TS Worker
+   Delivering events to 1 listener: send-confirmation
+```
+
+The worker serves no HTTP. `brick start src/app.ts --role worker` runs the same work. You can also set the role with the `BRICK_ROLE` variable or `brick({ role })`.
+
+## Place an order
+
+```sh
+curl -X POST localhost:4000/api/shop/place-order \
+	-H 'content-type: application/json' \
+	-d '{"item":"Desk lamp"}'
+```
+
+```txt
+{"id":"9ef90d91-2013-4cfb-885e-ae4596ecd75a"}
+```
+
+The API logs the order:
+
+```txt
+[INFO] Placed order 9ef90d91-2013-4cfb-885e-ae4596ecd75a
+POST /api/shop/place-order → 200 (100ms)
+```
+
+Within a second, the worker delivers the event:
+
+```txt
+[INFO] Sending confirmation for Desk lamp (9ef90d91-2013-4cfb-885e-ae4596ecd75a)
+```
+
+Stop the worker and place another order. The API still answers `200`. The event waits in the outbox, and the worker delivers it when it starts again.
+
+You can run several workers. Each delivery is claimed by one worker, and each schedule runs once per due time across all of them.
+
+## Next
+
+- [Process roles](/docs/process-roles) explains what each role runs.
+- [The `brick worker` command](/docs/cli/worker) lists its options.
+- [Events and listeners](/docs/events-and-listeners) explains the outbox and delivery.
