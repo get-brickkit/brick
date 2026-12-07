@@ -14,6 +14,7 @@ import {
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
 import { handler } from "./handler";
+import type { Infrastructure, LayerCheck, LayerOut } from "./app-requirements";
 import {
   exportArchitecture,
   type AppSocket,
@@ -126,9 +127,27 @@ import { socketPath } from "./socket";
 
 export type { RequestLoggingOptions };
 
-export interface BrickOptions {
+export interface BrickOptions<
+  TActions extends readonly AnyAction[] = readonly AnyAction[],
+  TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
+    never,
+    any,
+    never
+  >,
+> {
   /** The services to serve. Default: every service `defineService` registered, from the global registry. */
   services?: readonly AnyService[];
+  /**
+   * The actions the app runs, so the compiler checks `layer` against them: a
+   * service they need that the layer does not provide is a type error that
+   * names it. The databases, `ProcessRole`, `BackgroundScope`, the app's
+   * `storage` and `events`, and what a service's middleware provides need no
+   * layer. Nothing is checked without `actions`, and nothing changes at run
+   * time: every action of `services` is served either way. Write the list as a
+   * literal array (`[ship, cancel]`): a list typed `AnyAction[]`, or one action
+   * whose requirements are not typed, is not checked.
+   */
+  actions?: TActions;
   /**
    * The Effect layer that provides the services the callbacks use. It is built
    * with the services' databases, once, when the app starts (`start()`,
@@ -136,7 +155,7 @@ export interface BrickOptions {
    * and released when the app stops. A layer that fails to build fails `start()`.
    * Work that belongs to the app, such as a poller, goes in it as `background(...)`.
    */
-  layer?: Layer.Layer<never, any, never>;
+  layer?: TLayer;
   /**
    * What this process does: `"api"` serves HTTP and only records events,
    * `"worker"` runs the background work and serves no HTTP, `"all"` (the
@@ -266,7 +285,7 @@ export interface ListeningServer {
 }
 
 /** The app `brick` returns: a fetch handler, a server, and a description of what it serves. */
-export interface BrickApp {
+export interface BrickApp<ROut = any> {
   /** A plain fetch handler: `Bun.serve({ fetch: app.fetch })`. */
   readonly fetch: (
     input: Request | string | URL,
@@ -317,13 +336,19 @@ export interface BrickApp {
    * a callback a library calls. Inside it `emitEvent` finds the app's events,
    * and `runInTransaction` opens a transaction that `emitEvent` joins. Works as
    * soon as the app is built, as `fetch` does, and rejects after `stop()`.
+   * The effect may need only what the app's layer provides (and what Brick
+   * does): anything else is a type error.
    * @example
    * const queueEmail = (to: string) =>
    *   app.runPromise(emitEvent("email.queued", { to }));
    */
-  runPromise<A, E>(effect: Effect.Effect<A, E, any>): Promise<A>;
+  runPromise<A, E>(
+    effect: Effect.Effect<A, E, ROut | Infrastructure>,
+  ): Promise<A>;
   /** `runPromise` for a fiber you control: interrupt it, or join it later. Throws after `stop()`. */
-  runFork<A, E>(effect: Effect.Effect<A, E, any>): Fiber.Fiber<A, E>;
+  runFork<A, E>(
+    effect: Effect.Effect<A, E, ROut | Infrastructure>,
+  ): Fiber.Fiber<A, E>;
   /** The server `listen` or `serve` opened, until the app stops. */
   readonly server: ListeningServer | undefined;
   /**
@@ -566,7 +591,16 @@ function cachedJson(
  * @example
  * export default brick({ services: [pages], layer: Mailer.layer });
  */
-export function brick(options: BrickOptions = {}): BrickApp {
+export function brick<
+  const TActions extends readonly AnyAction[] = readonly AnyAction[],
+  TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
+    never,
+    any,
+    never
+  >,
+>(
+  options: BrickOptions<TActions, TLayer> & LayerCheck<TActions, TLayer> = {},
+): BrickApp<LayerOut<TLayer>> {
   const {
     prefix = DEFAULT_PREFIX,
     title = OPENAPI_DEFAULTS.title,

@@ -6,7 +6,6 @@ import {
   defineService,
   hmacSignature,
   middleware,
-  type Action,
 } from "../src";
 
 type Equal<A, B> =
@@ -14,7 +13,10 @@ type Equal<A, B> =
     ? true
     : false;
 const assert = <_T extends true>() => {};
-type Requirement<A> = A extends Action<any, any, any, any, infer R> ? R : never;
+/** What a caller of `run` must provide. */
+type Requirement<
+  A extends { run(...args: any[]): Effect.Effect<any, any, any> },
+> = Effect.Services<ReturnType<A["run"]>>;
 
 class Actor extends Context.Service<Actor, { id: string }>()(
   "features/Actor",

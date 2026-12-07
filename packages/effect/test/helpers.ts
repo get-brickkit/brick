@@ -1,5 +1,7 @@
 import { afterEach } from "bun:test";
-import type { BrickApp } from "../src";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
+import type { BrickApp, BrickOptions } from "../src";
+import { TestApp } from "../src/testing";
 
 const apps: BrickApp[] = [];
 
@@ -34,6 +36,22 @@ export const get = (
   path: string,
   headers: Record<string, string> = {},
 ) => app.handle(new Request(`http://localhost${path}`, { headers }));
+
+/** `TestApp.layer` for a suite that tests the wire with promises: the app, its `fetch`, and a `cleanup` that stops it. */
+export async function effectTestApp(
+  options: Pick<BrickOptions, "services" | "layer" | "prefix">,
+) {
+  const scope = await Effect.runPromise(Scope.make());
+  const context = await Effect.runPromise(
+    Layer.buildWithScope(TestApp.layer(options), scope),
+  );
+  const { app, fetch } = Context.get(context, TestApp);
+  return {
+    app,
+    fetch,
+    cleanup: () => Effect.runPromise(Scope.close(scope, Exit.void)),
+  };
+}
 
 /** The URL in `env`, or undefined (with a note) when unset; CI must provide it. */
 export function requireService(

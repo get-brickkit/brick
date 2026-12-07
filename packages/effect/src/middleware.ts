@@ -25,6 +25,29 @@ export type Provided<M extends readonly AnyMiddleware[]> =
       : never
     : never;
 
+declare const via: unique symbol;
+/**
+ * Marks `T` in an action's requirements as provided by its service's
+ * middleware. `run` does not require it (see `Clean`); `brick({ actions })`
+ * reads it to know the layer need not provide `T`.
+ */
+export interface Via<T> {
+  readonly [via]: T;
+}
+
+/** The requirements of an action as a caller provides them: without the markers. */
+export type Clean<R> = Exclude<R, Via<any>>;
+
+/** The services an action's requirements mark as provided by its middleware. */
+export type ViaOf<R> = R extends Via<infer T> ? T : never;
+
+/** What an action behind these middleware requires of its caller: what they provide, and the mark that says so. */
+export type Supplied<M extends readonly AnyMiddleware[]> = [
+  Provided<M>,
+] extends [never]
+  ? never
+  : Provided<M> | Via<Provided<M>>;
+
 /** What a list of middleware needs of the app's layer: what each `resolve` requires, less what an earlier one provides. */
 export type Needed<M extends readonly AnyMiddleware[]> = Exclude<
   M[number] extends infer X

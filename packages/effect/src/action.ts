@@ -26,7 +26,7 @@ import {
 import type { DatabaseHandle } from "./db";
 import type { KeyValueStorage } from "./storage";
 import { auditStage, type AuditOptions } from "./audit";
-import { withMiddleware, type AnyMiddleware } from "./middleware";
+import { withMiddleware, type AnyMiddleware, type Clean } from "./middleware";
 import { formDecoder } from "./file-schema";
 import { rateLimitStages, type RateLimits } from "./rate-limit";
 import { runGuard, rejectRemoved } from "./guard";
@@ -189,15 +189,20 @@ export interface Action<
   ): Effect.Effect<
     ResultOf<TOutput, A>,
     InstanceType<TErrors[number]> | StandardError,
-    R
+    Clean<R>
   >;
   execute(
     params: ExecuteParams<TInput>,
   ): Effect.Effect<
     ResultOf<TOutput, A>,
     InstanceType<TErrors[number]> | StandardError,
-    R
+    Clean<R>
   >;
+  /**
+   * Type only, never set: what the action needs, with the services its
+   * middleware provides marked (`Via`). `brick({ actions })` reads it.
+   */
+  readonly "~requires"?: R;
   /** Set on a webhook, for the server and OpenAPI. */
   readonly webhook?: {
     readonly maxBodyBytes: number;
@@ -207,7 +212,7 @@ export interface Action<
   readonly deliver?: (
     request: Request,
     ctx: CallContext,
-  ) => Effect.Effect<unknown, BrickError | StandardError, R>;
+  ) => Effect.Effect<unknown, BrickError | StandardError, Clean<R>>;
 }
 
 /** Any action, whatever its schemas. */

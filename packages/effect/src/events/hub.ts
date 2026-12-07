@@ -1,4 +1,5 @@
 import { Cause, Context, Effect, Exit, Layer, Scope, Semaphore } from "effect";
+import { nowDate } from "../clock";
 import type { ManagedRuntime } from "effect";
 import type { AnyDatabaseHandle } from "../db";
 import { DuplicateNameError } from "../errors";
@@ -458,21 +459,23 @@ export function createEvents(
       ): Effect.Effect<boolean> => {
         const listeners = matching(name);
         if (!listeners.length) return Effect.succeed(false);
-        return Effect.as(
-          tx.insert(recorder.table as any).values(
-            outboxRows(
-              {
-                id: newEventId(),
-                name,
-                payload,
-                occurredAt: new Date(),
-                ...(context.traceId ? { traceId: context.traceId } : {}),
-                ...(context.source ? { source: context.source } : {}),
-              },
-              listeners.map((listener) => listener.name),
-            ),
-          ) as Effect.Effect<unknown>,
-          true,
+        return Effect.flatMap(nowDate, (occurredAt) =>
+          Effect.as(
+            tx.insert(recorder.table as any).values(
+              outboxRows(
+                {
+                  id: newEventId(),
+                  name,
+                  payload,
+                  occurredAt,
+                  ...(context.traceId ? { traceId: context.traceId } : {}),
+                  ...(context.source ? { source: context.source } : {}),
+                },
+                listeners.map((listener) => listener.name),
+              ),
+            ) as Effect.Effect<unknown>,
+            true,
+          ),
         ).pipe(Effect.orDie);
       };
 

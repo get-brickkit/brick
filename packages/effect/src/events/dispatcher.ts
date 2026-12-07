@@ -8,6 +8,7 @@ import {
   Semaphore,
   type Scope,
 } from "effect";
+import { nowDate } from "../clock";
 import { asFailure } from "../errors";
 import {
   deliveryOf,
@@ -140,8 +141,10 @@ export function makeDispatcher(config: {
   let worker: Fiber.Fiber<number> | undefined;
   let lastPurge = 0;
 
-  const claim = (limit: number) => {
-    const now = new Date();
+  const claim = (limit: number) =>
+    Effect.flatMap(nowDate, (now) => claimAt(limit, now));
+
+  const claimAt = (limit: number, now: Date) => {
     const stale = new Date(now.getTime() - options.claimTimeoutMs);
     const due = or(
       and(eq(table.status, "pending"), lte(table.availableAt, now)),
@@ -183,8 +186,8 @@ export function makeDispatcher(config: {
     ) as Effect.Effect<OutboxRow[]>;
   };
 
-  const purgeDelivered = Effect.suspend(() => {
-    const now = Date.now();
+  const purgeDelivered = Effect.flatMap(nowDate, (date) => {
+    const now = date.getTime();
     if (options.retainDeliveredMs === 0 || now - lastPurge < PURGE_INTERVAL_MS)
       return Effect.void;
     lastPurge = now;
@@ -215,17 +218,19 @@ export function makeDispatcher(config: {
     );
 
   const markDelivered = (row: OutboxRow) =>
-    logged(
-      options.retainDeliveredMs === 0
-        ? db.delete(table).where(held(row))
-        : db
-            .update(table)
-            .set({
-              status: "delivered",
-              deliveredAt: new Date(),
-              lastError: null,
-            })
-            .where(held(row)),
+    Effect.flatMap(nowDate, (now) =>
+      logged(
+        options.retainDeliveredMs === 0
+          ? db.delete(table).where(held(row))
+          : db
+              .update(table)
+              .set({
+                status: "delivered",
+                deliveredAt: now,
+                lastError: null,
+              })
+              .where(held(row)),
+      ),
     );
 
   const fail = (
@@ -237,18 +242,20 @@ export function makeDispatcher(config: {
     const message = error instanceof Error ? error.message : String(error);
     if (decision === "dead" || row.attempts >= maxAttempts)
       return park(row, message);
-    return logged(
-      db
-        .update(table)
-        .set({
-          status: "pending",
-          lastError: message,
-          claimedAt: null,
-          availableAt: new Date(
-            Date.now() + backoffMs(row.attempts, options.maxBackoffMs),
-          ),
-        })
-        .where(held(row)),
+    return Effect.flatMap(nowDate, (now) =>
+      logged(
+        db
+          .update(table)
+          .set({
+            status: "pending",
+            lastError: message,
+            claimedAt: null,
+            availableAt: new Date(
+              now.getTime() + backoffMs(row.attempts, options.maxBackoffMs),
+            ),
+          })
+          .where(held(row)),
+      ),
     );
   };
 

@@ -15,10 +15,9 @@ import {
   Sensitive,
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
-import { createTestApp as effectTestApp } from "../src/testing";
 import { classic, classicResponse } from "./classic";
 import { ActionExecutionError, ValidationError } from "./classic-errors";
-import { postJson, track } from "./helpers";
+import { effectTestApp, postJson, track } from "./helpers";
 import {
   APP,
   EVIL,
@@ -1124,7 +1123,7 @@ describe("validation failures, against core", () => {
       input: effect,
       execute: () => Effect.succeed("ok"),
     });
-    const effectApp = effectTestApp({ services: [service] });
+    const effectApp = await effectTestApp({ services: [service] });
     try {
       return [
         await classic("wire/validation", name, input, method ?? null),
@@ -1207,7 +1206,7 @@ describe("validation failures, against core", () => {
       }),
       execute: () => Effect.succeed("ok"),
     });
-    const app = effectTestApp({ services: [service] });
+    const app = await effectTestApp({ services: [service] });
     try {
       const response = await app.fetch("/api/probe/go", {
         method: "POST",
@@ -1234,7 +1233,7 @@ describe("validation failures, against core", () => {
       }),
       execute: () => Effect.succeed("ok"),
     });
-    const app = effectTestApp({ services: [service] });
+    const app = await effectTestApp({ services: [service] });
     try {
       const response = await app.fetch("/api/probe/go", {
         method: "POST",
@@ -1297,7 +1296,7 @@ describe("an extra key in a strict input, against core", () => {
       input: shapes[shape]!,
       execute: ({ input }) => Effect.succeed(input),
     });
-    const effectApp = effectTestApp({ services: [service] });
+    const effectApp = await effectTestApp({ services: [service] });
     try {
       return [
         shape === "check"
@@ -1436,7 +1435,7 @@ describe("a body that is not JSON, against core", () => {
       input: Schema.Struct({ a: Schema.String }),
       execute: () => Effect.succeed("ok"),
     });
-    const effectApp = effectTestApp({ services: [service] });
+    const effectApp = await effectTestApp({ services: [service] });
     effectApp.app.endpoint({
       method: "POST",
       path: "/raw",
@@ -1515,7 +1514,7 @@ describe("how a body is read, against core", () => {
       input: Schema.Unknown,
       execute: () => Effect.succeed("ok"),
     });
-    const effectApp = effectTestApp({ services: [service] });
+    const effectApp = await effectTestApp({ services: [service] });
     effectApp.app.endpoint({
       method: "POST",
       path: "/raw",
@@ -1566,7 +1565,7 @@ describe("how a body is read, against core", () => {
       ),
       execute: ({ input }) => Effect.succeed({ got: input }),
     });
-    const app = effectTestApp({ services: [service] });
+    const app = await effectTestApp({ services: [service] });
     try {
       app.app.listen(0);
       const response = await globalThis.fetch(
@@ -1602,7 +1601,7 @@ describe("how a body is read, against core", () => {
         input: Schema.Struct({ a: Schema.Array(Schema.String) }),
         execute: (input) => Effect.succeed(input),
       });
-      const app = effectTestApp({ services: [service] });
+      const app = await effectTestApp({ services: [service] });
       try {
         const classicBody = await classic("wire/body-form", body);
         const effectBody = await askForm(app.fetch, body);
@@ -1625,7 +1624,7 @@ describe("how a body is read, against core", () => {
   });
 });
 
-describe("createTestApp().fetch, against core", () => {
+describe("TestApp fetch, against core", () => {
   it("routes a Request, a URL and a path the same, with and without an init", async () => {
     resetEffectRegistry();
     const service = defineService("probe");
@@ -1635,7 +1634,7 @@ describe("createTestApp().fetch, against core", () => {
       output: Schema.Struct({ id: Schema.String }),
       execute: ({ input }) => Effect.succeed({ id: input.id }),
     });
-    const effectApp = effectTestApp({ services: [service] });
+    const effectApp = await effectTestApp({ services: [service] });
     try {
       const answers = await classic<(string | number)[][]>("wire/test-fetch");
       for (const [index, call] of fetchCalls.entries())
@@ -1752,7 +1751,7 @@ describe("an output key set to undefined, against core", () => {
         output: effect,
         execute: () => Effect.succeed(undefinedValues[name]),
       });
-      const effectApp = effectTestApp({ services: [service] });
+      const effectApp = await effectTestApp({ services: [service] });
       try {
         const a = await classic<[number, string]>("wire/undefined", name);
         const response = await effectApp.fetch("/api/probe/go", undefinedPost);
@@ -1785,7 +1784,7 @@ describe("a body over its limit, against core", () => {
       replay: false,
       execute: () => Effect.void,
     } as never);
-    const effectApp = effectTestApp({ services: [effectHooks] });
+    const effectApp = await effectTestApp({ services: [effectHooks] });
     effectApp.app.endpoint({
       method: "POST",
       path: "/raw",
