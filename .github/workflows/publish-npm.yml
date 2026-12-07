@@ -216,9 +216,10 @@ jobs:
         working-directory: packages/${{ matrix.pkg }}
         env:
           PACKAGE_VERSION: ${{ steps.meta.outputs.version }}
-        # The matrix publishes in parallel: X        # needs core, so never publish one before the version it depends on.
+        # The matrix publishes in parallel, and the CLI peers on core: never publish
+        # a package before the @brickkit versions it depends or peers on.
         run: |
-          for dep in $(node -p "Object.keys(require('./package.json').dependencies ?? {}).filter((name) => name.startsWith('@brickkit/')).join(' ')"); do
+          for dep in $(node -p "const pkg = require('./package.json'); Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies }).filter((name) => name.startsWith('@brickkit/')).join(' ')"); do
             for _attempt in $(seq 60); do
               npm view "$dep@$PACKAGE_VERSION" version >/dev/null 2>&1 && continue 2
               sleep 10

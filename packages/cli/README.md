@@ -343,7 +343,7 @@ For TanStack Start or another embedded server, import the app from
 Vite tracks the entry and its dependencies for backend hot reload. Browser
 imports of this server module are rejected. Add
 `/// <reference types="@brickkit/cli/vite/client" />` to your Vite environment
-declarations. See `examples/pages` for a complete Start integration.
+declarations.
 
 During `vite dev` the plugin also serves the local dashboard at
 `http://127.0.0.1:9400`. Pass `dashboard: { port }` to move it or
