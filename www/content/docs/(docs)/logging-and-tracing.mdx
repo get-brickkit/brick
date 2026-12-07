@@ -1,5 +1,97 @@
 ---
-title: "Logging and tracing"
-description: "Log and trace a request through an app."
-draft: true
+title: Logging and tracing
+description: How log lines and traces follow each request, where they show up, and how to send them to your own tools.
+snippets: checked
 ---
+
+Log with Effect's own functions. Brick ties each line to the request that wrote it, and with `telemetry: true` it records a trace of every request: the action, each SQL statement and each outbound `fetch`, with their timing.
+
+```ts
+import { brick, defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const billing = defineService("billing");
+
+billing.action({
+  name: "refund",
+  input: Schema.Struct({ orderId: Schema.String }),
+  execute: function* ({ input }) {
+    yield* Effect.log(`refunding ${input.orderId}`);
+    yield* Effect.logWarning("refund window closes tomorrow");
+    return { refunded: true };
+  },
+});
+
+export default brick({ services: [billing], telemetry: true });
+```
+
+## A log line carries its request
+
+`Effect.log`, `Effect.logWarning`, `Effect.logError` and `Effect.logDebug` work in every callback. Brick's logger prints each line with its level, and adds the call's ids:
+
+```text
+[INFO] refunding o_42 {
+  requestId: "req_36858168-efb9-4d7f-b752-9876a28f26b3",
+  traceId: "f24710a5a5533295072831ef2520e79a",
+}
+```
+
+The ids are the same ones the response sends in its `x-request-id` and `x-trace-id` headers. A user who reports a failed request can send you the header, and you find every line it wrote.
+
+`ctx` has no logger, and `console.log` loses the ids. A logger that your own `layer` provides with `Logger.layer([...])` replaces Brick's. In a call that returns `Sensitive` fields, the secrets in each log line are replaced with `[REDACTED]`, whichever logger is installed.
+
+## Each request prints one line
+
+Besides your own lines, the app prints one line per request:
+
+```text
+POST /api/billing/refund → 200 (4ms)
+```
+
+`requestLogging: false` turns it off. `requestLogging: { logger }` sends the line to a function of yours instead of the console.
+
+## A trace shows where the time went
+
+`telemetry: true` records a span for each step of a request. If `refund` wrote to the database and called Stripe, a call would record spans like these:
+
+```text
+POST /api/billing/refund                the HTTP request
+  action billing.refund                 the pipeline: middleware, input, guard, output
+    billing.refund                      your execute
+      SQL INSERT                        one span per statement, with its SQL
+      POST api.stripe.com/v1/refunds    one span per outbound fetch
+```
+
+Listeners, schedules and background loops get spans of their own, such as `listener <name>` and `schedule <name>.run`. An event keeps the trace id of the request that emitted it, so its listener's work joins the same trace.
+
+Brick records nothing until you turn telemetry on, so an app that does not need traces pays nothing for them. A `dashboard` option, for production, turns it on too.
+
+## The dev dashboard reads the traces
+
+Under `brick dev`, the dashboard at `http://127.0.0.1:9400` shows each request with its trace. A log line written during a traced request becomes an event on its span. The dashboard shows it there, in the **Logs** view, and not in the terminal. The terminal keeps the request lines, errors and Brick's own messages.
+
+## Send traces to your own backend
+
+`telemetry: { otlp }` also exports the spans over OTLP/HTTP, as JSON, to any OpenTelemetry backend such as Honeycomb, Grafana Tempo or Jaeger:
+
+```ts
+import { brick } from "@brickkit/core";
+// ---cut---
+export default brick({
+  telemetry: {
+    otlp: {
+      url: "http://localhost:4318/v1/traces",
+      headers: { "x-api-key": "..." },
+      resource: { serviceName: "billing-api" },
+    },
+  },
+});
+```
+
+`otlp: true` reads the standard variables instead: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME`. It exports only when `OTEL_TRACES_EXPORTER=otlp`, an endpoint and a service name are all set. Brick exports spans only, not logs or metrics.
+
+## Next
+
+- [Requests and traces](/docs/dashboard/requests-and-traces) shows how the dashboard displays a trace.
+- [Production dashboard](/docs/dashboard/production-dashboard) runs the dashboard next to a deployed app.
+- [Errors](/docs/errors) explains which failures are logged with their stack.

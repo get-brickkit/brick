@@ -1,301 +1,175 @@
 ---
-title: "Layers and dependencies"
-description: What ctx holds, how middleware provides the caller and other values from the request, the identity Brick keys by, and what crosses an in-process call.
+title: Layers and dependencies
+description: How actions get an API client, a mailer or the current user, and how a test swaps them out.
+snippets: checked
 ---
 
-<Callout type="info">
-  This page describes `@brickkit/effect` from 0.17. Classic `@brickkit/core`
-  resolves `ctx` with a service `context` and `identity` hook. [Migrate to
-  @brickkit/effect](/docs/upgrade-from-0-16#auth-is-a-middleware) shows both.
-</Callout>
+An action that needs something outside its input, such as a payment client, reads it with `yield*`. You declare the dependency as an Effect service, build it in a layer, and give the layer to `brick()`. A test gives the app another layer, and the action runs against the fake without a change.
 
-An action receives `ctx` with the fields of the request. Who is calling, and any value derived from the request, is not on `ctx`: a middleware provides it as an Effect service, and the action reads it with `yield*`.
+```ts
+import { brick, defineService } from "@brickkit/core";
+import { Context, Effect, Layer, Schema } from "effect";
 
-## `ctx`
+class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string, text: string) => Effect.Effect<void> }
+>()("app/Mailer") {}
 
-Every action, tool, socket handler and CRUD callback receives `ctx` with these fields:
-
-| Field       | Type                     | Description                                                                                                                    |
-| :---------- | :----------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
-| `request`   | `Request`                | The Web `Request` of the HTTP call. An in-process call without one gets a placeholder `http://localhost` request.              |
-| `db`        | The Drizzle database     | The database of the service's `database` handle. Present only when the service has one.                                        |
-| `traceId`   | `string`                 | Taken from the `x-trace-id` header when present, else a fresh `tr_` id.                                                        |
-| `requestId` | `string`                 | Taken from the `x-request-id` header when present, else a fresh `req_` id.                                                     |
-| `caller`    | `string \| undefined`    | The calling service, set by `useService(service, { from })`. An HTTP request never sets it.                                    |
-| `dashboard` | `{ user? } \| undefined` | Set when the request came through the dashboard's `/app` proxy, signed by it. `yield* DashboardIdentity` reads the same value. |
-
-Over HTTP, Brick echoes `traceId` and `requestId` back as the `x-trace-id` and `x-request-id` response headers. `ctx` has no `logger`: log with `yield* Effect.log(...)`, and each line carries both ids.
-
-## Middleware
-
-A middleware resolves a value from the request and provides it as a service to everything the call runs. A service lists its middleware, and they run in order, once per call:
-
-```ts title="src/services/crm.ts"
-import { defineService } from "@brickkit/effect";
-import { Authenticated } from "../auth";
-import { database } from "../database";
-import { TeamFromHeader } from "../team";
-
-export const crm = defineService("crm", {
-  database,
-  middleware: [Authenticated, TeamFromHeader],
-});
-```
-
-- **Order.** A later `resolve` may `yield*` what an earlier one provided. `TeamFromHeader` reads the `Actor` that `Authenticated` provides, so it comes second.
-- **Where it runs in a call.** The stages of a call run in this order: the dashboard check, `checkInput`, the input check (a malformed call answers 400 first), the middleware, sensitive fields, the rate limit, `guard`, the audit log, the output check, and `execute`.
-- **What it needs.** `resolve` may use the services of the app's `layer`, such as a session store. What one middleware provides, the next does not need from the layer.
-- **What it refuses.** A `resolve` that fails refuses the call, with the error's status: `Unauthorized` is 401, `Forbidden` 403.
-- **Who skips it.** An action with `public: true`, a CRUD resource with `access: "public"` and every webhook skip the service's middleware. Their code cannot read what it provides.
-
-[Access Control](/docs/guards) shows the auth middleware that provides `Actor`, and [Values derived from the request](/docs/guards#values-derived-from-the-request) shows a second one that provides the active team.
-
-## Identity
-
-Brick doesn't own users, sessions or tenants. Features that need to know who the caller is ask the middleware's `identity`, which maps your own actor to an `Identity`:
-
-```ts title="src/auth.ts"
-export const Authenticated = middleware({
-  provides: Actor,
-  resolve: ({ request }) => readActor(request),
-  identity: (actor) => ({
-    id: actor.id,
-    label: actor.email,
-    tenant: actor.orgId,
-  }),
-});
-```
-
-It returns an `Identity`, or `null` or `undefined` for none:
-
-| Field    | Type     | Used as                                                                                                 |
-| :------- | :------- | :------------------------------------------------------------------------------------------------------ |
-| `id`     | `string` | Who: the `per: "actor"` [rate limit](/docs/rate-limits) key and the [audit log](/docs/audit-log) actor. |
-| `label`  | `string` | Optional. A display name for the audit log.                                                             |
-| `tenant` | `string` | Optional. Which tenant the caller acts in, recorded in the audit log.                                   |
-
-- Brick keeps only `id`, `label` and `tenant`. An empty `id` is an error. Brick compares and stores the strings, and never parses them.
-- `yield* CurrentIdentity` reads the identity of the running call. It is `null` in a public action, and in a service whose middleware declares no `identity`.
-- A service with an [audit table](/docs/audit-log) or a `per: "actor"` rate limit needs a middleware with an `identity`. Without one, `defineService` or the action throws, with a message that names the fix.
-- File storage takes the tenant on each call. Pass it from the actor, or from the identity: `files.in((yield* CurrentIdentity)!.tenant!)`.
-
-## In-process calls
-
-`action.run(input, ctx)` runs the whole call in-process, as over HTTP. It keeps a middleware value already in the Effect context when your code provided it by hand, or when the same middleware provided it. A value that is missing, or that a different middleware provided under the same service tag, is resolved from `ctx.request` by the target's own middleware, as an HTTP call would, so a stricter middleware is never skipped. A job that has no request provides a system actor: see [Calls without a request](/docs/guards#calls-without-a-request).
-
-`useService` calls another service's actions in-process, as Effects:
-
-```ts title="src/services/notifications.ts"
-import { defineService, useService } from "@brickkit/effect";
-import { Effect, Schema } from "effect";
-import { Authenticated } from "../auth";
-import { usersService } from "./users";
-
-export const notifications = defineService("notifications", {
-  middleware: [Authenticated],
+const MailerLive = Layer.succeed(Mailer)({
+  send: (to, text) => Effect.log(`mail to ${to}: ${text}`),
 });
 
-// `from` names the calling service: `users` actions see ctx.caller === "notifications".
-const users = useService(usersService, { from: "notifications" });
+const accounts = defineService("accounts");
 
-export const sendWelcome = notifications.action({
-  name: "sendWelcome",
-  input: Schema.Struct({ userId: Schema.String }),
+const invite = accounts.action({
+  name: "invite",
+  input: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input }) {
-    const user = yield* users.getUser({ id: input.userId });
-    yield* Effect.log(`Sending welcome email to ${user.email}`);
+    const mailer = yield* Mailer;
+    yield* mailer.send(input.email, "You are invited");
+    return { invited: true };
   },
 });
-```
 
-What the target service sees:
-
-1. **Its own middleware, guard and database.** The call runs through the target's input check, middleware and guard, with the target's database, never the caller's.
-2. **The caller's actor, when they share it.** A target whose middleware provides the same `Actor` service keeps the caller's actor. A target with a middleware of its own resolves it from a request-less call, which an auth middleware refuses.
-3. **Only the envelope of `ctx`.** `caller`, `traceId`, `requestId`, `dashboard` and the client address cross. The caller's `request` and `db` do not.
-4. **A `caller` that can't be spoofed.** With `from`, `ctx.caller` is `from`, and a `caller` in the call's own context is ignored. Without `from`, a `caller` you pass goes through, so trust it only for calls from your own code.
-
-Each method takes the action's input, then an optional call context. See [Service references](/docs/layers-and-dependencies#service-references) for how the types are inferred.
-
-## Related
-
-- [Access Control](/docs/guards)
-- [Audit log](/docs/audit-log)
-- [Context API reference](/docs/reference/context-api)
-
-## Dependencies & Service References
-
-A service holds the things its code uses from the outside, such as a shipping carrier, a mailer or a payment client, as `deps`. Each service sees only its own. Tests swap in fakes.
-
-### Service deps
-
-```ts title="src/services/orders/orders.service.ts"
-import { defineService } from "@brickkit/core";
-import { createCarrier } from "../../carrier";
-
-export const orders = defineService("orders", {
-  database,
-  deps: { carrier: createCarrier() },
-});
-```
-
-```ts title="src/app.ts"
-import { brick } from "@brickkit/core";
-
-export default brick({ services: [orders] });
-```
-
-`deps` holds real values, as a plain object of values by name. `defineService` refuses a class instance or a `Map` as the `deps` object itself. `ctx.deps` is typed from that object, so there is nothing to declare twice. A dep set to `undefined` fails too. Both throw when the service module is imported, not when the app starts: `Service "orders": dep "carrier" is undefined; pass a value or leave it out`.
-
-A [storage](/docs/files-and-storage) from `defineStorage` is a dep like any other: `deps: { cache }`, read as `ctx.deps.cache`. A [file storage](/docs/files-and-storage) is read the same way, scoped to the caller's tenant for each call.
-
-#### When deps are created
-
-A dep is created when the service module is imported, not when the app starts. `brick info` and `brick gen` import the app to read its services without starting it, so a dep's constructor runs there too. Open connections on first use, not in the constructor:
-
-```ts
-export function createCarrier(): Carrier {
-  let client: CarrierClient | undefined;
-  return {
-    book: async (orderId) => {
-      client ??= await CarrierClient.connect(); // first use, not at import
-      return client.book(orderId);
-    },
-  };
-}
-```
-
-#### Reading deps
-
-Actions, resource actions, commands, tools and socket handlers read their service's deps from `ctx.deps`:
-
-```ts
-orders.action({
-  name: "book",
-  input: t.Object({ orderId: t.String() }),
-  output: t.Object({ trackingId: t.String() }),
-  execute: async ({ input, ctx }) => ({
-    trackingId: await ctx.deps.carrier.book(input.orderId),
-  }),
-});
-```
-
-`ctx.deps` holds only the service's own deps; a service without `deps` has an empty `ctx.deps`. An in-process call to another service runs with that service's deps, never the caller's.
-
-#### Listeners, schedules and workflow steps
-
-Listeners and schedules belong to the app, not to a service, and a workflow step is a plain function the Workflow SDK calls by name, so it can't close over the service that started it. They call `useDeps(service)`, which returns that service's deps, typed from it:
-
-```ts title="src/services/orders/workflows/fulfil-order.workflow.ts"
-import { useDeps } from "@brickkit/core";
-import { orders } from "../orders.service";
-
-async function bookCarrier(orderId: string) {
-  "use step";
-  return useDeps(orders).carrier.book(orderId);
-}
-```
-
-This replaces module-level singletons such as a `setOrdersContext()` that the app calls at startup, which the `no-global-context` lint rule reports.
-
-When the code can't import the service, because a factory builds it (as `createOrdersApp` does in the events example), call `useDeps()` with no argument and give the type. In a listener, schedule or step of the app it returns the deps of every service of the app, by name; in one a [plugin](/docs/plugins/build-plugin#dependencies) adds, the plugin's deps:
-
-```ts
-useDeps<{ carrier: Carrier }>().carrier.book(orderId);
-```
-
-The type is not checked. When two services give the same name different values, that name has no single answer: spreading the result leaves it out, and reading it throws:
-
-```txt
-useDeps().carrier is ambiguous: services "orders" and "returns" both declare dep "carrier" with different values. Call useDeps(service) with the service you mean.
-```
-
-`useDeps()` with no argument throws when called outside a listener, a schedule or a step of a running app.
-
-#### Testing
-
-Call an action directly with deps in the call context. They replace the service's deps of the same name; the others stay:
-
-```ts
-await bookAction.execute({
-  input: { orderId: "o1" },
-  ctx: { deps: { carrier: fakeCarrier() } },
-});
-```
-
-Only deps the test writes do this. Deps that Brick gave a context, such as the `ctx` of a calling action or a spread copy of that `ctx`, never pass on: the called action runs with its own service's deps. A copy you make of the deps object itself (`{ ...ctx.deps }`) is a new object, so it does count as written by you.
-
-The fake applies to the action you call and to actions of the same service that it calls with its `ctx`. It does not apply when the call leaves the service and comes back, or when you add `deps` to a `ctx` that a service has already resolved: the real dep runs in both cases. A test's deps given to a plugin's action replace the plugin's deps for that action only. To run a whole app on fakes, build the service in a factory that takes them, as `createOrdersApp({ carrier })` does in the events example.
-
-#### Plugins
-
-A plugin declares its own `deps`, and the user passes them when installing it: `orders.use(notify({}, { deps: { mailer } }))`. The plugin's actions read those as `ctx.deps`, not the service's. See [Build a plugin](/docs/plugins/build-plugin#dependencies).
-
-#### Migrating from 0.15
-
-`port<T>()`, `Ports`, `DepsOf` and the `deps` option of `brick()` were removed in 0.16. Move each value into the service that uses it, and pass `useDeps()` the service instead of the ports:
-
-```ts
-// Before (0.15)
-export const ordersDeps = { carrier: port<Carrier>() };
-export const orders = defineService("orders", { database, deps: ordersDeps });
 export default brick({
-  services: [orders],
-  deps: { carrier: createCarrier() },
-});
-useDeps(ordersDeps).carrier; // in a step
-
-// After (0.16)
-export const orders = defineService("orders", {
-  database,
-  deps: { carrier: createCarrier() },
-});
-export default brick({ services: [orders] });
-useDeps(orders).carrier; // in a step
-```
-
-`brick({ deps })` now fails at startup: `Brick: brick({ deps }) was removed in 0.16. Move each value into the service that uses it: defineService(name, { deps: { ... } })`. A plugin declares its deps with a placeholder of each type instead of `port<T>()`: `deps: { mailer: {} as Mailer }`. In a direct call, `ctx.deps` now replaces the service's deps per name; before, an app's deps won.
-
-### Service references
-
-`useService` calls another service's actions in-process, typed from that service:
-
-```ts title="src/services/orders/actions/checkout.action.ts"
-import { useService } from "@brickkit/core";
-import { billing as billingService } from "../../billing/billing.service";
-
-const billing = useService(billingService, { from: "orders" });
-
-export default orders.action({
-  name: "checkout",
-  input: t.Object({ orderId: t.String(), amountCents: t.Integer() }),
-  output: t.Object({ ok: t.Boolean() }),
-  execute: async ({ input }) => {
-    await billing.charge({
-      orderId: input.orderId,
-      amountCents: input.amountCents,
-    });
-    // A resource's actions sit under the resource: POST /api/billing/invoice/:id/send
-    await billing.invoice.send({ id: input.orderId });
-    return { ok: true };
-  },
+  services: [accounts],
+  actions: [invite],
+  layer: MailerLive,
 });
 ```
 
-Each method takes the action's input, and optionally a call context (`{ traceId, user, tenantId }`). The call runs through the target's validation and authorization, with the target's own database, context and deps, and shows as an `rpc` span in the trace. `from` becomes `ctx.caller` in the target and can't be spoofed by the call context. See [In-process calls](/docs/layers-and-dependencies#in-process-calls).
+## A dependency is a `Context.Service`
 
-The types come from the generated contract, `_brick/contract.ts`, which `brick dev` and `brick gen client` keep current. Renaming an action or changing its input becomes a compile error at every caller once the contract is regenerated. The contract must be part of the server's TypeScript program (include `_brick` in `tsconfig.json`). Until the contract describes the service, `useService` returns an untyped client.
+`Context.Service<Mailer, Shape>()("app/Mailer")` declares a key and the shape of its value. The key string must be unique in the app, so prefix it with the app's name. The class is both the type and the tag you `yield*`.
 
-#### Migrating from `createServiceProxy`
+A layer builds the value. `Layer.succeed(Mailer)(value)` wraps a value you already have. `Layer.effect(Mailer, effect)` builds it with an Effect, which may read a secret, open a connection or need another service. `Layer.mergeAll(a, b, c)` combines layers. Brick builds the layer once, when the app starts, and releases it when the app stops.
 
-`createServiceProxy` was removed in v0.11. Use `useService`, which is typed from the service instead of by hand:
+Any callback can `yield*` a service from the layer: actions, guards, middleware, listeners, schedules, webhooks, socket handlers and tools.
+
+## The compiler can check the layer
+
+An action's type records each service it reads. Give `brick()` the actions in a literal array, and a layer that misses one is a type error that names it:
+
+```ts nocheck
+export default brick({
+  services: [accounts],
+  actions: [invite],
+  layer: Layer.empty,
+  // Type error: the layer does not provide a service the actions need: Mailer
+});
+```
+
+The check is opt-in and has no effect at run time. Without `actions`, a missing service fails the first call that reads it, with a `500`.
+
+Brick provides some services itself, so the layer never needs them: the databases, the app's `storage` and `events`, `ProcessRole`, `BackgroundScope`, and whatever the service's middleware provides.
+
+## The middleware provides the caller
+
+The current user is a dependency too, but it changes with every request. A middleware resolves it from the request and provides it as a service of your own, usually called `Actor`. Actions read it with `yield* Actor`, as they read `Mailer`:
 
 ```ts
-// Before
-const billing = createServiceProxy<{
-  charge(input: { orderId: string; amountCents: number }): Promise<void>;
-}>("billing", { from: "orders" });
+import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { Context, Effect } from "effect";
 
-// After
-const billing = useService(billingService, { from: "orders" });
+declare const readSession: (
+  request: Request,
+) => Effect.Effect<{ id: string; email: string }, Unauthorized>;
+// ---cut---
+class Actor extends Context.Service<Actor, { id: string; email: string }>()(
+  "app/Actor",
+) {}
+
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => readSession(request),
+  identity: (actor) => ({ id: actor.id, label: actor.email }),
+});
+
+const accounts = defineService("accounts", { middleware: [Authenticated] });
 ```
+
+`resolve` runs once per call, before the guard. It fails with `Unauthorized` to refuse the call. `identity` tells the audit log and per-caller rate limits who the caller is. [Authentication](/docs/authentication) covers sign-in, and [Guards](/docs/guards) covers refusing a call.
+
+## A call without a request needs an actor
+
+`action.run` requires what the middleware provides, because no request exists to resolve it from. A listener, a schedule or a test provides it by hand:
+
+```ts
+import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+});
+const accounts = defineService("accounts", { middleware: [Authenticated] });
+const deactivate = accounts.action({
+  name: "deactivate",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: ({ input }) => Effect.succeed({ id: input.id }),
+});
+// ---cut---
+const nightly = deactivate
+  .run({ id: "u_42" })
+  .pipe(Effect.provideService(Actor, { id: "system:cleanup" }));
+```
+
+Never put an actor in `brick({ layer })`. It would make every request run as that user.
+
+## `ctx` holds what describes the call
+
+The second thing `execute` receives, `ctx`, holds the call itself rather than dependencies:
+
+| Field       | What it is                                                                      |
+| ----------- | ------------------------------------------------------------------------------- |
+| `db`        | The service's database, from `defineService(name, { database })`.               |
+| `request`   | The HTTP request. In process, a placeholder request unless the caller gave one. |
+| `traceId`   | The trace id, from the `x-trace-id` header or a new one.                        |
+| `requestId` | The request id, from the `x-request-id` header or a new one.                    |
+| `caller`    | The name of the calling service, for calls through `useService`.                |
+
+Code that runs outside an action, such as a schedule, reads the database as a service instead: `yield* database.Database`.
+
+## A test swaps the layer
+
+`TestApp.layer` from `@brickkit/core/testing` builds the app with any layer you give it. Pass a fake in place of the live one:
+
+```ts
+import { defineService } from "@brickkit/core";
+import { TestApp } from "@brickkit/core/testing";
+import { Context, Effect, Layer, Schema } from "effect";
+
+class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string, text: string) => Effect.Effect<void> }
+>()("app/Mailer") {}
+const accounts = defineService("accounts");
+const invite = accounts.action({
+  name: "invite",
+  input: Schema.Struct({ email: Schema.String }),
+  execute: function* ({ input }) {
+    yield* (yield* Mailer).send(input.email, "You are invited");
+    return { invited: true };
+  },
+});
+// ---cut---
+const sent: string[] = [];
+const MailerTest = Layer.succeed(Mailer)({
+  send: (to) => Effect.sync(() => void sent.push(to)),
+});
+
+const test = invite
+  .run({ email: "ada@example.com" })
+  .pipe(
+    Effect.provide(TestApp.layer({ services: [accounts], layer: MailerTest })),
+  );
+```
+
+[Testing](/docs/testing) covers the rest: the test clock, events and databases.
+
+## Next
+
+- [Authentication](/docs/authentication) builds the middleware that provides the caller.
+- [Testing](/docs/testing) runs actions against fake layers.
+- [Background tasks](/docs/background-tasks) starts work from the layer when the app boots.

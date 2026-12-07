@@ -1,200 +1,160 @@
 ---
-title: "Errors"
-description: Validate inputs and outputs with TypeBox schemas and throw structured errors with HTTP statuses.
+title: Errors
+description: How an action declares the errors it can fail with, what the client receives, and what happens to an error nobody declared.
+snippets: checked
 ---
 
-Brick-TS enforces strict runtime schema validation using TypeBox and provides structured error helpers for consistent error envelopes.
+An error in Brick is a class. An action lists the classes it can fail with in `errors`, and the type checker holds `execute` to that list. The client, the OpenAPI document and in-process callers see the same list.
 
-<Callout type="info">
-  On [`@brickkit/effect`](/docs/upgrade-from-0-16#typed-errors) an error is a
-  class (`Schema.TaggedError` with an `httpApiStatus`), declared as `errors:
-  [Class]` and failed with `yield* new Class({message})`. There is no `error`
-  helper, and the type checker holds `execute` to the declared and standard
-  errors. The JSON an error answers with is the one described here.
-</Callout>
+```ts
+import { defineService, NotFound } from "@brickkit/core";
+import { Effect, Schema } from "effect";
 
-## Minimal Example
+const stock = new Map([["mug", 3]]);
+const shop = defineService("shop");
+// ---cut---
+class OutOfStock extends Schema.TaggedError<OutOfStock>()(
+  "OutOfStock",
+  { message: Schema.String, sku: Schema.String },
+  { httpApiStatus: 409 },
+) {}
 
-Define an action with TypeBox schemas and use the injected `error` builder to return typed HTTP errors:
-
-```ts title="src/services/checkout.ts"
-import { defineService, t } from "@brickkit/core";
-
-export const checkoutService = defineService("checkout");
-
-export const processPayment = checkoutService.action({
-  name: "processPayment",
-  input: t.Object({
-    orderId: t.String({ minLength: 1 }),
-    amount: t.Number({ minimum: 1 }),
-  }),
-  output: t.Object({
-    transactionId: t.String(),
-    status: t.String(),
-  }),
-  // Declare custom action-specific error codes
-  errors: {
-    INSUFFICIENT_FUNDS: { status: 400, message: "Account balance is too low" },
-    CARD_EXPIRED: { status: 400, message: "Payment method has expired" },
-  },
-  execute: async ({ input, error }) => {
-    if (input.amount > 10000) {
-      error.INSUFFICIENT_FUNDS("Amount exceeds single-transaction limit", {
-        limit: 10000,
-        requested: input.amount,
-      });
-    }
-
-    return {
-      transactionId: `tx_${crypto.randomUUID()}`,
-      status: "succeeded",
-    };
+shop.action({
+  name: "reserve",
+  input: Schema.Struct({ sku: Schema.String, quantity: Schema.Int }),
+  output: Schema.Struct({ reserved: Schema.Number }),
+  errors: [OutOfStock],
+  execute: function* ({ input }) {
+    const left = stock.get(input.sku);
+    if (left === undefined)
+      return yield* new NotFound({ message: "No such item" });
+    if (left < input.quantity)
+      return yield* new OutOfStock({ message: "Sold out", sku: input.sku });
+    return { reserved: input.quantity };
   },
 });
 ```
 
-## Schema Validation with TypeBox
+## Fail with `return yield*`
 
-TypeBox provides zero-dependency JSON Schema builders that validate at runtime and infer static TypeScript types simultaneously:
+`return yield* new OutOfStock({ ... })` fails the call and stops `execute`. The `return` tells TypeScript that the code after it does not run. Never `throw`: a thrown error is not typed, and Brick treats it as a bug.
 
-```ts title="src/schemas/user.ts"
-import { type Static, t } from "@brickkit/core";
+## The status and code come from the class
 
-export const CreateUserSchema = t.Object({
-  name: t.String({ minLength: 2, maxLength: 100 }),
-  email: t.String({ pattern: "^[^@\\s]+@[^@\\s]+$" }),
-  role: t.Union([t.Literal("admin"), t.Literal("member")]),
-  tags: t.Optional(t.Array(t.String())),
-});
+A declared error is a `Schema.TaggedError` with an `httpApiStatus` annotation between 400 and 599. Brick refuses a class without one when the action is defined. The class gives the response everything it needs:
 
-// Infer static TypeScript type without codegen:
-export type CreateUserInput = Static<typeof CreateUserSchema>;
-```
+- The status is `httpApiStatus`.
+- The `code` is the tag in screaming snake case: `OutOfStock` is `OUT_OF_STOCK`. A `brickCode` annotation sets another code.
+- The `details` are the error's other fields: `{ "sku": "mug" }`.
 
-<Callout type="warn">
-  TypeBox only validates string `format`s that are registered in its `FormatRegistry`. Brick-TS core registers none, so `t.String({ format: "email" })` rejects every value with `Unknown format 'email'`. Use `pattern`, or register the format yourself with `FormatRegistry.Set()` from `@sinclair/typebox`. (`@brickkit/crud` registers `date-time` only.)
-</Callout>
-
-### Input Validation
-
-Input validation runs before `execute()`. If an incoming payload violates the schema, Brick aborts execution and responds with `ValidationError` (HTTP status 400):
-
-```json
-{
-  "name": "ValidationError",
-  "status": 400,
-  "message": "Validation failed for action 'processPayment' input",
-  "errors": [
-    {
-      "path": "/amount",
-      "message": "Expected number to be greater or equal to 1"
-    }
-  ]
-}
-```
-
-Each entry has the JSON pointer `path` and a `message`. The rejected value is never included, so a bad password or token is not echoed back or logged. Property names are included: `path` names the field, so an unexpected property or a record key sent by the client appears in it.
-
-### Output Validation
-
-Output validation runs after `execute()` resolves. If an action returns data that does not conform to its declared `output` schema, Brick throws `ValidationError` with HTTP status 500 and the message `Validation failed for action '<name>' output`.
-
-To keep a token or credential out of responses and logs, mark it with `t.Sensitive` in the schema; see [Sensitive Fields](/docs/sensitive-fields).
-
-### Unexpected Errors
-
-Any other error thrown from an action is returned as HTTP 500 with `{ "name": "InternalServerError", "message": <error message>, "status": 500 }`.
-
-## Standard Error Helpers
-
-The `error` helper is passed to `execute({ input, ctx, error })` and to every CRUD lifecycle hook (`beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeDelete`, `afterDelete`). Each helper takes an optional message override and optional `details`, and throws an `ActionExecutionError`:
-
-| Helper                                        | HTTP Status | Default Error Code      | Default Message           |
-| :-------------------------------------------- | :---------- | :---------------------- | :------------------------ |
-| `error.BAD_REQUEST(msg?, details?)`           | `400`       | `BAD_REQUEST`           | `"Bad Request"`           |
-| `error.UNAUTHORIZED(msg?, details?)`          | `401`       | `UNAUTHORIZED`          | `"Unauthorized"`          |
-| `error.FORBIDDEN(msg?, details?)`             | `403`       | `FORBIDDEN`             | `"Forbidden"`             |
-| `error.NOT_FOUND(msg?, details?)`             | `404`       | `NOT_FOUND`             | `"Not Found"`             |
-| `error.CONFLICT(msg?, details?)`              | `409`       | `CONFLICT`              | `"Conflict"`              |
-| `error.RATE_LIMITED(msg?, details?)`          | `429`       | `RATE_LIMITED`          | `"Too Many Requests"`     |
-| `error.INTERNAL_SERVER_ERROR(msg?, details?)` | `500`       | `INTERNAL_SERVER_ERROR` | `"Internal Server Error"` |
-
-When an action's `authorize()` returns `false`, Brick throws `ActionExecutionError` with code `"UNAUTHORIZED"` and status `403` (not 401). CRUD access denial uses code `"FORBIDDEN"` with status `403`.
-
-<Callout type="info">
-  On `@brickkit/effect`, a `guard` fails with the error that answers: a
-  `Forbidden` is 403 and an `Unauthorized` 401. A refusal of the auth middleware
-  is 401. See [Access Control](/docs/guards#status-and-error-codes).
-</Callout>
-
-### Error Envelope Format
-
-All `ActionExecutionError` instances format automatically into consistent JSON responses:
+The call above answers:
 
 ```json
 {
   "name": "ActionExecutionError",
-  "code": "NOT_FOUND",
-  "status": 404,
-  "message": "User with ID 'usr_99' not found",
-  "details": {
-    "entity": "user",
-    "id": "usr_99"
-  }
+  "code": "OUT_OF_STOCK",
+  "message": "Sold out",
+  "status": 409,
+  "details": { "sku": "mug" },
+  "requestId": "req_b30b1521-292a-4b8e-a3be-2c23aa6a41f1"
 }
 ```
 
-## Custom Declared Action Errors
+Every error Brick sends has this shape: `name`, `code`, `message`, `status`, and `details` or `errors` when there are any. Clients read `code`. The response also carries `x-trace-id` and `x-request-id` headers, so a user's bug report leads to the trace.
 
-Actions can declare custom domain errors in their `errors` configuration map:
+## The standard errors need no declaring
 
-```ts title="src/services/auth.ts"
-export const resetPassword = authService.action({
-  name: "resetPassword",
-  input: t.Object({ token: t.String(), newPassword: t.String() }),
-  output: t.Object({ success: t.Boolean() }),
-  errors: {
-    TOKEN_EXPIRED: { status: 400, message: "Password reset token has expired" },
-    WEAK_PASSWORD: {
-      status: 422,
-      message: "Password does not meet complexity requirements",
-    },
-  },
-  execute: ({ input, error }) => {
-    if (input.newPassword.length < 8) {
-      error.WEAK_PASSWORD("Password must be at least 8 characters long");
-    }
-    return { success: true };
-  },
-});
-```
+`@brickkit/core` exports one class per common status. Any action may fail with them without listing them:
 
-If you omit `status` on a declared error, it defaults to `400`. A declared error with the same name as a standard helper (for example `NOT_FOUND`) overrides it.
+| Class                 | Status | Code                    |
+| --------------------- | ------ | ----------------------- |
+| `BadRequest`          | 400    | `BAD_REQUEST`           |
+| `ValidationError`     | 400    | `VALIDATION_FAILED`     |
+| `Unauthorized`        | 401    | `UNAUTHORIZED`          |
+| `Forbidden`           | 403    | `FORBIDDEN`             |
+| `NotFound`            | 404    | `NOT_FOUND`             |
+| `Conflict`            | 409    | `CONFLICT`              |
+| `RateLimited`         | 429    | `RATE_LIMITED`          |
+| `InternalServerError` | 500    | `INTERNAL_SERVER_ERROR` |
 
-Custom error keys are typed onto the `error` argument, ensuring compile-time safety and autocompletion for error codes.
+Each takes `{ message?, details? }`. Brick raises `ValidationError` itself when the input fails its schema, with an `errors` list of paths and messages.
 
-### Typed `details` and reusable errors
+Declare a class of your own when a client must tell the case apart from the others. `OUT_OF_STOCK` lets a shop offer a waiting list, where a generic `CONFLICT` would not.
 
-`defineError(code, { status, message, details? })` returns a one-entry `errors` map, so you define an error once and spread it into any action. Give it a TypeBox `details` schema and `error.CODE(message, details)` checks the details against it:
+## An undeclared error is a type error
+
+`execute` may fail only with the declared errors, the standard ones, and Brick's own infrastructure errors. Anything else does not compile, and the message names the fix: add the class to `errors: [...]`.
+
+Infrastructure errors are those of a database query, a transaction, file storage, the rate-limit store and the event outbox. They need no declaring. When one happens the call answers `500` with a generic message, and the cause goes to the log.
+
+A third-party library fails with its own error types, or with `unknown`. Map each one to an error you declared, or end the call with `Effect.orDie`:
 
 ```ts
-import { defineError, errorsOf, t } from "@brickkit/core";
+import { Effect } from "effect";
 
-const SlugExists = defineError("SLUG_EXISTS", {
-  status: 409,
-  message: "Slug is already taken",
-  details: t.Object({ slug: t.String(), takenBy: t.String() }),
-});
-
-export const createPage = pagesService.action({
-  name: "page.create",
-  errors: { ...SlugExists },
-  execute: ({ input, error }) => {
-    error.SLUG_EXISTS(undefined, { slug: input.slug, takenBy: "u_1" });
-  },
+declare const stripe: {
+  readonly charge: (cents: number) => Effect.Effect<string, unknown>;
+};
+// ---cut---
+const program = Effect.gen(function* () {
+  const chargeId = yield* stripe.charge(1200).pipe(Effect.orDie);
+  return chargeId;
 });
 ```
 
-The details schema appears in the OpenAPI response for the error. It is checked by the compiler only: Brick does not validate `details` at runtime. Errors declared as `{ status, message }` keep their loose `details?: unknown`.
+## A defect answers 500 and hides its message
 
-`errorsOf(action)` returns an action's `errors` map, so another action or an [event listener](/docs/events-and-listeners#typed-errors-and-retry) can re-declare them: `errors: { ...errorsOf(createPage) }`.
+A defect is an error nobody planned for: a thrown exception, `Effect.die`, an `Effect.orDie` that fired. Brick logs it with its stack trace and answers:
+
+```json
+{
+  "name": "InternalServerError",
+  "code": "INTERNAL_SERVER_ERROR",
+  "message": "Internal Server Error",
+  "status": 500,
+  "requestId": "req_5f4b5173-7e2c-4fed-a390-aa107167c13a"
+}
+```
+
+The message never reaches the client, so a database error cannot leak a table name or a connection string. The dashboard's **Errors** view lists each one with its trace. To send it to an error tracker as well, give `brick()` an `onError` hook.
+
+## Callers can handle each error
+
+`action.run` fails with the union of the declared and standard errors. An in-process caller handles one case by its tag, and the compiler checks the tag:
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+class OutOfStock extends Schema.TaggedError<OutOfStock>()(
+  "OutOfStock",
+  { message: Schema.String, sku: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+const shop = defineService("shop");
+const reserve = shop.action({
+  name: "reserve",
+  input: Schema.Struct({ sku: Schema.String, quantity: Schema.Int }),
+  errors: [OutOfStock],
+  execute: ({ input }) =>
+    input.quantity > 3
+      ? Effect.fail(new OutOfStock({ message: "Sold out", sku: input.sku }))
+      : Effect.succeed({ reserved: input.quantity }),
+});
+// ---cut---
+const reserveOrWait = reserve
+  .run({ sku: "mug", quantity: 2 })
+  .pipe(
+    Effect.catchTag("OutOfStock", (error) =>
+      Effect.succeed({ waitlisted: error.sku }),
+    ),
+  );
+```
+
+The typed client gets the same list from the generated contract, with each error's status. [Calls and errors](/docs/client/calls-and-errors) shows how a frontend reads them.
+
+## Next
+
+- [Input and output](/docs/input-and-output) explains the validation errors in full.
+- [Guards](/docs/guards) refuses a call with `Unauthorized` or `Forbidden`.
+- [Wire format](/docs/reference/wire-format) lists the exact error JSON for every case.

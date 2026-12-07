@@ -1,148 +1,116 @@
 ---
-title: "Input and output"
-description: Get TypeScript types for actions, tables and the client straight from TypeBox schemas and Drizzle tables, with no generate step.
+title: Input and output
+description: How an action's schemas decode the request, encode the response, and give every caller the same types.
+snippets: checked
 ---
 
-Brick-TS delivers instant, bidirectional type safety by deriving static TypeScript types directly from runtime TypeBox schemas and Drizzle database models without intermediate compilation steps.
+An action's `input` and `output` are [Effect schemas](https://effect.website/docs/schema/introduction). Brick decodes the request with `input` before `execute` runs, and encodes the result with `output` before it answers. The same schemas give `execute`, in-process callers, the OpenAPI document and the typed client their types.
 
-## Minimal Example
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
 
-Derive static TypeScript types directly from schemas and tables without running codegen commands:
-
-```ts title="src/types/models.ts"
-import { type Static, sqliteTable, t, text } from "@brickkit/core";
-
-// 1. Runtime validation schema -> TypeScript static type
-export const UserSchema = t.Object({
-  id: t.String(),
-  name: t.String(),
-  role: t.Union([t.Literal("admin"), t.Literal("member")]),
+const events = defineService("events");
+// ---cut---
+const Booking = Schema.Struct({
+  seats: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  date: Schema.Date,
+  note: Schema.optional(Schema.String),
 });
 
-export type User = Static<typeof UserSchema>;
-// Equivalent to: { id: string; name: string; role: "admin" | "member" }
-
-// 2. Drizzle table -> Select and Insert types
-export const users = sqliteTable("users", {
-  id: text("id")
-    .primaryKey()
-    .$defaultFn(() => crypto.randomUUID()),
-  name: text("name").notNull(),
-  bio: text("bio"),
-});
-
-export type UserRow = typeof users.$inferSelect;
-export type NewUserRow = typeof users.$inferInsert;
-```
-
-### Schema
-
-These columns match the Drizzle tables in the example. Defaults marked as application defaults run in Drizzle, rather than in SQL.
-
-export const usersSchemaFields = [
-  {
-    name: "id",
-    type: "text",
-    description: "Row identifier.",
-    isPrimaryKey: true,
-    defaultValue: "crypto.randomUUID() (application)",
-  },
-  {
-    name: "name",
-    type: "text",
-    description: "Display name.",
-  },
-  {
-    name: "bio",
-    type: "text",
-    description: "Profile biography.",
-    isOptional: true,
-  },
-];
-
-<DatabaseTable name="users" fields={usersSchemaFields} />
-
-## Why Zero-Codegen Matters
-
-Many backend frameworks rely on external DSLs, generated code directories (`gen/`, `prisma/client`), or file watchers. Brick-TS avoids code generation:
-
-- **Instant Feedback**: Modifying a database column or an action schema reflects immediately in TypeScript errors across your editor and test runners.
-- **Single Source of Truth**: The runtime validator and the static compiler type are defined in the exact same TypeScript statement.
-- **No Stale Build Artifacts**: You never encounter compiler errors caused by forgotten `generate` commands.
-
-## Action Type Inference
-
-Actions infer types automatically from their schema declarations:
-
-```ts title="src/services/projects.ts"
-import { defineService, t } from "@brickkit/core";
-
-export const projectsService = defineService("projects");
-
-export const createProject = projectsService.action({
-  name: "createProject",
-  input: t.Object({
-    title: t.String(),
-    tags: t.Array(t.String()),
-  }),
-  output: t.Object({
-    id: t.String(),
-    title: t.String(),
-  }),
-  execute: ({ input }) => {
-    // TypeScript automatically types `input` as:
-    // { title: string; tags: string[] }
-    return { id: "proj_1", title: input.title };
-  },
+events.action({
+  name: "book",
+  input: Booking,
+  output: Schema.Struct({ seats: Schema.Number, date: Schema.Date }),
+  execute: ({ input }) =>
+    // input.date is a Date here; the client sent an ISO string.
+    Effect.succeed({ seats: input.seats, date: input.date }),
 });
 ```
 
-### Context User Narrowing (`NarrowAuthorizedContext`)
+## Input is decoded, output is encoded
 
-When an action declares an `authorize` guard, Brick narrows `ctx.user` from `User | null` to non-nullable `User` inside `execute`:
+A schema has two sides: the type your code works with, and the JSON that travels. `Schema.Date` is a `Date` in your code and an ISO string on the wire. Brick decodes the input, so `execute` receives a `Date`. It encodes the output, so the response carries `"2026-12-07T17:29:48.732Z"`. `typeof Booking.Type` is the decoded type, if you need to name it.
 
-```ts title="src/services/profile.ts"
-export const updateProfile = projectsService.action({
-  name: "updateProfile",
-  authorize: ({ user }) => !!user,
-  execute: ({ ctx }) => {
-    // ctx.user is typed as NonNullable<User>
-    return { owner: ctx.user.id };
-  },
+The output check runs on every call. A result that does not fit `output` answers `500`, so a bug never leaks a field the schema does not declare. Fields the output schema does not name are dropped from the response, which is how a table row with an `ownerId` column comes back without it.
+
+An action with no `output` returns its result as JSON, unchecked. Declare one on every action that a client calls: the client and the OpenAPI document type the response from it.
+
+## A bad input answers 400 with every issue
+
+A call whose input fails the schema never reaches `execute`. Brick answers `400` with a `ValidationError` that lists each issue with its JSON path:
+
+```json
+{
+  "name": "ValidationError",
+  "code": "VALIDATION_FAILED",
+  "message": "Validation failed for action 'book' input",
+  "status": 400,
+  "errors": [
+    {
+      "path": "/seats",
+      "message": "Expected integer to be greater or equal to 1"
+    }
+  ],
+  "requestId": "req_3dde75fa-29e9-4899-a239-280e989d739c"
+}
+```
+
+Constraints such as `Schema.isGreaterThanOrEqualTo(1)` and `Schema.isMinLength(1)` are checked here and published in the OpenAPI document, so a client sees them too.
+
+## Unknown keys are rejected
+
+By default an input that carries a key the schema does not declare answers `400` with `Unexpected property`. A client that sends `{ "seats": 2, "admin": true }` learns about its mistake instead of having the key ignored. The `strict` option changes this per action:
+
+- `strict: true`, the default, rejects unknown keys on the top-level object.
+- `strict: "deep"` rejects them in nested objects too.
+- `strict: false` drops unknown keys and lets the call through.
+
+Webhooks are never strict, because providers add fields to their payloads.
+
+## Where the input comes from
+
+The method decides where Brick reads the input:
+
+| Method                 | Input comes from                                            |
+| ---------------------- | ----------------------------------------------------------- |
+| `POST`, `PUT`, `PATCH` | The JSON body, or a `multipart/form-data` form for uploads. |
+| `GET`, `DELETE`        | The query string.                                           |
+| Any, with `path`       | Path parameters join the input, by name.                    |
+
+Query strings and path parameters are text. A field that must be a number decodes from a string, so use `Schema.NumberFromString`:
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const shop = defineService("shop");
+// ---cut---
+shop.action({
+  name: "getItem",
+  method: "GET",
+  path: "/items/:id",
+  input: Schema.Struct({ id: Schema.NumberFromString }),
+  execute: ({ input }) => Effect.succeed({ id: input.id }),
 });
 ```
 
-<Callout type="info">
-  On `@brickkit/effect` nothing needs narrowing. A middleware provides the
-  caller, and `yield* Actor` is never null. An action marked `public: true`
-  skips the middleware, so `yield* Actor` there is a type error. See [Access
-  Control](/docs/guards).
-</Callout>
+`GET /api/shop/items/7` runs `execute` with `{ id: 7 }`.
 
-## Client Type Inference
+## Some fields need special schemas
 
-Frontend clients get typed callers from the generated contract (see Typed
-Client SDK). The contract file exports both the runtime metadata and its
-type, so the frontend bundle never includes backend server code:
+Three kinds of field have helpers in `@brickkit/core`:
 
-```ts title="src/frontend/api.ts"
-import { createBrickClient } from "@brickkit/core/client";
-import { contract, type AppContract } from "../../_brick/contract";
+- **Files.** `UploadedFile({ maxSize })` and `UploadedFiles({ maxItems })` are top-level fields of a `multipart/form-data` input. See the [upload a file](/docs/guides/upload-a-file) guide.
+- **Secrets in the output.** `Sensitive(schema)` hides a field from every response unless the action's `reveal` allows it. See [Sensitive fields](/docs/sensitive-fields).
+- **JSON blobs.** `Schema.Json` accepts any JSON value, for a column you store as is.
 
-export const api = createBrickClient<AppContract>({
-  baseUrl: "http://localhost:4000",
-  contract,
-});
+## A generator's return needs `as const` for literals
 
-// Autocomplete and type checking on every action:
-const project = await api.projects.createProject({
-  title: "New Website",
-  tags: ["design", "typescript"],
-});
-```
+TypeScript widens a literal in a generator's `return`. `return { status: "shipped" }` is typed `{ status: string }`, which does not fit `Schema.Literal("shipped")`. Write `return { status: "shipped" } as const`, or `satisfies typeof Output.Type`. The check at run time is the same either way.
 
-## Related
+## Next
 
-- [Typed client](/docs/client)
-- [Validation and errors](/docs/errors)
-- [TanStack Query](/docs/client/tanstack-query)
+- [Errors](/docs/errors) shows the other answers an action gives.
+- [Routes and HTTP](/docs/routes-and-http) explains methods and paths in full.
+- [Typed client](/docs/client) shows the types a frontend gets from these schemas.
