@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { renderDocsMarkdown } from "./check-docs-markdown";
+import { assertRendered } from "./check-docs-markdown";
 
 const base = process.argv[2] ?? "http://localhost:3000";
 async function get(path: string, accept?: string) {
@@ -16,7 +16,7 @@ function checkMarkdown(response: Response, text: string, index = false) {
     index ? /^text\/(markdown|plain)/ : /^text\/markdown/,
   );
   assert.ok(text.trim().startsWith("# "), "Expected a markdown title");
-  renderDocsMarkdown(text);
+  assertRendered(text);
 }
 const index = await get("/llms.txt");
 checkMarkdown(index.response, index.text, true);

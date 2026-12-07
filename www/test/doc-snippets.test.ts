@@ -181,6 +181,14 @@ describe("checkSnippets", () => {
 });
 
 describe("hidden setup in the rendered page", () => {
+  test("the Markdown twin drops the nocheck mark and keeps the title", () => {
+    expect(
+      renderDocsMarkdown(
+        '```ts title="a.ts" nocheck="a piece of a file"\nconst a = 1;\n```\n',
+      ),
+    ).toBe('```ts title="a.ts"\nconst a = 1;\n```\n');
+  });
+
   test("the Markdown twin shows only what follows the cut marker", () => {
     expect(
       renderDocsMarkdown(
