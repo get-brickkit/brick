@@ -6,8 +6,11 @@
 // from scripts/test-timings.json in the repo, never from a cache. The split
 // checks that the shards are disjoint and together hold every file, and the
 // shard fails unless bun ran exactly its files.
+//
+// With TEST_SHARD_TIMINGS set, the times bun measured for the shard's files are
+// written there, in the format of test-timings.json, so CI can keep them.
 import { Glob } from "bun";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -75,7 +78,11 @@ if (import.meta.main) {
   ).files;
   const mine = split(testFiles(), times, n!)[k! - 1]!;
   // bun records the time of every file it ran here, which proves what ran.
-  const ran = join(mkdtempSync(join(tmpdir(), "test-shard-")), "ran.json");
+  const ran =
+    process.env.TEST_SHARD_TIMINGS ||
+    join(mkdtempSync(join(tmpdir(), "test-shard-")), "ran.json");
+  // bun merges into a file it finds, so start from none.
+  rmSync(ran, { force: true });
   const { exitCode } = Bun.spawnSync(
     [
       process.execPath,
