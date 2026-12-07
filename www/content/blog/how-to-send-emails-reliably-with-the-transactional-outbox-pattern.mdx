@@ -1,0 +1,446 @@
+---
+title: How to send emails reliably with the transactional outbox pattern
+description: Send emails reliably with the transactional outbox pattern. The event commits with your write, then a listener sends the email with retries and idempotency.
+date: "2026-12-08"
+category: guide
+author: Chandra Prakash
+snippets: checked
+---
+
+To send emails reliably, don't send them in the request. Write an "email this" row to an outbox table in the same database transaction as the change, and let a separate step send the email after the commit, retrying until it works. In Brick, `emitEvent` inside `runInTransaction` writes that row, and a listener sends the email. Delivery is at least once, so you pass the delivery's id to your email provider as an idempotency key.
+
+What you'll build:
+
+- A `placeOrder` action that saves an order and records an `orders.placed` event in one transaction.
+- A listener that sends the confirmation email after the commit.
+- Retries with backoff for a provider outage, and no retries for a rejected address.
+- Tests for the commit, the rollback and the retry, on a fake clock.
+
+## The dual-write problem
+
+Placing an order writes to two systems: your database and your email provider. No transaction covers both, so every ordering has a hole.
+
+- Send the email inside the database transaction. If the transaction then rolls back, the customer has a confirmation for an order that doesn't exist.
+- Commit, then send. If the process crashes or deploys between the two, the order exists and the email never goes out. Nothing remembers that it should have.
+- Commit, then push a job to Redis or SQS. Same hole. That's still two systems, and the crash can land between them.
+
+The outbox turns two writes into one. The order and the "send this email" row go into one database, in one transaction. A dispatcher then reads committed rows and does the slow, flaky part, as many times as it takes.
+
+## Create the app
+
+```sh
+bunx @brickkit/cli new my-app
+cd my-app
+```
+
+```ts title="brick.config.ts"
+import { defineConfig } from "@brickkit/cli/config";
+
+export default defineConfig({
+  lint: { presets: ["recommended", "layout"] },
+});
+```
+
+## Add the orders table and the outbox
+
+```ts title="src/services/orders/tables/orders.table.ts"
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull(),
+  item: text("item").notNull(),
+  totalCents: integer("total_cents").notNull(),
+});
+```
+
+`outboxTable` is a normal Drizzle table named `brick_outbox`. A service whose database has it can record events:
+
+```ts title="src/services/orders/tables/outbox.table.ts"
+import { outboxTable } from "@brickkit/core";
+
+export const outbox = outboxTable("sqlite");
+```
+
+```ts title="src/database.ts"
+import { defineDatabase, syncSchema } from "@brickkit/core";
+import { Layer } from "effect";
+import { orders } from "./services/orders/tables/orders.table";
+import { outbox } from "./services/orders/tables/outbox.table";
+
+export const database = defineDatabase({
+  sqlite: process.env.DATABASE_FILE ?? "./app.db",
+  tables: { orders, outbox },
+});
+
+// Creates the tables at startup. Use migrations in production.
+export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+```
+
+```ts title="src/services/orders/orders.service.ts"
+import { defineService } from "@brickkit/core";
+import { database } from "../../database";
+
+export const ordersService = defineService("orders", { database });
+```
+
+## Declare the event
+
+The payload has a schema. `emitEvent` checks it, and the listener gets it typed:
+
+```ts title="src/services/orders/orders.events.ts"
+import { defineEvents } from "@brickkit/core";
+import { Schema } from "effect";
+
+export const orderEvents = defineEvents("orders", {
+  placed: Schema.Struct({
+    orderId: Schema.String,
+    email: Schema.String,
+    item: Schema.String,
+    totalCents: Schema.Number,
+  }),
+});
+```
+
+Put everything the email needs in the payload. The listener runs later, outside the request, and the payload is all it gets.
+
+## Write the order and the event in one transaction
+
+```ts title="src/services/orders/actions/place-order.action.ts"
+import { emitEvent, runInTransaction } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+import { orderEvents } from "../orders.events";
+import { ordersService } from "../orders.service";
+import { orders } from "../tables/orders.table";
+
+export const placeOrder = ordersService.action({
+  name: "placeOrder",
+  public: true,
+  input: Schema.Struct({
+    email: Schema.String,
+    item: Schema.String,
+    totalCents: Schema.Int,
+  }),
+  output: Schema.Struct({ id: Schema.String }),
+  rateLimit: { per: "ip", max: 10, windowMs: 60_000 },
+  execute: function* ({ input, ctx }) {
+    const id = crypto.randomUUID();
+    yield* runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.insert(orders).values({ id, ...input });
+        yield* emitEvent(orderEvents.placed, { orderId: id, ...input });
+      }),
+    );
+    return { id };
+  },
+});
+```
+
+`runInTransaction` is the important part. Without it, `emitEvent` commits the event in a transaction of its own, and you're back to two writes. Inside it, the event commits or rolls back with the insert.
+
+## Send the email from a listener
+
+The mailer is an Effect service with two typed errors. One is worth retrying and one isn't:
+
+```ts title="src/mailer.ts"
+import { Context, Effect, Layer, Schema } from "effect";
+
+/** The provider refused the address for good: retrying will not help. */
+export class AddressRejected extends Schema.TaggedError<AddressRejected>()(
+  "AddressRejected",
+  { message: Schema.String },
+) {}
+
+/** The provider did not answer, or answered 5xx: worth another try. */
+export class MailerUnavailable extends Schema.TaggedError<MailerUnavailable>()(
+  "MailerUnavailable",
+  { message: Schema.String },
+) {}
+
+export interface Email {
+  readonly to: string;
+  readonly subject: string;
+  readonly text: string;
+  /** The provider drops a second send with the same key. */
+  readonly idempotencyKey: string;
+}
+
+export class Mailer extends Context.Service<
+  Mailer,
+  {
+    readonly send: (
+      email: Email,
+    ) => Effect.Effect<void, AddressRejected | MailerUnavailable>;
+  }
+>()("app/Mailer") {}
+
+// Logs each email. Replace it with your provider's API in production.
+export const ConsoleMailer = Layer.succeed(Mailer)({
+  send: (email) =>
+    Effect.log(
+      `To ${email.to}: ${email.subject} (key ${email.idempotencyKey})`,
+    ),
+});
+```
+
+The listener sends the email:
+
+```ts title="src/services/orders/listeners/send-order-confirmation.listener.ts"
+import { defineListener } from "@brickkit/core";
+import { AddressRejected, Mailer, MailerUnavailable } from "../../../mailer";
+import { orderEvents } from "../orders.events";
+
+export const sendOrderConfirmation = defineListener({
+  name: "send-order-confirmation",
+  on: orderEvents.placed,
+  errors: [AddressRejected, MailerUnavailable],
+  // A rejected address stays rejected: park it now instead of 6 tries.
+  retry: (error) => (error._tag === "AddressRejected" ? "dead" : "retry"),
+  maxAttempts: 6,
+  run: function* ({ payload, deliveryId }) {
+    const mailer = yield* Mailer;
+    yield* mailer.send({
+      to: payload.email,
+      subject: `Order ${payload.orderId.slice(0, 8)} confirmed`,
+      text: `Thanks! ${payload.item} is on its way.`,
+      idempotencyKey: deliveryId,
+    });
+  },
+});
+```
+
+`deliveryId` is `<event id>:send-order-confirmation`. It's the same on every retry of this delivery, which is what makes it a good idempotency key.
+
+## Wire up the app
+
+```sh
+bunx brick gen manifest
+```
+
+```ts title="_brick/services.gen.ts"
+// Generated by Brick. Do not edit.
+// Imports every definition file under the services folder, so each one
+// registers itself on its service. The app entry imports this file.
+import "../src/services/orders/orders.service";
+import "../src/services/orders/actions/place-order.action";
+import "../src/services/orders/listeners/send-order-confirmation.listener";
+import "../src/services/orders/orders.events";
+import "../src/services/orders/tables/orders.table";
+import "../src/services/orders/tables/outbox.table";
+
+export {};
+```
+
+```ts title="src/app.ts"
+import { brick, defineStorage, memory } from "@brickkit/core";
+import { Layer } from "effect";
+import "../_brick/services.gen";
+import { migrated } from "./database";
+import { ConsoleMailer } from "./mailer";
+import { ordersService } from "./services/orders/orders.service";
+import { sendOrderConfirmation } from "./services/orders/listeners/send-order-confirmation.listener";
+
+export default brick({
+  services: [ordersService],
+  layer: Layer.merge(migrated, ConsoleMailer),
+  storage: defineStorage({ driver: memory() }),
+  events: { listeners: [sendOrderConfirmation] },
+});
+```
+
+```sh
+bunx tsc --noEmit
+bunx brick lint
+```
+
+## What this guarantees, and what it doesn't
+
+I read the dispatcher before writing this section, because "reliable" means nothing until you say what it covers.
+
+- The event is recorded if and only if the order commits. One outbox row per listener goes in with your insert.
+- Listeners run after the commit, never for a rollback. The dispatcher runs right after the commit and also polls every second, so a row left behind by a crash gets picked up by the next process.
+- A failed send retries after 1 second, then 2, 4, 8, and so on up to 5 minutes between tries. After `maxAttempts` tries, 8 by default and 6 here, the row is parked as `dead`. `retry` can park it sooner, never extend it.
+- With several processes, each one claims rows before it runs them, so one delivery runs in one place at a time. On Postgres the claim uses `FOR UPDATE SKIP LOCKED`.
+- Delivery is at least once, not exactly once. If a process sends the email and dies before it marks the row delivered, another process takes the row over after 60 seconds and runs the listener again.
+
+That last point is why the idempotency key matters. If your provider accepts one, pass `deliveryId` and the second send is dropped on their side. If it doesn't, you can record `deliveryId` in a table with a unique constraint and skip known ids. That shrinks the window but can't close it, because the send and the insert are two systems again. A rare duplicate email is the honest price of never losing one.
+
+Events are also not ordered once retries happen, so don't write a listener that needs `placed` before `shipped`.
+
+## Test it
+
+Point the tests at an in-memory database:
+
+```sh title=".env.test"
+DATABASE_FILE=:memory:
+```
+
+`dispatch: { timer: false }` leaves delivery to `drain()`, and the retry's 1 second backoff is a `TestClock.adjust` away:
+
+```ts title="src/services/orders/listeners/send-order-confirmation.test.ts"
+import { expect, test } from "bun:test";
+import {
+  defineStorage,
+  emitEvent,
+  memory,
+  runInTransaction,
+} from "@brickkit/core";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
+import { database, migrated } from "../../../database";
+import {
+  AddressRejected,
+  Mailer,
+  MailerUnavailable,
+  type Email,
+} from "../../../mailer";
+import { placeOrder } from "../actions/place-order.action";
+import { orderEvents } from "../orders.events";
+import { ordersService } from "../orders.service";
+import { orders } from "../tables/orders.table";
+import { sendOrderConfirmation } from "./send-order-confirmation.listener";
+
+// A mailer that fails with `failures` in turn, then records each email.
+const fakeMailer = (failures: (AddressRejected | MailerUnavailable)[] = []) => {
+  const tries: Email[] = [];
+  const sent: Email[] = [];
+  const layer = Layer.succeed(Mailer)({
+    send: (email) =>
+      Effect.suspend(() => {
+        tries.push(email);
+        const failure = failures.shift();
+        return failure
+          ? Effect.fail(failure)
+          : Effect.sync(() => void sent.push(email));
+      }),
+  });
+  return { tries, sent, layer };
+};
+
+const appWith = (mailer: Layer.Layer<Mailer>) =>
+  TestApp.layer({
+    services: [ordersService],
+    layer: Layer.mergeAll(migrated, mailer),
+    storage: defineStorage({ driver: memory() }),
+    events: {
+      listeners: [sendOrderConfirmation],
+      dispatch: { timer: false },
+    },
+  });
+
+const deliver = Effect.gen(function* () {
+  const { app } = yield* TestApp;
+  return yield* Effect.promise(() => app.events!.drain());
+});
+
+const order = { email: "ada@example.com", item: "Desk lamp", totalCents: 4900 };
+
+test("the email goes out after the order commits", async () => {
+  const mailer = fakeMailer();
+  const body = Effect.gen(function* () {
+    const { id } = yield* placeOrder.run(order);
+    expect(mailer.sent).toEqual([]); // Nothing is sent inside the request.
+    yield* deliver;
+    expect(mailer.sent).toHaveLength(1);
+    expect(mailer.sent[0]!.to).toBe("ada@example.com");
+    expect(mailer.sent[0]!.subject).toContain(id.slice(0, 8));
+    expect(mailer.sent[0]!.idempotencyKey).toEndWith(
+      ":send-order-confirmation",
+    );
+  });
+  await Effect.runPromise(body.pipe(Effect.provide(appWith(mailer.layer))));
+});
+
+test("a rolled-back write sends no email", async () => {
+  const mailer = fakeMailer();
+  const body = Effect.gen(function* () {
+    const db = yield* database.Database;
+    const failed = yield* Effect.flip(
+      runInTransaction(db, (tx) =>
+        Effect.gen(function* () {
+          yield* tx.insert(orders).values({ id: "o1", ...order });
+          yield* emitEvent(orderEvents.placed, { orderId: "o1", ...order });
+          return yield* Effect.fail("payment declined");
+        }),
+      ),
+    );
+    expect(failed).toBe("payment declined");
+    yield* deliver;
+    expect(mailer.tries).toEqual([]);
+    expect(yield* db.select().from(orders)).toEqual([]);
+  });
+  await Effect.runPromise(body.pipe(Effect.provide(appWith(mailer.layer))));
+});
+
+test("a failed send is retried after its backoff with the same key", async () => {
+  const mailer = fakeMailer([new MailerUnavailable({ message: "503" })]);
+  const body = Effect.gen(function* () {
+    yield* placeOrder.run(order);
+    yield* deliver;
+    expect(mailer.sent).toEqual([]);
+
+    // The first retry waits one second, on the test clock.
+    yield* TestClock.adjust("1 second");
+    yield* deliver;
+    expect(mailer.sent).toHaveLength(1);
+    expect(mailer.tries).toHaveLength(2);
+    expect(mailer.tries[1]!.idempotencyKey).toBe(
+      mailer.tries[0]!.idempotencyKey,
+    );
+  });
+  await Effect.runPromise(body.pipe(Effect.provide(appWith(mailer.layer))));
+});
+
+test("a rejected address is parked as dead at once", async () => {
+  const mailer = fakeMailer([new AddressRejected({ message: "No mailbox" })]);
+  const body = Effect.gen(function* () {
+    const { app } = yield* TestApp;
+    yield* placeOrder.run(order);
+    yield* deliver;
+    yield* TestClock.adjust("10 minutes");
+    yield* deliver;
+    expect(mailer.tries).toHaveLength(1);
+    const dead = yield* Effect.promise(() => app.events!.listDead());
+    expect(dead).toHaveLength(1);
+    expect(dead[0]!.listener).toBe("send-order-confirmation");
+  });
+  await Effect.runPromise(body.pipe(Effect.provide(appWith(mailer.layer))));
+});
+```
+
+```sh
+bun test
+```
+
+The rollback test is the one I care about. It inserts an order, records the event and fails. No order, no email.
+
+Then try it for real:
+
+```sh
+bunx brick dev
+```
+
+```sh
+curl -s -X POST localhost:4000/api/orders/place-order \
+  -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","item":"Desk lamp","totalCents":4900}'
+# {"id":"6568ea4f-ed52-4f70-84c1-4eddf461dfba"}
+```
+
+The dev server logs the email right after the request:
+
+```text
+POST /api/orders/place-order → 200 (10ms)
+[INFO] To ada@example.com: Order 6568ea4f confirmed (key evt_01M996V99XR35JYP57JH463KKF:send-order-confirmation)
+```
+
+`bunx brick events` lists dead deliveries, and `bunx brick events --retry all` puts them back in line once you've fixed whatever killed them.
+
+## Next steps
+
+- [Events and listeners](/docs/events-and-listeners) covers wildcards, CRUD events and the dispatcher's options.
+- [Retry a failed listener](/docs/guides/retry-a-failed-listener) walks through dead deliveries.
+- [Send email with Resend](/docs/guides/send-email-with-resend) replaces the console mailer with a real provider.

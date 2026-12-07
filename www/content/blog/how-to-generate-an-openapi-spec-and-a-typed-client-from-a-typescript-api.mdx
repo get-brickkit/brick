@@ -1,0 +1,448 @@
+---
+title: How to generate an OpenAPI spec and a typed client from a TypeScript API
+description: Generate an OpenAPI spec and a typed client from a TypeScript API with Brick. One schema per action feeds /openapi.json, TanStack Query and typed errors.
+date: "2026-12-08"
+category: guide
+author: Chandra Prakash
+snippets: checked
+---
+
+To generate an OpenAPI spec and a typed client from a TypeScript API, declare each action's input, output and errors as Effect Schemas in Brick. A running app serves the spec at `/openapi.json`, and `brick gen client` writes a contract file that `@brickkit/core/client` turns into typed calls. Declared errors reach the browser as typed codes, such as `SLUG_TAKEN`, so the frontend can narrow on them.
+
+I've kept OpenAPI specs in sync by hand. I've also used decorators that produce a spec that is almost right. Both drift. Here the schema that validates the request is the same object the spec and the client come from, so there is nothing to drift.
+
+What you'll build:
+
+- A small link shortener API with `createLink` and `listLinks`.
+- A `SlugTaken` error that shows up as a `409` in the spec and as `"SLUG_TAKEN"` in the client's types.
+- `/openapi.json`, plus the Scalar page at `/docs`.
+- A typed client with TanStack Query hooks for a React frontend.
+
+## Create the app
+
+```sh
+bunx @brickkit/cli new my-app
+cd my-app
+```
+
+Turn on the layout lint preset:
+
+```ts title="brick.config.ts"
+import { defineConfig } from "@brickkit/cli/config";
+
+export default defineConfig({
+  lint: { presets: ["recommended", "layout"] },
+});
+```
+
+## Describe the data once
+
+The table and the database:
+
+```ts title="src/services/links/tables/links.table.ts"
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const links = sqliteTable("links", {
+  slug: text("slug").primaryKey(),
+  url: text("url").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+```
+
+```ts title="src/database.ts"
+import { defineDatabase, syncSchema } from "@brickkit/core";
+import { Layer } from "effect";
+import { links } from "./services/links/tables/links.table";
+
+export const database = defineDatabase({
+  sqlite: process.env.DATABASE_FILE ?? "./app.db",
+  tables: { links },
+});
+
+// Creates the tables at startup. Use migrations in production.
+export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+```
+
+```ts title="src/services/links/links.service.ts"
+import { defineService } from "@brickkit/core";
+import { database } from "../../database";
+
+export const linksService = defineService("links", { database });
+```
+
+The `Link` schema is what the API sends back. Both actions use it, so the spec and the client get one shape for a link:
+
+```ts title="src/services/links/link.schema.ts"
+import { Schema } from "effect";
+
+export const Link = Schema.Struct({
+  slug: Schema.String,
+  url: Schema.String,
+  createdAt: Schema.Date,
+});
+```
+
+`createdAt` is a `Date` in your server code. On the wire, the output is encoded, so it travels as an ISO string. It shows up again in the client.
+
+## Declare the errors next to the action
+
+An error is a class with an HTTP status. List it in `errors`, and fail with it:
+
+```ts title="src/services/links/actions/create-link.action.ts"
+import { eq } from "drizzle-orm";
+import { Clock, Schema } from "effect";
+import { linksService } from "../links.service";
+import { Link } from "../link.schema";
+import { links } from "../tables/links.table";
+
+export class SlugTaken extends Schema.TaggedError<SlugTaken>()(
+  "SlugTaken",
+  { message: Schema.String, slug: Schema.String },
+  { httpApiStatus: 409, description: "Another link already uses this slug." },
+) {}
+
+export const createLink = linksService.action({
+  name: "createLink",
+  description: "Create a short link under a slug of your choice.",
+  public: true,
+  input: Schema.Struct({
+    slug: Schema.String.annotate({ description: "The path after the domain." }),
+    url: Schema.String.annotate({ description: "Where the link points." }),
+  }),
+  output: Link,
+  errors: [SlugTaken],
+  rateLimit: { per: "ip", max: 10, windowMs: 60_000 },
+  execute: function* ({ input, ctx }) {
+    const [existing] = yield* ctx.db
+      .select()
+      .from(links)
+      .where(eq(links.slug, input.slug));
+    if (existing)
+      return yield* new SlugTaken({
+        message: `'${input.slug}' is taken`,
+        slug: input.slug,
+      });
+    const link = {
+      ...input,
+      createdAt: new Date(yield* Clock.currentTimeMillis),
+    };
+    yield* ctx.db.insert(links).values(link);
+    return link;
+  },
+});
+```
+
+Everything here ends up in the spec: the `description` of the action and of each field, the `409` with the error's description, and the `429` from the rate limit. `execute` can only fail with `SlugTaken` or Brick's standard errors. Failing with anything else is a type error, so the spec can't miss one.
+
+The list action is a `GET`. It takes no parameters, but `brick lint` wants every action to declare its input, so it gets an empty struct:
+
+```ts title="src/services/links/actions/list-links.action.ts"
+import { desc } from "drizzle-orm";
+import { Schema } from "effect";
+import { linksService } from "../links.service";
+import { Link } from "../link.schema";
+import { links } from "../tables/links.table";
+
+export const listLinks = linksService.action({
+  name: "listLinks",
+  description: "The 20 newest links, newest first.",
+  method: "GET",
+  public: true,
+  input: Schema.Struct({}),
+  output: Schema.Struct({ items: Schema.Array(Link) }),
+  rateLimit: { per: "ip", max: 120, windowMs: 60_000 },
+  execute: function* ({ ctx }) {
+    const items = yield* ctx.db
+      .select()
+      .from(links)
+      .orderBy(desc(links.createdAt))
+      .limit(20);
+    return { items };
+  },
+});
+```
+
+## Wire up the app
+
+```sh
+bunx brick gen manifest
+```
+
+```ts title="_brick/services.gen.ts"
+// Generated by Brick. Do not edit.
+// Imports every definition file under the services folder, so each one
+// registers itself on its service. The app entry imports this file.
+import "../src/services/links/links.service";
+import "../src/services/links/actions/create-link.action";
+import "../src/services/links/actions/list-links.action";
+import "../src/services/links/tables/links.table";
+
+export {};
+```
+
+`title` and `version` go into the spec's `info`. `cors` lets the frontend's dev server on port 5173 call the API. The rate limits count in `memory()`:
+
+```ts title="src/app.ts"
+import { brick, defineStorage, memory } from "@brickkit/core";
+import "../_brick/services.gen";
+import { migrated } from "./database";
+import { linksService } from "./services/links/links.service";
+
+export default brick({
+  services: [linksService],
+  layer: migrated,
+  storage: defineStorage({ driver: memory() }),
+  cors: "http://localhost:5173",
+  title: "Links API",
+  version: "1.0.0",
+});
+```
+
+```sh
+bunx tsc --noEmit
+bunx brick lint
+```
+
+## Read the spec
+
+```sh
+bunx brick dev
+```
+
+```sh
+curl -s localhost:4000/openapi.json | jq '.paths["/api/links/create-link"].post.responses | keys'
+# ["200", "400", "409", "429", "500"]
+```
+
+The `409` response carries the description from the error class and pins the error body's `code` and `status`:
+
+```json
+{
+  "description": "Another link already uses this slug.",
+  "content": {
+    "application/json": {
+      "schema": {
+        "oneOf": [
+          {
+            "allOf": [
+              { "$ref": "#/components/schemas/ErrorEnvelope" },
+              {
+                "type": "object",
+                "properties": {
+                  "code": { "const": "SLUG_TAKEN" },
+                  "status": { "const": 409 }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+Open `http://localhost:4000/docs` for the Scalar page, or `/swagger` for Swagger UI. For CI, or for a tool that wants a file, write the spec without starting a server:
+
+```sh
+bunx brick gen openapi src/app.ts --output openapi.json
+```
+
+## Generate the typed client
+
+The spec is for other tools. For your own TypeScript frontend, the contract file is better. It carries the exact types, not a translation through JSON Schema and back.
+
+```sh
+bunx brick gen client src/app.ts
+```
+
+It writes `_brick/contract.ts`:
+
+```ts title="_brick/contract.ts"
+// Generated by Brick. Do not edit.
+import type { BrickClientAction } from "@brickkit/core/client";
+
+export type AppContract = {
+  links: {
+    createLink: BrickClientAction<
+      { slug: string; url: string },
+      { slug: string; url: string; createdAt: string },
+      { SLUG_TAKEN: { message: string; status: 409 } }
+    >;
+    listLinks: BrickClientAction<
+      unknown,
+      { items: Array<{ slug: string; url: string; createdAt: string }> },
+      {}
+    >;
+  };
+};
+
+export const contract: AppContract = JSON.parse(
+  '{"links":{"createLink":{"kind":"action","name":"createLink","serviceName":"links","config":{"path":"/api/links/create-link","method":"POST"}},"listLinks":{"kind":"action","name":"listLinks","serviceName":"links","config":{"path":"/api/links/list-links","method":"GET"}}}}',
+);
+
+// Types useService(service) on the server from this contract. An augmented
+// module has to be in the program, even where nothing imports it.
+import type {} from "@brickkit/core";
+
+declare module "@brickkit/core" {
+  interface BrickServices extends AppContract {}
+}
+```
+
+The real file is not formatted, but the content is the same.
+
+Three things to notice. `createdAt` is a `string`, because that is what the JSON holds. The third type argument lists `SLUG_TAKEN` with its status. And `contract` itself is only names, methods and paths, so nothing from the server ends up in the browser bundle.
+
+A stale contract compiles against routes that no longer exist. Run `brick gen client` before your frontend's type check in CI, or use the `brickClient` Vite plugin from `@brickkit/cli/vite`, which rewrites it on every change.
+
+## Call it from React with TanStack Query
+
+In the frontend, install TanStack Query:
+
+```sh
+bun add @tanstack/react-query @tanstack/query-core
+```
+
+`createBrickQueryClient` takes the same options as the plain client and adds `queryOptions`, `mutationOptions` and `queryKey` to every action:
+
+```ts title="web/api.ts"
+import { createBrickQueryClient } from "@brickkit/core/tanstack-query";
+import { contract } from "../_brick/contract";
+
+export const api = createBrickQueryClient({
+  baseUrl: "http://localhost:4000",
+  contract,
+});
+```
+
+A failed call rejects with `ActionExecutionError` for any error with a `code`. `InferActionFailure` types that `code` as the action's declared codes plus Brick's standard ones, so a typo in `"SLUG_TAKEN"` is a compile error:
+
+```ts title="web/slug-error.ts"
+import {
+  ActionExecutionError,
+  type InferActionFailure,
+} from "@brickkit/core/client";
+import type { AppContract } from "../_brick/contract";
+
+type CreateLink = AppContract["links"]["createLink"];
+
+/** The message to show under the slug field, or undefined for other errors. */
+export function slugError(error: unknown): string | undefined {
+  if (!(error instanceof ActionExecutionError)) return undefined;
+  const failure = error as InferActionFailure<CreateLink>;
+  // failure.code is "SLUG_TAKEN" | "RATE_LIMITED" | "NOT_FOUND" | ...
+  return failure.code === "SLUG_TAKEN" ? failure.message : undefined;
+}
+```
+
+The component lists the links and creates new ones. After a create, it invalidates every cached `listLinks` query, since Brick can't know which queries a mutation changes:
+
+```tsx title="web/links.tsx"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { api } from "./api";
+import { slugError } from "./slug-error";
+
+export function Links() {
+  const queryClient = useQueryClient();
+  const [slug, setSlug] = useState("");
+  const [url, setUrl] = useState("");
+
+  const list = useQuery(api.links.listLinks.queryOptions());
+  const create = useMutation({
+    ...api.links.createLink.mutationOptions(),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: api.links.listLinks.queryKey(),
+      }),
+  });
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        create.mutate({ slug, url });
+      }}
+    >
+      <input value={slug} onChange={(e) => setSlug(e.target.value)} />
+      {slugError(create.error) && <p>{slugError(create.error)}</p>}
+      <input value={url} onChange={(e) => setUrl(e.target.value)} />
+      <button type="submit">Shorten</button>
+      <ul>
+        {list.data?.items.map((link) => (
+          <li key={link.slug}>
+            {link.slug} → {link.url} (
+            {new Date(link.createdAt).toLocaleDateString()})
+          </li>
+        ))}
+      </ul>
+    </form>
+  );
+}
+```
+
+Render `<Links />` inside your app's `QueryClientProvider`. `list.data` is typed from the contract, so `link.url` autocompletes and `link.createdAt` is a string you parse yourself.
+
+## Test it
+
+The plain client from `@brickkit/core/client` works in Bun too, which makes it a quick end-to-end check. Keep `bunx brick dev` running and add a script:
+
+```ts title="scripts/try-client.ts"
+import { createBrickClient } from "@brickkit/core/client";
+import { contract } from "../_brick/contract";
+import { slugError } from "../web/slug-error";
+
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
+
+const link = await api.links.createLink({
+  slug: "docs",
+  url: "https://www.brickkit.dev/docs",
+});
+console.log("created", link.slug, link.createdAt);
+
+try {
+  await api.links.createLink({ slug: "docs", url: "https://example.com" });
+} catch (error) {
+  console.log("second create:", slugError(error));
+}
+
+const { items } = await api.links.listLinks();
+console.log("listed", items.length);
+```
+
+```sh
+bun scripts/try-client.ts
+```
+
+```text
+created docs 2026-12-07T21:31:06.758Z
+second create: 'docs' is taken
+listed 1
+```
+
+The raw response for the second call is the standard error body. The error's own fields, here `slug`, are in `details`:
+
+```sh
+curl -s -X POST localhost:4000/api/links/create-link \
+  -H 'content-type: application/json' -d '{"slug":"docs","url":"x"}'
+```
+
+```json
+{
+  "name": "ActionExecutionError",
+  "code": "SLUG_TAKEN",
+  "message": "'docs' is taken",
+  "status": 409,
+  "details": { "slug": "docs" },
+  "requestId": "req_94bceb25-c90c-4148-8f44-2d94fe15e02c"
+}
+```
+
+## Next steps
+
+- [OpenAPI](/docs/openapi) lists the options for the spec, its paths and the docs pages.
+- [Calls and errors](/docs/client/calls-and-errors) covers every error the client can reject with.
+- [TanStack Query](/docs/client/tanstack-query) explains query keys and cancellation.
