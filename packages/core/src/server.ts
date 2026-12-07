@@ -1349,9 +1349,25 @@ export function brick<
       starting = undefined;
       throw error;
     }));
+  // Mounted through `app.fetch` alone, nothing starts what runs beside requests: say so once.
+  const delivers = appEvents?.describe().dispatch === true;
+  const unstarted = [
+    ...(delivers ? ["event delivery and schedules"] : []),
+    ...(plugins.lifecycles.length ? ["plugin start hooks"] : []),
+  ];
+  let warned = !unstarted.length;
+  const mounted: BrickApp["fetch"] = (input, init) => {
+    if (!warned && !starting) {
+      warned = true;
+      console.warn(
+        `[Brick] app.fetch serves requests, but nothing started the app, so ${unstarted.join(" and ")} do not run. Call \`await app.start()\`${delivers ? " and `await app.events.start()`" : ""} before serving.`,
+      );
+    }
+    return fetch(input, init);
+  };
   const app: BrickApp = {
-    fetch,
-    handle: fetch,
+    fetch: mounted,
+    handle: mounted,
     role,
     start,
     listen(port) {
