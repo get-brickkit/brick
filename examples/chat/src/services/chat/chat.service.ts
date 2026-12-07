@@ -1,7 +1,7 @@
 import { defineDatabase, defineService } from "@brickkit/core";
 import { databaseFile } from "../../secrets";
 import { chatEvents } from "./chat.events";
-import { Participant } from "./chatter";
+import { chatter } from "./chatter";
 import { rooms } from "./resources/room/rooms.table";
 import { messages } from "./tables/messages.table";
 import { outbox } from "./tables/outbox.table";
@@ -14,6 +14,6 @@ export const database = defineDatabase({
 
 export const chat = defineService("chat", {
   database,
-  middleware: [Participant],
+  middleware: [chatter],
   events: chatEvents,
 });

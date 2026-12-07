@@ -2,17 +2,17 @@
 
 A small realtime chat backend on `@brickkit/core`. A client creates a room, joins it over a WebSocket, and receives every message posted to it. History pages back with a cursor, and a schedule deletes old messages.
 
-| Part                                                                                     | What it shows                                                                                               | Docs                                                                       |
-| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| [`participant` middleware](src/services/chat/chatter.ts)                                 | reads the nickname from `Authorization: Bearer`, and provides it as the `Chatter` service                   | [Authentication](https://www.brickkit.dev/docs/authentication)             |
-| [`room` resource](src/services/chat/resources/room/room.resource.ts)                     | `crud()` with `create`, `list`, `get`, field schemas and a `guard`                                          | [Resources and CRUD](https://www.brickkit.dev/docs/resources-and-crud)     |
-| [`postMessage` action](src/services/chat/actions/post-message.action.ts)                 | a validated body, a typed `RoomNotFound` error, and a write plus `emitEvent` in one transaction             | [Errors](https://www.brickkit.dev/docs/errors)                             |
-| [`broadcastMessage` listener](src/services/chat/listeners/broadcast-message.listener.ts) | runs after the commit and emits the event to the room                                                       | [Events and listeners](https://www.brickkit.dev/docs/events-and-listeners) |
-| [`live` socket](src/services/chat/sockets/live.socket.ts)                                | `join` that checks the room, a `typing` event, and `emit` to a room                                         | [WebSockets](https://www.brickkit.dev/docs/websockets)                     |
-| [`history` action](src/services/chat/actions/history.action.ts)                          | keyset pagination: newest first, `before` is the last id you saw                                            | [Paginate results](https://www.brickkit.dev/docs/guides/paginate-results)  |
-| [`pruneMessages` schedule](src/services/chat/schedules/prune-messages.schedule.ts)       | an hourly delete of messages past `CHAT_RETENTION_DAYS` (30 by default)                                     | [Schedules](https://www.brickkit.dev/docs/schedules)                       |
-| [tests](test/chat.test.ts)                                                               | the typed client over `TestApp`, a real socket on `app.listen(0)`, and `TestClock` for the retention window | [Testing](https://www.brickkit.dev/docs/testing)                           |
-| [`scripts/client.ts`](scripts/client.ts)                                                 | the typed client from `@brickkit/core/client`, with the contract that `brick gen` writes                    | [Client](https://www.brickkit.dev/docs/client)                             |
+| Part                                                                                     | What it shows                                                                                                              | Docs                                                                                                     |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| [`chatter` middleware](src/services/chat/chatter.ts)                                     | reads the nickname from `Authorization: Bearer`, provides it as the `Chatter` service, and gives it an identity            | [Authentication](https://www.brickkit.dev/docs/authentication)                                           |
+| [`room` resource](src/services/chat/resources/room/room.resource.ts)                     | `crud()` with `create`, `list`, `get`, field schemas and a `guard`                                                         | [Resources and CRUD](https://www.brickkit.dev/docs/resources-and-crud)                                   |
+| [`postMessage` action](src/services/chat/actions/post-message.action.ts)                 | a validated body, a typed `RoomNotFound` error, a `rateLimit` per chatter, and a write plus `emitEvent` in one transaction | [Errors](https://www.brickkit.dev/docs/errors), [Rate limits](https://www.brickkit.dev/docs/rate-limits) |
+| [`broadcastMessage` listener](src/services/chat/listeners/broadcast-message.listener.ts) | runs after the commit and emits the event to the room                                                                      | [Events and listeners](https://www.brickkit.dev/docs/events-and-listeners)                               |
+| [`live` socket](src/services/chat/sockets/live.socket.ts)                                | `join` that checks the room, a `typing` event, and `emit` to a room                                                        | [WebSockets](https://www.brickkit.dev/docs/websockets)                                                   |
+| [`history` action](src/services/chat/actions/history.action.ts)                          | keyset pagination: newest first, `before` is the last id you saw                                                           | [Paginate results](https://www.brickkit.dev/docs/guides/paginate-results)                                |
+| [`pruneMessages` schedule](src/services/chat/schedules/prune-messages.schedule.ts)       | an hourly delete, 1000 rows at a time, of messages past `CHAT_RETENTION_DAYS` (30 by default)                              | [Schedules](https://www.brickkit.dev/docs/schedules)                                                     |
+| [tests](test/chat.test.ts)                                                               | the typed client over `TestApp`, a real socket on `app.listen(0)`, and `TestClock` for the retention window                | [Testing](https://www.brickkit.dev/docs/testing)                                                         |
+| [`scripts/client.ts`](scripts/client.ts)                                                 | the typed client from `@brickkit/core/client`, with the contract that `brick gen` writes                                   | [Client](https://www.brickkit.dev/docs/client)                                                           |
 
 The files follow the [`layout` lint preset](https://www.brickkit.dev/docs/project-structure), and `brick lint` reports no problems.
 
@@ -23,11 +23,13 @@ bun install
 bun run dev
 ```
 
-The server listens on port 4100 and stores its data in `.data/chat.sqlite`. Set `CHAT_DATABASE` to use another file and `CHAT_RETENTION_DAYS` to keep messages for another number of days. The tables are created at startup with `syncSchema`. Use migrations in production.
+The server listens on port 4100 and stores its data in `.data/chat.sqlite`. Set `CHAT_DATABASE` to use another file and `CHAT_RETENTION_DAYS` to keep messages for another number of days.
+
+The app applies the SQL files in [`drizzle/chat`](drizzle/chat) at startup, with `migrateDatabase`. After you change a table, run `bunx brick db generate`, review the SQL and commit it. The tests create their tables with `syncSchema` instead. See [Migrations](https://www.brickkit.dev/docs/migrations).
 
 ## Try it
 
-A nickname is a bearer token. It identifies a caller for this example, and proves nothing: replace the middleware with your session lookup.
+A nickname is a bearer token of 1 to 32 letters, digits, `_` or `-`, the characters a socket can carry. It identifies a caller for this example, and proves nothing: replace the middleware with your session lookup.
 
 ```sh
 curl -s localhost:4100/api/chat/room -H 'authorization: Bearer ada' \
@@ -89,11 +91,13 @@ curl -s 'localhost:4100/api/chat/history?roomId=<id>&limit=2&before=3' -H 'autho
 }
 ```
 
+A chatter may post 20 messages in 10 seconds. The next call answers `RATE_LIMITED` (429) with a `Retry-After` header. The count is in memory, so use `redis()` when more than one process serves the app.
+
 An unknown room answers a typed error:
 
 ```sh
 curl -s localhost:4100/api/chat/post-message -H 'authorization: Bearer ada' \
-  -H 'content-type: application/json' -d '{"roomId":"nope","text":"hi"}'
+  -H 'content-type: application/json' -d '{"roomId":"3f1f9a52-6c0e-4b0a-9b7e-2d1d6a0c9a11","text":"hi"}'
 ```
 
 ```json
@@ -102,7 +106,7 @@ curl -s localhost:4100/api/chat/post-message -H 'authorization: Bearer ada' \
   "code": "ROOM_NOT_FOUND",
   "message": "No such room",
   "status": 404,
-  "details": { "roomId": "nope" }
+  "details": { "roomId": "3f1f9a52-6c0e-4b0a-9b7e-2d1d6a0c9a11" }
 }
 ```
 
@@ -114,7 +118,7 @@ bun run typecheck
 bun run lint
 ```
 
-`test` and `typecheck` run `brick gen` first, because the app imports the generated `_brick/services.gen.ts` and the tests import `_brick/contract.ts`.
+`test` and `typecheck` run `brick gen` first. It rewrites `_brick/services.gen.ts`, which the app imports and the repository keeps, and `_brick/contract.ts`, which the tests and `scripts/client.ts` import and git ignores.
 
 ## Limits of this example
 

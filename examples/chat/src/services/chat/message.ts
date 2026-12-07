@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { RoomId } from "./room-id";
 
 export const MAX_MESSAGE_LENGTH = 500;
 
@@ -10,7 +11,7 @@ export const MessageText = Schema.String.check(
 
 export const Message = Schema.Struct({
   id: Schema.Int,
-  roomId: Schema.String,
+  roomId: RoomId,
   author: Schema.String,
   text: Schema.String,
   postedAt: Schema.Int,

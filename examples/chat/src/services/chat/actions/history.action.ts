@@ -4,6 +4,7 @@ import { chat } from "../chat.service";
 import { allowChatter } from "../chatter";
 import { RoomNotFound } from "../errors";
 import { Message } from "../message";
+import { RoomId } from "../room-id";
 import { rooms } from "../resources/room/rooms.table";
 import { messages } from "../tables/messages.table";
 
@@ -13,7 +14,7 @@ export const history = chat.action({
   name: "history",
   method: "GET",
   input: Schema.Struct({
-    roomId: Schema.String,
+    roomId: RoomId,
     before: Schema.optional(Schema.NumberFromString.check(Schema.isInt())),
     limit: Schema.optional(
       Schema.NumberFromString.check(

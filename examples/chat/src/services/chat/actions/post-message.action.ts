@@ -5,12 +5,14 @@ import { chat } from "../chat.service";
 import { allowChatter, Chatter } from "../chatter";
 import { RoomNotFound } from "../errors";
 import { Message, MessageText } from "../message";
+import { RoomId } from "../room-id";
 import { rooms } from "../resources/room/rooms.table";
 import { messages } from "../tables/messages.table";
 
 export const postMessage = chat.action({
   name: "postMessage",
-  input: Schema.Struct({ roomId: Schema.String, text: MessageText }),
+  input: Schema.Struct({ roomId: RoomId, text: MessageText }),
+  rateLimit: { per: "actor", max: 20, windowMs: 10_000 },
   output: Message,
   errors: [RoomNotFound],
   guard: () => allowChatter,

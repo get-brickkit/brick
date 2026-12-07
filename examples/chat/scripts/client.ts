@@ -1,6 +1,11 @@
 import { createBrickClient } from "@brickkit/core/client";
 import { contract } from "../_brick/contract";
 
+setTimeout(() => {
+  console.error("No answer from the server after 10 seconds");
+  process.exit(1);
+}, 10_000).unref();
+
 const nickname = process.argv[2] ?? "ada";
 const api = createBrickClient({
   baseUrl: process.env.CHAT_URL ?? "http://localhost:4100",

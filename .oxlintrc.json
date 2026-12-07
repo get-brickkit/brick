@@ -9,6 +9,7 @@
     "**/dist/**",
     "**/.source/**",
     "**/routeTree.gen.ts",
+    "**/_brick/**",
     "**/.output/**",
     "**/.tanstack/**",
     "**/dashboard-dist/**"

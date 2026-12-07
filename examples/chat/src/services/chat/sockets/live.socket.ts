@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { chat } from "../chat.service";
 import { allowChatter, Chatter } from "../chatter";
 import { Message } from "../message";
+import { RoomId } from "../room-id";
 import { rooms } from "../resources/room/rooms.table";
 
 const ROOM_PREFIX = "room:";
@@ -10,13 +11,13 @@ const ROOM_PREFIX = "room:";
 export const roomChannel = (roomId: string) => `${ROOM_PREFIX}${roomId}`;
 
 const Typing = Schema.Struct({
-  roomId: Schema.String,
+  roomId: RoomId,
   nickname: Schema.String,
 });
 
 export const live = chat.socket({
   name: "live",
-  input: { typing: Schema.Struct({ roomId: Schema.String }) },
+  input: { typing: Schema.Struct({ roomId: RoomId }) },
   output: { message: Message, typing: Typing },
   guard: () => allowChatter,
   join: function* ({ ctx, room }) {

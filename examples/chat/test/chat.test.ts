@@ -5,23 +5,37 @@ import {
   createBrickClient,
   ValidationError,
 } from "@brickkit/core/client";
+import { defineStorage, memory, syncSchema } from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
-import { Effect } from "effect";
+import { type Context, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { contract } from "../_brick/contract";
 import { options } from "../src/options";
+import { database } from "../src/services/chat/chat.service";
 import { roomChannel } from "../src/services/chat/sockets/live.socket";
+import { messages } from "../src/services/chat/tables/messages.table";
 
-const testApp = TestApp.layer({
-  ...options,
-  events: { ...options.events, dispatch: { timer: false } },
-});
+const testApp = () =>
+  TestApp.layer({
+    ...options,
+    storage: defineStorage({ driver: memory() }),
+    layer: Layer.effectDiscard(syncSchema(database)).pipe(
+      Layer.provide(database.layer),
+    ),
+    events: { ...options.events, dispatch: { timer: false } },
+  });
+
+const unknownRoom = () => crypto.randomUUID();
 
 type Running = Effect.Success<typeof TestApp>;
 
-const inChat = <A, E>(test: (running: Running) => Effect.Effect<A, E>) =>
+type ChatDatabase = Context.Service.Identifier<typeof database.Database>;
+
+const inChat = <A, E>(
+  test: (running: Running) => Effect.Effect<A, E, ChatDatabase>,
+) =>
   Effect.runPromise(
-    Effect.flatMap(TestApp, test).pipe(Effect.provide(testApp)),
+    Effect.flatMap(TestApp, test).pipe(Effect.provide(testApp())),
   );
 
 const clientFor = ({ fetch }: Running, nickname: string) =>
@@ -40,10 +54,15 @@ const connect = (running: Running, nickname: string, server: URL) =>
   }).chat.live.connect({ token: () => nickname, reconnect: false });
 
 const deliver = (running: Running) =>
-  Effect.promise(() => running.app.events!.drain());
+  Effect.flatMap(Effect.fromNullishOr(running.app.events), (events) =>
+    Effect.promise(() => events.drain()),
+  );
 
 const runSchedules = (running: Running) =>
-  Effect.promise(() => running.app.events!.schedules!.drain());
+  Effect.flatMap(
+    Effect.fromNullishOr(running.app.events?.schedules),
+    (schedules) => Effect.promise(() => schedules.drain()),
+  );
 
 const postAs = (running: Running, roomId: string, text: string) =>
   clientFor(running, "alice").chat.postMessage({ roomId, text });
@@ -66,6 +85,18 @@ describe("rooms", () => {
           }),
         );
         expect(response.status).toBe(401);
+      }),
+    ));
+
+  it("refuses a nickname the socket could not carry", () =>
+    inChat((running) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.promise(() =>
+          clientFor(running, "Ada Lovelace")
+            .chat.room.list({})
+            .catch((cause: unknown) => cause),
+        );
+        expect(error).toMatchObject({ code: "UNAUTHORIZED", status: 401 });
       }),
     ));
 
@@ -116,15 +147,54 @@ describe("postMessage", () => {
   it("answers a typed error for an unknown room", () =>
     inChat((running) =>
       Effect.gen(function* () {
+        const roomId = unknownRoom();
         const error = yield* Effect.promise(() =>
-          postAs(running, "nope", "hello").catch((cause: unknown) => cause),
+          postAs(running, roomId, "hello").catch((cause: unknown) => cause),
         );
         expect(error).toBeInstanceOf(ActionExecutionError);
         expect(error).toMatchObject({
           code: "ROOM_NOT_FOUND",
           status: 404,
-          details: { roomId: "nope" },
+          details: { roomId },
         });
+      }),
+    ));
+
+  it("rejects a room id that is not a UUID", () =>
+    inChat((running) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.promise(() =>
+          postAs(running, "", "hello").catch((cause: unknown) => cause),
+        );
+        expect(error).toBeInstanceOf(ValidationError);
+      }),
+    ));
+
+  it("refuses the twenty-first message in ten seconds, and lets the next window through", () =>
+    inChat((running) =>
+      Effect.gen(function* () {
+        const lobby = yield* createRoom(running, "lobby");
+        for (let sent = 0; sent < 20; sent++)
+          yield* post(running, lobby.id, `message ${sent}`);
+
+        const error = yield* Effect.promise(() =>
+          postAs(running, lobby.id, "one too many").catch(
+            (cause: unknown) => cause,
+          ),
+        );
+        expect(error).toMatchObject({ code: "RATE_LIMITED", status: 429 });
+
+        const other = yield* Effect.promise(() =>
+          clientFor(running, "bob").chat.postMessage({
+            roomId: lobby.id,
+            text: "bob has his own count",
+          }),
+        );
+        expect(other.author).toBe("bob");
+
+        yield* TestClock.adjust("10 seconds");
+        const next = yield* post(running, lobby.id, "a new window");
+        expect(next.text).toBe("a new window");
       }),
     ));
 
@@ -185,7 +255,7 @@ describe("history", () => {
       Effect.gen(function* () {
         const error = yield* Effect.promise(() =>
           clientFor(running, "bob")
-            .chat.history({ roomId: "nope" })
+            .chat.history({ roomId: unknownRoom() })
             .catch((cause: unknown) => cause),
         );
         expect(error).toMatchObject({ code: "ROOM_NOT_FOUND", status: 404 });
@@ -255,6 +325,23 @@ describe("live socket", () => {
       }),
     ));
 
+  it("closes a socket that types into a room id that is not a UUID", () =>
+    inChat((running) =>
+      Effect.gen(function* () {
+        const server = running.app.listen(0).url;
+        const bob = connect(running, "bob", server);
+        const closed = new Promise((resolve) => bob.onClose(resolve));
+
+        yield* Effect.promise(() => bob.ready);
+        bob.send("typing", { roomId: "" });
+
+        expect(yield* Effect.promise(() => closed)).toEqual({
+          code: 1008,
+          reason: "Message refused",
+        });
+      }),
+    ));
+
   it("refuses to join a room that does not exist", () =>
     inChat((running) =>
       Effect.gen(function* () {
@@ -262,7 +349,9 @@ describe("live socket", () => {
         const bob = connect(running, "bob", server);
         const error = yield* Effect.promise(async () => {
           await bob.ready;
-          return bob.join(roomChannel("nope")).catch((cause: unknown) => cause);
+          return bob
+            .join(roomChannel(unknownRoom()))
+            .catch((cause: unknown) => cause);
         });
         expect(error).toBeInstanceOf(BrickSocketError);
         expect(error).toMatchObject({ kind: "refused" });
@@ -272,6 +361,29 @@ describe("live socket", () => {
 });
 
 describe("retention", () => {
+  it("deletes more than one batch of old messages", () =>
+    inChat((running) =>
+      Effect.gen(function* () {
+        const lobby = yield* createRoom(running, "lobby");
+        const db = yield* database.Database;
+        yield* db.insert(messages).values(
+          Array.from({ length: 2500 }, (_, index) => ({
+            roomId: lobby.id,
+            author: "alice",
+            text: `old ${index}`,
+            postedAt: index,
+          })),
+        );
+        yield* post(running, lobby.id, "recent");
+
+        yield* runSchedules(running);
+        const remaining = yield* db
+          .select({ text: messages.text })
+          .from(messages);
+        expect(remaining).toEqual([{ text: "recent" }]);
+      }),
+    ));
+
   it("deletes the messages older than the retention window", () =>
     inChat((running) =>
       Effect.gen(function* () {

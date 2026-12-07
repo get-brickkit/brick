@@ -10,6 +10,7 @@
     "**/dist/**",
     "**/.source/**",
     "**/routeTree.gen.ts",
+    "**/_brick/**",
     "**/.output/**",
     "**/.tanstack/**",
     "bun.lock",

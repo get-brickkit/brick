@@ -1,11 +1,8 @@
 import { Forbidden, middleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
-const Nickname = Schema.String.check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(32),
-  Schema.isTrimmed(),
-);
+/** Letters, digits, `_` and `-`: it travels as a socket subprotocol token, which allows no space. */
+const Nickname = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,32}$/));
 const isNickname = Schema.is(Nickname);
 
 const reservedNicknames = new Set(["admin", "system"]);
@@ -16,7 +13,7 @@ export class Chatter extends Context.Service<
 >()("chat/Chatter") {}
 
 /** A nickname is a claim, not a credential: swap this for your session lookup. */
-export const Participant = middleware({
+export const chatter = middleware({
   provides: Chatter,
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization") ?? "";
@@ -27,6 +24,7 @@ export const Participant = middleware({
       });
     return { nickname };
   },
+  identity: ({ nickname }) => ({ id: nickname }),
 });
 
 export const allowChatter: Effect.Effect<void, Forbidden, Chatter> = Effect.gen(
