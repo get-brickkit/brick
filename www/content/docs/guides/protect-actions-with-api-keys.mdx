@@ -1,0 +1,149 @@
+---
+title: Protect actions with API keys
+description: Accept an API key in a header, check its hash against a table, and refuse the call with a 401 when the key is missing or unknown.
+snippets: checked
+---
+
+You will put the actions of a service behind API keys. A middleware reads the key from the `x-api-key` header or from `Authorization: Bearer`, looks up its SHA-256 hash in an `api_keys` table, and provides the key's owner to the action. A call without a valid key gets a 401.
+
+You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
+
+## Add the keys table and the middleware
+
+The table stores a hash of each key, never the key itself. A key is 32 random bytes, so a plain SHA-256 hash is enough. A slow password hash such as bcrypt is not needed.
+
+`middleware` declares the check. `resolve` runs once per call, before the action. It returns the caller, or fails with `Unauthorized` to answer 401. `provides` names the service that actions read the caller from.
+
+```ts title="src/app.ts"
+import { createHash } from "node:crypto";
+import {
+  brick,
+  defineDatabase,
+  defineService,
+  middleware,
+  syncSchema,
+  Unauthorized,
+} from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Layer, Schema } from "effect";
+
+const apiKeys = sqliteTable("api_keys", {
+  id: text("id").primaryKey(),
+  owner: text("owner").notNull(),
+  hash: text("hash").notNull().unique(),
+});
+
+const database = defineDatabase({ sqlite: "./app.db", tables: { apiKeys } });
+
+class Actor extends Context.Service<Actor, { keyId: string; owner: string }>()(
+  "app/Actor",
+) {}
+
+const ApiKey = middleware({
+  provides: Actor,
+  resolve: function* ({ request }) {
+    const header = request.headers.get("authorization");
+    const key =
+      request.headers.get("x-api-key") ??
+      (header?.startsWith("Bearer ") ? header.slice(7) : undefined);
+    if (!key) return yield* new Unauthorized({ message: "Missing API key" });
+    const hash = createHash("sha256").update(key).digest("hex");
+    const db = yield* database.Database;
+    const [row] = yield* db
+      .select({ id: apiKeys.id, owner: apiKeys.owner })
+      .from(apiKeys)
+      .where(eq(apiKeys.hash, hash));
+    if (!row) return yield* new Unauthorized({ message: "Invalid API key" });
+    return { keyId: row.id, owner: row.owner };
+  },
+  identity: (actor) => ({ id: actor.keyId, label: actor.owner }),
+});
+
+const reports = defineService("reports", {
+  database,
+  middleware: [ApiKey],
+});
+
+reports.action({
+  name: "whoami",
+  method: "GET",
+  output: Schema.Struct({ owner: Schema.String }),
+  execute: function* () {
+    const actor = yield* Actor;
+    return { owner: actor.owner };
+  },
+});
+
+// Creates the table at startup. Use migrations in production.
+const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({ services: [reports], layer: migrated });
+```
+
+Every action of `reports` runs the middleware, and `yield* Actor` reads the key's owner. An action with `public: true` skips the middleware and cannot read `Actor`.
+
+`identity` gives Brick an ID and a label for the caller. The audit log and `per: "actor"` [rate limits](/docs/rate-limits) use it, so you can limit each key on its own.
+
+### Schema
+
+export const apiKeyFields = [
+  { name: "id", type: "text", description: "Key ID.", isPrimaryKey: true },
+  { name: "owner", type: "text", description: "Who the key belongs to." },
+  {
+    name: "hash",
+    type: "text",
+    description: "SHA-256 hash of the key, in hex.",
+    isUnique: true,
+  },
+];
+
+<DatabaseTable name="api_keys" fields={apiKeyFields} />
+
+## Create a key
+
+Start the app, so that it creates the table. In a second terminal, generate a key, store its hash, and keep the key to give to the client:
+
+```sh
+brick dev src/app.ts
+KEY=$(openssl rand -hex 32)
+HASH=$(printf %s "$KEY" | shasum -a 256 | cut -d' ' -f1)
+sqlite3 app.db "insert into api_keys (id, owner, hash) values ('key_1', 'acme', '$HASH')"
+```
+
+The key is shown only once. If the client loses it, delete the row and create a new key. On PostgreSQL, run the same `insert` with `psql`.
+
+## Call the action
+
+Send the key in either header:
+
+```sh
+curl -s localhost:4000/api/reports/whoami -H "x-api-key: $KEY"
+curl -s localhost:4000/api/reports/whoami -H "Authorization: Bearer $KEY"
+```
+
+Both calls answer `{"owner":"acme"}`. A call without a key, or with a key that is not in the table, answers 401:
+
+```sh
+curl -s localhost:4000/api/reports/whoami -H "x-api-key: wrong"
+```
+
+```json
+{
+  "name": "ActionExecutionError",
+  "code": "UNAUTHORIZED",
+  "message": "Invalid API key",
+  "status": 401,
+  "requestId": "req_8cf6d06f-97bc-4375-9df8-e719a5ba9c7a"
+}
+```
+
+To revoke a key, delete its row. The next call with it answers 401.
+
+## Next
+
+- [Authentication](/docs/authentication) explains middleware and the `Actor` service.
+- [Guards](/docs/guards) refuse a call based on who the caller is.
+- [Add Better Auth](/docs/guides/add-better-auth) signs in users with sessions instead of keys.

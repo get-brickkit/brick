@@ -1,0 +1,136 @@
+---
+title: Add Better Auth
+description: Serve Better Auth's sign-up and sign-in routes from your Brick app, and read the signed-in user in your actions with a middleware.
+snippets: checked
+---
+
+You will add email and password sign-in with [Better Auth](https://better-auth.com). Brick serves Better Auth's routes under `/api/auth`. A Brick middleware reads the session cookie on each call and provides the signed-in user to your actions. A call without a session gets a 401.
+
+You need a Brick app. The [quickstart](/docs/quickstart) sets one up.
+
+## Install Better Auth
+
+```sh
+bun add better-auth
+```
+
+Better Auth needs a secret of at least 32 characters and the URL of your app. Bun reads them from `.env`:
+
+```txt title=".env"
+BETTER_AUTH_SECRET=<output of: openssl rand -base64 32>
+BETTER_AUTH_URL=http://localhost:4000
+```
+
+## Create the auth instance
+
+Better Auth keeps its own tables for users, sessions, and accounts. This example stores them in a SQLite file with the `bun:sqlite` driver. See [Better Auth's database docs](https://better-auth.com/docs/concepts/database) for PostgreSQL and other databases.
+
+```ts nocheck title="src/auth.ts"
+import { Database } from "bun:sqlite";
+import { betterAuth } from "better-auth";
+
+export const auth = betterAuth({
+  database: new Database("./auth.db"),
+  emailAndPassword: { enabled: true },
+});
+```
+
+Create Better Auth's tables with its CLI. It finds `src/auth.ts` on its own.
+
+```sh
+bunx --bun auth@latest migrate --yes
+```
+
+## Mount the routes and add the middleware
+
+`brick({ endpoints })` mounts plain routes beside your actions. Two endpoints pass every `GET` and `POST` request under `/api/auth/` to `auth.handler`, which returns Better Auth's response as it is.
+
+The middleware calls `auth.api.getSession` with the request headers. It returns `null` when the request has no valid session cookie, and the middleware then fails with `Unauthorized`.
+
+```ts nocheck title="src/app.ts"
+import { brick, defineService, middleware, Unauthorized } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+import { auth } from "./auth";
+
+class Actor extends Context.Service<Actor, { id: string; email: string }>()(
+  "app/Actor",
+) {}
+
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: function* ({ request }) {
+    const session = yield* Effect.promise(() =>
+      auth.api.getSession({ headers: request.headers }),
+    );
+    if (!session) return yield* new Unauthorized({ message: "Sign in first" });
+    return { id: session.user.id, email: session.user.email };
+  },
+  identity: (actor) => ({ id: actor.id, label: actor.email }),
+});
+
+const account = defineService("account", { middleware: [Authenticated] });
+
+account.action({
+  name: "me",
+  method: "GET",
+  output: Schema.Struct({ id: Schema.String, email: Schema.String }),
+  execute: function* () {
+    return yield* Actor;
+  },
+});
+
+const authRoute = ({ request }: { request: Request }) =>
+  Effect.promise(() => auth.handler(request));
+
+export default brick({
+  services: [account],
+  endpoints: [
+    { method: "GET", path: "/api/auth/*", handler: authRoute },
+    { method: "POST", path: "/api/auth/*", handler: authRoute },
+  ],
+});
+```
+
+Every action of `account` runs the middleware, and `yield* Actor` reads the user. `Effect.promise` turns a rejected promise from Better Auth into a defect, which answers 500 and is logged. Do not name a Brick service `auth`, because its routes would also start with `/api/auth`.
+
+## Sign up and call the action
+
+Start the app. In a second terminal, sign up and save the session cookie:
+
+```sh
+brick dev src/app.ts
+curl -s localhost:4000/api/auth/sign-up/email \
+	-H 'content-type: application/json' \
+	-c cookies.txt \
+	-d '{"name":"Ada","email":"ada@example.com","password":"correct horse battery"}'
+```
+
+Better Auth answers with the new user and sets the `better-auth.session_token` cookie. Call the action with the cookie:
+
+```sh
+curl -s localhost:4000/api/account/me -b cookies.txt
+```
+
+```json
+{ "id": "pdrXOGJrePYm8TzIBqirTROGOzos7aKZ", "email": "ada@example.com" }
+```
+
+The same call without the cookie answers 401:
+
+```json
+{
+  "name": "ActionExecutionError",
+  "code": "UNAUTHORIZED",
+  "message": "Sign in first",
+  "status": 401,
+  "requestId": "req_809a44b9-d822-4ad5-9316-e511168b3b9e"
+}
+```
+
+In the browser, sign in with Better Auth's client from `better-auth/client`. It sets the same cookie, and calls from the [Brick client](/docs/client) send it when they go to the same origin.
+
+## Next
+
+- [Authentication](/docs/authentication) explains middleware, `Actor`, and system actors.
+- [Guards](/docs/guards) refuse a call based on who the user is.
+- [Protect actions with API keys](/docs/guides/protect-actions-with-api-keys) authenticates scripts and servers instead of users.
