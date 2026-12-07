@@ -1,6 +1,7 @@
 // Compile-time checks for `brick({ actions })` and the typed `runPromise`: `bun run typecheck` fails when one regresses.
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer } from "effect";
+import type { MissingFromLayer } from "../src/app-requirements";
 import {
   brick,
   defineAction,
@@ -8,9 +9,16 @@ import {
   defineService,
   Unauthorized,
   middleware,
+  runInTransaction,
   type AnyAction,
   type AnyService,
 } from "../src";
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+    ? true
+    : false;
+const assert = <_T extends true>() => {};
 
 class Mailer extends Context.Service<
   Mailer,
@@ -90,11 +98,58 @@ brick({
 brick({ services: [orders], layer: MailerLive });
 brick({ services: [orders] });
 brick({ services: [orders], actions: [] as AnyAction[] });
+
+// The check reads each action's own requirements: `services` is not needed to excuse the middleware's Actor.
+brick({ actions: [ship], layer: MailerLive });
 brick({
   services: [orders] as AnyService[],
-  actions: [ship, cancel],
+  actions: [ship],
   layer: MailerLive,
 });
+
+// A service the action's own service has no middleware for is not excused: Actor is missing, not provided.
+const bare = defineService("bare");
+const leak = bare.action({
+  name: "leak",
+  execute: function* () {
+    yield* Actor;
+  },
+});
+// @ts-expect-error nothing provides Actor to `leak`, though `orders`' middleware provides it to its own actions
+brick({ services: [orders, bare], actions: [ship, leak], layer: MailerLive });
+// @ts-expect-error the same without `services`
+brick({ actions: [leak], layer: MailerLive });
+assert<
+  Equal<MissingFromLayer<[typeof ship, typeof leak], typeof MailerLive>, Actor>
+>();
+
+// An action inside `runInTransaction` needs only what its body yields: nothing, not `unknown`.
+const write = orders.action({
+  name: "write",
+  execute: function* ({ ctx }) {
+    yield* runInTransaction(ctx.db, (tx) =>
+      tx.insert(notes).values({ body: "x" }),
+    );
+  },
+});
+brick({ services: [orders], actions: [write, ping] });
+void brick({ services: [orders], actions: [write] }).runPromise(
+  Effect.flatMap(database.Database, (db) =>
+    runInTransaction(db, (tx) => tx.insert(notes).values({ body: "y" })),
+  ),
+);
+
+// One action whose requirements are `any` does not hide the missing services of the others.
+declare const anything: Effect.Effect<void, never, any>;
+const loose = orders.action({ name: "loose", execute: () => anything });
+assert<
+  Equal<
+    MissingFromLayer<[typeof loose, typeof cancel], Layer.Layer<never>>,
+    Billing
+  >
+>();
+// @ts-expect-error Billing is missing, whatever `loose` needs
+brick({ services: [orders], actions: [loose, cancel] });
 
 // `runPromise` and `runFork` take what the layer, the databases and Brick provide.
 const app = brick({ services: [orders], layer: MailerLive });

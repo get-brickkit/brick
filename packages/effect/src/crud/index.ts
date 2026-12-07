@@ -8,7 +8,7 @@ import { inlineAuditOptions, isAuditTable } from "../audit";
 import { claimSegment, copyControls, validatePath } from "../plugin";
 import { getHostHooks } from "../plugin-hooks";
 import { hasSensitive } from "../sensitive";
-import type { AnyMiddleware, Needed, Provided } from "../middleware";
+import type { AnyMiddleware, Needed, Supplied } from "../middleware";
 import type { Service } from "../service";
 import {
   SORTABLE_TYPES,
@@ -124,7 +124,7 @@ export function crud<
   F,
   O,
   IdOf<TId>,
-  TReq | Provided<TMiddleware> | Needed<TMiddleware> | CrudRequirements<F, A, H>
+  TReq | Supplied<TMiddleware> | Needed<TMiddleware> | CrudRequirements<F, A, H>
 > {
   const { name, table, access } = options;
   if (!name || name.includes("/") || name.includes("."))

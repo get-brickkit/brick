@@ -4,11 +4,18 @@ import { TestClock } from "effect/testing";
 import {
   Forbidden,
   background,
+  defineDatabase,
+  defineListener,
+  defineSchedule,
   defineService,
+  emitEvent,
   middleware,
+  outboxTable,
+  scheduleTable,
   Unauthorized,
 } from "../src";
 import { TestApp } from "../src/testing";
+import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { effectTestApp } from "./helpers";
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
@@ -160,4 +167,101 @@ it("drives a background loop with the TestClock", async () => {
   const after = polls;
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(polls).toBe(after);
+});
+
+/** A service over an in-memory database with the schedule and outbox tables, and the layer that creates them. */
+function eventsApp(name: string) {
+  const database = defineDatabase({
+    tables: {
+      schedules: scheduleTable("sqlite"),
+      outbox: outboxTable("sqlite"),
+    },
+    sqlite: ":memory:",
+  });
+  const migrate = Layer.effectDiscard(
+    Effect.flatMap(database.Database, (db) =>
+      Effect.andThen(db.run(SCHEDULES_DDL), db.run(OUTBOX_DDL)),
+    ),
+  ).pipe(Layer.provide(database.layer));
+  return { service: defineService(name, { database }), migrate };
+}
+
+it("drives a schedule with the TestClock", async () => {
+  const { service, migrate } = eventsApp("clock_schedules");
+  let runs = 0;
+  const tick = defineSchedule({
+    name: "tick",
+    every: "1m",
+    run: () => Effect.sync(() => void runs++),
+  });
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const { app } = yield* TestApp;
+      const drain = Effect.promise(() => app.events!.schedules!.drain());
+      yield* drain;
+      expect(runs).toBe(1);
+      // Not due again for a minute, however long the wall clock runs.
+      yield* drain;
+      expect(runs).toBe(1);
+      yield* TestClock.adjust("10 minutes");
+      yield* drain;
+      expect(runs).toBe(2);
+    }).pipe(
+      Effect.provide(
+        TestApp.layer({
+          services: [service],
+          layer: migrate,
+          events: { schedules: [tick], dispatch: { timer: false } },
+        }),
+      ),
+    ),
+  );
+});
+
+it("waits out an outbox retry on the TestClock", async () => {
+  const { service, migrate } = eventsApp("clock_outbox");
+  let attempts = 0;
+  const flaky = defineListener({
+    name: "flaky",
+    on: "mail.*",
+    run: () =>
+      Effect.suspend(() =>
+        ++attempts === 1 ? Effect.fail(new Error("later")) : Effect.void,
+      ),
+  });
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const { app } = yield* TestApp;
+      yield* Effect.promise(() => app.runPromise(emitEvent("mail.queued", {})));
+      const drain = Effect.promise(() => app.events!.drain());
+      yield* drain;
+      expect(attempts).toBe(1);
+      // The retry waits for its backoff, which only the TestClock ends.
+      yield* drain;
+      expect(attempts).toBe(1);
+      yield* TestClock.adjust("1 hour");
+      yield* drain;
+      expect(attempts).toBe(2);
+    }).pipe(
+      Effect.provide(
+        TestApp.layer({
+          services: [service],
+          layer: migrate,
+          events: { listeners: [flaky], dispatch: { timer: false } },
+        }),
+      ),
+    ),
+  );
+});
+
+it("fails with the error of a layer that does not build", async () => {
+  const failing = Layer.effectDiscard(Effect.fail(new Error("db unreachable")));
+  const error = await Effect.runPromise(
+    Effect.flip(
+      Effect.void.pipe(
+        Effect.provide(TestApp.layer({ services: [], layer: failing })),
+      ),
+    ),
+  );
+  expect(String(error)).toContain("db unreachable");
 });

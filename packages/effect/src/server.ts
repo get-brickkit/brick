@@ -128,7 +128,6 @@ import { socketPath } from "./socket";
 export type { RequestLoggingOptions };
 
 export interface BrickOptions<
-  TServices extends readonly AnyService[] = readonly AnyService[],
   TActions extends readonly AnyAction[] = readonly AnyAction[],
   TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
     never,
@@ -137,16 +136,16 @@ export interface BrickOptions<
   >,
 > {
   /** The services to serve. Default: every service `defineService` registered, from the global registry. */
-  services?: TServices;
+  services?: readonly AnyService[];
   /**
    * The actions the app runs, so the compiler checks `layer` against them: a
    * service they need that the layer does not provide is a type error that
    * names it. The databases, `ProcessRole`, `BackgroundScope`, the app's
    * `storage` and `events`, and what a service's middleware provides need no
    * layer. Nothing is checked without `actions`, and nothing changes at run
-   * time: every action of `services` is served either way. Write both lists as
-   * literal arrays (`[ship, cancel]`): a list typed `AnyAction[]` or
-   * `AnyService[]` is not checked.
+   * time: every action of `services` is served either way. Write the list as a
+   * literal array (`[ship, cancel]`): a list typed `AnyAction[]`, or one action
+   * whose requirements are not typed, is not checked.
    */
   actions?: TActions;
   /**
@@ -593,16 +592,14 @@ function cachedJson(
  * export default brick({ services: [pages], layer: Mailer.layer });
  */
 export function brick<
-  TServices extends readonly AnyService[] = readonly AnyService[],
-  TActions extends readonly AnyAction[] = readonly AnyAction[],
+  const TActions extends readonly AnyAction[] = readonly AnyAction[],
   TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
     never,
     any,
     never
   >,
 >(
-  options: BrickOptions<TServices, TActions, TLayer> &
-    LayerCheck<TServices, TActions, TLayer> = {},
+  options: BrickOptions<TActions, TLayer> & LayerCheck<TActions, TLayer> = {},
 ): BrickApp<LayerOut<TLayer>> {
   const {
     prefix = DEFAULT_PREFIX,

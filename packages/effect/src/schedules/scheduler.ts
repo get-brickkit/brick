@@ -18,6 +18,7 @@ import {
   Semaphore,
   type Scope,
 } from "effect";
+import { nowDate } from "../clock";
 import { query } from "../events/query";
 import { pollUnref, unref } from "../events/unref";
 import { nextDue, type Schedule, type ScheduleRun } from "./schedule";
@@ -161,6 +162,7 @@ export function makeScheduler(config: {
   const record = (
     row: ScheduleRow,
     startedAt: Date,
+    finishedAt: Date,
     outcome: ScheduleRunRecord["outcome"],
     error?: string,
   ): ScheduleRunRecord => ({
@@ -168,7 +170,7 @@ export function makeScheduler(config: {
     trigger: row.trigger,
     attempt: row.attempts,
     startedAt: startedAt.toISOString(),
-    finishedAt: new Date().toISOString(),
+    finishedAt: finishedAt.toISOString(),
     outcome,
     ...(error !== undefined ? { error } : {}),
   });
@@ -197,7 +199,7 @@ export function makeScheduler(config: {
             ...(row.runId
               ? {
                   runs: [
-                    record(row, row.startedAt!, "failed", ABANDONED),
+                    record(row, row.startedAt!, now, "failed", ABANDONED),
                     ...row.runs,
                   ].slice(0, KEEP_RUNS),
                 }
@@ -215,7 +217,7 @@ export function makeScheduler(config: {
     Effect.suspend(() => {
       if (synced) return Effect.void;
       return Effect.gen(function* () {
-        const now = new Date();
+        const now = yield* nowDate;
         for (const schedule of byName.values()) {
           const row = fresh(schedule, now);
           if (!row) continue;
@@ -300,10 +302,11 @@ export function makeScheduler(config: {
 
   const renew = (row: ScheduleRow) =>
     Effect.gen(function* () {
+      const now = yield* nowDate;
       const updated = yield* query<unknown[]>(
         db
           .update(table)
-          .set({ leaseUntil: leaseFrom(new Date()) })
+          .set({ leaseUntil: leaseFrom(now) })
           .where(and(eq(table.name, row.name), eq(table.runId, row.runId)))
           .returning({ name: table.name }),
       );
@@ -323,11 +326,13 @@ export function makeScheduler(config: {
       const runs = [...row.runs];
       const startedAt = row.startedAt!;
       const attemptNo = row.attempts;
+      const began = yield* nowDate;
       if (abandonedAt)
         runs.unshift(
           record(
             { ...row, attempts: attemptNo - 1 },
             abandonedAt,
+            began,
             "failed",
             ABANDONED,
           ),
@@ -340,11 +345,11 @@ export function makeScheduler(config: {
         schedule.catchUp === "skip" &&
         startedAt.getTime() - row.nextAt.getTime() > MISSED_AFTER_MS
       ) {
-        runs.unshift(record(row, startedAt, "skipped"));
-        return yield* advance(schedule, row, runs, new Date(), false);
+        runs.unshift(record(row, startedAt, began, "skipped"));
+        return yield* advance(schedule, row, runs, began, false);
       }
       if (attemptNo > schedule.maxAttempts)
-        return yield* advance(schedule, row, runs, new Date(), false);
+        return yield* advance(schedule, row, runs, began, false);
       const slot = row.slot.toISOString();
       const run = Effect.suspend(() =>
         runner(schedule, {
@@ -374,27 +379,31 @@ export function makeScheduler(config: {
             const error = Result.isSuccess(found)
               ? found.success
               : Cause.squash(cause);
-            runs.unshift(
-              record(
-                row,
-                startedAt,
-                "failed",
-                error instanceof Error ? error.message : String(error),
-              ),
-            );
-            return retry(schedule, row, runs, new Date());
+            return Effect.flatMap(nowDate, (now) => {
+              runs.unshift(
+                record(
+                  row,
+                  startedAt,
+                  now,
+                  "failed",
+                  error instanceof Error ? error.message : String(error),
+                ),
+              );
+              return retry(schedule, row, runs, now);
+            });
           },
-          onSuccess: () => {
-            runs.unshift(record(row, startedAt, "succeeded"));
-            return advance(schedule, row, runs, new Date(), true);
-          },
+          onSuccess: () =>
+            Effect.flatMap(nowDate, (now) => {
+              runs.unshift(record(row, startedAt, now, "succeeded"));
+              return advance(schedule, row, runs, now, true);
+            }),
         }),
       );
     });
 
   const claimAndRun = Effect.gen(function* () {
     yield* sync;
-    const now = new Date();
+    const now = yield* nowDate;
     const due = yield* query<
       Pick<ScheduleRow, "name" | "spec" | "trigger" | "runId" | "startedAt">[]
     >(
@@ -497,7 +506,7 @@ export function makeScheduler(config: {
       yield* settled;
     }),
     list: Effect.gen(function* () {
-      const now = new Date();
+      const now = yield* nowDate;
       // A lease is timed by the database's clock on Postgres, so judge it there.
       const rows = yield* query<(ScheduleRow & { live?: boolean })[]>(
         postgres
@@ -535,7 +544,7 @@ export function makeScheduler(config: {
         if (!byName.has(name))
           return yield* Effect.die(new Error(`No schedule named '${name}'`));
         yield* sync;
-        const now = new Date();
+        const now = yield* nowDate;
         const set = yield* reset(name, now, {
           slot: now,
           nextAt: now,

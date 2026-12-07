@@ -103,12 +103,10 @@ describe("app.runPromise and app.runFork", () => {
     const { app, database, heard, emit } = setup();
     const write = (label: string, fail: boolean) =>
       app.runPromise(
-        Effect.flatMap(database.Database, (db: any) =>
+        Effect.flatMap(database.Database, (db) =>
           runInTransaction(db, (tx) =>
             Effect.gen(function* () {
-              yield* tx
-                .insert(items)
-                .values({ label }) as Effect.Effect<unknown>;
+              yield* tx.insert(items).values({ label });
               yield* emit("mail.queued", { label });
               if (fail) return yield* Effect.fail(new Error("boom"));
             }),

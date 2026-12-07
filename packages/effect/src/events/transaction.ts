@@ -20,16 +20,18 @@ class OpenTransaction extends Context.Service<
  * @param db - A drizzle database, such as `ctx.db`.
  * @param fn - Receives the transaction handle to run queries on.
  */
-export const runInTransaction = <A, E, R>(
-  db: any,
-  fn: (tx: any) => Effect.Effect<A, E, R>,
+export const runInTransaction = <TDb, A, E, R>(
+  db: TDb,
+  fn: (tx: TDb) => Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E | InfrastructureError, R> =>
   Effect.gen(function* () {
     const outer = yield* Effect.serviceOption(OpenTransaction);
     if (Option.isSome(outer)) {
       const { commits } = outer.value;
       const queued = commits.length;
-      return yield* (db.transaction(fn) as Effect.Effect<A, E, R>).pipe(
+      return yield* (
+        (db as any).transaction(fn) as Effect.Effect<A, E, R>
+      ).pipe(
         // Work that was rolled back must not run its commit callbacks.
         Effect.tapCause(() =>
           Effect.sync(() => {
@@ -39,9 +41,9 @@ export const runInTransaction = <A, E, R>(
       );
     }
     const open = { commits: [] as Effect.Effect<void, unknown, any>[] };
-    const result = yield* (db.transaction(fn) as Effect.Effect<A, E, R>).pipe(
-      Effect.provideService(OpenTransaction, open),
-    );
+    const result = yield* (
+      (db as any).transaction(fn) as Effect.Effect<A, E, R>
+    ).pipe(Effect.provideService(OpenTransaction, open));
     // Every callback runs, even after one fails: the commit is done either way.
     const failures: Cause.Cause<unknown>[] = [];
     for (const commit of open.commits) {

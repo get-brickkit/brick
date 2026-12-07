@@ -8,7 +8,13 @@ import {
   type AnyAction,
   type AnySchema,
 } from "./action";
-import type { AnyMiddleware, Needed, NoneOf, Provided } from "./middleware";
+import type {
+  AnyMiddleware,
+  Needed,
+  NoneOf,
+  Provided,
+  Supplied,
+} from "./middleware";
 import {
   baseContext,
   provisionCall,
@@ -177,7 +183,7 @@ export interface Service<
     | RG
     | Effect.Services<G | GG>
     | TRequirement
-    | Provided<TMiddleware>
+    | Supplied<TMiddleware>
     | Needed<TMiddleware>
   >;
   /** A public action: it skips the middleware, so its handler and guard cannot need what the middleware provides. */
@@ -326,7 +332,7 @@ export interface Service<
     | RG
     | Effect.Services<G | GG>
     | TRequirement
-    | Provided<TMiddleware>
+    | Supplied<TMiddleware>
     | Needed<TMiddleware>
   >;
   /** A public tool skips the middleware, so it cannot need what the middleware provides. */
@@ -380,7 +386,7 @@ export interface Service<
     TCtx,
     ResourceIdentity<TTable, O>,
     EventRefs<TEvents>,
-    TRequirement | Provided<TMiddleware> | Needed<TMiddleware>
+    TRequirement | Supplied<TMiddleware> | Needed<TMiddleware>
   >;
   getResource(name: string): AnyResource | undefined;
   listResources(): AnyResource[];

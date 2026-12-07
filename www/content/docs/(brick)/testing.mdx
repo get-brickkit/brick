@@ -93,4 +93,4 @@ test("a member ships an order", async () => {
 });
 ```
 
-The layer runs on a `TestClock`, so `TestClock.adjust` moves `background` loops without waiting, and `yield* TestApp` gives `{ app, fetch }` for a request through the wire. [Testing](/docs/migrate-to-effect#testing) in the migration guide has the full example.
+The app and the test run on one `TestClock`, so `TestClock.adjust` moves `background` loops, schedules and every sleep without waiting, and `yield* TestApp` gives `{ app, fetch }` for a request through the wire. [Testing](/docs/migrate-to-effect#testing) in the migration guide has the full example.
