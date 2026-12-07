@@ -31,17 +31,12 @@ The outbox turns two writes into one. The order and the "send this email" row go
 ```sh
 bunx @brickkit/cli new my-app
 cd my-app
+rm -rf src/services/todos drizzle
 ```
 
-```ts title="brick.config.ts"
-import { defineConfig } from "@brickkit/cli/config";
+The last line deletes the template's `todos` service and its migrations, because the orders service below replaces it. The template's `brick.config.ts` turns on the `layout` lint preset, so `brick lint` checks where each file goes.
 
-export default defineConfig({
-  lint: { presets: ["recommended", "layout"] },
-});
-```
-
-The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there:
+The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there, and the file stays as the template wrote it:
 
 ```ts title="src/secrets.ts"
 import { defineSecret } from "@brickkit/core";
@@ -50,11 +45,7 @@ import { defineSecret } from "@brickkit/core";
 export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
 ```
 
-Tests use an in-memory database. Bun loads `.env.test` when it runs tests:
-
-```sh title=".env.test"
-DATABASE_PATH=:memory:
-```
+Tests use an in-memory database: Bun loads `.env.test` when it runs tests, and the template's file sets `DATABASE_PATH=:memory:`.
 
 ## Say who is ordering
 
@@ -541,7 +532,7 @@ The rollback test is the one I care about. It inserts an order, records the even
 Then try it for real:
 
 ```sh
-bunx brick dev
+bun dev
 ```
 
 ```sh

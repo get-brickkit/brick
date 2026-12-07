@@ -24,21 +24,14 @@ What you'll build:
 ```sh
 bunx @brickkit/cli new my-app
 cd my-app
+rm -rf src/services/todos drizzle
 ```
 
-Turn on the layout lint preset:
-
-```ts title="brick.config.ts"
-import { defineConfig } from "@brickkit/cli/config";
-
-export default defineConfig({
-  lint: { presets: ["recommended", "layout"] },
-});
-```
+The last line deletes the template's `todos` service and its migrations, because the links service below replaces it. The template's `brick.config.ts` turns on the `layout` lint preset.
 
 ## Read the environment in one place
 
-The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there:
+The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there, and the file stays as the template wrote it:
 
 ```ts title="src/secrets.ts"
 import { defineSecret } from "@brickkit/core";
@@ -47,11 +40,7 @@ import { defineSecret } from "@brickkit/core";
 export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
 ```
 
-Tests use an in-memory database. Bun loads `.env.test` when it runs tests:
-
-```sh title=".env.test"
-DATABASE_PATH=:memory:
-```
+Tests use an in-memory database: Bun loads `.env.test` when it runs tests, and the template's file sets `DATABASE_PATH=:memory:`.
 
 ## Describe the data once
 
@@ -244,7 +233,7 @@ bunx brick lint
 ## Read the spec
 
 ```sh
-bunx brick dev
+bun dev
 ```
 
 ```sh
@@ -470,7 +459,7 @@ test("a taken slug answers 409 SLUG_TAKEN, and an unsafe URL 400", () =>
 bun test
 ```
 
-The plain client from `@brickkit/core/client` works in Bun too, which makes it a quick end-to-end check. Keep `bunx brick dev` running and add a script:
+The plain client from `@brickkit/core/client` works in Bun too, which makes it a quick end-to-end check. Keep `bun dev` running and add a script:
 
 ```ts title="scripts/try-client.ts"
 import { createBrickClient } from "@brickkit/core/client";

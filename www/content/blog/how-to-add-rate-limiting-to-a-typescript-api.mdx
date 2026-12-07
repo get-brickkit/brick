@@ -27,21 +27,14 @@ Start a new project:
 ```sh
 bunx @brickkit/cli new my-app
 cd my-app
+rm -rf src/services/todos drizzle
 ```
 
-Turn on the layout lint preset, so `brick lint` checks where each file goes:
-
-```ts title="brick.config.ts"
-import { defineConfig } from "@brickkit/cli/config";
-
-export default defineConfig({
-  lint: { presets: ["recommended", "layout"] },
-});
-```
+The last line deletes the template's `todos` service and its migrations, because the bookings service below replaces it. The template's `brick.config.ts` turns on the `layout` lint preset, so `brick lint` checks where each file goes.
 
 ## Read the environment in one place
 
-The app needs two settings from the environment: where Redis is, and which proxies may tell it the client's address. Both are optional. Replace `src/secrets.ts` with them:
+The app needs two settings from the environment: where Redis is, and which proxies may tell it the client's address. Both are optional. This app has no database, so replace the template's `src/secrets.ts` with them:
 
 ```ts title="src/secrets.ts"
 import { defineSecret } from "@brickkit/core";
@@ -247,7 +240,7 @@ bunx brick lint
 Start the dev server:
 
 ```sh
-bunx brick dev
+bun dev
 ```
 
 In a second terminal, book four times as the same user:
@@ -276,7 +269,7 @@ retry-after: 60
 {"name":"ActionExecutionError","code":"RATE_LIMITED","message":"Too many calls to 'book'; retry in 60 s","status":429,"details":{"retryAfterSeconds":60},"requestId":"req_…"}
 ```
 
-Now make up a new user for every call from one address. The per-user limit never trips, and the IP limit refuses the 21st call:
+Now make up a new user for every call from one address. The per-user limit never trips. The IP limit allows 20 calls a minute from your address, and the five calls above already used five of them, so it refuses the 16th call of this loop and every one after it:
 
 ```sh
 for i in $(seq 1 21); do
@@ -284,7 +277,7 @@ for i in $(seq 1 21); do
     -H "authorization: Bearer fake$i" -H 'content-type: application/json' \
     -d '{"slot":"2026-12-09T09:00"}'
 done
-# 200 200 … 200 429
+# 200 (15 times), then 429 (6 times)
 ```
 
 A test should not wait 60 seconds. `TestApp.layer` runs the app on Effect's `TestClock`, and a `memory()` window follows that clock. `TestClock.adjust` moves time forward without waiting. The test passes its own `memory()` storage, so it never touches a Redis that `REDIS_URL` points to:
