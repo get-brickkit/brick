@@ -36,7 +36,7 @@ shop.action({
   },
 });
 
-export default brick({ services: [shop], telemetry: true });`,
+export default brick({ services: [shop] });`,
 };
 
 // The orders table and the service that owns it, hidden where a section is
@@ -338,7 +338,6 @@ export default brick({
   services: [shop],
   layer: Layer.mergeAll(MailerLive, workflowEngine(database)),
   events: { listeners: [sendReceipt, followUp], schedules: [cancelUnpaid] },
-  telemetry: true,
 });`,
 };
 

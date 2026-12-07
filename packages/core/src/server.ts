@@ -86,6 +86,7 @@ import { resolveSecrets, type SecretSource } from "./secrets";
 import {
   instrumentFetch,
   recordResponse,
+  cliListeners,
   telemetryLayerOf,
   type TelemetryOptions,
   traceparentOf,
@@ -266,8 +267,8 @@ export interface BrickOptions<
   plugins?: readonly PluginInstance<any, any>[];
   /**
    * Record a span for each request, action, outbound `fetch` and SQL
-   * statement (default false). `brick dev` and the dashboard read them from
-   * `spanStore`.
+   * statement. Default: on under `brick dev` and the Vite plugin, whose
+   * dashboard reads them, off otherwise. `false` turns it off there too.
    */
   telemetry?: boolean | TelemetryOptions;
   /**
@@ -618,8 +619,10 @@ export function brick<
     resolveSecrets({ source: options.secrets?.source });
   const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
-  // The dashboard shows what is traced, so having one means tracing.
-  const telemetry = Boolean(options.telemetry) || dashboard !== undefined;
+  // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
+  const telemetry =
+    Boolean(options.telemetry ?? cliListeners()?.size) ||
+    dashboard !== undefined;
   if (telemetry) instrumentFetch();
   const cors = options.cors ? corsHook(options.cors) : undefined;
   const documentation = normalizeDocumentation(options.documentation);

@@ -43,7 +43,7 @@ Add `/// <reference types="@brickkit/cli/vite/client" />` to your Vite type decl
 
 ## The dashboard runs in the Vite process
 
-While `vite dev` runs, the plugin serves the local dashboard at `http://127.0.0.1:9400`, as `brick dev` does. The app must pass `telemetry: true` to `brick()` to record requests. When your framework runs the app in a worker, as TanStack Start with Nitro does, the plugin adds a reporter that sends the worker's spans to the dashboard over loopback HTTP. The request history stays in the Vite process, so it survives worker restarts.
+While `vite dev` runs, the plugin serves the local dashboard at `http://127.0.0.1:9400`, as `brick dev` does. The app records requests with no option: `telemetry` is on by default while the dashboard runs, unless the app sets `telemetry: false`. When your framework runs the app in a worker, as TanStack Start with Nitro does, the plugin adds a reporter that sends the worker's spans to the dashboard over loopback HTTP. The request history stays in the Vite process, so it survives worker restarts.
 
 Two things differ from `brick dev`. If the dashboard port is taken, Vite starts without the dashboard and logs a warning. The dashboard cannot restart the app, so it hides its **Restart** button.
 

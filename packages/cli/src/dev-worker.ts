@@ -117,7 +117,7 @@ const reportStarted = (app: BrickApp) =>
     );
     if (!app.definition.telemetry)
       console.warn(
-        "[Brick-TS] The dashboard shows no requests: pass { telemetry: true } to brick() in your app entry.",
+        "[Brick-TS] The dashboard shows no requests: the app sets { telemetry: false } in brick().",
       );
   });
 

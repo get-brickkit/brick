@@ -52,7 +52,7 @@ If your frontend runs inside Vite, use the [`brickClient` Vite plugin](/docs/cli
 
 ## The dashboard runs on its own port
 
-`brick dev` serves the [dashboard](/docs/dashboard) on `127.0.0.1:9400` and an MCP endpoint at `/mcp`. The app records requests only when it passes `telemetry: true` to `brick()`, and `brick dev` prints a reminder when it does not.
+`brick dev` serves the [dashboard](/docs/dashboard) on `127.0.0.1:9400` and an MCP endpoint at `/mcp`. Under `brick dev`, `telemetry` is on by default, so the app records requests with no option. An app that sets `telemetry: false` records none, and `brick dev` prints a reminder.
 
 The dashboard port must differ from the API port. If the port is taken, `brick dev` stops with `Brick: dashboard port 9400 is unavailable. Use --dashboard-port <number> or --no-dashboard.` To serve a dashboard from `brick start`, read [Production dashboard](/docs/dashboard/production-dashboard).
 
