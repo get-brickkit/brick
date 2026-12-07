@@ -4,8 +4,9 @@ name: CI
 
 on:
   pull_request:
+  # Pushes to the branches PRs target also save the caches those PRs restore.
   push:
-    branches: [main]
+    branches: [main, beta]
   workflow_dispatch:
 
 permissions:
@@ -23,10 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - run: bun run lint
       - if: ${{ !cancelled() }}
         run: bun run format:check
@@ -37,10 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       # The packages typecheck against each other's built declarations.
       - run: bun run build
       - run: bun run typecheck
@@ -60,13 +55,13 @@ jobs:
           POSTGRES_DB: brick_test
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U brick" --health-interval 5s
+          --health-cmd "pg_isready -U brick" --health-interval 1s
           --health-timeout 5s --health-retries 10
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
         options: >-
-          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-cmd "redis-cli ping" --health-interval 1s
           --health-timeout 5s --health-retries 10
     env:
       # Without it every *.postgres.test.ts suite of core, crud and effect (and
@@ -79,10 +74,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - run: bun run build
       # Runs this shard's share of `bun run test`, and fails unless it ran
       # exactly those files. The shards together hold every file.
@@ -106,7 +98,7 @@ jobs:
         image: redis:7-alpine
         ports: ["6379:6379"]
         options: >-
-          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-cmd "redis-cli ping" --health-interval 1s
           --health-timeout 5s --health-retries 10
     env:
       REDIS_TEST_URL: redis://localhost:6379
@@ -114,10 +106,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       # bullmq-world imports redis-world's build.
       - run: bun run build:worlds
       - run: bun run --cwd packages/${{ matrix.world }} test
@@ -128,10 +117,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       # Builds the packages first: the docs generate example architecture from
       # the built @brickkit/core.
       - run: bun run check:www
@@ -144,9 +130,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
       - run: sudo apt-get update && sudo apt-get install -y redis-server
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - run: bun run build:worlds && bun run test:e2e
