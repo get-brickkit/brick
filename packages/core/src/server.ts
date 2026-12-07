@@ -86,6 +86,7 @@ import { resolveSecrets, type SecretSource } from "./secrets";
 import {
   instrumentFetch,
   recordResponse,
+  cliListeners,
   telemetryLayerOf,
   type TelemetryOptions,
   traceparentOf,
@@ -266,8 +267,8 @@ export interface BrickOptions<
   plugins?: readonly PluginInstance<any, any>[];
   /**
    * Record a span for each request, action, outbound `fetch` and SQL
-   * statement (default false). `brick dev` and the dashboard read them from
-   * `spanStore`.
+   * statement. Default: on under `brick dev` and the Vite plugin, whose
+   * dashboard reads them, off otherwise. `false` turns it off there too.
    */
   telemetry?: boolean | TelemetryOptions;
   /**
@@ -616,8 +617,10 @@ export function brick<
   const services = options.services ?? getGlobalRegistry().list();
   const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
-  // The dashboard shows what is traced, so having one means tracing.
-  const telemetry = Boolean(options.telemetry) || dashboard !== undefined;
+  // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
+  const telemetry =
+    Boolean(options.telemetry ?? cliListeners()?.size) ||
+    dashboard !== undefined;
   if (telemetry) instrumentFetch();
   const cors = options.cors ? corsHook(options.cors) : undefined;
   const documentation = normalizeDocumentation(options.documentation);
@@ -1350,9 +1353,25 @@ export function brick<
       starting = undefined;
       throw error;
     }));
+  // Mounted through `app.fetch` alone, nothing starts what runs beside requests: say so once.
+  const delivers = appEvents?.describe().dispatch === true;
+  const unstarted = [
+    ...(delivers ? ["event delivery and schedules"] : []),
+    ...(plugins.lifecycles.length ? ["plugin start hooks"] : []),
+  ];
+  let warned = !unstarted.length;
+  const mounted: BrickApp["fetch"] = (input, init) => {
+    if (!warned && !starting) {
+      warned = true;
+      console.warn(
+        `[Brick] app.fetch serves requests, but nothing started the app, so ${unstarted.join(" and ")} do not run. Call \`await app.start()\`${delivers ? " and `await app.events.start()`" : ""} before serving.`,
+      );
+    }
+    return fetch(input, init);
+  };
   const app: BrickApp = {
-    fetch,
-    handle: fetch,
+    fetch: mounted,
+    handle: mounted,
     role,
     start,
     listen(port) {

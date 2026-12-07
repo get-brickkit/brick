@@ -1,5 +1,5 @@
 import { describe, it, expect, spyOn } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { brick, defineService } from "@brickkit/core";
 import { startDevServer } from "../src/runner";
 import { printBanner } from "../src/serve";
@@ -85,4 +85,27 @@ it("the banner lists the routes the server mounts, not shadowed ones", async () 
   expect(lines.filter((line) => line.includes("/same"))).toEqual([
     "     -> GET    /api/banner/same",
   ]);
+});
+
+it("the banner lists each socket under its service", async () => {
+  const service = defineService("chat");
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { said: Schema.String },
+    handlers: { say: ({ input, socket }) => socket.send("said", input) },
+  });
+  const app = brick({ services: [service], requestLogging: false });
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((line) => {
+    lines.push(String(line));
+  });
+  try {
+    printBanner(app, { label: "Test", port: 4000 });
+  } finally {
+    log.mockRestore();
+    await app.stop();
+  }
+  const at = lines.indexOf("   • chat (0 actions)");
+  expect(lines[at + 1]).toBe("     -> WS     /api/chat/live");
 });

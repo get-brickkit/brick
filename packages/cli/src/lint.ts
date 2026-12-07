@@ -58,6 +58,10 @@ export async function runLint(options: {
     );
   } else if (options.entry || project.file)
     throw new Error(`Brick: entry not found: ${entry}`);
+  else
+    console.warn(
+      `Brick: ${posix(relative(root, entry))} not found, so the app rules were skipped; pass the entry: brick lint <entry>.`,
+    );
   return report(messages);
 }
 

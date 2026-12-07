@@ -48,7 +48,7 @@ Create `src/app.ts`, which serves it:
 import { brick } from "@brickkit/core";
 import { notesService } from "./notes";
 
-export default brick({ services: [notesService], telemetry: true });
+export default brick({ services: [notesService] });
 ```
 
 Start the dev server:
@@ -136,7 +136,6 @@ import { Migrated, notesService } from "./notes";
 export default brick({
   services: [notesService],
   layer: Migrated,
-  telemetry: true,
 });
 ```
 
@@ -472,7 +471,6 @@ import { Migrated, notesService } from "./notes";
 export default brick({
   services: [notesService],
   layer: Migrated,
-  telemetry: true,
   events: { listeners: [logCreated] },
 });
 ```
@@ -560,7 +558,6 @@ import { Migrated, notesService } from "./notes";
 export default brick({
   services: [notesService],
   layer: Migrated,
-  telemetry: true,
   events: { listeners: [logCreated], schedules: [purgeOldNotes] },
 });
 ```

@@ -25,7 +25,7 @@ The rules come in two kinds:
 - **File rules** read one file at a time. `brick lint` runs them through oxlint, and your editor runs them through the ESLint or oxlint plugin.
 - **App rules** need the loaded app: which service owns which table, which events a service declares, whether a test exists. Only `brick lint` runs them. It imports the entry the way `brick gen client` does and checks the real services, instead of guessing from imports.
 
-`brick lint` runs the file rules first, then loads the entry and runs the app rules. Without a config file and without an entry argument, it uses `src/app.ts` when that file exists and skips the app rules otherwise. It prints one line per problem, as `file:line:column  severity  message  rule`.
+`brick lint` runs the file rules first, then loads the entry and runs the app rules. Without a config file and without an entry argument, it uses `src/app.ts` when that file exists. Otherwise it skips the app rules and prints a line that says so. It prints one line per problem, as `file:line:column  severity  message  rule`.
 
 `brick lint` needs `oxlint` installed in the project. oxlint runs the rules in Node.js, so Node.js 22.18 or later must be on the `PATH`.
 

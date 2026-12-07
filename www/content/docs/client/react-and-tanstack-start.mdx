@@ -103,6 +103,8 @@ During `vite dev`, an edit to any file that the entry imports reloads the app an
 - Event delivery and schedules do not start. Run a worker with `brick worker`, or call `app.start()` and `app.events?.start()` yourself.
 - Plugin start handlers run only when something calls `app.start()`.
 
+When `app.fetch` serves the first request of an app that has events or plugin start hooks and nothing called `app.start()`, Brick prints one warning that names what does not run.
+
 One process and one origin make deploys and cookies plain. The price is the list above, and the API restarts whenever the frontend server does.
 
 ## Next

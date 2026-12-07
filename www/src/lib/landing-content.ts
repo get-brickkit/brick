@@ -224,7 +224,7 @@ ord_1 shipped`,
     id: "dashboard",
     label: "Dashboard",
     title: "See every request while you build.",
-    text: "brick dev starts a dashboard beside your app. Each request is there with its SQL statements, its log lines and its failures, and so are schedules and workflow runs. The same data is served over MCP, so your agent reads what you see. Set telemetry: true in brick() to record it.",
+    text: "brick dev starts a dashboard beside your app. Each request is there with its SQL statements, its log lines and its failures, and so are schedules and workflow runs. The same data is served over MCP, so your agent reads what you see.",
     docs: { label: "Dashboard", slug: "dashboard" },
     panes: [
       {

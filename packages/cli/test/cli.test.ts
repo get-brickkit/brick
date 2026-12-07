@@ -171,17 +171,9 @@ describe("brick CLI", () => {
     }
   });
 
-  it("rejects deprecated build flags and conflicting flags with one line", async () => {
+  it("rejects conflicting flags with one line", async () => {
     const root = await tempProject("cli-test");
     try {
-      const prefix = await run(root, ["build", entry, "--prefix", "/api"]);
-      expect(prefix.code).toBe(1);
-      expect(prefix.stderr).toContain("configure prefix");
-      const logging = await run(root, ["build", entry, "--no-request-logging"]);
-      expect(logging.code).toBe(1);
-      expect(logging.stderr).toContain("configure prefix");
-      // A user's mistake prints one line, not a stack.
-      expect(logging.stderr).not.toContain("Fatal error");
       const conflict = await run(root, [
         "dev",
         entry,

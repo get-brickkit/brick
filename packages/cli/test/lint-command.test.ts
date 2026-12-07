@@ -288,3 +288,12 @@ it("test-colocated accepts any test file name beside the action", async () => {
   expect(result.stdout).toContain("✔ No lint problems");
   expect(result.code).toBe(0);
 });
+
+it("says it skipped the app rules when there is no config and no src/app.ts", async () => {
+  const { "src/app.ts": _, ...withoutEntry } = BASE;
+  const result = await lint(await project(withoutEntry));
+  expect(result.stderr.trim()).toBe(
+    "Brick: src/app.ts not found, so the app rules were skipped; pass the entry: brick lint <entry>.",
+  );
+  expect(result.code).toBe(0);
+});
