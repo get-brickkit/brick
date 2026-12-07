@@ -1,10 +1,12 @@
 import { afterAll, describe, expect, it, spyOn } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import * as fsPromises from "node:fs/promises";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -162,8 +164,7 @@ describe("file storage", () => {
     const link = (
       (await (await json(app, "/api/crm/link", { id })).json()) as any
     ).url as string;
-    // Absolute, on the origin the request came to, so a frontend on another origin can use it.
-    expect(link).toStartWith(`http://localhost${LOCAL_FILES_ROUTE}?token=`);
+    expect(link).toStartWith(`${LOCAL_FILES_ROUTE}?token=`);
     const served = await open(app, link);
     expect(served.status).toBe(200);
     expect(await served.text()).toBe("hello");
@@ -308,6 +309,50 @@ describe("file storage", () => {
     expect(((await response.json()) as any).code).toBe("NOT_FOUND");
   });
 
+  it("makes a local link absolute only on publicUrl, never on the request's Host or X-Forwarded-*", async () => {
+    const linkFor = async (
+      files: FileStorage,
+      url: string,
+      headers: Record<string, string> = {},
+    ) => {
+      const { id } = await run(files.in("acme").put(new Blob(["x"])));
+      const response = await serve(files).handle(
+        new Request(url, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...headers },
+          body: JSON.stringify({ id }),
+        }),
+      );
+      return ((await response.json()) as any).url as string;
+    };
+    const path = `${LOCAL_FILES_ROUTE}?token=`;
+    expect(
+      await linkFor(localFiles(), "http://evil.test/api/crm/link"),
+    ).toStartWith(path);
+    expect(
+      await linkFor(localFiles(), "http://localhost/api/crm/link", {
+        "x-forwarded-host": "evil.test",
+        "x-forwarded-proto": "javascript",
+      }),
+    ).toStartWith(path);
+    const configured = defineStorage({
+      driver: s3({
+        prefix: "files/",
+        local: join(root, `store-${++dirs}`),
+        publicUrl: "https://files.example.com/ignored/path",
+      }),
+    });
+    expect(
+      await linkFor(configured, "http://evil.test/api/crm/link", {
+        "x-forwarded-host": "evil.test",
+      }),
+    ).toStartWith(`https://files.example.com${path}`);
+    for (const publicUrl of ["javascript:alert(1)", "files.example.com", ""])
+      expect(() => s3({ local: root, publicUrl })).toThrow(
+        "publicUrl must be an http or https URL",
+      );
+  });
+
   it("keeps local links working after a restart", async () => {
     const dir = join(root, `store-${++dirs}`);
     const script = `
@@ -428,6 +473,77 @@ describe("the local files route", () => {
     expect(
       (await route(await signFileLink(join(root, "other-dir"), claims))).status,
     ).toBe(403);
+  });
+
+  it("refuses a .brick-link-key that is not 32 bytes, so no one signs with an empty key", async () => {
+    const { files, dir, app: served } = app();
+    const acme = files.in("acme");
+    const { id } = await run(
+      acme.put(new Blob(["<script></script>"]), { contentType: "text/html" }),
+    );
+    const keyFile = join(dir, ".brick-link-key");
+    writeFileSync(keyFile, "");
+    expect(await failure(acme.url(id))).toContain(keyFile);
+    const payload = Buffer.from(
+      JSON.stringify({
+        dirDigest: digest(dir),
+        key: `files/${digest("acme")}/${id}`,
+        expiresAt: Date.now() + 60_000,
+        disposition: "inline",
+      }),
+    ).toString("base64url");
+    const forged = createHmac("sha256", Buffer.alloc(0))
+      .update(payload)
+      .digest("base64url");
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await open(
+        served,
+        `${LOCAL_FILES_ROUTE}?token=${payload}.${forged}`,
+      );
+      expect(response.status).toBe(500);
+    } finally {
+      log.mockRestore();
+    }
+    expect(readFileSync(keyFile).length).toBe(0);
+  });
+
+  it("makes its key on a filesystem without hard links, and leaves no draft behind", async () => {
+    const noLinks = spyOn(fsPromises, "link").mockRejectedValue(
+      Object.assign(new Error("operation not supported"), { code: "ENOTSUP" }),
+    );
+    try {
+      const { files, dir, app: served } = app();
+      const acme = files.in("acme");
+      const { id } = await run(acme.put(new Blob(["x"])));
+      const link = await run(acme.url(id));
+      expect((await open(served, link)).status).toBe(200);
+      expect(
+        readdirSync(dir).filter((name) => name.startsWith(".brick-link-key")),
+      ).toEqual([".brick-link-key"]);
+      expect(readFileSync(join(dir, ".brick-link-key")).length).toBe(32);
+    } finally {
+      noLinks.mockRestore();
+    }
+  });
+
+  it("writes no key when it checks a link before any link was made", async () => {
+    const { dir, app: served } = app();
+    mkdirSync(dir, { recursive: true });
+    const payload = Buffer.from(
+      JSON.stringify({
+        dirDigest: digest(dir),
+        key: "files/x",
+        expiresAt: Date.now() + 60_000,
+        disposition: "attachment",
+      }),
+    ).toString("base64url");
+    const response = await open(
+      served,
+      `${LOCAL_FILES_ROUTE}?token=${payload}.AAAA`,
+    );
+    expect(response.status).toBe(403);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it("refuses a tampered MAC even when the real one already ends in the tamper's characters", async () => {

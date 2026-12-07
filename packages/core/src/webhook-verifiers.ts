@@ -93,6 +93,15 @@ function keyOf(secret: string): Buffer {
   return key;
 }
 
+/** NaN or Infinity would turn the timestamp check off, and with it replay protection. */
+function toleranceOf(toleranceMs = 5 * 60_000): number {
+  if (!Number.isFinite(toleranceMs) || toleranceMs <= 0)
+    throw new Error(
+      `toleranceMs must be a finite number above 0, got ${toleranceMs}`,
+    );
+  return toleranceMs;
+}
+
 export interface StandardWebhooksOptions {
   /** The `whsec_…` secret; a list accepts any of them, to rotate. */
   secret: WebhookSecret;
@@ -113,7 +122,7 @@ export interface StandardWebhooksOptions {
 export function standardWebhooks(
   options: StandardWebhooksOptions,
 ): WebhookVerifier {
-  const toleranceMs = options.toleranceMs ?? 5 * 60_000;
+  const toleranceMs = toleranceOf(options.toleranceMs);
   const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
     Effect.sync(() => {
       if (!hasBody(method)) return false;
@@ -168,7 +177,7 @@ export interface StripeSignatureOptions {
 export function stripeSignature(
   options: StripeSignatureOptions,
 ): WebhookVerifier {
-  const toleranceMs = options.toleranceMs ?? 5 * 60_000;
+  const toleranceMs = toleranceOf(options.toleranceMs);
   const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
     Effect.sync(() => {
       if (!hasBody(method)) return false;

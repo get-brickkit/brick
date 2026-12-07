@@ -81,7 +81,7 @@ The service's middleware runs when the client asks to upgrade, and again before 
 
 `public: true` skips the middleware. The socket then opens with no actor, and its `guard` decides who may connect.
 
-By default, Brick accepts a browser's upgrade only from the request's own origin. List other browser origins in `allowedOrigins`. A client that sends no `Origin` header, such as a Bun or Node script, is accepted: a browser always sends one, so the request cannot come from another site's page. Set `allowMissingOrigin: false` to refuse such clients.
+By default, Brick accepts a browser's upgrade only from the request's own origin. List other browser origins in `allowedOrigins`. A client that sends no `Origin` header, such as a Bun or Node script, is accepted: a browser always sends one, so the request cannot come from another site's page. A client that is not a browser and holds a user's cookie is accepted as that user, as it would be by an action. If the socket authenticates by cookie and only browsers should connect, set `allowMissingOrigin: false` to refuse such clients.
 
 ## Rooms decide who receives an emit
 

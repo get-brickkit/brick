@@ -8,15 +8,14 @@ import {
   link,
   lstat,
   mkdir,
+  open,
   readFile,
   realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { Effect, Option } from "effect";
-import { HttpServerRequest } from "effect/http";
-import { publicOrigin } from "./cors";
+import { Effect } from "effect";
 import { NotFound } from "./errors";
 import { SecretRef } from "./secrets";
 import { StorageError } from "./storage-errors";
@@ -89,6 +88,11 @@ export interface S3StorageOptions {
   prefix?: string;
   /** A directory: store files there instead of S3, for local development and tests. */
   local?: string;
+  /**
+   * In local mode, the app's public origin, such as `"https://api.example.com"`:
+   * links are absolute on it. Only its origin is used. Left out, a link is a path.
+   */
+  publicUrl?: string;
   accessKeyId?: Setting;
   secretAccessKey?: Setting;
   sessionToken?: Setting;
@@ -173,22 +177,14 @@ function scoped(driver: FileDriver, tenant: string): ScopedFiles {
     url: (
       id: string,
       options: { expiresInMs?: number; download?: string } = {},
-    ) =>
-      Effect.gen(function* () {
-        const key = keyOf(id);
-        if (!key)
-          return yield* new NotFound({
-            message: `${JSON.stringify(id)} is not a file id`,
-          });
-        const link = yield* sign(key, options);
-        // A local link is a path: during a request, make it absolute on the origin the caller used.
-        const source = Option.getOrUndefined(
-          yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest),
-        )?.source;
-        return link.startsWith("/") && source instanceof Request
-          ? publicOrigin(source) + link
-          : link;
-      }),
+    ) => {
+      const key = keyOf(id);
+      return key
+        ? sign(key, options)
+        : Effect.fail(
+            new NotFound({ message: `${JSON.stringify(id)} is not a file id` }),
+          );
+    },
     get: (id: string) =>
       attempt(async () => {
         const key = keyOf(id);
@@ -252,7 +248,7 @@ export function localFileDirs(storages: readonly FileStorage[]): Set<string> {
  * built-in client. Nothing connects or reads credentials until the first call.
  * With `local`, files are written under that directory instead.
  *
- * @param options - `bucket`, `prefix`, `local`, and the credentials and
+ * @param options - `bucket`, `prefix`, `local`, `publicUrl`, and the credentials and
  * `endpoint` Bun's client takes, each a string or a `SecretRef`; left out,
  * Bun's `S3_*` and `AWS_*` environment variables apply.
  */
@@ -266,7 +262,11 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
       `s3(): prefix must not start with "/" or hold "." or ".." segments, got ${JSON.stringify(prefix)}`,
     );
   if (options.local !== undefined)
-    return localDriver(resolve(options.local), prefix);
+    return localDriver(
+      resolve(options.local),
+      prefix,
+      options.publicUrl === undefined ? "" : originOf(options.publicUrl),
+    );
   let client: Bun.S3Client | undefined;
   // Read here, not at import; passed to the client, which reads the environment only at process start.
   const bucket = () =>
@@ -369,32 +369,78 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
   };
 }
 
+function originOf(publicUrl: string): string {
+  const url = URL.parse(publicUrl);
+  if (url?.protocol !== "http:" && url?.protocol !== "https:")
+    throw new Error(
+      `s3(): publicUrl must be an http or https URL, got ${JSON.stringify(publicUrl)}`,
+    );
+  return url.origin;
+}
+
+const LINK_KEY_FILE = ".brick-link-key";
+const LINK_KEY_BYTES = 32;
+
+/** The key in `path`, or `undefined` when there is none. Refuses any other length: an empty key would let anyone sign. */
+async function readLinkKey(path: string): Promise<Buffer | undefined> {
+  const key = await readFile(path).catch((error) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (key && key.length !== LINK_KEY_BYTES)
+    throw new Error(
+      `File storage: ${path} holds ${key.length} bytes, not ${LINK_KEY_BYTES}. Restore it from a backup, or delete it to make a new key; links made with the old one then stop working.`,
+    );
+  return key;
+}
+
+async function makeLinkKey(path: string): Promise<Buffer> {
+  // Written whole and synced, then linked into place: a second process reads the first one's key, never half of it.
+  const draft = `${path}.${randomBytes(8).toString("hex")}`;
+  const key = randomBytes(LINK_KEY_BYTES);
+  try {
+    const handle = await open(draft, "wx", 0o600);
+    try {
+      await handle.writeFile(key);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await link(draft, path).catch(async (error) => {
+      if (error.code === "EEXIST") return;
+      // No hard links (FAT): create it in place; the first writer wins.
+      await writeFile(path, key, { flag: "wx", mode: 0o600 }).catch((error) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+    });
+  } finally {
+    await rm(draft, { force: true });
+  }
+  const winner = await readLinkKey(path);
+  if (!winner)
+    throw new Error(
+      `File storage: ${path} was removed while it was being made`,
+    );
+  return winner;
+}
+
 const linkKeys = new Map<string, Promise<Buffer>>();
 /** The key that signs a directory's links. Kept in the directory, so links outlive a restart; who reads it can read the files already. */
 function linkKey(dir: string): Promise<Buffer> {
   let key = linkKeys.get(dir);
   if (!key) {
-    const path = join(dir, ".brick-link-key");
+    const path = join(dir, LINK_KEY_FILE);
     key = (async () => {
       await mkdir(dir, { recursive: true });
-      // Written whole, then linked into place: a second process reads the first one's key, never half of it.
-      const draft = `${path}.${randomBytes(8).toString("hex")}`;
-      await writeFile(draft, randomBytes(32), { mode: 0o600 });
-      await link(draft, path).catch((error) => {
-        if (error.code !== "EEXIST") throw error;
-      });
-      await rm(draft, { force: true });
-      return readFile(path);
+      return (await readLinkKey(path)) ?? (await makeLinkKey(path));
     })();
     linkKeys.set(dir, key);
     key.catch(() => linkKeys.delete(dir));
   }
   return key;
 }
-const mac = async (dir: string, payload: string) =>
-  createHmac("sha256", await linkKey(dir))
-    .update(payload)
-    .digest();
+const mac = (key: Buffer, payload: string) =>
+  createHmac("sha256", key).update(payload).digest();
 
 interface LinkClaims {
   dirDigest: string;
@@ -409,7 +455,7 @@ export async function signFileLink(
   claims: LinkClaims,
 ): Promise<string> {
   const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
-  return `${payload}.${(await mac(dir, payload)).toString("base64url")}`;
+  return `${payload}.${mac(await linkKey(dir), payload).toString("base64url")}`;
 }
 
 async function verifyFileLink(
@@ -431,8 +477,12 @@ async function verifyFileLink(
       ? byDigest.get(claims.dirDigest)
       : undefined;
   if (!dir) return undefined;
+  // Never makes the key: without one, no link is valid, and a GET writes nothing.
+  const key =
+    (await linkKeys.get(dir)) ?? (await readLinkKey(join(dir, LINK_KEY_FILE)));
+  if (!key) return undefined;
   const given = Buffer.from(token.slice(dot + 1), "base64url");
-  const expected = await mac(dir, payload);
+  const expected = mac(key, payload);
   if (given.length !== expected.length || !timingSafeEqual(given, expected))
     return undefined;
   return typeof claims.expiresAt === "number" && claims.expiresAt > Date.now()
@@ -481,7 +531,7 @@ const outsideDir = () =>
     "File storage: the file's folder is not inside the local directory; refusing to follow a symlink",
   );
 
-function localDriver(dir: string, prefix: string): FileDriver {
+function localDriver(dir: string, prefix: string, origin: string): FileDriver {
   return {
     kind: "file",
     prefix,
@@ -501,7 +551,7 @@ function localDriver(dir: string, prefix: string): FileDriver {
       await rm(`${path}.type`, { force: true });
     },
     sign: async (key, expiresInMs, contentDisposition) =>
-      `${LOCAL_FILES_ROUTE}?token=${await signFileLink(dir, { dirDigest: sha256(dir), key, expiresAt: Date.now() + expiresInMs, disposition: contentDisposition })}`,
+      `${origin}${LOCAL_FILES_ROUTE}?token=${await signFileLink(dir, { dirDigest: sha256(dir), key, expiresAt: Date.now() + expiresInMs, disposition: contentDisposition })}`,
   };
 }
 

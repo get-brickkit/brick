@@ -415,6 +415,13 @@ describe("stripeSignature", () => {
     setSystemTime(new Date((T + 301) * 1000));
     expect((await deliver(wide.app, header)).status).toBe(200);
   });
+
+  it("refuses a toleranceMs that would turn the timestamp check off", () => {
+    for (const toleranceMs of [NaN, Infinity, 0, -1])
+      expect(() => stripeSignature({ secret: "whsec_x", toleranceMs })).toThrow(
+        "toleranceMs must be a finite number above 0",
+      );
+  });
 });
 
 describe("standardWebhooks", () => {
@@ -509,6 +516,13 @@ describe("standardWebhooks", () => {
     const wide = payments({ toleranceMs: 600_000 });
     setSystemTime(new Date((Number(TIMESTAMP) + 301) * 1000));
     expect((await deliver(wide.app)).status).toBe(200);
+  });
+
+  it("refuses a toleranceMs that would turn the timestamp check off", () => {
+    for (const toleranceMs of [NaN, Infinity, 0, -1])
+      expect(() =>
+        standardWebhooks({ secret: DOCS_SECRET, toleranceMs }),
+      ).toThrow("toleranceMs must be a finite number above 0");
   });
 
   it("refuses a secret that is no key", async () => {

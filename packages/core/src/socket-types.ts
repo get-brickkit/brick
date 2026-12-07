@@ -63,6 +63,11 @@ export interface SocketConfig<
   readonly output: O;
   /** Defaults to the upgrade request's origin. */
   readonly allowedOrigins?: readonly string[];
+  /**
+   * Accept an upgrade without an `Origin` header (default `true`). Browsers always send one, so such a
+   * client is not a cross-site page, but a non-browser client holding a user's cookie is accepted as that
+   * user. Set `false` when the socket authenticates by cookie and only browsers should connect.
+   */
   readonly allowMissingOrigin?: boolean;
   /** Skips the service's middleware: the socket opens with no actor, and its `guard` decides who may join. */
   readonly public?: boolean;
