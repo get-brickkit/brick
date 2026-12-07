@@ -286,6 +286,16 @@ function parameterRows(parameters: Parameter[], links: Links): string[][] {
   ]);
 }
 
+/** A table whose last column, the description, is dropped when every row leaves it empty. */
+function withoutEmptyLast(headers: string[], rows: string[][]): string {
+  return rows.some((row) => row.at(-1))
+    ? table(headers, rows)
+    : table(
+        headers.slice(0, -1),
+        rows.map((row) => row.slice(0, -1)),
+      );
+}
+
 function memberRows(members: Member[], links: Links): string[][] {
   return members.map((member) => {
     const name = [
@@ -338,7 +348,7 @@ function renderSymbol(
     out.push(
       "**Parameters**",
       "",
-      table(
+      withoutEmptyLast(
         ["Name", "Type", "Description"],
         parameterRows(widest.parameters, links),
       ),
@@ -350,7 +360,7 @@ function renderSymbol(
       : "";
     if (widest.returnType && widest.returnType !== "void")
       out.push(
-        `**Returns** ${linkTypes(widest.returnType, links)}${returns ? ` —${returns}` : ""}`,
+        `**Returns** ${linkTypes(widest.returnType, links)}${returns ? `,${returns}` : ""}`,
         "",
       );
     else if (returns) out.push(`**Returns**${returns}`, "");
@@ -385,12 +395,8 @@ function renderSymbol(
       out.push(
         `**${title}**`,
         "",
-        table(
-          [
-            title === "Members" ? "Name" : "Name",
-            title === "Members" ? "Value" : "Type",
-            "Description",
-          ],
+        withoutEmptyLast(
+          ["Name", title === "Members" ? "Value" : "Type", "Description"],
           memberRows(members, links),
         ),
         "",
@@ -489,7 +495,7 @@ export function renderEntry(
           ["Function", "Description"],
           section.symbols.map((symbol) => [
             `[\`${symbol.name}\`](#${anchorOf(symbol.name)})`,
-            cell(escapeProse(summaryOf(symbol.description))),
+            cell(mapOutsideCode(summaryOf(symbol.description), escapeProse)),
           ]),
         ),
         "",
@@ -510,7 +516,7 @@ export function renderEntry(
           .map((symbol) => [
             code(symbol.name),
             symbol.kind,
-            cell(escapeProse(summaryOf(symbol.description))),
+            cell(mapOutsideCode(summaryOf(symbol.description), escapeProse)),
           ]),
       ),
       "",
@@ -535,15 +541,15 @@ title: "API Reference"
 description: "Every function, class, and type the Brick packages export, generated from the JSDoc in their source."
 ---
 
-Every function, class, interface, and type that the Brick packages export, with its signature, parameters, return value, and examples, so you do not have to read the source to find out what one does. The pages are generated from the JSDoc in the source, so they are always as current as the code.
+One page per entry point of \`@brickkit/core\` and \`@brickkit/cli\`. Each export has its signature, a description, its parameters, its return value, and examples. \`bun run --cwd www api:generate\` builds the pages from the JSDoc in the source.
 
 ${table(["Import", "What it is", "Exports"], rows)}
 
-Each page lists its functions first, with a line about each, then classes, interfaces, and types. Search finds any name. Names are re-exported from where they are defined, so a type may appear on more than one page.
+Each page lists its functions first, with a one-line summary of each, then classes, interfaces, types, and variables. A name re-exported from another entry point appears on both pages.
 
 ## Improve a description
 
-The text on these pages is the JSDoc above each export in \`packages/*/src\`. To fix or add one, edit the comment there: the first paragraph is the summary, \`@param name - text\` describes a parameter, \`@returns\` the result, \`@example\` adds a code sample, \`@throws\` and \`@deprecated\` are shown as written, and \`@internal\` leaves an export out of this reference.
+The text on these pages is the JSDoc above each export in \`packages/*/src\`. To fix or add one, edit the comment there. The first paragraph is the summary, \`@param name - text\` describes a parameter, \`@returns\` the result, \`@example\` adds a code sample, \`@throws\` and \`@deprecated\` are shown as written, and \`@internal\` leaves an export out of this reference.
 `;
 }
 

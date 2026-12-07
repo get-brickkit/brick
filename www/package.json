@@ -5,7 +5,7 @@
   "sideEffects": false,
   "scripts": {
     "examples:generate": "bun scripts/generate-examples.ts",
-    "api:generate": "bun scripts/generate-api-reference.ts",
+    "api:generate": "bun scripts/generate-api-reference.ts && bun scripts/generate-cli-reference.ts",
     "dev": "bun run api:generate && bun run examples:generate && bun run og:generate && vite dev",
     "build": "bun run docs:check && bun run examples:generate && bun run og:generate && vite build",
     "start": "vite preview",
