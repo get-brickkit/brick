@@ -38,6 +38,7 @@ export const redirects: Record<string, string> = {
   "/docs/api-reference/crud": "/docs/reference/api",
   "/docs/api-reference/core-pg": "/docs/reference/api",
   "/docs/api-reference/core-workflow": "/docs/reference/api",
+  "/docs/reference/context-api": "/docs/reference/wire-format",
   ...Object.fromEntries(
     apiReference.map((slug) => [
       `/docs/api-reference/${slug}`,
