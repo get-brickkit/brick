@@ -2,6 +2,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Schema, SchemaIssue } from "effect";
 import { getTableName, type Table } from "drizzle-orm";
+import type { EffectSQLiteBunDatabase } from "drizzle-orm/effect-sqlite-bun";
 import type { AnySchema } from "./action";
 import type { BaseContext } from "./context";
 import { handler, type AnyHandled } from "./handler";
@@ -49,8 +50,15 @@ type Events = Record<string, AnySchema>;
 type OptionsOf<O> = O extends AnySchema ? O["Type"] : {};
 type OptionsInput<O> = O extends AnySchema ? Partial<O["Encoded"]> : {};
 
-/** A plugin's view of its host's service context: loose. */
-export type PluginServiceContext = { [key: string]: any };
+/**
+ * A plugin's view of its host's service context: loose, but `db` is typed as
+ * the plugin's tables are (SQLite's types on either engine), so its queries
+ * fail with Brick's infrastructure errors, not `unknown`.
+ */
+export type PluginServiceContext = {
+  db: EffectSQLiteBunDatabase;
+  [key: string]: any;
+};
 /** The context of a plugin's actions, endpoints and hooks. */
 export type PluginContext = BaseContext & PluginServiceContext;
 

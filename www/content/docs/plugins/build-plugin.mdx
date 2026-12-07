@@ -57,8 +57,8 @@ export const notes = definePlugin({
             .values({ targetId: input.id, body: input.body })
             .returning({ id: tables.notes.id });
           yield* emitEvent(events.added, { id: note.id, targetId: input.id });
-          return { id: note.id as string };
-        }).pipe(Effect.orDie),
+          return { id: note.id };
+        }),
     });
     return { notes: tables.notes, addNote };
   },
@@ -112,7 +112,7 @@ The setup context hands the plugin the event references as `events`. Pass one to
 
 `routes.endpoint` registers an endpoint, a raw HTTP route. It receives `params`, `query`, `body`, `headers`, and `request`, and its result is the response: a `Response` as it is, a string as text, and anything else as JSON. With `public: true` it skips the service's middleware, so the endpoint decides who may call. Webhook receivers use this.
 
-`ctx` in a plugin's actions is the host service's context, typed loosely because a plugin works on any service. `ctx.db` is the host database. Its errors are untyped, so end the action with `Effect.orDie`, as the example does, or map them to a [Brick error](/docs/errors).
+`ctx` in a plugin's actions is the host service's context, typed loosely because a plugin works on any service. `ctx.db` is the host database, typed as SQLite's like the plugin's tables. Its queries fail with Brick's infrastructure errors, which an action does not declare and which answer 500. The setup's `service` goes to `crud()` as it is, so a `service` part can add CRUD routes for a table of its own.
 
 ## Hooks run on the host's CRUD writes
 
