@@ -36,9 +36,10 @@ function accepts(accept: readonly string[] | undefined, type: string): boolean {
 }
 
 // A file is not a JSON or string value, so its codecs pass what they are given through; a form is decoded by `formDecoder`, which keeps the files apart.
+// `format: "binary"` makes its JSON Schema a file, which the generated client types as `Blob`.
 const passthrough = () =>
   Schema.link<unknown>()(
-    Schema.String,
+    Schema.String.annotate({ format: "binary" }),
     SchemaTransformation.passthrough() as never,
   );
 

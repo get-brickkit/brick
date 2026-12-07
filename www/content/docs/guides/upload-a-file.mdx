@@ -152,6 +152,31 @@ The file is now under `./uploads`, in a folder named after a hash of the tenant.
 }
 ```
 
+## Upload from the browser
+
+The [generated contract](/docs/client/generate-the-contract) types the `file` field as `Blob`, so pass the `File` from a file input. The client sends the call as `multipart/form-data`:
+
+```ts title="src/upload.ts"
+import {
+  createBrickClient,
+  type BrickClientAction,
+} from "@brickkit/core/client";
+
+type AppContract = {
+  documents: {
+    upload: BrickClientAction<{ file: Blob }, { id: string; size: number }, {}>;
+  };
+};
+declare const contract: AppContract;
+// ---cut---
+// import { contract } from "../_brick/contract";
+
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
+const input = document.querySelector<HTMLInputElement>("input[type=file]")!;
+
+const { id } = await api.documents.upload({ file: input.files![0]! });
+```
+
 ## Download it with a signed link
 
 Ask for a link with the ID that the upload returned:
