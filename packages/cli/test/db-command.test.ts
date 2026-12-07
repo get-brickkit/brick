@@ -230,10 +230,10 @@ describe("brick db on SQLite", () => {
     const first = await migrationSql(notes, 0);
     for (const table of ["notes", "tags", "tag_audit_log", "brick_outbox"])
       expect(first).toContain(`CREATE TABLE \`${table}\``);
-    // Through the CLI: migrate's exit code, and generate's --name and output.
-    expect((await brick(["migrate", "--out", out], env)).code).toBe(0);
+    expect((await runDb("migrate", env, { out })).code).toBe(0);
 
     const v2 = { ...env, BRICK_DB_V2: "1" };
+    // Through the CLI: generate's --name, --out and output. Other tests spawn migrate.
     const second = await brick(
       ["generate", "--out", out, "--name", "add_title"],
       v2,
@@ -285,6 +285,70 @@ describe("brick db on SQLite", () => {
       { name: expect.stringMatching(/^\d{14}_add_title$/) },
     ]);
     db.close();
+  });
+
+  it("keeps the rows that reference a table a migration rebuilds, through migrate and at startup", async () => {
+    const root = await tempRoot();
+    const out = join(root, "drizzle");
+    const notes = join(out, "notes");
+    const env = { BRICK_DB_CHILDREN: "1", BRICK_DB_FILE: join(root, "gen.db") };
+    expect((await runDb("generate", env, { out })).code).toBe(0);
+    const first = join(root, "first");
+    await cp(notes, join(first, "notes"), { recursive: true });
+    const rebuild = { ...env, BRICK_DB_REBUILD: "1" };
+    expect(
+      (await runDb("generate", rebuild, { out, name: "rebuild" })).code,
+    ).toBe(0);
+    const rebuilt = await migrationSql(notes, 1);
+    expect(rebuilt).toContain("PRAGMA foreign_keys=OFF");
+    expect(rebuilt).toContain("DROP TABLE `notes`");
+
+    const children = ["comments", "pins", "links"];
+    const applies = {
+      migrate: async (file: string) =>
+        expect(
+          await runDb("migrate", { ...rebuild, BRICK_DB_FILE: file }, { out }),
+        ).toMatchObject({ code: 0 }),
+      startup: (file: string) =>
+        start({ ...rebuild, BRICK_DB_FILE: file }, notes),
+    };
+    for (const [how, apply] of Object.entries(applies)) {
+      const file = join(root, `${how}.db`);
+      expect(
+        (
+          await runDb(
+            "migrate",
+            { ...env, BRICK_DB_FILE: file },
+            { out: first },
+          )
+        ).code,
+      ).toBe(0);
+      const db = new Database(file);
+      db.run("INSERT INTO notes VALUES ('n', 'b')");
+      for (const table of children)
+        db.run(
+          `INSERT INTO ${table} VALUES ('${table}1', 'n'), ('${table}2', 'n')`,
+        );
+      db.close();
+
+      await apply(file);
+      const after = new Database(file);
+      for (const table of children)
+        expect({
+          how,
+          rows: after.query(`SELECT * FROM ${table} ORDER BY id`).all(),
+        }).toEqual({
+          how,
+          rows: [
+            { id: `${table}1`, note_id: "n" },
+            { id: `${table}2`, note_id: "n" },
+          ],
+        });
+      expect(after.query("SELECT * FROM notes").all()).toEqual([
+        { id: "n", body: "b" },
+      ]);
+      after.close();
+    }
   });
 
   it("keeps a database's migrations folder when the app gains a second database", async () => {
@@ -355,6 +419,26 @@ describe("brick db on SQLite", () => {
     });
     expect(result.code).toBe(1);
     expect(result.out).toContain("run `brick db generate` first");
+  });
+
+  it("keeps the rows that reference a table a push rebuilds", async () => {
+    const root = await tempRoot();
+    const env = { BRICK_DB_CHILDREN: "1", BRICK_DB_FILE: join(root, "app.db") };
+    expect((await runDb("push", env)).code).toBe(0);
+    const db = new Database(env.BRICK_DB_FILE);
+    db.run("INSERT INTO notes VALUES ('n', 'b')");
+    for (const table of ["comments", "pins", "links"])
+      db.run(`INSERT INTO ${table} VALUES ('${table}1', 'n')`);
+    expect(
+      await runDb("push", { ...env, BRICK_DB_REBUILD: "1" }),
+    ).toMatchObject({ code: 0 });
+    // The push rebuilt notes: body takes null now.
+    db.run("INSERT INTO notes (id) VALUES ('m')");
+    for (const table of ["comments", "pins", "links"])
+      expect(db.query(`SELECT * FROM ${table}`).all()).toEqual([
+        { id: `${table}1`, note_id: "n" },
+      ]);
+    db.close();
   });
 
   it("pushes changes, leaves unknown tables alone, and needs --force to drop data", async () => {

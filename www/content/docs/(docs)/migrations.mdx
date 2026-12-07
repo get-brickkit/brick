@@ -61,6 +61,8 @@ Both read the folder that `brick db generate` writes, in the layout of Drizzle K
 
 On Postgres, `migrateDatabase` also accepts a hand-written file that holds several statements without `--> statement-breakpoint` lines between them.
 
+On SQLite, Drizzle Kit writes some changes as a rebuild of the table, such as a column that drops `NOT NULL` or changes type. The rebuild creates a new table, copies the rows, drops the old table, and renames the new one. When a pending migration holds `PRAGMA foreign_keys=OFF`, as a rebuild does, Brick turns foreign keys off for the migrations. So dropping the old table does not delete or change the rows that reference it. Before the migrations commit, Brick runs `PRAGMA foreign_key_check`. If a row then references a row that does not exist, the migrations roll back and `migrateDatabase` fails with the table and the row.
+
 ## Development and tests skip the files
 
 Two shortcuts change a database without migration files. Neither belongs in production:
