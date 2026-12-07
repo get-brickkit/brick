@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
-import { Effect, Fiber, ManagedRuntime, Scope } from "effect";
+import { Context, Effect, Fiber, ManagedRuntime, Scope } from "effect";
 import {
   defineDatabase,
   defineSchedule,
@@ -54,6 +54,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
           );
         },
         options: { timer: false, intervalMs: 1000, claimTimeoutMs: 60_000 },
+        context: Context.empty(),
         scope,
       });
       const drained = yield* Effect.forkChild(scheduler.drain);
@@ -125,6 +126,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
             Effect.andThen(Effect.sleep(5)),
           ),
         options,
+        context: Context.empty(),
         scope,
       }),
     );
@@ -158,6 +160,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
           () => new Promise<void>((resolve) => (release = resolve)),
         ),
       options: lease,
+      context: Context.empty(),
       scope,
     });
     const running = Effect.runPromise(holder.drain);
@@ -173,6 +176,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
         schedules: [every],
         runner: () => Effect.void,
         options: lease,
+        context: Context.empty(),
         scope,
       });
       expect(await Effect.runPromise(ahead.drain)).toBe(0);
@@ -212,6 +216,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
       runner: (_schedule, run) =>
         Effect.sync(() => void attempts.push(run.attempt)),
       options,
+      context: Context.empty(),
       scope,
     });
     // Held by the dead process until its claim runs out.

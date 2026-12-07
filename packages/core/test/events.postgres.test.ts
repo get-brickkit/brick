@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
-import { Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
+import { Context, Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
 import {
   defineDatabase,
   defineListener,
@@ -215,6 +215,7 @@ suite("events on Postgres", () => {
         table: ctx.outbox,
         listener: () => listener,
         options: { timer: false, batchSize: 20 },
+        context: Context.empty(),
         scope,
       });
     const first = dispatcher(ctx.db);

@@ -2,7 +2,15 @@ import { afterAll, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Clock, Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
+import {
+  Clock,
+  Context,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  References,
+  Schema,
+} from "effect";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import {
@@ -24,6 +32,8 @@ import {
   type EventDelivery,
   type EventsOptions,
 } from "../src";
+import { CurrentCall } from "../src/context";
+import { DashboardIdentity } from "../src/dashboard-identity";
 import { createEvents } from "../src/events/hub";
 import { disposeAfter, OUTBOX_DDL, sync, waitFor } from "./events-helpers";
 import { track } from "./helpers";
@@ -938,6 +948,49 @@ describe("emitEvent", () => {
       source: "tests",
       listener: "heard",
     });
+  });
+
+  it("delivers without the context of the request that emitted the event", async () => {
+    const seen: unknown[] = [];
+    const made = await setup(
+      [
+        {
+          name: "heard",
+          on: "item.refunded",
+          run: () =>
+            Effect.gen(function* () {
+              seen.push(
+                yield* CurrentCall,
+                yield* DashboardIdentity,
+                (yield* Effect.service(References.CurrentLogAnnotations))
+                  .requestId,
+              );
+              yield* emitEvent("item.chained", {});
+            }),
+        },
+        { name: "chained", on: "item.chained", run: noop },
+      ],
+      { timer: true, intervalMs: 60_000 },
+    );
+    const action = made.service.action({
+      name: "refund",
+      execute: () => emitEvent("item.refunded", { id: 7 }),
+    });
+
+    await made.run(
+      action.run(undefined, {
+        traceId: "tr_request",
+        requestId: "req_request",
+        dashboard: { user: { id: "u_1" } },
+      } as any),
+    );
+    await waitFor(() => seen.length > 0);
+
+    expect(seen).toEqual([undefined, undefined, undefined]);
+    const chained = (await made.rows()).find(
+      (row) => row.name === "item.chained",
+    );
+    expect(chained?.traceId ?? undefined).toBeUndefined();
   });
 
   it("checks the payload of a declared event against its schema", async () => {

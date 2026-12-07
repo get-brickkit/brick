@@ -134,11 +134,11 @@ On its own, `emitEvent` commits the event in a transaction of its own. Inside `r
 - `on` is a declared event, an event name, or a list of either. A trailing `*` matches a prefix, as in `orders.*`, and `*` alone matches every event.
 - `run` is a generator function or a function that returns an Effect. It may read any service of the app's `layer`.
 
-`run` receives the delivery: `id`, `name`, `payload`, `occurredAt`, `traceId`, `source`, `listener`, `deliveryId`, and `attempt`. The delivery continues the trace of the request that caused the event, so the dashboard shows both in one trace.
+`run` receives the delivery: `id`, `name`, `payload`, `occurredAt`, `traceId`, `source`, `listener`, `deliveryId`, and `attempt`. `traceId` is the trace of the request that recorded the event, so you can find that request. The delivery runs in a trace of its own.
 
 Delivery is at least once. A listener that times out or fails after its side effect can run again for the same event. `deliveryId` is `<event id>:<listener>` and stays the same on every retry. Pass it to the email or payment provider as an idempotency key, or store it with a unique constraint.
 
-A listener runs without a request, so no middleware provides an actor. To call an action that needs one, provide a system actor of your app's type: `ship.run(input).pipe(Effect.provideService(Actor, systemActor))`.
+A listener runs without a request, also when that request's commit started it. No middleware provides an actor, `DashboardIdentity` is `undefined`, and an event the listener emits has no `traceId`. Read what you need from the delivery. To call an action that needs one, provide a system actor of your app's type: `ship.run(input).pipe(Effect.provideService(Actor, systemActor))`.
 
 ## Failed deliveries retry, then park as dead
 

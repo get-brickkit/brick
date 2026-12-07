@@ -6,19 +6,21 @@ import {
   setSystemTime,
   spyOn,
 } from "bun:test";
-import { Clock, Effect, Layer, ManagedRuntime, Scope } from "effect";
+import { Context, Clock, Effect, Layer, ManagedRuntime, Scope } from "effect";
 import {
   brick,
   defineDatabase,
   defineSchedule,
   defineService,
   DuplicateNameError,
+  Events,
   scheduleTable,
   spanStore,
   telemetryLayer,
   type ScheduleConfig,
   type ScheduleRun,
 } from "../src";
+import { CurrentCall } from "../src/context";
 import { createEvents } from "../src/events/hub";
 import { makeScheduler, type Scheduler } from "../src/schedules/scheduler";
 import type { Schedule } from "../src/schedules/schedule";
@@ -93,6 +95,7 @@ async function setup(configs: ScheduleConfig[], telemetry = false) {
       schedules: list,
       runner,
       options: { intervalMs: 1000, claimTimeoutMs: 60_000, ...options },
+      context: Context.empty(),
       scope: Effect.runSync(Scope.make()),
     });
   return { runtime, db, schedules, row, setRow, process };
@@ -470,6 +473,29 @@ describe("schedules", () => {
     expect((await row("report")).nextAt.toISOString()).toBe(
       "2026-01-03T00:00:00.000Z",
     );
+  });
+
+  it("runs without the context of the request that drained it", async () => {
+    let seen: unknown = "unset";
+    const { runtime } = await setup([
+      {
+        name: "report",
+        every: "1h",
+        run: () =>
+          Effect.gen(function* () {
+            seen = yield* CurrentCall;
+          }),
+      },
+    ]);
+    await runtime.runPromise(
+      Events.use((hub) => hub.scheduler!.drain).pipe(
+        Effect.provideService(CurrentCall, {
+          traceId: "tr_request",
+          requestId: "req_request",
+        }),
+      ),
+    );
+    expect(seen).toBeUndefined();
   });
 
   it("records a crashed run with its own slot when a manual trigger replaces it", async () => {

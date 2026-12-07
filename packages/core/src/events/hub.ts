@@ -379,6 +379,7 @@ export function createEvents(
             table,
             listener: deliverable,
             options: dispatch || {},
+            context,
             scope,
           }),
         });
@@ -421,6 +422,7 @@ export function createEvents(
             intervalMs: settings.intervalMs ?? 1_000,
             claimTimeoutMs: settings.claimTimeoutMs ?? 60_000,
           },
+          context,
           scope,
         });
       }
