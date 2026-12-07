@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
 import {
   Cause,
   type Context,
@@ -27,6 +27,18 @@ import type { DispatchOptions, EventDelivery, EventListener } from "./types";
 /** How many outbox rows are in each state. */
 export type OutboxCounts = Record<OutboxStatus, number>;
 
+/** A delivery parked as dead, as plain data. Pass `deliveryId` to `retryDead`. */
+export interface DeadDelivery {
+  deliveryId: string;
+  eventId: string;
+  name: string;
+  listener: string;
+  attempts: number;
+  lastError: string | null;
+  occurredAt: string;
+  traceId: string | null;
+}
+
 /** What the dispatcher runs for a delivery: the listener, with the app's services already provided. */
 export interface Deliverable {
   readonly maxAttempts?: number;
@@ -47,6 +59,8 @@ export interface Dispatcher {
   readonly counts: Effect.Effect<OutboxCounts>;
   /** Put parked deliveries back in line, with their attempts reset. */
   readonly retryDead: (deliveryId?: string) => Effect.Effect<number>;
+  /** The newest `limit` dead deliveries, newest first. */
+  readonly listDead: (limit: number) => Effect.Effect<DeadDelivery[]>;
 }
 
 const PURGE_INTERVAL_MS = 60_000;
@@ -361,6 +375,28 @@ export function makeDispatcher(config: {
       for (const row of rows) counts[row.status] = Number(row.count);
       return counts;
     }).pipe(Effect.orDie),
+    listDead: (limit) =>
+      Effect.map(
+        query<OutboxRow[]>(
+          db
+            .select()
+            .from(table)
+            .where(eq(table.status, "dead"))
+            .orderBy(desc(table.seq))
+            .limit(limit),
+        ),
+        (rows) =>
+          rows.map((row) => ({
+            deliveryId: row.id,
+            eventId: row.eventId,
+            name: row.name,
+            listener: row.listener,
+            attempts: row.attempts,
+            lastError: row.lastError,
+            occurredAt: row.occurredAt.toISOString(),
+            traceId: row.traceId,
+          })),
+      ).pipe(Effect.orDie),
     retryDead: (deliveryId) =>
       Effect.gen(function* () {
         const rows = yield* query<{ id: string }[]>(

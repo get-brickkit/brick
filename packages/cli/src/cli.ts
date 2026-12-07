@@ -37,6 +37,7 @@ import {
 import { writeServiceManifest } from "./manifest";
 import { runLint } from "./lint";
 import { runDbCommand } from "./db";
+import { runEventsCommand } from "./events";
 import { runSchedulesCommand } from "./schedules";
 import { commanderOutput, Layout, type CommandLayout } from "./cli-output";
 import cliPkg from "../package.json";
@@ -162,6 +163,7 @@ const VALUE_OPTIONS = new Set([
   "--out",
   "--name",
   "--run",
+  "--retry",
 ]);
 
 /** `commander` took the word after `--output` as its value, whatever it looked like. */
@@ -426,6 +428,35 @@ const schedules = Command.make(
 ).pipe(
   Command.withDescription(
     "List the app's schedules with their next run, or run one now with --run",
+  ),
+  layout({ args: "[entry]", options: true }),
+);
+
+const events = Command.make(
+  "events",
+  {
+    retry: optionalValue(
+      "retry",
+      "id|all",
+      "Put this dead delivery, or all of them, back in line",
+    ),
+    entry: entryArgument("entry", APP_ENTRY_HELP),
+  },
+  Effect.fn(function* (opts) {
+    const path = ["brick", "events"];
+    const entryArg = yield* positional(path, opts.entry);
+    const project = yield* projectOf;
+    const entry = yield* requireEntry(path, entryArg, project);
+    const output = yield* attempt(() =>
+      runEventsCommand(entry, { retry: Option.getOrUndefined(opts.retry) }),
+    );
+    console.log(output);
+    // The app's database connections would keep the process open.
+    yield* exit(0);
+  }),
+).pipe(
+  Command.withDescription(
+    "List the app's dead event deliveries, or retry them with --retry",
   ),
   layout({ args: "[entry]", options: true }),
 );
@@ -763,6 +794,7 @@ const program = brickCommand.pipe(
     start,
     worker,
     schedules,
+    events,
     build,
     gen.pipe(Command.withSubcommands([genOpenapi, genClient, genManifest])),
     db,
@@ -775,6 +807,7 @@ const program = brickCommand.pipe(
         "start",
         "worker",
         "schedules",
+        "events",
         "build",
         "gen",
         "db",

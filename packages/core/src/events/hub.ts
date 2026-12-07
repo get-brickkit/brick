@@ -12,6 +12,7 @@ import {
   makeDispatcher,
   type Deliverable,
   type Dispatcher,
+  type DeadDelivery,
   type OutboxCounts,
 } from "./dispatcher";
 import { newEventId } from "./id";
@@ -96,6 +97,7 @@ export interface EventsHub {
   readonly drain: Effect.Effect<number>;
   readonly counts: Effect.Effect<OutboxCounts>;
   readonly retryDead: (deliveryId?: string) => Effect.Effect<number>;
+  readonly listDead: (limit?: number) => Effect.Effect<DeadDelivery[]>;
   readonly scheduler: Scheduler | undefined;
 }
 
@@ -186,6 +188,12 @@ export interface AppEvents {
    * @returns How many deliveries were put back.
    */
   retryDead(deliveryId?: string): Promise<number>;
+  /**
+   * The dead deliveries, newest first, across the app's outbox tables.
+   *
+   * @param limit - At most this many. 100 by default.
+   */
+  listDead(limit?: number): Promise<DeadDelivery[]>;
   /** The app's schedules, when it has any. Running them follows `start()` and `stop()`. */
   readonly schedules: ScheduleControl | undefined;
   /** The listeners and settings of `events`, as plain data: what `app.definition.events` holds. */
@@ -567,6 +575,15 @@ export function createEvents(
           }
           return total;
         }),
+        listDead: (limit = 100) =>
+          Effect.gen(function* () {
+            const found: DeadDelivery[] = [];
+            for (const dispatcher of dispatchers)
+              found.push(...(yield* dispatcher.listDead(limit)));
+            // ISO timestamps sort as text.
+            found.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+            return found.slice(0, limit);
+          }),
         retryDead: (deliveryId) =>
           Effect.gen(function* () {
             let total = 0;
@@ -632,6 +649,7 @@ export function createEvents(
       counts: () => run(Events.use((hub) => hub.counts)),
       retryDead: (deliveryId) =>
         run(Events.use((hub) => hub.retryDead(deliveryId))),
+      listDead: (limit) => run(Events.use((hub) => hub.listDead(limit))),
       schedules: schedules.length ? control : undefined,
       describe,
     };

@@ -167,7 +167,7 @@ const welcome = defineListener({
 
 An error that the listener does not declare arrives as `{ _tag: "UnknownFailure", message, cause }`. `retry` cannot add attempts. Once `maxAttempts` runs out, the delivery is dead whatever `retry` returns.
 
-`app.events.retryDead()` puts every dead delivery back in line, and `app.events.retryDead(deliveryId)` puts back one. `app.events.counts()` returns how many rows are in each status.
+`app.events.listDead()` returns the dead deliveries, newest first. `app.events.retryDead()` puts every dead delivery back in line, and `app.events.retryDead(deliveryId)` puts back one. `app.events.counts()` returns how many rows are in each status. [`brick events`](/docs/cli/events) does the first two from the terminal.
 
 ## Tune the dispatcher in `dispatch`
 

@@ -543,8 +543,19 @@ describe("delivering events", () => {
       lastError: "still no",
     });
 
+    const [dead] = await ctx.hub.listDead();
+    expect(dead).toMatchObject({
+      deliveryId: (await ctx.rows())[0].id,
+      name: "item.create",
+      listener: "stubborn",
+      attempts: 2,
+      lastError: "still no",
+      traceId: "tr_9",
+    });
+
     fail = false;
     expect(await ctx.hub.retryDead()).toBe(1);
+    expect(await ctx.hub.listDead()).toEqual([]);
     await ctx.hub.drain();
     expect(await ctx.hub.counts()).toEqual({
       pending: 0,

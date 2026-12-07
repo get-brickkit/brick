@@ -271,6 +271,9 @@ suite("events on Postgres", () => {
       attempts: 2,
       lastError: "no",
     });
+    expect(await ctx.hub.listDead()).toMatchObject([
+      { deliveryId: (await ctx.rows())[0].id, attempts: 2, lastError: "no" },
+    ]);
     // A parked delivery goes back in line on request, with its attempts reset.
     expect(await ctx.hub.retryDead()).toBe(1);
     expect((await ctx.rows())[0]).toMatchObject({

@@ -11,6 +11,7 @@
     "worker",
     "build",
     "schedules",
+    "events",
     "db",
     "gen",
     "lint",

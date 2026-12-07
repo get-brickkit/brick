@@ -138,44 +138,36 @@ The first terminal shows Ada's delivery retried after 1 second and again after 2
 
 ## Find the dead deliveries
 
-Each delivery is a row in the `brick_outbox` table. A dead delivery has the status `dead`, and `last_error` holds the message of its last failure.
+Each delivery is a row in the `brick_outbox` table. A dead delivery has the status `dead`, and `last_error` holds the message of its last failure. `brick events` lists them:
 
 ```sh
-sqlite3 app.db "select id, attempts, last_error from brick_outbox where status = 'dead'"
+brick events src/app.ts
 ```
 
 ```txt
-evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm|1|CRM rejected bob@example.invalid
+DELIVERY                                   ATTEMPTS  OCCURRED                  LAST ERROR
+evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm  1         2026-12-08T09:12:03.411Z  CRM rejected bob@example.invalid
 ```
 
-The `id` column is the delivery ID: the event ID, a colon, and the listener name. Delivered rows stay in the table for one day. Set `retainDeliveredMs` in `dispatch` to change that.
+The delivery ID is the event ID, a colon, and the listener name. Delivered rows stay in the table for one day. Set `retainDeliveredMs` in `dispatch` to change that.
 
 ## Replay a dead delivery
 
-Fix what made the listener fail. Then call `app.events.retryDead` with the delivery ID. It resets the delivery's attempts and makes it due again. Without an ID, it does the same for every dead delivery.
-
-```ts nocheck title="scripts/retry-dead.ts"
-import app from "../src/app";
-
-const deliveryId = process.argv[2];
-const count = (await app.events?.retryDead(deliveryId)) ?? 0;
-console.log(`Put ${count} dead deliveries back in line`);
-await app.stop();
-```
-
-Run it while the app runs:
+Fix what made the listener fail. Then run `brick events` with `--retry` and the delivery ID. It resets the delivery's attempts and makes it due again. `--retry all` does the same for every dead delivery.
 
 ```sh
-bun scripts/retry-dead.ts evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm
+brick events src/app.ts --retry evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm
 ```
 
 ```txt
-Put 1 dead deliveries back in line
+Put 1 dead delivery back in line: a process delivering events runs it at its next poll.
 ```
+
+From code, `app.events.retryDead(deliveryId)` does the same, and `app.events.retryDead()` retries every dead delivery.
 
 The app picks up the delivery and logs `add-to-crm attempt 1 for bob@example.invalid`. The fake CRM still rejects Bob's address, so the delivery is marked `dead` again.
 
-The script only changes the row in the database. The running app looks for due deliveries every second, so it runs the replayed delivery, not the script.
+The command only changes the row in the database. The running app looks for due deliveries every second, so it runs the replayed delivery, not the command.
 
 ## Next
 
