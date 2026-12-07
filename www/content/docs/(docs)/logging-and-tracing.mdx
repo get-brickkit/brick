@@ -68,7 +68,7 @@ Brick records nothing until you turn telemetry on, so an app without it does no 
 
 ## The dashboard reads the traces
 
-Under `brick dev`, the dashboard at `http://127.0.0.1:9400` shows each request with its trace. A log line written during a traced request becomes an event on its span. The dashboard shows it there, in the **Logs** view, and not in the terminal. The terminal keeps the request lines, errors, and Brick's own messages.
+Under `brick dev`, the dashboard at `http://127.0.0.1:9400` shows each request with its trace. A log line written during a traced request becomes an event on its span. The dashboard shows it there, in the **Logs** view, and not in the terminal. The terminal keeps the request lines and Brick's own messages. It does not print the cause of a 500. Open the request in the dashboard to read it.
 
 ## OTLP sends traces to your own backend
 

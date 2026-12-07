@@ -23,7 +23,7 @@ type AppContract = {
   };
 };
 declare const contract: AppContract;
-const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
 // ---cut---
 try {
   const order = await api.orders.create({ item: "mug", quantity: 2 });
@@ -101,7 +101,7 @@ type AppContract = {
   orders: { create: BrickClientAction<{ item: string }, { id: string }, {}> };
 };
 declare const contract: AppContract;
-const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
 // ---cut---
 const controller = new AbortController();
 await api.orders.create(
@@ -151,7 +151,7 @@ type CreateOrder = BrickClientAction<
 >;
 type AppContract = { orders: { create: CreateOrder } };
 declare const contract: AppContract;
-const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
 // ---cut---
 try {
   await api.orders.create({ item: "mug", quantity: 0 });

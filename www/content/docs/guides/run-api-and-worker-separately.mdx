@@ -10,7 +10,7 @@ You need a Brick app on PostgreSQL with `@effect/sql-pg` installed. The [quickst
 
 ## Record events in the database
 
-Both processes load the same app and connect to the same database. The API writes each event to the outbox table. The worker reads the outbox and calls the listeners. Add `outboxTable("postgres")` to the database to hold the events. To commit the event with the order or not at all, wrap both writes in `runInTransaction`, as [Run a transaction](/docs/guides/run-a-transaction) shows.
+Both processes load the same app and connect to the same database. The API writes each event to the outbox table. The worker reads the outbox and calls the listeners. Add `outboxTable("postgres")` to the database to hold the events. `runInTransaction` commits the order and its event together, or neither. [Run a transaction](/docs/guides/run-a-transaction) explains it.
 
 ```ts title="src/app.ts"
 import {
@@ -20,6 +20,7 @@ import {
   defineService,
   emitEvent,
   outboxTable,
+  runInTransaction,
   syncSchema,
 } from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
@@ -48,8 +49,12 @@ shop.action({
   output: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input, ctx }) {
     const id = crypto.randomUUID();
-    yield* ctx.db.insert(orders).values({ id, item: input.item });
-    yield* emitEvent(shop.events.orderPlaced, { id, item: input.item });
+    yield* runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.insert(orders).values({ id, item: input.item });
+        yield* emitEvent(shop.events.orderPlaced, { id, item: input.item });
+      }),
+    );
     yield* Effect.log(`Placed order ${id}`);
     return { id };
   },
@@ -77,6 +82,8 @@ export default brick({
 `syncSchema` creates the tables when each process starts. In production, apply migrations once before you start the processes. [Deploy with Docker](/docs/guides/deploy-with-docker) shows how.
 
 ## Start the API
+
+Start the API before the worker. On an empty database, two processes that start at once can both run `syncSchema` and fail on the same table. This is a known bug.
 
 `--role api` serves HTTP and records events, but delivers none and runs no schedules.
 

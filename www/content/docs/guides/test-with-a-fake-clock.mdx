@@ -165,7 +165,9 @@ test("the nightly cleanup deletes expired sessions", async () => {
       },
     ]);
 
-    const runDue = Effect.promise(() => app.events!.schedules!.drain());
+    const schedules = app.events?.schedules;
+    if (!schedules) throw new Error("The app has no schedules");
+    const runDue = Effect.promise(() => schedules.drain());
 
     // Nothing is due yet. This first call stores the next 03:00.
     expect(yield* runDue).toBe(0);
@@ -182,7 +184,9 @@ test("the nightly cleanup deletes expired sessions", async () => {
 test("a failed welcome email is sent again after its backoff", async () => {
   const test = Effect.gen(function* () {
     const { app } = yield* TestApp;
-    const deliver = Effect.promise(() => app.events!.drain());
+    const events = app.events;
+    if (!events) throw new Error("The app has no events");
+    const deliver = Effect.promise(() => events.drain());
     yield* signUp.run({ email: "ada@example.com" });
 
     yield* deliver;

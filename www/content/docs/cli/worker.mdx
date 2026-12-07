@@ -20,7 +20,7 @@ brick worker src/app.ts
 
 ## Run it beside processes that only record events
 
-An API process can record events without delivering them. Set `events: { dispatch: false }` in `brick()` for that process, or start it with `brick start --role api`. The API process then writes each event to the outbox table, and the worker delivers it. Workflow runs that a listener or schedule starts run in the worker too.
+An API process can record events without delivering them. Start it with `brick start --role api`. The worker loads the same entry and refuses an app with `events: { dispatch: false }`, so set that option only for the API process, such as from an environment variable. The API process then writes each event to the outbox table, and the worker delivers it. Workflow runs that a listener or schedule starts run in the worker too.
 
 ```sh
 brick start src/app.ts --role api   # serves HTTP, records events

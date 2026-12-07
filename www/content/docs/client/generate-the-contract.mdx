@@ -47,7 +47,7 @@ The types describe the JSON on the wire, not the values your Effect code sees. B
 - `Schema.Date` becomes `string`, because the server sends an ISO string.
 - `Schema.optional(X)` and `Schema.optionalKey(X)` become `field?: X`.
 - `null` appears only where the schema says `Schema.NullOr`.
-- An `UploadedFile()` input field becomes `Blob`, and `UploadedFiles()` becomes `Array<Blob>`.
+- An `UploadedFile()` input field becomes `string` today, not `Blob`. This is a known bug. Until it is fixed, pass the `File` with a cast, `file as unknown as string`. The client still sends it as `multipart/form-data`.
 - An action with no `input` or `output` schema has `unknown` there.
 
 Checks that JSON Schema can express, such as `minLength` or a number range, stay in the socket schemas that the browser checks. A `Schema.makeFilter` or a transformation has no JSON Schema form, so only the server enforces it.

@@ -41,7 +41,7 @@ The route is `POST /api/billing/payment-events`, the same scheme as an action. T
 
 ## Verified means the provider sent it
 
-A webhook route is public. It skips the service's middleware, and Brick refuses a `guard` on one at startup. The signature is the only check, so Brick runs it first, on the body exactly as it arrived, and nothing else runs until it accepts. A delivery that fails it answers 401.
+A webhook route is public. It skips the service's middleware, and Brick refuses a `guard` on one at startup. The signature is the only check. Brick runs it on the body exactly as it arrived, after only the size check, and nothing else runs until it accepts. A delivery that fails it answers 401.
 
 Brick checks each delivery in this order, and each check has its own answer:
 
@@ -63,7 +63,28 @@ Brick checks each delivery in this order, and each check has its own answer:
 
 Every secret is a string, a `Redacted`, or a `defineSecret` reference read at each delivery. A list of secrets accepts any one of them, so you can rotate a secret without dropped deliveries. Twilio signs the public URL, which the server cannot know behind a proxy, so `url` says what it is. [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) writes a verifier for Stripe's scheme.
 
-A verifier of your own is a function of `{ rawBody, headers, url, method }` that returns an Effect, or a generator. It returns `true` to accept, `false`, or a failure to refuse, or `{ eventId }` to accept and name the event.
+A verifier of your own is a function of `{ rawBody, headers, url, method }` that returns an Effect, or a generator. It returns `true` to accept, `false` or a failure to refuse, or `{ eventId }` to accept and name the event.
+
+## A signed test delivery shows the verifier works
+
+A Standard Webhooks secret is `whsec_` followed by a base64 key. The provider signs `<id>.<timestamp>.<body>` with HMAC-SHA256 under the decoded key, and sends the base64 result as `v1,<signature>`. With `BILLING_WEBHOOK_SECRET` set to the same secret, this sends a delivery that the example accepts:
+
+```sh
+SECRET=whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw
+KEY=$(printf '%s' "${SECRET#whsec_}" | base64 -d | xxd -p -c 256)
+BODY='{"type":"invoice.paid","data":{"invoiceId":"inv_1"}}'
+ID=msg_1
+T=$(date +%s)
+SIG=$(printf '%s' "$ID.$T.$BODY" | openssl dgst -sha256 -mac HMAC -macopt hexkey:$KEY -binary | base64)
+curl -i http://localhost:4000/api/billing/payment-events \
+  -H "content-type: application/json" \
+  -H "webhook-id: $ID" \
+  -H "webhook-timestamp: $T" \
+  -H "webhook-signature: v1,$SIG" \
+  -d "$BODY"
+```
+
+The same request a second time answers `{ "duplicate": true }`, because `webhook-id` is the event id.
 
 ## A repeated delivery runs once
 

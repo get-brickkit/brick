@@ -6,24 +6,12 @@ snippets: checked
 
 `@brickkit/core/client` turns your app's actions into typed functions for the browser. The types come from a generated contract file, so the frontend never imports server code.
 
-```ts
-import {
-  createBrickClient,
-  type BrickClientAction,
-} from "@brickkit/core/client";
-
-type Order = { id: string; item: string; quantity: number };
-type AppContract = {
-  orders: {
-    create: BrickClientAction<{ item: string; quantity: number }, Order, {}>;
-  };
-};
-declare const contract: AppContract;
-// ---cut---
-// import { contract } from "../_brick/contract";
+```ts nocheck
+import { createBrickClient } from "@brickkit/core/client";
+import { contract } from "./_brick/contract"; // written by brick gen client
 
 const api = createBrickClient({
-  baseUrl: "http://localhost:3000",
+  baseUrl: "http://localhost:4000",
   contract,
 });
 

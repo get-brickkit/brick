@@ -49,7 +49,7 @@ declare const contract: AppContract;
 // import { contract } from "../_brick/contract";
 
 export const api = createBrickQueryClient({
-  baseUrl: "http://localhost:3000",
+  baseUrl: "http://localhost:4000",
   contract,
 });
 ```
@@ -109,12 +109,12 @@ type AppContract = {
 };
 declare const contract: AppContract;
 const api = createBrickQueryClient({
-  baseUrl: "http://localhost:3000",
+  baseUrl: "http://localhost:4000",
   contract,
 });
 // ---cut---
 api.orders.order.get.queryKey({ input: { id: "o_1" } });
-// ["brick", "http://localhost:3000", "/api", ["orders", "order", "get"],
+// ["brick", "http://localhost:4000", "/api", ["orders", "order", "get"],
 //   { method: "GET", path: "/api/orders/order/:id", serviceName: "orders", name: "order.get" },
 //   { id: "o_1" }]
 
@@ -162,7 +162,7 @@ type AppContract = {
 };
 declare const contract: AppContract;
 const api = createBrickQueryClient({
-  baseUrl: "http://localhost:3000",
+  baseUrl: "http://localhost:4000",
   contract,
 });
 // ---cut---

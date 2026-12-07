@@ -9,7 +9,7 @@ snippets: checked
 ```ts
 import { brick, defineService, defineStorage, redis } from "@brickkit/core";
 import { Effect, Schema } from "effect";
-// ---cut---
+
 const accounts = defineService("accounts");
 
 export const signIn = accounts.action({
@@ -89,4 +89,3 @@ A refused call answers 429 with the standard error JSON. `details.retryAfterSeco
 
 - [Guards](/docs/guards) refuses calls by who makes them.
 - [Files and storage](/docs/files-and-storage) sets up the Redis storage the counters use.
-- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) moves past a window in a test.

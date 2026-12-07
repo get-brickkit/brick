@@ -107,7 +107,7 @@ For a database, use SQLite in memory: `defineDatabase({ tables, sqlite: ":memory
 
 The app's fibers and the test share one `TestClock`. It starts at the real time and moves only when the test calls `TestClock.adjust` from `effect/testing`. That covers `background` loops, schedules, the outbox's retry delays, and every `Effect.sleep`, including one inside an action.
 
-In a test, nothing delivers events on its own. After the clock moves, deliver and run what is due by hand:
+In a test, nothing delivers events on its own, unless `BRICK_ROLE` is `worker`. After the clock moves, deliver and run what is due by hand:
 
 - `app.events.drain()` delivers the events that are due and returns how many ran.
 - `app.events.schedules.drain()` runs the schedules that are due.
@@ -144,7 +144,9 @@ it("runs the report every hour", () => {
   return Effect.runPromise(
     Effect.gen(function* () {
       const { app } = yield* TestApp;
-      const drain = Effect.promise(() => app.events!.schedules!.drain());
+      const schedules = app.events?.schedules;
+      if (!schedules) throw new Error("The app has no schedules");
+      const drain = Effect.promise(() => schedules.drain());
       yield* drain;
       expect(runs).toBe(1);
       yield* TestClock.adjust("1 hour");

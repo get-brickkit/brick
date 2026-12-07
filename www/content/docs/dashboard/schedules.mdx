@@ -46,7 +46,7 @@ The view refreshes every three seconds while it is open.
 
 ## Run now starts a run at once
 
-**Run now** makes the schedule due now, and the process that runs schedules starts it at once. It works on a disabled schedule too. The hover text of the run's badge says it was a `manual` run. When the schedule is already running, the dashboard does not start a second run and says `'cleanup' is running now, so it was not started again.` Runs of one schedule never overlap, across all the processes of the app.
+**Run now** makes the schedule due now. The process that serves the dashboard also runs the schedules, so it starts the run at once. `brick schedules --run` waits for the next poll instead, because the CLI process runs no schedules. It works on a disabled schedule too. The hover text of the run's badge says it was a `manual` run. When the schedule is already running, the dashboard does not start a second run and says `'cleanup' is running now, so it was not started again.` Runs of one schedule never overlap, across all the processes of the app.
 
 From a terminal, `brick schedules src/app.ts` prints the same list, and `brick schedules src/app.ts --run cleanup` runs one. See [`brick schedules`](/docs/cli/schedules).
 

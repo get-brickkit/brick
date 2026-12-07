@@ -6,7 +6,7 @@ snippets: checked
 
 Brick is a TypeScript backend framework for [Bun](https://bun.sh), built on [Effect](https://effect.website) and [Drizzle](https://orm.drizzle.team). You declare services, actions and tables. Brick serves them over HTTP, checks every input and output, and records what each request did.
 
-This app stores todos in SQLite and serves eight routes to create, read, update, delete, list, and count them:
+This app stores todos in SQLite and serves eight CRUD routes: `query`, `find-one`, `get`, `count`, `exists`, `create`, `patch`, and `delete`.
 
 ```ts title="src/app.ts"
 import {

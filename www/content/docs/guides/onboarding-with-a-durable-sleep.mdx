@@ -131,11 +131,11 @@ Stop the app with Ctrl+C, and start it again with `brick dev src/app.ts`. The re
 The saved state is in `brick_workflow_state`. It holds one row for the run, one for the finished `welcome-email` step, and one for the clock with its wake time in milliseconds:
 
 ```sh
-sqlite3 app.db "select key, value from brick_workflow_state where key like 'clock/%'"
+sqlite3 app.db "select key, value from brick_workflow_state where key like 'sleep/%'"
 ```
 
 ```txt
-clock/6f118fb8de55987a2be8c2e4060c3c27/wait-3-days|1796665093633
+sleep/6f118fb8de55987a2be8c2e4060c3c27/DurableClock/wait-3-days/1|1796665093633
 ```
 
 ## Keep side effects inside activities

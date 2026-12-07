@@ -5,15 +5,15 @@ description: A map of the lookup pages for the API, the CLI, configuration, erro
 
 Reference pages list facts for lookup: names, types, defaults, codes, and formats. For the reasons behind a feature, read its page in [Docs](/docs).
 
-| Page                                           | Lists                                                                                                       | Source                                                  |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| [Cheatsheet](/docs/reference/cheatsheet)       | The most-used calls, each in a block that compiles.                                                         | Hand-written, typechecked                               |
-| [Error catalog](/docs/reference/errors)        | Every error class and code, its status, and the JSON body of a failed call.                                 | `packages/core/src/errors.ts`                           |
-| [Wire format](/docs/reference/wire-format)     | Routes, request input, responses, headers, socket frames, close codes, and the built-in `/_brick/*` routes. | `packages/core/src`, `packages/core/test/fixtures/wire` |
-| [Configuration](/docs/reference/configuration) | Every `brick()` option, every `brick.config.ts` key, and the environment variables.                         | `BrickOptions`, `BrickConfig`                           |
-| [CLI commands](/docs/reference/cli)            | Every `brick` command, argument, and option.                                                                | Generated from `brick -h`                               |
-| [Glossary](/docs/reference/glossary)           | The terms the docs use, with the API that implements each.                                                  | Hand-written                                            |
-| [API reference](/docs/reference/api)           | Every export of each entry point, with its signature, parameters, and JSDoc.                                | Generated from the source                               |
+| Page                                           | Lists                                                                                                       |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| [Cheatsheet](/docs/reference/cheatsheet)       | The most-used calls, each in a block that compiles.                                                         |
+| [Error catalog](/docs/reference/errors)        | Every error class and code, its status, and the JSON body of a failed call.                                 |
+| [Wire format](/docs/reference/wire-format)     | Routes, request input, responses, headers, socket frames, close codes, and the built-in `/_brick/*` routes. |
+| [Configuration](/docs/reference/configuration) | Every `brick()` option, every `brick.config.ts` key, and the environment variables.                         |
+| [CLI commands](/docs/reference/cli)            | Every `brick` command, argument, and option.                                                                |
+| [Glossary](/docs/reference/glossary)           | The terms the docs use, with the API that implements each.                                                  |
+| [API reference](/docs/reference/api)           | Every export of each entry point, with its signature, parameters, and JSDoc.                                |
 
 ## API reference entry points
 

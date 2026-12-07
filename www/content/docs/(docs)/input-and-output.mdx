@@ -32,7 +32,7 @@ events.action({
 
 A schema has two sides: the type your code works with, and the JSON in the request or the response. `Schema.Date` is a `Date` in your code and an ISO string on the wire. Brick decodes the input, so `execute` receives a `Date`. It encodes the output, so the response carries `"2026-12-07T17:29:48.732Z"`. `typeof Booking.Type` is the decoded type, if you need to name it.
 
-The output check runs on every call. A result that does not fit `output` answers `500`, so a bug never leaks a field the schema does not declare. Brick drops the fields that the output schema does not name. A table row with an `ownerId` column comes back without it.
+The output check runs on every call. A result whose declared fields do not fit `output` answers `500`. Brick drops the fields that the output schema does not name instead of refusing them, so a bug never leaks one. A table row with an `ownerId` column comes back without it.
 
 An action with no `output` returns its result as JSON, unchecked. Declare one on every action that a client calls. The typed client and the OpenAPI document type the response from it.
 

@@ -23,7 +23,7 @@ type AppContract = {
 };
 declare const contract: AppContract;
 // ---cut---
-const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
 const live = api.chat.live.connect();
 
 live.on("message", (payload) => console.log(payload.from, payload.text));
@@ -63,7 +63,7 @@ type AppContract = {
   chat: { live: BrickClientSocket<{ say: string }, { message: string }, {}> };
 };
 declare const contract: AppContract;
-const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
 // ---cut---
 const live = api.chat.live.connect({
   reconnect: { minDelayMs: 1_000, maxDelayMs: 10_000, jitter: 0.1 },
@@ -91,7 +91,7 @@ type AppContract = {
 };
 declare const contract: AppContract;
 declare function getSessionToken(): Promise<string>;
-const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
 // ---cut---
 const live = api.chat.live.connect({ token: () => getSessionToken() });
 ```
@@ -120,7 +120,7 @@ type AppContract = {
   };
 };
 declare const contract: AppContract;
-const api = createBrickClient({ baseUrl: "http://localhost:3000", contract });
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
 const live = api.chat.live.connect();
 // ---cut---
 live.onHandlerError((error) => {

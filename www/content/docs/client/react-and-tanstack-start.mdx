@@ -20,7 +20,7 @@ declare const contract: AppContract;
 // import { contract } from "../_brick/contract";
 
 export const api = createBrickQueryClient({
-  baseUrl: import.meta.env.VITE_API_URL ?? "http://localhost:3000",
+  baseUrl: import.meta.env.VITE_API_URL ?? "http://localhost:4000",
   contract,
   fetch: (input, init) => fetch(input, { ...init, credentials: "include" }),
 });

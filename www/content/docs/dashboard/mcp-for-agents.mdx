@@ -34,21 +34,21 @@ The Vite plugin's dashboard serves `/mcp` too. A production dashboard serves it 
 
 Each tool answers what one view of the dashboard shows. A tool whose data is not there is left out of the list, so the agent never calls a tool that can only fail.
 
-| Tool             | Returns                                                                                                                                       | Listed when                                    |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `summary`        | Request count, client and server errors, the server error rate, median and p95 duration, and the five slowest routes. Default: the last hour. | Always                                         |
-| `list_requests`  | Requests as rows, with the Requests view's filters: `outcome`, `endpoint`, `method`, `service`, `query`, `min_ms`, `sort`, `limit`, `offset`. | Always                                         |
-| `get_trace`      | One request by trace id, as a tree of spans with their attributes, log lines, and errors.                                                     | Always                                         |
-| `search_logs`    | Log lines by text and `level`, with `service` and `endpoint`, newest first. Each hit has the trace id to open with `get_trace`.               | Always                                         |
-| `list_errors`    | Failed requests and crashes since the dashboard started, the last 200, with the message, route, action, stack, and trace id.                  | Always                                         |
-| `list_reloads`   | Each start, restart, and exit of the app and why, and the process's own crashes with their stack.                                             | Always                                         |
-| `app_overview`   | The services, actions and their routes, tools, sockets, events, tables, listeners, schedules, workflows, and plugins.                         | Always                                         |
-| `list_schedules` | Each schedule with its kind, cron or interval, next due time, last success, and last five runs.                                               | The app has schedules                          |
-| `list_runs`      | Workflow runs, newest first, filtered by `status`, `workflow`, and time.                                                                      | The app has a `workflowEngine`                 |
-| `get_run`        | One workflow run: its payload, result, error, each activity attempt, deferreds, and clocks.                                                   | The app has a `workflowEngine`                 |
-| `get_openapi`    | The operations of an OpenAPI document, or one operation in full with the schemas it refers to.                                                | `brick dev`, when the app has OpenAPI output   |
-| `list_docs`      | The pages of the app's `documentation` folder, with their titles and descriptions.                                                            | `brick dev`, when the app sets `documentation` |
-| `read_doc`       | One docs page, as its Markdown or MDX source.                                                                                                 | `brick dev`, when the app sets `documentation` |
+| Tool             | Returns                                                                                                                                                                   | Listed when                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `summary`        | Request count, client and server errors, the server error rate, median and p95 duration, and the five slowest routes. Default: the last hour.                             | Always                                         |
+| `list_requests`  | Requests as rows, with the Requests view's filters: `outcome`, `endpoint`, `method`, `service`, `query`, `min_ms`, `sort`, `limit`, `offset`. Each row has its `traceId`. | Always                                         |
+| `get_trace`      | One request by `trace_id`, the `traceId` of a `list_requests` row, as a tree of spans with their attributes, log lines, and errors.                                       | Always                                         |
+| `search_logs`    | Log lines by text and `level`, with `service` and `endpoint`, newest first. Each hit has the trace id to open with `get_trace`.                                           | Always                                         |
+| `list_errors`    | Failed requests and crashes since the dashboard started, the last 200, with the message, route, action, stack, and trace id.                                              | Always                                         |
+| `list_reloads`   | Each start, restart, and exit of the app and why, and the process's own crashes with their stack.                                                                         | Always                                         |
+| `app_overview`   | The services, actions and their routes, tools, sockets, events, tables, listeners, schedules, workflows, and plugins.                                                     | Always                                         |
+| `list_schedules` | Each schedule with its kind, cron or interval, next due time, last success, and last five runs.                                                                           | The app has schedules                          |
+| `list_runs`      | Workflow runs, newest first, filtered by `status`, `workflow`, and time.                                                                                                  | The app has a `workflowEngine`                 |
+| `get_run`        | One workflow run: its payload, result, error, each activity attempt, deferreds, and clocks.                                                                               | The app has a `workflowEngine`                 |
+| `get_openapi`    | The operations of an OpenAPI document, or one operation in full with the schemas it refers to.                                                                            | `brick dev`, when the app has OpenAPI output   |
+| `list_docs`      | The pages of the app's `documentation` folder, with their titles and descriptions.                                                                                        | `brick dev`, when the app sets `documentation` |
+| `read_doc`       | One docs page, as its Markdown or MDX source.                                                                                                                             | `brick dev`, when the app sets `documentation` |
 
 `from` and `to` take an ISO 8601 time, epoch milliseconds, or a time ago such as `"30m"`, `"2h"`, or `"7d"`. Without history on disk (`--history-days 0`), the tools read the last 200 requests in memory, as the Requests view does for **Live**.
 
