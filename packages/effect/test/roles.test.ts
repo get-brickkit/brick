@@ -1,12 +1,13 @@
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import {
   Activity,
+  DurableDeferred,
   ProcessRole,
   Workflow,
   type WorkflowEngine,
@@ -148,6 +149,21 @@ describe("what runs in each role", () => {
     expect(() => worker.app.listen(0)).toThrow("serves no HTTP");
   });
 
+  it("worker's start() does the worker's job: it delivers events and runs the background work", async () => {
+    const { app, heard, background, emit } = setup("worker");
+    await app.start();
+    await emit();
+    await waitFor(() => heard.length === 1 && background.runs >= 2);
+  });
+
+  it("serve() fails when delivery fails to start, and does not hide it", async () => {
+    for (const role of ["worker", "all"] as const) {
+      const { app } = setup(role);
+      spyOn(app.events!, "start").mockRejectedValue(new Error("no dispatcher"));
+      await expect(app.serve({ port: 0 })).rejects.toThrow("no dispatcher");
+    }
+  });
+
   it("api leaves the events it recorded for a worker on the same database", async () => {
     {
       const file = newFile();
@@ -251,4 +267,71 @@ describe("the workflow engine in an api process", () => {
     await waitFor(() => ran === 2);
     await worker.dispose();
   });
+
+  // The run is started in one process and its DurableDeferred is completed in another: the process that holds the run has to wake it.
+  const wakes = (starter: Role, approver: Role) => async () => {
+    const file = newFile();
+    const order = Workflow.make(`RoleApproval${starter}${approver}`, {
+      payload: { id: Schema.String },
+      success: Schema.String,
+      idempotencyKey: ({ id }) => id,
+    });
+    const Approval = DurableDeferred.make("Approval", {
+      success: Schema.String,
+    });
+    const handler = () => DurableDeferred.await(Approval);
+    const process_ = (role: Role) => {
+      const engine = Layer.provide(
+        workflowEngine(defineDatabase({ tables: {}, sqlite: file }), {
+          leaseMs: 300,
+          retention: false,
+        }),
+        Layer.succeed(ProcessRole)(role),
+      ) as Layer.Layer<WorkflowEngine.WorkflowEngine, any>;
+      return ManagedRuntime.make(
+        Layer.mergeAll(
+          engine,
+          Layer.provide(order.toLayer(handler as any), engine) as Layer.Layer<
+            never,
+            any
+          >,
+        ),
+      );
+    };
+    const a = process_(starter);
+    const b = process_(approver);
+    try {
+      const executionId = await a.runPromise(
+        order.execute({ id: "p1" }, { discard: true }),
+      );
+      await Bun.sleep(200);
+      await b.runPromise(
+        DurableDeferred.succeed(Approval, {
+          token: DurableDeferred.tokenFromExecutionId(Approval, {
+            workflow: order,
+            executionId,
+          }),
+          value: "approved",
+        }),
+      );
+      let done = false;
+      for (let i = 0; i < 30 && !done; i++) {
+        await Bun.sleep(100);
+        const polled = await b.runPromise(order.poll(executionId));
+        done = Option.isSome(polled) && polled.value._tag === "Complete";
+      }
+      expect(done).toBe(true);
+    } finally {
+      await a.dispose();
+      await b.dispose();
+    }
+  };
+  it(
+    "wakes a run it holds when a worker completes its deferred",
+    wakes("api", "worker"),
+  );
+  it(
+    "wakes a run it holds when another api process completes its deferred",
+    wakes("api", "api"),
+  );
 });

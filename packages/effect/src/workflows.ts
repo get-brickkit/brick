@@ -186,7 +186,7 @@ export function workflowEngine(
     const store = makeStore(database, db);
     yield* store.ensure();
     const scope = yield* Effect.scope;
-    // An `api` process does not look for runs to take; it only keeps its own.
+    // An `api` process does not look for runs to take, backfill or sweep; it keeps its own runs going.
     const takesRuns =
       Option.getOrElse(
         yield* Effect.serviceOption(ProcessRole),
@@ -738,17 +738,17 @@ export function workflowEngine(
     let lastSweep = 0;
     const turn = Effect.gen(function* () {
       yield* guarded("saving the end of runs", saveUnsaved);
-      yield* guarded("backfill", store.backfill);
-      yield* guarded("recovery", recover);
+      if (takesRuns) yield* guarded("backfill", store.backfill);
+      if (takesRuns) yield* guarded("recovery", recover);
       yield* guarded("deferred check", wake);
       yield* guarded("lost runs", settleLost);
-      if (Date.now() - lastSweep >= (retention?.intervalMs ?? 0)) {
+      if (takesRuns && Date.now() - lastSweep >= (retention?.intervalMs ?? 0)) {
         lastSweep = Date.now();
         yield* guarded("retention sweep", sweep);
       }
     });
     let maintaining = false;
-    /** What a process does once it runs workflows: take what is free now, and go on renewing, taking and sweeping. A process that registers none never starts it, and an `api` process only renews. */
+    /** What a process does once it runs workflows: take what is free now, and go on renewing, taking and sweeping. A process that registers none never starts it. An `api` process does not take runs, backfill or sweep: it renews, saves and wakes the runs it holds. */
     const maintain = Effect.gen(function* () {
       if (takesRuns) yield* recover;
       if (maintaining) return;
@@ -759,7 +759,7 @@ export function workflowEngine(
         pollUnref(guarded("lease renewal", renew), every),
         scope,
       );
-      if (takesRuns) yield* Effect.forkIn(pollUnref(turn, every), scope);
+      yield* Effect.forkIn(pollUnref(turn, every), scope);
     });
 
     const engine: WorkflowEngine.WorkflowEngine["Service"] =

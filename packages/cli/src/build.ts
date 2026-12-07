@@ -103,7 +103,9 @@ if (import.meta.main) {
     port: resolvePort(undefined, ${port}),
     dashboard: { extension: ${dashboard ? 'fileURLToPath(new URL("./dashboard", import.meta.url))' : "undefined"}, theme: ${theme} },
   });
-  console.log("Brick compiled server listening on http://localhost:" + app.server.port);
+  // A worker has no server to hold the process open, and Brick's timers do not.
+  if (!app.server) setInterval(() => {}, 2 ** 30);
+  console.log(app.server ? "Brick compiled server listening on http://localhost:" + app.server.port : "Brick compiled worker running, serving no HTTP");
   shutdownOnSignal(app);
 }
 `;

@@ -1,15 +1,25 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import {
   Cause,
+  Clock,
+  Duration,
   Effect,
   Exit,
+  Fiber,
   Layer,
   Logger,
   Scope,
-  type Duration,
+  Tracer,
 } from "effect";
 import { TestClock } from "effect/testing";
-import { ProcessRole, background, brick, spanStore, type Role } from "../src";
+import {
+  ProcessRole,
+  background,
+  brick,
+  definePlugin,
+  spanStore,
+  type Role,
+} from "../src";
 import { track } from "./helpers";
 
 /** The error lines a `Logger` caught: the message and the pretty-printed cause. */
@@ -149,9 +159,88 @@ describe("background with every", () => {
     expect(lines[0]!.cause).toContain("kaboom");
   });
 
+  it("goes on after an interrupt from inside a run, and logs it", async () => {
+    let runs = 0;
+    const { result, lines } = await underTestClock(
+      background(
+        "interrupted",
+        Effect.suspend(() => {
+          runs++;
+          return Effect.interrupt;
+        }),
+        { every: "10 seconds" },
+      ),
+      () =>
+        Effect.gen(function* () {
+          yield* advance("30 seconds");
+          return runs;
+        }),
+    );
+    expect(result).toBe(4);
+    expect(lines.map((line) => line.message)).toEqual(
+      Array(4).fill("[Brick] Background 'interrupted' was interrupted"),
+    );
+  });
+
+  it("goes on after a run's own child fiber was interrupted", async () => {
+    let runs = 0;
+    const { result } = await underTestClock(
+      background(
+        "child",
+        Effect.gen(function* () {
+          runs++;
+          const child = yield* Effect.forkChild(Effect.never);
+          yield* Fiber.interrupt(child);
+          yield* Fiber.join(child);
+        }),
+        { every: "10 seconds" },
+      ),
+      () =>
+        Effect.gen(function* () {
+          yield* advance("20 seconds");
+          return runs;
+        }),
+    );
+    expect(result).toBe(3);
+  });
+
+  it("keeps its beats when every pause comes late, and does not drift", async () => {
+    let runs = 0;
+    // Each pause lasts 1 ms longer than asked, as a timer's does.
+    const late = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.clockWith((clock) =>
+        Effect.provideService(
+          effect,
+          Clock.Clock,
+          Object.assign(Object.create(clock), {
+            sleep: (duration: Duration.Duration) =>
+              clock.sleep(Duration.sum(duration, Duration.millis(1))),
+          }),
+        ),
+      );
+    await Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      yield* late(
+        Layer.buildWithScope(
+          background(
+            "late",
+            Effect.sync(() => void runs++),
+            { every: "10 millis" },
+          ),
+          scope,
+        ),
+      );
+      yield* settle;
+      yield* advance("300 millis");
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
+    // Beats at 0, 11, 21, 31 ... 291: each follows its own beat, not the late wake before it (which would give 28).
+    expect(runs).toBe(30);
+  });
+
   it("stops with its scope", async () => {
     let runs = 0;
-    await underTestClock(
+    const { lines } = await underTestClock(
       background(
         "scoped",
         Effect.sync(() => void runs++),
@@ -164,6 +253,8 @@ describe("background with every", () => {
           expect(runs).toBe(1);
         }),
     );
+    // Closing the scope is not an interrupt from inside the run.
+    expect(lines).toEqual([]);
   });
 
   it("refuses a rate that is not positive", () => {
@@ -301,5 +392,77 @@ describe("background in an app", () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it("stops before the plugins do, so a poller never runs against a stopped plugin", async () => {
+    let stopping = false;
+    let runs = 0;
+    let runsWhileStopping = 0;
+    const plugin = definePlugin({
+      name: "@acme/slow-stop",
+      app: ({ on }) => {
+        on("stop", () =>
+          Effect.sync(() => void (stopping = true)).pipe(
+            Effect.andThen(Effect.sleep(80)),
+          ),
+        );
+      },
+    });
+    const app = brick({
+      services: [],
+      requestLogging: false,
+      plugins: [plugin()],
+      layer: background(
+        "ordered",
+        Effect.sync(() => {
+          runs++;
+          if (stopping) runsWhileStopping++;
+        }),
+        { every: 5 },
+      ),
+    });
+    await app.start();
+    await waitFor(() => runs >= 3);
+    await app.stop();
+    expect(stopping).toBe(true);
+    expect(runsWhileStopping).toBe(0);
+  });
+
+  it("is built with the logger, tracer and role of the app, and the app's own layer cannot replace the tracer", async () => {
+    spanStore.clear();
+    const own: string[] = [];
+    const base = Effect.runSync(Effect.tracer);
+    const custom = Tracer.make({
+      span: (options) => {
+        own.push(options.name);
+        return base.span(options);
+      },
+    } as Tracer.Tracer);
+    const app = track(
+      brick({
+        services: [],
+        requestLogging: false,
+        telemetry: true,
+        layer: Layer.succeed(Tracer.Tracer)(custom) as any,
+      }),
+    );
+    await app.runPromise(Effect.withSpan(Effect.void, "probe"));
+    expect(spanStore.spans().map((span) => span.name)).toContain("probe");
+    expect(own).toEqual([]);
+  });
+
+  it("lets the app's own layer replace the logger", async () => {
+    const lines: string[] = [];
+    const app = track(
+      brick({
+        services: [],
+        requestLogging: false,
+        layer: Logger.layer([
+          Logger.make(({ message }) => void lines.push(String(message))),
+        ]) as any,
+      }),
+    );
+    await app.runPromise(Effect.log("hello"));
+    expect(lines).toEqual(["hello"]);
   });
 });

@@ -431,9 +431,9 @@ What changes:
 
 ### Background work and process roles
 
-The app's layer is built when the app starts (`start()`, `serve()`, `listen()`, so `brick start` and `brick dev`), not on the first request. Work that starts at boot is a layer: `background(name, effect)` forks the effect when the layer is built and interrupts it when the app stops. A layer that fails to build now fails `start()`, instead of the first request.
+The app's layer is built when the app starts (`start()`, `serve()`, `listen()`, so `brick start` and `brick dev`), not on the first request. Work that starts at boot is a layer: `background(name, effect)` forks the effect when the layer is built and interrupts it first when the app stops, before the plugins and events stop. A layer that fails to build now fails `start()`, instead of the first request.
 
-`background` does what an app wrote by hand around `Effect.forkScoped`: a root span `background <name>` per run, so its SQL, fetches and log lines reach the dashboard's traces, and a failure or a defect logged as the full `Cause` with `Effect.logError`. With `every`, it is a poller: the effect runs at a fixed rate, a run that is still going makes the process skip the beats it covers (runs never overlap), and a failure or defect is logged and the next beat runs. Its pauses use Brick's clock that does not hold the process open. Without `every`, the effect runs once, and one that fails ends there.
+`background` does what an app wrote by hand around `Effect.forkScoped`: a root span `background <name>` per run, so its SQL, fetches and log lines reach the dashboard's traces, and a failure or a defect logged as the full `Cause` with `Effect.logError`. With `every`, it is a poller: the effect runs on beats anchored to its first run (`first + n * every`, so a late timer never adds up to a drift), a run that is still going makes the process skip the beats it covers (runs never overlap), and a failure, a defect or an interrupt from inside the run is logged and the next beat runs. Only stopping the app ends it. Its pauses use Brick's clock that does not hold the process open. Without `every`, the effect runs once, and one that fails ends there.
 
 <Tabs items={["0.16", "0.17"]}>
   <Tab value="0.16">
@@ -481,25 +481,26 @@ A schedule's failure is logged the same way now, as `[Brick] Schedule '<name>' f
 
 **Roles.** One app file can run as different processes. `brick({ role })`, `BRICK_ROLE` or `brick start --role` picks what a process does, and `BRICK_ROLE` wins over the option. `app.role` reads it. An unknown value throws.
 
-| Subsystem                                                                   | `api` | `worker`             | `all` (default) |
-| --------------------------------------------------------------------------- | ----- | -------------------- | --------------- |
-| HTTP server and sockets                                                     | yes   | no (`listen` throws) | yes             |
-| Recording events (outbox writes)                                            | yes   | yes                  | yes             |
-| Delivering events, listeners                                                | no    | yes                  | yes             |
-| Schedules                                                                   | no    | yes                  | yes             |
-| Workflow engine: taking runs nobody holds, waking suspended runs, retention | no    | yes                  | yes             |
-| Workflow engine: renewing the lease of runs this process holds              | yes   | yes                  | yes             |
-| `background(...)` layers                                                    | no    | yes                  | yes             |
-| The app's own layer, and plugin `app.start` and `app.stop`                  | yes   | yes                  | yes             |
+| Subsystem                                                                | `api` | `worker`             | `all` (default) |
+| ------------------------------------------------------------------------ | ----- | -------------------- | --------------- |
+| HTTP server and sockets                                                  | yes   | no (`listen` throws) | yes             |
+| Recording events (outbox writes)                                         | yes   | yes                  | yes             |
+| Delivering events, listeners                                             | no    | yes                  | yes             |
+| Schedules                                                                | no    | yes                  | yes             |
+| Workflow engine: taking runs nobody holds, backfill, retention           | no    | yes                  | yes             |
+| Workflow engine: renewing, saving and waking the runs this process holds | yes   | yes                  | yes             |
+| `background(...)` layers                                                 | no    | yes                  | yes             |
+| The app's own layer, and plugin `app.start` and `app.stop`               | yes   | yes                  | yes             |
 
-An `api` process acts as `events: { dispatch: false }` does, with no change to your `events` option. A `worker` is what `brick worker` runs, and it also runs `background` layers and the workflow engine. `brick start --role worker` serves no HTTP, and a dashboard the app configures still starts on its own port.
+An `api` process acts as `events: { dispatch: false }` does, with no change to your `events` option. A `worker` is what `brick worker` runs, and it also runs `background` layers and the workflow engine. `brick start --role worker` serves no HTTP, and a dashboard the app configures still starts on its own port and reports the worker healthy from inside the process. In a worker, `start()` also starts event delivery and schedules, since it has no server to start for; `listen()` throws. The services your own layer provides never replace the ones Brick provides (databases, storage, tracer), though it may replace the logger.
 
 <Callout type="warn">
-  A workflow that an `api` process starts runs there while the process lives,
-  and the process renews its lease. Nothing in the `api` role wakes it from a
-  `DurableDeferred` or `DurableClock`, or takes it back after a crash: a
-  `worker` does that after the lease runs out. Start workflows from the
-  `worker`, or from an event listener, when you split roles.
+  A workflow that an `api` process starts runs there while the process lives.
+  The process renews its lease, saves its end and wakes it when a
+  `DurableDeferred` it waits on is completed, in any process. It does not take
+  runs that nobody holds, such as those of a process that crashed: a `worker`
+  does that after the lease runs out. Start workflows from the `worker`, or from
+  an event listener, when you want a crash to cost nothing.
 </Callout>
 
 ## Checklist
@@ -2571,7 +2572,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Sockets, workflows and events**
 
-- **`background` and roles exist only in `@brickkit/effect`.** Classic core has neither: its layer is built on the first request, and `dispatch: false` plus `brick worker` is how it splits processes. A workflow started in an `api` process is not woken or recovered by it (see [Background work and process roles](#background-work-and-process-roles)).
+- **`background` and roles exist only in `@brickkit/effect`.** Classic core has neither: its layer is built on the first request, and `dispatch: false` plus `brick worker` is how it splits processes. A workflow started in an `api` process is not recovered by it after a crash (see [Background work and process roles](#background-work-and-process-roles)).
 - **The workflow engine's runs are held by one process, and only that process acts on them.** `interrupt` and `resume` of a run act in the process that holds it, and do nothing in another. A run is not handed to another process while its holder lives, so a long run does not spread over several. A stalled holder (a pause longer than `leaseMs`) loses its run, and the activity it was in the middle of may run again in the process that takes it.
 - **`Activity.retry` takes no `schedule`.** Effect's `Activity.retry` omits it from its options, so a delay between attempts is a sleep inside the activity, and a restart during it runs that attempt again. A `DurableClock` between separate activities is saved.
 - **Workflow listeners and schedules run on `workflowEngine`**, not on the Workflow SDK. There is no `world`, and `@brickkit/redis-world` and `@brickkit/bullmq-world` do not apply. A listener's `workflow` is `true`, not a `"use workflow"` function.

@@ -1,4 +1,13 @@
-import { Cause, Clock, Duration, Effect, Layer, Option } from "effect";
+import {
+  Cause,
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  type Scope,
+} from "effect";
 import { unref } from "./events/unref";
 import { ProcessRole } from "./role";
 import { ATTR } from "./telemetry-names";
@@ -15,42 +24,59 @@ export interface BackgroundOptions {
 }
 
 /**
+ * The scope an app's background fibers run in, so `stop()` can end them before
+ * the plugins and events stop. Outside `brick()`, a `background` layer runs in
+ * the scope of the layer.
+ *
+ * @internal
+ */
+export class BackgroundScope extends Context.Service<
+  BackgroundScope,
+  Scope.Scope
+>()("@brickkit/effect/BackgroundScope") {}
+
+/**
  * One run of a background effect: a root span `background <name>` (so the SQL,
  * fetches and log lines of the run reach the dashboard's traces), and a failure
- * or defect logged as the full `Cause` and swallowed. Only an interrupt passes.
+ * or defect logged as the full `Cause` and swallowed. An interrupt that came
+ * from inside the run (a child fiber, `Effect.interrupt`) is logged and
+ * swallowed too, so a poller goes on. The interrupt of the fiber itself, by its
+ * scope closing, is not caught: Effect does not run handlers for it.
  */
 const run = <E, R>(name: string, effect: Effect.Effect<unknown, E, R>) =>
   effect.pipe(
     Effect.tapCause((cause) =>
       Cause.hasInterruptsOnly(cause)
-        ? Effect.void
+        ? Effect.logWarning(`[Brick] Background '${name}' was interrupted`)
         : Effect.logError(`[Brick] Background '${name}' failed`, cause),
     ),
     Effect.withSpan(`background ${name}`, {
       root: true,
       attributes: { [ATTR.background]: name },
     }),
-    Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void,
-    ),
+    Effect.catchCause(() => Effect.void),
   );
 
-/** `tick` at a fixed rate: a run that overruns skips the beats it covered. One fiber, with the pauses on Brick's unref clock. */
+/**
+ * `tick` at a fixed rate, anchored to the first beat: the beats are `first + n *
+ * interval`, so the pauses never add up to a drift. A run that overruns skips
+ * the beats it covered. One fiber, with the pauses on Brick's unref clock.
+ */
 const everyBeat = <E, R>(
   tick: Effect.Effect<unknown, E, R>,
   interval: Duration.Input,
 ) => {
   const beat = Duration.toMillis(interval);
-  return Effect.forever(
-    Effect.gen(function* () {
-      const startedAt = yield* Clock.currentTimeMillis;
+  return Effect.gen(function* () {
+    const first = yield* Clock.currentTimeMillis;
+    for (let n = 0; ;) {
       yield* tick;
       const now = yield* Clock.currentTimeMillis;
-      const next =
-        startedAt + (Math.floor((now - startedAt) / beat) + 1) * beat;
-      yield* unref(Effect.sleep(next - now));
-    }),
-  );
+      // At least the next beat, even when the timer fired a little early.
+      n = Math.max(n + 1, Math.floor((now - first) / beat) + 1);
+      yield* unref(Effect.sleep(Math.max(0, first + n * beat - now)));
+    }
+  });
 };
 
 /**
@@ -86,9 +112,12 @@ export const background = <E, R>(
     Effect.gen(function* () {
       const role = yield* Effect.serviceOption(ProcessRole);
       if (Option.getOrElse(role, () => "all") === "api") return;
-      yield* Effect.forkScoped(
-        options.every === undefined ? work : everyBeat(work, options.every),
-      );
+      const fiber =
+        options.every === undefined ? work : everyBeat(work, options.every);
+      const scope = yield* Effect.serviceOption(BackgroundScope);
+      yield* Option.isSome(scope)
+        ? Effect.forkIn(fiber, scope.value)
+        : Effect.forkScoped(fiber);
     }),
   );
 };

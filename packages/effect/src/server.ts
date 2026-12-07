@@ -1,12 +1,14 @@
 import {
   Cause,
   Effect,
+  Exit,
   type Fiber,
   Layer,
   Logger,
   ManagedRuntime,
   Option,
   Result,
+  Scope,
   type Tracer,
 } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -117,6 +119,7 @@ import type { EventsOptions } from "./events/types";
 import { mountSockets, type SocketsOptions } from "./socket-server";
 import { mountRawSockets, type RawSocketStats } from "./raw-socket";
 import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
+import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
 import { WorkflowState } from "./workflows";
 import { socketPath } from "./socket";
@@ -732,10 +735,12 @@ export function brick(options: BrickOptions = {}): BrickApp {
       service.storage ? [service.storage] : [],
     ),
   ]);
+  const backgroundScope = Scope.makeUnsafe();
+  // A logger the app's own layer provides replaces this one.
+  const loggerLayer = Logger.layer([brickLogger]);
   const infrastructure = [
-    // First, so a logger the app's own layer provides replaces it.
-    Logger.layer([brickLogger]),
     Layer.succeed(ProcessRole)(role),
+    Layer.succeed(BackgroundScope)(backgroundScope),
     ...databases,
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
@@ -750,13 +755,15 @@ export function brick(options: BrickOptions = {}): BrickApp {
       : []),
   ];
   const infrastructureLayer = Layer.mergeAll(
+    loggerLayer,
     ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
   );
-  // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does.
+  // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does. Merged between the logger and the rest, as before: it may replace the logger, and never the services Brick provides.
   const base: Layer.Layer<never, any, never> = options.layer
     ? Layer.mergeAll(
-        infrastructureLayer,
+        loggerLayer,
         Layer.provide(options.layer, infrastructureLayer),
+        ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
       )
     : infrastructureLayer;
   const eventsOptions = plugins.listeners.length
@@ -1276,18 +1283,24 @@ export function brick(options: BrickOptions = {}): BrickApp {
         requestIP(request: Request): { address: string } | null;
       })
     | undefined;
-  // The layer first, so the app's background work starts at boot, then the plugins.
+  // Delivery and schedules start once; a failure is for the caller, who may try again.
+  let eventsStarting: Promise<void> | undefined;
+  const startEvents = () =>
+    (eventsStarting ??= appEvents?.start().catch((error) => {
+      eventsStarting = undefined;
+      throw error;
+    }));
+  // The layer first, so the app's background work starts at boot, then the plugins, and in a worker, which has no server to start for, event delivery.
   let starting: Promise<void> | undefined;
   const start = () =>
     (starting ??= (async () => {
       await runtime.context();
       await plugged.start();
+      if (role === "worker") await startEvents();
     })().catch((error) => {
       starting = undefined;
       throw error;
     }));
-  const startEvents = () =>
-    appEvents?.start().catch((error) => console.error("[Brick events]", error));
   const app: BrickApp = {
     fetch,
     handle: fetch,
@@ -1309,7 +1322,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
         },
         websocket: sockets?.websocket ?? { message() {} },
       });
-      ready.then(startEvents, (error) => {
+      ready.then(startEvents).catch((error) => {
         console.error("[Brick] The app failed to start:", error);
         app
           .stop()
@@ -1325,6 +1338,8 @@ export function brick(options: BrickOptions = {}): BrickApp {
     async stop(force) {
       // Before the server closes every connection.
       if (force !== true) await raw.drain();
+      // First, so a poller never runs against a plugin that has stopped.
+      await Effect.runPromise(Scope.close(backgroundScope, Exit.void));
       await server?.stop(true);
       server = undefined;
       try {
@@ -1359,8 +1374,10 @@ export function brick(options: BrickOptions = {}): BrickApp {
     },
     async serve({ port }) {
       await start();
-      if (role === "worker") await startEvents();
-      else app.listen(port);
+      if (role !== "worker") {
+        app.listen(port);
+        await startEvents();
+      }
       return app;
     },
     shutdown: (force) => app.stop(force),
