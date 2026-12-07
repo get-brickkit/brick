@@ -34,7 +34,7 @@ const compare = (a: Triple, b: Triple) =>
   a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
 /**
- * Whether `version` is in a semver `range`: `^0.11.0`, `~0.11.2`, `>=0.11 <0.13`,
+ * Whether `version` is in a semver `range`: `^0.11.0`, `~0.11.2`, `>=0.11.0`,
  * `0.11.x`, `*`, and `||` between alternatives. Prerelease tags are ignored.
  */
 export function satisfiesRange(version: string, range: string): boolean {

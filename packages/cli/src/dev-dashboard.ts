@@ -539,7 +539,7 @@ export function startDevDashboard(
    * Pass `/app/*` to the app, so the extension's pages read it from the
    * dashboard's own origin. Only the dashboard's page may use it, as with the
    * API proxy. A credential for the dashboard itself is not passed on; who the
-   * dashboard let in is, signed, for `ctx.dashboard` and `dashboardUser()`.
+   * dashboard let in is, signed, for `DashboardIdentity` and `dashboardUser()`.
    */
   async function app(
     request: IncomingMessage,

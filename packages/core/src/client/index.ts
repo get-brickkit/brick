@@ -1,5 +1,8 @@
 import type { HttpMethod } from "./http";
 import type { ActionExecutionError } from "./errors";
+// The names match the wire's `name` field. Import as an alias next to the server's `ValidationError`.
+export { ActionExecutionError, ValidationError } from "./errors";
+export type { ValidationErrorItem } from "./errors";
 import { decodeError, type StandardErrorCode } from "./protocol";
 import { connectSocket } from "./socket";
 import { kebabCase } from "./kebab";
@@ -231,19 +234,24 @@ export type InferActionFailure<A> = ActionExecutionError & {
 };
 
 /**
- * Typed caller for one action. Required inputs stay required; actions whose
- * input includes `undefined` (no schema / all-optional) can be called bare.
+ * Typed caller for one action. Required inputs stay required. An action can be
+ * called bare when its input may be `undefined` (no schema), or is an object
+ * whose fields are all optional, which the server reads as `{}`.
  */
 export type BrickActionCaller<A> =
   undefined extends InferActionInput<A>
-    ? (
-        input?: InferActionInput<A>,
-        options?: BrickCallOptions,
-      ) => Promise<InferActionOutput<A>>
-    : (
-        input: InferActionInput<A>,
-        options?: BrickCallOptions,
-      ) => Promise<InferActionOutput<A>>;
+    ? OptionalInputCaller<A>
+    : {} extends InferActionInput<A>
+      ? OptionalInputCaller<A>
+      : (
+          input: InferActionInput<A>,
+          options?: BrickCallOptions,
+        ) => Promise<InferActionOutput<A>>;
+
+type OptionalInputCaller<A> = (
+  input?: InferActionInput<A>,
+  options?: BrickCallOptions,
+) => Promise<InferActionOutput<A>>;
 
 /** Recursively maps action leaves and their namespaces to browser callers. */
 export type BrickClient<T> =

@@ -101,7 +101,15 @@ function tableFields(
   return databaseFieldsSchema.parse(staticValue(expression));
 }
 
-export const docsMarkdownOptions = { headingIds: false } satisfies LLMsOptions;
+// `output: "string"` makes the Markdown static text. Without it fumadocs renders
+// the page's JSX elements as components, so `replaceSource` below would lose to
+// them and the twin would keep raw `<Tabs>` and `<DatabaseTable>`.
+export const docsMarkdownOptions = {
+  headingIds: false,
+  output: "string",
+} satisfies LLMsOptions;
+
+const NOCHECK = /(?:^|\s)nocheck(?:=(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)/;
 
 export function remarkDocsMarkdown() {
   return (tree: Root, file: Parameters<typeof replaceSource>[0]) => {
@@ -121,13 +129,14 @@ export function remarkDocsMarkdown() {
         }
       }
     });
-    // Hidden setup for the snippet check: the page and its Markdown twin
-    // show only what follows the cut marker.
+    // The snippet check's marks stay out of the Markdown twin: hidden setup
+    // above the cut marker, and `nocheck="reason"` in the fence.
     visit(tree, "code", (node) => {
       const { shown } = splitSetup(node.value);
-      if (shown === node.value) return;
+      const meta = node.meta?.replace(NOCHECK, "").trim();
+      if (shown === node.value && meta === node.meta) return;
       node.value = shown;
-      const info = [node.lang, node.meta].filter(Boolean).join(" ");
+      const info = [node.lang, meta].filter(Boolean).join(" ");
       replaceSource(file, node, `\`\`\`${info}\n${shown}\n\`\`\``);
     });
     visit(tree, (node) => {

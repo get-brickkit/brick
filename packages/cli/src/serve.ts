@@ -78,7 +78,7 @@ export function printBanner(
     dashboard?: Pick<ProductionDashboard, "host" | "port">;
   },
 ) {
-  const { services, routes } = app.definition;
+  const { services, routes, sockets } = app.definition;
   console.log(`\n🧱 Brick-TS ${options.label} Server`);
   console.log(`   Registered Services: ${services.length}`);
   for (const svc of services) {
@@ -86,6 +86,9 @@ export function printBanner(
     for (const route of routes)
       if (route.service === svc.name)
         console.log(`     -> ${route.method.padEnd(6)} ${route.path}`);
+    for (const socket of sockets)
+      if (socket.service === svc.name)
+        console.log(`     -> ${"WS".padEnd(6)} ${socket.path}`);
   }
   const base = `http://localhost:${options.port}`;
   const serves = app.role !== "worker";

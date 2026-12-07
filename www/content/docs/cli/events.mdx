@@ -1,0 +1,72 @@
+---
+title: events
+description: How brick events lists the dead event deliveries in the app's outbox and puts them back in line with --retry.
+snippets: checked
+---
+
+`brick events` reads the outbox tables of your app's databases and prints each dead delivery: a delivery whose listener failed on every attempt, or whose `retry` returned `"dead"`.
+
+```sh
+brick events src/app.ts
+```
+
+```text
+DELIVERY                                   ATTEMPTS  OCCURRED                  LAST ERROR
+evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm  1         2026-12-08T09:12:03.411Z  CRM rejected bob@example.invalid
+```
+
+When no delivery is dead, it prints `No dead deliveries.`
+
+## The table comes from the database
+
+The command loads the app, opens its databases, and reads the rows with the status `dead`. It shows the 100 newest, newest first. When there are more, the last line says how many. The command delivers nothing itself and exits when it has printed the table.
+
+| Column       | Shows                                                          |
+| :----------- | :------------------------------------------------------------- |
+| `DELIVERY`   | The delivery ID: the event ID, a colon, and the listener name. |
+| `ATTEMPTS`   | How many times the listener ran for this delivery.             |
+| `OCCURRED`   | When the event was recorded, in ISO 8601.                      |
+| `LAST ERROR` | The message of the last failure.                               |
+
+## --retry puts dead deliveries back in line
+
+`--retry <delivery id>` resets the delivery's attempts and makes it due now. `--retry all` does the same for every dead delivery. The command does not run the listener. The next poll of a process that delivers events runs it. That process is `brick worker`, or `brick start` with the `all` or `worker` role:
+
+```sh
+brick events src/app.ts --retry evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm
+```
+
+```text
+Put 1 dead delivery back in line: a process delivering events runs it at its next poll.
+```
+
+If no dead delivery has that ID, the command prints `No dead delivery '<id>'.` and changes nothing. In code, `app.events.listDead()` and `app.events.retryDead(deliveryId)` do the same.
+
+## Flags
+
+| Flag                  | Default                   | Description                                                       |
+| :-------------------- | :------------------------ | :---------------------------------------------------------------- |
+| `[entry]`             | `entry` from the config   | The module that default-exports the app.                          |
+| `--retry <id \| all>` | none                      | Puts this dead delivery, or all of them, back instead of listing. |
+| `--config <path>`     | nearest `brick.config.ts` | The config file to read.                                          |
+
+## Config keys
+
+`brick events` reads `entry` only.
+
+## Exit codes
+
+| Code | When                                                     |
+| :--- | :------------------------------------------------------- |
+| `0`  | The table was printed, or the retry ran.                 |
+| `1`  | The entry is missing, or the app has no `events` option. |
+
+```text
+Brick: this app has no events. Add them with brick({ events: { listeners } }).
+```
+
+## Next
+
+- [Events and listeners](/docs/events-and-listeners) explains delivery, retries, and the outbox table.
+- [Retry a failed listener](/docs/guides/retry-a-failed-listener) makes a delivery dead and replays it.
+- [`brick worker`](/docs/cli/worker) delivers events without HTTP.

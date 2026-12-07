@@ -37,6 +37,7 @@ import {
 import { writeServiceManifest } from "./manifest";
 import { runLint } from "./lint";
 import { runDbCommand } from "./db";
+import { runEventsCommand } from "./events";
 import { runSchedulesCommand } from "./schedules";
 import { commanderOutput, Layout, type CommandLayout } from "./cli-output";
 import cliPkg from "../package.json";
@@ -157,11 +158,11 @@ const VALUE_OPTIONS = new Set([
   "--port",
   "--role",
   "--outdir",
-  "--prefix",
   "--output",
   "--out",
   "--name",
   "--run",
+  "--retry",
 ]);
 
 /** `commander` took the word after `--output` as its value, whatever it looked like. */
@@ -430,6 +431,35 @@ const schedules = Command.make(
   layout({ args: "[entry]", options: true }),
 );
 
+const events = Command.make(
+  "events",
+  {
+    retry: optionalValue(
+      "retry",
+      "id|all",
+      "Put this dead delivery, or all of them, back in line",
+    ),
+    entry: entryArgument("entry", APP_ENTRY_HELP),
+  },
+  Effect.fn(function* (opts) {
+    const path = ["brick", "events"];
+    const entryArg = yield* positional(path, opts.entry);
+    const project = yield* projectOf;
+    const entry = yield* requireEntry(path, entryArg, project);
+    const output = yield* attempt(() =>
+      runEventsCommand(entry, { retry: Option.getOrUndefined(opts.retry) }),
+    );
+    console.log(output);
+    // The app's database connections would keep the process open.
+    yield* exit(0);
+  }),
+).pipe(
+  Command.withDescription(
+    "List the app's dead event deliveries, or retry them with --retry",
+  ),
+  layout({ args: "[entry]", options: true }),
+);
+
 const build = Command.make(
   "build",
   {
@@ -445,26 +475,11 @@ const build = Command.make(
       "file",
       "Dashboard extension module to build into <outdir>/dashboard",
     ),
-    prefix: optionalValue(
-      "prefix",
-      "path",
-      "DEPRECATED: configure prefix in brick() app instead",
-    ),
-    noRequestLogging: toggle(
-      "no-request-logging",
-      "DEPRECATED: configure requestLogging in brick() app instead",
-    ),
     entry: entryArgument("entry", APP_ENTRY_HELP),
   },
   Effect.fn(function* (opts) {
     const path = ["brick", "build"];
     const entryArg = yield* positional(path, opts.entry);
-    if (Option.isSome(opts.prefix) || opts.noRequestLogging)
-      return yield* Effect.fail(
-        new ConfigError(
-          "Brick: configure prefix and requestLogging in your default-exported brick() app instead of build flags.",
-        ),
-      );
     const project = yield* projectOf;
     const build = project.config.build;
     // shortcut: brick() sets up request logging when the app is created, so
@@ -763,6 +778,7 @@ const program = brickCommand.pipe(
     start,
     worker,
     schedules,
+    events,
     build,
     gen.pipe(Command.withSubcommands([genOpenapi, genClient, genManifest])),
     db,
@@ -775,6 +791,7 @@ const program = brickCommand.pipe(
         "start",
         "worker",
         "schedules",
+        "events",
         "build",
         "gen",
         "db",

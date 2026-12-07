@@ -95,6 +95,21 @@ describe("telemetry spans", () => {
     expect(names("end")).toContain("action users.getUser");
   });
 
+  it("traces by default while a CLI listens for spans, unless the app sets telemetry: false", async () => {
+    const key = Symbol.for(GLOBAL_SYMBOL.spanListeners);
+    const globals = globalThis as Record<symbol, unknown>;
+    expect(buildApp().definition.telemetry).toBe(false);
+    globals[key] = new Set([() => {}]);
+    try {
+      expect(buildApp().definition.telemetry).toBe(true);
+      expect(buildApp(false).definition.telemetry).toBe(false);
+      await postJson(buildApp(), "/api/users/get-user", { id: "usr_42" });
+    } finally {
+      delete globals[key];
+    }
+    expect(spanNamed("action users.getUser").status).toBe("unset");
+  });
+
   it("marks server faults on the action and request spans with the code and exception", async () => {
     const app = buildApp(true);
     const response = await postJson(app, "/api/users/explode", {});

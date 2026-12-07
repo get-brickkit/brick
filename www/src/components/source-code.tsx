@@ -19,9 +19,12 @@ export function SourceCode({
       lang,
       themes: codeThemes,
       defaultColor: false,
-    }).then((result) => {
-      if (active) setHtml(result);
-    });
+    })
+      .then((result) => {
+        if (active) setHtml(result);
+      })
+      // An unsupported lang rejects; the plain <pre> below stays.
+      .catch(() => {});
     return () => {
       active = false;
     };

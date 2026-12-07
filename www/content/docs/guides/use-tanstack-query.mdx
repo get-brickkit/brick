@@ -16,7 +16,7 @@ bun add @tanstack/react-query @tanstack/query-core
 
 `createBrickQueryClient` takes the same options as `createBrickClient`. Each action in it is still a function you can call, and it also has `queryOptions`, `mutationOptions`, and `queryKey`.
 
-```ts nocheck title="src/lib/api.ts"
+```ts title="src/lib/api.ts" nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import { createBrickQueryClient } from "@brickkit/core/tanstack-query";
 import { contract } from "../../_brick/contract";
 
@@ -33,7 +33,7 @@ export const api = createBrickQueryClient({
 
 TanStack Query keeps its cache in a `QueryClient`. Create one per browser session in the root route and pass it to `QueryClientProvider`. `useState` keeps the same client across renders.
 
-```tsx nocheck title="src/routes/__root.tsx"
+```tsx title="src/routes/__root.tsx"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   HeadContent,
@@ -70,7 +70,7 @@ function Root() {
 
 `api.todo.list.queryOptions({ input })` returns a `queryKey` and a `queryFn`. Pass them to `useQuery`, and add any other TanStack option beside them. `api.todo.add.mutationOptions()` returns a `mutationKey` and a `mutationFn` that takes the action's input.
 
-```tsx nocheck title="src/routes/index.tsx"
+```tsx title="src/routes/index.tsx" nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
@@ -124,7 +124,7 @@ Start the app with `vite dev` and open it. Type a title and press **Add**. The b
 
 The options work with any `QueryClient` method, such as a route loader that calls `ensureQueryData` or a script. This script reads the open todos, adds one, invalidates every `list` query, and reads again:
 
-```ts nocheck title="scripts/todos.ts"
+```ts title="scripts/todos.ts" nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import { QueryClient } from "@tanstack/query-core";
 import { api } from "../src/lib/api";
 

@@ -6,7 +6,7 @@ snippets: checked
 
 The dashboard is a prebuilt [Effect UI](https://ui.effect.website) app. One module of your own extends it at run time with pages, sidebar links, contents for a fixed set of slots, and a root around the whole app. Brick bundles only your module and does not rebuild the dashboard.
 
-```ts nocheck title="src/dashboard/index.ts"
+```ts title="src/dashboard/index.ts"
 import {
   DashboardProvider,
   Metric,
@@ -152,7 +152,7 @@ The slots stay the same when the dashboard's layout changes. Each slot takes a c
 
 `root` is a component with one slot, `children`, where the dashboard goes. Use it for a service your pages share, analytics, or feature flags. `Component.provide` on the root gives Layers to everything below it.
 
-```ts nocheck
+```ts
 import { Html } from "@effect/ui/html";
 import { Schema } from "effect";
 
@@ -198,7 +198,7 @@ Every call a page makes to the app goes through the `DashboardApi` service, and 
 
 Fetch data with an Effect UI `Query`, which caches it per arguments and fetches it again on request. Change data with a `Command`.
 
-```ts nocheck
+```ts
 import { ApiError, DashboardApi, appJson } from "@brickkit/cli/dashboard";
 import { Query } from "@effect/ui";
 import { Effect, Schema } from "effect";
@@ -286,7 +286,7 @@ Brick compiles your module's Tailwind classes against the dashboard's tokens, so
 
 `dashboard.theme` sets token values for light and dark mode, the corner radius, and the fonts:
 
-```ts nocheck
+```ts nocheck="an option object of dashboard(), not a file"
 theme: {
 	light: { primary: "oklch(0.55 0.2 260)", "chart-1": "oklch(0.8 0.1 260)" },
 	dark: { primary: "oklch(0.7 0.15 260)" },

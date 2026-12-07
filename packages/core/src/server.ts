@@ -86,6 +86,7 @@ import { resolveSecrets, type SecretSource } from "./secrets";
 import {
   instrumentFetch,
   recordResponse,
+  cliListeners,
   telemetryLayerOf,
   type TelemetryOptions,
   traceparentOf,
@@ -266,8 +267,8 @@ export interface BrickOptions<
   plugins?: readonly PluginInstance<any, any>[];
   /**
    * Record a span for each request, action, outbound `fetch` and SQL
-   * statement (default false). `brick dev` and the dashboard read them from
-   * `spanStore`.
+   * statement. Default: on under `brick dev` and the Vite plugin, whose
+   * dashboard reads them, off otherwise. `false` turns it off there too.
    */
   telemetry?: boolean | TelemetryOptions;
   /**
@@ -275,7 +276,7 @@ export interface BrickOptions<
    * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
    */
   dashboard?: DashboardOptions;
-  /** Where `defineSecret` reads from, and whether to check every secret at startup (default true). */
+  /** Where `defineSecret` reads from, and whether `start()`, `listen()` and `serve()` check every secret first (default true). */
   secrets?: { source?: SecretSource; validate?: boolean };
 }
 
@@ -546,7 +547,7 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
     return { input: merged, wire: "json" as Wire };
   });
 
-/** The error an endpoint's handler failed with, as a 4xx the way a thrown `{ status }` is in core. */
+/** The error an endpoint's handler failed with, as a 4xx, the way a thrown `{ status }` was in 0.16. */
 const httpStatusError = (error: unknown): unknown =>
   !asFailure(error) &&
   error !== null &&
@@ -614,12 +615,12 @@ export function brick<
     requestLogging = true,
   } = options;
   const services = options.services ?? getGlobalRegistry().list();
-  if (options.secrets?.validate !== false)
-    resolveSecrets({ source: options.secrets?.source });
   const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
-  // The dashboard shows what is traced, so having one means tracing.
-  const telemetry = Boolean(options.telemetry) || dashboard !== undefined;
+  // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
+  const telemetry =
+    Boolean(options.telemetry ?? cliListeners()?.size) ||
+    dashboard !== undefined;
   if (telemetry) instrumentFetch();
   const cors = options.cors ? corsHook(options.cors) : undefined;
   const documentation = normalizeDocumentation(options.documentation);
@@ -1148,7 +1149,7 @@ export function brick<
         ]
       : []),
   ];
-  // Core's Elysia answers an unmatched route with its own problem+json and no Brick headers.
+  // 0.16's Elysia answered an unmatched route with its own problem+json and no Brick headers.
   const notFound = HttpRouter.route(
     "*",
     "*",
@@ -1336,9 +1337,15 @@ export function brick<
       throw error;
     }));
   // The layer first, so the app's background work starts at boot, then the plugins, and in a worker, which has no server to start for, event delivery.
+  // At start, not in brick(): a test imports the app and calls it without the production secrets.
+  const checkSecrets = () => {
+    if (options.secrets?.validate !== false)
+      resolveSecrets({ source: options.secrets?.source });
+  };
   let starting: Promise<void> | undefined;
   const start = () =>
     (starting ??= (async () => {
+      checkSecrets();
       await runtime.context();
       await plugged.start();
       if (role === "worker") await startEvents();
@@ -1346,9 +1353,25 @@ export function brick<
       starting = undefined;
       throw error;
     }));
+  // Mounted through `app.fetch` alone, nothing starts what runs beside requests: say so once.
+  const delivers = appEvents?.describe().dispatch === true;
+  const unstarted = [
+    ...(delivers ? ["event delivery and schedules"] : []),
+    ...(plugins.lifecycles.length ? ["plugin start hooks"] : []),
+  ];
+  let warned = !unstarted.length;
+  const mounted: BrickApp["fetch"] = (input, init) => {
+    if (!warned && !starting) {
+      warned = true;
+      console.warn(
+        `[Brick] app.fetch serves requests, but nothing started the app, so ${unstarted.join(" and ")} do not run. Call \`await app.start()\`${delivers ? " and `await app.events.start()`" : ""} before serving.`,
+      );
+    }
+    return fetch(input, init);
+  };
   const app: BrickApp = {
-    fetch,
-    handle: fetch,
+    fetch: mounted,
+    handle: mounted,
     role,
     start,
     listen(port) {
@@ -1356,6 +1379,7 @@ export function brick<
         throw new Error(
           "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
         );
+      checkSecrets();
       const ready = start();
       void server?.stop(true);
       server = Bun.serve({

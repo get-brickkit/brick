@@ -50,7 +50,7 @@ Any callback can `yield*` a service from the layer: actions, guards, middleware,
 
 An action's type records each service it reads. Give `brick()` the actions in a literal array, and a layer that misses one is a type error that names it:
 
-```ts nocheck
+```ts nocheck="shows the type error the compiler reports, on purpose"
 export default brick({
   services: [accounts],
   actions: [invite],

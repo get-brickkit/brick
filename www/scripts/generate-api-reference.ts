@@ -38,8 +38,9 @@ function projectFor(tsconfig: string): Project {
 }
 
 /**
- * Functions the packages define that have no description yet, so their pages
- * show a signature and nothing else. `--coverage` lists them by file.
+ * Functions the packages define that have no description, so their pages
+ * show a signature and nothing else. `--coverage` lists them by file, and
+ * `--check` lists them and fails, which `docs:check` runs.
  */
 function reportCoverage(entries: EntryPage[]): void {
   const seen = new Set<string>();
@@ -63,11 +64,18 @@ function reportCoverage(entries: EntryPage[]): void {
   console.log(
     `[api-reference] ${missing.length} functions have no description`,
   );
-  if (process.argv.includes("--coverage"))
+  const check = process.argv.includes("--check");
+  if (check || process.argv.includes("--coverage"))
     for (const symbol of missing)
       console.log(
         `  ${symbol.source?.path}:${symbol.source?.line} ${symbol.name}`,
       );
+  if (check && missing.length > 0) {
+    console.error(
+      "Describe each function above in the JSDoc over its declaration.",
+    );
+    process.exitCode = 1;
+  }
 }
 
 export async function generateApiReference(): Promise<void> {

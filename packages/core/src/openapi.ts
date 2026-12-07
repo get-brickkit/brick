@@ -29,6 +29,26 @@ export interface OpenApiOptions {
 type Json = Record<string, any>;
 
 /**
+ * What `strict` refuses, as JSON Schema: `true` closes the root object, `"deep"` every inline one too.
+ * shortcut: `"deep"` leaves a `$ref` inside the body open, since the named schema may also describe an output; inline it when a user needs it closed.
+ */
+const closeObjects = (node: any, strict: boolean | "deep"): any =>
+  !strict || !node || typeof node !== "object"
+    ? node
+    : Array.isArray(node)
+      ? node.map((item) => closeObjects(item, strict))
+      : Object.fromEntries(
+          Object.entries(node).map(([key, value]) => [
+            key,
+            key === "additionalProperties" && value === true
+              ? false
+              : strict === "deep"
+                ? closeObjects(value, strict)
+                : value,
+          ]),
+        );
+
+/**
  * Build the OpenAPI 3.1 document for the services: one path per action route,
  * with request and response schemas from the actions' Schemas, their declared
  * errors, tags by service, and a bearer security scheme where an action
@@ -243,19 +263,28 @@ export function generateOpenApiSpec({
             schema,
           });
     } else if (root) {
-      const body = pathParams.length
-        ? {
-            ...(root.$ref
-              ? schemas[String(root.$ref).split("/").pop()!]
-              : root),
-            properties: Object.fromEntries(
-              Object.entries(properties).filter(
-                ([n]) => !pathParams.includes(n),
+      const strict = action.config.strict ?? true;
+      const closed = closeObjects(
+        pathParams.length
+          ? {
+              ...(root.$ref
+                ? schemas[String(root.$ref).split("/").pop()!]
+                : root),
+              properties: Object.fromEntries(
+                Object.entries(properties).filter(
+                  ([n]) => !pathParams.includes(n),
+                ),
               ),
-            ),
-            required: required.filter((n) => !pathParams.includes(n)),
-          }
-        : root;
+              required: required.filter((n) => !pathParams.includes(n)),
+            }
+          : root,
+        strict,
+      );
+      // A named schema may serve an output too, so the body closes it where it points at it.
+      const body =
+        strict && closed.$ref
+          ? { ...closed, unevaluatedProperties: false }
+          : closed;
       operation.requestBody = {
         required: true,
         content: {

@@ -20,7 +20,7 @@ export interface DashboardAuth {
    *
    * Return `{ user: { id, name } }` to let it in and say who it is: requests
    * the dashboard's pages send to the app through `/app/*` carry that user,
-   * signed, which the app reads with `ctx.dashboard?.user` in an action or
+   * signed, which the app reads with `yield* DashboardIdentity` in an action or
    * `dashboardUser(request)` in an endpoint.
    *
    * A request is let in when it carries a valid `token`, or when this

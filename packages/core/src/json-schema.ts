@@ -4,8 +4,8 @@ type Json = Record<string, any>;
 
 /**
  * Marks the string side of a number a path carries (`/orders/:id`). The wire
- * holds the number as text, but a client sends a number, as core's `t.Number()`
- * says, so the JSON Schema writes it as `number`.
+ * holds the number as text, but a client sends a number, as it did in 0.16,
+ * so the JSON Schema writes it as `number`.
  */
 export const NUMBER_IN_PATH = "brickkit.core.number-in-path";
 
@@ -13,9 +13,8 @@ const JSON_IDS = ["effect/schema/Json", "effect/schema/MutableJson"];
 
 /**
  * What a client sends and receives for `Schema.Json` and `Schema.MutableJson`:
- * a recursive JSON value, as core's `t.Json()` says. Effect's own JSON Schema
- * of them is `{}`, which a client types as `unknown`. It exports as a `$ref`
- * to a `Json` definition, in the order of `t.Json()`'s union.
+ * a recursive JSON value. Effect's own JSON Schema of them is `{}`, which a
+ * client types as `unknown`. It exports as a `$ref` to a `Json` definition.
  */
 const JsonValue: Schema.Codec<unknown> = Schema.Union([
   Schema.Null,
@@ -38,8 +37,8 @@ export const isJsonDeclaration = (node: SchemaAST.AST) =>
  * Effect describes a field written `Schema.optional(X)` as `X | undefined`,
  * and its JSON codec writes `undefined` as `null`, so a JSON Schema document
  * of it says `X | null`. A Brick client never sends that and the server never
- * answers it (an `undefined` key is left out, as in core): `optional(X)` is
- * the key left out or `X`, as TypeBox's `Optional(X)` is. This writes it as
+ * answers it (an `undefined` key is left out): `optional(X)` is the key left
+ * out or `X`, as it was in 0.16. This writes it as
  * `optionalKey(X)`, at every depth. A `NullOr` stays `null`, and so does a
  * required `UndefinedOr`, which has no key to leave out.
  *
@@ -95,9 +94,9 @@ const isNonFinite = (node: Json) =>
 
 /**
  * `Schema.Number` encodes Infinity and NaN as strings, so its JSON Schema is
- * `number | "Infinity" | "-Infinity" | "NaN"`. A client works with numbers, as
- * with core's `t.Number()`, so the strings are dropped. JSON has no
- * Infinity or NaN: core's `JSON.stringify` writes them as `null`.
+ * `number | "Infinity" | "-Infinity" | "NaN"`. A client works with numbers,
+ * so the strings are dropped. JSON has no Infinity or NaN: `JSON.stringify`
+ * writes them as `null`.
  */
 function plainNumbers(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(plainNumbers);
@@ -124,7 +123,7 @@ function plainNumbers(node: unknown): unknown {
 /**
  * The JSON Schema document of what a client sends and receives for `schema`:
  * `Schema.toJsonSchemaDocument`, with an optional key as a key that may be
- * left out and a number as a number. Core's OpenAPI document, MCP tools and
+ * left out and a number as a number. The OpenAPI document, MCP tools and
  * client contract read the same.
  */
 export function toJsonSchemaDocument(schema: Schema.Constraint): {

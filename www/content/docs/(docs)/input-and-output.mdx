@@ -68,6 +68,8 @@ By default an input that carries a key the schema does not declare answers `400`
 
 Webhooks are never strict, because providers add fields to their payloads.
 
+The OpenAPI document says the same. A strict action's request body has `additionalProperties: false` on each object it closes, and `unevaluatedProperties: false` beside a `$ref` to a named schema.
+
 ## The method decides where the input comes from
 
 Brick reads the input from a different place for each method:

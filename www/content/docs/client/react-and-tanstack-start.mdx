@@ -47,7 +47,7 @@ This layout deploys the API and the frontend apart, scales them apart, and works
 
 The `brickClient` Vite plugin can also serve the app to your own server code, through the module `virtual:brick-app`. Add the plugin before `tanstackStart()`:
 
-```ts nocheck title="vite.config.ts"
+```ts title="vite.config.ts"
 import { brickClient } from "@brickkit/cli/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
@@ -64,7 +64,7 @@ export default defineConfig({
 
 Then send Brick's paths to `app.fetch` in a custom server entry, and let Start answer the rest:
 
-```ts nocheck title="src/server.ts"
+```ts title="src/server.ts"
 import {
   createStartHandler,
   defaultStreamHandler,
@@ -102,6 +102,8 @@ During `vite dev`, an edit to any file that the entry imports reloads the app an
 - Sockets do not work, because they need the upgrade that `app.listen()` handles. Serve sockets from a separate Brick process.
 - Event delivery and schedules do not start. Run a worker with `brick worker`, or call `app.start()` and `app.events?.start()` yourself.
 - Plugin start handlers run only when something calls `app.start()`.
+
+When `app.fetch` serves the first request of an app that has events or plugin start hooks and nothing called `app.start()`, Brick prints one warning that names what does not run.
 
 One process and one origin make deploys and cookies plain. The price is the list above, and the API restarts whenever the frontend server does.
 

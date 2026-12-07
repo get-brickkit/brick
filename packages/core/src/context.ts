@@ -46,7 +46,7 @@ export interface BaseContext {
   request: Request;
   traceId: string;
   requestId: string;
-  /** The name of the service that called this one through `useService(service, { from })`. With `from`, a `caller` in the call's own context is ignored. In-process code that calls `action.run(input, { caller })` or `useService` without `from` sets it freely, as in core: an HTTP request never does, so trust it only for calls from your own code. */
+  /** The name of the service that called this one through `useService(service, { from })`. With `from`, a `caller` in the call's own context is ignored. In-process code that calls `action.run(input, { caller })` or `useService` without `from` sets it freely: an HTTP request never does, so trust it only for calls from your own code. */
   caller?: string;
   /** Set when the request came through the dashboard's `/app/*` proxy, signed by the dashboard. Read it with `yield* DashboardIdentity`. */
   dashboard?: DashboardIdentity;

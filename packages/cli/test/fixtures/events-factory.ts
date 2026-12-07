@@ -46,18 +46,21 @@ export function eventsDatabase() {
     tables: { outbox: outboxTable("sqlite") },
     sqlite: file,
   });
-  /** A delivery that was pending before the app booted. */
-  const seedPending = (event: {
-    id: string;
-    listener: string;
-    name: string;
-    payload: unknown;
-  }) =>
+  /** A delivery that was pending (or had died) before the app booted. */
+  const seedPending = (
+    event: {
+      id: string;
+      listener: string;
+      name: string;
+      payload: unknown;
+    },
+    status: "pending" | "dead" = "pending",
+  ) =>
     raw
       .prepare(
         `insert into brick_outbox
-          (id, event_id, listener, name, payload, occurred_at, status, available_at)
-         values (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+          (id, event_id, listener, name, payload, occurred_at, status, available_at, attempts, last_error)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         `${event.id}:${event.listener}`,
@@ -66,7 +69,10 @@ export function eventsDatabase() {
         event.name,
         JSON.stringify(event.payload),
         Date.now(),
+        status,
         Date.now(),
+        status === "dead" ? 8 : 0,
+        status === "dead" ? "CRM answered 503" : null,
       );
   return { database, seedPending };
 }

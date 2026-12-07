@@ -93,9 +93,9 @@ const describe = (
 
 /**
  * The routes of the services, in a canonical order: `${prefix}/${service}/${action}` in kebab-case, or the action's `path`
- * under the service. An action whose route an earlier one holds is left out.
+ * under the service.
  *
- * @throws When two services share a name, or two actions of a service share a URL segment.
+ * @throws When two services share a name, two actions of a service share a URL segment, or two actions share a method and path.
  */
 export function describeRoutes(
   services: readonly AnyService[],
@@ -162,15 +162,13 @@ export function describeRoutes(
       const other = routes.find(
         (claimed) => routeKey(claimed.method, claimed.path) === key,
       )!;
-      if (route.kind === "webhook" || other.kind === "webhook")
-        throw new DuplicateNameError(
-          `Brick: '${route.service}.${route.action}' and '${other.service}.${other.action}' both claim '${key}', and a webhook cannot share its route`,
-        );
       if (route.plugin || other.plugin)
         throw new DuplicateNameError(
           `Brick: duplicate plugin route '${route.method} ${route.path}'`,
         );
-      continue;
+      throw new DuplicateNameError(
+        `Brick: '${route.service}.${route.action}' and '${other.service}.${other.action}' both claim '${key}'${route.kind === "webhook" || other.kind === "webhook" ? ", and a webhook cannot share its route" : ""}`,
+      );
     }
     taken.add(key);
     routes.push(route);

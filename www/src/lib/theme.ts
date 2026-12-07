@@ -42,14 +42,22 @@ export function setTheme(theme: Theme) {
   listeners.forEach((l) => l());
 }
 
-function subscribe(listener: () => void) {
+export function subscribe(listener: () => void) {
   listeners.add(listener);
   const media = matchMedia(query);
   const onChange = () => apply(stored());
   media.addEventListener("change", onChange);
+  // Another tab changed the theme. A cleared store has key null.
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== null && e.key !== key) return;
+    apply(stored());
+    listener();
+  };
+  window.addEventListener("storage", onStorage);
   return () => {
     listeners.delete(listener);
     media.removeEventListener("change", onChange);
+    window.removeEventListener("storage", onStorage);
   };
 }
 

@@ -80,10 +80,10 @@ The type is `BrickOptions`. Nested option types link to the [`@brickkit/core` AP
 
 ### Monitoring
 
-| Option      | Type                                                                         | Default | Description                                                                                                     |
-| ----------- | ---------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------- |
-| `telemetry` | `boolean` or [`TelemetryOptions`](/docs/reference/api/core#telemetryoptions) | `false` | Record a span for each request, action, outbound `fetch`, and SQL statement.                                    |
-| `dashboard` | [`DashboardOptions`](/docs/reference/api/core#dashboardoptions)              | None    | The monitoring dashboard for `brick start`, on its own port and behind `auth`. Setting it turns on `telemetry`. |
+| Option      | Type                                                                         | Default                           | Description                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `telemetry` | `boolean` or [`TelemetryOptions`](/docs/reference/api/core#telemetryoptions) | `false`, `true` under `brick dev` | Record a span for each request, action, outbound `fetch`, and SQL statement.                                    |
+| `dashboard` | [`DashboardOptions`](/docs/reference/api/core#dashboardoptions)              | None                              | The monitoring dashboard for `brick start`, on its own port and behind `auth`. Setting it turns on `telemetry`. |
 
 ## `brick.config.ts` keys
 

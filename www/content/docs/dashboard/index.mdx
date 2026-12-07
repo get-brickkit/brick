@@ -1,17 +1,18 @@
 ---
-title: Overview
+title: Dashboard overview
+sidebarTitle: Overview
 description: What the dashboard shows, where it runs, and what it needs from your app.
 snippets: checked
 ---
 
-`brick dev` serves a dashboard beside your app at `http://127.0.0.1:9400`. It shows each request as it runs, the log lines and SQL of every request, failures, restarts, schedules, and workflow runs. It needs one option in your app: `telemetry: true`.
+`brick dev` serves a dashboard beside your app at `http://127.0.0.1:9400`. It shows each request as it runs, the log lines and SQL of every request, failures, restarts, schedules, and workflow runs. Your app needs no option for it: under `brick dev`, `telemetry` is on unless the app sets `telemetry: false`.
 
 ```ts title="src/app.ts"
 import { brick, defineService } from "@brickkit/core";
 
 const shop = defineService("shop");
 
-export default brick({ services: [shop], telemetry: true });
+export default brick({ services: [shop] });
 ```
 
 ```sh
@@ -23,7 +24,7 @@ brick dev src/app.ts
 🤖 Agent MCP:           http://127.0.0.1:9400/mcp (claude mcp add --transport http brick <url>)
 ```
 
-Without `telemetry`, the dashboard still starts, but it has no requests or logs to show. `brick dev` says so in the terminal: `The dashboard shows no requests: pass { telemetry: true } to brick() in your app entry.`
+With `telemetry: false`, the dashboard still starts, but it has no requests or logs to show. `brick dev` says so in the terminal: `The dashboard shows no requests: the app sets { telemetry: false } in brick().`
 
 ## Each view answers one question
 

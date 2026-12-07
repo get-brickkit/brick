@@ -47,10 +47,10 @@ greetings.action({
   execute: ({ input }) => Effect.succeed({ message: `Hello, ${input.name}!` }),
 });
 
-export default brick({ services: [greetings], telemetry: true });
+export default brick({ services: [greetings] });
 ```
 
-`greetings` is a service, a named group of actions. `hello` is an action: its `input` schema checks the query string, and its `output` schema checks the result. `telemetry: true` records each request, so the dashboard can show it.
+`greetings` is a service, a named group of actions. `hello` is an action: its `input` schema checks the query string, and its `output` schema checks the result.
 
 ## Start the dev server
 
@@ -106,10 +106,7 @@ The input schema refuses the call with a `400`, and says which field is wrong:
   "code": "VALIDATION_FAILED",
   "message": "Validation failed for action 'hello' input",
   "status": 400,
-  "errors": [
-    { "path": "/name", "message": "Expected required property" },
-    { "path": "/name", "message": "Expected string" }
-  ],
+  "errors": [{ "path": "/name", "message": "Expected required property" }],
   "requestId": "req_43a428d2-f807-42f5-912c-a98eb6ba2150"
 }
 ```
@@ -126,7 +123,7 @@ The app also publishes its API. Open [http://localhost:4000/docs](http://localho
 
 Edit the message in `src/app.ts`:
 
-```ts title="src/app.ts" nocheck
+```ts title="src/app.ts" nocheck="a line of the action, not a file"
 execute: ({ input }) => Effect.succeed({ message: `Welcome, ${input.name}!` }),
 ```
 

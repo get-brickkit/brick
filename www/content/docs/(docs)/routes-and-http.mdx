@@ -59,7 +59,7 @@ Path parameters join the input by name, as strings. Decode a number with `Schema
 
 `brick()` throws when two actions of one service have names with the same kebab case, such as `getSummary` and `GetSummary`. A resource action named after a CRUD route, such as `query`, `count`, or `findOne`, throws when you define it. Both errors name the segment and the service.
 
-Explicit paths are not checked this way. When two actions set the same method and `path`, the first one declared keeps the route and the second is not served, so give each explicit path a distinct URL.
+`brick()` also throws when two actions claim the same method and path, such as two `GET` actions with `path: "/:id"` and `path: "/:orderId"`. Parameter names do not make two routes different. The error names both actions and the route.
 
 ## Raw endpoints answer what an action cannot
 

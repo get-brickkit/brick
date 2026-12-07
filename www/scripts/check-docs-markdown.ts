@@ -10,6 +10,19 @@ import {
   remarkDocsMarkdown,
 } from "../src/lib/docs-markdown";
 
+/**
+ * Throws when Markdown that is served still holds a JSX element, such as a raw
+ * `<Tabs>`. It reads plain Markdown: a twin is not MDX, so braces and `<` in its
+ * prose are text, and a component shows up as an HTML or text node that starts with a capital tag name.
+ */
+export function assertRendered(markdown: string) {
+  visit(remark().use(remarkGfm).parse(markdown), (node) => {
+    if (node.type !== "html" && node.type !== "text") return;
+    const jsx = node.value.match(/^<\/?[A-Z][A-Za-z]*/);
+    if (jsx) throw new Error(`Unrendered ${jsx[0]}> in documentation markdown`);
+  });
+}
+
 export function renderDocsMarkdown(content: string) {
   const processor = remark()
     .use(remarkMdx)
@@ -22,11 +35,7 @@ export function renderDocsMarkdown(content: string) {
   const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
   const file = processor.processSync(body);
   const markdown = z.string().parse(file.data.markdown);
-  visit(processor.parse(markdown), (node) => {
-    if (node.type.startsWith("mdx")) {
-      throw new Error(`Unrendered ${node.type} in documentation markdown`);
-    }
-  });
+  assertRendered(markdown);
   return markdown;
 }
 

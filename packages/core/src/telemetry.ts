@@ -77,6 +77,12 @@ export interface FinishedSpan {
   events: SpanEventRecord[];
 }
 
+/** The span listeners `brick dev` or the Vite plugin registered by name for their dashboard. */
+export const cliListeners = () =>
+  (globalThis as Record<symbol, unknown>)[
+    Symbol.for(GLOBAL_SYMBOL.spanListeners)
+  ] as Set<(records: TelemetryRecord[]) => void> | undefined;
+
 /**
  * The spans of this process, in memory: the finished ones (the newest 10,000)
  * for whoever reads them, and a feed of start and end records for a dashboard.
@@ -87,9 +93,7 @@ export class SpanStore {
 
   /** Our own subscribers, and those a CLI registered by name before this package loaded. */
   #audience(): Iterable<(records: TelemetryRecord[]) => void> {
-    const shared = (globalThis as Record<symbol, unknown>)[
-      Symbol.for(GLOBAL_SYMBOL.spanListeners)
-    ] as Set<(records: TelemetryRecord[]) => void> | undefined;
+    const shared = cliListeners();
     return shared?.size ? [...this.#listeners, ...shared] : this.#listeners;
   }
 

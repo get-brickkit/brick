@@ -66,7 +66,7 @@ function make(options: FileOptions, maxItems?: number) {
 
 /**
  * A file from a `multipart/form-data` body: a `File` (a `Blob`), at most
- * `maxSize` bytes, of a type in `accept`. The counterpart of core's `t.File()`.
+ * `maxSize` bytes, of a type in `accept`.
  * A call to it over HTTP is read as multipart; OpenAPI describes the field as
  * binary. A tool cannot take one.
  *
@@ -77,7 +77,7 @@ export function UploadedFile(options: FileOptions = {}): Schema.declare<File> {
   return make(options);
 }
 
-/** Several files under one form field: the counterpart of core's `t.Files()`. A lone file is read as a list of one. */
+/** Several files under one form field: A lone file is read as a list of one. */
 export function UploadedFiles(
   options: FileOptions & { minItems?: number; maxItems?: number } = {},
 ): Schema.$Array<Schema.declare<File>> {

@@ -31,7 +31,7 @@ In the Logs view these are two lines, `INFO looking up order { id: '42' }` and `
 
 Capture happens only while a dashboard is on: under `brick dev`, and under `brick start` when the app sets [`dashboard`](/docs/dashboard/production-dashboard). It never stops a line from printing.
 
-A line belongs to the call that is being traced. So capture needs `telemetry: true`, and a line written outside any traced call, such as a startup or shutdown message, only prints to the terminal.
+A line belongs to the call that is being traced. So capture needs `telemetry`, which `brick dev` turns on by default, and a line written outside any traced call, such as a startup or shutdown message, only prints to the terminal.
 
 ## Schedules and listeners log here too
 

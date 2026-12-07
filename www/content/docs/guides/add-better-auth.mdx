@@ -25,7 +25,7 @@ BETTER_AUTH_URL=http://localhost:4000
 
 Better Auth keeps its own tables for users, sessions, and accounts. This example stores them in a SQLite file with the `bun:sqlite` driver. See [Better Auth's database docs](https://better-auth.com/docs/concepts/database) for PostgreSQL and other databases.
 
-```ts nocheck title="src/auth.ts"
+```ts title="src/auth.ts"
 import { Database } from "bun:sqlite";
 import { betterAuth } from "better-auth";
 
@@ -47,7 +47,7 @@ bunx --bun auth@latest migrate --yes
 
 The middleware calls `auth.api.getSession` with the request headers. It returns `null` when the request has no valid session cookie, and the middleware then fails with `Unauthorized`.
 
-```ts nocheck title="src/app.ts"
+```ts title="src/app.ts"
 import { brick, defineService, middleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 import { auth } from "./auth";
