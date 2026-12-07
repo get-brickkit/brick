@@ -50,9 +50,9 @@ export default brick({ services: [], role: "worker" });
 
 In the `worker` role, `app.listen()` throws. `app.serve()` and `brick start` start the app and begin delivering events and running schedules, with no server. A built server from `brick build` does the same when `BRICK_ROLE` is `worker`.
 
-In the `api` and `all` roles, `app.listen(port)` serves HTTP and starts nothing else. `app.serve({ port })` and `brick start` serve HTTP and also start delivery and schedules where the role allows them.
+In the `api` and `all` roles, `app.listen(port)`, `app.serve({ port })`, and `brick start` serve HTTP. In the `all` role, they also start delivery and schedules.
 
-`brick worker src/app.ts` is a shorter command for a process that only delivers events and runs schedules. It needs the app's `events` option, and refuses to start when `events.dispatch` is `false`. It does not set `BRICK_ROLE`, so it runs `background` layers and takes over workflow runs unless the role says otherwise. Use `brick start --role worker` when you want the role to be explicit.
+`brick worker src/app.ts` runs in the `worker` role, as `brick start --role worker` does. It also needs the app's `events` option, and refuses to start when `events.dispatch` is `false`.
 
 ## Split the roles when traffic and work scale apart
 

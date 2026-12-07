@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { startDevApplication } from "../src/dev-application";
 import { startProdServer, startWorker } from "../src/runner";
-import { freePort, waitFor, waitForOutput } from "./helpers";
+import { CLI, capture, freePort, waitFor, waitForOutput } from "./helpers";
 
 const fixture = (name: string) =>
   new URL(`./fixtures/${name}.ts`, import.meta.url).pathname;
@@ -90,6 +90,40 @@ describe("event delivery in the runner", () => {
     expect(app.server).toBeFalsy();
     expect(handlers("SIGTERM")).toHaveLength(before.term.length + 1);
   });
+
+  for (const args of [["worker"], ["start", "--role", "worker"]])
+    posix(
+      `brick ${args.join(" ")} runs in the worker role: delivers, runs schedules, serves no HTTP`,
+      async () => {
+        const port = freePort();
+        const child = Bun.spawn(
+          [process.execPath, CLI, ...args, fixture("worker-role")],
+          {
+            stdout: "pipe",
+            stderr: "pipe",
+            env: { ...process.env, BRICK_ROLE: undefined, PORT: String(port) },
+          },
+        );
+        const { read, finished } = capture(child);
+        try {
+          for (const line of [
+            "role: worker",
+            "delivered: evt_role",
+            "scheduled: tick",
+          ])
+            await waitForOutput(read, line);
+          expect(read()).not.toContain("API Gateway");
+          await expect(
+            fetch(`http://localhost:${port}/_health`),
+          ).rejects.toThrow();
+        } finally {
+          child.kill("SIGKILL");
+          await child.exited;
+          await finished;
+        }
+      },
+      20000,
+    );
 
   it("brick worker refuses an app that only records events, or has none", async () => {
     await expect(
