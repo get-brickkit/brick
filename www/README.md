@@ -51,6 +51,10 @@ there.
 - Blocks of other languages are not checked. A `tsx` block can import only what
   `examples/effect` installs, so add a dependency there or use `nocheck`.
 
+The landing page code samples live in `src/lib/landing-source.ts`, and the same
+command checks them. Their copy and results are in `src/lib/landing-content.ts`.
+The dashboard screenshots in `public/home` come from a real `brick dev` run.
+
 ## API reference
 
 `content/docs/reference/api/` is generated, not committed. `bun run api:generate`
@@ -190,6 +194,8 @@ would double-count).
 Custom events (`src/lib/analytics.ts` `trackEvent` + `data-umami-event`):
 
 - `copy-install-command` (install command copy button)
+- `copy-agent-prompt` (copy button of the agent prompt on the landing page)
+- `hero-tutorial`, `hero-agent-prompt` (the two landing page hero buttons)
 - `ask-ai-open`, `ask-ai-message` (AI chat)
 - `docs-copy-markdown`, `docs-edit-github` (docs page actions)
 - `example-open` (examples catalog cards)

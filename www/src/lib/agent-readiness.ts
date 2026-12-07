@@ -1,8 +1,8 @@
 import { isMarkdownPreferred } from "fumadocs-core/negotiation";
 
-export const homepageMarkdown = `# Brick TypeScript backend framework
+export const homepageMarkdown = `# Brick: the backend framework for Effect
 
-Brick is a TypeScript backend framework for Bun. Define services, actions, resources, and MCP tools with typed schemas.
+Brick is a backend framework for Effect, on Bun. Define services, actions, resources, and MCP tools with typed schemas.
 
 ## When to use Brick
 
