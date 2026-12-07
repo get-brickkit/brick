@@ -230,10 +230,10 @@ describe("brick db on SQLite", () => {
     const first = await migrationSql(notes, 0);
     for (const table of ["notes", "tags", "tag_audit_log", "brick_outbox"])
       expect(first).toContain(`CREATE TABLE \`${table}\``);
-    // Through the CLI: migrate's exit code, and generate's --name and output.
-    expect((await brick(["migrate", "--out", out], env)).code).toBe(0);
+    expect((await runDb("migrate", env, { out })).code).toBe(0);
 
     const v2 = { ...env, BRICK_DB_V2: "1" };
+    // Through the CLI: generate's --name, --out and output. Other tests spawn migrate.
     const second = await brick(
       ["generate", "--out", out, "--name", "add_title"],
       v2,
