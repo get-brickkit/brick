@@ -44,6 +44,8 @@ Brick does not create or change tables at startup. Run your migrations in one of
 - Run `brick db migrate` as a release step before the new version starts.
 - Put `migrateDatabase(database, "./drizzle/accounts")` in the app's `layer`, with the database's own folder under `drizzle/`. The layer is built before the server answers requests, and a failed migration fails the start. Copy the migrations folder next to the bundle, because the migrations are read at run time.
 
+Several processes can start at once on one database, such as an API and a worker or two replicas. Their migrations take turns, so the second process waits and then finds the migrations applied.
+
 The outbox, schedule, and audit tables are Drizzle tables in your schema, so your migrations create them. The workflow engine creates `brick_workflow_state` itself.
 
 ## `/_health` answers while the process runs

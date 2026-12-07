@@ -33,6 +33,58 @@ const run = (db: any, statement: string): Effect.Effect<unknown, SqlError> =>
     ? db.execute(sql.raw(statement))
     : db.run(sql.raw(statement));
 
+/** The rows a raw query returns, whatever the engine. */
+const rows = (
+  db: any,
+  postgres: boolean,
+  query: SQL,
+): Effect.Effect<Record<string, unknown>[], SqlError> =>
+  postgres
+    ? db.execute(query).pipe(Effect.map((result: any) => result.rows))
+    : db.all(query);
+
+/** The Postgres advisory lock key schema setup holds, so processes take turns. */
+const SCHEMA_LOCK = 7_240_815_301;
+
+/**
+ * Runs `setup` when `pending` finds work, in a transaction one process holds at
+ * a time: on Postgres behind an advisory lock, on SQLite behind the write lock
+ * its `BEGIN IMMEDIATE` takes, waited for up to the driver's busy timeout.
+ * `pending` runs without the lock, so a start with nothing to do never waits
+ * for another process's write. `setup` checks again inside, so a process that
+ * waited finds the work done instead of failing on it.
+ */
+const exclusively = <E, R>(
+  db: any,
+  postgres: boolean,
+  pending: Effect.Effect<boolean, SqlError>,
+  setup: Effect.Effect<unknown, E, R>,
+): Effect.Effect<void, E | SqlError, R> =>
+  Effect.flatMap(pending, (work) =>
+    work
+      ? db.transaction((tx: any) =>
+          postgres ? Effect.andThen(takeTurn(tx), setup) : setup,
+        )
+      : Effect.void,
+  );
+
+/** Takes the Postgres schema lock for the transaction, and says so when it has to wait. */
+const takeTurn = (tx: any) =>
+  Effect.gen(function* () {
+    // Waiting for another process's migration is not a statement to time out.
+    yield* run(tx, "set local statement_timeout = 0");
+    const [{ locked }] = yield* rows(
+      tx,
+      true,
+      sql.raw(`select pg_try_advisory_xact_lock(${SCHEMA_LOCK}) as locked`),
+    );
+    if (locked) return;
+    yield* Effect.log(
+      "waiting for another process to finish setting up the database",
+    );
+    yield* run(tx, `select pg_advisory_xact_lock(${SCHEMA_LOCK})`);
+  });
+
 /**
  * What a statement is made of, token by token: whitespace and comments, quoted
  * strings and names, dollar-quoted bodies, the `;` that ends a command, words
@@ -166,6 +218,11 @@ const readMigrations = (
  * Migrations run without the database's `statementTimeout`: on Postgres each
  * transaction sets `statement_timeout` to 0 for itself.
  *
+ * Processes that start together take turns: the second waits for the first to
+ * finish, then finds the migrations applied. On Postgres an advisory lock holds
+ * the turn, with no time limit; on SQLite the database's write lock does, for up
+ * to 5 seconds. A process with no pending migration takes no lock.
+ *
  * @param database - A handle from `defineDatabase`.
  * @param migrationsFolder - The folder of migrations.
  * @example
@@ -191,7 +248,7 @@ export const migrateDatabase = <TDb>(
       catch: (cause) => cause as Error,
     });
     // Either engine's: they differ only in the session they take.
-    yield* (
+    const migrating = (
       migrate as (
         migrations: MigrationMeta[],
         session: unknown,
@@ -211,7 +268,23 @@ export const migrateDatabase = <TDb>(
         : migrations,
       db.session,
       { migrationsFolder },
+    );
+    // Drizzle runs a migration whose name the table lacks; no table, or 0.16's
+    // without names, which the migrator upgrades, is work too.
+    const pending = rows(
+      db,
+      postgres,
+      sql.raw(
+        `select name from ${postgres ? `"drizzle".` : ""}"__drizzle_migrations"`,
+      ),
     ).pipe(
+      Effect.map((recorded) => {
+        const names = new Set(recorded.map((row) => row.name));
+        return migrations.some(({ name }) => !name || !names.has(name));
+      }),
+      Effect.orElseSucceed(() => true),
+    );
+    yield* exclusively(db, postgres, pending, migrating).pipe(
       Effect.catchCause((cause) =>
         /EXECUTE of SELECT \.\.\. INTO is not implemented/.test(
           Cause.pretty(cause),
@@ -561,19 +634,32 @@ function pgTableDdl(table: PgTable) {
   return { create, foreignKeys, indexes };
 }
 
+/** The tables the database lacks, by schema and name on Postgres. */
+const missingTables = (db: any, tables: Table[]) => {
+  const postgres = is(tables[0], PgTable);
+  return rows(
+    db,
+    postgres,
+    postgres
+      ? sql`select table_schema || '.' || table_name as name from information_schema.tables`
+      : sql`select name from sqlite_master where type = 'table'`,
+  ).pipe(
+    Effect.map((present) => {
+      const names = new Set(present.map((row) => row.name));
+      return tables.filter((table) => {
+        if (!postgres) return !names.has(getTableName(table));
+        const { schema = "public", name } = getTableConfig(table as PgTable);
+        return !names.has(`${schema}.${name}`);
+      });
+    }),
+  );
+};
+
 const createMissingPostgresTables = (db: any, tables: PgTable[]) =>
   Effect.gen(function* () {
     const names = (result: { rows: { name: string }[] }) =>
       new Set(result.rows.map((row) => row.name));
-    const present = names(
-      yield* db.execute(
-        sql`select table_schema || '.' || table_name as name from information_schema.tables`,
-      ),
-    );
-    const missing = tables.filter((table) => {
-      const { schema = "public", name } = getTableConfig(table);
-      return !present.has(`${schema}.${name}`);
-    });
+    const missing = (yield* missingTables(db, tables)) as PgTable[];
     if (missing.length === 0) return;
     const enums = new Map<string, any>();
     const schemas = new Set<string>();
@@ -621,6 +707,8 @@ const createMissingPostgresTables = (db: any, tables: PgTable[]) =>
  * Postgres: the missing tables, their enums, schemas, foreign keys and indexes,
  * created in one transaction.
  *
+ * Processes that start together take turns, as with `migrateDatabase`.
+ *
  * @param source - A handle from `defineDatabase` (its tables, on the `Database` service it provides), or the tables as an array or record, with `db`.
  * @param db - The drizzle database, when `source` is tables.
  * @example
@@ -647,15 +735,25 @@ export function syncSchema(
         : Object.values(handle ? handle.tables : (source as object))
     ).filter((value) => is(value, Table)) as Table[];
     if (!target || tables.length === 0) return;
-    if (is(tables[0], PgTable)) {
-      yield* createMissingPostgresTables(target, tables as PgTable[]);
-      return;
-    }
-    for (const table of tables)
-      yield* run(target, generateSQLiteTableDdl(table)).pipe(
-        Effect.catchCause((cause) =>
-          warn(`Failed to create table: ${reason(cause)}`),
-        ),
-      );
+    const postgres = is(tables[0], PgTable);
+    yield* exclusively(
+      target,
+      postgres,
+      missingTables(target, tables).pipe(
+        Effect.map((missing) => missing.length > 0),
+      ),
+      postgres
+        ? createMissingPostgresTables(target, tables as PgTable[])
+        : Effect.forEach(
+            tables,
+            (table) =>
+              run(target, generateSQLiteTableDdl(table)).pipe(
+                Effect.catchCause((cause) =>
+                  warn(`Failed to create table: ${reason(cause)}`),
+                ),
+              ),
+            { discard: true },
+          ),
+    );
   });
 }

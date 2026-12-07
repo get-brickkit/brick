@@ -83,7 +83,7 @@ export default brick({
 
 ## Start the API
 
-Start the API before the worker. On an empty database, two processes that start at once can both run `syncSchema` and fail on the same table. This is a known bug.
+Start the processes in any order. When both start at once on an empty database, one creates the tables and the other waits for it, then finds them made.
 
 `--role api` serves HTTP and records events, but delivers none and runs no schedules.
 

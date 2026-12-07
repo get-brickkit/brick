@@ -108,7 +108,7 @@ export const syncSheet = definePatch({
 
 On Postgres, `runPatches` holds an advisory lock for the whole run. A second runner waits, then finds the patches recorded. The lock takes a connection besides the patch's own, so a pool of `max: 1` is refused.
 
-SQLite has one writer. A second process that runs the same transactional patch fails when it records it, and its work is undone. A `transaction: false` patch has no such guard, so run patches from one process.
+SQLite has one writer. A second process waits for the first one's transaction, then finds the patch recorded and skips it. A `transaction: false` patch has no such guard, so run patches from one process.
 
 ## The patch table records each run
 

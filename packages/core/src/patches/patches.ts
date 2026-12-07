@@ -1,4 +1,4 @@
-import { getTableName, sql } from "drizzle-orm";
+import { eq, getTableName, sql } from "drizzle-orm";
 import { Cause, Clock, Effect } from "effect";
 import type { Scope } from "effect";
 import { syncSchema } from "../db-schema";
@@ -139,6 +139,8 @@ const appliedNames = (db: any, table: PatchTable) =>
     >
   ).pipe(Effect.map((rows) => new Set(rows.map((row) => row.name))));
 
+const RECORDED = Symbol("recorded");
+
 /** Runs one patch and records it, unless it returns `Patch.incomplete`. Resolves to whether it finished. */
 const apply = (
   db: any,
@@ -150,6 +152,14 @@ const apply = (
     const started = yield* Clock.currentTimeMillis;
     const attempt = (handle: any) =>
       Effect.gen(function* () {
+        // Another runner may have recorded it since this one read the table: on
+        // SQLite, whose write lock is the only turn, this check inside the
+        // transaction keeps a second process from running it again.
+        const recorded: unknown[] = yield* handle
+          .select({ name: table.name })
+          .from(table)
+          .where(eq(table.name, patch.name));
+        if (recorded.length > 0) return RECORDED;
         const result = yield* patch.run(handle);
         if (isIncomplete(result)) return result;
         const ended = yield* Clock.currentTimeMillis;
@@ -171,6 +181,7 @@ const apply = (
           ),
         )
       : yield* attempt(db);
+    if (result === RECORDED) return false;
     if (isIncomplete(result)) {
       yield* Effect.logWarning(
         `patch ${patch.name}: incomplete, runs again next time: ${result.reason}`,
@@ -192,9 +203,9 @@ const apply = (
  * - On Postgres one runner at a time holds an advisory lock, so two deploys that
  *   start together run each patch once. The lock takes one connection of the
  *   pool besides the patch's own, so `max: 1` is refused. SQLite has one writer:
- *   a second process that runs the same transactional patch fails when it
- *   records it, and its work is undone. `transaction: false` patches have no
- *   such guard on SQLite.
+ *   a second process waits for the first's transaction, then finds the patch
+ *   recorded and skips it. `transaction: false` patches have no such guard on
+ *   SQLite.
  * - An applied name missing from the list fails the run: it is a renamed patch,
  *   which would run again. List the name in `retired` to delete a patch on purpose.
  *

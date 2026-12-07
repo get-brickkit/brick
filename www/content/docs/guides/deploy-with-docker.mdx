@@ -122,7 +122,7 @@ curl -X POST localhost:3000/api/notebook/add -H 'content-type: application/json'
 {"id":"c9d77345-b291-448b-8af2-e466e3a6f94b"}
 ```
 
-`brick db migrate` takes no lock. When several containers start at once against one database, run the migration once as a release step, and start the containers with `brick start` alone.
+Several containers can start at once against one database. `brick db migrate` holds a lock while it migrates, so the containers take turns, and each one after the first finds the migrations applied.
 
 ## Next
 
