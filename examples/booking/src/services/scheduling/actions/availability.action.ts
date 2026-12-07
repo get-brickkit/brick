@@ -1,17 +1,18 @@
-import { eq, and } from "drizzle-orm";
-import { Clock, Schema } from "effect";
 import { NotFound } from "@brickkit/core";
+import { and, eq, gt, lt } from "drizzle-orm";
+import { Clock, Schema } from "effect";
+import { CalendarDay } from "../booking.schema";
 import { eventTypes } from "../resources/event-type/event-type.table";
 import { scheduling } from "../scheduling.service";
-import { daySlots, overlaps, startOfDay } from "../slots";
+import { DAY, daySlots, MINUTE, overlaps } from "../slots";
 import { bookings } from "../tables/booking.table";
 
 export const availability = scheduling.action({
   name: "availability",
   method: "GET",
-  input: Schema.Struct({ eventTypeId: Schema.String, day: Schema.Date }),
+  input: Schema.Struct({ eventTypeId: Schema.String, day: CalendarDay }),
   output: Schema.Struct({ slots: Schema.Array(Schema.Date) }),
-  rateLimit: [{ per: "ip", max: 120, windowMs: 60_000 }],
+  rateLimit: [{ per: "ip", max: 120, windowMs: MINUTE }],
   public: true,
   execute: function* ({ input, ctx }) {
     const [eventType] = yield* ctx.db
@@ -22,6 +23,7 @@ export const availability = scheduling.action({
     if (!eventType)
       return yield* new NotFound({ message: "No such event type" });
 
+    const midnight = Date.parse(`${input.day}T00:00:00Z`);
     const taken = yield* ctx.db
       .select()
       .from(bookings)
@@ -29,14 +31,13 @@ export const availability = scheduling.action({
         and(
           eq(bookings.hostId, eventType.hostId),
           eq(bookings.status, "confirmed"),
+          gt(bookings.endsAt, new Date(midnight)),
+          lt(bookings.startsAt, new Date(midnight + DAY)),
         ),
       );
     const now = yield* Clock.currentTimeMillis;
-    const length = eventType.durationMinutes * 60_000;
-    const slots = daySlots(
-      startOfDay(input.day.getTime()),
-      eventType.durationMinutes,
-    )
+    const length = eventType.durationMinutes * MINUTE;
+    const slots = daySlots(midnight, eventType.durationMinutes)
       .filter(
         (startsAt) =>
           startsAt > now &&

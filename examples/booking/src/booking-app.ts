@@ -1,8 +1,7 @@
 import {
-  type ClientIp,
   defineStorage,
   memory,
-  syncSchema,
+  migrateDatabase,
   workflowEngine,
 } from "@brickkit/core";
 import { Layer } from "effect";
@@ -11,17 +10,13 @@ import { auditCancellation } from "./services/scheduling/listeners/audit-cancell
 import { sendReminder } from "./services/scheduling/listeners/send-reminder.listener";
 import { database, scheduling } from "./services/scheduling/scheduling.service";
 
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
-  Layer.provide(database.layer),
-);
-
-const clientIp: ClientIp = ({ request, peer }) =>
-  request.headers.get("x-real-ip") ?? peer;
+const migrated = Layer.effectDiscard(
+  migrateDatabase(database, "./drizzle/scheduling"),
+).pipe(Layer.provide(database.layer));
 
 export const bookingApp = (email: Layer.Layer<Email>) => ({
   services: [scheduling],
   storage: defineStorage({ driver: memory() }),
-  clientIp,
   layer: Layer.mergeAll(migrated, email, workflowEngine(database)),
   events: { listeners: [sendReminder, auditCancellation] },
 });

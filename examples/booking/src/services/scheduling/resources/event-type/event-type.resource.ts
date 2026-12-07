@@ -1,6 +1,9 @@
-import { crud } from "@brickkit/core";
+import { crud, NotFound } from "@brickkit/core";
+import { eq } from "drizzle-orm";
 import { Schema } from "effect";
+import { writesNeedAdminKey } from "../../../../admin";
 import { scheduling } from "../../scheduling.service";
+import { hosts } from "../host/host.table";
 import { eventTypes } from "./event-type.table";
 
 const Minutes = Schema.Int.check(
@@ -10,7 +13,7 @@ const Minutes = Schema.Int.check(
 export const eventType = crud(scheduling, {
   name: "eventType",
   table: eventTypes,
-  access: "public",
+  access: { guard: writesNeedAdminKey },
   operations: { delete: false },
   fields: {
     id: { read: true },
@@ -21,6 +24,17 @@ export const eventType = crud(scheduling, {
       create: true,
       update: true,
       schema: Minutes,
+    },
+  },
+  hooks: {
+    beforeCreate: function* ({ data, tx }) {
+      const found: { id: string }[] = yield* tx
+        .select({ id: hosts.id })
+        .from(hosts)
+        .where(eq(hosts.id, String(data.hostId)))
+        .limit(1);
+      if (found.length === 0)
+        return yield* new NotFound({ message: "No such host" });
     },
   },
 });

@@ -1,13 +1,13 @@
 import { Activity, defineListener, DurableClock } from "@brickkit/core";
 import { eq } from "drizzle-orm";
-import { Duration, Effect } from "effect";
+import { Clock, Duration, Effect, Schedule } from "effect";
 import { Email } from "../../../email";
+import { ReminderFailed } from "../errors";
 import { eventTypes } from "../resources/event-type/event-type.table";
 import { events } from "../scheduling.events";
 import { database } from "../scheduling.service";
+import { DAY } from "../slots";
 import { bookings } from "../tables/booking.table";
-
-const DAY = 24 * 60 * 60_000;
 
 const remind = (bookingId: string) =>
   Effect.gen(function* () {
@@ -28,20 +28,33 @@ const remind = (bookingId: string) =>
       to: booking.guestEmail,
       subject: `Reminder: ${booking.title} at ${booking.startsAt.toISOString()}`,
     });
-  }).pipe(Effect.orDie);
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ReminderFailed({
+          message: `Could not send the reminder for booking ${bookingId}: ${String(cause)}`,
+        }),
+    ),
+    Effect.retry({
+      schedule: Schedule.exponential("1 second"),
+      times: 4,
+    }),
+  );
 
 export const sendReminder = defineListener({
   name: "send-reminder",
   on: events.bookingCreated,
   workflow: true,
-  run: function* ({ payload, occurredAt }) {
-    const wait = Date.parse(payload.startsAt) - DAY - Date.parse(occurredAt);
+  run: function* ({ payload }) {
+    const now = yield* Clock.currentTimeMillis;
+    const wait = Date.parse(payload.startsAt) - DAY - now;
     yield* DurableClock.sleep({
       name: "until-reminder",
       duration: Duration.millis(Math.max(0, wait)),
     });
     yield* Activity.make({
       name: "send-reminder",
+      error: ReminderFailed,
       execute: remind(payload.bookingId),
     });
   },

@@ -5,7 +5,7 @@
   "scripts": {
     "gen": "brick gen manifest",
     "test": "brick gen manifest && bun test test",
-    "dev": "brick dev --no-dashboard",
+    "dev": "ADMIN_KEY=${ADMIN_KEY:-dev-admin-key} brick dev --no-dashboard",
     "start": "brick start",
     "typecheck": "brick gen manifest && tsc --noEmit -p .",
     "lint": "oxlint . && brick lint",

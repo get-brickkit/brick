@@ -4,5 +4,5 @@
   "semi": true,
   "singleQuote": false,
   "sortPackageJson": false,
-  "ignorePatterns": ["generated/**"]
+  "ignorePatterns": ["_brick/**", "drizzle/**"]
 }

@@ -6,22 +6,21 @@ import {
 } from "@brickkit/core";
 import { and, eq, gt, lt } from "drizzle-orm";
 import { Clock, Effect, Schema } from "effect";
-import { Booking } from "../booking.schema";
+import { Booking, GuestEmail } from "../booking.schema";
 import { SlotTaken } from "../errors";
 import { eventTypes } from "../resources/event-type/event-type.table";
 import { events } from "../scheduling.events";
 import { scheduling } from "../scheduling.service";
-import { isSlot } from "../slots";
+import { HORIZON, isSlot, MINUTE } from "../slots";
 import { bookings } from "../tables/booking.table";
-
-const MINUTE = 60_000;
+import { isUniqueViolation } from "../unique-violation";
 
 export const book = scheduling.action({
   name: "book",
   input: Schema.Struct({
     eventTypeId: Schema.String,
     startsAt: Schema.Date,
-    guestEmail: Schema.String,
+    guestEmail: GuestEmail,
   }),
   output: Booking,
   errors: [SlotTaken],
@@ -38,7 +37,11 @@ export const book = scheduling.action({
 
     const now = yield* Clock.currentTimeMillis;
     const start = input.startsAt.getTime();
-    if (start <= now || !isSlot(start, eventType.durationMinutes))
+    if (
+      start <= now ||
+      start > now + HORIZON ||
+      !isSlot(start, eventType.durationMinutes)
+    )
       return yield* new BadRequest({
         message: "That time is not one of the host's open slots",
       });
@@ -51,7 +54,11 @@ export const book = scheduling.action({
       startsAt: input.startsAt,
       endsAt: new Date(start + eventType.durationMinutes * MINUTE),
       status: "confirmed",
-    } as const;
+    } satisfies typeof Booking.Type;
+    const taken = new SlotTaken({
+      message: "That slot is already booked",
+      startsAt: input.startsAt.toISOString(),
+    });
 
     return yield* runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
@@ -67,12 +74,11 @@ export const book = scheduling.action({
             ),
           )
           .limit(1);
-        if (clash.length > 0)
-          return yield* new SlotTaken({
-            message: "That slot is already booked",
-            startsAt: input.startsAt.toISOString(),
-          });
-        yield* tx.insert(bookings).values(booking);
+        if (clash.length > 0) return yield* taken;
+        yield* tx
+          .insert(bookings)
+          .values(booking)
+          .pipe(Effect.catchIf(isUniqueViolation, () => Effect.fail(taken)));
         yield* emitEvent(events.bookingCreated, {
           bookingId: booking.id,
           startsAt: input.startsAt.toISOString(),

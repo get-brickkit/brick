@@ -1,5 +1,5 @@
 import { brick } from "@brickkit/core";
-import "../generated/services.gen";
+import "../_brick/services.gen";
 import { bookingApp } from "./booking-app";
 import { consoleEmail } from "./email";
 

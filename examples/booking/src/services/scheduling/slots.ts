@@ -1,7 +1,10 @@
-const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
+export const MINUTE = 60_000;
+export const DAY = 24 * 60 * MINUTE;
 const OPENS = 9 * 60 * MINUTE;
 const CLOSES = 17 * 60 * MINUTE;
+
+/** The farthest ahead a guest may book. */
+export const HORIZON = 90 * DAY;
 
 export const startOfDay = (time: number) => time - (time % DAY);
 

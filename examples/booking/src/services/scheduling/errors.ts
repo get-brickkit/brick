@@ -5,3 +5,8 @@ export class SlotTaken extends Schema.TaggedError<SlotTaken>()(
   { message: Schema.String, startsAt: Schema.String },
   { httpApiStatus: 409 },
 ) {}
+
+export class ReminderFailed extends Schema.TaggedError<ReminderFailed>()(
+  "ReminderFailed",
+  { message: Schema.String },
+) {}
