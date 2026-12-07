@@ -88,9 +88,9 @@ jobs:
           name: test-timings-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-timings-${{ matrix.shard }}.json
           if-no-files-found: ignore
-      # The rest of `bun run test`, from the example's own folder.
+      # The rest of `bun run test`: lint, typecheck and test of every example.
       - if: matrix.shard == 1
-        run: bun run --cwd examples/effect test
+        run: bun scripts/check-examples.ts
 
   www:
     runs-on: ubuntu-24.04

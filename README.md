@@ -74,7 +74,7 @@ The entry module must default-export the `BrickApp` and must not call `.listen()
 | `@brickkit/core` | `packages/core/` | Services, actions, CRUD, events, schedules, workflows, sockets, the `brick()` server and testing helpers. The browser client is at `@brickkit/core/client` and `/tanstack-query`. |
 | `@brickkit/cli`  | `packages/cli/`  | The `brick` binary: `dev`, `start`, `build`, `worker`, `gen`, `lint`, `db` and `info`, plus the Vite client plugin and the dev dashboard.                                         |
 
-The example is in `examples/effect/`. The docs site is in `www/`, with content in `www/content/docs`.
+The docs site is in `www/`, with content in `www/content/docs`. Example apps are in `examples/`.
 
 ## Develop and test
 

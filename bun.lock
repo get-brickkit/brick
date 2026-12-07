@@ -12,31 +12,6 @@
         "typescript": "^7.0.2",
       },
     },
-    "examples/effect": {
-      "name": "brick-effect-example",
-      "dependencies": {
-        "@brickkit/cli": "workspace:*",
-        "@brickkit/core": "workspace:*",
-        "@effect/sql-sqlite-bun": "4.1.7",
-        "drizzle-orm": "1.0.0-rc.6",
-        "effect": "4.1.7",
-      },
-      "devDependencies": {
-        "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c",
-        "@tanstack/query-core": "5.107.1",
-        "@tanstack/react-query": "5.107.1",
-        "@tanstack/react-router": "1.170.46",
-        "@tanstack/react-start": "1.169.5",
-        "@types/react": "^19.3.0",
-        "@vitejs/plugin-react": "^6.3.0",
-        "better-auth": "^1.7.30",
-        "lucide": "^1.84.0",
-        "oxfmt": "^0.78.0",
-        "oxlint": "^1.93.0",
-        "react": "^19.3.1",
-        "vite": "^8.3.8",
-      },
-    },
     "packages/cli": {
       "name": "@brickkit/cli",
       "version": "0.16.0",
@@ -161,9 +136,15 @@
         "zod": "^4.6.7",
       },
       "devDependencies": {
+        "@brickkit/cli": "workspace:*",
+        "@brickkit/core": "workspace:*",
+        "@effect/sql-sqlite-bun": "4.1.7",
+        "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c",
         "@fontsource/geist": "^5.3.0",
         "@resvg/resvg-js": "^2.6.2",
         "@tailwindcss/vite": "^4.3.5",
+        "@tanstack/query-core": "5.107.1",
+        "@tanstack/react-query": "5.107.1",
         "@types/hast": "^3.0.5",
         "@types/mdast": "^4.0.4",
         "@types/mdx": "^2.0.14",
@@ -171,7 +152,11 @@
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",
         "@vitejs/plugin-react": "^6.3.0",
+        "better-auth": "^1.7.30",
+        "drizzle-orm": "1.0.0-rc.6",
+        "effect": "4.1.7",
         "gray-matter": "^4.0.3",
+        "lucide": "^1.84.0",
         "mermaid": "^12.3.0",
         "nitro": "3.0.261103-rc",
         "oxfmt": "^0.78.0",
@@ -991,8 +976,6 @@
     "better-call": ["better-call@1.4.6", "", { "dependencies": { "@better-auth/utils": "^0.5.0", "@better-fetch/fetch": "^1.3.1", "rou3": "^0.9.1", "set-cookie-parser": "^3.1.2" }, "peerDependencies": { "zod": "^4.0.0" }, "optionalPeers": ["zod"] }, "sha512-tJ3lkMFeQProwiuZiQApwgVmYmBfXM4sAP7HxMsnAFtl4NWZhamG+RGoMNgHwGYkmcB+3eWyo3vgt4sWUUSdQA=="],
 
     "brace-expansion": ["brace-expansion@5.0.13", "", { "dependencies": { "balanced-match": "^4.0.2" } }, "sha512-Vh3dmFbc4wZeox7M9I/0L9GfFd83Su4+yCck/OF9Gi/P/dAHn0RT7X4K9R7gMNMhDck3DvhR6QXsnQdjjgwNvQ=="],
-
-    "brick-effect-example": ["brick-effect-example@workspace:examples/effect"],
 
     "browserslist": ["browserslist@4.29.5", "", { "dependencies": { "baseline-browser-mapping": "^2.11.33", "caniuse-lite": "^1.0.30001819", "electron-to-chromium": "^1.5.464", "node-releases": "^2.0.60", "update-browserslist-db": "^1.3.4" }, "bin": { "browserslist": "cli.js" } }, "sha512-khTmKu5NGYTotqcYo8Bew2k4RAE9PuXRSFRXG2lQBrCEQHyeQ/vX6gKMxfokwywBsLiXZMnHsmWMG1pnO8J7uQ=="],
 
