@@ -356,6 +356,8 @@ ordersService.action({
 
 These rules are in `recommended`. `explicit-access` is in `plugin` too.
 
+Two rules, `explicit-access` and `socket-guard`, count a service's `middleware` as protection. The rules read the `middleware` list in the `defineService` call, and an empty list, `undefined`, a comment, or a string does not count. They cannot run the middleware, so they cannot tell whether it refuses a caller with no credentials. Middleware that resolves for everyone, such as one that returns `{ admin: false }`, protects nothing, and the rules still pass. For middleware to count as protection, its `resolve` must fail with `Unauthorized` for a caller who is not signed in.
+
 ### explicit-access
 
 Every record action, every command, and every `crud()` sets `access`. They load a row by id, so `access` decides which rows a caller may load. None of them is public because you left `access` out.
