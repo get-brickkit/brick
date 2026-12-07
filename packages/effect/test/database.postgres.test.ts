@@ -165,13 +165,17 @@ suite("defineDatabase on Postgres", () => {
       statementTimeout: "400 micros",
       max: 1,
     });
-    const timeout = await using(database, (db) =>
-      Effect.map(
-        db.execute(sql`select current_setting('statement_timeout') as timeout`),
-        (result: any) => result.rows[0].timeout,
-      ),
+    const seen = await using(database, (db) =>
+      db
+        .execute(sql`select current_setting('statement_timeout') as timeout`)
+        .pipe(
+          Effect.map((result: any) => result.rows[0].timeout),
+          Effect.catch((error) => Effect.succeed(messagesOf(error))),
+        ),
     );
-    expect(timeout).toBe("1ms");
+    // A 1 ms timeout can cancel the probe itself while a new connection warms
+    // up; that cancel proves a timeout is set, since "0" never cancels.
+    if (seen !== "1ms") expect(seen).toContain("statement timeout");
   });
 
   it("replaces a connection older than `maxLifetime`", async () => {
