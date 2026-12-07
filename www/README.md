@@ -22,9 +22,10 @@ Content lives in `content/docs` (fumadocs-mdx).
 
 Each tab is a root folder under `content/docs` with its own `meta.json`:
 `(docs)` (the Docs tab, served at `/docs/<page>`), `cli`, `dashboard`, `client`,
-`plugins`, `guides` and `reference`. Fumadocs shows the root folders as the tab
-switcher at the top of the sidebar. A `---Group---` entry in `meta.json` starts a
-sidebar group. `content/TEMPLATES.md` has a template for each kind of page.
+`plugins`, `guides` and `reference`. The docs route uses the Fumadocs notebook
+layout with `tabMode="navbar"`, which shows each root folder as a tab in the
+navbar. A root folder's `meta.json` sets the tab's title, description and icon.
+A `---Group---` entry in `meta.json` starts a sidebar group. `content/TEMPLATES.md` has a template for each kind of page.
 
 A page with `draft: true` in its frontmatter is planned and has no content yet.
 It has no route and is left out of the sidebar, search, the sitemap, `llms.txt`

@@ -2,7 +2,7 @@ import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import browserCollections from "collections/browser";
 import { useFumadocsLoader } from "fumadocs-core/source/client";
-import { DocsLayout } from "@fumadocs/base-ui/layouts/spacious";
+import { DocsLayout } from "@fumadocs/base-ui/layouts/notebook";
 import {
   DocsBody,
   DocsDescription,
@@ -10,7 +10,7 @@ import {
   DocsTitle,
   MarkdownCopyButton,
   ViewOptionsPopover,
-} from "@fumadocs/base-ui/layouts/spacious/page";
+} from "@fumadocs/base-ui/layouts/notebook/page";
 import { Suspense, useState } from "react";
 import { StarIcon } from "lucide-react";
 
@@ -187,10 +187,13 @@ function Page() {
           sm: { "data-umami-event": "search-open" } as never,
           full: { "data-umami-event": "search-open" } as never,
         }}
+        tabMode="navbar"
+        links={[{ type: "main", text: "Blog", url: "/blog" }]}
         tree={pageTree}
         aiChat={{
           open: chatOpen,
           onOpenChange: setChatOpen,
+          trigger: true,
           panel: <AISearchPanel />,
         }}
       >
