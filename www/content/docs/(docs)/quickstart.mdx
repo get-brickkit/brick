@@ -1,234 +1,139 @@
 ---
-title: "Quickstart"
-description: Build and run an in-memory SQLite CRUD service in less than 5 minutes.
+title: Quickstart
+description: Go from an empty folder to a running Brick app, a curl call and the dashboard in five minutes.
 snippets: checked
 ---
 
-This guide gets a runnable Brick-TS service running locally with Bun and SQLite in less than five minutes.
+You build an app with one endpoint, call it with curl, and watch the call in the dev dashboard. You need [Bun](https://bun.sh) installed.
 
-## 1. Install Dependencies
+```sh
+curl 'localhost:4000/api/greetings/hello?name=Ada'
+# {"message":"Hello, Ada!"}
+```
 
-Initialize a new Bun project and install `@brickkit/core` and `@brickkit/cli`, with their peers: Effect, Drizzle ORM 1.0 rc and the Bun SQLite driver:
+## Create the project
 
-<Tabs items={["bun", "pnpm", "npm"]}>
-  <Tab value="bun">
+Make a folder and initialize a Bun project in it:
 
-```bash
-mkdir my-brick-app && cd my-brick-app
+```sh
+mkdir hello && cd hello
 bun init -y
-bun add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
 ```
 
-  </Tab>
-  <Tab value="pnpm">
+Install Brick and its peers:
 
-```bash
-pnpm add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
+```sh
+bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
+bun add -d @brickkit/cli
 ```
 
-  </Tab>
-  <Tab value="npm">
+`bun init` writes an `index.ts` that this guide does not use. You can delete it.
 
-```bash
-npm install @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
-```
+## Write the app
 
-  </Tab>
-</Tabs>
-
-## 2. Create the Application
-
-Create `src/app.ts` with a SQLite table, a database handle, and a CRUD resource:
+Create `src/app.ts`:
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  crud,
-  defineDatabase,
-  defineService,
-  syncSchema,
-} from "@brickkit/core";
-import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Layer } from "effect";
+import { brick, defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
 
-// Define the database table with Drizzle
-export const pages = sqliteTable("pages", {
-  id: text("id")
-    .primaryKey()
-    .$defaultFn(() => crypto.randomUUID()),
-  title: text("title").notNull(),
-  content: text("content"),
+const greetings = defineService("greetings");
+
+greetings.action({
+  name: "hello",
+  method: "GET",
+  input: Schema.Struct({ name: Schema.String }),
+  output: Schema.Struct({ message: Schema.String }),
+  execute: ({ input }) => Effect.succeed({ message: `Hello, ${input.name}!` }),
 });
 
-// Configure an in-memory database for immediate development
-const database = defineDatabase({ sqlite: ":memory:", tables: { pages } });
-export const pagesService = defineService("pages", { database });
-
-// Register the CRUD resource. CRUD requires an explicit access policy.
-crud(pagesService, {
-  name: "page",
-  table: pages,
-  id: pages.id,
-  access: "public",
-  fields: {
-    id: { read: true, filter: ["eq"] },
-    title: {
-      read: true,
-      create: true,
-      update: true,
-      filter: ["eq", "contains"],
-      sort: true,
-    },
-    content: { read: true, create: true, update: true },
-  },
-});
-
-// Export the default application for the brick CLI or embedded runtime
-export const app = brick({
-  services: [pagesService],
-  // Create the in-memory table when the app starts
-  layer: Layer.effectDiscard(syncSchema(database)).pipe(
-    Layer.provide(database.layer),
-  ),
-  title: "Pages API",
-  version: "1.0.0",
-});
-
-export default app;
+export default brick({ services: [greetings], telemetry: true });
 ```
 
-<Callout type="info">
-  Custom actions, listeners and schedules return an
-  [Effect](/docs/services-and-actions). See [Services and
-  Actions](/docs/services-and-actions) for how to write one.
-</Callout>
+`greetings` is a service, a named group of actions. `hello` is an action: its `input` schema checks the query string, and its `output` schema checks the result. `telemetry: true` records each request, so the dashboard can show it.
 
-### Schema
+## Start the dev server
 
-These columns match the Drizzle tables in the example. Defaults marked as application defaults run in Drizzle, rather than in SQL.
+Run the app with the Brick CLI:
 
-export const pagesSchemaFields = [
-  {
-    name: "id",
-    type: "text",
-    description: "Row identifier.",
-    isPrimaryKey: true,
-    defaultValue: "crypto.randomUUID() (application)",
-  },
-  {
-    name: "title",
-    type: "text",
-    description: "Display title.",
-  },
-  {
-    name: "content",
-    type: "text",
-    description: "Page content.",
-    isOptional: true,
-  },
-];
-
-<DatabaseTable name="pages" fields={pagesSchemaFields} />
-
-## 3. Start the Server
-
-Run the development server with live reload using the `brick` CLI:
-
-```bash
-bunx brick dev src/app.ts --port 4000
+```sh
+bunx brick dev src/app.ts
 ```
 
-The CLI loads your entry, then prints the registered services and the route each action is mounted on:
+The terminal lists the routes and the addresses it opened:
 
 ```text
+📊 Dev dashboard:       http://127.0.0.1:9400
+🤖 Agent MCP:           http://127.0.0.1:9400/mcp (claude mcp add --transport http brick <url>)
+
 🧱 Brick-TS Development Server
    Registered Services: 1
-   • pages (8 actions)
-     -> DELETE /api/pages/page/:id
-     -> GET    /api/pages/page/:id
-     -> PATCH  /api/pages/page/:id
-     -> POST   /api/pages/page
-     -> POST   /api/pages/page/count
-     -> POST   /api/pages/page/exists
-     -> POST   /api/pages/page/find-one
-     -> POST   /api/pages/page/query
+   • greetings (1 actions)
+     -> GET    /api/greetings/hello
 
 ⚡ API Gateway running on: http://localhost:4000
 🩺 Health check:        http://localhost:4000/_health
 🗺️ Architecture graph:  http://localhost:4000/_brick/services
 ```
 
-CRUD routes are mounted under the service and the resource (`/api/pages/page`). The action names are still `page.list`, `page.get`, `page.create`, and so on. See [URL Scheme](/docs/routes-and-http) for how every route is built.
+The route is `/api/<service>/<action>`, in kebab case. Leave the server running.
 
-<Callout type="info">
-  `brick dev` imports your entry to register its services, then builds its own
-  server with the default `/api` prefix. Options you pass to `brick()` in the
-  entry (such as `title`) don't apply under `brick dev`. Without `--port`, the
-  port comes from the `PORT` environment variable, then defaults to `4000`.
-</Callout>
+## Call the action
 
-## 4. Test the API Endpoints
+In a second terminal, call the action:
 
-Execute HTTP requests against the generated CRUD endpoints. Successful calls return `200` with the JSON result.
-
-### Create a Record
-
-```bash
-curl -X POST http://localhost:4000/api/pages/page \
-  -H "Content-Type: application/json" \
-  -d '{"title": "First Page", "content": "Welcome to Brick-TS!"}'
+```sh
+curl 'localhost:4000/api/greetings/hello?name=Ada'
 ```
 
-Response:
+The app answers with JSON:
+
+```json
+{ "message": "Hello, Ada!" }
+```
+
+Call it again without `name`:
+
+```sh
+curl 'localhost:4000/api/greetings/hello'
+```
+
+The input schema refuses the call with a `400`, and says which field is wrong:
 
 ```json
 {
-  "id": "e379b38c-8f19-485a-a71c-3b91ef5246a4",
-  "title": "First Page",
-  "content": "Welcome to Brick-TS!"
-}
-```
-
-### List Records with Filtering
-
-`page.list` is a `POST` to `/api/pages/page/query`. The body is validated against the filter operators and sortable fields you enabled in `fields`:
-
-```bash
-curl -X POST http://localhost:4000/api/pages/page/query \
-  -H "Content-Type: application/json" \
-  -d '{
-    "where": {
-      "field": "title",
-      "op": "contains",
-      "value": "First"
-    },
-    "orderBy": [{ "field": "title", "direction": "asc" }],
-    "limit": 10
-  }'
-```
-
-Response:
-
-```json
-{
-  "items": [
-    {
-      "id": "e379b38c-8f19-485a-a71c-3b91ef5246a4",
-      "title": "First Page",
-      "content": "Welcome to Brick-TS!"
-    }
+  "name": "ValidationError",
+  "code": "VALIDATION_FAILED",
+  "message": "Validation failed for action 'hello' input",
+  "status": 400,
+  "errors": [
+    { "path": "/name", "message": "Expected required property" },
+    { "path": "/name", "message": "Expected string" }
   ],
-  "limit": 10,
-  "offset": 0
+  "requestId": "req_43a428d2-f807-42f5-912c-a98eb6ba2150"
 }
 ```
 
-### View Interactive API Documentation
+The dev server prints one line per request, such as `GET /api/greetings/hello → 400 (2ms)`.
 
-Visit the interactive API documentation and spec endpoints provided out of the box. They're mounted at the root, not under the `/api` prefix:
+## Open the dashboard
 
-- Scalar API Docs: `http://localhost:4000/docs`
-- Swagger UI: `http://localhost:4000/swagger`
-- OpenAPI 3.1 Spec: `http://localhost:4000/openapi.json`
-- Service Architecture Graph: `http://localhost:4000/_brick/services`
-- Health Check: `http://localhost:4000/_health`
+Open [http://127.0.0.1:9400](http://127.0.0.1:9400) in a browser. The **Requests** view lists both calls with their status and duration. Click a request to see its trace: the HTTP request, the action, and the time each part took.
+
+The app also publishes its API. Open [http://localhost:4000/docs](http://localhost:4000/docs) for an interactive API reference, or fetch the OpenAPI document at `http://localhost:4000/openapi.json`.
+
+## Change the code
+
+Edit the message in `src/app.ts`:
+
+```ts title="src/app.ts" nocheck
+execute: ({ input }) => Effect.succeed({ message: `Welcome, ${input.name}!` }),
+```
+
+Save the file and call the action again. The dev server reloaded the app, and the answer is `{"message":"Welcome, Ada!"}`.
+
+## Next
+
+- [Tutorial](/docs/tutorial) builds a notes API with a database, sign-in, events, a schedule and tests.
+- [Services and actions](/docs/services-and-actions) explains the code you wrote.
+- [Dev dashboard](/docs/dashboard) shows what else the dashboard records.

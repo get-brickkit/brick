@@ -1,5 +1,63 @@
 ---
-title: "Installation"
-description: "Add Brick to a new or existing project."
-draft: true
+title: Installation
+description: The packages a Brick app needs, and which database driver to add.
+snippets: checked
 ---
+
+Brick runs on [Bun](https://bun.sh). An app needs `@brickkit/core`, [Effect](https://effect.website), Drizzle and one database driver. The `brick` command comes from `@brickkit/cli`, which only development and builds need.
+
+```sh
+bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
+bun add -d @brickkit/cli
+```
+
+## Each package has one job
+
+| Package                  | What it does                                                                            |
+| ------------------------ | --------------------------------------------------------------------------------------- |
+| `@brickkit/core`         | The framework: services, actions, the HTTP server, events, schedules and the client.    |
+| `effect`                 | Schemas, typed errors, layers and the runtime every callback runs in. Brick needs 4.x.  |
+| `drizzle-orm`            | Tables and queries. Brick uses the Effect drivers of `1.0.0-rc.6`, so pin that version. |
+| `@effect/sql-sqlite-bun` | The SQLite driver. Brick loads it only when a database uses `sqlite`.                   |
+| `@brickkit/cli`          | `brick dev`, `brick build`, `brick start`, the dev dashboard and code generators.       |
+
+Brick does not re-export Effect or Drizzle. Import `Schema`, `Effect` and `Layer` from `effect`, and tables from `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core`.
+
+## Use PostgreSQL instead of SQLite
+
+Install the Postgres driver in place of the SQLite one:
+
+```sh
+bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-pg
+```
+
+Then give `defineDatabase` a connection URL instead of a file:
+
+```ts
+import { defineDatabase } from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+
+const users = pgTable("users", { id: text("id").primaryKey() });
+// ---cut---
+const database = defineDatabase({
+  postgres: "postgres://localhost:5432/app",
+  tables: { users },
+});
+```
+
+An app with no database needs no driver at all. [Database](/docs/database) covers both engines.
+
+## Check the install
+
+Print the CLI version:
+
+```sh
+bunx brick --version
+```
+
+The terminal prints the installed version of `@brickkit/cli`. The [quickstart](/docs/quickstart) takes you from here to a running app.
+
+## Next
+
+- [Quickstart](/docs/quickstart) runs your first app in five minutes.
+- [Project structure](/docs/project-structure) shows where each file goes as the app grows.
