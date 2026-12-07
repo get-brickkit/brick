@@ -6,17 +6,18 @@ snippets: checked
 
 `brick db` manages the schema of your app's databases with drizzle-kit 1.0 rc. It loads the app, finds every table the app uses, and connects with the settings you gave `defineDatabase`. You need no `drizzle.config.ts`.
 
-```sh
-brick db generate src/app.ts --name init   # write a migration
-brick db migrate src/app.ts                # apply it
-brick db push src/app.ts                   # or: sync a development database directly
-```
+<Terminal>
 
-```text
+```sh
+$ brick db generate src/app.ts --name init   # write a migration
+$ brick db migrate src/app.ts                # apply it
+$ brick db push src/app.ts                   # or: sync a development database directly
 uptime (sqlite): wrote /work/uptime/drizzle/uptime/20261208093000_init/migration.sql
 uptime (sqlite): migrations in /work/uptime/drizzle/uptime applied
 uptime (sqlite): no schema changes
 ```
+
+</Terminal>
 
 ## The app decides which tables exist
 
@@ -67,7 +68,11 @@ CREATE TABLE `checks` (
 	...
 ```
 
+<Callout type="warning">
+
 Read the SQL before you commit it. drizzle-kit cannot tell a renamed table or column from a new one, so `generate` takes it as new. It drops the old one, creates the new one, and prints a line for each. Edit the SQL into a rename when it was one, or add a data migration to the same file.
+
+</Callout>
 
 ## migrate applies what has not run yet
 
@@ -83,7 +88,13 @@ The connection comes from what `defineDatabase` was given: the SQLite file with 
 
 ## push syncs a development database
 
-`brick db push` changes the database to match the app's tables with no migration files. Use it on a database whose data you can lose, such as your local one.
+`brick db push` changes the database to match the app's tables with no migration files.
+
+<Callout type="danger" title="Development only">
+
+Use it on a database whose data you can lose, such as your local one.
+
+</Callout>
 
 It touches only the tables that the app knows. Tables of other apps and the SQLite search tables that `ensureSQLiteFts` creates are left alone. A change that would lose data, such as dropping a column, stops the command and names what would be lost:
 

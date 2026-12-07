@@ -19,6 +19,11 @@
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono:
     "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-graph-accent: var(--graph-accent);
+  --color-graph-accent-2: var(--graph-accent-2);
+  --color-graph-accent-3: var(--graph-accent-3);
+  --color-graph-frame: var(--graph-frame);
+  --color-graph-muted: var(--graph-muted);
   --color-gopher: var(--gopher);
   --color-gopher-ink: var(--gopher-ink);
   --color-code: var(--code);
@@ -101,6 +106,81 @@
   --destructive: oklch(0.704 0.191 22.216);
   --border: #373730;
   --input: #373730;
+}
+
+/* mdxcn figures, drawn from Brick's own tokens so both themes follow. */
+:root {
+  --graph-accent: var(--gopher-ink);
+  --graph-accent-2: var(--foreground);
+  --graph-accent-3: var(--muted-foreground);
+  --graph-muted: var(--muted-foreground);
+  --graph-frame: color-mix(
+    in oklch,
+    var(--muted-foreground) 55%,
+    var(--background)
+  );
+}
+
+@utility graph-frame {
+  background-image:
+    repeating-linear-gradient(
+      to right,
+      var(--graph-frame) 0 2px,
+      transparent 2px 7px
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      var(--graph-frame) 0 2px,
+      transparent 2px 7px
+    ),
+    repeating-linear-gradient(
+      to right,
+      var(--graph-frame) 0 2px,
+      transparent 2px 7px
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      var(--graph-frame) 0 2px,
+      transparent 2px 7px
+    );
+  background-repeat: repeat-x, repeat-y, repeat-x, repeat-y;
+  background-position:
+    0 0,
+    100% 0,
+    0 100%,
+    0 0;
+  background-size:
+    100% 1px,
+    1px 100%,
+    100% 1px,
+    1px 100%;
+}
+
+@utility graph-rule {
+  height: 1px;
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--graph-frame) 0 2px,
+    transparent 2px 7px
+  );
+}
+
+@utility graph-rule-y {
+  width: 1px;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    var(--graph-frame) 0 2px,
+    transparent 2px 7px
+  );
+}
+
+/* Docs prose styles inline code. A figure's lines are not inline code. */
+figure[data-frame] code {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 0;
+  font-size: inherit;
 }
 
 @layer base {

@@ -6,26 +6,34 @@ snippets: checked
 
 You build an app with one action, call it with curl, and watch the call in the dashboard. You need [Bun](https://bun.sh) installed.
 
+<Terminal>
+
 ```sh
-curl 'localhost:4000/api/greetings/hello?name=Ada'
+$ curl 'localhost:4000/api/greetings/hello?name=Ada'
 # {"message":"Hello, Ada!"}
 ```
 
+</Terminal>
+
 ## Create the project
 
-Make a folder and initialize a Bun project in it:
+<Steps title="Setup">
+
+1. Make a folder and initialize a Bun project in it
+2. Install Brick and its peers
+
+</Steps>
+
+<Terminal>
 
 ```sh
-mkdir hello && cd hello
-bun init -y
+$ mkdir hello && cd hello
+$ bun init -y
+$ bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
+$ bun add -d @brickkit/cli
 ```
 
-Install Brick and its peers:
-
-```sh
-bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
-bun add -d @brickkit/cli
-```
+</Terminal>
 
 `bun init` writes an `index.ts` that this guide does not use. You can delete it.
 
@@ -56,13 +64,19 @@ export default brick({ services: [greetings] });
 
 Run the app with the Brick CLI:
 
+<Terminal>
+
 ```sh
-bunx brick dev src/app.ts
+$ bunx brick dev src/app.ts
 ```
+
+</Terminal>
 
 The terminal lists the routes and the addresses it opened:
 
-```text
+<Terminal title="brick dev">
+
+```
 📊 Dev dashboard:       http://127.0.0.1:9400
 🤖 Agent MCP:           http://127.0.0.1:9400/mcp (claude mcp add --transport http brick <url>)
 
@@ -76,15 +90,21 @@ The terminal lists the routes and the addresses it opened:
 🗺️ Architecture graph:  http://localhost:4000/_brick/services
 ```
 
+</Terminal>
+
 The route is `/api/<service>/<action>`, in kebab case. Leave the server running.
 
 ## Call the action
 
 In a second terminal, call the action:
 
+<Terminal>
+
 ```sh
-curl 'localhost:4000/api/greetings/hello?name=Ada'
+$ curl 'localhost:4000/api/greetings/hello?name=Ada'
 ```
+
+</Terminal>
 
 The app answers with JSON:
 
@@ -94,9 +114,13 @@ The app answers with JSON:
 
 Call it again without `name`:
 
+<Terminal>
+
 ```sh
-curl 'localhost:4000/api/greetings/hello'
+$ curl 'localhost:4000/api/greetings/hello'
 ```
+
+</Terminal>
 
 The input schema refuses the call with a `400`, and says which field is wrong:
 

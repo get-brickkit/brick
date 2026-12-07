@@ -9,7 +9,19 @@ import type { Root } from "mdast";
 import { replaceSource } from "fumadocs-core/mdx-plugins/stringifier";
 import { visit } from "unist-util-visit";
 import { databaseFieldsSchema, databaseTableMarkdown } from "./database-schema";
+import { drawMarkdown } from "../registry/default/graph-knap/markdown";
 import { splitSetup } from "./snippets";
+
+// The mdxcn components. Their Markdown twin is the text figure the component
+// draws, so the twin looks like the page.
+const FIGURES = new Set([
+  "Annotate",
+  "Callout",
+  "Endpoint",
+  "Env",
+  "Steps",
+  "Terminal",
+]);
 
 function attribute(
   node: MdxJsxFlowElement | MdxJsxTextElement,
@@ -164,6 +176,25 @@ export function remarkDocsMarkdown() {
         );
         return;
       }
+      if (node.name && FIGURES.has(node.name)) {
+        const name = node.name;
+        replaceSource(file, node, (stringifier) => {
+          const props: Record<string, string> = {};
+          for (const attr of node.attributes)
+            if (
+              attr.type === "mdxJsxAttribute" &&
+              typeof attr.value === "string"
+            )
+              props[attr.name] = attr.value;
+          const figure = drawMarkdown(
+            name,
+            props,
+            stringifier.inner(node).trim(),
+          );
+          return `\`\`\`\n${figure}\n\`\`\``;
+        });
+        return;
+      }
       replaceSource(file, node, (stringifier) => {
         const children = stringifier.inner(node).trim();
         if (node.name === "Tab") {
@@ -176,15 +207,6 @@ export function remarkDocsMarkdown() {
           const title = attribute(node, "title");
           const href = attribute(node, "href");
           return `${href ? `[${String(title ?? href)}](${String(href)})` : String(title ?? "")}\n\n${children}`;
-        }
-        if (node.name === "Callout") {
-          const title = attribute(node, "title");
-          return [title, children]
-            .filter(Boolean)
-            .join("\n\n")
-            .split("\n")
-            .map((line) => `> ${line}`)
-            .join("\n");
         }
         if (!children && node.name) {
           throw new Error(`Docs markdown needs a renderer for <${node.name}>.`);

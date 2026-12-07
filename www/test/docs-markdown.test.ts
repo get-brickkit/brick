@@ -92,18 +92,69 @@ npm install @brickkit/core
     ).toThrow();
   });
 
-  test("renders callouts and linked cards without JSX", () => {
-    const markdown = renderDocsMarkdown(`<Callout title="Registration">
+  test("draws the mdxcn components as text figures", () => {
+    const markdown = renderDocsMarkdown(`<Callout type="warning">
 
 Import your services.
 
 </Callout>
-<Card title="Tools" href="/docs/tools">
+
+<Terminal>
+
+\`\`\`sh
+$ bun add @brickkit/core
+\`\`\`
+
+</Terminal>
+
+<Steps title="SETUP">
+
+1. Make a folder
+2. Install Brick
+
+</Steps>
+
+<Annotate>
+
+\`\`\`ts
+const a = 1; // (1)
+\`\`\`
+
+1. One.
+
+</Annotate>
+
+<Env>
+
+\`\`\`bash
+# Required.
+DATABASE_URL=postgres://localhost/app
+\`\`\`
+
+</Env>
+
+<Endpoint>
+
+GET /health
+
+Liveness.
+
+</Endpoint>`);
+    expect(markdown).toContain("[ WARNING ]");
+    expect(markdown).toContain("| $ bun add @brickkit/core");
+    expect(markdown).toContain("[ SETUP ]");
+    expect(markdown).toContain("[1]  const a = 1;");
+    expect(markdown).toContain("DATABASE_URL");
+    expect(markdown).toContain("GET  /health");
+    expect(markdown).not.toContain("<");
+  });
+
+  test("renders linked cards without JSX", () => {
+    const markdown = renderDocsMarkdown(`<Card title="Tools" href="/docs/tools">
 
 Define a tool.
 
 </Card>`);
-    expect(markdown).toContain("> Registration\n> \n> Import your services.");
     expect(markdown).toContain("[Tools](/docs/tools)");
     expect(markdown).toContain("Define a tool.");
   });
