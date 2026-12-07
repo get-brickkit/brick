@@ -541,6 +541,70 @@
     ],
     "status": 413
   },
+  "wire/denied [{\"request\":[\"POST\",\"http://localhost/api/orders/admin\",[[\"authorization\",\"u1\"],[\"content-type\",\"application/json\"],[\"x-request-id\",\"req_client\"],[\"x-role\",\"admin\"],[\"x-trace-id\",\"tr_client\"]],\"{}\"]}]": {
+    "body": "done",
+    "headers": [
+      [
+        "x-request-id",
+        "req_client"
+      ],
+      [
+        "x-trace-id",
+        "tr_client"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/denied [{\"request\":[\"POST\",\"http://localhost/api/orders/admin\",[[\"authorization\",\"u1\"],[\"content-type\",\"application/json\"],[\"x-request-id\",\"req_client\"],[\"x-trace-id\",\"tr_client\"]],\"{}\"]}]": {
+    "body": "{\"name\":\"ActionExecutionError\",\"code\":\"FORBIDDEN\",\"message\":\"Access denied for action 'admin'\",\"status\":403,\"requestId\":\"req_client\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/json;charset=utf-8"
+      ],
+      [
+        "x-request-id",
+        "req_client"
+      ],
+      [
+        "x-trace-id",
+        "tr_client"
+      ]
+    ],
+    "status": 403
+  },
+  "wire/denied [{\"request\":[\"POST\",\"http://localhost/api/orders/secret\",[[\"authorization\",\"u1\"],[\"content-type\",\"application/json\"],[\"x-request-id\",\"req_client\"],[\"x-trace-id\",\"tr_client\"]],\"{}\"]}]": {
+    "body": "classified",
+    "headers": [
+      [
+        "x-request-id",
+        "req_client"
+      ],
+      [
+        "x-trace-id",
+        "tr_client"
+      ]
+    ],
+    "status": 200
+  },
+  "wire/denied [{\"request\":[\"POST\",\"http://localhost/api/orders/secret\",[[\"content-type\",\"application/json\"],[\"x-request-id\",\"req_client\"],[\"x-trace-id\",\"tr_client\"]],\"{}\"]}]": {
+    "body": "{\"name\":\"ActionExecutionError\",\"code\":\"UNAUTHORIZED\",\"message\":\"Access denied for action 'secret'\",\"status\":401,\"requestId\":\"req_client\"}",
+    "headers": [
+      [
+        "content-type",
+        "application/json;charset=utf-8"
+      ],
+      [
+        "x-request-id",
+        "req_client"
+      ],
+      [
+        "x-trace-id",
+        "tr_client"
+      ]
+    ],
+    "status": 401
+  },
   "wire/errors [\"code-only\"]": {
     "reject": {
       "answered": {

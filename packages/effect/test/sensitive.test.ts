@@ -86,10 +86,7 @@ it("keeps a required sensitive field when reveal is true", async () => {
 });
 
 it("asks reveal per field and call: one caller gets the field, another does not", async () => {
-  const service = defineService("integrations", {
-    context: ({ request }) =>
-      Effect.succeed({ caller: request.headers.get("x-caller") }),
-  });
+  const service = defineService("integrations");
   const action = service.action({
     name: "getCredential",
     input: Schema.Struct({ id: Schema.String }),
@@ -100,14 +97,7 @@ it("asks reveal per field and call: one caller gets the field, another does not"
       Effect.succeed({ id: input.id, accessToken: TOKEN }),
   });
   const call = (caller: string) =>
-    Effect.runPromise(
-      action.run(
-        { id: "c1" },
-        {
-          request: new Request("http://x", { headers: { "x-caller": caller } }),
-        },
-      ),
-    );
+    Effect.runPromise(action.run({ id: "c1" }, { caller }));
   expect(await call("mailer")).toEqual({ id: "c1", accessToken: TOKEN });
   expect(await call("billing")).toEqual({ id: "c1" });
 });

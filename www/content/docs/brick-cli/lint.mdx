@@ -17,10 +17,11 @@ Rules come in two kinds:
 
 The app rules `single-app-entry`, `test-colocated`, `no-cross-service-tables` and `declared-events` read the `@brickkit/effect` app: `no-cross-service-tables` knows the tables of each service's `database` and of its resources, and `declared-events` checks the names an action lists in `emits`, and the string names in `emitEvent("name", ...)` calls, against the service's `events` catalog (a service without one allows any name). An event passed as a reference (`emitEvent(orderEvents.shipped, ...)`) cannot be undeclared, so it is not scanned.
 
-Two file rules follow the Effect API:
+Three file rules follow the Effect API:
 
 - `no-floating-calls` reports an `emitEvent` or service call that is never `yield*`ed, since the Effect never runs. Its fix adds `yield*` inside a generator.
-- `explicit-access` does not ask a plain action for `access`: an Effect action has no such option, and one without `authorize` is public. Record actions and commands still need `access`.
+- `explicit-access` does not ask a plain action for `access`, since an Effect action has no such option. Record actions and commands still need `access`.
+- `public-rate-limit` counts an action as public when it sets `public: true`, or when it has no `guard`, is not `dashboard: true`, and its service has no `middleware`. It reads the service's definition from the same file or from a relative import. An action whose service it cannot find is not reported.
 
 ## `brick lint`
 
@@ -103,7 +104,7 @@ export default defineConfig({
 | :-------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
 | `explicit-access`     | Every record action and command sets `access`, and every `crud()` sets `access`.                                                                                | recommended | file |
 | `public-rate-limit`   | Warns on an action, command or tool anyone may call that has no [`rateLimit`](/docs/rate-limits). A [webhook](/docs/webhooks) is verified, so it is not public. | recommended | file |
-| `socket-authorize`    | Sockets declare `authorize` and `join`.                                                                                                                         | recommended | file |
+| `socket-guard`        | Sockets declare `guard` and `join`.                                                                                                                             | recommended | file |
 | `no-wildcard-origins` | No `"*"` in `allowedOrigins` or `trustedOrigins`.                                                                                                               | recommended | file |
 
 ### Docs and style

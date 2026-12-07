@@ -1,7 +1,7 @@
 import { expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Cause, Effect, Schema } from "effect";
+import { Cause, Context, Effect, Schema } from "effect";
 import {
   BadRequest,
   BrickError,
@@ -15,6 +15,7 @@ import {
   brick,
   defineService,
   generateOpenApiSpec,
+  middleware,
   toErrorResponse,
   toWireError,
 } from "../src";
@@ -184,16 +185,28 @@ for (const scenario of [
   "unexpected",
 ] as const) {
   it(`answers the same in-process and over HTTP: ${scenario}`, async () => {
+    class Actor extends Context.Service<Actor, { id: string }>()(
+      "test/Actor",
+    ) {}
     const service = defineService(`errors_${scenario}`, {
-      identity: () =>
-        Effect.succeed(scenario === "signed-in" ? { id: "u" } : null),
+      middleware: [
+        middleware({
+          provides: Actor,
+          resolve: () =>
+            scenario === "anonymous"
+              ? Effect.fail(new Unauthorized({ message: "Unauthorized" }))
+              : Effect.succeed({ id: "u" }),
+        }),
+      ],
     });
     const action = service.action({
       name: "fail",
       input: Schema.Struct({ value: Schema.String }),
       errors: [Taken],
-      authorize: () =>
-        Effect.succeed(scenario !== "anonymous" && scenario !== "signed-in"),
+      guard: () =>
+        scenario === "signed-in"
+          ? Effect.fail(new Forbidden({ message: "Forbidden" }))
+          : Effect.void,
       execute: () =>
         scenario === "declared"
           ? Effect.fail(new Taken({ message: "Taken" }))
@@ -213,7 +226,7 @@ for (const scenario of [
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       const local = await Effect.runPromise(
-        Effect.flip(action.run(input as never)),
+        Effect.flip(action.run(input as never)) as Effect.Effect<unknown>,
       );
       expect(toWireError(local as never)).toMatchObject(expected);
       const response = await postJson(
@@ -319,7 +332,7 @@ it("groups declared errors in OpenAPI under shared envelopes", () => {
   const service = defineService("spec_errors");
   service.action({
     name: "fail",
-    authorize: () => Effect.succeed(false),
+    guard: () => Effect.fail(new Forbidden({ message: "no" })),
     errors: [First, Second],
     execute: () => Effect.void,
   });

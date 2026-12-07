@@ -6,7 +6,6 @@ export {
   type ActionParams,
   type AnyAction,
   type AnySchema,
-  type AuthorizedActionConfig,
   type Call,
   type ExecuteParams,
   type HttpMethod,
@@ -116,7 +115,15 @@ export {
   requestLoggingPlugin,
 } from "./request-logger";
 export { type FileOptions, UploadedFile, UploadedFiles } from "./file-schema";
-export { type Actor, actorOf } from "./actor";
+export { type Identity, CurrentIdentity } from "./actor";
+export {
+  type AnyMiddleware,
+  type Middleware,
+  type Needed,
+  type NoneOf,
+  type Provided,
+  middleware,
+} from "./middleware";
 export {
   type AuditOptions,
   type AuditTable,
@@ -261,7 +268,7 @@ export {
   type ColumnFieldPolicy,
   type CrudAccess,
   type CrudAPI,
-  type CrudAuthorizeArgs,
+  type CrudGuardArgs,
   type CrudCommitArgs,
   type CrudHooks,
   type CrudOptions,
@@ -379,7 +386,7 @@ export {
   normalizeDashboard,
 } from "./dashboard";
 export {
-  type DashboardIdentity,
+  DashboardIdentity,
   type DashboardMcpCaller,
   type DashboardUser,
   DASHBOARD_IDENTITY_HEADER,
@@ -459,5 +466,4 @@ export {
 } from "./workflows";
 export type { WorkflowEngineOptions } from "./workflows";
 
-export type { NoIdentity } from "./service";
 export type { GetAction, QueryAction } from "./crud/types";

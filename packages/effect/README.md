@@ -42,6 +42,44 @@ curl "localhost:3000/api/pages/get?id=home"
 
 Every callback returns an Effect, and `brick({ layer })` gives them the services your app needs.
 
+Auth is a middleware. It resolves the caller from the request and provides it as an Effect service of your own, which actions read with `yield* Actor`. A `guard` fails to refuse a call, and `public: true` skips the middleware:
+
+```ts
+import {
+  Forbidden,
+  Unauthorized,
+  defineService,
+  middleware,
+} from "@brickkit/effect";
+import { Context, Effect } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string; admin: boolean }>()(
+  "app/Actor",
+) {}
+
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    request.headers.get("authorization") === "Bearer admin"
+      ? Effect.succeed({ id: "u1", admin: true })
+      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+  identity: (actor) => ({ id: actor.id }),
+});
+
+const admin = defineService("admin", { middleware: [Authenticated] });
+
+admin.action({
+  name: "purge",
+  guard: function* () {
+    if (!(yield* Actor).admin)
+      return yield* new Forbidden({ message: "Admins only" });
+  },
+  execute: () => Effect.succeed({ purged: true }),
+});
+```
+
+See [Access Control](https://brickkit.dev/docs/access-control).
+
 ## Migrating from `@brickkit/core`
 
 Read [Migrate to @brickkit/effect](https://brickkit.dev/docs/migrate-to-effect). It has before and after code for each area, and the list of what is not at parity yet.

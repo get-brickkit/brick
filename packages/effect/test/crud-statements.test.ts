@@ -147,7 +147,7 @@ test("count and exists are kept too", async () => {
 
 test("a call with a scope builds its statement every time, since the scope is part of its SQL", async () => {
   const { call, prepared } = await setup({
-    authorize: () => Effect.succeed(true),
+    guard: () => Effect.void,
     scope: () => Effect.succeed(eq(events.owner, "ada")),
   });
   for (const id of [1, 3, 5])
@@ -158,7 +158,7 @@ test("a call with a scope builds its statement every time, since the scope is pa
 
 test("a scoped list pages by a date column: the cursor is encoded by it too", async () => {
   const { call } = await setup({
-    authorize: () => Effect.succeed(true),
+    guard: () => Effect.void,
     scope: () => Effect.succeed(eq(events.owner, "ada")),
   });
   const seen: number[] = [];

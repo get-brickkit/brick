@@ -9,9 +9,11 @@ import { Context, Effect, Layer, Schema } from "effect";
 import {
   BrickError,
   Forbidden,
+  Unauthorized,
   brick,
   defineService,
   localBroker,
+  middleware,
   runInTransaction,
   type Service,
   type SocketBroker,
@@ -33,6 +35,17 @@ import { replayScenario } from "./socket-replay";
 class Prefix extends Context.Service<Prefix, string>()("test/Prefix") {
   static layer = Layer.succeed(Prefix)("layer:");
 }
+
+class Actor extends Context.Service<Actor, { id: string }>()(
+  "test/socket/Actor",
+) {}
+
+/** Resolves the caller from the `x-user` header: anyone, `anon` without one. */
+const AnyCaller = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    Effect.succeed({ id: request.headers.get("x-user") ?? "anon" }),
+});
 
 class TooLong extends Schema.TaggedError<TooLong>()(
   "TooLong",
@@ -329,28 +342,28 @@ it("lets handlers use the services of the app's layer", async () => {
   expect(await reply).toEqual({ event: "message", data: "layer:hi" });
 });
 
-it("resolves fresh context and rechecks authorization before every message", async () => {
+it("resolves the middleware again before every message and refuses once it fails", async () => {
   let active = true;
   let handled = 0;
-  const service = defineService("chat", {
-    context: ({ request }) =>
-      Effect.succeed({
-        user:
-          active && request.headers.get("cookie") === "session=yes"
-            ? { id: "a" }
-            : null,
-      }),
+  const Session = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: ({ request }) =>
+      active && request.headers.get("cookie") === "session=yes"
+        ? Effect.succeed({ id: "a" })
+        : Effect.fail(new Unauthorized({ message: "Sign in" })),
   });
+  const service = defineService("chat", { middleware: [Session] });
   service.socket({
     name: "live",
     input: { say: Schema.String },
     output: { message: Schema.String },
     allowMissingOrigin: true,
-    authorize: ({ ctx }) => Effect.succeed(ctx.user != null),
     handlers: {
-      say: ({ input, socket }) => {
+      say: function* ({ input, socket }) {
         handled++;
-        return socket.send("message", input);
+        const actor = yield* Actor;
+        yield* socket.send("message", `${actor.id}:${input}`);
       },
     },
   });
@@ -359,7 +372,7 @@ it("resolves fresh context and rechecks authorization before every message", asy
   const ws = await open(url, { cookie: "session=yes" });
   const response = message(ws);
   ws.send(JSON.stringify({ event: "say", data: "allowed" }));
-  expect(await response).toEqual({ event: "message", data: "allowed" });
+  expect(await response).toEqual({ event: "message", data: "a:allowed" });
   active = false;
   const ended = closed(ws);
   ws.send(JSON.stringify({ event: "say", data: "refused" }));
@@ -367,9 +380,48 @@ it("resolves fresh context and rechecks authorization before every message", asy
   expect(handled).toBe(1);
 });
 
-it("answers 500 when resolving the context fails, and logs it", async () => {
+it("lets a failing guard deny the upgrade and a later message", async () => {
+  const banned = new Set(["bad"]);
+  let handled = 0;
+  const service = defineService("chat", { middleware: [AnyCaller] });
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    guard: function* () {
+      const actor = yield* Actor;
+      if (banned.has(actor.id))
+        return yield* new Forbidden({ message: "Banned" });
+    },
+    handlers: {
+      say: function* ({ input, socket }) {
+        handled++;
+        yield* socket.send("message", `${(yield* Actor).id}:${input}`);
+      },
+    },
+  });
+  const url = startOne(service) + "/v2/chat/live";
+  expect(await upgradeStatus(url, { "x-user": "bad" })).toBe(403);
+  const ws = await open(url, { "x-user": "fine" });
+  const response = message(ws);
+  ws.send(JSON.stringify({ event: "say", data: "hi" }));
+  expect(await response).toEqual({ event: "message", data: "fine:hi" });
+  banned.add("fine");
+  const ended = closed(ws);
+  ws.send(JSON.stringify({ event: "say", data: "again" }));
+  expect(await ended).toBe(1008);
+  expect(handled).toBe(1);
+});
+
+it("answers 500 when the middleware dies, and logs it", async () => {
   const service = defineService("chat", {
-    context: () => Effect.die(new Error("broken context")),
+    middleware: [
+      middleware({
+        provides: Actor,
+        resolve: () => Effect.die(new Error("broken context")),
+      }),
+    ],
   });
   service.socket({
     name: "live",
@@ -557,7 +609,7 @@ it("rejects HTTP route conflicts and dynamic socket paths", () => {
   );
 });
 
-it("does not start a handler when context resolves after closure", async () => {
+it("does not start a handler when the middleware resolves after closure", async () => {
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const cleaned = Promise.withResolvers<void>();
@@ -565,14 +617,19 @@ it("does not start a handler when context resolves after closure", async () => {
   let handled = 0;
   let cleanups = 0;
   const service = defineService("chat", {
-    context: () =>
-      Effect.gen(function* () {
-        if (++resolutions === 2) {
-          entered.resolve();
-          yield* Effect.promise(() => resume.promise);
-        }
-        return {};
+    middleware: [
+      middleware({
+        provides: Actor,
+        resolve: () =>
+          Effect.gen(function* () {
+            if (++resolutions === 2) {
+              entered.resolve();
+              yield* Effect.promise(() => resume.promise);
+            }
+            return { id: "a" };
+          }),
       }),
+    ],
   });
   service.socket({
     name: "live",
@@ -613,17 +670,16 @@ it("closes oversized native frames", async () => {
 });
 
 function roomsApp(maxRooms?: number) {
-  const service = defineService("chat", {
-    context: ({ request }) =>
-      Effect.succeed({ user: request.headers.get("x-user") ?? "anon" }),
-  });
+  const service = defineService("chat", { middleware: [AnyCaller] });
   const live = service.socket({
     name: "live",
     input: {},
     output: { message: Schema.String },
     allowMissingOrigin: true,
     maxRooms,
-    rooms: ({ ctx }) => Effect.succeed([`user:${ctx.user}`]),
+    rooms: function* () {
+      return [`user:${(yield* Actor).id}`];
+    },
     join: ({ room }) => Effect.succeed(room.startsWith("doc:")),
     handlers: {},
   });
@@ -764,28 +820,34 @@ it("refuses output its JSON codec cannot encode", async () => {
 
 function tokenApp() {
   const seen: { auth: string | null; protocol: string | null }[] = [];
-  const service = defineService("chat", {
-    context: ({ request }) =>
-      Effect.sync(() => {
+  const Token = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: ({ request }) =>
+      Effect.suspend(() => {
         seen.push({
           auth: request.headers.get("authorization"),
           protocol: request.headers.get("sec-websocket-protocol"),
         });
-        return {
-          user: request.headers.get("authorization")?.slice(7) ?? null,
-        };
+        const id = request.headers.get("authorization")?.slice(7);
+        return id
+          ? Effect.succeed({ id })
+          : Effect.fail(new Unauthorized({ message: "Sign in" }));
       }),
   });
+  const service = defineService("chat", { middleware: [Token] });
   const live = service.socket({
     name: "live",
     input: { say: Schema.String, crash: Schema.Null },
     output: { message: Schema.String },
-    authorize: ({ ctx }) => Effect.succeed(ctx.user != null),
-    rooms: ({ ctx }) => Effect.succeed([`user:${ctx.user}`]),
+    rooms: function* () {
+      return [`user:${(yield* Actor).id}`];
+    },
     join: () => Effect.succeed(true),
     handlers: {
-      say: ({ input, ctx, socket }) =>
-        socket.send("message", `${ctx.user}:${input}`),
+      say: function* ({ input, socket }) {
+        yield* socket.send("message", `${(yield* Actor).id}:${input}`);
+      },
       crash: () => Effect.die(new Error("crash")),
     },
   });
@@ -1149,4 +1211,90 @@ it("emits { after: tx } when the transaction commits, and drops it when it rolls
     ),
   );
   expect(sent).toHaveLength(1);
+});
+
+class SessionExpired extends Schema.TaggedError<SessionExpired>()(
+  "SessionExpired",
+  { message: Schema.String },
+  { httpApiStatus: 401 },
+) {}
+
+it("denies a guard that succeeds with a verdict, as an old authorize returned one", async () => {
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const verdict of [false, true, null, 0, ""]) {
+      const service = defineService("chat");
+      service.socket({
+        name: "live",
+        input: {},
+        output: { message: Schema.String },
+        allowMissingOrigin: true,
+        guard: (() => Effect.succeed(verdict)) as never,
+        handlers: {},
+      });
+      // A defect, never the connection: a guard returning false must not let it open.
+      expect(await upgradeStatus(startOne(service) + "/v2/chat/live")).toBe(
+        500,
+      );
+    }
+  } finally {
+    error.mockRestore();
+  }
+});
+
+it("denies the upgrade and a later message for a refusal the middleware declared with a 401", async () => {
+  let active = true;
+  const Session = middleware({
+    provides: Actor,
+    error: SessionExpired,
+    resolve: () =>
+      active
+        ? Effect.succeed({ id: "a" })
+        : Effect.fail(new SessionExpired({ message: "Session expired" })),
+  });
+  const service = defineService("chat", { middleware: [Session] });
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: ({ input, socket }) => socket.send("message", input) },
+  });
+  const url = startOne(service) + "/v2/chat/live";
+  const ws = await open(url);
+  active = false;
+  const ended = closed(ws);
+  ws.send(JSON.stringify({ event: "say", data: "refused" }));
+  expect(await ended).toBe(1008);
+  expect(await upgradeStatus(url)).toBe(403);
+});
+
+it("opens a public socket without the service's middleware", async () => {
+  const Never = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+  });
+  const service = defineService("chat", { middleware: [Never] });
+  service.socket({
+    name: "live",
+    public: true,
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: ({ input, socket }) => socket.send("message", input) },
+  });
+  service.socket({
+    name: "private",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    handlers: { say: ({ input, socket }) => socket.send("message", input) },
+  });
+  const base = startOne(service);
+  const ws = await open(base + "/v2/chat/live");
+  const reply = message(ws);
+  ws.send(JSON.stringify({ event: "say", data: "hi" }));
+  expect(await reply).toEqual({ event: "message", data: "hi" });
+  expect(await upgradeStatus(base + "/v2/chat/private")).toBe(403);
 });

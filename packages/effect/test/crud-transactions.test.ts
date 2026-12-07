@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Logger } from "effect";
-import { BadRequest, crud, generateOpenApiSpec } from "../src";
+import { Context, Effect, Logger } from "effect";
+import {
+  BadRequest,
+  Unauthorized,
+  type AnyMiddleware,
+  crud,
+  generateOpenApiSpec,
+  middleware,
+} from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const records = sqliteTable("records", {
@@ -19,8 +26,31 @@ const ddl = [
   "create table audit (id integer primary key autoincrement, note text not null)",
 ];
 
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+/** Resolves the caller from the `x-user` header. */
+const Signed = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user");
+    return id
+      ? Effect.succeed({ id })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+const as = (id: string) => ({
+  request: new Request("http://x", { headers: { "x-user": id } }),
+});
+
 function fixture(options: Record<string, unknown> = {}) {
-  const base = sqliteFixture({ records, audit }, ddl);
+  const { middleware, ...crudOptions } = options as {
+    middleware?: readonly AnyMiddleware[];
+  };
+  const base = sqliteFixture(
+    { records, audit },
+    ddl,
+    middleware && { middleware },
+  );
   const notes: any = crud(base.service, {
     name: "note",
     table: audit,
@@ -38,7 +68,7 @@ function fixture(options: Record<string, unknown> = {}) {
       name: { read: true, create: true, update: true },
     },
     operations: { bulkCreate: true, bulkUpdate: true, bulkDelete: true },
-    ...options,
+    ...crudOptions,
   } as any);
   const names = async () =>
     (await base.db((db) => db.select().from(records))).map(
@@ -256,20 +286,21 @@ test("a bulk failure rolls the whole batch back and names the item", async () =>
   expect(await f.names()).toEqual(["taken", "b"]);
 });
 
-test("bulk update and delete apply scope and authorize to every row", async () => {
+test("bulk update and delete apply scope and guard to every row", async () => {
   const authorized: unknown[] = [];
   const f = fixture({
+    middleware: [Signed],
     fields: {
       id: { read: true },
       name: { read: true, create: true, update: true },
     },
     access: {
-      authorize: ({ operation, input }: any) =>
-        Effect.sync(() => {
-          authorized.push([operation, input]);
-          return true;
-        }),
-      scope: ({ ctx }: any) => Effect.succeed(eq(records.owner, ctx.user?.id)),
+      guard: ({ operation, input }: any) =>
+        Effect.sync(() => void authorized.push([operation, input])),
+      scope: function* () {
+        const actor = yield* Actor;
+        return eq(records.owner, actor.id);
+      },
     },
   });
   await f.db((db) =>
@@ -279,7 +310,7 @@ test("bulk update and delete apply scope and authorize to every row", async () =
       { name: "mine too", owner: "me" },
     ]),
   );
-  const ctx = { user: { id: "me" } };
+  const ctx = as("me");
   // A row outside the scope fails like a missing one; nothing is changed.
   expect(
     await f.fails(
@@ -306,7 +337,7 @@ test("bulk update and delete apply scope and authorize to every row", async () =
     count: 2,
   });
   expect(await f.names()).toEqual(["theirs"]);
-  // authorize sees the single-row operation and input for each item.
+  // guard sees the single-row operation and input for each item.
   expect(authorized.slice(-2)).toEqual([
     ["delete", { id: 1 }],
     ["delete", { id: 3 }],

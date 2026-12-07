@@ -76,10 +76,11 @@ export interface ProxyOptions {
  * method, and a resource's actions sit under the resource's name:
  * `billing.charge(input)`, `billing.invoice.list()`.
  *
- * A call runs through the target's own validation and authorization, with the
- * target's database, context and identity (never the caller's), and shows
- * as an `rpc` span in the trace. The caller's `user`, trace ids and client
- * address carry over.
+ * A call runs through the target's own validation, middleware and guard, with
+ * the target's database (never the caller's), and shows as an `rpc` span in
+ * the trace. A service the caller's actor also belongs to is called with it;
+ * another resolves its own middleware from a request-less call. Trace ids and
+ * client address carry over.
  *
  * `useService(service)` is typed from the app's generated contract
  * (`_brick/contract.ts`, which `brick dev` and `brick gen client` keep
@@ -163,17 +164,11 @@ function serviceRef(
   });
 }
 
-/** What of a call context crosses to the target: who the user is, the trace ids and the client. Never the caller's `db` or request. */
+/** What of a call context crosses to the target: the trace ids and the client. Never the caller's `db` or request. */
 const envelopeOf = (context?: CallContext): CallContext => {
   if (!context) return {};
   const envelope: Record<string, unknown> = {};
-  for (const key of [
-    "caller",
-    "user",
-    "traceId",
-    "requestId",
-    "dashboard",
-  ] as const)
+  for (const key of ["caller", "traceId", "requestId", "dashboard"] as const)
     if (context[key] !== undefined) envelope[key] = context[key];
   carryClientRequest(envelope, context);
   return envelope as CallContext;

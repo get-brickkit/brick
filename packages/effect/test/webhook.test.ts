@@ -8,10 +8,11 @@ import {
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import { ActionExecutionError } from "./classic-errors";
-import { Effect, Redacted, Schema } from "effect";
+import { Context, Effect, Redacted, Schema } from "effect";
 import {
   Sensitive,
   StorageUnavailableError,
+  Unauthorized,
   brick,
   defineSecret,
   defineService,
@@ -19,6 +20,7 @@ import {
   generateOpenApiSpec,
   hmacSignature,
   memory,
+  middleware,
   overrideSecret,
   resetSecrets,
   standardWebhooks,
@@ -83,6 +85,7 @@ const signed =
   });
 
 const Action = Schema.Struct({ action: Schema.String });
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
 
 function integrations(
   config: Record<string, unknown> = {},
@@ -750,11 +753,16 @@ describe("nothing runs before the verifier accepts", () => {
   it("runs no app code and parses nothing for an unverified delivery", async () => {
     const ran: string[] = [];
     const service = defineService("integrations", {
-      context: () =>
-        Effect.sync(() => {
-          ran.push("context");
-          return {};
+      middleware: [
+        middleware({
+          provides: Actor,
+          resolve: () =>
+            Effect.sync(() => {
+              ran.push("middleware");
+              return { id: "u" };
+            }),
         }),
+      ],
     });
     integrations(
       {
@@ -778,14 +786,19 @@ describe("nothing runs before the verifier accepts", () => {
     expect(ran).toEqual([]);
   });
 
-  it("runs in order: verify, parse, event id, context, rate limit, execute", async () => {
+  it("runs in order: verify, parse, event id, rate limit, execute, and never the service's middleware", async () => {
     const order: string[] = [];
     const service = defineService("integrations", {
-      context: () =>
-        Effect.sync(() => {
-          order.push("context");
-          return {};
+      middleware: [
+        middleware({
+          provides: Actor,
+          resolve: () =>
+            Effect.sync(() => {
+              order.push("middleware");
+              return { id: "u" };
+            }),
         }),
+      ],
     });
     integrations(
       {
@@ -815,13 +828,7 @@ describe("nothing runs before the verifier accepts", () => {
       service,
     );
     expect((await post(serve(service), body)).status).toBe(200);
-    expect(order).toEqual([
-      "verify",
-      "eventId",
-      "context",
-      "rateLimit",
-      "execute",
-    ]);
+    expect(order).toEqual(["verify", "eventId", "rateLimit", "execute"]);
   });
 });
 
@@ -1132,24 +1139,7 @@ describe("a delivery sent twice", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("releases the claim when the context hook refuses, when the rate limit refuses, and for a failing Response", async () => {
-    let refuse = true;
-    const service = defineService("integrations", {
-      context: () =>
-        refuse ? Effect.fail("context refused") : Effect.succeed({}),
-    });
-    const { calls } = integrations({}, service);
-    const app = serve(service);
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect((await send(app, "evt")).status).toBe(500);
-    } finally {
-      log.mockRestore();
-    }
-    refuse = false;
-    expect((await send(app, "evt")).status).toBe(200);
-    expect(calls).toHaveLength(1);
-
+  it("releases the claim when the rate limit refuses, and for a failing Response", async () => {
     const limited = integrations(
       {
         name: "limited",
@@ -1339,10 +1329,10 @@ describe("startup errors", () => {
     expect(define({ replay: { ttlMs: 0 } })).toThrow("replay.ttlMs");
   });
 
-  it("fails on authorize and output, which a webhook would silently ignore", () => {
-    expect(
-      define({ authorize: () => Effect.succeed(true), replay: false }),
-    ).toThrow("authorize is not an option of a webhook");
+  it("fails on guard and output, which a webhook would silently ignore", () => {
+    expect(define({ guard: () => Effect.void, replay: false })).toThrow(
+      "guard is not an option of a webhook",
+    );
     expect(define({ output: Action, replay: false })).toThrow(
       "output is not an option of a webhook",
     );
@@ -1352,6 +1342,58 @@ describe("startup errors", () => {
     expect(
       define({ replay: false, rateLimit: { per: "ip", max: 0, windowMs: 1 } }),
     ).toThrow("each rateLimit needs per");
+  });
+});
+
+describe("a service with a middleware", () => {
+  it("skips the middleware for a webhook, which runs an action in-process with the system actor it provides", async () => {
+    let resolved = 0;
+    const Authenticated = middleware({
+      provides: Actor,
+      error: Unauthorized,
+      resolve: () => {
+        resolved++;
+        return Effect.fail(new Unauthorized({ message: "Sign in" }));
+      },
+    });
+    const service = defineService("integrations", {
+      middleware: [Authenticated],
+    });
+    const record = service.action({
+      name: "record",
+      input: Action,
+      output: Schema.String,
+      execute: function* ({ input }) {
+        return `${(yield* Actor).id}:${input.action}`;
+      },
+    });
+    const recorded: string[] = [];
+    integrations(
+      {
+        execute: ({ input }: { input: { action: string } }) =>
+          record.run(input).pipe(
+            Effect.provideService(Actor, { id: "system:github" }),
+            Effect.flatMap((line) =>
+              Effect.sync(() => void recorded.push(line)),
+            ),
+          ),
+      },
+      service,
+    );
+    const app = serve(service);
+    expect((await send(app, "evt")).status).toBe(200);
+    expect(recorded).toEqual(["system:github:a"]);
+    expect(resolved).toBe(0);
+    // The action itself is behind the middleware over HTTP.
+    const direct = await app.handle(
+      new Request("http://localhost/api/integrations/record", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      }),
+    );
+    expect(direct.status).toBe(401);
+    expect(resolved).toBe(1);
   });
 });
 

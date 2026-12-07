@@ -1,10 +1,10 @@
+import type { Needed, Provided } from "./middleware";
 import type { ErrorClasses } from "./errors";
 import type { Effect } from "effect";
 import type {
   Action,
   ActionConfig,
   AnySchema,
-  AuthorizedActionConfig,
   HttpMethod,
   PluginActionChecks,
 } from "./action";
@@ -23,9 +23,13 @@ export type PluginRoutes<S extends PluginRouteScope = PluginRouteScope> =
   | Readonly<Record<string, false | { path?: string; scope?: S }>>;
 
 /** The `ctx` of a service's actions. */
-export type ContextOf<S> = S extends Service<any, infer C, any> ? C : never;
+export type ContextOf<S> =
+  S extends Service<any, infer C, any, any, any> ? C : never;
 /** What the actions of a service need to run. */
-export type RequirementOf<S> = S extends Service<any, any, infer R> ? R : never;
+export type RequirementOf<S> =
+  S extends Service<any, any, infer R, any, infer M>
+    ? R | Provided<M> | Needed<M>
+    : never;
 
 /** What a plugin's raw HTTP endpoint receives. */
 export interface PluginEndpointContext<C = any> {
@@ -63,11 +67,12 @@ export interface PluginRouteRegistrar<
       A = never,
       E = never,
       R = never,
-      RA = never,
       G extends Yielded = never,
-      GA extends Yielded = never,
+      EG = never,
+      RG = never,
+      GG extends Yielded = never,
     >(
-      config: AuthorizedActionConfig<I, O, TErrors, C, A, E, R, RA, G, GA> &
+      config: ActionConfig<I, O, TErrors, C, A, E, R, G, EG, RG, GG> &
         PluginActionChecks &
         PluginRouteOptions<S>,
     ): Action<
@@ -75,21 +80,8 @@ export interface PluginRouteRegistrar<
       O,
       TErrors,
       A,
-      R | RA | Effect.Services<G | GA> | TRequirement
+      R | RG | Effect.Services<G | GG> | TRequirement
     >;
-    <
-      I extends AnySchema | undefined = undefined,
-      O extends AnySchema | undefined = undefined,
-      const TErrors extends ErrorClasses = readonly [],
-      A = never,
-      E = never,
-      R = never,
-      G extends Yielded = never,
-    >(
-      config: ActionConfig<I, O, TErrors, C, A, E, R, G> &
-        PluginActionChecks &
-        PluginRouteOptions<S>,
-    ): Action<I, O, TErrors, A, R | Effect.Services<G> | TRequirement>;
   };
   /**
    * Register a raw HTTP endpoint. Its Effect's result is the response: a
@@ -100,6 +92,8 @@ export interface PluginRouteRegistrar<
     config: PluginRouteOptions<S> & {
       name: string;
       handler: (context: PluginEndpointContext<C>) => AnyHandled<unknown>;
+      /** Skips the service's middleware, so no actor is resolved: the handler decides who may call, as a webhook's `verify` does. Without it the endpoint runs behind the middleware. */
+      public?: boolean;
       summary?: string;
       description?: string;
       tags?: string[];

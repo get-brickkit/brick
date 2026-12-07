@@ -1,6 +1,14 @@
 import { expect, it, spyOn } from "bun:test";
 import { Context, Effect, Layer, Schema } from "effect";
-import { brick, defineService, GLOBAL_SYMBOL, spanStore } from "../src";
+import {
+  Forbidden,
+  GLOBAL_SYMBOL,
+  Unauthorized,
+  brick,
+  defineService,
+  middleware,
+  spanStore,
+} from "../src";
 import { get, postJson, track } from "./helpers";
 
 interface User {
@@ -15,102 +23,126 @@ const sessions: Record<string, User> = {
     email: "alice@example.com",
     role: "admin",
   },
+  "Bearer member-token": {
+    id: "usr_bob",
+    email: "bob@example.com",
+    role: "member",
+  },
 };
 const asUser = (token?: string) =>
   new Request("http://localhost", {
     headers: token ? { authorization: token } : {},
   });
 
-it("narrows ctx.user to non-null where authorize is declared", async () => {
-  const docs = defineService("docs", {
-    identity: ({ request }) =>
-      Effect.succeed(
-        sessions[request.headers.get("authorization") ?? ""] ?? null,
-      ),
-  });
+class Actor extends Context.Service<Actor, User>()("test/ContextActor") {}
+class Tenant extends Context.Service<Tenant, { id: string }>()(
+  "test/ContextTenant",
+) {}
+
+let actors = 0;
+let tenants = 0;
+const Authenticated = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    actors++;
+    const user = sessions[request.headers.get("authorization") ?? ""];
+    return user
+      ? Effect.succeed(user)
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+// A second middleware reads what the first provided, as `context` once read what `identity` returned.
+const TenantOfActor = middleware({
+  provides: Tenant,
+  resolve: function* () {
+    tenants++;
+    const actor = yield* Actor;
+    return { id: actor.email.split("@")[1]! };
+  },
+});
+
+/** Runs an in-process call: its type asks for what the middleware provides, which it resolves from `ctx.request` or finds already provided. */
+const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
+  Effect.runPromise(effect as Effect.Effect<A, E>);
+
+it("resolves the actor of an in-process call from ctx.request, and a guard refuses by failing", async () => {
+  const docs = defineService("docs", { middleware: [Authenticated] });
   const create = docs.action({
     name: "createDoc",
     input: Schema.Struct({ title: Schema.String }),
     output: Schema.Struct({ id: Schema.String, authorEmail: Schema.String }),
-    authorize: ({ ctx }) => Effect.succeed(ctx.user !== null),
-    execute: ({ input, ctx }) => {
-      const author: User = ctx.user;
-      return Effect.succeed({
-        id: `doc_${input.title}`,
-        authorEmail: author.email,
-      });
+    guard: function* () {
+      const actor = yield* Actor;
+      if (actor.role !== "admin")
+        return yield* new Forbidden({ message: "Admins only" });
+    },
+    execute: function* ({ input }) {
+      const author = yield* Actor;
+      return { id: `doc_${input.title}`, authorEmail: author.email };
     },
   });
-  const failure = await Effect.runPromise(
-    Effect.flip(create.run({ title: "x" })),
-  );
-  expect(failure).toMatchObject({
+  const flip = <A, E>(effect: Effect.Effect<A, E, any>) =>
+    run(Effect.flip(effect));
+  expect(await flip(create.run({ title: "x" }))).toMatchObject({
     _tag: "Unauthorized",
-    message: "Access denied for action 'createDoc'",
+    message: "Sign in",
   });
   expect(
-    await Effect.runPromise(
+    await run(
       create.run({ title: "x" }, { request: asUser("Bearer valid-token") }),
     ),
   ).toEqual({ id: "doc_x", authorEmail: "alice@example.com" });
-  const forbidden = defineService("forbidden", {
-    identity: () => Effect.succeed({ id: "u" }),
-  });
-  const denied = forbidden.action({
-    name: "no",
-    authorize: () => Effect.succeed(false),
-    execute: () => Effect.void,
-  });
-  expect(await Effect.runPromise(Effect.flip(denied.run()))).toMatchObject({
-    _tag: "Forbidden",
-  });
-});
-
-it("runs the context hook once per call, and identity sees what context added", async () => {
-  let contexts = 0;
-  let identities = 0;
-  const service = defineService("secured", {
-    context: ({ request }) => {
-      contexts++;
-      return Effect.succeed({ token: request.headers.get("authorization") });
-    },
-    identity: ({ token }) => {
-      identities++;
-      return Effect.succeed(token ? { id: token } : null);
-    },
-  });
-  const who = service.action({
-    name: "who",
-    execute: ({ ctx }) => Effect.succeed({ user: ctx.user, token: ctx.token }),
-  });
   expect(
-    await Effect.runPromise(who.run(undefined, { request: asUser("t1") })),
-  ).toEqual({
-    user: { id: "t1" },
-    token: "t1",
-  });
-  expect(await Effect.runPromise(who.run())).toEqual({
-    user: null,
-    token: null,
-  });
-  expect([contexts, identities]).toEqual([2, 2]);
+    await flip(
+      create.run({ title: "x" }, { request: asUser("Bearer member-token") }),
+    ),
+  ).toMatchObject({ _tag: "Forbidden", message: "Admins only" });
 });
 
-it("takes ctx.user from context when there is no identity, and null otherwise", async () => {
-  const withContext = defineService("with_context", {
-    context: () => Effect.succeed({ user: { id: "from-context" }, extra: 1 }),
-  });
-  const a = withContext.action({
-    name: "a",
-    execute: ({ ctx }) => Effect.succeed([ctx.user.id, ctx.extra]),
-  });
-  expect(await Effect.runPromise(a.run())).toEqual(["from-context", 1]);
-  const plain = defineService("plain");
-  const b = plain.action({
-    name: "b",
-    execute: ({ ctx }) => Effect.succeed(ctx.user),
-  });
-  expect(await Effect.runPromise(b.run())).toBeNull();
+const secured = defineService("secured", {
+  middleware: [Authenticated, TenantOfActor],
+});
+const who = secured.action({
+  name: "who",
+  // The guard and the handler read the same values: nothing resolves twice.
+  guard: function* () {
+    yield* Actor;
+    yield* Tenant;
+  },
+  execute: function* () {
+    const actor = yield* Actor;
+    const tenant = yield* Tenant;
+    return { id: actor.id, tenant: tenant.id };
+  },
+});
+const ping = secured.action({
+  name: "ping",
+  public: true,
+  execute: () => Effect.succeed("pong"),
+});
+
+it("runs each middleware once per call, and the second sees the first's actor", async () => {
+  actors = tenants = 0;
+  expect(
+    await run(who.run(undefined, { request: asUser("Bearer valid-token") })),
+  ).toEqual({ id: "usr_alice", tenant: "example.com" });
+  expect([actors, tenants]).toEqual([1, 1]);
+  // The first refuses: the second never runs.
+  expect(await run(Effect.flip(who.run()))).toBeInstanceOf(Unauthorized);
+  expect([actors, tenants]).toEqual([2, 1]);
+});
+
+it("keeps an actor the caller provided, resolving only what is missing, and runs a public action with none", async () => {
+  actors = tenants = 0;
+  const alice = sessions["Bearer valid-token"]!;
+  expect(
+    await run(who.run().pipe(Effect.provideService(Actor, alice))),
+  ).toEqual({ id: "usr_alice", tenant: "example.com" });
+  // The actor was not resolved from the request, but the tenant derived from it.
+  expect([actors, tenants]).toEqual([0, 1]);
+  expect(await run(ping.run())).toBe("pong");
+  expect([actors, tenants]).toEqual([0, 1]);
 });
 
 it("carries the request and ids, and echoes the trace ids over HTTP", async () => {
@@ -150,26 +182,38 @@ class Mailer extends Context.Service<
     send: (to) => Effect.succeed(`sent:${to}`),
   });
 }
+class Sender extends Context.Service<Sender, { from: string }>()(
+  "test/Sender",
+) {}
 
-it("gives callbacks the services of the app layer", async () => {
-  const service = defineService("mail", {
-    context: () => Mailer.use((mailer) => Effect.succeed({ mailer })),
+it("gives callbacks, and the middleware, the services of the app layer", async () => {
+  // The middleware needs the app's Mailer to resolve; the action needs it too.
+  const FromMailer = middleware({
+    provides: Sender,
+    resolve: () =>
+      Mailer.use((mailer) => mailer.send("sender")).pipe(
+        Effect.map((from) => ({ from })),
+      ),
   });
+  const service = defineService("mail", { middleware: [FromMailer] });
   const send = service.action({
     name: "send",
     input: Schema.Struct({ to: Schema.String }),
-    execute: ({ input, ctx }) => ctx.mailer.send(input.to),
+    execute: function* ({ input }) {
+      const sender = yield* Sender;
+      const mailer = yield* Mailer;
+      return `${sender.from}>${yield* mailer.send(input.to)}`;
+    },
   });
   const app = track(
     brick({ services: [service], layer: Mailer.layer, requestLogging: false }),
   );
   const response = await postJson(app, "/api/mail/send", { to: "a@b.c" });
-  expect(await response.text()).toBe("sent:a@b.c");
+  expect(await response.text()).toBe("sent:sender>sent:a@b.c");
+  // In-process, the caller provides the app layer; the middleware resolves from the request.
   expect(
-    await Effect.runPromise(
-      send.run({ to: "x" }).pipe(Effect.provide(Mailer.layer)),
-    ),
-  ).toBe("sent:x");
+    await run(send.run({ to: "x" }).pipe(Effect.provide(Mailer.layer))),
+  ).toBe("sent:sender>sent:x");
 });
 
 it("answers 500 without leaking when a required service is missing", async () => {

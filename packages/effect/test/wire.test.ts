@@ -1,14 +1,17 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { inspect } from "node:util";
 import { createBrickClient } from "@brickkit/core/client";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import {
+  Forbidden,
   UploadedFile,
+  Unauthorized,
   brick,
   createMcpHandler,
   createMcpRegistry,
   defineService,
   hmacSignature,
+  middleware,
   Sensitive,
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
@@ -64,13 +67,27 @@ class Down extends Schema.TaggedError<Down>()(
 
 const ErrorShape = { name: expect.any(String), code: expect.any(String) };
 
+class Caller extends Context.Service<Caller, { id: string; role: string }>()(
+  "test/Caller",
+) {}
+/** The caller named by `authorization`, with the role of `x-role`; none is refused. */
+const SignedIn = middleware({
+  provides: Caller,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    const id = request.headers.get("authorization");
+    return id
+      ? Effect.succeed({ id, role: request.headers.get("x-role") ?? "member" })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+
 function app() {
-  const service = defineService("orders", {
-    identity: ({ request }) =>
-      Effect.succeed(request.headers.get("authorization") && { id: "u1" }),
-  });
+  // Only `secret` needs a caller; the rest are public, as they were when nothing refused an anonymous one.
+  const service = defineService("orders", { middleware: [SignedIn] });
   service.action({
     name: "ship",
+    public: true,
     input: Schema.Struct({
       id: Schema.String,
       express: Schema.optional(Schema.Boolean),
@@ -89,6 +106,7 @@ function app() {
   });
   service.action({
     name: "list",
+    public: true,
     method: "GET",
     input: Schema.Struct({
       limit: Schema.Number,
@@ -99,15 +117,16 @@ function app() {
   });
   service.action({
     name: "secret",
-    authorize: ({ ctx }) => Effect.succeed(ctx.user !== null),
     execute: () => Effect.succeed("classified"),
   });
   service.action({
     name: "boom",
+    public: true,
     execute: () => Effect.die(new Error("private")),
   });
   service.action({
     name: "item",
+    public: true,
     method: "GET",
     path: "/items/:id",
     input: Schema.Struct({ id: Schema.String, verbose: Schema.Boolean }),
@@ -390,18 +409,125 @@ describe("HTTP surface, against core", () => {
   });
 });
 
+// What a refused call answers: the middleware's 401 and a guard's 403, as classic core answered an `authorize` that refused.
+describe("denied calls, against core", () => {
+  function build() {
+    resetEffectRegistry();
+    const orders = defineService("orders", { middleware: [SignedIn] });
+    orders.action({
+      name: "secret",
+      execute: () => Effect.succeed("classified"),
+    });
+    orders.action({
+      name: "admin",
+      guard: function* () {
+        const caller = yield* Caller;
+        if (caller.role !== "admin")
+          return yield* new Forbidden({
+            message: "Access denied for action 'admin'",
+          });
+      },
+      execute: () => Effect.succeed("done"),
+    });
+    return track(brick({ services: [orders], requestLogging: false }));
+  }
+
+  const request =
+    (action: string, headers: Record<string, string> = {}) =>
+    () =>
+      new Request(`http://localhost/api/orders/${action}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-trace-id": "tr_client",
+          "x-request-id": "req_client",
+          ...headers,
+        },
+        body: "{}",
+      });
+  const seen = async (response: Response) => ({
+    status: response.status,
+    ids: [
+      response.headers.get("x-trace-id"),
+      response.headers.get("x-request-id"),
+    ],
+    body: await response.text(),
+  });
+  const both = async (make: () => Request) => ({
+    effect: await seen(await build().handle(make())),
+    classic: await seen(await classicResponse("wire/denied", make())),
+  });
+
+  it("answers an unauthenticated call with the 401 JSON of core", async () => {
+    const { effect, classic } = await both(request("secret"));
+    expect(effect.status).toBe(401);
+    expect(effect.ids).toEqual(["tr_client", "req_client"]);
+    // Core named the action in its message; the middleware cannot, so its message is the app's own.
+    const { message: ours, ...body } = JSON.parse(effect.body);
+    const { message: theirs, ...core } = JSON.parse(classic.body);
+    expect(ours).toBe("Sign in");
+    expect(theirs).toBe("Access denied for action 'secret'");
+    expect(effect).toMatchObject({ status: classic.status, ids: classic.ids });
+    expect(body).toEqual(core);
+    expect(body).toEqual({
+      name: "ActionExecutionError",
+      code: "UNAUTHORIZED",
+      status: 401,
+      requestId: "req_client",
+    });
+  });
+
+  it("answers a guard's refusal with the 403 JSON of core, message included", async () => {
+    const { effect, classic } = await both(
+      request("admin", { authorization: "u1" }),
+    );
+    expect(effect.status).toBe(403);
+    expect(effect).toEqual(classic);
+    expect(JSON.parse(effect.body)).toEqual({
+      name: "ActionExecutionError",
+      code: "FORBIDDEN",
+      message: "Access denied for action 'admin'",
+      status: 403,
+      requestId: "req_client",
+    });
+  });
+
+  it("lets a caller the guard allows through, as core does", async () => {
+    for (const [action, headers] of [
+      ["secret", { authorization: "u1" }],
+      ["admin", { authorization: "u1", "x-role": "admin" }],
+    ] as const) {
+      const { effect, classic } = await both(request(action, headers));
+      expect(effect.status).toBe(200);
+      expect(effect).toEqual(classic);
+    }
+  });
+});
+
 // A raw socket route as classic core served it: what a telephony provider's client sees must not differ.
 describe("raw sockets, against core", () => {
   function build() {
     resetEffectRegistry();
+    class Token extends Context.Service<Token, { value: string }>()(
+      "test/Token",
+    ) {}
     const effect = defineService("calls", {
-      context: ({ request }) =>
-        Effect.succeed({ token: request.headers.get("x-token") ?? "" }),
+      middleware: [
+        middleware({
+          provides: Token,
+          resolve: ({ request }) =>
+            Effect.succeed({ value: request.headers.get("x-token") ?? "" }),
+        }),
+      ],
     });
     effect.rawSocket({
       name: "feed",
       maxConnections: 1,
-      authorize: ({ ctx }) => Effect.succeed(ctx.token === "ok"),
+      guard: function* () {
+        const token = yield* Token;
+        if (token.value !== "ok")
+          return yield* new Forbidden({ message: "Bad token" });
+      },
       message: ({ data, socket }) => Effect.asVoid(socket.send(`echo ${data}`)),
     });
     effect.rawSocket({

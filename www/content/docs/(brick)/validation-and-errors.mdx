@@ -121,6 +121,12 @@ The `error` helper is passed to `execute({ input, ctx, error })` and to every CR
 
 When an action's `authorize()` returns `false`, Brick throws `ActionExecutionError` with code `"UNAUTHORIZED"` and status `403` (not 401). CRUD access denial uses code `"FORBIDDEN"` with status `403`.
 
+<Callout type="info">
+  On `@brickkit/effect`, a `guard` fails with the error that answers: a
+  `Forbidden` is 403 and an `Unauthorized` 401. A refusal of the auth middleware
+  is 401. See [Access Control](/docs/access-control#status-and-error-codes).
+</Callout>
+
 ### Error Envelope Format
 
 All `ActionExecutionError` instances format automatically into consistent JSON responses:

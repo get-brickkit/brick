@@ -6,14 +6,16 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Logger, Schema } from "effect";
+import { Context, Effect, Logger, Schema } from "effect";
 import {
   auditTable,
   brick,
   crud,
   defineDatabase,
   defineService,
+  Forbidden,
   hmacSignature,
+  middleware,
   recordAudit,
   setActionAudit,
   type AnyService,
@@ -31,7 +33,17 @@ const auditLog = auditTable("sqlite");
 const AUDIT_DDL = `create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)`;
 const NOTES_DDL = `create table notes (id integer primary key autoincrement, body text not null, status text not null default 'open')`;
 
-type Session = { id: string; label: string; tenant: string };
+/** The caller named by `x-session`; none is an anonymous caller, who reaches the action and is recorded with no actor. */
+class Session extends Context.Service<Session, { id: string | null }>()(
+  "test/Session",
+) {}
+const Caller = middleware({
+  provides: Session,
+  resolve: ({ request }) =>
+    Effect.succeed({ id: request.headers.get("x-session") }),
+  identity: ({ id }) =>
+    id ? { id, label: `${id}@example.com`, tenant: "acme" } : null,
+});
 
 function fixture(options: { table?: boolean; identity?: boolean } = {}) {
   const { table = true, identity = true } = options;
@@ -45,16 +57,7 @@ function fixture(options: { table?: boolean; identity?: boolean } = {}) {
   });
   const service = defineService("notes", {
     database,
-    ...(identity && {
-      identity: ({ request }: { request: Request }) => {
-        const id = request.headers.get("x-session");
-        return Effect.succeed(
-          id
-            ? ({ id, label: `${id}@example.com`, tenant: "acme" } as Session)
-            : null,
-        );
-      },
-    }),
+    ...(identity && { middleware: [Caller] }),
   });
   const rows = (): any[] =>
     new Database(file)
@@ -229,7 +232,7 @@ describe("a plain action is recorded", () => {
       });
       made.service.action({
         name: "refused",
-        authorize: () => Effect.succeed(false),
+        guard: () => Effect.fail(new Forbidden({ message: "Refused" })),
         execute: () => Effect.succeed(1),
       });
       made.service.action({
@@ -334,10 +337,15 @@ describe("a plain action is recorded", () => {
 
   it("fails the call, before it runs, when identity is not an actor", async () => {
     const made = fixture();
+    const BadIdentity = middleware({
+      provides: Session,
+      resolve: () => Effect.succeed({ id: "u1" }),
+      identity: () => ({ id: 7 }) as never,
+    });
     let ran = false;
     const bad = defineService("bad", {
       database: made.database,
-      identity: () => Effect.succeed({ id: 7 } as never),
+      middleware: [BadIdentity],
     });
     const act = bad.action({
       name: "act",
@@ -348,7 +356,10 @@ describe("a plain action is recorded", () => {
     });
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const failure = await run(made, Effect.flip(act.run()));
+      const failure = await run(
+        made,
+        Effect.flip(act.run(undefined, as("u1"))),
+      );
       expect(failure).toMatchObject({ _tag: "InternalServerError" });
       expect(ran).toBe(false);
     } finally {
@@ -390,12 +401,10 @@ describe("setActionAudit", () => {
           return "ok";
         }).pipe(Effect.orDie),
     });
-  const count = async (made: ReturnType<typeof fixture>, as?: string) => {
+  const count = async (made: ReturnType<typeof fixture>, session?: string) => {
     await run(
       made,
-      made.service
-        .getAction("touch")!
-        .run(undefined, as ? ({ user: { id: as } } as any) : undefined),
+      made.service.getAction("touch")!.run(undefined, as(session)),
     );
     return made.rows().length;
   };
@@ -415,13 +424,9 @@ describe("setActionAudit", () => {
       method: "GET",
       execute: ({ ctx }) => Effect.succeed(isInlineAudit(ctx)),
     });
-    expect(
-      await run(made, action.run(undefined, { user: { id: "u1" } } as any)),
-    ).toBe(false);
+    expect(await run(made, action.run(undefined, as("u1")))).toBe(false);
     setActionAudit(action, "inline");
-    expect(
-      await run(made, action.run(undefined, { user: { id: "u1" } } as any)),
-    ).toBe(true);
+    expect(await run(made, action.run(undefined, as("u1")))).toBe(true);
     // The plugin writes the row in its own transaction: the stage adds none.
     expect(made.rows()).toEqual([]);
   });
@@ -434,7 +439,7 @@ describe("setActionAudit", () => {
       execute: () => Effect.succeed("ok"),
     });
     setActionAudit(action, "inline");
-    await run(made, action.run(undefined, { user: { id: "u1" } } as any));
+    await run(made, action.run(undefined, as("u1")));
     expect(made.rows()).toEqual([]);
   });
 });
@@ -591,7 +596,7 @@ describe("recordAudit", () => {
 describe("when a service records, and what it costs", () => {
   it("fails at build, naming the service, when it has an audit table and no identity", () => {
     expect(() => fixture({ identity: false })).toThrow(
-      'Service "notes": its database holds an audit table, but the service declares no identity',
+      'Service "notes": its database holds an audit table, but no middleware of the service declares an identity',
     );
   });
 
@@ -630,7 +635,7 @@ describe("webhooks", () => {
     const made = fixture();
     const hooks = defineService("hooks", {
       database: made.database,
-      identity: () => Effect.succeed(null),
+      middleware: [Caller],
     });
     let fail = false;
     hooks.webhook({
@@ -688,7 +693,7 @@ describe("crud and the audit log", () => {
     });
     const service = defineService("crudnotes", {
       database,
-      identity: () => Effect.succeed({ id: "u1" }),
+      middleware: [Caller],
     });
     return { sqlite, service };
   };
@@ -758,7 +763,8 @@ describe("crud writes record their row in their own transaction", () => {
     const api: any = crud(made.service, {
       name: "note",
       table: notes,
-      access: "public",
+      // Behind the middleware, which is where the actor comes from.
+      access: { guard: () => Effect.void },
       fields: {
         id: { read: true },
         body: { read: true, create: true, update: true },

@@ -32,7 +32,7 @@ function pagesApp() {
     input: Schema.Struct({ id: Schema.String }),
     output: Schema.Struct({ id: Schema.String, title: Schema.String }),
     errors: [Gone],
-    authorize: () => Effect.succeed(true),
+    guard: () => Effect.void,
     execute: ({ input }) => Effect.succeed({ id: input.id, title: "Home" }),
   });
   pages.action({ name: "ping", execute: () => Effect.succeed("pong") });

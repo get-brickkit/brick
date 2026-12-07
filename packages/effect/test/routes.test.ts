@@ -1,6 +1,12 @@
 import { expect, it } from "bun:test";
-import { Effect, Schema } from "effect";
-import { brick, defineService, type HttpMethod } from "../src";
+import { Context, Effect, Schema } from "effect";
+import {
+  Unauthorized,
+  brick,
+  defineService,
+  middleware,
+  type HttpMethod,
+} from "../src";
 import { track } from "./helpers";
 
 const METHODS: HttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -105,6 +111,50 @@ it("defaults read-like names to POST without inferring other methods", () => {
   expect(app.definition.routes.every((route) => route.method === "POST")).toBe(
     true,
   );
+});
+
+it("marks a route as authorized when the middleware or a guard protects it, and context when there is a middleware", () => {
+  class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+  const Authenticated = middleware({
+    provides: Actor,
+    error: Unauthorized,
+    resolve: () => Effect.succeed({ id: "u" }),
+  });
+  const secure = defineService("secure", { middleware: [Authenticated] });
+  secure.action({ name: "behind", execute: () => Effect.void });
+  secure.action({ name: "open", public: true, execute: () => Effect.void });
+  const plain = defineService("plain");
+  plain.action({
+    name: "guarded",
+    guard: () => Effect.void,
+    execute: () => Effect.void,
+  });
+  plain.action({ name: "bare", execute: () => Effect.void });
+  const app = track(
+    brick({ services: [secure, plain], requestLogging: false }),
+  );
+  const routes = Object.fromEntries(
+    app.definition.routes.map((route) => [
+      `${route.service}.${route.action}`,
+      route,
+    ]),
+  );
+  expect(routes["secure.behind"]).toMatchObject({
+    authorize: true,
+    context: true,
+  });
+  expect(routes["secure.open"]).toMatchObject({
+    authorize: false,
+    context: true,
+  });
+  expect(routes["plain.guarded"]).toMatchObject({
+    authorize: true,
+    context: false,
+  });
+  expect(routes["plain.bare"]).toMatchObject({
+    authorize: false,
+    context: false,
+  });
 });
 
 it("names routes in kebab-case and leaves out an action whose route another holds", () => {

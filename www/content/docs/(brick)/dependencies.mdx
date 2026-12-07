@@ -160,7 +160,7 @@ export default orders.action({
 });
 ```
 
-Each method takes the action's input, and optionally a call context (`{ traceId, user, tenantId }`). The call runs through the target's validation and authorization, with the target's own database, context and deps, and shows as an `rpc` span in the trace. `from` becomes `ctx.caller` in the target and can't be spoofed by the call context. See [Context isolation](/docs/context#context-isolation-across-in-process-service-calls).
+Each method takes the action's input, and optionally a call context (`{ traceId, user, tenantId }`). The call runs through the target's validation and authorization, with the target's own database, context and deps, and shows as an `rpc` span in the trace. `from` becomes `ctx.caller` in the target and can't be spoofed by the call context. See [In-process calls](/docs/context#in-process-calls).
 
 The types come from the generated contract, `_brick/contract.ts`, which `brick dev` and `brick gen client` keep current. Renaming an action or changing its input becomes a compile error at every caller once the contract is regenerated. The contract must be part of the server's TypeScript program (include `_brick` in `tsconfig.json`). Until the contract describes the service, `useService` returns an untyped client.
 

@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import {
   brick,
+  type AnyMiddleware,
   defineDatabase,
   defineService,
   toWireError,
@@ -28,7 +29,7 @@ let sequence = 0;
 export function sqliteFixture<const TTables extends Record<string, unknown>>(
   tables: TTables,
   ddl: readonly string[],
-  serviceOptions: { identity?: () => Effect.Effect<unknown> } = {},
+  serviceOptions: { middleware?: readonly AnyMiddleware[] } = {},
 ) {
   const database = defineDatabase({ tables, sqlite: ":memory:" });
   const service = defineService(`crud_${sequence++}`, {

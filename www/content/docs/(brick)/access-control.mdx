@@ -1,135 +1,269 @@
 ---
 title: Access Control and Row Scoping
-description: Protect actions and CRUD routes with role checks, and limit each user to their own rows with row scoping.
+description: Resolve the caller with an auth middleware, refuse calls with guards, open actions with public, and limit each caller to their own rows.
 ---
 
-Brick-TS provides two complementary layers of access control: operation-level authorization guards on actions and row-level scoping on CRUD resources.
+<Callout type="info">
+  This page describes `@brickkit/effect` from 0.17. Classic `@brickkit/core`
+  keeps a service `context`, `authorize` and `ctx.user`. [Migrate to
+  @brickkit/effect](/docs/migrate-to-effect#auth-is-a-middleware) shows both.
+</Callout>
 
-## Action Authorization (`authorize`)
+Access control in Brick has three parts:
 
-Actions support an `authorize` guard that runs after input validation and before `execute`. It receives `{ user, input, ctx }`, where `user` is `ctx.user`:
+- **A middleware** resolves the caller from the request and provides it as an Effect service, such as `Actor`. It runs once per call. A caller it cannot resolve gets 401.
+- **A `guard`** on an action decides whether this caller may make this call. It fails to refuse the call.
+- **A `scope`** on a CRUD resource or record action limits the rows a caller can see.
 
-```ts title="src/services/articles.ts"
-import { defineService, t } from "@brickkit/core";
+Brick does not own your users. `Actor` is your own type, built from your own session store.
 
-interface User {
-  id: string;
-  role: "reader" | "editor" | "admin";
+## Resolve the caller
+
+Declare the caller's type as a `Context.Service`, and a middleware that provides it:
+
+```ts title="src/auth.ts"
+import { Unauthorized, middleware } from "@brickkit/effect";
+import { Context, Effect } from "effect";
+
+export interface User {
+  readonly id: string;
+  readonly email: string;
+  readonly orgId: string;
+  readonly role: "reader" | "editor" | "admin";
 }
 
-export const articlesService = defineService("articles", {
-  context: async (baseCtx): Promise<{ user: User | null }> => {
-    // Resolve the user from baseCtx.request here
-    return { user: null };
-  },
-});
+// Your own session lookup: the user, or undefined.
+declare const readSession: (
+  request: Request,
+) => Effect.Effect<User | undefined>;
 
-export const publishArticle = articlesService.action({
-  name: "publishArticle",
-  input: t.Object({ articleId: t.String() }),
-  output: t.Object({ published: t.Boolean() }),
-  authorize: ({ user }) => {
-    // Return true to allow execution, false to reject
-    return user?.role === "editor" || user?.role === "admin";
+export class Actor extends Context.Service<Actor, User>()("app/Actor") {}
+
+export const Authenticated = middleware({
+  provides: Actor,
+  resolve: function* ({ request }) {
+    const user = yield* readSession(request);
+    if (!user) return yield* new Unauthorized({ message: "Sign in" });
+    return user;
   },
-  execute: ({ ctx }) => {
-    // ctx.user is typed User here, not User | null
-    ctx.logger.info(`Article published by ${ctx.user.id}`);
+  identity: (user) => ({ id: user.id, label: user.email, tenant: user.orgId }),
+});
+```
+
+Give it to a service. Every action of the service now runs behind it:
+
+```ts title="src/services/articles.ts"
+import { defineService } from "@brickkit/effect";
+import { Authenticated } from "../auth";
+import { database } from "../database";
+
+export const articles = defineService("articles", {
+  database,
+  middleware: [Authenticated],
+});
+```
+
+`middleware` takes these options:
+
+| Option     | Description                                                                                                                                                        |
+| :--------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provides` | The `Context.Service` it provides. Actions read it with `yield* Actor`.                                                                                            |
+| `resolve`  | Receives `{ request }` and returns the value, as an Effect or a generator. It may need services from the app's `layer`. Failing it refuses the call.               |
+| `identity` | Optional. Maps the value to `{ id, label?, tenant? }` for the [audit log](/docs/audit-log), `per: "actor"` [rate limits](/docs/rate-limits) and `CurrentIdentity`. |
+| `error`    | Optional. The error classes `resolve` may fail with besides the standard ones (`Unauthorized`, `Forbidden` and the rest), as an action's `errors` lists them.      |
+
+How it runs:
+
+- **Once per call.** It runs after the input is checked, and before the rate limit, the guard and `execute`. A malformed call is refused with 400 before your session store is asked.
+- **The value is never null.** `yield* Actor` in a guard, a handler, a CRUD callback or any function they call gets the resolved value. There is no `User | null` to narrow.
+- **The type tracks it.** An action's handler may need `Actor`, and the service removes it from what the app's layer must provide. `action.run` keeps it, so an in-process call must provide an actor (see [Calls without a request](#calls-without-a-request)).
+- **Several run in order.** `middleware: [Authenticated, ActiveTeamFromHeader]` runs both, and a later `resolve` may `yield*` what an earlier one provided. See [Values derived from the request](#values-derived-from-the-request).
+
+## Refuse a call with `guard`
+
+`guard` runs after the middleware and the rate limit, before `execute`. It receives `{ input, ctx }` and may read the actor. It fails to refuse the call, and succeeds with nothing to let it through:
+
+```ts title="src/actions/publish.ts"
+import { Forbidden } from "@brickkit/effect";
+import { Effect, Schema } from "effect";
+import { Actor } from "../auth";
+import { articles } from "../services/articles";
+
+export const publish = articles.action({
+  name: "publish",
+  input: Schema.Struct({ articleId: Schema.String }),
+  output: Schema.Struct({ published: Schema.Boolean }),
+  guard: function* () {
+    const actor = yield* Actor;
+    if (actor.role === "reader")
+      return yield* new Forbidden({ message: "Editors only" });
+  },
+  execute: function* ({ input }) {
+    const actor = yield* Actor;
+    yield* Effect.log(`${actor.id} published ${input.articleId}`);
     return { published: true };
   },
 });
 ```
 
-An action anyone may call, such as a login or a public form, should also cap how often it runs: see [Rate Limits](/docs/rate-limits). The limit runs before `authorize`, so calls it refuses count too.
+- **Fail with `Forbidden`** (403) when the caller is known but may not do this, or `Unauthorized` (401). A guard may also fail with an error the action declares in `errors`. Any other error is a type error.
+- **A guard is not a boolean.** A guard passes by succeeding with nothing. Any other value, `false` or `true` or `null` or `0` or `""`, such as the `false` of an old `authorize`, is a defect: the call answers 500 and never goes through. This holds wherever a guard runs: actions, tools, CRUD `access` (for each item of a batch too), sockets and raw sockets. TypeScript cannot catch it, since an `Effect<boolean>` is assignable to an `Effect<void>`.
+- **`authorize` is refused, not ignored.** An `authorize` option, or `context` or `identity` on `defineService`, throws when you define it, with a message that names `guard` or the middleware. An ignored option would leave a call open that you meant to close.
+- **Share checks as Effects.** A check that needs the actor is a function that returns `Effect<void, Forbidden, Actor>`. It needs no actor argument:
 
-To keep a record of who changed what, give the service an [audit log](/docs/audit-log). It stores the actor the `identity` hook returns, and it records the calls `authorize` let through: a refused call leaves no row.
+```ts title="src/policies.ts"
+import { Forbidden } from "@brickkit/effect";
+import { Effect } from "effect";
+import { Actor } from "./auth";
 
-A callback from a provider (a payment processor, a telephony service) is not called by your users, so it has no user to authorize: declare it with `service.webhook`, where a signature check takes the place of `authorize`. See [Provider Webhooks](/docs/webhooks).
+export const editorOf = (orgId: string) =>
+  Effect.gen(function* () {
+    const actor = yield* Actor;
+    if (actor.orgId !== orgId || actor.role === "reader")
+      return yield* new Forbidden({ message: "Editors of this org only" });
+  });
 
-### Automatic Type Narrowing
+// In an action: guard: ({ input }) => editorOf(input.orgId),
+```
 
-When an action declares an `authorize` guard, Brick's types use `NarrowAuthorizedContext<TCtx>`: inside `execute({ ctx })`, `ctx.user` is narrowed from `User | null` to `User`. This is a type-level assumption. Brick doesn't check `ctx.user` at runtime, so your `authorize` must return `false` when there's no user. Narrowing only applies when your context resolver returns a typed `user`.
+A refused call leaves no [audit](/docs/audit-log) row. A `per: "ip"` or function-keyed [rate limit](/docs/rate-limits) counts before the middleware, so a call the middleware refuses still counts, and that limits a caller who guesses tokens. A `per: "actor"` limit counts after it, once the caller is known, and before the guard, so a call the guard refuses counts too. That limits a signed-in caller who guesses ids. An anonymous call refused by the middleware is not counted by a `per: "actor"` limit, which has no actor to count.
 
-## CRUD Access Policies
+## Open an action with `public: true`
 
-CRUD resources from `@brickkit/crud` are **deny-by-default**. `access` is a required option, and an access object without `authorize` rejects every operation: `UNAUTHORIZED` (401) when `ctx.user` is missing, `FORBIDDEN` (403) when it is set. CRUD `authorize` runs after input validation and receives `{ operation, input, ctx }`.
+`public: true` skips the service's middleware. Anyone may call the action, and its code cannot read the actor: `yield* Actor` there is a type error. A guard can still refuse the call.
 
-### 1. Public Access
+```ts
+export const health = articles.action({
+  name: "health",
+  method: "GET",
+  public: true,
+  rateLimit: { per: "ip", max: 60, windowMs: 60_000 },
+  execute: () => Effect.succeed({ ok: true }),
+});
+```
 
-Allow unrestricted access across all CRUD operations:
+Use it for sign-in, sign-up, health checks and public forms. Give each one a [rate limit](/docs/rate-limits): the `public-rate-limit` rule of [`brick lint`](/docs/brick-cli/lint) warns on one without. `CurrentIdentity` is `null` in a public action, even when an authenticated action calls it in-process. An action of a service with no middleware is public too.
 
-```ts title="src/services/catalog.ts"
-crud({
-  access: "public",
-  fields: {
-    id: { read: true },
-    title: { read: true },
+`public: true` is also an option of `service.socket`, `service.rawSocket` and a plugin's `routes.endpoint`. A public socket opens with no actor, and its `guard` decides who may join. A public raw socket suits `preAuth`, which authenticates in-band: without `public`, the upgrade is refused for want of an actor before `preAuth` can run. A public plugin endpoint runs without the middleware, as a webhook does, and its handler decides who may call.
+
+## Calls without a request
+
+Over HTTP the middleware always resolves the caller from the request. An in-process call works differently:
+
+- `action.run(input, ctx)` keeps an actor already in the Effect context when your code provided it by hand (a test, a system actor), or when the same middleware provided it: a call made inside a guarded action to another action of the same middleware passes its actor on. An actor that a different middleware provided, even under the same service tag, is resolved again by the target's own middleware from `ctx.request`, so a stricter middleware is never skipped. Pass the `ctx` of the running action to give it the request.
+- Without one, the middleware resolves from `ctx.request`. A call with no request has an empty one, so `Authenticated` refuses it with `Unauthorized`.
+- The type of `run` needs `Actor` for an action that is not public. The compiler shows each call that must provide one.
+
+Jobs, listeners, schedules and webhooks have no user. Give them a system actor of your own type. Brick provides none, because it cannot build your `User`:
+
+```ts title="src/system.ts"
+import type { User } from "./auth";
+
+export const systemActor = (job: string): User => ({
+  id: `system:${job}`,
+  email: `${job}@system.invalid`,
+  orgId: "system",
+  role: "admin",
+});
+```
+
+Provide it where the job calls an action:
+
+```ts title="src/listeners/notify.ts"
+import { defineListener } from "@brickkit/effect";
+import { Effect } from "effect";
+import { Actor } from "../auth";
+import { sendNotice } from "../actions/send-notice";
+import { ordersService } from "../services/orders";
+import { systemActor } from "../system";
+
+export const notifyOnShip = defineListener({
+  name: "notify-on-ship",
+  on: ordersService.events.shipped,
+  run: ({ payload }) =>
+    sendNotice
+      .run({ orderId: payload.id })
+      .pipe(Effect.provideService(Actor, systemActor("listeners"))),
+});
+```
+
+- **Schedules and workflows** do the same in `run`. For a whole job, `Effect.provide(Layer.succeed(Actor)(systemActor("jobs")))` works too.
+- **Webhooks** always skip the middleware: `verify` is their check, and a `guard` on a webhook is refused at startup. A webhook's `execute` cannot need `Actor`, so a webhook that runs a guarded action provides the system actor itself, as the listener above does. Otherwise it is a type error.
+- **Keep the system actor out of `brick({ layer })`.** In the app's layer, every in-process call that forgot its actor would run as the system.
+- **The audit log names it.** The middleware's `identity` maps the system actor too, so a job's writes are recorded as `system:listeners`.
+
+A listener whose call is refused fails, and is retried until it is parked as dead. Look for `UNAUTHORIZED` in its failures when you forget the actor.
+
+## Values derived from the request
+
+What a service used to add to `ctx` from the request (the active team from a header, a locale, a tenant) is another middleware that provides another service. A later middleware may read the actor:
+
+```ts title="src/team.ts"
+import { Forbidden, middleware } from "@brickkit/effect";
+import { Context } from "effect";
+import { Actor } from "./auth";
+
+export class ActiveTeam extends Context.Service<ActiveTeam, { id: string }>()(
+  "app/ActiveTeam",
+) {}
+
+export const TeamFromHeader = middleware({
+  provides: ActiveTeam,
+  resolve: function* ({ request }) {
+    const actor = yield* Actor;
+    const requested = request.headers.get("x-team-id");
+    if (requested && requested !== actor.orgId)
+      return yield* new Forbidden({ message: "Not a member of this team" });
+    return { id: requested ?? actor.orgId };
   },
 });
 ```
 
-### 2. Operation Authorization (`authorize`)
+```ts title="src/services/crm.ts"
+export const crm = defineService("crm", {
+  database,
+  middleware: [Authenticated, TeamFromHeader],
+});
 
-Verify caller identity and role for specific CRUD operations:
+export const dashboardStats = crm.action({
+  name: "dashboardStats",
+  execute: function* () {
+    const team = yield* ActiveTeam;
+    return yield* statsOf(team.id);
+  },
+});
+```
 
-```ts title="src/services/posts.ts"
-crud({
+Order matters: `TeamFromHeader` reads `Actor`, so it comes after `Authenticated`. See [Context and middleware](/docs/context) for what `ctx` still holds.
+
+## CRUD access
+
+CRUD resources are **deny-by-default**. `access` is a required option:
+
+- **`access: "public"`** lets anyone call every operation. The CRUD actions skip the middleware.
+- **`access: { guard, scope }`** runs behind the service's middleware. `guard` decides each call, and `scope` limits the rows. An access object without `guard` refuses every call with `FORBIDDEN` (403).
+
+```ts title="src/crud/documents.ts"
+import { Forbidden, crud } from "@brickkit/effect";
+import { eq } from "drizzle-orm";
+import { Actor } from "../auth";
+import { documents } from "../schema";
+import { articles } from "../services/articles";
+
+export const document = crud(articles, {
+  name: "document",
+  table: documents,
   access: {
-    authorize: ({ operation, input, ctx }) => {
-      // Anyone can read posts
-      if (
-        operation === "list" ||
-        operation === "get" ||
-        operation === "findOne"
-      ) {
-        return true;
-      }
-      // Only authenticated users can write
-      if (!ctx.user) return false;
-      // Only admins can delete posts
-      if (operation === "delete") {
-        return ctx.user.role === "admin";
-      }
-      return true;
+    guard: function* ({ operation }) {
+      const actor = yield* Actor;
+      if (operation === "delete" && actor.role !== "admin")
+        return yield* new Forbidden({ message: "Admins only" });
     },
-  },
-  fields: {
-    id: { read: true },
-    title: { read: true, create: true },
-  },
-});
-```
-
-`operation` discriminates the authorization input type. For example, after
-`operation === "list"`, `input.where`, `input.select`, and `input.limit` are
-available; after `operation === "update"`, `input.id` and `input.data` are
-available. Field policies constrain field names and filter operators, and
-explicit field schemas supply value types. Column-derived values and IDs
-remain `unknown` because the table is supplied after `crud()` is configured.
-Create fields are optional in this callback type because column defaults and
-nullability are not yet known. The package exports `CrudAuthorizeArgs<F>` and
-`CrudInputs<F>` for reusable policies and per-operation input types.
-
-### 3. Row-Level Tenant and Owner Scoping (`scope`)
-
-Return a trusted SQL condition to isolate multi-tenant or user-owned rows. `scope` only runs when `authorize` allowed the call, and receives `{ operation, ctx }`:
-
-```ts title="src/services/documents.ts"
-import { eq } from "@brickkit/core";
-import { documentsTable } from "./schema";
-
-crud({
-  access: {
-    authorize: ({ ctx }) => !!ctx.user,
-    scope: ({ operation, ctx }) => {
-      // Admins bypass row-level isolation
-      if (ctx.user?.role === "admin") return undefined;
-
-      // A scope can't constrain an INSERT; set ownerId in a beforeCreate hook
-      if (operation === "create") return undefined;
-
-      // Regular users only see and mutate their own documents
-      return eq(documentsTable.ownerId, ctx.user.id);
+    scope: function* ({ operation }) {
+      const actor = yield* Actor;
+      // Admins see every row. A create takes no scope.
+      if (actor.role === "admin" || operation === "create") return undefined;
+      return eq(documents.ownerId, actor.id);
     },
   },
   fields: {
@@ -137,35 +271,122 @@ crud({
     title: { read: true, create: true, update: true },
     ownerId: { read: true },
   },
+  hooks: {
+    beforeCreate: function* ({ data }) {
+      data.ownerId = (yield* Actor).id;
+    },
+  },
 });
 ```
 
-When `scope` returns a Drizzle SQL condition, Brick combines it with the client's `where` filter and, for `get`, `update`, and `delete`, the ID match, using `and(...)`. A user can't read, update, or delete another tenant's rows even if they know the record ID; those calls fail with `NOT_FOUND` (404).
+- **`guard`** receives `{ operation, input, ctx }`. `operation` narrows `input`: after `operation === "update"`, `input.id` and `input.data` are typed. A bulk operation calls it once per item, with the single-row operation.
+- **`scope`** receives `{ operation, ctx }` and returns a Drizzle condition, or `undefined` for none. Brick joins it with the client's `where` and, for `get`, `update` and `delete`, the id match, using `and(...)`. A caller can't read, update or delete another owner's rows even with the id: those calls answer `NOT_FOUND` (404).
+- **A scope can't constrain a create.** A condition returned for `create` refuses the call with `FORBIDDEN` (403). Return `undefined`, and set the owner column in a [`beforeCreate` hook](/docs/hooks), as above.
+- **Every callback may read the actor**: `scope`, field `scrub` and `resolve`, and the write hooks.
 
-If `scope` returns a condition for `create`, the call is rejected with `FORBIDDEN` (403): row-scoped creation needs an explicit create policy. Return `undefined` for `create` and assign the owner or tenant column in a [`beforeCreate` hook](/docs/hooks).
+To let anonymous callers read and signed-in callers write, serve the reads from a service without the middleware, or make the middleware provide an anonymous actor and refuse it in the guards of the writes.
 
-## Status Codes and Error Codes
+Record actions and commands take `access: "public"` or `{ scope }`, and a `guard` and `public` of their own, as an action does. Declare the resource before `crud` names it, and `crud` adds its routes to the same resource:
 
-A rejected `authorize` answers 401 when the request has no `ctx.user` and 403 when it has one:
+```ts
+const documentResource = articles.resource({
+  name: "document",
+  table: documents,
+});
 
-| Mechanism                                          | Code           | Status | Location in Code                        |
-| :------------------------------------------------- | :------------- | :----- | :-------------------------------------- |
-| Action `authorize` rejection, no `ctx.user`        | `UNAUTHORIZED` | `401`  | `packages/core/src/compiler/runtime.ts` |
-| Action `authorize` rejection, with `ctx.user`      | `FORBIDDEN`    | `403`  | `packages/core/src/compiler/runtime.ts` |
-| CRUD `authorize` rejection or missing, no user     | `UNAUTHORIZED` | `401`  | `packages/crud/src/perform.ts`          |
-| CRUD `authorize` rejection or missing, a user      | `FORBIDDEN`    | `403`  | `packages/crud/src/perform.ts`          |
-| CRUD `scope` returned a condition on create        | `FORBIDDEN`    | `403`  | `packages/crud/src/perform.ts`          |
-| `error.UNAUTHORIZED()` in your own code            | `UNAUTHORIZED` | `401`  | `packages/core/src/action.ts`           |
-| Over the action's [`rateLimit`](/docs/rate-limits) | `RATE_LIMITED` | `429`  | `packages/core/src/rate-limit.ts`       |
+export const rename = documentResource.action({
+  name: "rename",
+  record: true,
+  input: Schema.Struct({ title: Schema.String }),
+  access: {
+    scope: function* () {
+      return eq(documents.ownerId, (yield* Actor).id);
+    },
+  },
+  execute: ({ row, input }) => renameDocument(row.id, input.title),
+});
+```
+
+## Sockets
+
+A socket of a service with a middleware resolves it at the upgrade, and again before every message. Its `guard`, `rooms`, `join` and handlers read the actor:
+
+```ts title="src/sockets/live.ts"
+export const live = articles.socket({
+  name: "live",
+  input: { say: Schema.Struct({ text: Schema.String }) },
+  output: {
+    message: Schema.Struct({ from: Schema.String, text: Schema.String }),
+  },
+  guard: function* () {
+    const actor = yield* Actor;
+    if (actor.role === "reader")
+      return yield* new Forbidden({ message: "Readers cannot chat" });
+  },
+  rooms: function* () {
+    const actor = yield* Actor;
+    return [`user:${actor.id}`, `org:${actor.orgId}`];
+  },
+  join: function* ({ room }) {
+    const actor = yield* Actor;
+    return room === `org:${actor.orgId}`;
+  },
+  handlers: {
+    say: function* ({ input, socket }) {
+      const actor = yield* Actor;
+      yield* socket.send("message", { from: actor.id, text: input.text });
+    },
+  },
+});
+```
+
+`Unauthorized` or `Forbidden` from the middleware or the guard refuses the upgrade with 403, and closes an open connection with `1008` before a message runs. A revoked session is cut off at its next message. A raw socket's `guard` works the same, and answers 403. See [WebSockets](/docs/websockets).
+
+## The dashboard
+
+An action or tool with `dashboard: true` answers only calls that come through the dashboard's `/app` proxy or MCP. It still runs behind the service's middleware. A dashboard tool that must not need the app's sign-in is `public: true` as well, and reads who the dashboard let in with `yield* DashboardIdentity`:
+
+```ts
+import { DashboardIdentity } from "@brickkit/effect";
+
+export const createRefund = billing.tool({
+  name: "create_refund",
+  description: "Refund an order.",
+  dashboard: true,
+  public: true,
+  input: Schema.Struct({ orderId: Schema.String }),
+  output: Schema.Struct({ refundId: Schema.String }),
+  execute: function* ({ input }) {
+    const who = yield* DashboardIdentity;
+    return yield* refund(input.orderId, who?.user?.id ?? "dev");
+  },
+});
+```
+
+`DashboardIdentity` is `{ user? }` in every callback of a dashboard call, public actions included, and `undefined` otherwise. `ctx.dashboard` holds the same value. See [Dashboard extensions](/docs/dashboard-extensions#who-is-calling).
+
+## Status and error codes
+
+Every refusal answers the standard error JSON, with `name: "ActionExecutionError"`:
+
+| Mechanism                                               | Code           | Status |
+| :------------------------------------------------------ | :------------- | :----- |
+| The middleware fails with `Unauthorized`                | `UNAUTHORIZED` | `401`  |
+| A guard fails with `Forbidden`                          | `FORBIDDEN`    | `403`  |
+| A guard fails with `Unauthorized`                       | `UNAUTHORIZED` | `401`  |
+| A CRUD `access` object without `guard`                  | `FORBIDDEN`    | `403`  |
+| A CRUD `scope` returned a condition for `create`        | `FORBIDDEN`    | `403`  |
+| A `dashboard: true` action called outside the dashboard | `UNAUTHORIZED` | `401`  |
+| Over the action's [`rateLimit`](/docs/rate-limits)      | `RATE_LIMITED` | `429`  |
 
 ### Schema
 
-The owner-scoping example expects these columns on the application-owned `documentsTable`. Brick does not generate `owner_id`; populate it in a `beforeCreate` hook from the authenticated context.
+The owner-scoping example expects these columns on the application-owned `documents` table. Brick does not generate `owner_id`. The `beforeCreate` hook sets it from the actor.
 
 export const documentFields = [
   {
     name: "id",
-    type: "text",
+    type: "integer",
     description: "Document identifier.",
     isPrimaryKey: true,
   },
@@ -181,6 +402,8 @@ export const documentFields = [
 
 ## Related
 
+- [Context and middleware](/docs/context)
 - [Resources and CRUD](/docs/resources)
-- [Execution context](/docs/context)
+- [Rate limits](/docs/rate-limits)
+- [Audit log](/docs/audit-log)
 - [Error catalog](/docs/reference/errors)

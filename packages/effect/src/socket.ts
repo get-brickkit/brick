@@ -1,4 +1,5 @@
-import type { ErrorClasses } from "./errors";
+import { isRefusal, type ErrorClasses } from "./errors";
+import { runGuard } from "./guard";
 import { Data, Effect } from "effect";
 import { handler } from "./handler";
 import { kebabCase } from "./routes";
@@ -112,6 +113,8 @@ export function defineServiceSocket<
   service: string,
   config: SocketConfig<I, O, Ctx, TErrors>,
   resolve: (request: Request) => Effect.Effect<Ctx, unknown, any>,
+  /** Whether the service's middleware protects it. */
+  guarded = false,
 ): RegisteredSocket {
   if (
     !config.name ||
@@ -152,7 +155,7 @@ export function defineServiceSocket<
     keyof I,
     (params: any) => Effect.Effect<void, unknown, any>
   >;
-  const authorize = traced("authorize", config.authorize);
+  const guard = traced("guard", config.guard);
   const rooms = traced("rooms", config.rooms);
   const join = traced("join", config.join);
   const open = traced("open", config.open);
@@ -184,13 +187,22 @@ export function defineServiceSocket<
       ),
     close: () => Effect.sync(() => wire.close()),
   });
+  // A refusal of the middleware or the guard denies the connection or the message.
   const context = (request: Request) =>
     Effect.gen(function* () {
       const ctx = yield* resolve(request);
-      if (authorize && !(yield* authorize({ ctx })))
-        return yield* new SocketDenied();
+      if (guard)
+        yield* runGuard(
+          `Service "${service}" socket '${config.name}'`,
+          guard({ ctx }),
+        );
       return ctx;
-    });
+    }).pipe(
+      // A refusal answers 403 or closes 1008 whichever error class the middleware declared with a 401 or 403.
+      Effect.mapError((error) =>
+        isRefusal(error) ? new SocketDenied() : error,
+      ),
+    );
   const topicPrefix = `${service}.${config.name}:`;
   const topic = (room: string) => {
     if (!isSocketRoom(room)) throw new Error(`Invalid socket room: ${room}`);
@@ -248,7 +260,7 @@ export function defineServiceSocket<
       description: config.description,
       input: Object.keys(input),
       output: Object.keys(output),
-      hasAuthorize: !!config.authorize,
+      hasAuthorize: guarded || !!config.guard,
     },
     input,
     output,

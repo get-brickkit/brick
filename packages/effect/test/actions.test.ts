@@ -1,6 +1,12 @@
 import { expect, it, spyOn } from "bun:test";
-import { Effect, Schema } from "effect";
-import { ValidationError, brick, defineService, toWireError } from "../src";
+import { Context, Effect, Schema } from "effect";
+import {
+  ValidationError,
+  brick,
+  defineService,
+  middleware,
+  toWireError,
+} from "../src";
 import { postJson, track } from "./helpers";
 
 it("runs an action in-process: validates the input, maps declared errors, returns the output", async () => {
@@ -71,21 +77,33 @@ it("checks the output: a mismatch is a 500 validation error without its details"
 });
 
 it("lets execute call another action with the same ctx", async () => {
+  class Actor extends Context.Service<Actor, { id: string | null }>()(
+    "test/Actor",
+  ) {}
   const service = defineService("pair", {
-    identity: ({ request }) => Effect.succeed(request.headers.get("x-user")),
+    middleware: [
+      middleware({
+        provides: Actor,
+        resolve: ({ request }) =>
+          Effect.succeed({ id: request.headers.get("x-user") }),
+      }),
+    ],
   });
   const inner = service.action({
     name: "inner",
-    execute: ({ ctx }) => Effect.succeed(`inner:${ctx.user}`),
+    execute: function* () {
+      return `inner:${(yield* Actor).id}`;
+    },
   });
   const outer = service.action({
     name: "outer",
     execute: ({ ctx }) => inner.run(undefined, ctx),
   });
+  // The middleware resolves the actor from ctx.request, so no Actor is needed in R.
   const direct = await Effect.runPromise(
     outer.run(undefined, {
       request: new Request("http://localhost", { headers: { "x-user": "u1" } }),
-    }),
+    }) as Effect.Effect<string>,
   );
   expect(direct).toBe("inner:u1");
 });

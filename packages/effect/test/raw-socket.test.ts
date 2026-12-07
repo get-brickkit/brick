@@ -3,8 +3,11 @@ import { Context, Effect, Layer, Schema } from "effect";
 import {
   GLOBAL_SYMBOL,
   brick,
+  Forbidden,
+  Unauthorized,
   definePlugin,
   defineService,
+  middleware,
   resetGlobalRegistry,
   spanStore,
   type BrickOptions,
@@ -14,6 +17,10 @@ import {
 import { closed, openSocket as open, waitFor } from "./socket-helpers";
 
 afterEach(resetGlobalRegistry);
+
+class Actor extends Context.Service<Actor, { token: string; n: number }>()(
+  "test/raw-socket/Actor",
+) {}
 
 /** The response a WebSocket upgrade of `url` is answered with. */
 function upgrade(url: string, headers: Record<string, string> = {}) {
@@ -114,14 +121,25 @@ describe("raw sockets", () => {
     expect(events).toEqual(["open", "close 2"]);
   });
 
-  it("refuses an upgrade the context or authorize turns down, and browser origins", async () => {
+  it("refuses an upgrade the guard turns down, and browser origins", async () => {
     const service = defineService("calls", {
-      context: ({ request }) =>
-        Effect.succeed({ token: request.headers.get("x-token") ?? "" }),
+      middleware: [
+        middleware({
+          provides: Actor,
+          resolve: ({ request }) =>
+            Effect.succeed({
+              token: request.headers.get("x-token") ?? "",
+              n: 0,
+            }),
+        }),
+      ],
     });
     service.rawSocket({
       name: "feed",
-      authorize: ({ ctx }) => Effect.succeed(ctx.token === "ok"),
+      guard: function* () {
+        if ((yield* Actor).token !== "ok")
+          return yield* new Forbidden({ message: "No token" });
+      },
       message: () => Effect.void,
     });
     service.rawSocket({
@@ -138,6 +156,39 @@ describe("raw sockets", () => {
     await open(`${url}/api/calls/open`);
   });
 
+  it("lets a handler read the Actor, and refuses an upgrade the middleware turns down", async () => {
+    const service = defineService("calls", {
+      middleware: [
+        middleware({
+          provides: Actor,
+          error: Unauthorized,
+          resolve: ({ request }) => {
+            const token = request.headers.get("x-token");
+            return token
+              ? Effect.succeed({ token, n: 0 })
+              : Effect.fail(new Unauthorized({ message: "Sign in" }));
+          },
+        }),
+      ],
+    });
+    const seen: string[] = [];
+    service.rawSocket({
+      name: "feed",
+      guard: function* () {
+        yield* Actor;
+      },
+      message: function* () {
+        seen.push((yield* Actor).token);
+      },
+    });
+    const { url } = start(service);
+    expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(403);
+    const ws = await open(`${url}/api/calls/feed`, { "x-token": "t1" });
+    ws.send("x");
+    await waitFor(() => seen.length === 1);
+    expect(seen).toEqual(["t1"]);
+  });
+
   it("answers 403 to any Origin by default", async () => {
     const service = defineService("calls");
     service.rawSocket({ name: "feed", message: () => Effect.void });
@@ -146,15 +197,22 @@ describe("raw sockets", () => {
     expect(refused.status).toBe(403);
   });
 
-  it("resolves the context once, at the upgrade", async () => {
+  it("resolves the middleware once, at the upgrade", async () => {
     let resolved = 0;
     const service = defineService("calls", {
-      context: () => Effect.sync(() => ({ n: ++resolved })),
+      middleware: [
+        middleware({
+          provides: Actor,
+          resolve: () => Effect.sync(() => ({ token: "", n: ++resolved })),
+        }),
+      ],
     });
     const seen: number[] = [];
     service.rawSocket({
       name: "feed",
-      message: ({ ctx }) => log(seen, ctx.n),
+      message: function* () {
+        seen.push((yield* Actor).n);
+      },
     });
     const { url } = start(service);
     const ws = await open(`${url}/api/calls/feed`);
@@ -360,10 +418,10 @@ describe("raw sockets", () => {
       service.rawSocket({
         name: "feed",
         maxConnections: 1,
-        authorize: () =>
+        guard: () =>
           Effect.gen(function* () {
             if (slow) yield* Effect.promise(() => Bun.sleep(100));
-            return false;
+            return yield* new Forbidden({ message: "Refused" });
           }),
         message: () => Effect.void,
       });
@@ -584,11 +642,7 @@ describe("raw sockets", () => {
       const service = defineService("calls");
       service.rawSocket({
         name: "feed",
-        authorize: () =>
-          Effect.promise(async () => {
-            await Bun.sleep(150);
-            return true;
-          }),
+        guard: () => Effect.promise(() => Bun.sleep(150)),
         message: () => Effect.void,
       });
       const { app, url } = start(service);
@@ -829,12 +883,74 @@ describe("raw socket telemetry", () => {
     const service = defineService("calls");
     service.rawSocket({
       name: "feed",
-      authorize: () => Effect.succeed(false),
+      guard: () => Effect.fail(new Forbidden({ message: "Refused" })),
       message: () => Effect.void,
     });
     const { url } = start(service, { telemetry: true });
     expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(403);
     await waitFor(() => finished() !== undefined);
     expect(finished()!.attributes["http.response.status_code"]).toBe(403);
+  });
+
+  describe("access", () => {
+    class SessionExpired extends Schema.TaggedError<SessionExpired>()(
+      "SessionExpired",
+      { message: Schema.String },
+      { httpApiStatus: 401 },
+    ) {}
+
+    it("answers 500 to a guard that succeeds with a verdict, never opening the socket", async () => {
+      const error = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        for (const verdict of [false, true, null, 0, ""]) {
+          const service = defineService("calls");
+          service.rawSocket({
+            name: "feed",
+            guard: (() => Effect.succeed(verdict)) as never,
+            message: () => Effect.void,
+          });
+          const { url, app } = start(service);
+          expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(500);
+          await app.stop(true);
+          resetGlobalRegistry();
+        }
+      } finally {
+        error.mockRestore();
+      }
+    });
+
+    it("answers 403 to a refusal the middleware declared with a 401", async () => {
+      const Session = middleware({
+        provides: Actor,
+        error: SessionExpired,
+        resolve: () => Effect.fail(new SessionExpired({ message: "Expired" })),
+      });
+      const service = defineService("calls", { middleware: [Session] });
+      service.rawSocket({ name: "feed", message: () => Effect.void });
+      const { url } = start(service);
+      expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(403);
+    });
+
+    it("opens a public raw socket without the middleware, so preAuth can authenticate in-band", async () => {
+      const Never = middleware({
+        provides: Actor,
+        error: Unauthorized,
+        resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+      });
+      const service = defineService("calls", { middleware: [Never] });
+      service.rawSocket({
+        name: "feed",
+        public: true,
+        preAuth: {
+          timeoutMs: 1000,
+          message: ({ socket }) => Effect.sync(() => socket.authenticate()),
+        },
+        message: () => Effect.void,
+      });
+      service.rawSocket({ name: "closed", message: () => Effect.void });
+      const { url } = start(service);
+      await open(`${url}/api/calls/feed`);
+      expect((await upgrade(`${url}/api/calls/closed`)).status).toBe(403);
+    });
   });
 });

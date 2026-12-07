@@ -1,11 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import {
   crud,
   definePlugin,
+  Forbidden,
+  middleware,
   Sensitive,
+  Unauthorized,
+  type AnyMiddleware,
   type CrudAccess,
   type CrudHooks,
 } from "../src";
@@ -33,10 +37,15 @@ function fixture<const F extends Parameters<typeof crud>[1]["fields"]>(
     operations?: Record<string, boolean> | false;
     hooks?: CrudHooks<any>;
     seed?: string[];
+    middleware?: readonly AnyMiddleware[];
   } = {},
 ) {
-  const { seed = [], ...options } = extra;
-  const base = sqliteFixture({ records }, [recordsDdl, ...seed]);
+  const { seed = [], middleware, ...options } = extra;
+  const base = sqliteFixture(
+    { records },
+    [recordsDdl, ...seed],
+    middleware && { middleware },
+  );
   const api = crud(base.service, {
     name: "record",
     table: records,
@@ -47,6 +56,10 @@ function fixture<const F extends Parameters<typeof crud>[1]["fields"]>(
   } as any) as any;
   return { ...base, api };
 }
+
+/** A guard that refuses the call. */
+const refuse = (message = "Not allowed") =>
+  Effect.fail(new Forbidden({ message }));
 
 const defaultFields = {
   id: { read: true, filter: ["eq", "in"] },
@@ -156,7 +169,7 @@ test("scope protects all reads and mutations even local actions", async () => {
     { id: { read: true }, name: { read: true, update: true } },
     {
       access: {
-        authorize: () => Effect.succeed(true),
+        guard: () => Effect.void,
         scope: ({ operation }) =>
           Effect.succeed(
             operation === "create" ? undefined : eq(records.id, 1),
@@ -247,7 +260,8 @@ test("authorization and scoped-create rejection do not modify storage", async ()
     { name: { create: true, read: true } },
     {
       access: {
-        authorize: ({ operation }) => Effect.succeed(operation !== "delete"),
+        guard: ({ operation }) =>
+          operation === "delete" ? refuse() : Effect.void,
         scope: () => Effect.succeed(eq(records.id, 1)),
       },
     },
@@ -256,8 +270,8 @@ test("authorization and scoped-create rejection do not modify storage", async ()
     code: "FORBIDDEN",
   });
   expect(await fails(r.delete.run({ id: 1 }))).toMatchObject({
-    code: "UNAUTHORIZED",
-    status: 401,
+    code: "FORBIDDEN",
+    status: 403,
   });
   expect(await db((d) => d.select().from(records))).toEqual([]);
 });
@@ -338,7 +352,7 @@ test("boolean columns are sortable", async () => {
   ).toEqual({ items: [{ name: "on" }, { name: "off" }], limit: 20, offset: 0 });
 });
 
-test("authorize receives validated inputs for each operation", async () => {
+test("guard receives validated inputs for each operation", async () => {
   const calls: { operation: string; input: unknown }[] = [];
   const {
     api: r,
@@ -357,16 +371,17 @@ test("authorize receives validated inputs for each operation", async () => {
     },
     {
       access: {
-        authorize: ({ operation, input }) =>
-          Effect.sync(() => {
+        guard: ({ operation, input }) =>
+          Effect.suspend(() => {
             calls.push({ operation, input });
-            if (operation === "list" && input.where && "field" in input.where)
-              return (
-                input.where.field === "name" &&
+            const allowed =
+              operation !== "list" ||
+              !input.where ||
+              !("field" in input.where) ||
+              (input.where.field === "name" &&
                 input.where.op === "eq" &&
-                input.where.value === "A"
-              );
-            return true;
+                input.where.value === "A");
+            return allowed ? Effect.void : refuse();
           }),
       },
     },
@@ -387,12 +402,7 @@ test("authorize receives validated inputs for each operation", async () => {
   };
   expect((await run(r.list.run(query))).items).toEqual([{ name: "A" }]);
   expect(
-    await fails(
-      r.list.run(
-        { where: { field: "name", op: "eq", value: "B" } },
-        { user: { id: "member" } },
-      ),
-    ),
+    await fails(r.list.run({ where: { field: "name", op: "eq", value: "B" } })),
   ).toMatchObject({ code: "FORBIDDEN" });
   await run(r.get.run({ id: 1, select: ["name"] }));
   await run(r.findOne.run({ select: ["name"] }));
@@ -419,20 +429,83 @@ test("authorize receives validated inputs for each operation", async () => {
   ]);
 });
 
-test("CRUD authorization distinguishes missing users and signed-in users", async () => {
-  const { api: r, fails } = fixture(
-    { name: { read: true } },
-    { access: { authorize: () => Effect.succeed(false) } },
-  );
-  for (const user of [undefined, { id: "guest" }])
-    expect(await fails(r.list.run({}, { user }))).toMatchObject({
-      code: user == null ? "UNAUTHORIZED" : "FORBIDDEN",
-      status: user == null ? 401 : 403,
-    });
+class Actor extends Context.Service<Actor, { id: string; role: string }>()(
+  "test/Actor",
+) {}
+const Signed = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user");
+    return id
+      ? Effect.succeed({ id, role: request.headers.get("x-role") ?? "guest" })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+const asUser = (id: string, role = "guest") => ({
+  request: new Request("http://x", {
+    headers: { "x-user": id, "x-role": role },
+  }),
 });
 
-test("access without an authorize callback denies by default", async () => {
+test("CRUD distinguishes missing users (the middleware, 401) and signed-in users (the guard, 403)", async () => {
+  const { api: r, fails } = fixture(
+    { name: { read: true } },
+    { access: { guard: () => refuse() }, middleware: [Signed] },
+  );
+  expect(await fails(r.list.run({}))).toMatchObject({
+    code: "UNAUTHORIZED",
+    status: 401,
+  });
+  expect(await fails(r.list.run({}, asUser("guest")))).toMatchObject({
+    code: "FORBIDDEN",
+    status: 403,
+  });
+});
+
+test("access without a guard denies by default", async () => {
   const { api: r, fails } = fixture({ name: { read: true } }, { access: {} });
+  expect(await fails(r.list.run({}))).toMatchObject({
+    code: "FORBIDDEN",
+    status: 403,
+  });
+});
+
+test("scope and guard read the service's actor", async () => {
+  const {
+    api: r,
+    run,
+    fails,
+    db,
+  } = fixture(
+    { id: { read: true }, name: { read: true, create: true } },
+    {
+      middleware: [Signed],
+      access: {
+        guard: function* () {
+          const actor = yield* Actor;
+          if (actor.role !== "member")
+            return yield* new Forbidden({ message: "Members only" });
+        },
+        // Each caller sees the rows named after them.
+        scope: function* () {
+          const actor = yield* Actor;
+          return eq(records.name, actor.id);
+        },
+      },
+    },
+  );
+  await db((d) => d.insert(records).values([{ name: "ann" }, { name: "bob" }]));
+  expect((await run(r.list.run({}, asUser("ann", "member")))).items).toEqual([
+    { id: 1, name: "ann" },
+  ]);
+  expect((await run(r.list.run({}, asUser("bob", "member")))).items).toEqual([
+    { id: 2, name: "bob" },
+  ]);
+  expect(await fails(r.list.run({}, asUser("ann", "guest")))).toMatchObject({
+    code: "FORBIDDEN",
+    message: "Members only",
+  });
   expect(await fails(r.list.run({}))).toMatchObject({ code: "UNAUTHORIZED" });
 });
 
@@ -456,7 +529,10 @@ test("derived read fields batch scoped parents over HTTP", async () => {
     },
     {
       access: {
-        authorize: () => Effect.sync(() => allowed),
+        guard: () =>
+          allowed
+            ? Effect.void
+            : Effect.fail(new Unauthorized({ message: "Sign in" })),
         scope: () => Effect.succeed(eq(records.active, true)),
       },
       operations: { create: false, update: false, delete: false },

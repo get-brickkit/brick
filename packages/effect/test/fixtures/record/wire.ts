@@ -86,6 +86,33 @@ function httpApp() {
   });
 }
 
+// Denied calls
+
+function deniedApp() {
+  resetGlobalRegistry();
+  const orders = coreService("orders", {
+    context: ({ request }: any) => {
+      const id = request.headers.get("authorization");
+      return {
+        user: id
+          ? { id, role: request.headers.get("x-role") ?? "member" }
+          : null,
+      };
+    },
+  });
+  orders.action({
+    name: "secret",
+    authorize: ({ ctx }: any) => ctx.user !== null,
+    execute: () => "classified",
+  });
+  orders.action({
+    name: "admin",
+    authorize: ({ ctx }: any) => ctx.user?.role === "admin",
+    execute: () => "done",
+  });
+  return coreBrick({ services: [orders], requestLogging: false });
+}
+
 // Raw sockets
 
 function rawSocketApp() {
@@ -223,6 +250,9 @@ const outputSchemas: Record<string, any> = {
 export const scenarios: Record<string, (...args: any[]) => unknown> = {
   "wire/http": async (request: Request) =>
     captureResponse(await httpApp().handle(request), request),
+
+  "wire/denied": async (request: Request) =>
+    captureResponse(await deniedApp().handle(request), request),
 
   "wire/raw-sockets": () => observeRawSockets(rawSocketApp()),
 

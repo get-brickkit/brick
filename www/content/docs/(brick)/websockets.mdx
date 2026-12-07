@@ -5,6 +5,17 @@ description: Declare WebSocket events with TypeBox and connect through Brick's g
 
 Use `service.socket()` for bidirectional JSON messages between Brick's own clients. For a third party's WebSocket client, use a [raw socket](#raw-sockets). Brick infers each event's payload, validates messages, resolves service context, and checks authorization. This release serves sockets through Brick's Bun/Elysia server.
 
+<Callout type="info">
+  On `@brickkit/effect`, a socket's `guard` replaces `authorize`, and the
+  service's [auth middleware](/docs/access-control#sockets) provides the caller.
+  It runs at the upgrade and before every message. A refusal answers 403 at the
+  upgrade and closes with `1008` afterwards, for any error the middleware
+  declared with a 401 or 403 too. A raw socket's `guard` answers 403. A guard
+  that succeeds with a value, such as `false`, answers 500 and never opens the
+  socket. `public: true` on a socket or a raw socket skips the middleware, so a
+  raw socket with `preAuth` can authenticate in-band.
+</Callout>
+
 ## Declare a socket
 
 ```ts title="src/api/chat.ts"

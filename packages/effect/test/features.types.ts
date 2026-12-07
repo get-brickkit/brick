@@ -1,6 +1,13 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
-import { Effect, Schema } from "effect";
-import { Sensitive, defineService, hmacSignature, type Action } from "../src";
+import { Context, Effect, Schema } from "effect";
+import {
+  Sensitive,
+  Unauthorized,
+  defineService,
+  hmacSignature,
+  middleware,
+  type Action,
+} from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -9,23 +16,30 @@ type Equal<A, B> =
 const assert = <_T extends true>() => {};
 type Requirement<A> = A extends Action<any, any, any, any, infer R> ? R : never;
 
-const service = defineService("typed", {
-  identity: () => Effect.succeed({ id: "u" }),
+class Actor extends Context.Service<Actor, { id: string }>()(
+  "features/Actor",
+) {}
+const Authenticated = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: () => Effect.succeed({ id: "u" }),
+  identity: (actor) => ({ id: actor.id }),
 });
+const service = defineService("typed", { middleware: [Authenticated] });
 
+// The middleware's Actor is provided to a call, so a caller of run supplies it.
 const plain = service.action({
   name: "plain",
   execute: () => Effect.succeed(1),
 });
-assert<Equal<Requirement<typeof plain>, never>>();
+assert<Equal<Requirement<typeof plain>, Actor>>();
 
 const limited = service.action({
   name: "limited",
   input: Schema.Struct({ email: Schema.String }),
   rateLimit: {
-    per: ({ input, ctx }) => {
+    per: ({ input }) => {
       assert<Equal<typeof input, { readonly email: string }>>();
-      assert<Equal<typeof ctx.user, { id: string } | null>>();
       return input.email;
     },
     max: 1,
@@ -34,7 +48,7 @@ const limited = service.action({
   execute: () => Effect.succeed(1),
 });
 // A rate limit counts in the storage of the service or the app: it is not part of the type.
-assert<Equal<Requirement<typeof limited>, never>>();
+assert<Equal<Requirement<typeof limited>, Actor>>();
 
 const hook = {
   name: "hook",

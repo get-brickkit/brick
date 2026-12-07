@@ -1,6 +1,8 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
-import { Effect, Schema } from "effect";
-import { defineService } from "../src";
+import { Context, Effect, Schema } from "effect";
+import { defineService, middleware } from "../src";
+
+class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 
 class TooLong extends Schema.TaggedError<TooLong>()(
   "TooLong",
@@ -9,7 +11,12 @@ class TooLong extends Schema.TaggedError<TooLong>()(
 ) {}
 
 const service = defineService("chat", {
-  context: () => Effect.succeed({ user: { id: "user" } }),
+  middleware: [
+    middleware({
+      provides: Actor,
+      resolve: () => Effect.succeed({ id: "user" }),
+    }),
+  ],
 });
 const handle = service.socket({
   name: "live",
@@ -17,14 +24,14 @@ const handle = service.socket({
   output: { message: Schema.Struct({ text: Schema.String }) },
   errors: [TooLong],
   handlers: {
-    say({ input, ctx, socket }) {
+    *say({ input, socket }) {
       const text: string = input;
-      const id: string = ctx.user.id;
+      const id: string = (yield* Actor).id;
       // @ts-expect-error Output payloads are checked.
       socket.send("message", { text: 42 });
       // @ts-expect-error Direction is checked.
       socket.send("say", "hello");
-      return socket.send("message", { text: text + id });
+      return yield* socket.send("message", { text: text + id });
     },
     count({ input }) {
       const number: number = input;

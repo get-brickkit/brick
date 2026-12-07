@@ -5,6 +5,13 @@ description: Store uploaded files in S3 or an S3-compatible store, kept per tena
 
 `defineStorage` with the `s3()` driver declares a file storage. Like a [key-value storage](/docs/storage), it is a [dep](/docs/dependencies) of the services that use it. Every file belongs to a tenant, taken from the service's [`identity` hook](/docs/context#identity), and your code never builds or passes a storage key: `put` returns an id, and every other method takes that id.
 
+<Callout type="info">
+  On `@brickkit/effect`, the storage handle takes the tenant on every call,
+  `files.in(tenantId)`, and needs no `identity`. Pass the tenant from your
+  actor, or from `(yield* CurrentIdentity)!.tenant!`. See [Rate limits and
+  storage](/docs/migrate-to-effect#rate-limits-and-storage).
+</Callout>
+
 ```ts title="src/storage.ts"
 import { defineStorage, s3 } from "@brickkit/core";
 

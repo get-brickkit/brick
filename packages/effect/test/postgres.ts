@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import {
   brick,
+  type AnyMiddleware,
   defineDatabase,
   defineService,
   syncSchema,
@@ -82,12 +83,12 @@ export function useDatabase(): void {
 export function postgresFixture<const TTables extends Record<string, unknown>>(
   url: string,
   tables: TTables,
-  options: { identity?: () => Effect.Effect<unknown>; max?: number } = {},
+  options: { middleware?: readonly AnyMiddleware[]; max?: number } = {},
 ) {
   const database = defineDatabase({ postgres: url, tables, max: options.max });
   const service = defineService(`pg_${unique()}`, {
     database,
-    ...(options.identity && { identity: options.identity }),
+    ...(options.middleware && { middleware: options.middleware }),
   });
   const migrate = Layer.effectDiscard(syncSchema(database)).pipe(
     Layer.provide(database.layer),

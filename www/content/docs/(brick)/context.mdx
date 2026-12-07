@@ -1,185 +1,124 @@
 ---
-title: Execution Context & Services
-description: Resolve request context, inject databases and users, and isolate in-process service calls.
+title: Context and Middleware
+description: What ctx holds, how middleware provides the caller and other values from the request, the identity Brick keys by, and what crosses an in-process call.
 ---
 
-Execution context provides request metadata, database handles, logging, and user authentication state to actions and lifecycle hooks.
+<Callout type="info">
+  This page describes `@brickkit/effect` from 0.17. Classic `@brickkit/core`
+  resolves `ctx` with a service `context` and `identity` hook. [Migrate to
+  @brickkit/effect](/docs/migrate-to-effect#auth-is-a-middleware) shows both.
+</Callout>
 
-## Minimal Example
+An action receives `ctx` with the fields of the request. Who is calling, and any value derived from the request, is not on `ctx`: a middleware provides it as an Effect service, and the action reads it with `yield*`.
 
-Configure a service context resolver to parse authentication headers and inject user identity into actions:
+## `ctx`
 
-```ts title="src/services/billing.ts"
-import { defineService, t } from "@brickkit/core";
+Every action, tool, socket handler and CRUD callback receives `ctx` with these fields:
 
-// Define custom session shape
-interface BillingUser {
-  id: string;
-  plan: "free" | "pro";
-}
+| Field       | Type                     | Description                                                                                                                    |
+| :---------- | :----------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
+| `request`   | `Request`                | The Web `Request` of the HTTP call. An in-process call without one gets a placeholder `http://localhost` request.              |
+| `db`        | The Drizzle database     | The database of the service's `database` handle. Present only when the service has one.                                        |
+| `traceId`   | `string`                 | Taken from the `x-trace-id` header when present, else a fresh `tr_` id.                                                        |
+| `requestId` | `string`                 | Taken from the `x-request-id` header when present, else a fresh `req_` id.                                                     |
+| `caller`    | `string \| undefined`    | The calling service, set by `useService(service, { from })`. An HTTP request never sets it.                                    |
+| `dashboard` | `{ user? } \| undefined` | Set when the request came through the dashboard's `/app` proxy, signed by it. `yield* DashboardIdentity` reads the same value. |
 
-export const billingService = defineService("billing", {
-  context: async (baseCtx): Promise<{ user: BillingUser | null }> => {
-    const auth = baseCtx.request.headers.get("authorization");
-    if (!auth) return { user: null };
+Over HTTP, Brick echoes `traceId` and `requestId` back as the `x-trace-id` and `x-request-id` response headers. `ctx` has no `logger`: log with `yield* Effect.log(...)`, and each line carries both ids.
 
-    // Example token validation
-    const user =
-      auth === "Bearer pro-token"
-        ? { id: "usr_42", plan: "pro" as const }
-        : { id: "usr_10", plan: "free" as const };
+## Middleware
 
-    return { user };
-  },
-});
+A middleware resolves a value from the request and provides it as a service to everything the call runs. A service lists its middleware, and they run in order, once per call:
 
-export const getSubscription = billingService.action({
-  name: "getSubscription",
-  output: t.Object({ plan: t.String() }),
-  execute: ({ ctx, error }) => {
-    // Error helpers throw; `return` lets TypeScript narrow `ctx.user`
-    if (!ctx.user) return error.UNAUTHORIZED("Sign in required");
-    return { plan: ctx.user.plan };
-  },
+```ts title="src/services/crm.ts"
+import { defineService } from "@brickkit/effect";
+import { Authenticated } from "../auth";
+import { database } from "../database";
+import { TeamFromHeader } from "../team";
+
+export const crm = defineService("crm", {
+  database,
+  middleware: [Authenticated, TeamFromHeader],
 });
 ```
 
-## `BaseContext` Properties
+- **Order.** A later `resolve` may `yield*` what an earlier one provided. `TeamFromHeader` reads the `Actor` that `Authenticated` provides, so it comes second.
+- **Where it runs in a call.** The stages of a call run in this order: the dashboard check, `checkInput`, the input check (a malformed call answers 400 first), the middleware, sensitive fields, the rate limit, `guard`, the audit log, the output check, and `execute`.
+- **What it needs.** `resolve` may use the services of the app's `layer`, such as a session store. What one middleware provides, the next does not need from the layer.
+- **What it refuses.** A `resolve` that fails refuses the call, with the error's status: `Unauthorized` is 401, `Forbidden` 403.
+- **Who skips it.** An action with `public: true`, a CRUD resource with `access: "public"` and every webhook skip the service's middleware. Their code cannot read what it provides.
 
-Every action invocation and service resolver receives a `BaseContext` containing HTTP and runtime telemetry primitives:
-
-| Field       | Type                      | Description                                                                                              |
-| :---------- | :------------------------ | :------------------------------------------------------------------------------------------------------- |
-| `request`   | `Request`                 | Web-standard `Request` for the active HTTP call, or a placeholder `http://localhost` request in-process. |
-| `db`        | `TDb`                     | Database instance from the owning service's handle.                                                      |
-| `logger`    | `Logger`                  | Logger with `.info()`, `.warn()`, `.error()`, and `.debug()`.                                            |
-| `traceId`   | `string`                  | Trace ID. Over HTTP, taken from the `x-trace-id` header when present (e.g., `tr_k2l9p0`).                |
-| `requestId` | `string`                  | Request ID. Over HTTP, taken from the `x-request-id` header when present (e.g., `req_k2l9p0`).           |
-| `services`  | `Record<string, any>`     | Reserved. Brick passes an empty object; use `useService` to call other services.                         |
-| `metadata`  | `Record<string, unknown>` | Over HTTP, `{ headers }` with the request headers; an empty object in-process.                           |
-
-Over HTTP, Brick echoes `traceId` and `requestId` back as `x-trace-id` and `x-request-id` response headers.
-
-## Service Context Resolvers
-
-Brick passes `BaseContext` to the service's `context` resolver on every HTTP request and every in-process call:
-
-```ts title="src/services/projects.ts"
-export const projectsService = defineService("projects", {
-  context: async (baseCtx) => {
-    const tenantId = baseCtx.request.headers.get("x-tenant-id") ?? "default";
-    baseCtx.logger.info(`Resolving context for tenant: ${tenantId}`);
-
-    return {
-      tenantId,
-      resolvedAt: Date.now(),
-    };
-  },
-});
-```
-
-The returned object is merged with `BaseContext` to form `ActionContext`. Inside `execute({ ctx })`, TypeScript infers both `BaseContext` properties (like `ctx.db` and `ctx.logger`) and the resolved properties (like `ctx.tenantId`).
+[Access Control](/docs/access-control) shows the auth middleware that provides `Actor`, and [Values derived from the request](/docs/access-control#values-derived-from-the-request) shows a second one that provides the active team.
 
 ## Identity
 
-Brick doesn't own users, sessions or tenants: your `context` resolver puts whatever your auth gives you on `ctx`. Features that need to know who the caller is, and which tenant they act in, ask the service's `identity` hook:
+Brick doesn't own users, sessions or tenants. Features that need to know who the caller is ask the middleware's `identity`, which maps your own actor to an `Identity`:
 
-```ts title="src/services/crm.ts"
-export const crm = defineService("crm", {
-  database,
-  context: async ({ request }) => ({ user: await readUser(request) }),
-  identity: (ctx) =>
-    ctx.user && {
-      id: ctx.user.id,
-      label: ctx.user.email,
-      tenant: ctx.user.orgId,
-    },
+```ts title="src/auth.ts"
+export const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => readActor(request),
+  identity: (actor) => ({
+    id: actor.id,
+    label: actor.email,
+    tenant: actor.orgId,
+  }),
 });
 ```
 
-The hook returns an `Identity`, or `null` or `undefined` for an anonymous caller. It may be async.
+It returns an `Identity`, or `null` or `undefined` for none:
 
-| Field    | Type     | Used as                                                                        |
-| :------- | :------- | :----------------------------------------------------------------------------- |
-| `id`     | `string` | Who: the rate-limit key and the [audit log](/docs/audit-log) actor.            |
-| `label`  | `string` | Optional. A display name for the audit log.                                    |
-| `tenant` | `string` | Optional. Which tenant the caller acts in: scopes [file storage](/docs/files). |
+| Field    | Type     | Used as                                                                                                 |
+| :------- | :------- | :------------------------------------------------------------------------------------------------------ |
+| `id`     | `string` | Who: the `per: "actor"` [rate limit](/docs/rate-limits) key and the [audit log](/docs/audit-log) actor. |
+| `label`  | `string` | Optional. A display name for the audit log.                                                             |
+| `tenant` | `string` | Optional. Which tenant the caller acts in, recorded in the audit log.                                   |
 
-`ctx` is the service's own context, typed from what `context` returns and from the service's [deps](/docs/dependencies). Brick keeps only `id`, `label` and `tenant` of what the hook returns, so returning a whole user object hands nothing else on; an empty `id` is an error. Brick treats the strings as opaque: it compares and stores them, never parses them.
+- Brick keeps only `id`, `label` and `tenant`. An empty `id` is an error. Brick compares and stores the strings, and never parses them.
+- `yield* CurrentIdentity` reads the identity of the running call. It is `null` in a public action, and in a service whose middleware declares no `identity`.
+- A service with an [audit table](/docs/audit-log) or a `per: "actor"` rate limit needs a middleware with an `identity`. Without one, `defineService` or the action throws, with a message that names the fix.
+- File storage takes the tenant on each call. Pass it from the actor, or from the identity: `files.in((yield* CurrentIdentity)!.tenant!)`.
 
-The hook runs at most once per call, and only when a feature asks for the identity; a call that never needs it never runs it. A call is one HTTP request, socket connection or socket message, tool call or direct `action.execute`, together with the calls to the same service's actions it passes its `ctx` to. An in-process call to another service is a call of its own: it resolves that service's own `identity` against its own context.
+## In-process calls
 
-The identity is resolved from `ctx` as it is the first time a feature asks, and stays fixed for the rest of the call, for copies of `ctx` too. Changing `ctx.user` on a copy, as in `inner.execute({ ctx: { ...ctx, user: admin } })`, changes what the action reads, not who the call is.
+`action.run(input, ctx)` runs the whole call in-process, as over HTTP. It keeps a middleware value already in the Effect context when your code provided it by hand, or when the same middleware provided it. A value that is missing, or that a different middleware provided under the same service tag, is resolved from `ctx.request` by the target's own middleware, as an HTTP call would, so a stricter middleware is never skipped. A job that has no request provides a system actor: see [Calls without a request](/docs/access-control#calls-without-a-request).
 
-The [audit log](/docs/audit-log) stores `id`, `label` and `tenant` of every change it records, as the hook returned them, and requires the hook: a service whose database holds an audit table fails when it is built without one.
-
-If your resolver already sets `tenantId`, which Brick forwards between services but never sets itself, return it: `tenant: ctx.tenantId`. Validate it first, as for any envelope field.
-
-## Context Isolation Across In-Process Service Calls
-
-When calling another service in-process with `useService`, Brick enforces strict context isolation:
+`useService` calls another service's actions in-process, as Effects:
 
 ```ts title="src/services/notifications.ts"
-import { defineService, useService } from "@brickkit/core";
+import { defineService, useService } from "@brickkit/effect";
+import { Effect, Schema } from "effect";
+import { Authenticated } from "../auth";
 import { usersService } from "./users";
 
-export const notificationsService = defineService("notifications");
+export const notifications = defineService("notifications", {
+  middleware: [Authenticated],
+});
 
-// Typed from the users service's actions (through the generated contract).
-// `from` identifies the calling service, so `users` actions see `ctx.caller === "notifications"`.
+// `from` names the calling service: `users` actions see ctx.caller === "notifications".
 const users = useService(usersService, { from: "notifications" });
 
-export const sendWelcome = notificationsService.action({
+export const sendWelcome = notifications.action({
   name: "sendWelcome",
-  execute: async ({ ctx }) => {
-    // Methods take (input, callCtx?) and run the action in-process
-    const user = await users.getUser({ id: "usr_1" });
-    ctx.logger.info(`Sending welcome email to ${user.email}`);
-    return { sent: true };
+  input: Schema.Struct({ userId: Schema.String }),
+  execute: function* ({ input }) {
+    const user = yield* users.getUser({ id: input.userId });
+    yield* Effect.log(`Sending welcome email to ${user.email}`);
   },
 });
 ```
 
-Each method takes the action's input as its first argument and an optional call context as its second. Only in-process dispatch is implemented. See [Service references](/docs/dependencies#service-references) for how the types are inferred.
+What the target service sees:
 
-Besides its context, each service has its own [dependencies](/docs/dependencies) in `ctx.deps`. A call to another service runs with that service's deps, never the caller's.
+1. **Its own middleware, guard and database.** The call runs through the target's input check, middleware and guard, with the target's database, never the caller's.
+2. **The caller's actor, when they share it.** A target whose middleware provides the same `Actor` service keeps the caller's actor. A target with a middleware of its own resolves it from a request-less call, which an auth middleware refuses.
+3. **Only the envelope of `ctx`.** `caller`, `traceId`, `requestId`, `dashboard` and the client address cross. The caller's `request` and `db` do not.
+4. **A `caller` that can't be spoofed.** With `from`, `ctx.caller` is `from`, and a `caller` in the call's own context is ignored. Without `from`, a `caller` you pass goes through, so trust it only for calls from your own code.
 
-### Security Boundaries
+Each method takes the action's input, then an optional call context. See [Service references](/docs/dependencies#service-references) for how the types are inferred.
 
-What the receiving service sees:
+## Related
 
-1. **Own context and database**: The receiving service runs its own `context` resolver and uses its own database.
-2. **Framework fields are dropped**: `db`, `request`, `logger`, `services`, and `metadata` in the call context are discarded before reaching the receiving service.
-3. **Envelope fields pass through**: Only `caller`, `user`, `traceId`, `requestId`, `tenantId`, and `dashboard` are forwarded. Passing `ctx` on lets a `dashboard: true` action be called from a dashboard request's action. The resolver receives these fields and its returned values always take precedence. Caller custom fields such as `session` and `isOwner` are discarded for direct action calls and proxy calls. Treat `tenantId` as a claim to validate, not proof of access.
-4. **`ctx.caller`**: The client sets `ctx.caller` to `from` — the name you passed when creating it, `useService(usersService, { from: "notifications" })` — never the target service's name. When `from` is provided, any `caller` in the client's `options.context` or the per-call context is ignored, so it cannot be spoofed. Without `from`, an explicitly supplied `caller` still passes through; otherwise `caller` is left unset.
-
-### Internal calls without cookies
-
-A `useService` call receives a placeholder request without browser cookies. A resolver that supports internal callers should validate `envelope.user` and derive its own session and helpers. For example, accept a user ID only after checking it with your identity store and caller trust policy:
-
-```ts
-const accounts = defineService("accounts", {
-  context: async (envelope) => {
-    const claim = envelope.user;
-    const userId =
-      typeof claim === "object" &&
-      claim !== null &&
-      "id" in claim &&
-      typeof claim.id === "string"
-        ? claim.id
-        : undefined;
-    // Application functions validate the caller and load an allowed identity.
-    const user =
-      userId && isTrustedCaller(envelope.caller)
-        ? await loadAllowedUser(userId, envelope.tenantId)
-        : null;
-    return {
-      user,
-      session: null,
-      isOwner: (ownerId: string) => user?.id === ownerId,
-    };
-  },
-});
-```
-
-For HTTP calls, continue resolving identity from the actual request's authentication headers or cookies. Passing `{ user }` directly cannot replace a resolver's returned `user`, even when the resolver returns `null`. Tests should provide a request or configure a resolver that explicitly validates the internal envelope.
+- [Access Control](/docs/access-control)
+- [Audit log](/docs/audit-log)
+- [Context API reference](/docs/reference/context-api)

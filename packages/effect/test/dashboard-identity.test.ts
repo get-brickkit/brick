@@ -1,12 +1,15 @@
 import { describe, expect, it, setSystemTime } from "bun:test";
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 import {
   DASHBOARD_IDENTITY_HEADER,
+  DashboardIdentity,
+  Unauthorized,
   brick,
   dashboardUser,
   defineService,
   generateOpenApiSpec,
   markDashboardArrival,
+  middleware,
   signDashboardIdentity,
 } from "../src";
 import { track } from "./helpers";
@@ -135,6 +138,46 @@ describe("action({ dashboard: true })", () => {
         await call(server, "open", signDashboardIdentity({ user: ada }))
       ).json(),
     ).toEqual({ user: ada });
+  });
+
+  it("reads DashboardIdentity in a public dashboard action, though the service's middleware refuses everyone", async () => {
+    class Actor extends Context.Service<Actor, { id: string }>()(
+      "test/Actor",
+    ) {}
+    const service = defineService("gated", {
+      middleware: [
+        middleware({
+          provides: Actor,
+          resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+        }),
+      ],
+    });
+    service.action({
+      name: "whoami",
+      dashboard: true,
+      public: true,
+      execute: function* () {
+        return { user: (yield* DashboardIdentity)?.user ?? null };
+      },
+    });
+    const server = track(brick({ services: [service], requestLogging: false }));
+    const call = (header?: string) =>
+      server.handle(
+        new Request("http://localhost/api/gated/whoami", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(header === undefined
+              ? {}
+              : { [DASHBOARD_IDENTITY_HEADER]: header }),
+          },
+          body: "{}",
+        }),
+      );
+    const signed = await call(signDashboardIdentity({ user: ada }));
+    expect(signed.status).toBe(200);
+    expect(await signed.json()).toEqual({ user: ada });
+    expect((await call()).status).toBe(401);
   });
 
   it("documents the 401 in OpenAPI", () => {

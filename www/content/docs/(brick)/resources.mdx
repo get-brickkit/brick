@@ -91,6 +91,14 @@ export const pagesSchemaFields = [
   **CRUD is Deny-by-Default**: `access` is a required option. `access: "public"` allows every call. `access: { authorize, scope }` calls your `authorize` on every operation and adds your `scope` condition to queries. An access object without `authorize` rejects every call with `FORBIDDEN` (HTTP 403).
 </Callout>
 
+<Callout type="info">
+  On `@brickkit/effect`, CRUD `access` is `{ guard, scope }`. `guard` fails
+  with `Forbidden` to refuse, and every callback may read the caller with
+  `yield* Actor`. A record action or command runs the service's middleware and
+  its own `guard` in place of `authorize`. See [CRUD
+  access](/docs/access-control#crud-access).
+</Callout>
+
 ## Public Action Names
 
 When `crud()` installs onto `pagesService.resource({ name: "page", ... })`, actions are registered on the service under dot-separated names prefixed by the resource name. Routes are mounted under `${prefix}/${service}/${resource}`, in kebab-case (see [URL Scheme](/docs/routes)):

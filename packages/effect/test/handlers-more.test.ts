@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
 import {
+  Forbidden,
   Sensitive,
+  Unauthorized,
   brick,
   crud,
   defineDatabase,
@@ -13,6 +15,7 @@ import {
   defineSchedule,
   defineService,
   getHostHooks,
+  middleware,
   spanStore,
   type PluginHookArgs,
 } from "../src";
@@ -25,6 +28,20 @@ beforeEach(() => spanStore.clear());
 const spanNames = () => spanStore.spans().map((span) => span.name);
 const run = <A>(effect: Effect.Effect<A, any, any>) =>
   Effect.runPromise(effect as Effect.Effect<A>);
+
+class Actor extends Context.Service<Actor, { name: string }>()(
+  "test/MoreActor",
+) {}
+const Authenticated = middleware({
+  provides: Actor,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    const name = request.headers.get("x-user");
+    return name
+      ? Effect.succeed({ name })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
 
 const orders = sqliteTable("orders", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -47,8 +64,7 @@ describe("CRUD and resource actions", () => {
     ).pipe(Layer.provide(handle.layer)) as Layer.Layer<never, any, never>;
     const service = defineService("orderBilling", {
       database: handle,
-      context: ({ request }) =>
-        Effect.succeed({ user: request.headers.get("x-user") }),
+      middleware: [Authenticated],
     });
     const order: any = service.resource({ name: "order", table: orders });
     const seen: string[] = [];
@@ -56,16 +72,16 @@ describe("CRUD and resource actions", () => {
       name: "order",
       table: orders,
       access: {
-        // A destructured authorize does not check against a resolved field's include on the Effect form either, so type it loosely.
-        authorize: function* ({ ctx }: any) {
-          yield* Effect.void;
-          return ctx.user != null;
+        guard: function* () {
+          const actor = yield* Actor;
+          if (actor.name === "mallory")
+            return yield* new Forbidden({ message: "no mallory" });
         },
-        scope: function* ({ ctx, operation }) {
-          yield* Effect.void;
+        scope: function* ({ operation }) {
+          const actor = yield* Actor;
           return operation === "create"
             ? undefined
-            : eq(orders.owner, ctx.user as string);
+            : eq(orders.owner, actor.name);
         },
       },
       fields: {
@@ -104,14 +120,15 @@ describe("CRUD and resource actions", () => {
       record: true,
       input: Schema.Struct({ reason: Schema.String }),
       output: Schema.Struct({ id: Schema.Number, reason: Schema.String }),
-      authorize: function* ({ ctx }: any) {
-        yield* Effect.void;
-        return ctx.user != null;
+      guard: function* () {
+        const actor = yield* Actor;
+        if (actor.name === "mallory")
+          return yield* new Forbidden({ message: "no mallory" });
       },
       access: {
-        scope: function* ({ ctx }: any) {
-          yield* Effect.void;
-          return eq(orders.owner, ctx.user);
+        scope: function* () {
+          const actor = yield* Actor;
+          return eq(orders.owner, actor.name);
         },
       },
       execute: function* ({ input, row }: any) {
@@ -120,14 +137,15 @@ describe("CRUD and resource actions", () => {
       },
     });
     order.command("close", {
-      authorize: function* ({ ctx }: any) {
-        yield* Effect.void;
-        return ctx.user != null;
+      guard: function* () {
+        const actor = yield* Actor;
+        if (actor.name === "mallory")
+          return yield* new Forbidden({ message: "no mallory" });
       },
       access: {
-        scope: function* ({ ctx }: any) {
-          yield* Effect.void;
-          return eq(orders.owner, ctx.user);
+        scope: function* () {
+          const actor = yield* Actor;
+          return eq(orders.owner, actor.name);
         },
       },
       decide: () => ({ set: { status: "closed" } }),
@@ -161,8 +179,9 @@ describe("CRUD and resource actions", () => {
 
   it("runs generator access, fields, hooks, a record action and a command", async () => {
     const { call, seen } = shop();
-    // authorize refuses an anonymous call, scope hides bob's row from ada, scrub and resolve shape what she reads.
+    // The middleware refuses an anonymous call and the guard refuses mallory, scope hides bob's row from ada, scrub and resolve shape what she reads.
     expect((await call("POST", "/query", undefined, {}))[0]).toBe(401);
+    expect((await call("POST", "/query", "mallory", {}))[0]).toBe(403);
     expect(await call("POST", "/query", "ada", { include: ["tag"] })).toEqual([
       200,
       {
@@ -185,10 +204,14 @@ describe("CRUD and resource actions", () => {
     expect(
       (await call("POST", "/1/archive", undefined, { reason: "x" }))[0],
     ).toBe(401);
+    expect(
+      (await call("POST", "/1/archive", "mallory", { reason: "x" }))[0],
+    ).toBe(403);
     // A command.
     expect((await call("POST", "/1/close", "ada", {}))[0]).toBe(200);
     expect((await call("POST", "/2/close", "ada", {}))[0]).toBe(404);
     expect((await call("POST", "/1/close", undefined, {}))[0]).toBe(401);
+    expect((await call("POST", "/1/close", "mallory", {}))[0]).toBe(403);
   });
 
   it("records one span per generator callback", async () => {
@@ -199,16 +222,16 @@ describe("CRUD and resource actions", () => {
     await call("POST", "/1/close", "ada", {});
     expect(spanNames()).toEqual(
       expect.arrayContaining([
-        "orderBilling.order.authorize",
+        "orderBilling.order.guard",
         "orderBilling.order.scope",
         "orderBilling.order.status.scrub",
         "orderBilling.order.tag.resolve",
         "orderBilling.order.beforeCreate",
         "orderBilling.order.afterCommit",
         "orderBilling.order.archive",
-        "orderBilling.order.archive.authorize",
+        "orderBilling.order.archive.guard",
         "orderBilling.order.archive.scope",
-        "orderBilling.order.close.authorize",
+        "orderBilling.order.close.guard",
         "orderBilling.order.close.scope",
       ]),
     );
@@ -414,9 +437,8 @@ describe("raw sockets", () => {
     const events: string[] = [];
     service.rawSocket({
       name: "feed",
-      authorize: function* () {
+      guard: function* () {
         yield* Effect.void;
-        return true;
       },
       state: function* () {
         yield* Effect.void;

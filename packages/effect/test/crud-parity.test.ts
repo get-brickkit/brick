@@ -35,7 +35,7 @@ function effectApp(
   crud(f.service, {
     name: "article",
     table: articles,
-    access: { authorize: () => Effect.succeed(true) },
+    access: { guard: () => Effect.void },
     operations: { bulkCreate: true, bulkDelete: true },
     fields: { ...fields, ...extra },
     hooks,

@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { asc, eq, sql } from "drizzle-orm";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
+import { Context, Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
 import {
   auditTable,
   defineDatabase,
   defineService,
+  middleware,
   recordAudit,
   syncSchema,
 } from "../src";
@@ -17,6 +18,17 @@ import {
   unique,
   useDatabase,
 } from "./postgres";
+
+/** The caller named by `x-session`; none is an anonymous caller, recorded with no actor. */
+class Session extends Context.Service<Session, { id: string | null }>()(
+  "test/Session",
+) {}
+const Caller = middleware({
+  provides: Session,
+  resolve: ({ request }) =>
+    Effect.succeed({ id: request.headers.get("x-session") }),
+  identity: ({ id }) => (id ? { id, label: `${id}@x`, tenant: "acme" } : null),
+});
 
 const url = requireDatabase("audit.postgres");
 const suite = url ? describe : describe.skip;
@@ -52,14 +64,7 @@ async function setup() {
   });
   const service = defineService(`shop_${suffix}`, {
     database,
-    context: ({ request }) =>
-      Effect.succeed({ session: request.headers.get("x-session") }),
-    identity: (ctx) =>
-      Effect.succeed(
-        ctx.session
-          ? { id: ctx.session, label: `${ctx.session}@x`, tenant: "acme" }
-          : null,
-      ),
+    middleware: [Caller],
   });
   const runtime = ManagedRuntime.make(
     Layer.merge(
@@ -293,7 +298,13 @@ suite("audit log on Postgres", () => {
     });
     const service = defineService(`role_${made.suffix}`, {
       database: restricted,
-      identity: () => Effect.succeed({ id: "u1" }),
+      middleware: [
+        middleware({
+          provides: Session,
+          resolve: () => Effect.succeed({ id: "u1" }),
+          identity: ({ id }) => (id ? { id } : null),
+        }),
+      ],
     });
     const act = service.action({
       name: "act",

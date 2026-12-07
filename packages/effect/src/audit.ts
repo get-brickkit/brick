@@ -13,7 +13,8 @@ import {
 } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import type { Stage } from "./action";
-import { actorOf } from "./actor";
+import { CurrentIdentity, type Identity } from "./actor";
+import { DashboardIdentity } from "./dashboard-identity";
 import type { AnyDatabaseHandle } from "./db";
 
 const AUDIT = Symbol.for("brickkit.effect.audit");
@@ -68,9 +69,9 @@ export type AuditTable = SQLiteAuditTable | PostgresAuditTable;
  * `@brickkit/core`'s, so a migrating app keeps its log.
  *
  * Brick does not create tables for you: put this in the database's tables and
- * your migration tool (such as drizzle-kit) creates it. The service must
- * declare an `identity`: that is where the actor comes from, its `id`, and
- * optional `label` and `tenant`.
+ * your migration tool (such as drizzle-kit) creates it. A middleware of
+ * the service must declare an `identity`: that is where the actor comes from,
+ * its `id`, and optional `label` and `tenant`.
  *
  * @param engine - The database engine, `"sqlite"` or `"postgres"`.
  * @param options - `name` to call the table something other than `brick_audit`.
@@ -157,9 +158,27 @@ const recordIdText = (id: unknown): string | null =>
         ? String(id)
         : (JSON.stringify(id) ?? null);
 
+/**
+ * Who the audit log names: the call's identity, else the dashboard user who made
+ * the call through the dashboard (a public write tool has no middleware, so no
+ * identity), else nobody.
+ */
+const auditActor = Effect.gen(function* () {
+  const identity = yield* CurrentIdentity;
+  if (identity) return identity;
+  const user = (yield* DashboardIdentity)?.user;
+  return user
+    ? ({
+        id: user.id,
+        ...(user.name !== undefined && { label: user.name }),
+      } satisfies Identity)
+    : null;
+});
+
 function auditRow(
-  ctx: { user?: unknown; traceId?: string; requestId?: string },
+  ctx: { traceId?: string; requestId?: string },
   service: string,
+  actor: Identity | null,
   entry: {
     action: string;
     resource?: string | undefined;
@@ -167,7 +186,6 @@ function auditRow(
     meta?: unknown;
   },
 ) {
-  const actor = actorOf(service, ctx.user);
   return {
     id: crypto.randomUUID(),
     at: new Date(),
@@ -187,7 +205,7 @@ function auditRow(
 /**
  * The stage of an action in a service whose database holds an audit table: it
  * inserts the call's row after the call succeeded, and its output checked
- * (it sits between `authorize` and the output check). A call that fails,
+ * (it sits between `guard` and the output check). A call that fails,
  * is refused or is invalid leaves no row, and a row that cannot be written is
  * logged without failing the call. A `GET` and `audit: false` are not recorded.
  */
@@ -214,7 +232,7 @@ export function auditStage(
           config.audit !== false &&
           mode !== "none" &&
           (mode === "inline" || (config.method ?? "POST") !== "GET");
-        yield* Effect.sync(() => actorOf(service.name, ctx.user));
+        const actor = yield* auditActor;
         const outer = calls.get(ctx);
         const inline =
           recorded &&
@@ -257,7 +275,7 @@ export function auditStage(
         }
         let row: ReturnType<typeof auditRow> | undefined;
         yield* Effect.gen(function* () {
-          row = auditRow(ctx, service.name, {
+          row = auditRow(ctx, service.name, actor, {
             action: config.name,
             resource: options?.resource,
           });
@@ -322,7 +340,10 @@ export const recordAudit = (
           "recordAudit needs an action: it defaults to the running action only when that action is recorded",
         ),
       );
-    const row = auditRow(ctx, target.service, { ...entry, action });
+    const row = auditRow(ctx, target.service, yield* auditActor, {
+      ...entry,
+      action,
+    });
     const handle = options.tx ?? (ctx as { db: any }).db;
     yield* handle.insert(target.table).values(row) as Effect.Effect<
       unknown,
@@ -349,12 +370,13 @@ export const recordInline = (
   tx: any,
   entry: { action: string; resource?: string; recordId?: unknown },
 ): Effect.Effect<void, unknown> =>
-  Effect.suspend(() => {
+  Effect.gen(function* () {
     const { target } = calls.get(ctx)!;
-    return tx
+    const actor = yield* auditActor;
+    yield* tx
       .insert(target.table)
-      .values(auditRow(ctx, target.service, entry)) as Effect.Effect<
+      .values(auditRow(ctx, target.service, actor, entry)) as Effect.Effect<
       unknown,
       unknown
     >;
-  }).pipe(Effect.asVoid);
+  });

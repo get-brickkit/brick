@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import { crud, generateOpenApiSpec } from "../src";
+import { crud, generateOpenApiSpec, Unauthorized } from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 import { defineActionElsewhere } from "./fixtures/define-elsewhere";
 
@@ -71,7 +71,10 @@ test("errors answer as core's do: validation, conflict, not found and denied", a
     name: "note",
     table: notes,
     access: {
-      authorize: ({ operation }) => Effect.succeed(operation !== "delete"),
+      guard: ({ operation }) =>
+        operation === "delete"
+          ? Effect.fail(new Unauthorized({ message: "Sign in" }))
+          : Effect.void,
     },
     fields: {
       id: { read: true, create: true },

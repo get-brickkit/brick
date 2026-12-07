@@ -59,7 +59,7 @@ export default orders.action({
   name: "getSummary",
   input: Schema.Struct({}),
   output: Schema.Struct({ count: Schema.Number }),
-  authorize: () => true,
+  guard: () => Effect.void,
   execute: () => Effect.succeed({ count: 0 }),
 });
 `,
@@ -118,14 +118,14 @@ export default billing.action({
   execute: () => Effect.succeed({ table: String(ordersTable) }),
 });
 `,
-    // An Effect action without `authorize` is public, so only a command needs `access`.
-    [`${S}/billing/resources/invoice/commands/refund.command.ts`]: `import { Schema } from "effect";
+    // An action with neither `guard` nor middleware is public, so only a command needs `access`.
+    [`${S}/billing/resources/invoice/commands/refund.command.ts`]: `import { Effect, Schema } from "effect";
 import { invoice } from "../invoice.resource";
 
 export default invoice.command("refund", {
   input: Schema.Struct({}),
   output: Schema.Struct({}),
-  authorize: () => true,
+  guard: () => Effect.void,
 });
 `,
     [`${S}/billing/resources/invoice/commands/refund.test.ts`]: "export {};\n",

@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import {
   brick,
   defineDatabase,
@@ -10,6 +10,7 @@ import {
   generateOpenApiSpec,
   getPluginActionRoute,
   getPluginEndpoints,
+  middleware,
   type ResourcePluginContext,
   type ServicePluginContext,
 } from "../src";
@@ -23,10 +24,13 @@ const pages = sqliteTable("plugin_pages", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
 });
+class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
+const Alice = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "alice" }),
+});
 function makeHost() {
-  return defineService("pages", {
-    identity: () => Effect.succeed({ id: "alice" }),
-  });
+  return defineService("pages", { middleware: [Alice] });
 }
 function greeting(
   routes?:
@@ -347,7 +351,9 @@ describe("plugin installation", () => {
             name: "who",
             method: "GET",
             path: "/who",
-            handler: ({ ctx }) => Effect.succeed(ctx.user?.id),
+            handler: function* () {
+              return (yield* Actor).id;
+            },
           });
         },
       }),
@@ -629,12 +635,14 @@ function checkPluginTypes() {
         path: "/who",
         input: Schema.Struct({ suffix: Schema.String }),
         output: Schema.String,
-        authorize: ({ ctx }) => Effect.succeed(ctx.user !== null),
-        execute: ({ ctx, input }) => {
-          const id: string = ctx.user.id;
+        guard: function* () {
+          yield* Actor;
+        },
+        execute: function* ({ input }) {
+          const id: string = (yield* Actor).id;
           // @ts-expect-error Input derives from its Schema.
           void input.missing;
-          return Effect.succeed(id + input.suffix);
+          return id + input.suffix;
         },
       });
       return { who };

@@ -96,6 +96,14 @@ A call whose Effect was only interrupted, because the client left or a run it sh
 
 ## Authorization Status Codes
 
+<Callout type="info">
+  On `@brickkit/effect`, the auth middleware answers `UNAUTHORIZED` (401), and a
+  `guard` answers the status of the error it fails with, `FORBIDDEN` (403) or
+  `UNAUTHORIZED` (401). A CRUD `access` object without `guard` answers
+  `FORBIDDEN` (403) whoever calls. See [Access
+  Control](/docs/access-control#status-and-error-codes).
+</Callout>
+
 An action's `authorize` and a CRUD resource's `access` deny a call the same way: `UNAUTHORIZED` (401) when the request has no user, `FORBIDDEN` (403) when it has one.
 
 | Layer  | Trigger                              | No user            | With a user     | Source Reference                        |

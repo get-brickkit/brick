@@ -1,6 +1,8 @@
 import { Cause, Effect, Exit, Result, Schema, Tracer } from "effect";
 import { createLogger } from "./context";
 import type { AnySchema } from "./action";
+import { isRefusal } from "./errors";
+import { runGuard } from "./guard";
 import { handler, type AnyHandled } from "./handler";
 import { socketPath } from "./socket";
 import {
@@ -74,11 +76,13 @@ export interface RawSocketConfig<
   /** A static path relative to its service; default `/<kebab-name>`. */
   readonly path?: string;
   readonly description?: string;
-  /** Upgrade gate. Runs with the context resolved from the upgrade request; `false` answers 403. */
-  readonly authorize?: (params: {
+  /** Skips the service's middleware, so the upgrade is not refused for want of an actor: use it with `preAuth`, which authenticates in-band, or with a `guard` of its own. */
+  readonly public?: boolean;
+  /** Upgrade gate. Runs with the context resolved from the upgrade request, after the service's middleware; failing with `Unauthorized` or `Forbidden` answers 403. */
+  readonly guard?: (params: {
     ctx: Ctx;
     request: Request;
-  }) => Callback<boolean, Run>;
+  }) => Callback<void, Run>;
   /** The initial per-connection `socket.state` (default `{}`). */
   readonly state?: (params: {
     ctx: Ctx;
@@ -170,9 +174,7 @@ export function defineRawSocket(
   ) => handler(`${service}.${declared.name}.${callback}`, fn);
   const config: RawSocketConfig<any, any, any, any, any, true> = {
     ...declared,
-    ...(declared.authorize && {
-      authorize: named("authorize", declared.authorize),
-    }),
+    ...(declared.guard && { guard: named("guard", declared.guard) }),
     ...(declared.state && { state: named("state", declared.state) }),
     ...(declared.preAuth && {
       preAuth: {
@@ -646,17 +648,22 @@ export function mountRawSockets(options: {
       conn.socket = socket;
       const upgrading = Effect.gen(function* () {
         conn.ctx = yield* definition.resolve(request);
-        if (
-          config.authorize &&
-          !(yield* config.authorize({ ctx: conn.ctx, request }))
-        )
-          return 403;
+        if (config.guard)
+          yield* runGuard(
+            `Service "${service}" socket '${name}'`,
+            config.guard({ ctx: conn.ctx, request }),
+          );
         socket.state =
           (config.state
             ? yield* config.state({ ctx: conn.ctx, request })
             : undefined) ?? {};
         return draining ? 503 : undefined;
-      });
+      }).pipe(
+        // A refusal of the middleware or the guard, whichever error class it declared with a 401 or 403, answers 403.
+        Effect.catchIf(isRefusal, () =>
+          Effect.succeed(403 as number | undefined),
+        ),
+      );
       const exit = await run(traced(conn, upgrading));
       let status: number | undefined;
       if (Exit.isSuccess(exit)) status = exit.value;

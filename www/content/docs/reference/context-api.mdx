@@ -5,6 +5,14 @@ description: Detailed specification of BaseContext, ActionContext, and context l
 
 This reference documents the TypeScript interfaces, fields, and lifecycle guarantees of the Brick-TS context system.
 
+<Callout type="info">
+  On `@brickkit/effect`, `ctx` holds `request`, `db`, `traceId`, `requestId`,
+  `caller` and `dashboard`. It has no `logger`, `services`, `metadata` or
+  `tenantId`, and no fields of a `context` resolver. A middleware provides the
+  caller as an Effect service, and `NarrowAuthorizedContext` does not exist. See
+  [Context and middleware](/docs/context).
+</Callout>
+
 ## `BaseContext` Interface
 
 `BaseContext` is the foundational object passed to all service context resolvers and action executions:

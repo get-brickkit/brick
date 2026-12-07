@@ -10,8 +10,8 @@ import {
   text,
   timestamp,
 } from "drizzle-orm/pg-core";
-import { Effect } from "effect";
-import { auditTable, crud } from "../src";
+import { Context, Effect } from "effect";
+import { auditTable, crud, middleware } from "../src";
 import { json } from "./crud-helpers";
 import {
   postgresFixture,
@@ -19,6 +19,15 @@ import {
   unique,
   useDatabase,
 } from "./postgres";
+
+class Actor extends Context.Service<Actor, { id: string; tenant: string }>()(
+  "test/Actor",
+) {}
+const Signed = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1", tenant: "acme" }),
+  identity: (actor) => actor,
+});
 
 const url = requireDatabase("crud.postgres");
 const suite = url ? describe : describe.skip;
@@ -352,12 +361,12 @@ suite("crud writes are recorded on Postgres", () => {
     const base = postgresFixture(
       url!,
       { people, auditLog },
-      { identity: () => Effect.succeed({ id: "u1", tenant: "acme" }) },
+      { middleware: [Signed] },
     );
     const api: any = crud(base.service, {
       name: "person",
       table: people,
-      access: "public",
+      access: { guard: () => Effect.void },
       fields: {
         id: { read: true },
         name: { read: true, create: true, update: true },

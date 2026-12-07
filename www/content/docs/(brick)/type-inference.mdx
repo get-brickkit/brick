@@ -112,6 +112,13 @@ export const updateProfile = projectsService.action({
 });
 ```
 
+<Callout type="info">
+  On `@brickkit/effect` nothing needs narrowing. A middleware provides the
+  caller, and `yield* Actor` is never null. An action marked `public: true`
+  skips the middleware, so `yield* Actor` there is a type error. See [Access
+  Control](/docs/access-control).
+</Callout>
+
 ## Client Type Inference
 
 Frontend clients get typed callers from the generated contract (see Typed

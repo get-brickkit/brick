@@ -13,12 +13,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context, Effect, Layer, Schema } from "effect";
 import {
+  CurrentIdentity,
   LOCAL_FILES_ROUTE,
   StorageError,
   brick,
   defineSecret,
   defineService,
   defineStorage,
+  middleware,
   resetSecrets,
   s3,
   type FileStorage,
@@ -44,29 +46,34 @@ class Files extends Context.Service<Files, FileStorage>()(
   "test/file-storage/Files",
 ) {}
 
-/** A CRM whose actions keep files, from the Files service, under the organisation in the `x-org` header. */
+class Member extends Context.Service<Member, { org: string }>()(
+  "test/file-storage/Member",
+) {}
+/** The caller, in the organisation of the `x-org` header; their identity carries it as the tenant. */
+const Signed = middleware({
+  provides: Member,
+  resolve: ({ request }) =>
+    Effect.succeed({ org: request.headers.get("x-org") ?? "acme" }),
+  identity: ({ org }) => ({ id: "user", tenant: org }),
+});
+
+/** A CRM whose actions keep files, from the Files service, under the tenant of the middleware's identity. */
 function crm(name = "crm") {
-  const service = defineService(name, {
-    identity: ({ request }) =>
-      Effect.succeed({
-        id: "user",
-        tenant: request.headers.get("x-org") ?? "acme",
-      }),
-  });
+  const service = defineService(name, { middleware: [Signed] });
   const mine = <A, E>(
-    ctx: { user: { tenant?: string } | null },
     use: (files: ReturnType<FileStorage["in"]>) => Effect.Effect<A, E>,
   ) =>
     Effect.gen(function* () {
       const storage = yield* Files;
-      return yield* use(storage.in(ctx.user!.tenant!));
+      const identity = (yield* CurrentIdentity)!;
+      return yield* use(storage.in(identity.tenant!));
     }).pipe(Effect.orDie);
   service.action({
     name: "attach",
     input: Schema.Struct({ text: Schema.String }),
     output: Schema.Struct({ id: Schema.String, contentType: Schema.String }),
-    execute: ({ input, ctx }) =>
-      mine(ctx, (files) =>
+    execute: ({ input }) =>
+      mine((files) =>
         Effect.map(
           files.put(new Blob([input.text]), { contentType: "application/pdf" }),
           ({ id, contentType }) => ({ id, contentType }),
@@ -77,8 +84,8 @@ function crm(name = "crm") {
     name: "link",
     input: Schema.Struct({ id: Schema.String }),
     output: Schema.Struct({ url: Schema.String }),
-    execute: ({ input, ctx }) =>
-      mine(ctx, (files) =>
+    execute: ({ input }) =>
+      mine((files) =>
         Effect.map(
           files.url(input.id, { download: "report é.pdf" }),
           (url) => ({
@@ -91,8 +98,8 @@ function crm(name = "crm") {
     name: "read",
     input: Schema.Struct({ id: Schema.String }),
     output: Schema.Struct({ text: Schema.NullOr(Schema.String) }),
-    execute: ({ input, ctx }) =>
-      mine(ctx, (files) =>
+    execute: ({ input }) =>
+      mine((files) =>
         Effect.gen(function* () {
           const file = yield* files.get(input.id);
           return {
@@ -104,7 +111,7 @@ function crm(name = "crm") {
   service.action({
     name: "remove",
     input: Schema.Struct({ id: Schema.String }),
-    execute: ({ input, ctx }) => mine(ctx, (files) => files.delete(input.id)),
+    execute: ({ input }) => mine((files) => files.delete(input.id)),
   });
   return service;
 }
@@ -239,6 +246,35 @@ describe("file storage", () => {
     await json(app, "/api/crm/remove", { id }, "globex");
     expect(await (await run(files.in("acme").get(id)))?.text()).toBe("secret");
     expect(await run(files.in("globex").get(id))).toBeUndefined();
+  });
+
+  it("tenants a file action by the middleware's identity: each caller's files are theirs alone", async () => {
+    const files = localFiles();
+    const app = serve(files);
+    const put = async (text: string, org: string) =>
+      (
+        (await (
+          await json(app, "/api/crm/attach", { text }, org)
+        ).json()) as any
+      ).id as string;
+    const read = async (id: string, org: string) =>
+      ((await (await json(app, "/api/crm/read", { id }, org)).json()) as any)
+        .text;
+    const acmeId = await put("acme's", "acme");
+    const globexId = await put("globex's", "globex");
+    expect(await read(acmeId, "acme")).toBe("acme's");
+    expect(await read(globexId, "globex")).toBe("globex's");
+    // Neither reads the other's file, though they know its id.
+    expect(await read(acmeId, "globex")).toBeNull();
+    expect(await read(globexId, "acme")).toBeNull();
+    // The files sit under the tenants the identity named.
+    expect(await (await run(files.in("acme").get(acmeId)))?.text()).toBe(
+      "acme's",
+    );
+    expect(await run(files.in("acme").get(globexId))).toBeUndefined();
+    expect(await (await run(files.in("globex").get(globexId)))?.text()).toBe(
+      "globex's",
+    );
   });
 
   it("refuses ids that are not UUIDs, or resolves them to nothing", async () => {

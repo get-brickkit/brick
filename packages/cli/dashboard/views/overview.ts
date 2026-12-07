@@ -222,7 +222,7 @@ export const OverviewView = Html.component({
                                   .children(
                                     socket.hasAuthorize
                                       ? "Checked on connect and messages"
-                                      : "No authorize hook",
+                                      : "No guard",
                                   ),
                               ),
                           ),

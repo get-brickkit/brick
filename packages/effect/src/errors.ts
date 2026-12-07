@@ -308,6 +308,13 @@ export const statusOf = (failure: Failure): number =>
       ? failure.status
       : classStatus(failure.constructor as ErrorClass)!;
 
+/** Whether `error` refuses the caller: a failure that answers 401 or 403, `Unauthorized` and `Forbidden` or an error class a middleware declared with that status. */
+export const isRefusal = (error: unknown): boolean => {
+  if (!(error instanceof BrickError || isTagged(error))) return false;
+  const status = statusOf(error);
+  return status === 401 || status === 403;
+};
+
 /** The `code` of a failure on the wire. */
 export const codeOf = (failure: Failure): string =>
   failure instanceof BrickError

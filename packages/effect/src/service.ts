@@ -1,15 +1,22 @@
 import type { ErrorClasses } from "./errors";
 import { Effect } from "effect";
-import { handler, type Handled, type Yielded } from "./handler";
+import { type Yielded } from "./handler";
 import {
   createAction,
   type Action,
   type ActionConfig,
   type AnyAction,
   type AnySchema,
-  type AuthorizedActionConfig,
 } from "./action";
-import { baseContext, type BaseContext, type CallContext } from "./context";
+import type { AnyMiddleware, Needed, NoneOf, Provided } from "./middleware";
+import {
+  baseContext,
+  provisionCall,
+  type BaseContext,
+  type CallContext,
+} from "./context";
+import { rejectRemoved } from "./guard";
+import { resolveAll } from "./middleware";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { carryClientRequest } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
@@ -61,43 +68,25 @@ type DbRequirement<TDb> = [TDb] extends [undefined]
   ? never
   : DatabaseService<TDb>;
 
-/** What `TUser` is when a service has no `identity` hook. */
-export interface NoIdentity {
-  readonly "~brick/noIdentity": true;
-}
-type UserOf<TExtra, TUser> = [TUser] extends [NoIdentity]
-  ? TExtra extends { user: infer U }
-    ? U
-    : null
-  : NonNullable<TUser> | null;
-
-/** The `ctx` of an action: the request fields, `db` when the service has a database, what `context` adds, and `user`. */
-export type ServiceContext<TDb, TExtra, TUser> = BaseContext &
-  DbPart<TDb> &
-  Omit<TExtra, "user"> & { user: UserOf<TExtra, TUser> };
+/** The `ctx` of an action: the request fields, and `db` when the service has a database. */
+export type ServiceContext<TDb> = BaseContext & DbPart<TDb>;
 
 export interface ServiceOptions<
   TDb,
-  TExtra,
-  RC,
-  TUser,
-  RI,
+  TMiddleware extends readonly AnyMiddleware[] = readonly [],
   TEvents = {},
-  GC extends Yielded = never,
-  GI extends Yielded = never,
 > {
   /** From `defineDatabase`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any>;
   /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `defineStorage`. */
   readonly storage?: KeyValueStorage;
-  /** Adds fields, such as the request's session, to the `ctx` of every action. It sees the request and `db`. */
-  readonly context?: (
-    ctx: BaseContext & DbPart<TDb>,
-  ) => Handled<TExtra, any, RC, GC>;
-  /** Who the caller is: the user, or `null`. It becomes `ctx.user`. It sees what `context` added. */
-  readonly identity?: (
-    ctx: BaseContext & DbPart<TDb> & TExtra,
-  ) => Handled<TUser, any, RI, GI>;
+  /**
+   * What runs once per call, in order, after the input is checked: each
+   * resolves a value from the request, such as the caller, and provides it as a
+   * service to the guard and the handler. An action skips them with
+   * `public: true`. See `middleware`.
+   */
+  readonly middleware?: TMiddleware;
   /**
    * The service's event catalog: a payload schema per event name. Each becomes
    * `service.events.<name>`, recorded as `<service>.<name>`. With a catalog, the
@@ -123,12 +112,13 @@ export interface ActionFeatures<TInput, TOutput, TCtx> {
       >;
 }
 
-/** A named group of actions that share a database, a context and an identity. */
+/** A named group of actions that share a database and their middleware. */
 export interface Service<
   TName extends string,
   TCtx,
   TRequirement,
   TEvents extends Record<string, AnySchema> = any,
+  TMiddleware extends readonly AnyMiddleware[] = any,
 > {
   readonly name: TName;
   /** The declared events: `service.events.<name>`, for `defineListener({ on })` and `emitEvent`. */
@@ -138,15 +128,19 @@ export interface Service<
   readonly database: DatabaseHandle<any, any> | undefined;
   /** Its own key-value storage, if it has one; else the app's serves it. */
   readonly storage: KeyValueStorage | undefined;
-  /** Whether it has a `context` hook. */
+  /** What runs before each of its calls, in order. */
+  readonly middleware: TMiddleware;
+  /** Whether it has a middleware, which resolves values from the request. */
   readonly hasContext: boolean;
-  /** Whether it has an `identity` hook. */
+  /** Whether a middleware declares an `identity`. */
   readonly hasIdentity: boolean;
   /** Register an action made elsewhere, such as a tool, to serve it over HTTP too. */
   action(action: AnyAction): this;
   /**
    * Declare an action on the service. Its `input` and `output` come from the
-   * schemas, its error codes from `errors`, and `ctx` from the service.
+   * schemas, its error classes from `errors`, and `ctx` from the service. It
+   * runs behind the service's middleware, so it needs what they provide
+   * (`yield* Actor`) and so does `run`.
    */
   action<
     TInput extends AnySchema | undefined = undefined,
@@ -155,11 +149,12 @@ export interface Service<
     A = never,
     E = never,
     R = never,
-    RA = never,
     G extends Yielded = never,
-    GA extends Yielded = never,
+    EG = never,
+    RG = never,
+    GG extends Yielded = never,
   >(
-    config: AuthorizedActionConfig<
+    config: ActionConfig<
       TInput,
       TOutput,
       TErrors,
@@ -167,18 +162,25 @@ export interface Service<
       A,
       E,
       R,
-      RA,
       G,
-      GA
+      EG,
+      RG,
+      GG
     > &
-      ActionFeatures<TInput, TOutput, TCtx>,
+      ActionFeatures<TInput, TOutput, TCtx> & { readonly public?: false },
   ): Action<
     TInput,
     TOutput,
     TErrors,
     A,
-    R | RA | Effect.Services<G | GA> | TRequirement
+    | R
+    | RG
+    | Effect.Services<G | GG>
+    | TRequirement
+    | Provided<TMiddleware>
+    | Needed<TMiddleware>
   >;
+  /** A public action: it skips the middleware, so its handler and guard cannot need what the middleware provides. */
   action<
     TInput extends AnySchema | undefined = undefined,
     TOutput extends AnySchema | undefined = undefined,
@@ -187,12 +189,37 @@ export interface Service<
     E = never,
     R = never,
     G extends Yielded = never,
+    EG = never,
+    RG = never,
+    GG extends Yielded = never,
   >(
-    config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G> &
-      ActionFeatures<TInput, TOutput, TCtx>,
-  ): Action<TInput, TOutput, TErrors, A, R | Effect.Services<G> | TRequirement>;
+    config: ActionConfig<
+      TInput,
+      TOutput,
+      TErrors,
+      TCtx,
+      A,
+      E,
+      R,
+      G,
+      EG,
+      RG,
+      GG
+    > &
+      ActionFeatures<TInput, TOutput, TCtx> & {
+        readonly public: true;
+      } & NoneOf<R | RG | Effect.Services<G | GG>, Provided<TMiddleware>>,
+  ): Action<
+    TInput,
+    TOutput,
+    TErrors,
+    A,
+    R | RG | Effect.Services<G | GG> | TRequirement
+  >;
   /**
-   * Declare a webhook: a route a provider calls. `verify` checks the raw body
+   * Declare a webhook: a route a provider calls. It skips the service's
+   * middleware, as a public action does: `verify` is its check, and `execute`
+   * provides the system actor to any action it runs. `verify` checks the raw body
    * first and nothing else runs until it accepts; then the payload is checked
    * against `input`, a delivery already handled is answered `{ duplicate: true }`,
    * and `execute` runs. Unless `replay` is `false`, the service's or the app's key-value
@@ -215,7 +242,8 @@ export interface Service<
     R = never,
     G extends Yielded = never,
   >(
-    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G>,
+    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G> &
+      NoneOf<R | Effect.Services<G>, Provided<TMiddleware>>,
   ): Action<
     TInput,
     undefined,
@@ -270,11 +298,12 @@ export interface Service<
     A = never,
     E = never,
     R = never,
-    RA = never,
     G extends Yielded = never,
-    GA extends Yielded = never,
+    EG = never,
+    RG = never,
+    GG extends Yielded = never,
   >(
-    config: AuthorizedActionConfig<
+    config: ActionConfig<
       TInput,
       TOutput,
       TErrors,
@@ -282,18 +311,25 @@ export interface Service<
       A,
       E,
       R,
-      RA,
       G,
-      GA
+      EG,
+      RG,
+      GG
     > &
-      ToolOptions,
+      ToolOptions & { readonly public?: false },
   ): Tool<
     TInput,
     TOutput,
     TErrors,
     A,
-    R | RA | Effect.Services<G | GA> | TRequirement
+    | R
+    | RG
+    | Effect.Services<G | GG>
+    | TRequirement
+    | Provided<TMiddleware>
+    | Needed<TMiddleware>
   >;
+  /** A public tool skips the middleware, so it cannot need what the middleware provides. */
   tool<
     TInput extends AnySchema | undefined = undefined,
     TOutput extends AnySchema | undefined = undefined,
@@ -302,10 +338,34 @@ export interface Service<
     E = never,
     R = never,
     G extends Yielded = never,
+    EG = never,
+    RG = never,
+    GG extends Yielded = never,
   >(
-    config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G> &
-      ToolOptions,
-  ): Tool<TInput, TOutput, TErrors, A, R | Effect.Services<G> | TRequirement>;
+    config: ActionConfig<
+      TInput,
+      TOutput,
+      TErrors,
+      TCtx,
+      A,
+      E,
+      R,
+      G,
+      EG,
+      RG,
+      GG
+    > &
+      ToolOptions & { readonly public: true } & NoneOf<
+        R | RG | Effect.Services<G | GG>,
+        Provided<TMiddleware>
+      >,
+  ): Tool<
+    TInput,
+    TOutput,
+    TErrors,
+    A,
+    R | RG | Effect.Services<G | GG> | TRequirement
+  >;
   /** Register a tool made with `defineTool`. */
   tool(tool: AnyTool): this;
   getTool(name: string): AnyTool | undefined;
@@ -320,57 +380,53 @@ export interface Service<
     TCtx,
     ResourceIdentity<TTable, O>,
     EventRefs<TEvents>,
-    TRequirement
+    TRequirement | Provided<TMiddleware> | Needed<TMiddleware>
   >;
   getResource(name: string): AnyResource | undefined;
   listResources(): AnyResource[];
   /** Install a plugin. It returns the API the plugin contributed. */
   use<A>(plugin: ServicePlugin<this, A>): A;
-  /** Builds the `ctx` of a call: the request fields, `db`, what `context` adds, then `user`. A `ctx` this service built is returned as it is. */
+  /** Builds the `ctx` of a call: the request fields and `db`. A `ctx` this service built is returned as it is. */
   resolveContext(call?: CallContext): Effect.Effect<TCtx, unknown, any>;
+  /** `resolveContext` for a request, with the service's middleware resolved from it: the callbacks that run with the `ctx` it returns (a socket's) get what the middleware provides. */
+  resolveRequest(
+    call: CallContext & { request: Request },
+  ): Effect.Effect<TCtx, unknown, any>;
 }
 
-export type AnyService = Service<string, any, any, any>;
+export type AnyService = Service<string, any, any, any, any>;
 
 /**
  * Declare a service. Its name is its segment of every action route
  * (`/api/<name>/<action>`).
  *
  * @example
- * const pages = defineService("pages", {
- *   database,
- *   identity: ({ request }) => readUser(request),
- * });
+ * const pages = defineService("pages", { database, middleware: [Authenticated] });
  * export const getPage = pages.action({
  *   name: "get",
  *   method: "GET",
  *   input: Schema.Struct({ id: Schema.String }),
  *   output: Page,
- *   execute: ({ input, ctx, error }) =>
- *     Effect.gen(function* () {
- *       const [page] = yield* ctx.db.select().from(tables.pages).where(eq(tables.pages.id, input.id));
- *       return page ?? (yield* error.NOT_FOUND());
- *     }),
+ *   execute: function* ({ input, ctx }) {
+ *     const [page] = yield* ctx.db.select().from(tables.pages).where(eq(tables.pages.id, input.id));
+ *     return page ?? (yield* new NotFound({ message: "No such page" }));
+ *   },
  * });
  */
 export function defineService<
   const TName extends string,
   TDb = undefined,
-  TExtra extends object = {},
-  RC = never,
-  TUser = NoIdentity,
-  RI = never,
+  const TMiddleware extends readonly AnyMiddleware[] = readonly [],
   const TEvents extends Record<string, AnySchema> = {},
-  GC extends Yielded = never,
-  GI extends Yielded = never,
 >(
   name: TName,
-  options: ServiceOptions<TDb, TExtra, RC, TUser, RI, TEvents, GC, GI> = {},
+  options: ServiceOptions<TDb, TMiddleware, TEvents> = {},
 ): Service<
   TName,
-  ServiceContext<TDb, TExtra, TUser>,
-  DbRequirement<TDb> | RC | RI | Effect.Services<GC | GI>,
-  TEvents
+  ServiceContext<TDb>,
+  DbRequirement<TDb>,
+  TEvents,
+  TMiddleware
 > {
   const actions = new Map<string, AnyAction>();
   const sockets = new Map<string, RegisteredSocket>();
@@ -378,21 +434,19 @@ export function defineService<
   const tools = new Map<string, AnyTool>();
   const resources = new Map<string, AnyResource>();
   const resolved = new WeakSet<object>();
+  rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
   const { database } = options;
-  // A generator hook runs as `Effect.fn("<service>.context")`.
-  const context =
-    options.context && handler(`${name}.context`, options.context);
-  const identity =
-    options.identity && handler(`${name}.identity`, options.identity);
+  const middleware = options.middleware ?? ([] as unknown as TMiddleware);
+  const hasIdentity = middleware.some(({ identity }) => identity !== undefined);
   const touch = () => getGlobalRegistry().touch();
   let events: Readonly<Record<string, EventRef>> = defineEvents(
     name,
     options.events ?? {},
   );
   const auditTable = auditTableOf(database);
-  if (auditTable && !identity)
+  if (auditTable && !hasIdentity)
     throw new Error(
-      `Service "${name}": its database holds an audit table, but the service declares no identity, so the log would not say who. Add identity: ({ request }) => Effect.succeed(user && { id: user.id }) to defineService("${name}", { ... }).`,
+      `Service "${name}": its database holds an audit table, but no middleware of the service declares an identity, so the log would not say who. Add identity: (actor) => ({ id: actor.id }) to the middleware in defineService("${name}", { middleware: [...] }).`,
     );
   const resolveContext = (call?: CallContext) =>
     call && resolved.has(call)
@@ -402,15 +456,22 @@ export function defineService<
           const ctx: Record<string, any> = {
             ...baseContext(call),
             ...(database && { db }),
-            user: call?.user ?? null,
           };
           carryClientRequest(ctx, call);
-          if (context) Object.assign(ctx, yield* context(ctx as any));
-          if (identity) ctx.user = (yield* identity(ctx as any)) ?? null;
           resolved.add(ctx);
           if (auditTable) bindAuditTarget(ctx, name, auditTable);
           return ctx;
         });
+  // A socket's callbacks run long after the upgrade: they run with what the middleware provided then.
+  const resolveRequest = (call: CallContext & { request: Request }) =>
+    Effect.gen(function* () {
+      const ctx = yield* resolveContext(call);
+      provisionCall(
+        ctx as object,
+        yield* resolveAll(name, middleware, call.request, true),
+      );
+      return ctx;
+    });
   // Where each action was defined: the same file again replaces it (a dev reload), another file throws, as in core.
   const sites = new Map<string, string | undefined>();
   const place = (action: AnyAction, site: string | undefined) => {
@@ -442,8 +503,9 @@ export function defineService<
     name,
     database,
     storage: options.storage,
-    hasContext: context !== undefined,
-    hasIdentity: identity !== undefined,
+    middleware,
+    hasContext: middleware.length > 0,
+    hasIdentity,
     get events() {
       return events;
     },
@@ -468,8 +530,18 @@ export function defineService<
         throw new DuplicateNameError(
           `Brick: duplicate socket "${config.name}" in service "${name}"`,
         );
-      const socket = defineServiceSocket(name, config, (request) =>
-        resolveContext({ request }),
+      rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
+        "authorize",
+      ]);
+      // A public socket skips the middleware, so it opens with no actor and its guard decides.
+      const socket = defineServiceSocket(
+        name,
+        config,
+        (request) =>
+          config.public
+            ? resolveContext({ request })
+            : resolveRequest({ request }),
+        !config.public && middleware.length > 0,
       );
       sockets.set(config.name, socket);
       touch();
@@ -482,10 +554,16 @@ export function defineService<
         throw new DuplicateNameError(
           `Brick: duplicate socket "${config.name}" in service "${name}"`,
         );
+      rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
+        "authorize",
+      ]);
       const socket: RegisteredRawSocket = defineRawSocket(
         name,
         config,
-        (request) => resolveContext({ request }),
+        (request) =>
+          config.public
+            ? resolveContext({ request })
+            : resolveRequest({ request }),
       );
       rawSockets.set(config.name, socket);
       touch();
@@ -523,6 +601,7 @@ export function defineService<
     use: (plugin: ServicePlugin<any, any>) =>
       installPlugin(service as any, undefined, plugin),
     resolveContext,
+    resolveRequest,
   };
   setInternals(service, {
     addEvents(refs) {

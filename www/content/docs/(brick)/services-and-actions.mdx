@@ -141,6 +141,13 @@ Actions are the core unit of compute in Brick-TS. Every action is registered wit
 
 ### Action Configuration Table
 
+<Callout type="info">
+  On `@brickkit/effect`, a service has no `context`, and an action has a `guard`
+  that fails to refuse the call in place of `authorize`. A middleware provides
+  the caller, and `public: true` skips it. See [Access
+  Control](/docs/access-control).
+</Callout>
+
 `Returns<T>` is `T`, a `Promise<T>`, or an [Effect](/docs/effect) that succeeds with `T`. This holds for `context`, `authorize` and `execute`.
 
 | Property      | Type                                              | Default                          | Description                                                                                                                                                                                |
