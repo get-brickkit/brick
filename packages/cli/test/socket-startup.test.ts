@@ -1,16 +1,16 @@
 import { expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { freePort, tempProject, waitFor } from "./helpers";
+import { dirname, join, resolve } from "node:path";
+import { freePort, ownFixture, tempProject, waitFor } from "./helpers";
 
 const root = resolve(import.meta.dir, "../../..");
-const entry = join(import.meta.dir, "fixtures/socket-app.ts");
 const bin = join(root, "packages/cli/src/bin.ts");
 
 for (const mode of ["dev", "start", "build"] as const)
   it(`serves typed sockets through brick ${mode}`, async () => {
     const port = freePort();
     const dir = await tempProject("socket-startup");
+    const entry = await ownFixture("socket-app.ts");
     let child: ReturnType<typeof Bun.spawn> | undefined;
     let ws: WebSocket | undefined;
     try {
@@ -93,5 +93,6 @@ for (const mode of ["dev", "start", "build"] as const)
       child?.kill();
       await child?.exited;
       await rm(dir, { recursive: true, force: true });
+      await rm(dirname(entry), { recursive: true, force: true });
     }
   }, 30000);

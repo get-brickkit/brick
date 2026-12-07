@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Context, Effect, Layer, Option } from "effect";
+import { Clock, Context, Effect, Layer, Option } from "effect";
 import { fileStorage, type FileDriver, type FileStorage } from "./file-storage";
 import { StorageError, StorageUnavailableError } from "./storage-errors";
 
@@ -47,21 +47,31 @@ interface KeyValueMethods {
   close(): Effect.Effect<void>;
 }
 
-/** A driver for key-value storage, such as `redis()` or `memory()`. It sees full keys. */
+/**
+ * A driver for key-value storage, such as `redis()` or `memory()`. It sees full
+ * keys. `now` is the caller's Effect `Clock` in milliseconds, a `TestClock` in a
+ * test; a driver that keeps its own time, as Redis does, ignores it.
+ * Brick always passes it; it is optional so a driver can be called directly.
+ */
 export interface KeyValueDriver {
   readonly kind: "key-value";
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string, ttlMs?: number): Promise<void>;
+  get(key: string, now?: number): Promise<string | null>;
+  put(key: string, value: string, ttlMs?: number, now?: number): Promise<void>;
   putIfAbsent(
     key: string,
     value: string,
     ttlMs: number,
+    now?: number,
   ): Promise<PutIfAbsentResult>;
-  increment(key: string, ttlMs: number): Promise<Counter>;
+  increment(key: string, ttlMs: number, now?: number): Promise<Counter>;
   delete(key: string): Promise<void>;
   close(): Promise<void>;
   /** Deletes the key only while it holds exactly `expected`; says whether it did. Atomic. */
-  compareAndDelete(key: string, expected: string): Promise<boolean>;
+  compareAndDelete(
+    key: string,
+    expected: string,
+    now?: number,
+  ): Promise<boolean>;
 }
 
 /** Every kind of storage driver; `kind` decides the handle `defineStorage` returns. */
@@ -169,21 +179,25 @@ const driven = <T>(run: () => Promise<T>) =>
           }),
   });
 
+/** A driver call given the fiber's clock, so a `TestClock` moves `memory()`'s expiry. */
+const timed = <T>(run: (now: number) => Promise<T>) =>
+  Effect.flatMap(Clock.currentTimeMillis, (now) => driven(() => run(now)));
+
 function side(driver: KeyValueDriver, prefix: string) {
   return {
     kind: "key-value",
-    get: (key: string) => driven(() => driver.get(prefix + key)),
+    get: (key: string) => timed((now) => driver.get(prefix + key, now)),
     put: (key: string, value: string, ttlMs?: number) =>
       Effect.andThen(checkTtl(ttlMs, false), () =>
-        driven(() => driver.put(prefix + key, value, ttlMs)),
+        timed((now) => driver.put(prefix + key, value, ttlMs, now)),
       ),
     putIfAbsent: (key: string, value: string, ttlMs: number) =>
       Effect.andThen(checkTtl(ttlMs, true), () =>
-        driven(() => driver.putIfAbsent(prefix + key, value, ttlMs)),
+        timed((now) => driver.putIfAbsent(prefix + key, value, ttlMs, now)),
       ),
     increment: (key: string, ttlMs: number) =>
       Effect.andThen(checkTtl(ttlMs, true), () =>
-        driven(() => driver.increment(prefix + key, ttlMs)),
+        timed((now) => driver.increment(prefix + key, ttlMs, now)),
       ),
     delete: (key: string) => driven(() => driver.delete(prefix + key)),
     close: () => Effect.promise(() => driver.close()),
@@ -223,7 +237,9 @@ export function defineStorage<D extends StorageDriver>(options: {
   frameworkSides.set(handle, {
     ...side(driver, BRICK_PREFIX),
     compareAndDelete: (key: string, expected: string) =>
-      driven(() => driver.compareAndDelete(BRICK_PREFIX + key, expected)),
+      timed((now) =>
+        driver.compareAndDelete(BRICK_PREFIX + key, expected, now),
+      ),
   });
   return handle as StorageOf<D>;
 }
@@ -364,47 +380,49 @@ export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
 
 /**
  * Key-value storage in this process's memory, for tests and local development.
- * Lost on restart and not shared between processes.
+ * Lost on restart and not shared between processes. Expiry follows the Effect
+ * `Clock` of the call, so `TestClock.adjust` expires keys and ends windows.
  */
 export function memory(): KeyValueDriver {
   const entries = new Map<string, { value: string; expiresAt?: number }>();
-  const readEvictingExpired = (key: string) => {
+  const readEvictingExpired = (key: string, now: number) => {
     const entry = entries.get(key);
-    if (entry?.expiresAt !== undefined && entry.expiresAt <= Date.now()) {
+    if (entry?.expiresAt !== undefined && entry.expiresAt <= now) {
       entries.delete(key);
       return undefined;
     }
     return entry;
   };
-  const expiry = (ttlMs?: number) =>
-    ttlMs === undefined ? undefined : Date.now() + ttlMs;
+  const expiry = (ttlMs: number | undefined, now: number) =>
+    ttlMs === undefined ? undefined : now + ttlMs;
   return {
     kind: "key-value",
-    get: async (key) => readEvictingExpired(key)?.value ?? null,
-    put: async (key, value, ttlMs) => {
-      entries.set(key, { value, expiresAt: expiry(ttlMs) });
+    get: async (key, now = Date.now()) =>
+      readEvictingExpired(key, now)?.value ?? null,
+    put: async (key, value, ttlMs, now = Date.now()) => {
+      entries.set(key, { value, expiresAt: expiry(ttlMs, now) });
     },
-    putIfAbsent: async (key, value, ttlMs) => {
-      const entry = readEvictingExpired(key);
+    putIfAbsent: async (key, value, ttlMs, now = Date.now()) => {
+      const entry = readEvictingExpired(key, now);
       if (entry) return { stored: false, value: entry.value };
-      entries.set(key, { value, expiresAt: expiry(ttlMs) });
+      entries.set(key, { value, expiresAt: expiry(ttlMs, now) });
       return { stored: true, value };
     },
-    increment: async (key, ttlMs) => {
-      const entry = readEvictingExpired(key) ?? { value: "0" };
+    increment: async (key, ttlMs, now = Date.now()) => {
+      const entry = readEvictingExpired(key, now) ?? { value: "0" };
       // What Redis's INCR takes: a plain integer, no spaces, signs, exponents or leading zeros.
       const count = Number(entry.value) + 1;
       if (!/^(0|-?[1-9][0-9]*)$/.test(entry.value)) throw notACounter(key);
       if (!Number.isSafeInteger(count)) throw counterOverflow(key);
-      const expiresAt = entry.expiresAt ?? Date.now() + ttlMs;
+      const expiresAt = entry.expiresAt ?? now + ttlMs;
       entries.set(key, { value: String(count), expiresAt });
-      return { count, expiresInMs: Math.max(1, expiresAt - Date.now()) };
+      return { count, expiresInMs: Math.max(1, expiresAt - now) };
     },
     delete: async (key) => {
       entries.delete(key);
     },
-    compareAndDelete: async (key, expected) =>
-      readEvictingExpired(key)?.value === expected && entries.delete(key),
+    compareAndDelete: async (key, expected, now = Date.now()) =>
+      readEvictingExpired(key, now)?.value === expected && entries.delete(key),
     close: async () => {},
   };
 }

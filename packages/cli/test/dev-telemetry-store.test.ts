@@ -144,6 +144,45 @@ describe("DevTelemetryStore", () => {
     });
   });
 
+  it("lists one failure, with its action, when a span inside the action failed first", () => {
+    const store = new DevTelemetryStore();
+    const notFound = {
+      "brick.error.code": "NOT_FOUND",
+      "brick.error.status": 404,
+      "brick.error.message": "no such user",
+    };
+    const action = { "brick.service": "users", "brick.action": "getUser" };
+    store.ingest(
+      [
+        start("t", "root", "POST /api/users/getUser", 1000, {
+          attributes: rootAttributes,
+        }),
+        start("t", "action", "action users.getUser", 1001, {
+          parentSpanId: "root",
+          attributes: action,
+        }),
+        start("t", "load", "load", 1002, { parentSpanId: "action" }),
+        end("t", "load", "load", 1003, { attributes: notFound }),
+        end("t", "action", "action users.getUser", 1004, {
+          attributes: { ...notFound, ...action },
+        }),
+        end("t", "root", "POST /api/users/getUser", 1005, {
+          attributes: { ...notFound, "http.response.status_code": 404 },
+        }),
+      ],
+      1,
+    );
+    const { failures } = store.snapshot();
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({
+      code: "NOT_FOUND",
+      status: 404,
+      service: "users",
+      action: "getUser",
+      route: "/api/users/getUser",
+    });
+  });
+
   it("does not list a trace whose root is not an HTTP request, nor a static asset", () => {
     const store = new DevTelemetryStore();
     store.ingest(

@@ -83,7 +83,7 @@ The engine is the only workflow runtime in Brick.
 
 ## Activities run once
 
-`Activity.make({ name, execute, success, error })` wraps one step with a side effect: a charge, an email, a call to another API. The engine saves the activity's result under its `name`. When the run replays after a restart, a finished activity returns the saved result and its `execute` does not run again. Give `success` and `error` schemas when the activity returns a value or fails with one, so the engine can save and read them back.
+`Activity.make({ name, execute, success, error })` wraps one step with a side effect: a charge, an email, a call to another API. The engine saves the activity's result under its `name`. When the run replays after a restart, a finished activity returns the saved result and its `execute` does not run again. Give `success` and `error` schemas when the activity returns a value or fails with one, so the engine can save and read them back. Without `success`, the activity returns `void`: the engine does not save its value, and the dashboard shows no result for it.
 
 Code between activities runs again on every replay. Keep side effects inside activities, and keep the code around them deterministic. An activity that was running when the process died runs again. To make it idempotent, pass the run's id or the event's `deliveryId` to the provider as an idempotency key.
 

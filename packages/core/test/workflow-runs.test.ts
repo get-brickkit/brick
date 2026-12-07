@@ -35,7 +35,8 @@ const handler = (payload: { id: string }) =>
       execute: Effect.succeed(`reserved ${payload.id}`),
     });
     if (payload.id === "bad") return yield* Effect.fail("out of stock");
-    yield* Activity.make({ name: "charge", execute: Effect.void });
+    // No success schema: the activity's value is not saved, so it shows none.
+    yield* Activity.make({ name: "charge", execute: Effect.succeed(42) });
     return [reserved, "charged"];
   });
 
@@ -179,7 +180,7 @@ describe("workflowRuns", () => {
           status: "completed",
           result: "reserved good",
         },
-        { name: "charge", attempt: 1, status: "completed", result: null },
+        { name: "charge", attempt: 1, status: "completed", result: undefined },
       ]);
       // Each attempt runs inside the run, one after another.
       let previous = run.startedAt;

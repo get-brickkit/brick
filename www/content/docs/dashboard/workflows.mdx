@@ -56,7 +56,7 @@ Click a run id to open the run at `#/workflows/<runId>`. The page has these sect
 - The run id, when it started and finished, and how long it took.
 - **Payload**: what started the run. For a workflow listener, it is the delivery: the event id and name, its payload, `occurredAt`, the trace id of the request that recorded the event, the listener, and the `deliveryId`.
 - **Result**, or **Error** with its stack trace when the run failed.
-- **Activities**: each attempt of each activity, in order, with its status, timing, and its result or error. An activity that failed and then succeeded shows both attempts.
+- **Activities**: each attempt of each activity, in order, with its status, timing, and its result or error. An activity without a `success` schema saves no value, so it shows none. An activity that failed and then succeeded shows both attempts.
 - **Deferreds**: each `DurableDeferred` that was completed, with its value or error.
 - **Clocks**: each `DurableClock` and the time it wakes.
 

@@ -1,5 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Context, Effect, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import {
   RateLimited,
   StorageUnavailableError,
@@ -18,6 +19,7 @@ import {
   type StandardError,
 } from "../src";
 import { markAddressSource } from "../src/rate-limit";
+import { TestApp } from "../src/testing";
 import { postJson, track } from "./helpers";
 
 const Login = Schema.Struct({ email: Schema.String });
@@ -211,6 +213,35 @@ describe("rate limits", () => {
       code: "RATE_LIMITED",
       status: 429,
     });
+  });
+  it("times the window on the Effect clock, so TestClock moves it", async () => {
+    const { service, action } = limited({
+      per: () => "k",
+      max: 1,
+      windowMs: 60_000,
+    });
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* action.run({ email: "a" });
+        const refused = yield* Effect.flip(action.run({ email: "a" }));
+        yield* TestClock.adjust("59 seconds");
+        const stillRefused = yield* Effect.flip(action.run({ email: "a" }));
+        yield* TestClock.adjust("1 second");
+        const after = yield* action.run({ email: "a" });
+        return { refused, stillRefused, after };
+      }).pipe(
+        Effect.provide(
+          TestApp.layer({ services: [service], storage: memoryStorage() }),
+        ),
+      ),
+    );
+    expect(toWireError(outcome.refused).details).toEqual({
+      retryAfterSeconds: 60,
+    });
+    expect(toWireError(outcome.stillRefused).details).toEqual({
+      retryAfterSeconds: 1,
+    });
+    expect(outcome.after).toEqual({ ok: true });
   });
 });
 

@@ -1,18 +1,54 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { mkdir, mkdtemp } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { copyFile, mkdir, mkdtemp } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { GLOBAL_SYMBOL } from "../src/protocol";
 import { captureConsole } from "../src/dev-telemetry";
 
 export const CLI = resolve(import.meta.dir, "../src/bin.ts");
 
-/** A port nothing listens on now. Fixed ports collide on CI runners. */
+const PORT_CLAIMS = join(tmpdir(), "brick-test-ports");
+
+/** Claim a port for this process. A claim outlives its process (bun test fires no exit event), so a dead process's claim is taken over. */
+function claimPort(port: number): boolean {
+  const claim = join(PORT_CLAIMS, String(port));
+  try {
+    writeFileSync(claim, String(process.pid), { flag: "wx" });
+    return true;
+  } catch {
+    try {
+      process.kill(Number(readFileSync(claim, "utf8")), 0);
+      return false;
+    } catch {
+      writeFileSync(claim, String(process.pid));
+      return true;
+    }
+  }
+}
+
+/**
+ * A port nothing listens on now, for a child process to listen on later. Until
+ * it does, the port is only free, so this one is kept from everything else:
+ * it is below the ephemeral range, where no server on port 0 is given it, and
+ * it is claimed by a file that test processes running in parallel see. Else a
+ * child listening on 127.0.0.1 takes the traffic of a server another process
+ * was given on port 0, as Bun's servers listen on every address.
+ */
 export function freePort(): number {
-  const listener = Bun.serve({ port: 0, fetch: () => new Response() });
-  const port = listener.port!;
-  listener.stop(true);
-  return port;
+  mkdirSync(PORT_CLAIMS, { recursive: true });
+  for (;;) {
+    // Linux hands out 32768 and up for port 0, macOS 49152 and up.
+    const port = 20_000 + Math.floor(Math.random() * 12_000);
+    if (!claimPort(port)) continue;
+    try {
+      Bun.serve({ port, fetch: () => new Response() }).stop(true);
+      return port;
+    } catch {
+      // Something outside the tests listens there: keep the claim, try another.
+    }
+  }
 }
 
 /** Poll `check` until it holds; throws after `timeout` ms. */
@@ -67,6 +103,18 @@ export async function tempProject(prefix: string): Promise<string> {
   const parent = resolve(import.meta.dir, "../.brick");
   await mkdir(parent, { recursive: true });
   return mkdtemp(join(parent, `${prefix}-`));
+}
+
+/**
+ * A copy of a fixture in a `tempProject` folder of its own, for `brick dev`.
+ * Dev restarts the app on any event in its entry's folder, and other test files
+ * write to `fixtures/` and read from it (a read fires an event on macOS).
+ * Remove `dirname(entry)` when done.
+ */
+export async function ownFixture(name: string): Promise<string> {
+  const entry = join(await tempProject(basename(name, ".ts")), name);
+  await copyFile(resolve(import.meta.dir, "fixtures", name), entry);
+  return entry;
 }
 
 /** Run `brick` from source and wait for it to exit. */
