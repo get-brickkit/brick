@@ -429,6 +429,41 @@ const CASES: Record<string, Case[]> = {
       code: `const s = defineService("s", {});\ns.action({ name: "a", record: true });\n`,
       errors: 1,
     },
+    {
+      // A comment or a string is not middleware.
+      file: "src/i.ts",
+      code: `const s = defineService("s", {\n  // middleware: [AdminKey],\n  description: "middleware: [AdminKey]",\n});\ns.action({ name: "a" });\n`,
+      errors: 1,
+    },
+    {
+      // Neither is an empty list or `undefined`.
+      file: "src/j.ts",
+      code: `const a = defineService("a", { middleware: [] });\na.action({ name: "x" });\nconst b = defineService("b", { middleware: undefined });\nb.action({ name: "y" });\nconst c = defineService("c", { middleware: [ /* none */ ] });\nc.action({ name: "z" });\n`,
+      errors: 3,
+    },
+    {
+      // A config the file cannot read, or one with a spread, may hold middleware: not reported.
+      file: "src/k.ts",
+      code: `const a = defineService("a", cfg);\na.action({ name: "x" });\nconst b = defineService("b", { ...withAuth });\nb.action({ name: "y" });\nconst c = defineService("c", withAuth({}));\nc.action({ name: "z" });\n`,
+      errors: 0,
+    },
+    {
+      // A quoted key and a middleware that holds something count; a `)` in a string does not end the call.
+      file: "src/l.ts",
+      code: `const a = defineService("a", { "middleware": [Auth] });\na.action({ name: "x" });\nconst b = defineService("b)", { description: ")", middleware: [Auth] });\nb.action({ name: "y" });\n`,
+      errors: 0,
+    },
+    {
+      // The same, read through an import.
+      file: "src/svc.ts",
+      code: `export const s = defineService("s", {\n  // middleware: [AdminKey],\n});\n`,
+      errors: 0,
+    },
+    {
+      file: "src/m.ts",
+      code: `import { s } from "./svc";\ns.action({ name: "a" });\n`,
+      errors: 1,
+    },
   ],
   "public-rate-limit": [
     {
@@ -452,6 +487,12 @@ const CASES: Record<string, Case[]> = {
       file: "src/d.ts",
       code: `import { s } from "./elsewhere";\ns.action({ name: "a" });\n`,
       errors: 0,
+    },
+    {
+      // An empty list is no middleware; a config the file cannot read is not flagged.
+      file: "src/e.ts",
+      code: `const a = defineService("a", { middleware: [] });\na.action({ name: "x" });\nconst b = defineService("b", cfg);\nb.action({ name: "y" });\n`,
+      errors: 1,
     },
   ],
   "socket-guard": [
@@ -487,6 +528,24 @@ const CASES: Record<string, Case[]> = {
       file: "src/f.ts",
       code: `import { s } from "./elsewhere";\ns.socket({ name: "a", join: () => true });\n`,
       errors: 1,
+    },
+    {
+      // A comment, a string, an empty list or `undefined` is no middleware: the socket is open.
+      file: "src/g.ts",
+      code: `const a = defineService("a", {\n  // middleware: [AdminKey],\n});\na.socket({ name: "x", join: () => true });\nconst b = defineService("b", { middleware: [] });\nb.socket({ name: "y", join: () => true });\nconst c = defineService("c", { middleware: undefined, description: "middleware: [A]" });\nc.socket({ name: "z", join: () => true });\n`,
+      errors: 3,
+    },
+    {
+      // A config the file cannot read may hold middleware, but the rule does not trust it: guard the socket.
+      file: "src/h.ts",
+      code: `const a = defineService("a", cfg);\na.socket({ name: "x", join: () => true });\nconst b = defineService("b", { ...withAuth, middleware: [Auth] });\nb.socket({ name: "y", join: () => true });\n`,
+      errors: 2,
+    },
+    {
+      // Only an absent `public` or a literal `false` leaves the middleware in force.
+      file: "src/i.ts",
+      code: `const s = defineService("s", { middleware: [Auth] });\ns.socket({ name: "a", join: () => true, public: false });\ns.socket({ name: "b", join: () => true });\ns.socket({ name: "c", join: () => true, public: isOpen });\ns.socket({ name: "d", join: () => true, public: true as const });\ns.socket({ name: "e", join: () => true, public: !0 });\ns.socket({ name: "f", join: () => true, ...open });\n`,
+      errors: 4,
     },
   ],
   "no-wildcard-origins": [

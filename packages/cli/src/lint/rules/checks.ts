@@ -40,29 +40,123 @@ const rule = (
 /** Skip tests and generated files; local plugins are checked like app code. */
 const skip = (context: RuleContext) => fileInfo(context).ignored;
 
-/** The text of the call to `defineService(` that `source` assigns to `owner`, if it holds one. */
-function serviceDefinitionText(
-  source: string,
-  owner: string,
-): string | undefined {
-  const start = new RegExp(
-    `(?:const|let|var)\\s+${owner}\\b[^=]*=\\s*defineService\\(`,
-  ).exec(source);
-  if (!start) return undefined;
-  const open = start.index + start[0].length - 1;
+/**
+ * `source` with comments blanked and the inside of strings and templates replaced by `_`, the same length,
+ * so brackets and keys found in it are code.
+ * shortcut: regex literals and `${}` code inside a template are not read; upgrade if a service definition holds one.
+ */
+function mask(source: string): string {
+  const blank = (text: string) => text.replace(/[^\n]/g, " ");
+  let out = "";
+  for (let at = 0; at < source.length;) {
+    const ch = source[at]!;
+    if (source.startsWith("//", at)) {
+      const end = source.indexOf("\n", at);
+      const stop = end === -1 ? source.length : end;
+      out += blank(source.slice(at, stop));
+      at = stop;
+    } else if (source.startsWith("/*", at)) {
+      const end = source.indexOf("*/", at + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      out += blank(source.slice(at, stop));
+      at = stop;
+    } else if (ch === '"' || ch === "'" || ch === "`") {
+      let stop = at + 1;
+      while (stop < source.length && source[stop] !== ch)
+        stop += source[stop] === "\\" ? 2 : 1;
+      stop = Math.min(stop + 1, source.length);
+      out +=
+        ch +
+        blank(source.slice(at + 1, stop - 1)).replace(/\n| /g, "_") +
+        (stop - at > 1 ? ch : "");
+      at = stop;
+    } else {
+      out += ch;
+      at++;
+    }
+  }
+  return out.slice(0, source.length);
+}
+
+/** The index of the bracket that closes the one at `open`, in masked text. */
+function closing(text: string, open: number): number | undefined {
   let depth = 0;
-  // shortcut: counts brackets without reading strings or comments; upgrade if a service definition holds an unbalanced one.
-  for (let at = open; at < source.length; at++) {
-    if (source[at] === "(") depth++;
-    else if (source[at] === ")" && --depth === 0)
-      return source.slice(open, at + 1);
+  for (let at = open; at < text.length; at++) {
+    if ("([{".includes(text[at]!)) depth++;
+    else if (")]}".includes(text[at]!) && --depth === 0) return at;
   }
   return undefined;
 }
 
+/** The comma-separated parts between `from` and `to` (exclusive), as trimmed `[start, end)` ranges; empty parts are dropped. */
+function parts(text: string, from: number, to: number): [number, number][] {
+  const found: [number, number][] = [];
+  let depth = 0;
+  let start = from;
+  for (let at = from; at <= to; at++) {
+    const ch = at === to ? "," : text[at]!;
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    else if (ch === "," && depth === 0) {
+      const slice = text.slice(start, at);
+      const lead = slice.length - slice.trimStart().length;
+      const trimmed = slice.trim();
+      if (trimmed) found.push([start + lead, start + lead + trimmed.length]);
+      start = at + 1;
+    }
+  }
+  return found;
+}
+
 /**
- * Whether the service an action attaches to is defined with `middleware`: read from this file, or from
- * the relative module that exports it. `undefined` when the definition cannot be found.
+ * Whether the config of the `defineService(` call that `source` assigns to `owner` sets middleware that
+ * is not empty: `undefined` when the config cannot be read to the end (a variable, a call, a spread).
+ * The result itself is `undefined` when `source` holds no such definition.
+ */
+function serviceMiddleware(
+  source: string,
+  owner: string,
+): { middleware: boolean | undefined } | undefined {
+  const text = mask(source);
+  const start = new RegExp(
+    `(?:const|let|var)\\s+${owner}\\b[^=]*=\\s*defineService\\(`,
+  ).exec(text);
+  if (!start) return undefined;
+  const open = start.index + start[0].length - 1;
+  const close = closing(text, open);
+  if (close === undefined) return { middleware: undefined };
+  const config = parts(text, open + 1, close)[1];
+  if (!config) return { middleware: false };
+  const [from, to] = config;
+  if (text[from] !== "{" || closing(text, from) !== to - 1)
+    return { middleware: undefined };
+  let middleware: boolean | undefined = false;
+  for (const [begin, end] of parts(text, from + 1, to - 1)) {
+    const key = /^(?:[A-Za-z_$][\w$]*|(["'])_*\1)/.exec(text.slice(begin, end));
+    if (!key) return { middleware: undefined }; // a spread or a computed key
+    const name = source
+      .slice(begin, begin + key[0].length)
+      .replace(/["']/g, "");
+    if (name !== "middleware") continue;
+    const colon = /^\s*:\s*/.exec(text.slice(begin + key[0].length, end));
+    if (!colon) return { middleware: undefined }; // shorthand or a method
+    const value = text
+      .slice(begin + key[0].length + colon[0].length, end)
+      .trim();
+    if (value === "undefined" || value === "null") middleware = false;
+    else if (value.startsWith("[") && closing(value, 0) === value.length - 1) {
+      const elements = parts(value, 1, value.length - 1);
+      middleware = elements.length === 0 ? false : undefined;
+      for (const [x] of elements)
+        if (!value.startsWith("...", x)) middleware = true;
+    } else middleware = undefined;
+  }
+  return { middleware };
+}
+
+/**
+ * Whether the service an action attaches to is defined with middleware: read from this file, or from
+ * the relative module that exports it. `undefined` when the definition cannot be found or read.
  */
 function serviceHasMiddleware(
   context: RuleContext,
@@ -70,9 +164,8 @@ function serviceHasMiddleware(
   owner: string | undefined,
 ): boolean | undefined {
   if (!owner) return undefined;
-  const hasKey = (text: string) => /[{,\s]middleware\s*[:,}]/.test(text);
-  const local = serviceDefinitionText(context.sourceCode.getText(), owner);
-  if (local !== undefined) return hasKey(local);
+  const local = serviceMiddleware(context.sourceCode.getText(), owner);
+  if (local) return local.middleware;
   const from = importSources(programOf(node)).get(owner);
   if (!from?.startsWith(".")) return undefined;
   const base = resolve(dirname(context.filename), from);
@@ -83,8 +176,8 @@ function serviceHasMiddleware(
     } catch {
       continue;
     }
-    const found = serviceDefinitionText(text, owner);
-    if (found !== undefined) return hasKey(found);
+    const found = serviceMiddleware(text, owner);
+    if (found) return found.middleware;
   }
   return undefined;
 }
@@ -519,8 +612,11 @@ export const checkRules: Record<string, Rule> = {
           if (definition?.kind !== "socket") return;
           // The service's middleware runs before `guard` and refuses unauthenticated sockets,
           // unless `public: true` skips it. As in public-rate-limit, only a service we can read counts.
+          // Only an absent `public` or a literal `false` leaves it in force: `public: isOpen` or a spread may not.
+          const open = getProperty(definition.config, "public");
           const authenticated =
-            getProperty(definition.config, "public")?.value?.value !== true &&
+            objectKeys(definition.config) !== undefined &&
+            (!open || open.value?.value === false) &&
             serviceHasMiddleware(context, node, definition.owner) === true;
           const missing = ["guard", "join"].filter(
             (key) =>
