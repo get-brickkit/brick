@@ -79,10 +79,13 @@ A plugin reads its credentials as secrets, not as options. Set them in the envir
 | The plugin has no part for this kind of host.           | `@acme/brick-notes cannot be installed on a service` |
 | A plugin in `requires` is not on the same host first.   | `@acme/x requires @acme/y, installed on resource`    |
 | The plugin owns tables and the service has no database. | `@acme/brick-notes owns tables, so service`          |
+| The plugin emits events and the database has no outbox. | `@acme/brick-notes emits events, so service`         |
 | A plugin table has the name of a table the service has. | `@acme/brick-notes table "page_notes" clashes`       |
 | The plugin returns a key the resource already has.      | `Resource plugin contribution 'name' collides`       |
 
 `requires` names other plugins installed on the same resource or service. Install those first.
+
+A plugin that emits events also needs the app's `events`, because only they deliver what it records. `brick()` throws `@acme/brick-notes emits events on service "cms", so the app needs events` when the app has none.
 
 ## Plugin tables join your database
 
