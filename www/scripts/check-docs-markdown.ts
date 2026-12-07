@@ -40,14 +40,18 @@ export function renderDocsMarkdown(content: string) {
 }
 
 if (import.meta.main) {
-  const root = new URL("../content/docs/", import.meta.url);
   let count = 0;
-  for await (const path of new Bun.Glob("**/*.mdx").scan(fileURLToPath(root))) {
-    try {
-      renderDocsMarkdown(await Bun.file(new URL(path, root)).text());
-      count++;
-    } catch (error) {
-      throw new Error(`Cannot render docs page ${path}`, { cause: error });
+  for (const dir of ["docs", "blog"]) {
+    const root = new URL(`../content/${dir}/`, import.meta.url);
+    for await (const path of new Bun.Glob("**/*.mdx").scan(
+      fileURLToPath(root),
+    )) {
+      try {
+        renderDocsMarkdown(await Bun.file(new URL(path, root)).text());
+        count++;
+      } catch (error) {
+        throw new Error(`Cannot render ${dir} page ${path}`, { cause: error });
+      }
     }
   }
   if (count === 0)

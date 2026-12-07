@@ -1,3 +1,4 @@
+import { blogPrompt } from "./blog-prompt";
 import { loader } from "fumadocs-core/source";
 import { blog } from "collections/server";
 
@@ -21,4 +22,8 @@ export function getBlogPosts() {
     .sort(
       (a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug),
     );
+}
+
+export async function getBlogPrompt(page: (typeof blogSource)["$inferPage"]) {
+  return blogPrompt(page.data.title, await page.data.getText("processed"));
 }

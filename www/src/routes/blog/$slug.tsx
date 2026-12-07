@@ -4,6 +4,7 @@ import browserCollections from "collections/browser";
 import { ArrowLeftIcon } from "lucide-react";
 import { Suspense } from "react";
 import { BlogMeta } from "@/components/blog-meta";
+import { CopyPromptButton } from "@/components/copy-prompt-button";
 import { EditOnGitHub } from "@/components/edit-on-github";
 import { getMDXComponents } from "@/components/mdx";
 import { blogSource } from "@/lib/blog";
@@ -16,6 +17,7 @@ const loadPost = createServerFn({ method: "GET" })
     const page = blogSource.getPage([slug]);
     if (!page) throw notFound();
     return {
+      slug,
       path: page.path,
       title: page.data.title,
       description: page.data.description,
@@ -26,7 +28,10 @@ const loadPost = createServerFn({ method: "GET" })
   });
 
 const clientLoader = browserCollections.blog.createClientLoader({
-  component({ default: MDX, frontmatter }, { path }: { path: string }) {
+  component(
+    { default: MDX, frontmatter },
+    { path, slug }: { path: string; slug: string },
+  ) {
     return (
       <article className="mx-auto max-w-3xl">
         <header className="mb-10 border-b border-border pb-10">
@@ -40,6 +45,11 @@ const clientLoader = browserCollections.blog.createClientLoader({
           <p className="mt-5 text-sm text-muted-foreground">
             By {frontmatter.author}
           </p>
+          {frontmatter.category === "guide" && (
+            <div className="mt-6">
+              <CopyPromptButton url={`/blog/${slug}.md`} />
+            </div>
+          )}
         </header>
         <div className="prose min-w-0">
           <MDX components={getMDXComponents()} />
@@ -89,7 +99,7 @@ export const Route = createFileRoute("/blog/$slug")({
 });
 
 function Post() {
-  const { path } = Route.useLoaderData();
+  const { path, slug } = Route.useLoaderData();
   return (
     <main className="py-10 sm:py-16">
       <Link
@@ -100,7 +110,7 @@ function Post() {
         All posts
       </Link>
       <Suspense fallback={<p>Loading article…</p>}>
-        {clientLoader.useContent(path, { path })}
+        {clientLoader.useContent(path, { path, slug })}
       </Suspense>
     </main>
   );

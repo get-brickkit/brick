@@ -80,7 +80,9 @@ export default defineConfig({
       configureServer(server) {
         server.middlewares.use((request, _response, next) => {
           // Nitro otherwise treats .md routes as static assets in development.
-          if (request.url?.split(/[?#]/, 1)[0].match(/^\/docs\/.*\.md$/)) {
+          if (
+            request.url?.split(/[?#]/, 1)[0].match(/^\/(docs|blog)\/.*\.md$/)
+          ) {
             request.headers.accept = `${request.headers.accept ?? "*/*"}, text/html;q=0`;
           }
           next();
