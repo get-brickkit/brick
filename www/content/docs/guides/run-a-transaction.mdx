@@ -1,0 +1,175 @@
+---
+title: Run a transaction
+description: Commit two writes and an event together with runInTransaction, or roll all of them back when one step fails.
+snippets: checked
+---
+
+You will add an action that places an order. It inserts the order, takes the quantity from the stock, and emits an `orderPlaced` event. All three happen in one transaction, so an order for more than the stock leaves no order row and no event behind.
+
+You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
+
+## Add the tables, the event, and the action
+
+`runInTransaction(ctx.db, (tx) => ...)` commits everything the function writes when it succeeds, and rolls it back when it fails. Run every query of the transaction on `tx`. An event needs an outbox table in the same database, so add `outboxTable()` to the tables.
+
+```ts title="src/app.ts"
+import {
+  brick,
+  defineDatabase,
+  defineListener,
+  defineService,
+  emitEvent,
+  onTransactionCommit,
+  outboxTable,
+  runInTransaction,
+  syncSchema,
+} from "@brickkit/core";
+import { and, eq, gte, sql } from "drizzle-orm";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Layer, Schema } from "effect";
+
+const products = sqliteTable("products", {
+  id: text("id").primaryKey(),
+  stock: integer("stock").notNull(),
+});
+const orders = sqliteTable("orders", {
+  id: integer("id").primaryKey(),
+  productId: text("product_id").notNull(),
+  quantity: integer("quantity").notNull(),
+});
+
+const database = defineDatabase({
+  sqlite: "./app.db",
+  tables: { products, orders, outbox: outboxTable("sqlite") },
+});
+
+const shop = defineService("shop", {
+  database,
+  events: {
+    orderPlaced: Schema.Struct({
+      orderId: Schema.Number,
+      productId: Schema.String,
+    }),
+  },
+});
+
+class OutOfStock extends Schema.TaggedError<OutOfStock>()(
+  "OutOfStock",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
+shop.action({
+  name: "placeOrder",
+  public: true,
+  input: Schema.Struct({
+    productId: Schema.String,
+    quantity: Schema.Int.check(Schema.isGreaterThan(0)),
+  }),
+  output: Schema.Struct({ orderId: Schema.Number }),
+  errors: [OutOfStock],
+  execute: function* ({ input, ctx }) {
+    return yield* runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        const [order] = yield* tx
+          .insert(orders)
+          .values(input)
+          .returning({ id: orders.id });
+        const taken = yield* tx
+          .update(products)
+          .set({ stock: sql`${products.stock} - ${input.quantity}` })
+          .where(
+            and(
+              eq(products.id, input.productId),
+              gte(products.stock, input.quantity),
+            ),
+          )
+          .returning({ id: products.id });
+        if (taken.length === 0)
+          return yield* new OutOfStock({ message: "Not enough stock" });
+        yield* emitEvent(shop.events.orderPlaced, {
+          orderId: order!.id,
+          productId: input.productId,
+        });
+        yield* onTransactionCommit(Effect.log(`Order ${order!.id} committed`));
+        return { orderId: order!.id };
+      }),
+    );
+  },
+});
+
+const notifyWarehouse = defineListener({
+  name: "notify-warehouse",
+  on: shop.events.orderPlaced,
+  run: ({ payload }) => Effect.log(`Ship order ${payload.orderId}`),
+});
+
+// Creates the tables and one product at startup. Use migrations in production.
+const migrated = Layer.effectDiscard(
+  Effect.gen(function* () {
+    yield* syncSchema(database);
+    const db = yield* database.Database;
+    yield* db
+      .insert(products)
+      .values({ id: "lamp", stock: 2 })
+      .onConflictDoNothing();
+  }),
+).pipe(Layer.provide(database.layer));
+
+export default brick({
+  services: [shop],
+  layer: migrated,
+  events: { listeners: [notifyWarehouse] },
+});
+```
+
+On PostgreSQL, call `outboxTable("postgres")` and define the tables with `drizzle-orm/pg-core`.
+
+The action inserts the order before it checks the stock. When the stock is too low, `OutOfStock` fails the transaction function, and the insert is rolled back.
+
+`emitEvent` inside `runInTransaction` writes the event to the outbox in the same transaction. Brick delivers it to listeners only after the commit, and never when the transaction rolls back.
+
+`onTransactionCommit` runs an effect after the commit. Use it for work outside the database, such as clearing a cache, that must not happen for a rolled-back write. A listener is the better choice when the work must survive a crash, because the outbox retries it.
+
+## Place an order
+
+Start the app. The `lamp` product starts with a stock of 2. In a second terminal, order 2 lamps, then 1 more:
+
+```sh
+brick dev src/app.ts
+curl -s localhost:4000/api/shop/place-order \
+	-H 'content-type: application/json' \
+	-d '{"productId":"lamp","quantity":2}'
+curl -s localhost:4000/api/shop/place-order \
+	-H 'content-type: application/json' \
+	-d '{"productId":"lamp","quantity":1}'
+```
+
+The first order succeeds with `{"orderId":1}`. The second fails with a 409:
+
+```json
+{
+  "name": "ActionExecutionError",
+  "code": "OUT_OF_STOCK",
+  "message": "Not enough stock",
+  "status": 409,
+  "requestId": "req_35b20443-182c-463e-b65d-626a1d529f1a"
+}
+```
+
+The first terminal logs the commit and the delivery of the first order only:
+
+```txt
+[INFO] Order 1 committed
+POST /api/shop/place-order → 200 (6ms)
+[INFO] Ship order 1
+POST /api/shop/place-order → 409 (2ms)
+```
+
+The database has one row in `orders` and one event in `brick_outbox`. The insert of the failed order was rolled back.
+
+## Next
+
+- [Events and listeners](/docs/events-and-listeners) explains the outbox and how delivery is retried.
+- [Errors](/docs/errors) shows how to declare an error like `OutOfStock`.
+- [Test an action](/docs/guides/test-an-action) checks the rollback in a test.
