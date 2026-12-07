@@ -30,19 +30,11 @@ The template ships a `todos` service. Delete it and its migrations, because the 
 rm -rf src/services/todos drizzle
 ```
 
-The files below follow the `layout` lint preset: one definition per file, in the folder of its kind. Turn it on in `brick.config.ts` if it isn't on yet:
-
-```ts title="brick.config.ts"
-import { defineConfig } from "@brickkit/cli/config";
-
-export default defineConfig({
-  lint: { presets: ["recommended", "layout"] },
-});
-```
+The files below follow the `layout` lint preset, which the template's `brick.config.ts` turns on: one definition per file, in the folder of its kind.
 
 ## Declare where files go
 
-The app needs two settings: the database file, and the folder that holds uploads in development. Every environment value goes through `defineSecret`, in one file.
+The app needs two settings: the database file, and the folder that holds uploads in development. Every environment value goes through `defineSecret` in `src/secrets.ts`. The template's file declares the database path. Add the folder:
 
 ```ts title="src/secrets.ts"
 import { defineSecret } from "@brickkit/core";
@@ -217,7 +209,7 @@ Bun takes a file's type from the extension of its file name, not from the bytes.
 ```ts title="src/services/documents/actions/share-link.action.ts"
 import { NotFound } from "@brickkit/core";
 import { and, eq } from "drizzle-orm";
-import { Schema } from "effect";
+import { Clock, Schema } from "effect";
 import { Files } from "../../../files";
 import { Caller } from "../api-key";
 import { documentsService } from "../documents.service";
@@ -250,7 +242,8 @@ export const shareLink = documentsService.action({
     const url = yield* (yield* Files)
       .in(ownerId)
       .url(document.id, { expiresInMs, download: document.name });
-    return { url, expiresAt: new Date(Date.now() + expiresInMs).toISOString() };
+    const now = yield* Clock.currentTimeMillis;
+    return { url, expiresAt: new Date(now + expiresInMs).toISOString() };
   },
 });
 ```
@@ -312,11 +305,10 @@ bunx tsc --noEmit
 
 ## Keep `.brick-link-key` out of git
 
-The first link Brick signs creates `uploads/.brick-link-key`, 32 random bytes. Local links are signed with it, which is why they still work after a restart. It's a secret. Anyone who has it can sign a link to any file in the folder. Ignore the folder:
+The first link Brick signs creates `uploads/.brick-link-key`, 32 random bytes. Local links are signed with it, which is why they still work after a restart. It's a secret. Anyone who has it can sign a link to any file in the folder. Add both upload folders to the template's `.gitignore`:
 
-```sh title=".gitignore"
-uploads/
-.test-uploads/
+```sh
+printf 'uploads/\n.test-uploads/\n' >> .gitignore
 ```
 
 Back the key up with the files. To revoke every link at once, delete the key. Brick makes a new one, and every old link stops working.
@@ -324,7 +316,7 @@ Back the key up with the files. To revoke every link at once, delete the key. Br
 ## Try it
 
 ```sh
-bunx brick dev src/app.ts
+bun dev
 ```
 
 The app applies the migration when it starts, so the tables exist now. In a second terminal, make an API key for an owner called `acme`. Store its hash, and keep the key itself for the client:
@@ -335,7 +327,14 @@ HASH=$(printf %s "$KEY" | shasum -a 256 | cut -d' ' -f1)
 sqlite3 app.db "insert into keys (id, owner_id, hash) values ('key_1', 'acme', '$HASH')"
 ```
 
-The key is shown only once. To revoke it, delete its row. A call without a key gets 401:
+The key is shown only once. To revoke it, delete its row. Make a small PDF and a text file to upload:
+
+```sh
+printf '%%PDF-1.4\n' > invoice.pdf
+echo hello > notes.txt
+```
+
+A call without a key gets 401:
 
 ```sh
 curl -s localhost:4000/api/documents/upload -F file=@invoice.pdf
@@ -359,7 +358,7 @@ curl -s localhost:4000/api/documents/upload \
 ```
 
 ```json
-{ "id": "9598e6cc-4ab4-42cb-9df3-d1315bce3807", "size": 24 }
+{ "id": "9598e6cc-4ab4-42cb-9df3-d1315bce3807", "size": 9 }
 ```
 
 A text file is refused before it's stored:
@@ -450,7 +449,7 @@ Give the credentials `s3:ListBucket` as well as `s3:GetObject`, `s3:PutObject` a
 
 ## Test it
 
-`bun test` loads `.env.test`. Use an in-memory database and a folder of its own:
+`bun test` loads `.env.test`. The template's file already uses an in-memory database. Give the tests a folder of their own:
 
 ```sh title=".env.test"
 DATABASE_PATH=:memory:
@@ -458,15 +457,14 @@ FILES_DIR=.test-uploads
 ```
 
 ```ts title="src/services/documents/actions/share-link.test.ts"
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import { appOptions } from "../../../app";
 import { database } from "../database";
 import { apiKeys } from "../tables/keys.table";
-
-afterEach(() => setSystemTime());
 
 const pdf = new File(["%PDF-1.4\n"], "invoice.pdf");
 
@@ -527,8 +525,8 @@ test("a link downloads the file until it expires", () =>
         'attachment; filename="invoice.pdf"',
       );
 
-      // The link checks the wall clock, so move Date.now() past the expiry.
-      setSystemTime(Date.now() + 6 * 60_000);
+      // Six minutes later the 5-minute link has expired.
+      yield* TestClock.adjust("6 minutes");
       const expired = yield* Effect.promise(() => fetch(shared.json.url));
       expect(expired.status).toBe(403);
     }).pipe(Effect.provide(TestApp.layer(appOptions))),
@@ -576,7 +574,7 @@ bun test
  0 fail
 ```
 
-The expiry test moves time with Bun's `setSystemTime`, not with Effect's `TestClock`. Link tokens carry an `expiresAt` from `Date.now()`, and `TestClock` only moves the Effect clock. `afterEach` puts the real time back.
+The expiry test doesn't wait five minutes. `TestApp` runs on a `TestClock` that starts at the real time, and local links are signed and checked on that clock, so `TestClock.adjust("6 minutes")` expires the link at once.
 
 ## Next steps
 

@@ -34,19 +34,11 @@ The template ships a `todos` service. Delete it and its migrations, because the 
 rm -rf src/services/todos drizzle
 ```
 
-The app uses the `layout` lint preset, so every file below goes where its kind says: a webhook in `webhooks/`, a table in `tables/`. If your `brick.config.ts` doesn't turn it on yet, make it look like this:
-
-```ts title="brick.config.ts"
-import { defineConfig } from "@brickkit/cli/config";
-
-export default defineConfig({
-  lint: { presets: ["recommended", "layout"] },
-});
-```
+The template's `brick.config.ts` turns on the `layout` lint preset, so every file below goes where its kind says: a webhook in `webhooks/`, a table in `tables/`.
 
 ## Declare the secrets
 
-Every environment value goes through `defineSecret` in one file. The app checks them all when it starts, so a deploy without the Stripe secret or the Redis URL fails at boot, not at the first webhook.
+Every environment value goes through `defineSecret` in `src/secrets.ts`. The template's file declares `DATABASE_PATH`. Add the Stripe secret and the Redis URL. The app checks them all when it starts, so a deploy without the Stripe secret or the Redis URL fails at boot, not at the first webhook.
 
 ```ts title="src/secrets.ts"
 import { defineSecret } from "@brickkit/core";
@@ -55,6 +47,14 @@ export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
 export const stripeWebhookSecret = defineSecret("STRIPE_WEBHOOK_SECRET");
 // Where Brick remembers the Stripe event IDs it handled.
 export const redisUrl = defineSecret("REDIS_URL").url();
+```
+
+Add both to `.env`, under the `DATABASE_PATH` line the template wrote. `brick lint` and `bun run db:generate` load the app, so they need the values too. Use the secret the Stripe CLI prints later; this one is for the curl test.
+
+```sh title=".env"
+DATABASE_PATH=app.db
+STRIPE_WEBHOOK_SECRET=whsec_test_123
+REDIS_URL=redis://localhost:6379
 ```
 
 ## Add the table and the service
@@ -303,19 +303,11 @@ Both checks should report no problems.
 
 ## Try it with curl first
 
-Start Redis, put the secrets in `.env`, and start the app:
+Start Redis and the app:
 
 ```sh
 docker run -d --name redis -p 6379:6379 redis:7
-```
-
-```sh title=".env"
-STRIPE_WEBHOOK_SECRET=whsec_test_123
-REDIS_URL=redis://localhost:6379
-```
-
-```sh
-bunx brick dev src/app.ts
+bun dev
 ```
 
 In another terminal, sign an event the way Stripe does and send it:
@@ -358,7 +350,7 @@ curl checks the signature code. The [Stripe CLI](https://docs.stripe.com/stripe-
 stripe listen --forward-to localhost:4000/api/billing/stripe
 ```
 
-It prints a signing secret that starts with `whsec_`. That secret is not the one in your Dashboard. Put it in `.env` as `STRIPE_WEBHOOK_SECRET`, then stop `brick dev` and start it again so it reads the new value.
+It prints a signing secret that starts with `whsec_`. That secret is not the one in your Dashboard. Put it in `.env` as `STRIPE_WEBHOOK_SECRET`, then stop `bun dev` and start it again so it reads the new value.
 
 In a third terminal, fire events:
 
@@ -372,7 +364,7 @@ stripe trigger invoice.payment_failed
 
 ## Test it
 
-The tests sign their own payloads with `node:crypto`. No Stripe account, no network, no Redis. `bun test` loads `.env.test`, so point the database at memory and set a test secret there:
+The tests sign their own payloads with `node:crypto`. No Stripe account, no network, no Redis. `bun test` loads `.env.test`. The template's file points the database at memory. Add a test secret and a Redis URL:
 
 ```sh title=".env.test"
 DATABASE_PATH=:memory:
@@ -387,7 +379,8 @@ import { createHmac } from "node:crypto";
 import { defineStorage, memory } from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { eq } from "drizzle-orm";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
+import { TestClock } from "effect/testing";
 import { appOptions } from "../../../app";
 import { database } from "../billing.service";
 import { subscriptions } from "../tables/subscriptions.table";
@@ -400,26 +393,29 @@ const testApp = TestApp.layer({
 
 // The same secret as STRIPE_WEBHOOK_SECRET in .env.test.
 const secret = "whsec_test_secret";
-const now = () => Math.floor(Date.now() / 1000);
 
-// Signs a body the way Stripe does: a hex HMAC-SHA256 of "<timestamp>.<body>".
-function sign(body: string, timestamp = now()) {
-  const signature = createHmac("sha256", secret)
-    .update(`${timestamp}.${body}`)
-    .digest("hex");
-  return `t=${timestamp},v1=${signature}`;
-}
+// Signs a body the way Stripe does: a hex HMAC-SHA256 of "<timestamp>.<body>",
+// stamped with the test's clock.
+const sign = (body: string) =>
+  Effect.gen(function* () {
+    const timestamp = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    const signature = createHmac("sha256", secret)
+      .update(`${timestamp}.${body}`)
+      .digest("hex");
+    return `t=${timestamp},v1=${signature}`;
+  });
 
 function deliver(event: object, signature?: string) {
   return Effect.gen(function* () {
     const { fetch } = yield* TestApp;
     const body = JSON.stringify(event);
+    const header = signature ?? (yield* sign(body));
     const response = yield* Effect.promise(() =>
       fetch("/api/billing/stripe", {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "stripe-signature": signature ?? sign(body),
+          "stripe-signature": header,
         },
         body,
       }),
@@ -565,10 +561,15 @@ test("an object that does not decode is acknowledged and changes nothing", () =>
 test("a wrong signature or an old timestamp is refused", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const forged = yield* deliver(checkout, `t=${now()},v1=deadbeef`);
+      const signed = yield* sign(JSON.stringify(checkout));
+      const forged = yield* deliver(
+        checkout,
+        signed.replace(/v1=.*/, "v1=deadbeef"),
+      );
       expect(forged.status).toBe(401);
-      const body = JSON.stringify(checkout);
-      const stale = yield* deliver(checkout, sign(body, now() - 10 * 60));
+      // Ten minutes later, the same signed delivery is a replay.
+      yield* TestClock.adjust("10 minutes");
+      const stale = yield* deliver(checkout, signed);
       expect(stale.status).toBe(401);
       expect(yield* subscription("sub_1")).toBeUndefined();
     }).pipe(Effect.provide(testApp)),
@@ -584,7 +585,7 @@ bun test
  0 fail
 ```
 
-Each test builds its own app, so each starts with an empty database and an empty set of event IDs. The tests replace the Redis storage with `memory()`, so they need no Redis server, and the event IDs you sent with curl don't leak in. Bun loads `.env` under `bun test` too, so without the swap the tests would use your local Redis. The stale-timestamp test signs with a timestamp ten minutes back instead of moving a clock, because `stripeSignature` compares against the wall clock, which `TestClock` doesn't move.
+Each test builds its own app, so each starts with an empty database and an empty set of event IDs. The tests replace the Redis storage with `memory()`, so they need no Redis server, and the event IDs you sent with curl don't leak in. Bun loads `.env` under `bun test` too, so without the swap the tests would use your local Redis. `TestApp` runs on a `TestClock` that starts at the real time, and `stripeSignature` reads the same clock. So the stale-timestamp test signs a delivery, moves the clock ten minutes with `TestClock.adjust`, and sends it again, without waiting.
 
 ## Next steps
 
