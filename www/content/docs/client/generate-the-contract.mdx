@@ -54,11 +54,11 @@ Checks that JSON Schema can express, such as `minLength` or a number range, stay
 
 ## Generation runs your entry
 
-To read the app, the CLI imports the entry module. Any code at the top level of that module runs, so the configuration it reads must be available, in development and in CI. Keep the entry to `brick({ ... })` and the imports it needs. Start jobs or open connections in the app's `layer`, which only builds when the app starts.
+To read the app, the CLI imports the entry module. Any code at the top level of that module runs, so the configuration it reads must be available, in development and in CI. Keep the entry to `brick({ ... })` and the imports it needs. Start background work or open connections in the app's `layer`, which only builds when the app starts.
 
 The file also declares your services in `@brickkit/core`'s `BrickServices` interface. That declaration types `useService(service)` on the server. The CLI writes it only when the output folder can resolve `effect` from a `node_modules` folder, so a contract in a frontend package without `effect` still compiles.
 
-## Three ways to keep it current
+## Three generators keep it current
 
 A stale contract compiles against routes that no longer exist. Pick the generator that matches how you run the frontend.
 

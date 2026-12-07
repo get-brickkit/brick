@@ -52,15 +52,15 @@ A call is a path through the contract: the service name, then the action name. D
 
 The client keeps the names you declared. Only the URLs are kebab-case. The contract carries each route's exact method and path, so custom paths, CRUD routes, and plugin routes resolve without any configuration in the browser.
 
-## What the contract leaves out
+## The contract leaves out what the frontend does not call
 
-The contract describes what your frontend calls. It does not include:
+The contract does not include:
 
 - [Webhooks](/docs/webhooks), because a provider calls them, not your frontend.
 - MCP-only [tools](/docs/tools-and-mcp), because an agent calls them over MCP.
 - Raw endpoints and [raw sockets](/docs/raw-sockets), because they have no schema.
 
-## Two entry points
+## Two entry points take the same options
 
 `@brickkit/core/client` exports `createBrickClient`, the error classes for transport failures, and the type helpers. `@brickkit/core/tanstack-query` exports `createBrickQueryClient`, which adds `queryOptions`, `mutationOptions`, and `queryKey` to every action. Both are safe to bundle for the browser, and both take the same options.
 

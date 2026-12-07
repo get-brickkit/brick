@@ -76,7 +76,7 @@ The client does not reconnect after a close code that a retry cannot fix: 1000, 
 
 After a reconnect, the client joins its rooms again. Messages sent while it was offline are lost. If the socket has `replay` on the server, the client sends the last sequence it saw in each room, and the server sends what it missed. When the server's history no longer covers that point, `onGap(room)` fires. Refetch the room's state over HTTP then. A room that the server joined for the connection, rather than a `join()` call, also fires `onGap` after a reconnect, because the client cannot ask for what it missed there.
 
-## Send a token as a subprotocol
+## A token travels as a subprotocol
 
 Browsers cannot set headers on a WebSocket. Pass `token` and the client sends it as the subprotocol `brick.token.<token>`. The server moves it into an `authorization: Bearer <token>` header, so the socket's middleware reads it as it reads an HTTP call. The function runs before every connect and reconnect, so a fresh token is used each time.
 
@@ -98,7 +98,7 @@ const live = api.chat.live.connect({ token: () => getSessionToken() });
 
 The token must be a valid subprotocol token: letters, digits, and the characters ``!#$%&'*+.^_`|~-``. A JWT qualifies.
 
-## Two kinds of errors
+## The socket client reports two kinds of errors
 
 `onError` reports problems with the connection itself, as a `BrickSocketError` whose `kind` is `"connection"`, `"protocol"`, `"backpressure"`, or `"refused"`. `BrickSocketError` is exported from `@brickkit/core/client`, so `instanceof` works.
 
