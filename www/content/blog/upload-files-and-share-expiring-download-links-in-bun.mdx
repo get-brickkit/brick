@@ -1,0 +1,433 @@
+---
+title: How to upload files and share expiring download links in Bun
+description: Upload files in Bun with size and type checks, store them on disk or in S3, and share signed download links that expire, with a test for the expiry.
+date: 2026-12-08
+category: guide
+author: Chandra Prakash
+snippets: checked
+---
+
+To upload files in Bun and share expiring download links, check the file's size and type before you store it, keep it under an ID you generate, and hand out a signed URL with an expiry instead of a public path. With Brick, `UploadedFile` checks the upload, file storage keeps it in a local folder during development and in S3 in production, and `url(id, { expiresInMs })` signs the link.
+
+What you'll build:
+
+- `POST /api/documents/upload`, which takes a PDF, PNG or JPEG of at most 5 MiB.
+- `POST /api/documents/share-link`, which returns a download link that works for 1 minute to 7 days.
+- Local storage for development and tests, and S3 in production, with the same actions.
+- A test that downloads a file through its link, then checks that the link stops working.
+
+## Create the app
+
+```sh
+bunx @brickkit/cli new my-app
+cd my-app
+```
+
+The files below follow the `layout` lint preset: one definition per file, in the folder of its kind. Turn it on in `brick.config.ts` if it isn't on yet:
+
+```ts title="brick.config.ts"
+import { defineConfig } from "@brickkit/cli/config";
+
+export default defineConfig({
+  lint: { presets: ["recommended", "layout"] },
+});
+```
+
+## Declare where files go
+
+The app needs two settings: the database file, and the folder that holds uploads in development. Every environment value goes through `defineSecret`, in one file.
+
+```ts title="src/secrets.ts"
+import { defineSecret } from "@brickkit/core";
+
+export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The directory files are written to in development and tests.
+export const filesDir = defineSecret("FILES_DIR").default("uploads");
+```
+
+## Add the file storage
+
+`defineStorage` with the `s3()` driver gives you a file storage handle. With `local`, it writes to a folder instead of S3, with the same checks. The `Files` class lets actions read the handle from the app's layer, so a test could swap it.
+
+```ts title="src/files.ts"
+import { defineStorage, s3, type FileStorage } from "@brickkit/core";
+import { Context } from "effect";
+import { filesDir } from "./secrets";
+
+export const files = defineStorage({
+  driver: s3({ local: filesDir.require() }),
+});
+
+export class Files extends Context.Service<Files, FileStorage>()("app/Files") {}
+```
+
+The storage never takes a path from you. `put` generates a UUID, `url`, `get` and `delete` take that ID, and every call goes through `in(tenant)`. A `../`, a pasted URL or another tenant's ID resolves to a file that doesn't exist. I like that a lot. Path traversal bugs in upload code are a classic, and here there is nothing to traverse.
+
+The storage also can't list files, so keep the IDs in your own table, with what the storage doesn't keep, such as the original file name:
+
+```ts title="src/services/documents/tables/documents.table.ts"
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const documents = sqliteTable("documents", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  size: integer("size").notNull(),
+  contentType: text("content_type").notNull(),
+});
+```
+
+```ts title="src/services/documents/documents.service.ts"
+import { defineDatabase, defineService } from "@brickkit/core";
+import { databasePath } from "../../secrets";
+import { documents } from "./tables/documents.table";
+
+export const database = defineDatabase({
+  sqlite: databasePath.require(),
+  tables: { documents },
+});
+
+export const documentsService = defineService("documents", { database });
+```
+
+## Validate the upload
+
+`UploadedFile` is a schema for a file field. An action with one reads its input as `multipart/form-data`. `maxSize` caps the request body before Bun reads all of it, and `accept` lists the types you take. A file that breaks either rule gets 400 before `execute` runs.
+
+```ts title="src/services/documents/actions/upload.action.ts"
+import { UploadedFile } from "@brickkit/core";
+import { Schema } from "effect";
+import { Files } from "../../../files";
+import { documentsService } from "../documents.service";
+import { documents } from "../tables/documents.table";
+
+export const upload = documentsService.action({
+  name: "upload",
+  public: true,
+  rateLimit: [{ per: "ip", max: 20, windowMs: 60_000 }],
+  input: Schema.Struct({
+    file: UploadedFile({
+      maxSize: 5 * 1024 * 1024,
+      accept: ["application/pdf", "image/png", "image/jpeg"],
+    }),
+  }),
+  output: Schema.Struct({ id: Schema.String, size: Schema.Number }),
+  execute: function* ({ input, ctx }) {
+    const stored = yield* (yield* Files).in("demo").put(input.file);
+    yield* ctx.db.insert(documents).values({
+      id: stored.id,
+      name: input.file.name,
+      size: stored.size,
+      contentType: stored.contentType,
+    });
+    return { id: stored.id, size: stored.size };
+  },
+});
+```
+
+Bun takes a file's type from the extension of its file name, not from the bytes. A client that renames `evil.exe` to `evil.pdf` passes. That's why the links below always download as an attachment: a mislabeled file never renders in the browser. If you need to know what a file really is, inspect the bytes yourself.
+
+The actions are `public: true` with a rate limit to keep this short, and every file goes to the tenant `"demo"`. In a real app, put them behind your [auth middleware](/docs/authentication) and take the tenant from the caller, such as `(yield* CurrentIdentity)?.tenant`.
+
+## Sign a link that expires
+
+`url(id, { expiresInMs, download })` returns a signed link. The default expiry is 5 minutes, and the most is 7 days. `download` is the file name the browser saves it as. The action lets the caller pick the minutes, and the schema keeps them in that range:
+
+```ts title="src/services/documents/actions/share-link.action.ts"
+import { NotFound } from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { Schema } from "effect";
+import { Files } from "../../../files";
+import { documentsService } from "../documents.service";
+import { documents } from "../tables/documents.table";
+
+const WEEK_IN_MINUTES = 7 * 24 * 60;
+
+export const shareLink = documentsService.action({
+  name: "shareLink",
+  public: true,
+  rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }],
+  input: Schema.Struct({
+    id: Schema.String,
+    minutes: Schema.Int.check(
+      Schema.isBetween({ minimum: 1, maximum: WEEK_IN_MINUTES }),
+    ),
+  }),
+  output: Schema.Struct({ url: Schema.String, expiresAt: Schema.String }),
+  errors: [NotFound],
+  execute: function* ({ input, ctx }) {
+    const [document] = yield* ctx.db
+      .select()
+      .from(documents)
+      .where(eq(documents.id, input.id));
+    if (!document) return yield* new NotFound({ message: "No such document" });
+    const expiresInMs = input.minutes * 60_000;
+    const url = yield* (yield* Files)
+      .in("demo")
+      .url(document.id, { expiresInMs, download: document.name });
+    return { url, expiresAt: new Date(Date.now() + expiresInMs).toISOString() };
+  },
+});
+```
+
+The action looks the ID up in its own table first. `url` doesn't check that a file exists. It fails with `NotFound` only for an ID that isn't a UUID, and the link of a missing file answers 404 when someone opens it. The table lookup gives the caller a 404 now, and gives `download` the real name.
+
+## Wire up the app
+
+`brick lint` and `brick dev` write `_brick/services.gen.ts`, which imports every definition file. For this app:
+
+```ts title="_brick/services.gen.ts"
+// Generated by Brick. Do not edit.
+// Imports every definition file under the services folder, so each one
+// registers itself on its service. The app entry imports this file.
+import "../src/services/documents/documents.service";
+import "../src/services/documents/actions/share-link.action";
+import "../src/services/documents/actions/upload.action";
+import "../src/services/documents/tables/documents.table";
+
+export {};
+```
+
+The entry provides `Files` in the layer, and passes the storage to `files`, so the app serves its local links at `/_brick/files`:
+
+```ts title="src/app.ts"
+import { brick, defineStorage, memory, syncSchema } from "@brickkit/core";
+import { Layer } from "effect";
+import "../_brick/services.gen";
+import { Files, files } from "./files";
+import {
+  database,
+  documentsService,
+} from "./services/documents/documents.service";
+
+// Creates the tables at startup. Use migrations in production.
+const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export const appOptions = {
+  services: [documentsService],
+  layer: Layer.mergeAll(Migrated, Layer.succeed(Files, files)),
+  // Serves the signed links of local files at /_brick/files.
+  files: [files],
+  // Counts the rate limits. Use redis() when several processes serve the app.
+  storage: defineStorage({ driver: memory() }),
+};
+
+export default brick(appOptions);
+```
+
+```sh
+bunx brick lint
+bunx tsc --noEmit
+```
+
+## Keep `.brick-link-key` out of git
+
+The first link Brick signs creates `uploads/.brick-link-key`, 32 random bytes. Local links are signed with it, which is why they still work after a restart. It's a secret. Anyone who has it can sign a link to any file in the folder. Ignore the folder:
+
+```sh title=".gitignore"
+uploads/
+.test-uploads/
+```
+
+Back the key up with the files. To revoke every link at once, delete the key. Brick makes a new one, and every old link stops working.
+
+## Try it
+
+```sh
+bunx brick dev src/app.ts
+```
+
+In a second terminal, upload a PDF:
+
+```sh
+curl -s localhost:4000/api/documents/upload -F file=@invoice.pdf
+```
+
+```json
+{ "id": "d78a4177-92a4-4d96-9e86-d2f6b4462b53", "size": 23 }
+```
+
+A text file is refused before it's stored:
+
+```sh
+curl -s localhost:4000/api/documents/upload -F file=@notes.txt
+```
+
+```json
+{
+  "name": "ValidationError",
+  "code": "VALIDATION_FAILED",
+  "message": "Validation failed for action 'upload' input",
+  "status": 400,
+  "errors": [
+    {
+      "path": "/file",
+      "message": "Expected a file at most 5242880 bytes and of type application/pdf, image/png, image/jpeg"
+    }
+  ]
+}
+```
+
+Ask for a link that lasts 15 minutes:
+
+```sh
+curl -s localhost:4000/api/documents/share-link \
+  -H 'content-type: application/json' \
+  -d '{"id":"d78a4177-92a4-4d96-9e86-d2f6b4462b53","minutes":15}'
+```
+
+```json
+{
+  "url": "/_brick/files?token=eyJkaXJEaWdlc3QiOi...0M6B1s",
+  "expiresAt": "2026-12-07T21:47:47.020Z"
+}
+```
+
+The link is a path, not a full URL. A local link is absolute only when you set `publicUrl`, such as `s3({ local: "uploads", publicUrl: "https://api.example.com" })`. Brick never builds it from the request's `Host` header, because a client controls that header. Open the link:
+
+```sh
+curl -i "localhost:4000/_brick/files?token=eyJkaXJEaWdlc3QiOi...0M6B1s"
+```
+
+```txt
+HTTP/1.1 200 OK
+Cache-Control: private, no-store
+Content-Disposition: attachment; filename="invoice.pdf"; filename*=UTF-8''invoice.pdf
+Content-Type: application/pdf
+X-Content-Type-Options: nosniff
+```
+
+After 15 minutes the same link answers `403 Invalid or expired link`. A link is a bearer credential until then, so don't log it.
+
+## Store the files in S3 in production
+
+Add a bucket setting. When it's empty, files stay in the local folder:
+
+```ts title="src/secrets.ts"
+import { defineSecret } from "@brickkit/core";
+
+export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The directory files are written to in development and tests.
+export const filesDir = defineSecret("FILES_DIR").default("uploads");
+// Set in production: files go to this S3 bucket instead of FILES_DIR.
+export const s3Bucket = defineSecret("S3_BUCKET").default("");
+```
+
+```ts title="src/files.ts"
+import { defineStorage, s3, type FileStorage } from "@brickkit/core";
+import { Context } from "effect";
+import { filesDir, s3Bucket } from "./secrets";
+
+const bucket = s3Bucket.require();
+
+export const files = defineStorage({
+  driver: bucket ? s3({ bucket }) : s3({ local: filesDir.require() }),
+});
+
+export class Files extends Context.Service<Files, FileStorage>()("app/Files") {}
+```
+
+The driver uses the S3 client built into Bun, and reads the credentials from the `S3_*` or `AWS_*` environment variables, such as `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `S3_REGION`. For R2 or MinIO, pass `endpoint` too. The actions don't change. `url` now returns a presigned S3 URL that the browser downloads from directly, with the same expiry.
+
+Give the credentials `s3:ListBucket` as well as `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject`. Without `ListBucket`, S3 answers a missing file with 403 instead of 404, and `get` fails instead of returning `undefined`.
+
+## Test it
+
+`bun test` loads `.env.test`. Use an in-memory database and a folder of its own:
+
+```sh title=".env.test"
+DATABASE_PATH=:memory:
+FILES_DIR=.test-uploads
+```
+
+```ts title="src/services/documents/actions/share-link.test.ts"
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect } from "effect";
+import { appOptions } from "../../../app";
+
+afterEach(() => setSystemTime());
+
+const pdf = new File(["%PDF-1.4\n"], "invoice.pdf");
+
+function post(path: string, body: FormData | object) {
+  return Effect.gen(function* () {
+    const { fetch } = yield* TestApp;
+    const response = yield* Effect.promise(() =>
+      fetch(path, {
+        method: "POST",
+        ...(body instanceof FormData
+          ? { body }
+          : {
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+            }),
+      }),
+    );
+    const json = yield* Effect.promise(() => response.json());
+    return { status: response.status, json };
+  });
+}
+
+function upload(file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  return post("/api/documents/upload", form);
+}
+
+test("a link downloads the file until it expires", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { fetch } = yield* TestApp;
+      const uploaded = yield* upload(pdf);
+      expect(uploaded.status).toBe(200);
+
+      const shared = yield* post("/api/documents/share-link", {
+        id: uploaded.json.id,
+        minutes: 5,
+      });
+      expect(shared.json.url).toStartWith("/_brick/files?token=");
+
+      const download = yield* Effect.promise(() => fetch(shared.json.url));
+      expect(download.status).toBe(200);
+      expect(download.headers.get("content-disposition")).toContain(
+        'attachment; filename="invoice.pdf"',
+      );
+
+      // The link checks the wall clock, so move Date.now() past the expiry.
+      setSystemTime(Date.now() + 6 * 60_000);
+      const expired = yield* Effect.promise(() => fetch(shared.json.url));
+      expect(expired.status).toBe(403);
+    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+  ));
+
+test("a file of another type or over 5 MiB is refused", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const text = yield* upload(new File(["hello"], "notes.txt"));
+      expect(text.status).toBe(400);
+      const big = yield* upload(
+        new File([new Uint8Array(5 * 1024 * 1024 + 1)], "scan.pdf"),
+      );
+      expect(big.status).toBe(400);
+    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+  ));
+```
+
+```sh
+bun test
+```
+
+```txt
+ 2 pass
+ 0 fail
+```
+
+The expiry test moves time with Bun's `setSystemTime`, not with Effect's `TestClock`. Link tokens carry an `expiresAt` from `Date.now()`, and `TestClock` only moves the Effect clock. `afterEach` puts the real time back.
+
+## Next steps
+
+- [Files and storage](/docs/files-and-storage) covers tenants, local mode, `publicUrl` and the S3 settings.
+- [Input and output](/docs/input-and-output) lists the options of `UploadedFile` and `UploadedFiles`.
+- [Rate limits](/docs/rate-limits) explains the limits on the two public actions.

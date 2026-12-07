@@ -1,0 +1,447 @@
+---
+title: How to verify Stripe webhooks in Bun
+description: Verify Stripe webhook signatures in Bun, reject replays, run each event once, and handle checkout and subscription events, with tests that sign payloads.
+date: 2026-12-08
+category: guide
+author: Chandra Prakash
+snippets: checked
+---
+
+To verify a Stripe webhook in Bun, compute an HMAC-SHA256 of `<timestamp>.<raw body>` with your endpoint's `whsec_` secret, compare it in constant time with the `v1` value of the `Stripe-Signature` header, and refuse a timestamp older than a few minutes. Then store each event ID, so a retried delivery doesn't run twice. Brick does all of that before your handler runs. You write the part that changes your data.
+
+What you'll build:
+
+- A `POST /api/billing/stripe` route that answers 401 to anything Stripe didn't sign.
+- Duplicate deliveries answered with `{ "duplicate": true }`, without running the handler again.
+- A `subscriptions` table kept up to date from `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted`.
+- A warning in the logs for `invoice.payment_failed`.
+- Local testing with the Stripe CLI, and `bun test` tests that sign their own payloads.
+
+## Create the app
+
+```sh
+bunx @brickkit/cli new my-app
+cd my-app
+```
+
+To start from the finished code instead, run `bunx @brickkit/cli new my-app --example billing`.
+
+The app uses the `layout` lint preset, so every file below goes where its kind says: a webhook in `webhooks/`, a table in `tables/`. If your `brick.config.ts` doesn't turn it on yet, make it look like this:
+
+```ts title="brick.config.ts"
+import { defineConfig } from "@brickkit/cli/config";
+
+export default defineConfig({
+  lint: { presets: ["recommended", "layout"] },
+});
+```
+
+## Declare the signing secret
+
+Every environment value goes through `defineSecret` in one file. The app checks them all when it starts, so a deploy without the Stripe secret fails at boot, not at the first webhook.
+
+```ts title="src/secrets.ts"
+import { defineSecret } from "@brickkit/core";
+
+export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+export const stripeWebhookSecret = defineSecret("STRIPE_WEBHOOK_SECRET");
+```
+
+## Add the table and the service
+
+I keep one row per Stripe subscription. `userId` is your own user, which you pass to Checkout as `client_reference_id`.
+
+```ts title="src/services/billing/tables/subscriptions.table.ts"
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const subscriptions = sqliteTable("subscriptions", {
+  id: text("id").primaryKey(),
+  customerId: text("customer_id").notNull(),
+  userId: text("user_id"),
+  status: text("status").notNull(),
+});
+```
+
+```ts title="src/services/billing/billing.service.ts"
+import { defineDatabase, defineService } from "@brickkit/core";
+import { databasePath } from "../../secrets";
+import { subscriptions } from "./tables/subscriptions.table";
+
+export const database = defineDatabase({
+  sqlite: databasePath.require(),
+  tables: { subscriptions },
+});
+
+export const billing = defineService("billing", { database });
+```
+
+## Write the webhook
+
+This is the whole thing. Read it once, then I'll go through the parts that matter.
+
+```ts title="src/services/billing/webhooks/stripe.webhook.ts"
+import { stripeSignature } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+import { stripeWebhookSecret } from "../../../secrets";
+import { billing } from "../billing.service";
+import { subscriptions } from "../tables/subscriptions.table";
+
+const StripeEvent = Schema.Struct({
+  id: Schema.String,
+  type: Schema.String,
+  data: Schema.Struct({ object: Schema.Unknown }),
+});
+
+const CheckoutSession = Schema.Struct({
+  client_reference_id: Schema.NullOr(Schema.String),
+  customer: Schema.NullOr(Schema.String),
+  subscription: Schema.NullOr(Schema.String),
+});
+const Subscription = Schema.Struct({
+  id: Schema.String,
+  customer: Schema.String,
+  status: Schema.String,
+});
+const Invoice = Schema.Struct({
+  id: Schema.String,
+  customer: Schema.String,
+  attempt_count: Schema.Number,
+});
+
+// A signed event whose object does not match is a bug on our side: a 500, so Stripe retries.
+const read = <S extends Schema.Top>(schema: S, object: unknown) =>
+  Schema.decodeUnknownEffect(schema)(object).pipe(Effect.orDie);
+
+export const stripe = billing.webhook({
+  name: "stripe",
+  verify: stripeSignature({ secret: stripeWebhookSecret }),
+  input: StripeEvent,
+  eventId: ({ input }) => Effect.succeed(input.id),
+  execute: function* ({ input, ctx }) {
+    const object = input.data.object;
+    switch (input.type) {
+      case "checkout.session.completed": {
+        const session = yield* read(CheckoutSession, object);
+        // A one-time payment has no subscription.
+        if (!session.subscription || !session.customer) return;
+        yield* ctx.db
+          .insert(subscriptions)
+          .values({
+            id: session.subscription,
+            customerId: session.customer,
+            userId: session.client_reference_id,
+            status: "active",
+          })
+          .onConflictDoUpdate({
+            target: subscriptions.id,
+            set: { userId: session.client_reference_id },
+          });
+        return;
+      }
+      case "customer.subscription.updated":
+      case "customer.subscription.deleted": {
+        const subscription = yield* read(Subscription, object);
+        yield* ctx.db
+          .insert(subscriptions)
+          .values({
+            id: subscription.id,
+            customerId: subscription.customer,
+            status: subscription.status,
+          })
+          .onConflictDoUpdate({
+            target: subscriptions.id,
+            set: { status: subscription.status },
+          });
+        return;
+      }
+      case "invoice.payment_failed": {
+        const invoice = yield* read(Invoice, object);
+        yield* Effect.logWarning(
+          `Payment failed for ${invoice.customer}: invoice ${invoice.id}, attempt ${invoice.attempt_count}`,
+        );
+        return;
+      }
+      default:
+        yield* Effect.log(`Ignored Stripe event ${input.type}`);
+    }
+  },
+});
+```
+
+### The signature check runs before anything else
+
+`stripeSignature` reads the `t=` and `v1=` entries of `Stripe-Signature`, signs `<t>.<raw body>` with your secret, and compares in constant time. It accepts the delivery when any `v1` matches, because Stripe sends one per active secret while you roll a secret. It ignores `v0`.
+
+It runs on the body exactly as it arrived. People get this wrong in Express. A JSON body parser runs first, you sign the re-serialized object, and the signature never matches. Here nothing parses the body until the signature passes.
+
+A delivery whose signature doesn't match gets 401. So does one whose timestamp is more than 5 minutes from now, which is what stops someone from replaying a delivery they captured last week. Change the window with `stripeSignature({ secret, toleranceMs })`.
+
+### Event IDs stop duplicates
+
+Stripe retries until it gets a 2xx, so you will see the same event twice. `eventId` reads the ID from the signed body. Brick claims that ID in the app's key-value storage before `execute` runs, and remembers it for 7 days. A second delivery of `evt_...` answers `{ "duplicate": true }` and your handler doesn't run.
+
+If two deliveries of one event arrive at the same time, the second gets 409 while the first is still running, and Stripe retries it later. If `execute` fails, Brick drops the claim, so the retry runs.
+
+Read the ID from the body, never from a header. Stripe doesn't sign headers, so anyone with a captured delivery could resend it with a new ID.
+
+### Each event writes what it carries
+
+Stripe doesn't promise any order. `customer.subscription.updated` can land before `checkout.session.completed`. So every branch is an upsert. Checkout links the subscription to your user, and the subscription events set its status. Whichever comes first creates the row.
+
+`customer.subscription.deleted` needs no branch of its own. Its object has `status: "canceled"`, so the same upsert handles it.
+
+`invoice.payment_failed` only logs here. That's where your "update your card" email goes. Stripe also sends `customer.subscription.updated` with `past_due` when the retries start, so the status column stays right without it.
+
+The input schema only declares `id`, `type` and `data.object`. Brick drops the rest of Stripe's payload. Then each branch decodes the object it expects. An event type you didn't subscribe to still gets 200, because Stripe disables endpoints that keep failing.
+
+## Wire up the app
+
+A definition file registers itself on its service when something imports it. `brick lint`, `brick dev` and `bunx brick gen manifest` write `_brick/services.gen.ts`, which imports every one of them. Don't edit it. For this app it holds:
+
+```ts title="_brick/services.gen.ts"
+// Generated by Brick. Do not edit.
+// Imports every definition file under the services folder, so each one
+// registers itself on its service. The app entry imports this file.
+import "../src/services/billing/billing.service";
+import "../src/services/billing/tables/subscriptions.table";
+import "../src/services/billing/webhooks/stripe.webhook";
+
+export {};
+```
+
+The entry imports the manifest, then builds the app. The `storage` is where Brick remembers event IDs. `memory()` is fine for one process. With two or more, use `redis()`, so every process sees the same IDs.
+
+```ts title="src/app.ts"
+import { brick, defineStorage, memory, syncSchema } from "@brickkit/core";
+import { Layer } from "effect";
+import "../_brick/services.gen";
+import { billing, database } from "./services/billing/billing.service";
+
+// Creates the tables at startup. Use migrations in production.
+const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export const appOptions = {
+  services: [billing],
+  layer: Migrated,
+  // Remembers the event IDs. Use redis() when several processes serve the app.
+  storage: defineStorage({ driver: memory() }),
+};
+
+export default brick(appOptions);
+```
+
+Check the project:
+
+```sh
+bunx brick lint
+bunx tsc --noEmit
+```
+
+Both should report no problems.
+
+## Try it with curl first
+
+Put a secret in `.env` and start the app:
+
+```sh title=".env"
+STRIPE_WEBHOOK_SECRET=whsec_test_123
+```
+
+```sh
+bunx brick dev src/app.ts
+```
+
+In another terminal, sign an event the way Stripe does and send it:
+
+```sh
+SECRET=whsec_test_123
+BODY='{"id":"evt_1","type":"checkout.session.completed","data":{"object":{"id":"cs_1","client_reference_id":"user_1","customer":"cus_1","subscription":"sub_1"}}}'
+T=$(date +%s)
+SIG=$(printf '%s' "$T.$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')
+curl -i http://localhost:4000/api/billing/stripe \
+  -H "content-type: application/json" \
+  -H "stripe-signature: t=$T,v1=$SIG" \
+  -d "$BODY"
+```
+
+```txt
+HTTP/1.1 200 OK
+{"ok":true}
+```
+
+Run the same `curl` again:
+
+```txt
+HTTP/1.1 200 OK
+{"duplicate":true}
+```
+
+Now set `SIG=deadbeef`, or `T` to ten minutes ago, and send it once more:
+
+```txt
+HTTP/1.1 401 Unauthorized
+{"name":"ActionExecutionError","code":"UNAUTHORIZED","message":"Webhook verification failed","status":401,"requestId":"req_11e42684-978d-4d75-adc1-b3aecbcaac5c"}
+```
+
+## Test locally with the Stripe CLI
+
+curl checks the signature code. The [Stripe CLI](https://docs.stripe.com/stripe-cli) sends real events from your test account. Forward them to the app:
+
+```sh
+stripe listen --forward-to localhost:4000/api/billing/stripe
+```
+
+It prints a signing secret that starts with `whsec_`. That secret is not the one in your Dashboard. Put it in `.env` as `STRIPE_WEBHOOK_SECRET`, then stop `brick dev` and start it again so it reads the new value.
+
+In a third terminal, fire events:
+
+```sh
+stripe trigger checkout.session.completed
+stripe trigger customer.subscription.updated
+stripe trigger invoice.payment_failed
+```
+
+`stripe trigger checkout.session.completed` makes a one-time payment, so the handler returns early without a row. The subscription triggers create test subscriptions, and their rows show up in `subscriptions`. Open the dashboard at `http://127.0.0.1:9400` to see each delivery with its SQL and log lines.
+
+## Test it
+
+The tests sign their own payloads with `node:crypto`. No Stripe account, no network. `bun test` loads `.env.test`, so point the database at memory and set a test secret there:
+
+```sh title=".env.test"
+DATABASE_PATH=:memory:
+STRIPE_WEBHOOK_SECRET=whsec_test_secret
+```
+
+```ts title="src/services/billing/webhooks/stripe.test.ts"
+import { expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
+import { TestApp } from "@brickkit/core/testing";
+import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { appOptions } from "../../../app";
+import { database } from "../billing.service";
+import { subscriptions } from "../tables/subscriptions.table";
+
+// The same secret as STRIPE_WEBHOOK_SECRET in .env.test.
+const secret = "whsec_test_secret";
+const now = () => Math.floor(Date.now() / 1000);
+
+// Signs a body the way Stripe does: a hex HMAC-SHA256 of "<timestamp>.<body>".
+function sign(body: string, timestamp = now()) {
+  const signature = createHmac("sha256", secret)
+    .update(`${timestamp}.${body}`)
+    .digest("hex");
+  return `t=${timestamp},v1=${signature}`;
+}
+
+function deliver(event: object, signature?: string) {
+  return Effect.gen(function* () {
+    const { fetch } = yield* TestApp;
+    const body = JSON.stringify(event);
+    const response = yield* Effect.promise(() =>
+      fetch("/api/billing/stripe", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "stripe-signature": signature ?? sign(body),
+        },
+        body,
+      }),
+    );
+    const json = yield* Effect.promise(() => response.json());
+    return { status: response.status, json };
+  });
+}
+
+const subscription = (id: string) =>
+  Effect.gen(function* () {
+    const db = yield* database.Database;
+    const [row] = yield* db
+      .select()
+      .from(subscriptions)
+      .where(eq(subscriptions.id, id));
+    return row;
+  });
+
+const checkout = {
+  id: "evt_1",
+  type: "checkout.session.completed",
+  data: {
+    object: {
+      id: "cs_1",
+      client_reference_id: "user_1",
+      customer: "cus_1",
+      subscription: "sub_1",
+    },
+  },
+};
+
+test("checkout.session.completed creates the subscription", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const response = yield* deliver(checkout);
+      expect(response).toEqual({ status: 200, json: { ok: true } });
+      expect(yield* subscription("sub_1")).toEqual({
+        id: "sub_1",
+        customerId: "cus_1",
+        userId: "user_1",
+        status: "active",
+      });
+    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+  ));
+
+test("customer.subscription.deleted cancels it", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      yield* deliver(checkout);
+      yield* deliver({
+        id: "evt_2",
+        type: "customer.subscription.deleted",
+        data: {
+          object: { id: "sub_1", customer: "cus_1", status: "canceled" },
+        },
+      });
+      expect((yield* subscription("sub_1"))?.status).toBe("canceled");
+    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+  ));
+
+test("a second delivery of the same event does not run again", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      yield* deliver(checkout);
+      const again = yield* deliver(checkout);
+      expect(again).toEqual({ status: 200, json: { duplicate: true } });
+    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+  ));
+
+test("a wrong signature or an old timestamp is refused", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const forged = yield* deliver(checkout, `t=${now()},v1=deadbeef`);
+      expect(forged.status).toBe(401);
+      const body = JSON.stringify(checkout);
+      const stale = yield* deliver(checkout, sign(body, now() - 10 * 60));
+      expect(stale.status).toBe(401);
+      expect(yield* subscription("sub_1")).toBeUndefined();
+    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+  ));
+```
+
+```sh
+bun test
+```
+
+```txt
+ 4 pass
+ 0 fail
+```
+
+Each test builds its own app, so each starts with an empty database and an empty set of event IDs. The stale-timestamp test signs with a timestamp ten minutes back instead of moving a clock, because `stripeSignature` compares against the wall clock, which `TestClock` doesn't move.
+
+## Next steps
+
+- [Webhooks](/docs/webhooks) covers the order of checks, the other verifiers, and writing your own.
+- [Files and storage](/docs/files-and-storage) explains the key-value storage that holds the event IDs, and `redis()`.
+- [Testing](/docs/testing) explains `TestApp.layer` and the test clock.
