@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { Effect, Redacted } from "effect";
+import { Clock, Effect, Redacted } from "effect";
 import type { SecretRef } from "./secrets";
 import type { WebhookRequest, WebhookVerifier } from "./webhook";
 
@@ -105,7 +105,7 @@ function toleranceOf(toleranceMs = 5 * 60_000): number {
 export interface StandardWebhooksOptions {
   /** The `whsec_…` secret; a list accepts any of them, to rotate. */
   secret: WebhookSecret;
-  /** How far the timestamp may be from now, either way. Default 5 minutes. */
+  /** How far the timestamp may be from now on the Effect `Clock`, either way. Default 5 minutes. */
   toleranceMs?: number;
 }
 
@@ -124,7 +124,7 @@ export function standardWebhooks(
 ): WebhookVerifier {
   const toleranceMs = toleranceOf(options.toleranceMs);
   const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
-    Effect.sync(() => {
+    Effect.map(Clock.currentTimeMillis, (now) => {
       if (!hasBody(method)) return false;
       const header = (name: string) =>
         headers.get(`webhook-${name}`) ?? headers.get(`svix-${name}`);
@@ -133,8 +133,7 @@ export function standardWebhooks(
       const signatures = header("signature");
       if (!id || !timestamp || !signatures || !/^\d{1,15}$/.test(timestamp))
         return false;
-      if (Math.abs(Date.now() - Number(timestamp) * 1000) > toleranceMs)
-        return false;
+      if (Math.abs(now - Number(timestamp) * 1000) > toleranceMs) return false;
       const signed = Buffer.concat([
         Buffer.from(`${id}.${timestamp}.`),
         rawBody,
@@ -160,7 +159,7 @@ export function standardWebhooks(
 export interface StripeSignatureOptions {
   /** The endpoint's `whsec_…` signing secret; a list accepts any of them, to rotate. */
   secret: WebhookSecret;
-  /** How far the timestamp may be from now, either way. Default 5 minutes, as Stripe's libraries use. */
+  /** How far the timestamp may be from now on the Effect `Clock`, either way. Default 5 minutes, as Stripe's libraries use. */
   toleranceMs?: number;
 }
 
@@ -179,7 +178,7 @@ export function stripeSignature(
 ): WebhookVerifier {
   const toleranceMs = toleranceOf(options.toleranceMs);
   const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
-    Effect.sync(() => {
+    Effect.map(Clock.currentTimeMillis, (now) => {
       if (!hasBody(method)) return false;
       let timestamp: string | undefined;
       const signatures: string[] = [];
@@ -192,8 +191,7 @@ export function stripeSignature(
       }
       if (!timestamp || !/^\d{1,15}$/.test(timestamp) || !signatures.length)
         return false;
-      if (Math.abs(Date.now() - Number(timestamp) * 1000) > toleranceMs)
-        return false;
+      if (Math.abs(now - Number(timestamp) * 1000) > toleranceMs) return false;
       const signed = Buffer.concat([Buffer.from(`${timestamp}.`), rawBody]);
       const expected = valuesOf(options.secret).map((secret) =>
         createHmac("sha256", secret).update(signed).digest("hex"),
