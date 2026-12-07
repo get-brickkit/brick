@@ -1,0 +1,746 @@
+---
+title: How to build a realtime chat backend with Bun and WebSockets
+description: Build a realtime chat backend with Bun and WebSockets in TypeScript. Rooms, messages pushed to the whole room, cursor-paginated history and a typed client.
+date: 2026-12-08
+category: guide
+author: Chandra Prakash
+snippets: checked
+---
+
+A realtime chat backend with Bun and WebSockets needs two paths. Messages come in over plain HTTP, where they are validated and saved. A WebSocket only pushes them out. After the message is saved, a listener sends it to every connection in the room. History is a separate HTTP endpoint that pages back with a cursor.
+
+I don't post messages over the socket. HTTP already has validation, typed errors, retries and logs for every call, and a socket message has none of that by default. The socket does the one thing HTTP can't. It tells everyone else that something happened.
+
+I'll build it with [Brick](/docs) on Bun and SQLite. Every file is in this post.
+
+## What you'll build
+
+- Rooms that any signed-in user can create and list.
+- A `postMessage` action that saves a message and answers `404 ROOM_NOT_FOUND` for an unknown room.
+- A `live` socket. A client joins a room on it and receives every message posted there.
+- A `history` action that pages back from the newest message with a cursor.
+- A typed client script, and two tests: one with real sockets, one for the pages.
+
+You need [Bun](https://bun.sh) installed.
+
+## Create the app
+
+Create a new Brick app and go into its folder:
+
+```sh
+bunx @brickkit/cli new my-app
+cd my-app
+```
+
+To start from the finished code instead, run `bunx @brickkit/cli new my-app --example chat`.
+
+Delete the template's `todos` service and its migrations:
+
+```sh
+rm -rf src/services/todos drizzle
+```
+
+The template reads the database path in `src/secrets.ts`, and `.env.test` sets it to `:memory:` for tests:
+
+```ts title="src/secrets.ts"
+import { defineSecret } from "@brickkit/core";
+
+// The only place that reads the environment. The app checks every secret at startup.
+export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+```
+
+## Know who is talking
+
+Every chat call needs a sender. A middleware reads it from the request and provides it to the code behind it as a `Chatter` service. Here the nickname is the bearer token, which keeps the post about chat. Swap `resolve` for your session lookup in a real app, because a nickname proves nothing.
+
+```ts title="src/services/chat/chatter.ts"
+import { Forbidden, middleware, Unauthorized } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+const isNickname = Schema.is(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32)),
+);
+
+export class Chatter extends Context.Service<
+  Chatter,
+  { readonly nickname: string }
+>()("chat/Chatter") {}
+
+// A nickname is a claim, not a credential: swap this for your session lookup.
+export const Participant = middleware({
+  provides: Chatter,
+  resolve: function* ({ request }) {
+    const header = request.headers.get("authorization") ?? "";
+    const nickname = header.startsWith("Bearer ") ? header.slice(7) : "";
+    if (!isNickname(nickname))
+      return yield* new Unauthorized({
+        message: "Send your nickname as a bearer token",
+      });
+    return { nickname };
+  },
+});
+
+// The guard of every chat action and socket.
+export const allowChatter = Effect.gen(function* () {
+  const { nickname } = yield* Chatter;
+  if (nickname.toLowerCase() === "admin")
+    return yield* new Forbidden({ message: `"${nickname}" is reserved` });
+});
+```
+
+`allowChatter` is the guard that every action and the socket use. It refuses the nickname `admin`, so nobody can pose as one.
+
+## Add the tables
+
+A room has an id and a name. Rooms get their own folder, because the room table becomes a resource later:
+
+```ts title="src/services/chat/resources/room/rooms.table.ts"
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const rooms = sqliteTable("rooms", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  name: text("name").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+```
+
+A message has an auto-increment id. That id is the cursor for history later, so it has to grow with time. The index on `(room_id, id)` makes "the newest messages in this room" one index walk:
+
+```ts title="src/services/chat/tables/messages.table.ts"
+import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const messages = sqliteTable(
+  "messages",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    roomId: text("room_id").notNull(),
+    author: text("author").notNull(),
+    text: text("text").notNull(),
+    postedAt: integer("posted_at").notNull(),
+  },
+  (table) => [index("messages_room_id_idx").on(table.roomId, table.id)],
+);
+```
+
+The outbox holds the events. A new message records an event in the same transaction, and the broadcast reads it from here after the commit:
+
+```ts title="src/services/chat/tables/outbox.table.ts"
+import { outboxTable } from "@brickkit/core";
+
+export const outbox = outboxTable("sqlite");
+```
+
+## Define the chat service
+
+A message has one schema, used for the HTTP response, the event and the socket payload:
+
+```ts title="src/services/chat/message.ts"
+import { Schema } from "effect";
+
+export const MessageText = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(500),
+);
+
+export const Message = Schema.Struct({
+  id: Schema.Int,
+  roomId: Schema.String,
+  author: Schema.String,
+  text: Schema.String,
+  postedAt: Schema.Int,
+});
+```
+
+The service has one event, `messagePosted`, with a message as its payload:
+
+```ts title="src/services/chat/chat.events.ts"
+import { Message } from "./message";
+
+export const chatEvents = { messagePosted: Message };
+```
+
+The service ties the database, the middleware and the events together. `name: "main"` is the migrations folder, `drizzle/main`:
+
+```ts title="src/services/chat/chat.service.ts"
+import { defineDatabase, defineService } from "@brickkit/core";
+import { databasePath } from "../../secrets";
+import { chatEvents } from "./chat.events";
+import { Participant } from "./chatter";
+import { rooms } from "./resources/room/rooms.table";
+import { messages } from "./tables/messages.table";
+import { outbox } from "./tables/outbox.table";
+
+export const database = defineDatabase({
+  name: "main",
+  sqlite: databasePath.require(),
+  tables: { rooms, messages, outbox },
+});
+
+export const chat = defineService("chat", {
+  database,
+  middleware: [Participant],
+  events: chatEvents,
+});
+```
+
+## Wire up the app
+
+The app imports `_brick/services.gen.ts`, a list of every definition file in `src/services`. Generate it:
+
+```sh
+bunx brick gen manifest
+```
+
+It imports the service, the event catalog and the tables. `brick dev` keeps it up to date when it runs:
+
+```ts title="_brick/services.gen.ts"
+// Generated by Brick. Do not edit.
+// Imports every definition file under the services folder, so each one
+// registers itself on its service. The app entry imports this file.
+import "../src/services/chat/chat.service";
+import "../src/services/chat/chat.events";
+import "../src/services/chat/resources/room/rooms.table";
+import "../src/services/chat/tables/messages.table";
+import "../src/services/chat/tables/outbox.table";
+
+export {};
+```
+
+Replace `src/app.ts` for now. It applies the migrations when the app starts and exports its options for the tests:
+
+```ts title="src/app.ts"
+import { brick, migrateDatabase } from "@brickkit/core";
+import { Layer } from "effect";
+import "../_brick/services.gen";
+import { chat, database } from "./services/chat/chat.service";
+
+// Applies the migrations in drizzle/main when the app starts.
+const Migrated = Layer.effectDiscard(
+  migrateDatabase(database, "drizzle/main"),
+).pipe(Layer.provide(database.layer));
+
+export const appOptions = { services: [chat], layer: Migrated };
+
+export default brick(appOptions);
+```
+
+Write the first migration, then check the types:
+
+```sh
+bun run db:generate
+bunx tsc --noEmit
+```
+
+## Create rooms
+
+Rooms need nothing custom, so `crud` writes the endpoints. `create` and `list` are on, `update` and `delete` are off, and `name` gets a length check:
+
+```ts title="src/services/chat/resources/room/room.resource.ts"
+import { crud } from "@brickkit/core";
+import { Schema } from "effect";
+import { chat } from "../../chat.service";
+import { allowChatter } from "../../chatter";
+import { rooms } from "./rooms.table";
+
+export const room = crud(chat, {
+  name: "room",
+  table: rooms,
+  access: { guard: () => allowChatter },
+  operations: { update: false, delete: false },
+  fields: {
+    id: { read: true },
+    name: {
+      read: true,
+      create: true,
+      schema: Schema.String.check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(40),
+      ),
+    },
+    createdAt: { read: true, sort: true },
+  },
+});
+```
+
+## Post a message
+
+An unknown room is a typed error. Brick turns `RoomNotFound` into the code `ROOM_NOT_FOUND` and puts `roomId` in `details`:
+
+```ts title="src/services/chat/errors.ts"
+import { Schema } from "effect";
+
+export class RoomNotFound extends Schema.TaggedError<RoomNotFound>()(
+  "RoomNotFound",
+  { message: Schema.String, roomId: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+```
+
+The action checks the room, then saves the message and emits `messagePosted` in one transaction:
+
+```ts title="src/services/chat/actions/post-message.action.ts"
+import { emitEvent, runInTransaction } from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { Clock, Effect, Schema } from "effect";
+import { chat } from "../chat.service";
+import { allowChatter, Chatter } from "../chatter";
+import { RoomNotFound } from "../errors";
+import { Message, MessageText } from "../message";
+import { rooms } from "../resources/room/rooms.table";
+import { messages } from "../tables/messages.table";
+
+export const postMessage = chat.action({
+  name: "postMessage",
+  input: Schema.Struct({ roomId: Schema.String, text: MessageText }),
+  output: Message,
+  errors: [RoomNotFound],
+  guard: () => allowChatter,
+  execute: function* ({ input, ctx }) {
+    const { nickname } = yield* Chatter;
+    const [room] = yield* ctx.db
+      .select({ id: rooms.id })
+      .from(rooms)
+      .where(eq(rooms.id, input.roomId));
+    if (!room)
+      return yield* new RoomNotFound({
+        message: "No such room",
+        roomId: input.roomId,
+      });
+    const postedAt = yield* Clock.currentTimeMillis;
+    return yield* runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        const [message] = yield* tx
+          .insert(messages)
+          .values({
+            roomId: room.id,
+            author: nickname,
+            text: input.text,
+            postedAt,
+          })
+          .returning();
+        yield* emitEvent(chat.events.messagePosted, message);
+        return message;
+      }),
+    );
+  },
+});
+```
+
+The author comes from `Chatter`, not from the body, so nobody posts in someone else's name. `returning()` hands back the row with its new id, and that row is both the response and the event. If the insert fails, the event is never recorded, so nothing is broadcast for a message that does not exist.
+
+## Send it to everyone in the room
+
+The socket declares what the server sends, `message`, and the rule for joining a room:
+
+```ts title="src/services/chat/sockets/live.socket.ts"
+import { eq } from "drizzle-orm";
+import { chat } from "../chat.service";
+import { allowChatter } from "../chatter";
+import { Message } from "../message";
+import { rooms } from "../resources/room/rooms.table";
+
+export const roomChannel = (roomId: string) => `room:${roomId}`;
+
+export const live = chat.socket({
+  name: "live",
+  input: {},
+  output: { message: Message },
+  guard: () => allowChatter,
+  join: function* ({ ctx, room }) {
+    if (!room.startsWith("room:")) return false;
+    const [found] = yield* ctx.db
+      .select({ id: rooms.id })
+      .from(rooms)
+      .where(eq(rooms.id, room.slice("room:".length)));
+    return found !== undefined;
+  },
+  handlers: {},
+});
+```
+
+A client joins `room:<id>`. `join` says yes only when that room exists. `input` is empty because clients only listen here, and Brick checks every outgoing `message` against its schema.
+
+A listener does the sending:
+
+```ts title="src/services/chat/listeners/broadcast-message.listener.ts"
+import { defineListener } from "@brickkit/core";
+import { chat } from "../chat.service";
+import { live, roomChannel } from "../sockets/live.socket";
+
+export const broadcastMessage = defineListener({
+  name: "broadcast-message",
+  on: chat.events.messagePosted,
+  run: ({ payload }) =>
+    live.emit(roomChannel(payload.roomId), "message", payload),
+});
+```
+
+`live.emit` sends the event to every connection in the room, the sender's included. It runs after the transaction commits, so a client never sees a message that was rolled back.
+
+Delivery has two halves, and they differ. The listener runs at least once, because Brick retries it when it fails. The push is at most once. A client that is offline when it goes out never gets it. So a client that reconnects reads `history` to catch up, and skips message ids it already shows. One process holds all the sockets here. With several, set `sockets: { broker: redisBroker() }` on the app so an emit reaches the connections on the others.
+
+The app has to run the listener, so `src/app.ts` gets an `events` entry:
+
+```ts title="src/app.ts"
+import { brick, migrateDatabase } from "@brickkit/core";
+import { Layer } from "effect";
+import "../_brick/services.gen";
+import { chat, database } from "./services/chat/chat.service";
+import { broadcastMessage } from "./services/chat/listeners/broadcast-message.listener";
+
+// Applies the migrations in drizzle/main when the app starts.
+const Migrated = Layer.effectDiscard(
+  migrateDatabase(database, "drizzle/main"),
+).pipe(Layer.provide(database.layer));
+
+export const appOptions = {
+  services: [chat],
+  layer: Migrated,
+  events: { listeners: [broadcastMessage] },
+};
+
+export default brick(appOptions);
+```
+
+Check it:
+
+```sh
+bunx brick gen manifest
+bunx tsc --noEmit
+```
+
+## Page through history with a cursor
+
+Offset pagination breaks in a chat. While you read page 2, five new messages arrive, and page 3 repeats five you already saw. A cursor has no such problem. The client sends the id of the oldest message it has, and the next page is the messages before it:
+
+```ts title="src/services/chat/actions/history.action.ts"
+import { and, desc, eq, lt } from "drizzle-orm";
+import { Schema } from "effect";
+import { chat } from "../chat.service";
+import { allowChatter } from "../chatter";
+import { RoomNotFound } from "../errors";
+import { Message } from "../message";
+import { rooms } from "../resources/room/rooms.table";
+import { messages } from "../tables/messages.table";
+
+// A query string holds text, so the numbers arrive as strings.
+const Count = Schema.NumberFromString.check(Schema.isInt());
+
+export const history = chat.action({
+  name: "history",
+  method: "GET",
+  input: Schema.Struct({
+    roomId: Schema.String,
+    before: Schema.optional(Count),
+    limit: Schema.optional(
+      Count.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
+    ),
+  }),
+  output: Schema.Struct({
+    items: Schema.Array(Message),
+    nextBefore: Schema.NullOr(Schema.Int),
+  }),
+  errors: [RoomNotFound],
+  guard: () => allowChatter,
+  execute: function* ({ input, ctx }) {
+    const [room] = yield* ctx.db
+      .select({ id: rooms.id })
+      .from(rooms)
+      .where(eq(rooms.id, input.roomId));
+    if (!room)
+      return yield* new RoomNotFound({
+        message: "No such room",
+        roomId: input.roomId,
+      });
+    const limit = input.limit ?? 20;
+    // One row more than the page tells whether an older page exists.
+    const rows = yield* ctx.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.roomId, room.id),
+          input.before === undefined
+            ? undefined
+            : lt(messages.id, input.before),
+        ),
+      )
+      .orderBy(desc(messages.id))
+      .limit(limit + 1);
+    const items = rows.slice(0, limit);
+    return {
+      items,
+      nextBefore: rows.length > limit ? items[items.length - 1].id : null,
+    };
+  },
+});
+```
+
+The query reads one row more than the page. If that row exists, there is an older page, and `nextBefore` is the id to send next. On the last page, `nextBefore` is `null`. Ordering by id means two messages in the same millisecond still have a fixed order.
+
+`history` is a `GET`, so `before` and `limit` arrive in the query string as text. `Schema.NumberFromString` turns them into numbers and refuses anything else with a `400`.
+
+Lint the project. The template turns on Brick's `recommended` and `layout` rules. They check, for example, that the socket has a guard and a join rule, and that each file sits in the folder for its kind:
+
+```sh
+bunx brick gen manifest
+bunx tsc --noEmit
+bunx brick lint
+```
+
+`brick lint` prints `✔ No lint problems`.
+
+## Try it with curl
+
+Start the dev server:
+
+```sh
+bun dev
+```
+
+In a second terminal, create a room and post to it. Replace `<room id>` with the `id` of the first response:
+
+```sh
+curl -s localhost:4000/api/chat/room -H 'authorization: Bearer ada' \
+  -H 'content-type: application/json' -d '{"name":"lobby"}'
+
+for text in one two three; do
+  curl -s localhost:4000/api/chat/post-message -H 'authorization: Bearer ada' \
+    -H 'content-type: application/json' -d "{\"roomId\":\"<room id>\",\"text\":\"$text\"}"
+done
+```
+
+Read the newest two:
+
+```sh
+curl -s 'localhost:4000/api/chat/history?roomId=<room id>&limit=2' \
+  -H 'authorization: Bearer ada'
+```
+
+```json
+{
+  "items": [
+    {
+      "id": 3,
+      "roomId": "<room id>",
+      "author": "ada",
+      "text": "three",
+      "postedAt": 1796679134535
+    },
+    {
+      "id": 2,
+      "roomId": "<room id>",
+      "author": "ada",
+      "text": "two",
+      "postedAt": 1796679134455
+    }
+  ],
+  "nextBefore": 2
+}
+```
+
+Send `&before=2` for the next page. A post to an unknown room answers:
+
+```json
+{
+  "name": "ActionExecutionError",
+  "code": "ROOM_NOT_FOUND",
+  "message": "No such room",
+  "status": 404,
+  "details": { "roomId": "nope" },
+  "requestId": "req_3f53c3bb-4994-4f0d-91e5-70d425f71893"
+}
+```
+
+A call without the `authorization` header answers `401`.
+
+## Connect with the typed client
+
+Brick writes a contract file from the app. It holds the route and the types of every action and socket. Generate it:
+
+```sh
+bunx brick gen client src/app.ts
+```
+
+The file is `_brick/contract.ts`. This script creates a room, joins it over the socket, posts a message over HTTP, and prints what the socket pushed back:
+
+```ts title="scripts/client.ts" nocheck="imports _brick/contract.ts, which brick gen client writes"
+import { createBrickClient } from "@brickkit/core/client";
+import { contract } from "../_brick/contract";
+
+const nickname = process.argv[2] ?? "ada";
+const api = createBrickClient({
+  baseUrl: process.env.CHAT_URL ?? "http://localhost:4000",
+  contract,
+  headers: { authorization: `Bearer ${nickname}` },
+});
+
+const room = await api.chat.room.create({ name: `${nickname}'s room` });
+
+const live = api.chat.live.connect({ token: () => nickname });
+const received = new Promise<{ author: string; text: string }>((resolve) =>
+  live.on("message", resolve),
+);
+await live.ready;
+await live.join(`room:${room.id}`);
+
+await api.chat.postMessage({ roomId: room.id, text: "hello from the client" });
+const pushed = await received;
+console.log(`pushed over the socket: ${pushed.author}: ${pushed.text}`);
+
+const page = await api.chat.history({ roomId: room.id, limit: "10" });
+console.log(`history holds ${page.items.length} message`);
+live.close();
+```
+
+Browsers can't set headers on a WebSocket, so `token` travels as a subprotocol. Brick turns it back into `authorization: Bearer <token>`, and the same middleware reads it. `limit: "10"` is a string because the contract types the query string as it goes over the wire.
+
+With `bun dev` still running:
+
+```sh
+bun scripts/client.ts ada
+```
+
+```txt
+pushed over the socket: ada: hello from the client
+history holds 1 message
+```
+
+In a browser, the same `connect()` reconnects with backoff and joins its rooms again. It only accepts an upgrade from the app's own origin by default. List your frontend in the socket's `allowedOrigins` if it runs elsewhere.
+
+## Test it
+
+The socket test needs a real server, because a WebSocket can't go through an in-process `fetch`. `app.listen(0)` starts one on a free port. Bob joins the lobby, Carol joins another room, Ada posts to the lobby, and only Bob gets it:
+
+```ts title="src/services/chat/sockets/live.test.ts" nocheck="imports _brick/contract.ts, which brick gen client writes"
+import { expect, test } from "bun:test";
+import { createBrickClient } from "@brickkit/core/client";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect } from "effect";
+import { contract } from "../../../../_brick/contract";
+import { appOptions } from "../../../app";
+import { roomChannel } from "./live.socket";
+
+const testApp = TestApp.layer({
+  ...appOptions,
+  events: { ...appOptions.events, dispatch: { timer: false } },
+});
+
+test("a posted message reaches everyone in the room, and only them", () =>
+  Effect.gen(function* () {
+    const { app, fetch } = yield* TestApp;
+    // Sockets need a listening server; port 0 picks a free one.
+    const { origin } = app.listen(0).url;
+    const as = (nickname: string) =>
+      createBrickClient({
+        baseUrl: origin,
+        contract,
+        fetch,
+        headers: { authorization: `Bearer ${nickname}` },
+      });
+
+    const ada = as("ada");
+    const lobby = yield* Effect.promise(() =>
+      ada.chat.room.create({ name: "lobby" }),
+    );
+    const other = yield* Effect.promise(() =>
+      ada.chat.room.create({ name: "other" }),
+    );
+
+    const bob = as("bob").chat.live.connect({ token: () => "bob" });
+    const carol = as("carol").chat.live.connect({ token: () => "carol" });
+    const seen = { bob: [] as string[], carol: [] as string[] };
+    const bobGotOne = new Promise((resolve) =>
+      bob.on("message", (message) => resolve(seen.bob.push(message.text))),
+    );
+    carol.on("message", (message) => seen.carol.push(message.text));
+    yield* Effect.promise(async () => {
+      await Promise.all([bob.ready, carol.ready]);
+      await bob.join(roomChannel(lobby.id));
+      await carol.join(roomChannel(other.id));
+    });
+
+    yield* Effect.promise(() =>
+      ada.chat.postMessage({ roomId: lobby.id, text: "hi lobby" }),
+    );
+    // Deliver the messagePosted event, which runs the broadcast listener.
+    yield* Effect.promise(async () => app.events?.drain());
+    yield* Effect.promise(() => bobGotOne);
+
+    expect(seen).toEqual({ bob: ["hi lobby"], carol: [] });
+    bob.close();
+    carol.close();
+  }).pipe(Effect.provide(testApp), Effect.runPromise));
+```
+
+`dispatch: { timer: false }` stops the app from delivering events on its own, and `app.events.drain()` delivers them when the test says so. That makes the order of events in the test fixed.
+
+The history test calls the actions in process with `run`. There is no request, so the test provides the `Chatter` the middleware would:
+
+```ts title="src/services/chat/actions/history.test.ts"
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect, Layer } from "effect";
+import { appOptions } from "../../../app";
+import { Chatter } from "../chatter";
+import { room } from "../resources/room/room.resource";
+import { history } from "./history.action";
+import { postMessage } from "./post-message.action";
+
+// `run` has no request, so the test provides what the middleware would.
+const testApp = Layer.mergeAll(
+  TestApp.layer(appOptions),
+  Layer.succeed(Chatter)({ nickname: "ada" }),
+);
+
+test("history pages back from the newest message", () =>
+  Effect.gen(function* () {
+    const lobby = yield* room.create.run({ name: "lobby" });
+    for (const text of ["one", "two", "three", "four", "five"])
+      yield* postMessage.run({ roomId: lobby.id, text });
+    const texts = (page: { items: readonly { text: string }[] }) =>
+      page.items.map((message) => message.text);
+
+    const first = yield* history.run({ roomId: lobby.id, limit: 2 });
+    expect(texts(first)).toEqual(["five", "four"]);
+
+    const second = yield* history.run({
+      roomId: lobby.id,
+      limit: 2,
+      before: first.nextBefore ?? undefined,
+    });
+    expect(texts(second)).toEqual(["three", "two"]);
+
+    const last = yield* history.run({
+      roomId: lobby.id,
+      limit: 2,
+      before: second.nextBefore ?? undefined,
+    });
+    expect(texts(last)).toEqual(["one"]);
+    expect(last.nextBefore).toBeNull();
+  }).pipe(Effect.provide(testApp), Effect.runPromise));
+```
+
+Run both:
+
+```sh
+bunx brick gen client src/app.ts
+bun test
+```
+
+```txt
+ 2 pass
+ 0 fail
+ 5 expect() calls
+Ran 2 tests across 2 files.
+```
+
+## Next steps
+
+- [WebSockets](/docs/websockets) covers rooms, replay of missed messages, close codes and brokers.
+- [The socket client](/docs/client/sockets) explains reconnects, tokens and errors on the client side.
+- [Paginate results](/docs/guides/paginate-results) compares this keyset query with the cursor of `crud` lists.
