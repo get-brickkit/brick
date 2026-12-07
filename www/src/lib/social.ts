@@ -20,7 +20,7 @@ export const marketingPages = {
   "/examples": {
     title: "Brick examples: TypeScript backend apps you can run",
     description:
-      "Runnable Brick apps on Bun, each with its service graph, HTTP routes, database tables and source code.",
+      "Runnable Brick apps on Bun: what each one does, how it works and what to change to make it yours.",
   },
 };
 

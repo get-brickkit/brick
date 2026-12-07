@@ -2,19 +2,19 @@
 //
 // For every `examples/*/brick.example.json` this writes
 //   src/generated/examples/<slug>.json  metadata + architecture (eagerly bundled)
-//   src/generated/sources/<slug>.json   source files (lazily loaded by the browser)
+//   public/examples/<slug>/<image>      the optional `image` of the example
 // The architecture comes from loading the example's entry in a subprocess, the
 // same data `brick info` prints, so the site never runs example code at request time.
 import { existsSync } from "node:fs";
 import {
+  copyFile,
   mkdir,
   readdir,
   readFile,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -22,82 +22,21 @@ const wwwRoot = resolve(here, "..");
 const repoRoot = resolve(wwwRoot, "..");
 const examplesDir = join(repoRoot, "examples");
 const outDir = join(wwwRoot, "src/generated");
-
-const SKIP_DIRS = new Set([
-  "node_modules",
-  ".git",
-  ".output",
-  ".nitro",
-  ".tanstack",
-  ".vercel",
-  "dist",
-  "build",
-  "meta", // drizzle snapshots
-  "drizzle", // generated migrations
-  "_brick", // written by `brick gen`
-]);
-const SKIP_FILES = new Set([
-  "bun.lock",
-  "package-lock.json",
-  "brick.example.json",
-]);
-const LANGS: Record<string, string> = {
-  ".ts": "ts",
-  ".tsx": "tsx",
-  ".mts": "ts",
-  ".js": "js",
-  ".mjs": "js",
-  ".json": "json",
-  ".md": "md",
-  ".css": "css",
-  ".sql": "sql",
-  ".yml": "yaml",
-  ".yaml": "yaml",
-  ".html": "html",
-  ".sh": "bash",
-};
-const MAX_FILE_BYTES = 40_000;
+const imageDir = join(wwwRoot, "public/examples");
 
 interface ExampleMeta {
   title: string;
   description: string;
   tags?: string[];
   features?: string[];
+  stack?: string[];
+  howItWorks?: string[];
+  customize?: { file: string; change: string }[];
+  docs?: { title: string; href: string }[];
   entry: string;
-  run?: string[];
-  runNote?: string;
+  /** A path inside the example folder. */
+  image?: string;
   order?: number;
-}
-
-async function walk(dir: string, root: string, out: string[] = []) {
-  const entries = await readdir(dir, { withFileTypes: true });
-  await Promise.all(
-    entries.map(async (entry) => {
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name))
-          await walk(join(dir, entry.name), root, out);
-      } else if (
-        !SKIP_FILES.has(entry.name) &&
-        !entry.name.endsWith(".gen.ts")
-      ) {
-        out.push(relative(root, join(dir, entry.name)));
-      }
-    }),
-  );
-  return out;
-}
-
-async function collectSources(dir: string) {
-  const paths = (await walk(dir, dir)).sort((a, b) => a.localeCompare(b));
-  const files = await Promise.all(
-    paths.map(async (path) => {
-      const lang = LANGS[extname(path)];
-      if (!lang || path.startsWith(".env")) return undefined;
-      if ((await stat(join(dir, path))).size > MAX_FILE_BYTES) return undefined;
-      return { path, lang, code: await readFile(join(dir, path), "utf8") };
-    }),
-  );
-  return files.filter((file) => file !== undefined);
 }
 
 function loadArchitecture(dir: string, entry: string) {
@@ -133,7 +72,7 @@ if (!existsSync(join(repoRoot, "packages/core/dist/index.js"))) {
 
 await rm(outDir, { recursive: true, force: true });
 await mkdir(join(outDir, "examples"), { recursive: true });
-await mkdir(join(outDir, "sources"), { recursive: true });
+await rm(imageDir, { recursive: true, force: true });
 
 async function processExample(slug: string) {
   const dir = join(examplesDir, slug);
@@ -144,8 +83,22 @@ async function processExample(slug: string) {
     if (!meta[key]) throw new Error(`${metaPath}: "${key}" is required`);
   }
   const architecture = loadArchitecture(dir, meta.entry);
-  const sources = await collectSources(dir);
-  const readme = sources.find((f) => f.path === "README.md");
+  const customize = meta.customize ?? [];
+  for (const { file } of customize) {
+    if (!existsSync(join(dir, file)))
+      throw new Error(`${metaPath}: customize file "${file}" does not exist`);
+  }
+  let image: string | undefined;
+  if (meta.image) {
+    if (!existsSync(join(dir, meta.image)))
+      throw new Error(`${metaPath}: image "${meta.image}" does not exist`);
+    await mkdir(join(imageDir, slug), { recursive: true });
+    await copyFile(
+      join(dir, meta.image),
+      join(imageDir, slug, basename(meta.image)),
+    );
+    image = `/examples/${slug}/${basename(meta.image)}`;
+  }
   await writeFile(
     join(outDir, "examples", `${slug}.json`),
     JSON.stringify({
@@ -153,17 +106,15 @@ async function processExample(slug: string) {
       ...meta,
       tags: meta.tags ?? [],
       features: meta.features ?? [],
-      run: meta.run ?? [],
-      readme: readme?.code,
-      fileCount: sources.length,
+      stack: meta.stack ?? [],
+      howItWorks: meta.howItWorks ?? [],
+      customize,
+      docs: meta.docs ?? [],
+      image,
       architecture,
     }),
   );
-  await writeFile(
-    join(outDir, "sources", `${slug}.json`),
-    JSON.stringify(sources),
-  );
-  console.log(`[examples] ${slug}: ${sources.length} files`);
+  console.log(`[examples] ${slug}`);
   return true;
 }
 

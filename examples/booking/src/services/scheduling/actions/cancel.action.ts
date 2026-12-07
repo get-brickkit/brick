@@ -14,6 +14,7 @@ import { bookings } from "../tables/booking.table";
 
 export const cancel = scheduling.action({
   name: "cancel",
+  emits: ["scheduling.bookingCancelled"],
   input: Schema.Struct({ id: Schema.String }),
   output: Booking,
   rateLimit: [{ per: "ip", max: 30, windowMs: MINUTE }],
