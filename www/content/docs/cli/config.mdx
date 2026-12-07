@@ -1,42 +1,27 @@
 ---
-title: "brick.config.ts"
-description: Set the entry, paths and the dev, build, gen and lint settings once in brick.config.ts.
+title: brick.config.ts
+description: Every key of brick.config.ts, what it replaces on the command line, and which commands read it.
+snippets: checked
 ---
 
-`brick.config.ts` holds project and tooling settings: where the app and its services are, what the CLI generates, and how `brick dev`, `brick build` and `brick lint` run. Without it you repeat flags in every script, such as `brick dev src/app.ts --client _brick/contract.ts --frontend '…'`.
-
-The file is optional. Without one, every command behaves as it did before the file existed.
+`brick.config.ts` holds the project settings that the CLI and its lint rules read: where the app and its services are, what `brick gen` writes, and how `brick dev`, `brick build`, and `brick lint` run. The file is optional. Without it, you pass the entry and the flags on each command.
 
 ```ts title="brick.config.ts"
 import { defineConfig } from "@brickkit/cli/config";
 
 export default defineConfig({
-  entry: "src/app.ts", // default export is the BrickApp
-  services: "src/services", // scanned for *.action.ts, *.command.ts, …
-  generated: "_brick", // services.gen.ts and contract.ts go here
-
-  client: {
-    output: "_brick/contract.ts", // brick gen client; brick dev keeps it current
-  },
-  openapi: {
-    output: "openapi.json", // brick gen openapi
-  },
-
+  entry: "src/app.ts",
+  services: "src/services",
+  generated: "_brick",
+  client: { output: "web/src/contract.ts" },
+  openapi: { output: "openapi.json" },
   dev: {
     port: 4000,
-    frontend: "vite --host localhost --port 5178 --strictPort",
-    dashboard: { port: 4001, historyDays: 7 }, // or false
+    frontend: "bun run --cwd web dev",
+    dashboard: { port: 9400, historyDays: 7 },
   },
-
-  build: {
-    outdir: "dist/brick",
-  },
-
-  dashboard: {
-    extension: "src/dashboard/index.tsx",
-    theme: { light: { primary: "oklch(0.55 0.2 260)" } },
-  },
-
+  build: { outdir: "dist/brick" },
+  dashboard: { extension: "src/dashboard/index.tsx" },
   lint: {
     presets: ["recommended", "layout"],
     rules: { "brick/test-colocated": "warn" },
@@ -45,12 +30,13 @@ export default defineConfig({
 });
 ```
 
-With this file, the scripts shrink to the command names:
+With that file, the package scripts need no arguments:
 
 ```json title="package.json"
 {
   "scripts": {
     "dev": "brick dev",
+    "start": "brick start",
     "build": "brick build",
     "gen": "brick gen",
     "lint": "brick lint"
@@ -60,44 +46,57 @@ With this file, the scripts shrink to the command names:
 
 ## Every key
 
-Paths are relative to the folder that holds `brick.config.ts`.
+Every key is optional. Paths are relative to the folder that holds `brick.config.ts`.
 
-| Key                    | Default           | Replaces                                               | Used by                                                                                                   |
-| :--------------------- | :---------------- | :----------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
-| `entry`                | `src/app.ts`      | the `[entry]` argument                                 | dev, start, worker, build, gen, info, lint                                                                |
-| `services`             | `src/services`    | new                                                    | the [services manifest](/docs/project-structure#the-services-manifest), layout rules                      |
-| `generated`            | `_brick`          | new                                                    | `services.gen.ts`, and the default `contract.ts` of `brick gen client`                                    |
-| `client.output`        | none (no client)  | `dev --client`, `gen client --output`                  | dev, gen client                                                                                           |
-| `openapi.output`       | stdout            | `gen openapi --output`                                 | gen openapi                                                                                               |
-| `dev.port`             | `4000`            | `dev --port`                                           | dev                                                                                                       |
-| `dev.frontend`         | none              | `dev --frontend` (requires `client.output`)            | dev                                                                                                       |
-| `dev.dashboard`        | `{}` (on)         | `--dashboard-port`, `--history-days`, `--no-dashboard` | dev; `false` turns the dashboard off                                                                      |
-| `build.outdir`         | `dist/brick`      | `build --outdir`                                       | build                                                                                                     |
-| `build.requestLogging` | `true`            | `build --no-request-logging`                           | build; only `true` is accepted, set `requestLogging` in `brick()`                                         |
-| `dashboard.extension`  | none              | new                                                    | dev, build: the dashboard extension entry                                                                 |
-| `dashboard.theme`      | built-in tokens   | new                                                    | dashboard colours, radius (`radius`) and fonts (`fonts.sans`, `fonts.mono`), per scheme (`light`, `dark`) |
-| `lint.presets`         | `["recommended"]` | new                                                    | `brick lint`, the ESLint and oxlint plugin                                                                |
-| `lint.rules`           | `{}`              | new                                                    | per-rule `"error"`, `"warn"` or `"off"`, except rules that are always errors                              |
-| `lint.ignore`          | `[]`              | new                                                    | glob patterns skipped by every rule                                                                       |
+| Key                    | Default            | Flag it replaces                                       | Read by                                                                            |
+| :--------------------- | :----------------- | :----------------------------------------------------- | :--------------------------------------------------------------------------------- |
+| `entry`                | `src/app.ts`       | the `[entry]` argument                                 | every command                                                                      |
+| `services`             | `src/services`     | none                                                   | the services manifest, `brick dev` file watching, the layout lint rules            |
+| `generated`            | `_brick`           | none                                                   | `services.gen.ts` and the default client contract                                  |
+| `client.output`        | none               | `dev --client`, `gen client --output`                  | `brick dev`, `brick gen client`, bare `brick gen`                                  |
+| `openapi.output`       | none (stdout)      | `gen openapi --output`                                 | `brick gen openapi`, bare `brick gen`                                              |
+| `dev.port`             | `4000`             | `dev --port`                                           | `brick dev`                                                                        |
+| `dev.frontend`         | none               | `dev --frontend`                                       | `brick dev`. Needs `client.output`.                                                |
+| `dev.dashboard`        | on, port `9400`    | `--dashboard-port`, `--history-days`, `--no-dashboard` | `brick dev`. `{ port, historyDays }`, or `false` to turn the dashboard off.        |
+| `build.outdir`         | `dist/brick`       | `build --outdir`                                       | `brick build`                                                                      |
+| `build.requestLogging` | `true`             | none                                                   | `brick build`. Only `true` is accepted. Set `requestLogging` in `brick()`.         |
+| `dashboard.extension`  | none               | `--dashboard-extension`                                | `brick dev`, `brick start`, `brick build`                                          |
+| `dashboard.theme`      | the built-in theme | none                                                   | the dashboard: `light` and `dark` token maps, `radius`, `fonts.sans`, `fonts.mono` |
+| `lint.presets`         | `["recommended"]`  | none                                                   | `brick lint` and the ESLint and oxlint plugins                                     |
+| `lint.rules`           | `{}`               | none                                                   | the same. Maps a rule to `"error"`, `"warn"`, or `"off"`.                          |
+| `lint.ignore`          | `[]`               | none                                                   | the same. Glob patterns that no rule checks.                                       |
 
-## Rules for the file
+The services manifest is `<generated>/services.gen.ts`. It imports every definition file under `services`, so each one registers itself. See [Project structure](/docs/project-structure) for the file names it looks for.
 
-**Precedence.** A CLI flag wins over an environment variable (`PORT`), which wins over the config file, which wins over the default. Existing scripts keep working unchanged: `brick dev src/app.ts --port 5000` still serves `src/app.ts` on 5000. Flags that can only switch something off, such as `--no-dashboard`, win when given; otherwise the config decides. A `--dashboard-port` or `--history-days` flag turns the dashboard back on when the config sets `dev.dashboard: false`.
+## A flag wins over the file
 
-**Location.** Brick looks for `brick.config.ts` in the working directory and its parents. In a monorepo, `--config path/to/brick.config.ts` picks one explicitly; every command takes it. With a config file, a bare `brick` runs `brick dev`, and a bare `brick gen` writes the services manifest, then the client contract and OpenAPI document when `client.output` and `openapi.output` are set.
+A flag on the command line wins over an environment variable, which wins over the config file, which wins over the default. `brick dev src/app.ts --port 5000` serves `src/app.ts` on port 5000 whatever the file says.
 
-**Validation.** `defineConfig` gives types in the editor, and the CLI validates the file when it loads it. An unknown key, a bad type, or `dev.frontend` without `client.output` fails with the key's path:
+Two dashboard rules follow from that order:
+
+- `--no-dashboard` turns the dashboard off even when the config sets `dev.dashboard`.
+- `--dashboard-port` or `--history-days` turns it back on when the config sets `dev.dashboard: false`.
+
+## The CLI checks the file when it loads it
+
+`defineConfig` types the file in the editor. The CLI then checks the values, because a `.ts` file can still hold anything at run time. An unknown key, a value of the wrong type, or `dev.frontend` without `client.output` stops the command with exit code `1` and one line that names the key:
 
 ```text
 brick.config.ts: dev.dashboard.port must be a port number
+brick.config.ts: dev.frontend requires client.output
+brick.config.ts: lint.rules: Brick: brick/no-cross-service-tables is always an error and cannot be turned off
 ```
 
-**Dev dependency.** `defineConfig` comes from `@brickkit/cli/config`, which loads only the config types and checks, not the dev server or the build. `@brickkit/cli` exports it too.
+`@brickkit/cli/config` loads only the types and these checks, not the dev server or the bundler. `@brickkit/cli` exports `defineConfig` too.
 
-**Lint reads the same file.** `brick lint` uses `lint` and the paths above. The ESLint and oxlint plugin reads it through `brick.configs.fromProject()`, so presets and paths are set in one place. See [Lint](/docs/cli/lint).
+## Runtime settings stay in brick()
 
-## What stays out of the config
+The config file holds tooling settings only. What the app does at run time is an option of `brick()` in the entry: `prefix`, `docs`, `telemetry`, `events`, `role`, `dashboard` for production, and the socket broker. That way the app behaves the same under `brick dev`, `brick start`, a built server, and a test that imports it.
 
-Runtime behaviour stays in `brick()` in `app.ts`: `prefix`, `docs`, `telemetry`, `events`, the socket broker. The app must run the same however it's started, including from tests that import it directly.
+Secrets never go in `brick.config.ts`. Read them with `defineSecret()`. The [`no-env-outside-secrets`](/docs/cli/lint#no-env-outside-secrets) lint rule reports a direct read of `process.env` outside `secrets.ts` and config files.
 
-Secrets never go here. Read them through [secrets](/docs/reference/configuration#secrets-management-brickkitcore); the `no-env-outside-secrets` lint rule enforces it.
+## Next
+
+- [Configuration and secrets](/docs/configuration-and-secrets) covers the settings of the app itself.
+- [`brick lint`](/docs/cli/lint) lists the presets and rules that `lint` turns on.
+- [Project structure](/docs/project-structure) explains the `services` folder and the manifest.

@@ -1,5 +1,82 @@
 ---
-title: "start"
-description: "Run the production server."
-draft: true
+title: start
+description: How brick start serves the app in production, and how --role splits it into API and worker processes.
+snippets: checked
 ---
+
+`brick start` serves your app in production. It loads the entry once, starts the app's layer, and serves HTTP until it gets `SIGINT` or `SIGTERM`. It does not watch files and serves no development dashboard.
+
+```sh
+brick start src/app.ts --port 8080
+```
+
+```text
+[Brick-TS] Loading application entry: /srv/uptime/src/app.ts
+
+🧱 Brick-TS Production Server
+   Registered Services: 1
+   • uptime (9 actions)
+     -> GET    /api/uptime/monitor/:id
+     -> GET    /api/uptime/status
+     -> POST   /api/uptime/check
+     ...
+
+⚡ API Gateway running on: http://localhost:8080
+🩺 Health check:        http://localhost:8080/_health
+🗺️ Architecture graph:  http://localhost:8080/_brick/services
+```
+
+## The app runs as it was built
+
+`brick start` serves the app with the options you gave `brick()`: its prefix, docs, telemetry, events, and production dashboard. The CLI adds only the port. So the same entry behaves the same under `brick start`, a [built server](/docs/cli/build), and a test.
+
+On `SIGINT` or `SIGTERM`, `brick start` shuts the app down: it finishes the event deliveries in flight, closes the app's layer, and exits with `0`. A second signal exits at once.
+
+## --role picks what the process does
+
+One app can run as several processes. `--role` sets `BRICK_ROLE` before the entry loads, and `BRICK_ROLE` wins over the `role` option of `brick()`:
+
+| Role     | Serves HTTP | Delivers events, runs schedules, workflow recovery, and `background` layers |
+| :------- | :---------- | :-------------------------------------------------------------------------- |
+| `all`    | yes         | yes. This is the default.                                                   |
+| `api`    | yes         | no. It records events for a worker to deliver.                              |
+| `worker` | no          | yes                                                                         |
+
+```sh
+brick start src/app.ts --role api
+brick start src/app.ts --role worker
+```
+
+A `worker` process prints `🛠️ Worker: no HTTP, only the app's background work` and opens no port. [Process roles](/docs/process-roles) explains what runs where. [`brick worker`](/docs/cli/worker) is another way to run only the background work.
+
+## The production dashboard is the app's choice
+
+`brick start` serves a monitoring dashboard only when the app passes `dashboard` to `brick()`. The CLI decides nothing about its port, host, or sign-in. `--dashboard-extension` and the `dashboard` keys of `brick.config.ts` add an extension and a theme to it. See [Production dashboard](/docs/dashboard/production-dashboard).
+
+## Flags
+
+| Flag                           | Default                                            | Description                                                                       |
+| :----------------------------- | :------------------------------------------------- | :-------------------------------------------------------------------------------- |
+| `[entry]`                      | `entry` from the config                            | The module that default-exports the app.                                          |
+| `--port <number>`              | `PORT`, then `4000`                                | The HTTP port. `dev.port` in the config does not apply.                           |
+| `--role <api\|worker\|all>`    | `BRICK_ROLE`, then `role` in `brick()`, then `all` | What this process does. Sets `BRICK_ROLE`.                                        |
+| `--dashboard-extension <file>` | `dashboard.extension`                              | A dashboard extension module, or the `dashboard` folder that `brick build` wrote. |
+| `--config <path>`              | nearest `brick.config.ts`                          | The config file to read.                                                          |
+
+## Config keys
+
+`brick start` reads `entry`, `dashboard.extension`, and `dashboard.theme`. It ignores the `dev` keys.
+
+## Exit codes
+
+| Code         | When                                                                                                   |
+| :----------- | :----------------------------------------------------------------------------------------------------- |
+| `0`          | The process stopped on `SIGINT` or `SIGTERM`.                                                          |
+| `1`          | The entry is missing or exports no app, the port is taken, a flag is wrong, or the app's layer failed. |
+| `130`, `143` | A second `SIGINT` (`130`) or `SIGTERM` (`143`) arrived before the shutdown finished.                   |
+
+## Next
+
+- [Process roles](/docs/process-roles) explains the API and worker split.
+- [Deploy](/docs/deploy) runs `brick start` in a container.
+- [`brick build`](/docs/cli/build) bundles the app so production needs no install step.

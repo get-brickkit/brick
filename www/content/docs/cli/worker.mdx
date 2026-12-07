@@ -1,5 +1,71 @@
 ---
-title: "worker"
-description: "Run a process that handles background work only."
-draft: true
+title: worker
+description: How brick worker delivers the app's events and runs its schedules in a process that serves no HTTP.
+snippets: checked
 ---
+
+`brick worker` runs the app's background work in a process of its own. It loads the entry, starts the app's layer, delivers the events in the outbox to their listeners, and runs the schedules. It opens no port.
+
+```sh
+brick worker src/app.ts
+```
+
+```text
+[Brick-TS] Loading application entry: /srv/uptime/src/app.ts
+
+🧱 Brick-TS Worker
+   Delivering events to 0 listeners: none
+   Running 1 schedule: check-all
+```
+
+## Run it beside processes that only record events
+
+An API process can record events without delivering them. Set `events: { dispatch: false }` in `brick()` for that process, or start it with `brick start --role api`. The API process then writes each event to the outbox table, and the worker delivers it. Workflow runs that a listener or schedule starts run in the worker too.
+
+```sh
+brick start src/app.ts --role api   # serves HTTP, records events
+brick worker src/app.ts             # delivers events, runs schedules
+```
+
+Several workers can share one database. Each schedule runs once per due time across them, and each event is delivered at least once.
+
+## brick worker and brick start --role worker
+
+Both serve no HTTP. They differ in how they treat the app:
+
+- `brick worker` needs an app with `events`, and stops with an error if the app only records them. It prints the listeners and schedules it runs.
+- `brick start --role worker` sets `BRICK_ROLE=worker` and starts any app, including one with only `background` layers and no events. It serves the app's production dashboard if the app asks for one.
+
+Use `brick start --role` to deploy one command with a different role per process. Use `brick worker` to have the CLI refuse an app with nothing to deliver.
+
+## Flags
+
+| Flag              | Default                   | Description                              |
+| :---------------- | :------------------------ | :--------------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that default-exports the app. |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.                 |
+
+## Config keys
+
+`brick worker` reads `entry` only.
+
+## Exit codes
+
+| Code         | When                                                                                         |
+| :----------- | :------------------------------------------------------------------------------------------- |
+| `0`          | The process stopped on `SIGINT` or `SIGTERM` after it finished the deliveries in flight.     |
+| `1`          | The entry is missing, it exports no app, the app has no `events`, or it only records events. |
+| `130`, `143` | A second `SIGINT` or `SIGTERM` arrived before the shutdown finished.                         |
+
+The two refusals print one line each:
+
+```text
+Brick: this app has no events, so a worker has nothing to deliver.
+Brick: this app only records events (events.dispatch is false), so a worker would deliver nothing. Enable dispatch for the worker process.
+```
+
+## Next
+
+- [Events and listeners](/docs/events-and-listeners) explains the outbox and delivery.
+- [Process roles](/docs/process-roles) compares the roles in detail.
+- [Run an API and a worker separately](/docs/guides/run-api-and-worker-separately) is the deploy recipe.

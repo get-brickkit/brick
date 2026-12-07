@@ -1,85 +1,90 @@
 ---
-title: "Overview"
-description: Command-line developer and build tooling for Brick-TS applications.
+title: Overview
+description: What the brick command does, how it finds your app, and which command to run for each job.
+snippets: checked
 ---
 
-The `brick` CLI ships with `@brickkit/cli` to provide development live reload, production servers, bundling, and code generation tooling.
+`brick` is Brick's command line. It ships in `@brickkit/cli`, runs on Bun 1.2 or later, and works on one thing: the app that your entry file default-exports.
 
-## Installation
-
-Install `@brickkit/cli` alongside `@brickkit/effect`. The CLI runs apps made with [`@brickkit/effect`](/docs/upgrade-from-0-16) only.
-
-<Tabs items={["bun", "pnpm", "npm"]}>
-  <Tab value="bun">
-
-```bash
-bun add @brickkit/cli @brickkit/effect
+```sh
+bun add @brickkit/cli
+bunx brick dev src/app.ts
 ```
 
-  </Tab>
-  <Tab value="pnpm">
+The entry is a module whose default export is the value `brick()` returns. It does not call `listen()`, because each command decides how to run the app:
 
-```bash
-pnpm add @brickkit/cli @brickkit/effect
+```ts title="src/app.ts"
+import { brick, defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const greetings = defineService("greetings");
+
+greetings.action({
+  name: "hello",
+  input: Schema.Struct({ name: Schema.String }),
+  output: Schema.Struct({ message: Schema.String }),
+  execute: ({ input }) => Effect.succeed({ message: `Hello, ${input.name}` }),
+});
+
+export default brick({ services: [greetings] });
 ```
 
-  </Tab>
-  <Tab value="npm">
+## One command per job
 
-```bash
-npm install @brickkit/cli @brickkit/effect
+| Command                                  | What it does                                                                    |
+| :--------------------------------------- | :------------------------------------------------------------------------------ |
+| [`brick dev`](/docs/cli/dev)             | Runs the app, restarts it when a file changes, and serves the local dashboard.  |
+| [`brick start`](/docs/cli/start)         | Runs the app in production, as an API process, a worker process, or both.       |
+| [`brick worker`](/docs/cli/worker)       | Delivers events and runs schedules, with no HTTP server.                        |
+| [`brick build`](/docs/cli/build)         | Bundles the app into one `server.js` that runs with `bun`.                      |
+| [`brick schedules`](/docs/cli/schedules) | Lists the app's schedules, or makes one due now.                                |
+| [`brick db`](/docs/cli/db)               | Writes migrations, applies them, or pushes the schema straight to the database. |
+| [`brick gen`](/docs/cli/gen)             | Writes the OpenAPI document, the typed client contract, and the services list.  |
+| [`brick lint`](/docs/cli/lint)           | Checks the project against Brick's layout, bug, and security rules.             |
+| [`brick info`](/docs/cli/info)           | Prints the app's architecture as JSON.                                          |
+| [`brickClient`](/docs/cli/vite) in Vite  | Does the job of `brick dev --client` inside a Vite dev server and build.        |
+
+`brick --help` lists the commands, and `brick <command> --help` lists the flags of one. `brick --version` prints the CLI version. A bare `brick` runs `brick dev`.
+
+## The entry comes from the argument or the config
+
+Every command takes the entry as its one positional argument. When you leave it out, the command reads `entry` from [`brick.config.ts`](/docs/cli/config), which defaults to `src/app.ts`. Without a config file, a command that needs an app and gets no argument stops with an error.
+
+```sh
+brick info src/app.ts      # argument
+brick info                 # entry from brick.config.ts
+brick --config apps/api/brick.config.ts info
 ```
 
-  </Tab>
-</Tabs>
+The CLI looks for `brick.config.ts` in the working folder and then in each parent folder. `--config <path>` picks one file instead, which helps in a monorepo. Every command takes `--config`.
 
-Run commands with `bunx brick` or add them to your `package.json` scripts:
+## The port follows one order
 
-```json title="package.json"
-{
-  "scripts": {
-    "dev": "brick dev src/server.ts --port 4000",
-    "start": "brick start src/server.ts",
-    "build": "brick build src/server.ts --outdir dist/brick",
-    "gen:openapi": "brick gen openapi src/server.ts --output openapi.json",
-    "gen:client": "brick gen client src/server.ts --output src/_brick/contract.ts",
-    "info": "brick info src/server.ts"
-  }
-}
+`brick dev`, `brick start`, and a built server pick their port in this order. The first one that is set wins:
+
+1. The `--port` flag.
+2. The `PORT` environment variable.
+3. `dev.port` in `brick.config.ts`, for `brick dev` only. A built server uses `brick build --port` here instead.
+4. `4000`.
+
+A port outside `1` to `65535` stops the command:
+
+```text
+error: option '--port <number>' argument '99999' is invalid. Invalid port: 99999. Port must be an integer between 1 and 65535
 ```
 
-## Command Summary
+## Exit codes
 
-| Command                         | Arguments & Flags                                                                                                                           | Description                                                                                  |
-| :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------- |
-| `brick dev`                     | `[entry] [--port <number>] [--dashboard-port <number>] [--history-days <number>] [--no-dashboard] [--client <file>] [--frontend <command>]` | Start local development server with file watching, live reload, and a local dashboard.       |
-| `brick start`                   | `[entry] [--port <number>]`                                                                                                                 | Start production server without file watchers.                                               |
-| `brick build`                   | `<entry> [--outdir <dir>] [--port <number>]`                                                                                                | Bundle a default-exported `BrickApp` into a standalone Bun server.                           |
-| `brick gen openapi`             | `<entry> [--output <file>]`                                                                                                                 | Generate OpenAPI 3.1 JSON specification from services.                                       |
-| `brick gen client`              | `<entry> [--output <file>]`                                                                                                                 | Generate typed browser client contract file (`_brick/contract.ts`).                          |
-| `brick gen manifest`            | `[--config <path>]`                                                                                                                         | Write `_brick/services.gen.ts`, which imports every definition file.                         |
-| `brick db generate`             | `[entry] [--out <dir>] [--name <name>]`                                                                                                     | Write a SQL migration for every database's schema changes ([Database Schema](/docs/cli/db)). |
-| `brick db migrate`              | `[entry] [--out <dir>]`                                                                                                                     | Apply the migrations that have not run yet.                                                  |
-| `brick db push`                 | `[entry] [--force]`                                                                                                                         | Change a development database to match the schema, without migration files.                  |
-| `brick schedules`               | `[entry] [--run <name>]`                                                                                                                    | List the app's [schedules](/docs/schedules) with their next run, or make one due now.        |
-| `brick lint`                    | `[entry] [--config <path>]`                                                                                                                 | Check the project against the Brick lint file and app rules.                                 |
-| `brick info` / `brick services` | `<entry>`                                                                                                                                   | Export the complete runtime architecture JSON schema (`ArchitectureSchema`).                 |
+| Code         | When                                                                                                                         |
+| :----------- | :--------------------------------------------------------------------------------------------------------------------------- |
+| `0`          | The command finished, or a long-running command (`dev`, `start`, `worker`) stopped on `SIGINT` or `SIGTERM`.                 |
+| `1`          | A flag or argument was wrong, `brick.config.ts` was not valid, the command failed, or `brick lint` found at least one error. |
+| `130`, `143` | A second `SIGINT` (`130`) or `SIGTERM` (`143`) stopped a long-running command before its shutdown finished.                  |
 
-### Effect apps only
+A wrong flag prints the error and the command's help. A config error prints one line that names the file and the key. Any other failure prints `Fatal error:` and the error with its stack.
 
-Every command above loads an app made by `brick()` of [`@brickkit/effect`](/docs/upgrade-from-0-16): `dev`, `start`, `worker`, `build`, `schedules`, `gen openapi`, `gen client`, `info` and `lint`, and `db generate`, `db migrate` and `db push`. Any other default export is refused with a message that says what the entry must export. The dashboard shows the app's requests, traces, logs, services, sockets, schedules and workflow runs, and its MCP offers the app's `dashboard: true` tools.
+## Next
 
-Every command takes `--config <path>`. With a [`brick.config.ts`](/docs/cli/config), the entry and most flags come from the config file, so the scripts become `brick dev`, `brick build`, `brick gen` and `brick lint`.
-
-## Port Resolution Rules
-
-For `dev` and `start`, the listening port is resolved in strict precedence order:
-
-1. **CLI Flag**: `--port <number>` (e.g. `brick dev --port 5000`)
-2. **Environment Variable**: `PORT` (e.g. `PORT=3000 brick dev`)
-3. **Config file**: `dev.port` in `brick.config.ts` (`brick dev` only)
-4. **Default**: `4000`
-
-Port values must be valid integers between `1` and `65535`. Out-of-range values or non-numeric strings cause the CLI to exit immediately with an error.
-
-To generate contracts before frontend startup, see [coordinated development](/docs/cli/dev#generate-contracts-before-frontend-startup). For typed query and mutation options, see [TanStack Query](/docs/client/tanstack-query).
+- [`brick.config.ts`](/docs/cli/config) sets the entry, the paths, and the defaults of every command.
+- [`brick dev`](/docs/cli/dev) explains the development server.
+- [Deploy](/docs/deploy) shows which commands run in production.
