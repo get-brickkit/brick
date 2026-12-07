@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Option } from "effect";
 import {
@@ -33,6 +33,7 @@ import {
 } from "../src/dashboard-extension";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
+import { tempProject } from "./helpers";
 
 const fixture = join(import.meta.dir, "fixtures/dashboard-extension");
 const entry = join(fixture, "index.ts");
@@ -248,7 +249,7 @@ describe("the extension build", () => {
 
   it("brick build writes it beside the server", async () => {
     // In the package, where the server bundle finds @brickkit/core.
-    const outdir = join(import.meta.dir, "fixtures", ".dashboard-build");
+    const outdir = join(await tempProject("dashboard-build"), "out");
     try {
       const result = await buildApplication({
         entry: join(import.meta.dir, "fixtures/effect-app.ts"),
@@ -268,7 +269,7 @@ describe("the extension build", () => {
         }),
       ).rejects.toThrow('no token "nope"');
     } finally {
-      rmSync(outdir, { recursive: true, force: true });
+      rmSync(dirname(outdir), { recursive: true, force: true });
     }
   });
 });
@@ -642,7 +643,7 @@ describe("plugin dashboard extensions", () => {
   };
 
   it("brick build writes the app's and its plugins' parts and a loader, and production serves them", async () => {
-    const outdir = join(import.meta.dir, "fixtures", ".plugin-build");
+    const outdir = join(await tempProject("plugin-build"), "out");
     try {
       const result = await buildApplication({
         entry: pluginApp,
@@ -691,12 +692,12 @@ describe("plugin dashboard extensions", () => {
         dashboard.stop();
       }
     } finally {
-      rmSync(outdir, { recursive: true, force: true });
+      rmSync(dirname(outdir), { recursive: true, force: true });
     }
   });
 
   it("brick build writes a plugin's extension when the app has none", async () => {
-    const outdir = join(import.meta.dir, "fixtures", ".plugin-only-build");
+    const outdir = join(await tempProject("plugin-only-build"), "out");
     try {
       const result = await buildApplication({ entry: pluginApp, outdir });
       const folder = join(outdir, "dashboard");
@@ -708,12 +709,12 @@ describe("plugin dashboard extensions", () => {
         "From a plugin",
       );
     } finally {
-      rmSync(outdir, { recursive: true, force: true });
+      rmSync(dirname(outdir), { recursive: true, force: true });
     }
   });
 
   it("brick build fails, naming the plugin, when its extension does not build", async () => {
-    const outdir = join(import.meta.dir, "fixtures", ".plugin-broken-build");
+    const outdir = join(await tempProject("plugin-broken-build"), "out");
     try {
       await expect(
         buildApplication({
@@ -723,7 +724,7 @@ describe("plugin dashboard extensions", () => {
       ).rejects.toThrow("plugin @acme/brick-broken failed to build");
       expect(existsSync(outdir)).toBe(false);
     } finally {
-      rmSync(outdir, { recursive: true, force: true });
+      rmSync(dirname(outdir), { recursive: true, force: true });
     }
   });
 

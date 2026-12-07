@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 // The browser client's own checker, which core does not export.
 import { socketChecker } from "../../core/src/client/socket-check";
 import { createBrickClient } from "@brickkit/core/client";
@@ -29,6 +29,7 @@ import {
   CLI,
   capture,
   freePort,
+  ownFixture,
   runCli,
   tempProject,
   waitFor,
@@ -655,12 +656,14 @@ describe("schedules of an Effect app", () => {
   it("shows them in the dev dashboard's Schedules view, and runs one", async () => {
     const root = await project("effect-schedules-dev");
     const env = { EFFECT_SCHEDULES_DB: join(root, "schedules.db") };
+    const entry = await ownFixture("effect-schedules-app.ts");
+    roots.push(dirname(entry));
     const port = freePort();
     const dashboardPort = freePort();
     spawn(
       [
         "dev",
-        schedulesFixture,
+        entry,
         "--port",
         String(port),
         "--dashboard-port",

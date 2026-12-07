@@ -1,22 +1,33 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { DashboardSnapshot } from "../src/dashboard-protocol";
-import { CLI, capture, freePort, waitFor, waitForOutput } from "./helpers";
+import {
+  CLI,
+  capture,
+  freePort,
+  ownFixture,
+  waitFor,
+  waitForOutput,
+} from "./helpers";
 
 // What `brick dev` with its dashboard shows of an app's log lines: the
 // terminal prints every one, and the Logs view lists those of schedules and
 // listeners next to those of requests.
-const fixture = join(import.meta.dir, "fixtures/dev-logs-app.ts");
-
 const children: ReturnType<typeof Bun.spawn>[] = [];
+const folders: string[] = [];
 afterEach(async () => {
   for (const child of children.splice(0)) {
     child.kill();
     await child.exited;
   }
+  for (const folder of folders.splice(0))
+    await rm(folder, { recursive: true, force: true });
 });
 
 async function dev() {
+  const fixture = await ownFixture("dev-logs-app.ts");
+  folders.push(dirname(fixture));
   const port = freePort();
   const dashboardPort = freePort();
   const child = Bun.spawn(
