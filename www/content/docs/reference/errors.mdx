@@ -79,7 +79,7 @@ Every action may fail with these classes without listing them in `errors`. Impor
 | `RateLimited`         | `RATE_LIMITED`          | 429        | `Too Many Requests`                           | A `rateLimit` refused the call. `details.retryAfterSeconds` says when to retry.                           |
 | `InternalServerError` | `INTERNAL_SERVER_ERROR` | 500        | `Internal Server Error`                       | Something broke on the server. Brick raises it for an undeclared failure or a defect, and logs the cause. |
 
-A CRUD operation that its `access` refuses answers `FORBIDDEN` with the message `Access denied for action '<resource>.<operation>'`. A rate limit answers `RATE_LIMITED` with the message `Too many calls to '<name>'; retry in <n> s`.
+A CRUD action that its `access` refuses answers `FORBIDDEN` with the message `Access denied for action '<resource>.<operation>'`. A rate limit answers `RATE_LIMITED` with the message `Too many calls to '<name>'; retry in <n> s`.
 
 ## Codes Brick answers with on its own
 
@@ -87,7 +87,7 @@ These codes come from a `BrickError`, which carries a free `code`, `status`, `me
 
 | `code`                  | Status     | `message`                                           | When                                                                                                                                               |
 | ----------------------- | ---------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `HTTP_ERROR`            | 400 to 499 | The thrown value's `message`, else `Endpoint error` | A raw endpoint's handler failed with a value that has a numeric `status` from 400 to 499.                                                          |
+| `HTTP_ERROR`            | 400 to 499 | The thrown value's `message`, else `Endpoint error` | A raw endpoint failed with a value that has a numeric `status` from 400 to 499.                                                                    |
 | `PAYLOAD_TOO_LARGE`     | 413        | `Request body exceeds <limit> bytes`                | The request body is over its limit. Brick refuses it from `Content-Length` before it reads the body, or stops reading a chunked body at the limit. |
 | `CLIENT_CLOSED_REQUEST` | 499        | `Client Closed Request`                             | The work was interrupted and nothing failed, such as when the client disconnected. Brick does not log it as a server error.                        |
 | `SERVICE_UNAVAILABLE`   | 503        | `Webhook storage is unavailable; retry later`       | A webhook could not record its delivery because its storage is down. `details` holds the storage's message.                                        |
