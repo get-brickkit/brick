@@ -1,26 +1,35 @@
 ---
-title: "Keep a change history"
-description: Keep the values an update wrote in a table of your own, in the write's transaction, and tie them to the built-in audit log by trace id.
+title: Keep a change history
+description: Save the values each update writes in a plugin-owned table, in the update's transaction, and join them to the audit log by trace id.
+snippets: checked
 ---
 
-Brick's built-in [audit log](/docs/audit-log) records who changed which record, and when. It deliberately copies no values: a log that held them would be a second copy of your data without its access rules. Use it for the question "who changed this".
+You will build a plugin that saves the fields each update of a post changes, and an action that reads them back with who made each change. The [audit log](/docs/audit-log) already records who changed a record and when, but it copies no values. The plugin keeps the values in a table of its own, so you can protect and prune it apart from your data.
 
-Some apps also need "what did it change". This recipe keeps that, in a table you can protect, prune and expose separately from the audit log. It builds a plugin with `definePlugin` that owns its table and subscribes to the host resource's updates, so installing it is one line.
+You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
 
-The plugin does not record the actor. The audit log already does, by the service's `identity` hook, and the two rows of one call share a `trace_id`.
+## Write the plugin and install it
 
-On `@brickkit/effect`, the audit log takes the actor from the `identity` of the service's [middleware](/docs/layers-and-dependencies#identity).
+`definePlugin` takes a `tables` function that builds the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part subscribes to the resource's CRUD writes with `hooks`.
 
-## The plugin
+```ts title="src/app.ts"
+import {
+  auditTable,
+  brick,
+  crud,
+  defineDatabase,
+  definePlugin,
+  defineService,
+  middleware,
+  syncSchema,
+  Unauthorized,
+} from "@brickkit/core";
+import { and, eq } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Effect, Layer, Schema } from "effect";
 
-```ts title="src/plugins/history/index.ts"
-import { definePlugin } from "@brickkit/core";
-
-export const history = definePlugin({
+const history = definePlugin({
   name: "@acme/brick-history",
-  brick: "^0.11.0",
-  requires: ["@brickkit/core/crud"],
-
   // Created in the host's database as <resource>_history.
   tables: ({ table, text, timestamp, json }) => ({
     history: table("history", {
@@ -28,85 +37,204 @@ export const history = definePlugin({
         .primaryKey()
         .$defaultFn(() => crypto.randomUUID()),
       recordId: text("record_id").notNull(),
-      changes: json("changes").notNull(), // the fields as this hook saw them
+      changes: json("changes").notNull(),
       traceId: text("trace_id").notNull(),
       at: timestamp("at")
         .notNull()
         .$defaultFn(() => new Date()),
     }),
   }),
-
   resource: ({ tables, hooks }) => {
-    // Inside the write's transaction: the row commits or rolls back with it.
-    hooks.beforeUpdate(async ({ id, data, ctx, tx }) => {
-      // A copy: `data` is what the update writes, so deleting from it would drop the field from the write.
-      const { password: _password, ...changes } = data;
-      await tx.insert(tables.history).values({
+    hooks.beforeUpdate(({ id, data, ctx, tx }) =>
+      tx.insert(tables.history).values({
         recordId: String(id),
-        changes,
+        changes: data,
         traceId: ctx.traceId,
-      });
-    });
+      }),
+    );
     return { history: tables.history };
   },
 });
-```
 
-## Installing it
+const posts = sqliteTable("posts", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+});
+const auditLog = auditTable("sqlite");
 
-```ts title="src/services/accounts.ts"
-import { crud } from "@brickkit/crud";
-import { history } from "../plugins/history";
+const database = defineDatabase({
+  sqlite: "./app.db",
+  tables: { posts, auditLog },
+});
 
-export const account = accountsService
-  .resource({ name: "account", table: accountsTable, id: accountsTable.id })
-  .use(
-    crud({
-      access: { authorize: ({ ctx }) => !!ctx.user },
-      fields: {
-        id: { read: true },
-        name: { read: true, create: true, update: true },
-      },
-    }),
-  )
+class User extends Context.Service<User, { id: string }>()("app/User") {}
+
+// A demo: a real app verifies a session here.
+const Caller = middleware({
+  provides: User,
+  error: Unauthorized,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user");
+    return id
+      ? Effect.succeed({ id })
+      : Effect.fail(new Unauthorized({ message: "Send x-user" }));
+  },
+  identity: (user) => ({ id: user.id }),
+});
+
+const blog = defineService("blog", { database, middleware: [Caller] });
+
+const post = blog
+  .resource({ name: "post", table: posts, id: posts.id })
   .use(history());
+
+crud(blog, {
+  name: "post",
+  table: posts,
+  // Any caller the middleware let through.
+  access: { guard: () => Effect.void },
+  fields: {
+    id: { read: true },
+    title: { read: true, create: true, update: true },
+    body: { read: true, create: true, update: true },
+  },
+});
+
+blog.action({
+  name: "postHistory",
+  method: "GET",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    return yield* ctx.db
+      .selectDistinct({
+        at: post.history.at,
+        actor: auditLog.actorId,
+        changes: post.history.changes,
+      })
+      .from(post.history)
+      .innerJoin(
+        auditLog,
+        and(
+          eq(auditLog.traceId, post.history.traceId),
+          eq(auditLog.recordId, post.history.recordId),
+        ),
+      )
+      .where(eq(post.history.recordId, input.id))
+      .orderBy(post.history.at);
+  },
+});
+
+// Creates the tables at startup. Use migrations in production.
+const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({ services: [blog], layer: migrated });
 ```
 
-Every update through `account`'s CRUD routes, its bulk routes and in-process calls now writes a row to `account_history`. `account.history` is the table. `history` must come after `crud()`: `requires` refuses it otherwise.
+On PostgreSQL, call `auditTable("postgres")` and define `posts` with `drizzle-orm/pg-core`. The plugin's table builders follow the host database, so the plugin does not change.
 
-To keep the history of every resource of a service, give the plugin a `service` part with the same hook and install it with `service.use(history())`: hooks on a service see the writes of all its resources.
+The code does these things:
 
-## Reading the two together
+- `blog.resource({ name: "post", ... }).use(history())` installs the plugin on the `post` resource. `crud` with the same `name` reuses that resource, so its writes run the plugin's hooks. The plugin's table joins the database as `post_history`.
+- `hooks.beforeUpdate` runs inside the update's transaction and writes through `tx`. The history row commits with the update, or rolls back with it. `data` holds only the fields the call changes.
+- The audit table records each write with the actor that the middleware's `identity` returns. Both tables store the call's `ctx.traceId`, so `postHistory` joins them on the trace id and the record id.
+- `selectDistinct` keeps one row per change when a caller sends the same `x-trace-id` header on several updates of one record.
 
-The audit log says who and when; the history says what. Join them on the trace and the record:
+### Schema
 
-```ts
-const changes = await db
-  .select({
-    id: account.history.id,
-    at: account.history.at,
-    actor: auditLog.actorId,
-    changes: account.history.changes,
-  })
-  .from(auditLog)
-  .innerJoin(
-    account.history,
-    and(
-      eq(auditLog.traceId, account.history.traceId),
-      eq(auditLog.recordId, account.history.recordId),
-    ),
-  )
-  .where(eq(auditLog.action, "account.update"))
-  .groupBy(account.history.id, auditLog.actorId)
-  .orderBy(account.history.at);
+export const historySchemaFields = [
+  {
+    name: "id",
+    type: "text",
+    description: "Row identifier.",
+    isPrimaryKey: true,
+    defaultValue: "crypto.randomUUID() (application)",
+  },
+  {
+    name: "record_id",
+    type: "text",
+    description: "The id of the updated record.",
+  },
+  {
+    name: "changes",
+    type: "text (SQLite) / jsonb (PostgreSQL)",
+    description: "The fields the update wrote, as JSON.",
+  },
+  {
+    name: "trace_id",
+    type: "text",
+    description: "The trace id of the call, as in the audit log.",
+  },
+  {
+    name: "at",
+    type: "integer (SQLite) / timestamptz (PostgreSQL)",
+    description: "When the update ran.",
+    defaultValue: "new Date() (application)",
+  },
+];
+
+<DatabaseTable name="post_history" fields={historySchemaFields} />
+
+## Update a post and read its history
+
+Start the app:
+
+```sh
+brick dev src/app.ts
 ```
 
-One trace can update the same record more than once, for example a `bulkUpdate` with the same id twice. Each audit row of the record then matches each of its history rows, so the join alone would repeat every change. The `groupBy` keeps one row per history `id`, and the order is the history row's own `at`.
+In a second terminal, create a post as `ada`. Then update it as `grace` and again as `ada`. Your post gets its own `id`, so put it in place of `086e5bca-...`:
 
-## Considerations
+```sh
+curl localhost:4000/api/blog/post \
+	-H 'content-type: application/json' -H 'x-user: ada' \
+	-d '{"title":"Hello","body":"First draft"}'
+curl -X PATCH localhost:4000/api/blog/post/086e5bca-4470-4deb-9133-d1fb6ebea8a4 \
+	-H 'content-type: application/json' -H 'x-user: grace' \
+	-d '{"data":{"body":"Second draft"}}'
+curl -X PATCH localhost:4000/api/blog/post/086e5bca-4470-4deb-9133-d1fb6ebea8a4 \
+	-H 'content-type: application/json' -H 'x-user: ada' \
+	-d '{"data":{"title":"Hello again"}}'
+```
 
-- **Atomic writes**: the hook runs inside the write's transaction and writes through `tx`, so a history row exists exactly when its write committed. A hook that throws rolls the write back. Side effects outside the database belong in `hooks.afterCommit`.
-- **The values are data**: they can include anything the update wrote. Do not copy passwords, payment details or personal data into the table, and give it the access rules of the table it describes. Leave such fields out of the copy you insert, as the example does with `password`; never delete them from `data`, which is what the update writes.
-- **When it looks**: the row holds `data` as it stood when this hook ran. Hooks that run after it (plugins installed later, hooks of the service) can still add fields to the write, and the row does not show them. Install `history()` after the plugins that change `data`; hooks of the service always run after those of the resource.
-- **Reading it**: expose `history` through a separate resource with restricted access, not through the resource it describes.
-- **Append-only**: the [audit log's triggers](/docs/audit-log#making-it-append-only) work on this table too, with its name in place of `brick_audit`.
+Read the history:
+
+```sh
+curl 'localhost:4000/api/blog/post-history?id=086e5bca-4470-4deb-9133-d1fb6ebea8a4' \
+	-H 'x-user: ada'
+```
+
+The response lists each update with its actor and the fields it changed:
+
+```json
+[
+  {
+    "at": "2026-12-07T17:33:36.556Z",
+    "actor": "grace",
+    "changes": { "body": "Second draft" }
+  },
+  {
+    "at": "2026-12-07T17:33:36.572Z",
+    "actor": "ada",
+    "changes": { "title": "Hello again" }
+  }
+]
+```
+
+An update that fails writes no history row. A `PATCH` to an id that does not exist answers 404, and `post_history` stays the same.
+
+## Keep the history safe
+
+- Leave secrets out. `changes` holds every field the update wrote. For a table with a password or payment column, copy `data` without those keys before the insert. Never delete a key from `data` itself, because `data` is what the update writes.
+- Give `post_history` the access rules of `posts`. Read it through an action that runs behind your middleware, as `postHistory` does, and not through a public CRUD resource.
+- Install `history()` after other plugins that change `data` in their `beforeUpdate` hook. Plugin hooks run in install order, after the hooks that you pass to `crud`. A plugin installed later can add fields to the write that the history row does not show.
+
+## Next
+
+- [Build a plugin](/docs/plugins/build-plugin) covers options, routes, events and the app part.
+- [Audit log](/docs/audit-log) lists what the audit table records for each kind of call.
+- [Add comments to a resource](/docs/guides/comments) builds a plugin that adds CRUD routes of its own.
