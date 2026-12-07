@@ -3,8 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, Schema } from "effect";
 import { brick, defineDatabase, defineService, NotFound } from "../src";
-import { createTestApp } from "../src/testing";
-import { postJson, track } from "./helpers";
+import { effectTestApp, postJson, track } from "./helpers";
 
 const notes = sqliteTable("notes", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -99,7 +98,7 @@ it("shares one connection per app, closed when it stops", async () => {
         return { ok: true };
       }),
   });
-  const { app, fetch, cleanup } = createTestApp({
+  const { app, fetch, cleanup } = await effectTestApp({
     services: [service],
     layer: migrate,
   });

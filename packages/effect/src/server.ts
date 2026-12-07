@@ -1,17 +1,20 @@
 import {
   Cause,
   Effect,
+  Exit,
   type Fiber,
   Layer,
   Logger,
   ManagedRuntime,
   Option,
   Result,
+  Scope,
   type Tracer,
 } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
 import { handler } from "./handler";
+import type { Infrastructure, LayerCheck, LayerOut } from "./app-requirements";
 import {
   exportArchitecture,
   type AppSocket,
@@ -117,19 +120,49 @@ import type { EventsOptions } from "./events/types";
 import { mountSockets, type SocketsOptions } from "./socket-server";
 import { mountRawSockets, type RawSocketStats } from "./raw-socket";
 import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
+import { BackgroundScope } from "./background";
+import { ProcessRole, resolveRole, type Role } from "./role";
 import { WorkflowState } from "./workflows";
 import { socketPath } from "./socket";
 
 export type { RequestLoggingOptions };
 
-export interface BrickOptions {
+export interface BrickOptions<
+  TActions extends readonly AnyAction[] = readonly AnyAction[],
+  TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
+    never,
+    any,
+    never
+  >,
+> {
   /** The services to serve. Default: every service `defineService` registered, from the global registry. */
   services?: readonly AnyService[];
   /**
-   * The Effect layer that provides the services the callbacks use. It is built
-   * with the services' databases, once, on the first request, and released when the app stops.
+   * The actions the app runs, so the compiler checks `layer` against them: a
+   * service they need that the layer does not provide is a type error that
+   * names it. The databases, `ProcessRole`, `BackgroundScope`, the app's
+   * `storage` and `events`, and what a service's middleware provides need no
+   * layer. Nothing is checked without `actions`, and nothing changes at run
+   * time: every action of `services` is served either way. Write the list as a
+   * literal array (`[ship, cancel]`): a list typed `AnyAction[]`, or one action
+   * whose requirements are not typed, is not checked.
    */
-  layer?: Layer.Layer<never, any, never>;
+  actions?: TActions;
+  /**
+   * The Effect layer that provides the services the callbacks use. It is built
+   * with the services' databases, once, when the app starts (`start()`,
+   * `serve()`, `listen()`), or on the first call of an app that never started,
+   * and released when the app stops. A layer that fails to build fails `start()`.
+   * Work that belongs to the app, such as a poller, goes in it as `background(...)`.
+   */
+  layer?: TLayer;
+  /**
+   * What this process does: `"api"` serves HTTP and only records events,
+   * `"worker"` runs the background work and serves no HTTP, `"all"` (the
+   * default) does both. `BRICK_ROLE` overrides it, and `brick start --role`
+   * sets that. See `Role`.
+   */
+  role?: Role;
   /**
    * The file storages whose local directory (`s3({ local })`) the app serves
    * signed links from, at `/_brick/files`. Only these are served. Provide each
@@ -252,7 +285,7 @@ export interface ListeningServer {
 }
 
 /** The app `brick` returns: a fetch handler, a server, and a description of what it serves. */
-export interface BrickApp {
+export interface BrickApp<ROut = any> {
   /** A plain fetch handler: `Bun.serve({ fetch: app.fetch })`. */
   readonly fetch: (
     input: Request | string | URL,
@@ -263,12 +296,21 @@ export interface BrickApp {
     input: Request | string | URL,
     init?: RequestInit,
   ) => Promise<Response>;
+  /** What this process does: the `role` option, or `BRICK_ROLE`. */
+  readonly role: Role;
   /**
-   * Serve over HTTP with `Bun.serve`. Requests wait for the plugins to start;
-   * if one fails, the failure is logged and the server stops.
+   * Serve over HTTP with `Bun.serve`. Requests wait for the app to start (its
+   * layer, then its plugins); if that fails, the failure is logged and the
+   * server stops.
+   *
+   * @throws In the `worker` role, which serves no HTTP: use `serve`.
    */
   listen(port: number): ListeningServer;
-  /** Start the plugins, in install order, once. A failed start stops those before it and rejects. */
+  /**
+   * Build the app's layer, so its `background` work starts, then start the
+   * plugins in install order, once. A layer that fails, or a plugin that fails
+   * (which stops those before it), rejects.
+   */
   start(): Promise<void>;
   /**
    * Drain, then stop the server, then the plugins in reverse order, then
@@ -294,16 +336,26 @@ export interface BrickApp {
    * a callback a library calls. Inside it `emitEvent` finds the app's events,
    * and `runInTransaction` opens a transaction that `emitEvent` joins. Works as
    * soon as the app is built, as `fetch` does, and rejects after `stop()`.
+   * The effect may need only what the app's layer provides (and what Brick
+   * does): anything else is a type error.
    * @example
    * const queueEmail = (to: string) =>
    *   app.runPromise(emitEvent("email.queued", { to }));
    */
-  runPromise<A, E>(effect: Effect.Effect<A, E, any>): Promise<A>;
+  runPromise<A, E>(
+    effect: Effect.Effect<A, E, ROut | Infrastructure>,
+  ): Promise<A>;
   /** `runPromise` for a fiber you control: interrupt it, or join it later. Throws after `stop()`. */
-  runFork<A, E>(effect: Effect.Effect<A, E, any>): Fiber.Fiber<A, E>;
+  runFork<A, E>(
+    effect: Effect.Effect<A, E, ROut | Infrastructure>,
+  ): Fiber.Fiber<A, E>;
   /** The server `listen` or `serve` opened, until the app stops. */
   readonly server: ListeningServer | undefined;
-  /** Start serving on `port`: what `brick start` and the CLI's workers call. */
+  /**
+   * Start the app, then serve on `port` (not in the `worker` role, which
+   * starts delivering events and running schedules instead): what `brick start`
+   * calls.
+   */
   serve(options: { port: number }): Promise<BrickApp>;
   /** Stop for good: what the CLI calls at SIGINT and SIGTERM. `force` is passed to `stop()`. */
   shutdown(force?: boolean): Promise<void>;
@@ -539,7 +591,16 @@ function cachedJson(
  * @example
  * export default brick({ services: [pages], layer: Mailer.layer });
  */
-export function brick(options: BrickOptions = {}): BrickApp {
+export function brick<
+  const TActions extends readonly AnyAction[] = readonly AnyAction[],
+  TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
+    never,
+    any,
+    never
+  >,
+>(
+  options: BrickOptions<TActions, TLayer> & LayerCheck<TActions, TLayer> = {},
+): BrickApp<LayerOut<TLayer>> {
   const {
     prefix = DEFAULT_PREFIX,
     title = OPENAPI_DEFAULTS.title,
@@ -553,6 +614,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
   const services = options.services ?? getGlobalRegistry().list();
   if (options.secrets?.validate !== false)
     resolveSecrets({ source: options.secrets?.source });
+  const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
   // The dashboard shows what is traced, so having one means tracing.
   const telemetry = Boolean(options.telemetry) || dashboard !== undefined;
@@ -707,10 +769,12 @@ export function brick(options: BrickOptions = {}): BrickApp {
       service.storage ? [service.storage] : [],
     ),
   ]);
-  const layers = [
-    // First, so a logger the app's own layer provides replaces it.
-    Logger.layer([brickLogger]),
-    ...(options.layer ? [options.layer] : []),
+  const backgroundScope = Scope.makeUnsafe();
+  // A logger the app's own layer provides replaces this one.
+  const loggerLayer = Logger.layer([brickLogger]);
+  const infrastructure = [
+    Layer.succeed(ProcessRole)(role),
+    Layer.succeed(BackgroundScope)(backgroundScope),
     ...databases,
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
@@ -724,9 +788,18 @@ export function brick(options: BrickOptions = {}): BrickApp {
         ]
       : []),
   ];
-  const base: Layer.Layer<never, any, never> = layers.length
-    ? Layer.mergeAll(...(layers as [Layer.Layer<never, any, never>]))
-    : Layer.empty;
+  const infrastructureLayer = Layer.mergeAll(
+    loggerLayer,
+    ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
+  );
+  // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does. Merged between the logger and the rest, as before: it may replace the logger, and never the services Brick provides.
+  const base: Layer.Layer<never, any, never> = options.layer
+    ? Layer.mergeAll(
+        loggerLayer,
+        Layer.provide(options.layer, infrastructureLayer),
+        ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
+      )
+    : infrastructureLayer;
   const eventsOptions = plugins.listeners.length
     ? {
         ...options.events,
@@ -734,7 +807,7 @@ export function brick(options: BrickOptions = {}): BrickApp {
       }
     : options.events;
   const events =
-    eventsOptions && createEvents(eventsOptions, services, telemetry);
+    eventsOptions && createEvents(eventsOptions, services, telemetry, role);
   const definition = Object.freeze({
     services: Object.freeze([...services]),
     prefix,
@@ -1244,12 +1317,35 @@ export function brick(options: BrickOptions = {}): BrickApp {
         requestIP(request: Request): { address: string } | null;
       })
     | undefined;
+  // Delivery and schedules start once; a failure is for the caller, who may try again.
+  let eventsStarting: Promise<void> | undefined;
+  const startEvents = () =>
+    (eventsStarting ??= appEvents?.start().catch((error) => {
+      eventsStarting = undefined;
+      throw error;
+    }));
+  // The layer first, so the app's background work starts at boot, then the plugins, and in a worker, which has no server to start for, event delivery.
+  let starting: Promise<void> | undefined;
+  const start = () =>
+    (starting ??= (async () => {
+      await runtime.context();
+      await plugged.start();
+      if (role === "worker") await startEvents();
+    })().catch((error) => {
+      starting = undefined;
+      throw error;
+    }));
   const app: BrickApp = {
     fetch,
     handle: fetch,
-    start: plugged.start,
+    role,
+    start,
     listen(port) {
-      const ready = plugins.lifecycles.length ? plugged.start() : undefined;
+      if (role === "worker")
+        throw new Error(
+          "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
+        );
+      const ready = start();
       void server?.stop(true);
       server = Bun.serve({
         port,
@@ -1260,28 +1356,24 @@ export function brick(options: BrickOptions = {}): BrickApp {
         },
         websocket: sockets?.websocket ?? { message() {} },
       });
-      const startEvents = () =>
-        appEvents
-          ?.start()
-          .catch((error) => console.error("[Brick events]", error));
-      if (ready)
-        ready.then(startEvents, (error) => {
-          console.error("[Brick] A plugin failed to start:", error);
-          app
-            .stop()
-            .catch((stopError) =>
-              console.error(
-                "[Brick] Stopping after a failed start failed:",
-                stopError,
-              ),
-            );
-        });
-      else startEvents();
+      ready.then(startEvents).catch((error) => {
+        console.error("[Brick] The app failed to start:", error);
+        app
+          .stop()
+          .catch((stopError) =>
+            console.error(
+              "[Brick] Stopping after a failed start failed:",
+              stopError,
+            ),
+          );
+      });
       return server;
     },
     async stop(force) {
       // Before the server closes every connection.
       if (force !== true) await raw.drain();
+      // First, so a poller never runs against a plugin that has stopped.
+      await Effect.runPromise(Scope.close(backgroundScope, Exit.void));
       await server?.stop(true);
       server = undefined;
       try {
@@ -1315,8 +1407,11 @@ export function brick(options: BrickOptions = {}): BrickApp {
       return server;
     },
     async serve({ port }) {
-      await plugged.start();
-      app.listen(port);
+      await start();
+      if (role !== "worker") {
+        app.listen(port);
+        await startEvents();
+      }
       return app;
     },
     shutdown: (force) => app.stop(force),

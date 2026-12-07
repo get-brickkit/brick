@@ -275,6 +275,17 @@ PORT=8080 brick start src/server.ts
 
 The entry file must default-export its app (`export default brick({ ... })`). `brick start` serves that app with the options it was built with, as `brick dev` does, and `brick dev` and `brick start` refuse to run without an entry.
 
+### Process roles
+
+With `@brickkit/effect`, `--role` picks what a `brick start` process does: `api` serves HTTP and only records events, `worker` runs events, schedules, workflows and `background` layers and serves no HTTP, `all` (the default) does both. It sets `BRICK_ROLE` before the app loads, and `BRICK_ROLE` overrides the app's `role` option.
+
+```bash
+brick start src/app.ts --role api
+brick start src/app.ts --role worker
+```
+
+See [Background work and process roles](/docs/migrate-to-effect#background-work-and-process-roles) for what runs in each role.
+
 ### Monitoring Dashboard
 
 `brick start` can serve a read-only dashboard of the running app: the same Requests, Logs, Errors, Overview, and Reloads tabs as in development, for people to watch production with. It is off unless the app asks for it with the `dashboard` option, and it needs the app to be the entry's default export:

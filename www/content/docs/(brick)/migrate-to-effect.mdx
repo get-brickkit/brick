@@ -429,6 +429,107 @@ What changes:
 
 [Access Control](/docs/access-control) covers each of these, and [Context and middleware](/docs/context) covers `ctx` and in-process calls.
 
+### Background work and process roles
+
+The app's layer is built when the app starts (`start()`, `serve()`, `listen()`, so `brick start` and `brick dev`), not on the first request. Work that starts at boot is a layer: `background(name, effect)` forks the effect when the layer is built and interrupts it first when the app stops, before the plugins and events stop. A layer that fails to build now fails `start()`, instead of the first request.
+
+`background` does what an app wrote by hand around `Effect.forkScoped`: a root span `background <name>` per run, so its SQL, fetches and log lines reach the dashboard's traces, and a failure or a defect logged as the full `Cause` with `Effect.logError`. With `every`, it is a poller: the effect runs on beats anchored to its first run (`first + n * every`, so a late timer never adds up to a drift), a run that is still going makes the process skip the beats it covers (runs never overlap), and a failure, a defect or an interrupt from inside the run is logged and the next beat runs. Only stopping the app ends it. Its pauses use Brick's clock that does not hold the process open. Without `every`, the effect runs once, and one that fails ends there.
+
+<Tabs items={["0.16", "0.17"]}>
+  <Tab value="0.16">
+
+```ts title="src/shared/effect-flow.ts"
+// A copy of Brick's private clock, a runner that keeps the layer's services
+// in AsyncLocalStorage, and a tracer of its own.
+export const startLoop = (
+  label: string,
+  everyMs: number,
+  tick: Effect.Effect<void, unknown>,
+) =>
+  forkStarted(
+    tick.pipe(
+      Effect.catchCause((cause) => logged(label, cause)),
+      Effect.repeat(Schedule.spaced(everyMs)),
+      Effect.provideService(Clock.Clock, unrefClock),
+    ),
+  );
+```
+
+  </Tab>
+  <Tab value="0.17">
+
+```ts title="src/app.ts"
+import { background, brick } from "@brickkit/effect";
+import { Layer } from "effect";
+
+const OrgResearchPoller = background("org-research.poll", pollQueue, {
+  every: "30 seconds",
+});
+
+export default brick({
+  services,
+  layer: Layer.mergeAll(WorkflowLive, OrgResearchPoller),
+});
+```
+
+  </Tab>
+</Tabs>
+
+The layer you pass is built with the app's databases, storages, logger and tracer in reach, so the background effect can use `database.Database` and the like. Its other requirements must still be provided by a layer you compose in.
+
+A schedule's failure is logged the same way now, as `[Brick] Schedule '<name>' failed (attempt N)` with the full `Cause`, inside the run's span. The run's row keeps the message, as before. A wrapper that only logged the failure can go.
+
+**Roles.** One app file can run as different processes. `brick({ role })`, `BRICK_ROLE` or `brick start --role` picks what a process does, and `BRICK_ROLE` wins over the option. `app.role` reads it. An unknown value throws.
+
+| Subsystem                                                                | `api` | `worker`             | `all` (default) |
+| ------------------------------------------------------------------------ | ----- | -------------------- | --------------- |
+| HTTP server and sockets                                                  | yes   | no (`listen` throws) | yes             |
+| Recording events (outbox writes)                                         | yes   | yes                  | yes             |
+| Delivering events, listeners                                             | no    | yes                  | yes             |
+| Schedules                                                                | no    | yes                  | yes             |
+| Workflow engine: taking runs nobody holds, backfill, retention           | no    | yes                  | yes             |
+| Workflow engine: renewing, saving and waking the runs this process holds | yes   | yes                  | yes             |
+| `background(...)` layers                                                 | no    | yes                  | yes             |
+| The app's own layer, and plugin `app.start` and `app.stop`               | yes   | yes                  | yes             |
+
+An `api` process acts as `events: { dispatch: false }` does, with no change to your `events` option. A `worker` is what `brick worker` runs, and it also runs `background` layers and the workflow engine. `brick start --role worker` serves no HTTP, and a dashboard the app configures still starts on its own port and reports the worker healthy from inside the process. In a worker, `start()` also starts event delivery and schedules, since it has no server to start for; `listen()` throws. The services your own layer provides never replace the ones Brick provides (databases, storage, tracer), though it may replace the logger.
+
+<Callout type="warn">
+  A workflow that an `api` process starts runs there while the process lives.
+  The process renews its lease, saves its end and wakes it when a
+  `DurableDeferred` it waits on is completed, in any process. It does not take
+  runs that nobody holds, such as those of a process that crashed: a `worker`
+  does that after the lease runs out. Start workflows from the `worker`, or from
+  an event listener, when you want a crash to cost nothing.
+</Callout>
+
+### A layer the compiler checks
+
+Give `brick` the actions the app runs, and it checks your layer against them. An action that needs a service the layer does not provide is a type error that names the service, instead of a failure on the first call:
+
+```ts title="src/app.ts"
+import { brick } from "@brickkit/effect";
+import { ordersService, ship, cancel } from "./services/orders";
+import { CarrierLive } from "./carrier";
+
+export default brick({
+  services: [ordersService],
+  actions: [ship, cancel],
+  layer: CarrierLive,
+});
+// If `cancel` needs `Billing`, `layer` does not type-check:
+// the layer does not provide a service the actions need: Billing
+```
+
+The check is opt-in. Without `actions`, nothing is checked and the app serves every action of `services`, as before. With it, the layer must provide what each listed action yields, its guard and its middleware's `resolve` included, except what Brick provides itself: the databases, `ProcessRole`, `BackgroundScope`, the app's `storage` and `events`, and what the service's middleware provides (`Actor`). Nothing changes at run time.
+
+- **Write the list as a literal array.** A list typed `AnyAction[]` (`Object.values(actions)`, say) has no requirements to read, so it is not checked, and neither is one action whose requirements are not typed (`any` or `unknown`): the others in the list still are. Each action carries what its own service's middleware provides, so `actions` does not depend on `services`, and a service without that middleware does not get `Actor` for free.
+- **`runPromise` and `runFork` are typed.** `app.runPromise(effect)` takes an effect that needs only what the app's layer provides, plus what Brick provides. An effect that needs another service is a type error. The type of the app is `BrickApp<Out>`, where `Out` is the output of the layer, and `BrickApp` alone still accepts any effect.
+
+### Tests run in Effect
+
+`TestApp.layer` from `@brickkit/effect/testing` provides the app as a layer, so a test is an Effect that calls actions with `yield*`. It replaces `createTestApp`, which is gone. [Testing](#testing) has the full before and after.
+
 ## Checklist
 
 Work through the app in this order. Each step has a before and after below.
@@ -444,9 +545,10 @@ Work through the app in this order. Each step has a before and after below.
 9. Rewrite listeners, schedules and event emits.
 10. Rewrite webhooks, rate limits, audit and sensitive fields.
 11. Rewrite sockets, tools and plugins.
-12. Keep the CLI commands you used (`brick dev`, `start`, `build`, `gen client`, `schedules`, `db`). `brick db` takes the `name` your `defineDatabase` now has.
-13. Move the tests to `@brickkit/effect/testing`.
-14. Run the old and the new app against the same requests, and compare the responses.
+12. Move work you started at boot, such as pollers and consumers, into `background` layers. Choose which processes run what with `role`.
+13. Keep the CLI commands you used (`brick dev`, `start`, `build`, `gen client`, `schedules`, `db`). `brick db` takes the `name` your `defineDatabase` now has.
+14. Move the tests to `TestApp.layer` from `@brickkit/effect/testing`, and give `brick` the `actions` it runs to have the compiler check your layer.
+15. Run the old and the new app against the same requests, and compare the responses.
 
 ## Before and after
 
@@ -868,7 +970,7 @@ export const CarrierLive = Layer.succeed(Carrier, {
   </Tab>
 </Tabs>
 
-Where classic read `ctx.deps.carrier` or `useDeps(service).carrier`, read `const carrier = yield* Carrier`. Actions, listeners, schedules, webhooks, socket handlers, and a plugin's actions and hooks read layer services the same way. A resource that needs closing, such as a connection pool, goes in the layer (build it with `Effect.acquireRelease`) and is released when the app stops. A service whose Effect needs something the layer does not provide is not a compile error in `brick`: the layer type is not checked against the actions. The call fails at run time with a 500, so give every service you use a layer, and test it.
+Where classic read `ctx.deps.carrier` or `useDeps(service).carrier`, read `const carrier = yield* Carrier`. Actions, listeners, schedules, webhooks, socket handlers, and a plugin's actions and hooks read layer services the same way. A resource that needs closing, such as a connection pool, goes in the layer (build it with `Effect.acquireRelease`) and is released when the app stops. A service whose Effect needs something the layer does not provide fails the call at run time with a 500, unless you give `brick` the `actions` it runs: then it is a compile error (see [A layer the compiler checks](#a-layer-the-compiler-checks)).
 
 Plugins take no `deps`. A plugin that needs a client defines its own `Context.Service`, and the app provides it in its layer.
 
@@ -1446,7 +1548,7 @@ export const purgeCancelled = defineSchedule({
   </Tab>
 </Tabs>
 
-Pass listeners and schedules to `brick({ events: { listeners, schedules } })`, as before. The `dispatch` option is the same too. In a test, `app.events.schedules.drain()` runs what is due.
+Pass listeners and schedules to `brick({ events: { listeners, schedules } })`, as before. The `dispatch` option is the same too. A failed run is logged with its full `Cause` (see [Background work and process roles](#background-work-and-process-roles)), and `role: "api"` stops a process from running schedules. In a test, `app.events.schedules.drain()` runs what is due.
 
 ### Webhooks and verifiers
 
@@ -2285,6 +2387,8 @@ process.on("SIGTERM", () => void app.stop().then(() => process.exit(0)));
 
 Run it with `bun run src/server.ts`, or with `brick start src/app.ts`. As in core, `services` is optional: without it `brick` serves every service `defineService` registered, from the global registry (`getGlobalRegistry()`, and `resetGlobalRegistry()` for tests that define the same names again). A service, or an action, defined twice from one file replaces the first (a dev reload), and from another file throws, as in core. Importing an action's module is what registers it on its service, so import them all.
 
+`app.start()` builds the app's layer, so [`background`](#background-work-and-process-roles) work starts, then starts the plugins. `app.serve({ port })` starts the app and serves it, or, with the `worker` role, starts delivering events instead of serving.
+
 `app.stop()` first drains raw sockets (see [Sockets](#sockets)), then stops the server, the plugins, the events and the layer, which closes the databases and storages. `app.stop(true)` skips the drain.
 
 ### HTTP: CORS, raw endpoints, uploads and docs pages
@@ -2380,9 +2484,11 @@ filesService.action({
 
 ### Testing
 
-`createTestApp` comes from `@brickkit/effect/testing`. It takes `services`, `layer` and `prefix`, and returns `{ app, fetch, cleanup }`. `fetch` takes a path, a `URL` or a `Request`, as core's does. There is no `client` and no function form: `createTestApp(() => ...)` cleaned the registry for you, and now you call `resetGlobalRegistry()` yourself, in `beforeEach`, when tests define the same service names again. Give each test its own layer with fakes. A layer is the only way to replace a service: `ctx` takes no `deps`.
+`TestApp.layer` comes from `@brickkit/effect/testing`. It takes the options of `brick` (`services`, `layer`, `prefix`, `actions`) and provides the app's runtime as a layer: the services of your `layer`, the databases and `TestApp`, which holds `{ app, fetch }`. `fetch` takes a path, a `URL` or a `Request`, as core's does. The app starts when the layer is built, so its `background` work runs, and stops when the layer's scope closes. `createTestApp` is gone: there is one way to build a test app. There is no `client` and no function form: `createTestApp(() => ...)` cleaned the registry for you, and now you call `resetGlobalRegistry()` yourself, in `beforeEach`, when tests define the same service names again. Give each test its own layer with fakes. A layer is the only way to replace a service: `ctx` takes no `deps`.
 
-Call an action in-process with `Effect.runPromise(action.run(input).pipe(Effect.provide(layer)))`. An action behind a middleware needs what it provides as well: add `Effect.provideService(Actor, alice)`, or pass the request the middleware reads, `action.run(input, { request: new Request("http://x", { headers }) })`. The type of `run` tells you when one is missing. Your tests can keep `createBrickClient` from `@brickkit/core/client` and pass it the test app's `fetch`.
+A test is an Effect, and calls the action in process: `yield* ship.run(input)`. The call runs the whole pipeline (middleware, input, guard, output) against the layer. An action behind a middleware needs what the middleware provides: merge a double in, `Layer.succeed(Actor)({ id: "u1" })`, or pass the request the middleware reads, `ship.run(input, { request: new Request("http://x", { headers }) })`. The type of `run` tells you when one is missing. Your tests can keep `createBrickClient` from `@brickkit/core/client` and pass it the test app's `fetch`.
+
+The app and the test run on one `TestClock`, which starts at the real time. `TestClock.adjust` moves every `background` loop, the schedules' due times, the outbox's retry backoff and every sleep, so a poller is tested without waiting. The same holds for the app's own code: a handler that sleeps 50 milliseconds waits until the test adjusts the clock, so call `TestClock.adjust` (from a forked fiber, or after forking the call) to let it finish. After moving the clock, run what is due: `app.events.schedules.drain()` runs the schedules that are due, and `app.events.drain()` delivers the events that are. `app.events.schedules.trigger(name)` marks a schedule due now, and `drain()` runs it. On Postgres a schedule's claim is timed by the database's `now()`, which `TestClock` does not move, so a schedule that ran stays claimed for the lease. `TestApp.layer` does not start the events, so nothing runs by itself (`BRICK_ROLE=worker` is the exception: its `start()` starts event delivery and schedules).
 
 <Tabs items={["Before", "After"]}>
   <Tab value="Before">
@@ -2421,7 +2527,7 @@ test("ships an order", async () => {
 import { expect, test } from "bun:test";
 import { createBrickClient } from "@brickkit/core/client";
 import { defineService } from "@brickkit/effect";
-import { createTestApp } from "@brickkit/effect/testing";
+import { TestApp } from "@brickkit/effect/testing";
 import { Effect, Layer, Schema } from "effect";
 import { Carrier } from "../carrier";
 
@@ -2430,43 +2536,95 @@ const ship = orders.action({
   name: "ship",
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({ trackingId: Schema.String }),
-  execute: ({ input }) =>
-    Effect.gen(function* () {
-      const carrier = yield* Carrier;
-      return { trackingId: yield* carrier.book(input.id) };
-    }),
+  execute: function* ({ input }) {
+    const carrier = yield* Carrier;
+    return { trackingId: yield* carrier.book(input.id) };
+  },
 });
 
-const CarrierTest = Layer.succeed(Carrier, {
+const CarrierTest = Layer.succeed(Carrier)({
   book: (id) => Effect.succeed(`test_${id}`),
 });
-
-test("ships an order", async () => {
-  const { fetch, cleanup } = createTestApp({
-    services: [orders],
-    layer: CarrierTest,
-  });
-  const client = createBrickClient<any>({
-    baseUrl: "http://localhost",
-    fetch: fetch as typeof globalThis.fetch,
-  });
-
-  expect(await client.orders.ship({ id: "o1" })).toEqual({
-    trackingId: "test_o1",
-  });
-  await cleanup();
-});
+const app = TestApp.layer({ services: [orders], layer: CarrierTest });
 
 test("ships an order in process", async () => {
-  const result = await Effect.runPromise(
-    ship.run({ id: "o2" }).pipe(Effect.provide(CarrierTest)),
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const result = yield* ship.run({ id: "o2" });
+      expect(result).toEqual({ trackingId: "test_o2" });
+    }).pipe(Effect.provide(app)),
   );
-  expect(result).toEqual({ trackingId: "test_o2" });
+});
+
+test("ships an order over the wire", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const { fetch } = yield* TestApp;
+      const client = createBrickClient<any>({
+        baseUrl: "http://localhost",
+        fetch: fetch as typeof globalThis.fetch,
+      });
+      const shipped = yield* Effect.promise(() =>
+        client.orders.ship({ id: "o1" }),
+      );
+      expect(shipped).toEqual({ trackingId: "test_o1" });
+    }).pipe(Effect.provide(app)),
+  );
 });
 ```
 
   </Tab>
 </Tabs>
+
+A test of an action behind a middleware, with a double for the actor, and a poller driven by the `TestClock`:
+
+```ts title="src/services/orders.test.ts"
+import { expect, test } from "bun:test";
+import { background } from "@brickkit/effect";
+import { TestApp } from "@brickkit/effect/testing";
+import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
+import { Actor } from "../actor";
+
+test("a member ships an order", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const result = yield* ship.run({ id: "o3" });
+      expect(result.trackingId).toBe("test_o3");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(app, Layer.succeed(Actor)({ id: "u1", role: "member" })),
+      ),
+    ),
+  );
+});
+
+// Lets the forked loop run after the clock moves.
+const settle = Effect.yieldNow.pipe(Effect.repeat({ times: 3 }));
+
+test("the poller runs every 30 seconds", async () => {
+  let polls = 0;
+  const poller = background(
+    "orders.poll",
+    Effect.sync(() => void polls++),
+    {
+      every: "30 seconds",
+    },
+  );
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* settle;
+      yield* TestClock.adjust("90 seconds");
+      yield* settle;
+      expect(polls).toBe(4);
+    }).pipe(
+      Effect.provide(TestApp.layer({ services: [orders], layer: poller })),
+    ),
+  );
+});
+```
+
+A suite that prefers promises can keep one app for all its tests: `const runtime = ManagedRuntime.make(TestApp.layer({ ... }))`, then `runtime.runPromise(effect)` in each test and `await runtime.dispose()` in `afterAll`.
 
 A test database is `defineDatabase({ tables, sqlite: ":memory:" })`. Create its tables in a layer with `syncSchema(database)`, as `Migrated` does above, or with `db.run(sql`create table ...`)`. Drive events by hand with `app.events?.drain()`, and set `dispatch: { timer: false }` so nothing runs on its own.
 
@@ -2495,6 +2653,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Sockets, workflows and events**
 
+- **`background` and roles exist only in `@brickkit/effect`.** Classic core has neither: its layer is built on the first request, and `dispatch: false` plus `brick worker` is how it splits processes. A workflow started in an `api` process is not recovered by it after a crash (see [Background work and process roles](#background-work-and-process-roles)).
 - **The workflow engine's runs are held by one process, and only that process acts on them.** `interrupt` and `resume` of a run act in the process that holds it, and do nothing in another. A run is not handed to another process while its holder lives, so a long run does not spread over several. A stalled holder (a pause longer than `leaseMs`) loses its run, and the activity it was in the middle of may run again in the process that takes it.
 - **`Activity.retry` takes no `schedule`.** Effect's `Activity.retry` omits it from its options, so a delay between attempts is a sleep inside the activity, and a restart during it runs that attempt again. A `DurableClock` between separate activities is saved.
 - **Workflow listeners and schedules run on `workflowEngine`**, not on the Workflow SDK. There is no `world`, and `@brickkit/redis-world` and `@brickkit/bullmq-world` do not apply. A listener's `workflow` is `true`, not a `"use workflow"` function.

@@ -1,4 +1,4 @@
-import type { Needed, Provided } from "./middleware";
+import type { Needed, Supplied } from "./middleware";
 import type { ErrorClasses } from "./errors";
 import type { Effect } from "effect";
 import type {
@@ -28,7 +28,7 @@ export type ContextOf<S> =
 /** What the actions of a service need to run. */
 export type RequirementOf<S> =
   S extends Service<any, any, infer R, any, infer M>
-    ? R | Provided<M> | Needed<M>
+    ? R | Supplied<M> | Needed<M>
     : never;
 
 /** What a plugin's raw HTTP endpoint receives. */

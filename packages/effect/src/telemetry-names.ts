@@ -33,6 +33,8 @@ export const ATTR = {
   scheduleAttempt: "brick.schedule.attempt",
   scheduleSlot: "brick.schedule.slot",
   scheduleOutcome: "brick.schedule.outcome",
+  /** A `background` run: the name it was given. */
+  background: "brick.background",
   /** A raw socket connection: its route name, id, frames and bytes received, and close code. */
   socketName: "brick.socket.name",
   socketId: "brick.socket.id",

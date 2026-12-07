@@ -101,6 +101,9 @@ export const productionDashboard = (
       plugins: app.definition.plugins,
       appUrl: `http://127.0.0.1:${options.appPort}`,
       probe: async () => {
+        // A worker listens on nothing: ask the app in this process.
+        if (app.role === "worker")
+          return (await app.fetch("http://localhost/_health")).ok;
         const response = await fetch(
           `http://127.0.0.1:${options.appPort}/_health`,
           { signal: AbortSignal.timeout(2000) },

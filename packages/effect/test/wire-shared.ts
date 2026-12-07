@@ -460,7 +460,7 @@ export async function askForm(fetch: Fetches, body: string) {
   };
 }
 
-// createTestApp().fetch
+// TestApp fetch
 
 const post = (body: unknown) => ({
   method: "POST",

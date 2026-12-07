@@ -12,6 +12,7 @@ import type { AnyAction, AnySchema } from "../action";
 import type { CallContext } from "../context";
 import type { PluginRoutes } from "../plugin-types";
 import type { StandardError } from "../errors";
+import type { Clean } from "../middleware";
 import type { OPERATORS } from "./where";
 
 export type FilterOperator = keyof typeof OPERATORS;
@@ -364,13 +365,14 @@ export type CrudRequirements<F, A, H> =
   | (H extends object ? CallbackReq<H> : never);
 
 type Failure = StandardError;
-type CrudCall<I, O, R> = Omit<AnyAction, "run" | "execute"> & {
-  run(input: I, ctx?: CallContext): Effect.Effect<O, Failure, R>;
+type CrudCall<I, O, R> = Omit<AnyAction, "run" | "execute" | "~requires"> & {
+  readonly "~requires"?: R;
+  run(input: I, ctx?: CallContext): Effect.Effect<O, Failure, Clean<R>>;
   execute(params: {
     input?: I;
     ctx?: CallContext;
     wire?: "json" | "query";
-  }): Effect.Effect<O, Failure, R>;
+  }): Effect.Effect<O, Failure, Clean<R>>;
 };
 type ListResult<R> = {
   items: R[];
@@ -396,14 +398,15 @@ export interface QueryAction<
   F,
   Kind extends "list" | "findOne",
   R,
-> extends Omit<AnyAction, "run" | "execute"> {
+> extends Omit<AnyAction, "run" | "execute" | "~requires"> {
+  readonly "~requires"?: R;
   run<
     const S extends readonly ReadKeys<T, F>[] | undefined = undefined,
     const I extends readonly IncludeKeys<F>[] | undefined = undefined,
   >(
     input: KindQuery<T, F, S, I, Kind>,
     ctx?: CallContext,
-  ): Effect.Effect<QueryResult<Kind, Selected<T, F, S, I>>, Failure, R>;
+  ): Effect.Effect<QueryResult<Kind, Selected<T, F, S, I>>, Failure, Clean<R>>;
   execute<
     const S extends readonly ReadKeys<T, F>[] | undefined = undefined,
     const I extends readonly IncludeKeys<F>[] | undefined = undefined,
@@ -411,20 +414,21 @@ export interface QueryAction<
     input?: KindQuery<T, F, S, I, Kind>;
     ctx?: CallContext;
     wire?: "json" | "query";
-  }): Effect.Effect<QueryResult<Kind, Selected<T, F, S, I>>, Failure, R>;
+  }): Effect.Effect<QueryResult<Kind, Selected<T, F, S, I>>, Failure, Clean<R>>;
 }
 
 export interface GetAction<T extends Table, F, ID, R> extends Omit<
   AnyAction,
-  "run" | "execute"
+  "run" | "execute" | "~requires"
 > {
+  readonly "~requires"?: R;
   run<
     const S extends readonly ReadKeys<T, F>[] | undefined = undefined,
     const I extends readonly IncludeKeys<F>[] | undefined = undefined,
   >(
     input: { id: ID; select?: S; include?: I },
     ctx?: CallContext,
-  ): Effect.Effect<Selected<T, F, S, I>, Failure, R>;
+  ): Effect.Effect<Selected<T, F, S, I>, Failure, Clean<R>>;
   execute<
     const S extends readonly ReadKeys<T, F>[] | undefined = undefined,
     const I extends readonly IncludeKeys<F>[] | undefined = undefined,
@@ -432,7 +436,7 @@ export interface GetAction<T extends Table, F, ID, R> extends Omit<
     input?: { id: ID; select?: S; include?: I };
     ctx?: CallContext;
     wire?: "json" | "query";
-  }): Effect.Effect<Selected<T, F, S, I>, Failure, R>;
+  }): Effect.Effect<Selected<T, F, S, I>, Failure, Clean<R>>;
 }
 
 type AllAPI<T extends Table, F, ID, R> = {

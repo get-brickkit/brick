@@ -99,6 +99,18 @@ export function SiteFooter() {
           >
             MIT licensed
           </a>
+          <span aria-hidden="true">·</span>
+          Built by{" "}
+          <a
+            href="https://www.elregaldo.com"
+            target="_blank"
+            rel="noreferrer"
+            data-umami-event="portfolio-click"
+            data-umami-event-location="footer"
+          >
+            Chandraprakash Darji
+          </a>
+          , open for work
         </p>
         <p>
           Privacy-friendly, cookieless analytics by Umami.
