@@ -1,7 +1,7 @@
 ---
 title: How to run cron jobs in a Bun backend without a separate worker
 description: Run cron jobs in a Bun backend with Brick schedules. One run per due time across instances, retries with backoff, and TestClock tests, with no separate worker.
-date: "2026-12-08"
+date: 2026-12-08
 category: guide
 author: Chandra Prakash
 snippets: checked
@@ -14,8 +14,8 @@ A `setInterval` in your server file runs once per instance. Scale to three insta
 What you'll build:
 
 - A `purge-old-messages` job that runs at 03:00 UTC every night.
-- It archives chat messages older than 30 days, then deletes them.
-- When the archive fails, nothing is deleted, and the job retries with backoff.
+- It archives chat messages older than 30 days, 1,000 at a time, and deletes each batch once its archive is written.
+- When the archive fails, nothing more is deleted, and the job retries with backoff.
 - Tests that move a fake clock to 03:00 instead of waiting for it.
 
 ## Create the app
@@ -33,6 +33,26 @@ import { defineConfig } from "@brickkit/cli/config";
 export default defineConfig({
   lint: { presets: ["recommended", "layout"] },
 });
+```
+
+## Read the environment in one place
+
+The template keeps the one place that reads the environment in `src/secrets.ts`. Add the folder the archive writes to:
+
+```ts title="src/secrets.ts"
+import { defineSecret } from "@brickkit/core";
+
+// The only place that reads the environment. The app checks every secret at startup.
+export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+
+// Where old messages go before they are deleted.
+export const archiveDir = defineSecret("ARCHIVE_DIR").default("archive");
+```
+
+Tests use an in-memory database. Bun loads `.env.test` when it runs tests:
+
+```sh title=".env.test"
+DATABASE_PATH=:memory:
 ```
 
 ## Add the tables
@@ -58,24 +78,28 @@ import { scheduleTable } from "@brickkit/core";
 export const schedules = scheduleTable("sqlite");
 ```
 
-Put both in the database. `DATABASE_FILE` lets the tests use an in-memory database:
+Put both in the database, and apply its migrations when the app starts:
 
 ```ts title="src/database.ts"
-import { defineDatabase, syncSchema } from "@brickkit/core";
+import { defineDatabase, migrateDatabase } from "@brickkit/core";
 import { Layer } from "effect";
+import { databasePath } from "./secrets";
 import { messages } from "./services/chat/tables/messages.table";
 import { schedules } from "./services/chat/tables/schedules.table";
 
 export const database = defineDatabase({
-  sqlite: process.env.DATABASE_FILE ?? "./app.db",
+  name: "main",
+  sqlite: databasePath.require(),
   tables: { messages, schedules },
 });
 
-// Creates the tables at startup. Use migrations in production.
-export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
-  Layer.provide(database.layer),
-);
+// Applies the migrations in drizzle/main when the app starts.
+export const migrated = Layer.effectDiscard(
+  migrateDatabase(database, "drizzle/main"),
+).pipe(Layer.provide(database.layer));
 ```
+
+`name: "main"` is the folder the migrations go to, `drizzle/main`.
 
 ```ts title="src/services/chat/chat.service.ts"
 import { defineService } from "@brickkit/core";
@@ -86,16 +110,17 @@ export const chat = defineService("chat", { database });
 
 ## Add the archive
 
-Before I delete anyone's messages, I want a copy somewhere. The archive is an Effect service, so the job can ask for it and a test can swap it for a fake. It fails with a typed `ArchiveFailed` error:
+Before I delete anyone's messages, I want a copy somewhere. The archive is an Effect service, so the job can ask for it and a test can swap it for a fake. It fails with a typed `ArchiveFailed` error. This one writes a JSON file per key, which is a real copy, and the comment says when to replace it:
 
 ```ts title="src/archive.ts"
 import { Context, Data, Effect, Layer } from "effect";
+import { archiveDir } from "./secrets";
 
 export class ArchiveFailed extends Data.TaggedError("ArchiveFailed")<{
   readonly message: string;
 }> {}
 
-// Where old messages go before they are deleted: S3, a warehouse, a file.
+// Where old messages go before they are deleted.
 export class Archive extends Context.Service<
   Archive,
   {
@@ -106,9 +131,17 @@ export class Archive extends Context.Service<
   }
 >()("app/Archive") {}
 
-// Logs instead of uploading. Swap in a real client in production.
-export const ArchiveLive = Layer.succeed(Archive)({
-  put: (key, rows) => Effect.log(`Archived ${rows.length} messages as ${key}`),
+// shortcut: one JSON file per key on local disk. Use S3 or a warehouse once
+// the app runs on more than one machine, or the disk is not backed up.
+export const ArchiveLive = Layer.sync(Archive)(() => {
+  const dir = archiveDir.require();
+  return {
+    put: (key, rows) =>
+      Effect.tryPromise({
+        try: () => Bun.write(`${dir}/${key}.json`, JSON.stringify(rows)),
+        catch: (error) => new ArchiveFailed({ message: String(error) }),
+      }),
+  };
 });
 ```
 
@@ -116,13 +149,14 @@ export const ArchiveLive = Layer.succeed(Archive)({
 
 ```ts title="src/services/chat/schedules/purge-old-messages.schedule.ts"
 import { defineSchedule } from "@brickkit/core";
-import { lt } from "drizzle-orm";
+import { inArray, lt } from "drizzle-orm";
 import { Effect } from "effect";
 import { Archive } from "../../../archive";
 import { database } from "../../../database";
 import { messages } from "../tables/messages.table";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const BATCH_SIZE = 1000;
 
 export const purgeOldMessages = defineSchedule({
   name: "purge-old-messages",
@@ -133,16 +167,30 @@ export const purgeOldMessages = defineSchedule({
   run: function* ({ slot, runKey, attempt }) {
     const db = yield* database.Database;
     const archive = yield* Archive;
-    // Measured from the due time, not the clock, so a retry deletes the same rows.
+    // Measured from the due time, not the clock, so a retry picks the same rows.
     const cutoff = new Date(new Date(slot).getTime() - RETENTION_MS);
-    const old = yield* db
-      .select()
-      .from(messages)
-      .where(lt(messages.sentAt, cutoff));
-    if (old.length === 0) return;
-    yield* archive.put(runKey, old);
-    yield* db.delete(messages).where(lt(messages.sentAt, cutoff));
-    yield* Effect.log(`Purged ${old.length} messages (attempt ${attempt})`);
+    let purged = 0;
+    for (;;) {
+      const batch = yield* db
+        .select()
+        .from(messages)
+        .where(lt(messages.sentAt, cutoff))
+        .orderBy(messages.id)
+        .limit(BATCH_SIZE);
+      if (batch.length === 0) break;
+      // Keyed by its first id, so a retry of this batch overwrites the same object.
+      yield* archive.put(`${runKey}:${batch[0]!.id}`, batch);
+      // Deletes exactly the rows that were archived, and nothing newer.
+      yield* db.delete(messages).where(
+        inArray(
+          messages.id,
+          batch.map((message) => message.id),
+        ),
+      );
+      purged += batch.length;
+      if (batch.length < BATCH_SIZE) break;
+    }
+    yield* Effect.log(`Purged ${purged} messages (attempt ${attempt})`);
   },
 });
 ```
@@ -151,8 +199,10 @@ A few things in there are on purpose:
 
 - `cron` takes the usual five fields, read in `timeZone`. For "every 6 hours", use `every: "6h"` instead.
 - `slot` is the time this run was due, as an ISO string. It stays the same on every retry of that due time, so the cutoff does too.
-- `runKey` is `purge-old-messages:<slot>`. I pass it to the archive as the object key, so a retry overwrites the same archive instead of writing a second one.
-- The delete runs only after `archive.put` succeeds. If the archive fails, the `yield*` fails the run and nothing is deleted.
+- It works in batches of 1,000. A year of chat in one `SELECT` would hold every row in memory at once and write one huge archive object.
+- The delete takes the ids it just archived, with `inArray`. A second `lt(sentAt, cutoff)` delete could remove a row that was never in the archive.
+- `runKey` is `purge-old-messages:<slot>`. Each batch goes to the archive under `runKey` plus its first id. I don't number the batches: after a retry, batch 0 would hold different rows and overwrite the first archive. The first id stays the same for the same rows.
+- The delete runs only after `archive.put` succeeds. If the archive fails, the `yield*` fails the run and that batch stays in the table.
 
 ## Wire up the app
 
@@ -192,7 +242,10 @@ export default brick({
 });
 ```
 
+Write the first migration from the tables, review the SQL in `drizzle/main`, then check the types and the lint rules:
+
 ```sh
+bun run db:generate
 bunx tsc --noEmit
 bunx brick lint
 ```
@@ -203,7 +256,7 @@ That's it. `bunx brick start` serves HTTP and runs the schedule in the same proc
 
 Every process polls the schedule table once a second. When a schedule is due, a process claims it with one conditional `UPDATE`: set my run id on the row, but only if it is due and nobody holds a live claim. The database lets exactly one of those updates through. The others see zero rows changed and move on.
 
-I checked this by starting three workers on one SQLite file and making the job due with `brick schedules --run`. One process logged `Purged 1 messages`, the other two logged nothing, and the row was gone.
+I checked this by starting three `brick worker` processes on one SQLite file and making the job due with `brick schedules --run`. One process logged `Purged 1 messages`, the other two logged nothing, and the row was gone.
 
 The rest, as the code does it:
 
@@ -212,7 +265,7 @@ The rest, as the code does it:
 - If no process was running at 03:00, during a long deploy for example, the missed time runs once when a process starts. `catchUp: "skip"` skips it instead.
 - On Postgres, the lease is timed by the database's `now()`, so servers with drifting clocks still agree. On SQLite, every process has to be on one machine anyway, because they share one file.
 
-One honest caveat. If a process freezes for longer than the 60 second lease and then wakes up, another process may already have taken the run. Brick logs `lost its claim while running; another process may run it too`, and the job can run twice. That's why the cutoff comes from `slot` and the archive key from `runKey`: running it twice gives the same result.
+One honest caveat. If a process freezes for longer than the 60 second lease and then wakes up, another process may already have taken the run. Brick logs `lost its claim while running; another process may run it too`, and the job can run twice. That's why the cutoff comes from `slot` and the archive keys from `runKey` and the batch's first id: running it twice writes the same objects and deletes the same rows.
 
 When you outgrow one process per instance, `BRICK_ROLE=api` serves HTTP and runs no schedules, and `BRICK_ROLE=worker` runs them without HTTP. Same code, same table.
 
@@ -228,13 +281,7 @@ A due time is done only when its run succeeds. When `run` fails, Brick tries the
 
 ## Test it
 
-Point the tests at an in-memory database:
-
-```sh title=".env.test"
-DATABASE_FILE=:memory:
-```
-
-`TestApp.layer` runs the app on Effect's `TestClock`. `schedules.drain()` runs whatever is due now, and `TestClock.adjust` moves time. The second test uses an archive that fails once.
+`TestApp.layer` runs the app on Effect's `TestClock`. `schedules.drain()` runs whatever is due now, and `TestClock.adjust` moves time. The migrations run on the in-memory database from `.env.test`, so each test starts empty. The first test seeds 1,500 old messages to see two batches. The second uses an archive that fails once.
 
 ```ts title="src/services/chat/schedules/purge-old-messages.test.ts"
 import { expect, test } from "bun:test";
@@ -271,19 +318,20 @@ const appWith = (archive: Layer.Layer<Archive>) =>
     events: { schedules: [purgeOldMessages], dispatch: { timer: false } },
   });
 
-// Two messages: one 40 days old, one from today.
+// 1,500 messages from 40 days ago, and one from today.
 const seed = Effect.gen(function* () {
   const db = yield* database.Database;
   const now = yield* Clock.currentTimeMillis;
-  yield* db.insert(messages).values([
-    {
-      id: "old",
-      room: "general",
-      body: "hi",
-      sentAt: new Date(now - 40 * day),
-    },
-    { id: "new", room: "general", body: "hey", sentAt: new Date(now) },
-  ]);
+  const old = Array.from({ length: 1500 }, (_, i) => ({
+    id: `old-${String(i).padStart(4, "0")}`,
+    room: "general",
+    body: "hi",
+    sentAt: new Date(now - 40 * day),
+  }));
+  yield* db.insert(messages).values(old);
+  yield* db
+    .insert(messages)
+    .values({ id: "new", room: "general", body: "hey", sentAt: new Date(now) });
 });
 
 const remaining = Effect.gen(function* () {
@@ -291,7 +339,7 @@ const remaining = Effect.gen(function* () {
   return yield* db.select({ id: messages.id }).from(messages);
 });
 
-test("the nightly run archives and deletes messages older than 30 days", async () => {
+test("the nightly run archives and deletes old messages in batches", async () => {
   const archive = flakyArchive(0);
   const run = Effect.gen(function* () {
     const { app } = yield* TestApp;
@@ -304,8 +352,11 @@ test("the nightly run archives and deletes messages older than 30 days", async (
     expect(yield* Effect.promise(() => schedules.drain())).toBe(1);
 
     expect(yield* remaining).toEqual([{ id: "new" }]);
-    expect(archive.keys).toHaveLength(1);
+    // 1,000 rows, then 500, each under the run key and its first id.
+    expect(archive.keys).toHaveLength(2);
     expect(archive.keys[0]).toStartWith("purge-old-messages:");
+    expect(archive.keys[0]).toEndWith(":old-0000");
+    expect(archive.keys[1]).toEndWith(":old-1000");
   });
   await Effect.runPromise(run.pipe(Effect.provide(appWith(archive.layer))));
 });
@@ -321,8 +372,8 @@ test("a failed archive deletes nothing and is retried after the backoff", async 
     yield* TestClock.adjust("1 day");
     yield* Effect.promise(() => schedules.drain());
 
-    // The first try failed: both rows are still there.
-    expect(yield* remaining).toHaveLength(2);
+    // The first try failed: every row is still there.
+    expect(yield* remaining).toHaveLength(1501);
     const [state] = yield* Effect.promise(() => schedules.list());
     expect(state!.runs[0]).toMatchObject({
       outcome: "failed",
@@ -358,14 +409,18 @@ bunx brick schedules
 
 ```text
 NAME                WHEN       NEXT RUN                  LAST RUN
-purge-old-messages  0 3 * * *  2026-12-08T03:00:00.000Z  succeeded 2026-12-07T21:37:52.023Z
+purge-old-messages  0 3 * * *  2026-12-08T03:00:00.000Z  succeeded 2026-12-07T22:11:23.892Z
 ```
 
-The dev server's log shows the run, with the run key that went to the archive:
+The dev server logs the run, and the archive folder holds the batch under its run key and first id:
 
 ```text
-[INFO] Archived 1 messages as purge-old-messages:2026-12-07T21:37:51.077Z
 [INFO] Purged 1 messages (attempt 1)
+```
+
+```sh
+ls archive
+# purge-old-messages:2026-12-07T22:11:23.649Z:m1.json
 ```
 
 A manual run is due at the moment you trigger it, so its `slot` and `runKey` hold that time instead of 03:00.
@@ -376,4 +431,4 @@ A manual run is due at the moment you trigger it, so its `slot` and `runKey` hol
 
 - [Schedules](/docs/schedules) lists every option, including `jitter`, `enabled` and `catchUp`.
 - [Process roles](/docs/process-roles) splits HTTP and background work when you need to.
-- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) covers listeners and retries on the same clock.
+- [Migrations](/docs/migrations) covers reviewing the SQL and applying it on deploy.

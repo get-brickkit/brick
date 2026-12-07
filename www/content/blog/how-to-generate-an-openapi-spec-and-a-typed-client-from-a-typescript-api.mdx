@@ -1,7 +1,7 @@
 ---
 title: How to generate an OpenAPI spec and a typed client from a TypeScript API
 description: Generate an OpenAPI spec and a typed client from a TypeScript API with Brick. One schema per action feeds /openapi.json, TanStack Query and typed errors.
-date: "2026-12-08"
+date: 2026-12-08
 category: guide
 author: Chandra Prakash
 snippets: checked
@@ -13,10 +13,11 @@ I've kept OpenAPI specs in sync by hand. I've also used decorators that produce 
 
 What you'll build:
 
-- A small link shortener API with `createLink` and `listLinks`.
+- A small link shortener API with `createLink` and `listLinks`, which accepts only clean slugs and http(s) URLs.
 - A `SlugTaken` error that shows up as a `409` in the spec and as `"SLUG_TAKEN"` in the client's types.
 - `/openapi.json`, plus the Scalar page at `/docs`.
 - A typed client with TanStack Query hooks for a React frontend.
+- A `bun test` that checks the `409`.
 
 ## Create the app
 
@@ -35,6 +36,23 @@ export default defineConfig({
 });
 ```
 
+## Read the environment in one place
+
+The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there:
+
+```ts title="src/secrets.ts"
+import { defineSecret } from "@brickkit/core";
+
+// The only place that reads the environment. The app checks every secret at startup.
+export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+```
+
+Tests use an in-memory database. Bun loads `.env.test` when it runs tests:
+
+```sh title=".env.test"
+DATABASE_PATH=:memory:
+```
+
 ## Describe the data once
 
 The table and the database:
@@ -50,20 +68,24 @@ export const links = sqliteTable("links", {
 ```
 
 ```ts title="src/database.ts"
-import { defineDatabase, syncSchema } from "@brickkit/core";
+import { defineDatabase, migrateDatabase } from "@brickkit/core";
 import { Layer } from "effect";
+import { databasePath } from "./secrets";
 import { links } from "./services/links/tables/links.table";
 
 export const database = defineDatabase({
-  sqlite: process.env.DATABASE_FILE ?? "./app.db",
+  name: "main",
+  sqlite: databasePath.require(),
   tables: { links },
 });
 
-// Creates the tables at startup. Use migrations in production.
-export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
-  Layer.provide(database.layer),
-);
+// Applies the migrations in drizzle/main when the app starts.
+export const migrated = Layer.effectDiscard(
+  migrateDatabase(database, "drizzle/main"),
+).pipe(Layer.provide(database.layer));
 ```
+
+`name: "main"` is the folder the migrations go to, `drizzle/main`.
 
 ```ts title="src/services/links/links.service.ts"
 import { defineService } from "@brickkit/core";
@@ -72,17 +94,29 @@ import { database } from "../../database";
 export const linksService = defineService("links", { database });
 ```
 
-The `Link` schema is what the API sends back. Both actions use it, so the spec and the client get one shape for a link:
+The schemas say what a slug and a target URL may be. The input checks them, and `Link` is what the API sends back. Both actions use these, so the spec and the client get one shape for a link:
 
 ```ts title="src/services/links/link.schema.ts"
 import { Schema } from "effect";
 
+export const Slug = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9-]{1,64}$/),
+).annotate({ description: "The path after the domain: a-z, 0-9 and -." });
+
+// Only http and https, so a link can never run javascript: in a browser.
+export const TargetUrl = Schema.String.check(
+  Schema.isMaxLength(2048),
+  Schema.isPattern(/^https?:\/\/\S+$/),
+).annotate({ description: "Where the link points: an http or https URL." });
+
 export const Link = Schema.Struct({
-  slug: Schema.String,
-  url: Schema.String,
+  slug: Slug,
+  url: TargetUrl,
   createdAt: Schema.Date,
 });
 ```
+
+A shortener redirects people to whatever it stores. Without the URL check, anyone could store `javascript:` links under your domain.
 
 `createdAt` is a `Date` in your server code. On the wire, the output is encoded, so it travels as an ISO string. It shows up again in the client.
 
@@ -91,10 +125,9 @@ export const Link = Schema.Struct({
 An error is a class with an HTTP status. List it in `errors`, and fail with it:
 
 ```ts title="src/services/links/actions/create-link.action.ts"
-import { eq } from "drizzle-orm";
 import { Clock, Schema } from "effect";
+import { Link, Slug, TargetUrl } from "../link.schema";
 import { linksService } from "../links.service";
-import { Link } from "../link.schema";
 import { links } from "../tables/links.table";
 
 export class SlugTaken extends Schema.TaggedError<SlugTaken>()(
@@ -107,32 +140,29 @@ export const createLink = linksService.action({
   name: "createLink",
   description: "Create a short link under a slug of your choice.",
   public: true,
-  input: Schema.Struct({
-    slug: Schema.String.annotate({ description: "The path after the domain." }),
-    url: Schema.String.annotate({ description: "Where the link points." }),
-  }),
+  input: Schema.Struct({ slug: Slug, url: TargetUrl }),
   output: Link,
   errors: [SlugTaken],
   rateLimit: { per: "ip", max: 10, windowMs: 60_000 },
   execute: function* ({ input, ctx }) {
-    const [existing] = yield* ctx.db
-      .select()
-      .from(links)
-      .where(eq(links.slug, input.slug));
-    if (existing)
+    const createdAt = new Date(yield* Clock.currentTimeMillis);
+    // One statement: two calls with the same slug can't both get through.
+    const [link] = yield* ctx.db
+      .insert(links)
+      .values({ ...input, createdAt })
+      .onConflictDoNothing()
+      .returning();
+    if (!link)
       return yield* new SlugTaken({
         message: `'${input.slug}' is taken`,
         slug: input.slug,
       });
-    const link = {
-      ...input,
-      createdAt: new Date(yield* Clock.currentTimeMillis),
-    };
-    yield* ctx.db.insert(links).values(link);
     return link;
   },
 });
 ```
+
+I don't look the slug up first. A `SELECT` and then an `INSERT` leaves a gap where two requests both see a free slug, and the second one fails with a primary key error, a `500`. `onConflictDoNothing().returning()` lets the database decide in one statement: the row comes back when the insert won, and nothing comes back when the slug was taken.
 
 Everything here ends up in the spec: the `description` of the action and of each field, the `409` with the error's description, and the `429` from the rate limit. `execute` can only fail with `SlugTaken` or Brick's standard errors. Failing with anything else is a type error, so the spec can't miss one.
 
@@ -141,8 +171,8 @@ The list action is a `GET`. It takes no parameters, but `brick lint` wants every
 ```ts title="src/services/links/actions/list-links.action.ts"
 import { desc } from "drizzle-orm";
 import { Schema } from "effect";
-import { linksService } from "../links.service";
 import { Link } from "../link.schema";
+import { linksService } from "../links.service";
 import { links } from "../tables/links.table";
 
 export const listLinks = linksService.action({
@@ -182,7 +212,7 @@ import "../src/services/links/tables/links.table";
 export {};
 ```
 
-`title` and `version` go into the spec's `info`. `cors` lets the frontend's dev server on port 5173 call the API. The rate limits count in `memory()`:
+`title` and `version` go into the spec's `info`. `cors` lets the frontend's dev server on port 5173 call the API. The app exports its options, so the test builds the same app:
 
 ```ts title="src/app.ts"
 import { brick, defineStorage, memory } from "@brickkit/core";
@@ -190,17 +220,23 @@ import "../_brick/services.gen";
 import { migrated } from "./database";
 import { linksService } from "./services/links/links.service";
 
-export default brick({
+export const appOptions = {
   services: [linksService],
   layer: migrated,
+  // Counts the rate limits. Use redis() when several processes serve the app.
   storage: defineStorage({ driver: memory() }),
   cors: "http://localhost:5173",
   title: "Links API",
   version: "1.0.0",
-});
+};
+
+export default brick(appOptions);
 ```
 
+Write the first migration from the table, then check the types and the lint rules:
+
 ```sh
+bun run db:generate
 bunx tsc --noEmit
 bunx brick lint
 ```
@@ -388,6 +424,52 @@ Render `<Links />` inside your app's `QueryClientProvider`. `list.data` is typed
 
 ## Test it
 
+First, a test that pins the `409`. `TestApp.layer(appOptions)` builds the whole app on the in-memory database from `.env.test`, and its `fetch` sends a request to it without a network:
+
+```ts title="src/services/links/actions/create-link.test.ts"
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect } from "effect";
+import { appOptions } from "../../../app";
+
+const create = (
+  fetch: typeof TestApp.Service.fetch,
+  body: { slug: string; url: string },
+) =>
+  fetch("/api/links/create-link", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+test("a taken slug answers 409 SLUG_TAKEN, and an unsafe URL 400", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { fetch } = yield* TestApp;
+      const docs = { slug: "docs", url: "https://www.brickkit.dev/docs" };
+
+      const first = yield* Effect.promise(() => create(fetch, docs));
+      expect(first.status).toBe(200);
+
+      const taken = yield* Effect.promise(() => create(fetch, docs));
+      expect(taken.status).toBe(409);
+      expect(yield* Effect.promise(() => taken.json())).toMatchObject({
+        code: "SLUG_TAKEN",
+        details: { slug: "docs" },
+      });
+
+      const unsafe = yield* Effect.promise(() =>
+        create(fetch, { slug: "x", url: "javascript:alert(1)" }),
+      );
+      expect(unsafe.status).toBe(400);
+    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+  ));
+```
+
+```sh
+bun test
+```
+
 The plain client from `@brickkit/core/client` works in Bun too, which makes it a quick end-to-end check. Keep `bunx brick dev` running and add a script:
 
 ```ts title="scripts/try-client.ts"
@@ -404,7 +486,7 @@ const link = await api.links.createLink({
 console.log("created", link.slug, link.createdAt);
 
 try {
-  await api.links.createLink({ slug: "docs", url: "https://example.com" });
+  await api.links.createLink({ slug: "docs", url: "https://bun.sh" });
 } catch (error) {
   console.log("second create:", slugError(error));
 }
@@ -418,7 +500,7 @@ bun scripts/try-client.ts
 ```
 
 ```text
-created docs 2026-12-07T21:31:06.758Z
+created docs 2026-12-07T22:14:09.327Z
 second create: 'docs' is taken
 listed 1
 ```
@@ -427,7 +509,7 @@ The raw response for the second call is the standard error body. The error's own
 
 ```sh
 curl -s -X POST localhost:4000/api/links/create-link \
-  -H 'content-type: application/json' -d '{"slug":"docs","url":"x"}'
+  -H 'content-type: application/json' -d '{"slug":"docs","url":"https://bun.sh"}'
 ```
 
 ```json
@@ -437,7 +519,7 @@ curl -s -X POST localhost:4000/api/links/create-link \
   "message": "'docs' is taken",
   "status": 409,
   "details": { "slug": "docs" },
-  "requestId": "req_94bceb25-c90c-4148-8f44-2d94fe15e02c"
+  "requestId": "req_a748da7a-fda6-43e7-a876-e5d0ce74d70c"
 }
 ```
 

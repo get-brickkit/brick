@@ -1,7 +1,7 @@
 ---
 title: How to send emails reliably with the transactional outbox pattern
 description: Send emails reliably with the transactional outbox pattern. The event commits with your write, then a listener sends the email with retries and idempotency.
-date: "2026-12-08"
+date: 2026-12-08
 category: guide
 author: Chandra Prakash
 snippets: checked
@@ -11,7 +11,7 @@ To send emails reliably, don't send them in the request. Write an "email this" r
 
 What you'll build:
 
-- A `placeOrder` action that saves an order and records an `orders.placed` event in one transaction.
+- A `placeOrder` action for signed-in users that saves an order and records an `orders.placed` event in one transaction. The price comes from the server and the address from the user, never from the request body.
 - A listener that sends the confirmation email after the commit.
 - Retries with backoff for a provider outage, and no retries for a rejected address.
 - Tests for the commit, the rollback and the retry, on a fake clock.
@@ -41,6 +41,58 @@ export default defineConfig({
 });
 ```
 
+The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there:
+
+```ts title="src/secrets.ts"
+import { defineSecret } from "@brickkit/core";
+
+// The only place that reads the environment. The app checks every secret at startup.
+export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+```
+
+Tests use an in-memory database. Bun loads `.env.test` when it runs tests:
+
+```sh title=".env.test"
+DATABASE_PATH=:memory:
+```
+
+## Say who is ordering
+
+An order belongs to a signed-in user, and the confirmation goes to that user's address. If the request body named the address, anyone could make your app email anyone. So a middleware resolves the caller, and the action reads the address from it.
+
+This one reads `Authorization: Bearer <email>` and checks that it looks like an address, which keeps the guide about the outbox. It is not authentication, and the comment says so, so it survives a copy and paste:
+
+```ts title="src/auth.ts"
+import { middleware, Unauthorized } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+export const Email = Schema.String.check(
+  Schema.isMaxLength(254),
+  Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/),
+);
+const isEmail = Schema.is(Email);
+
+export interface User {
+  readonly id: string;
+  readonly email: string;
+}
+
+export class Actor extends Context.Service<Actor, User>()("app/Actor") {}
+
+// A stand-in that trusts "Bearer <email>" as it is, so anyone can sign in as anyone.
+// Never deploy this: replace `resolve` with your session lookup first.
+export const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => {
+    const email = request.headers.get("authorization")?.replace(/^Bearer /, "");
+    return email && isEmail(email)
+      ? Effect.succeed({ id: email, email })
+      : Effect.fail(new Unauthorized({ message: "Sign in first" }));
+  },
+  identity: (user) => ({ id: user.id, label: user.email }),
+});
+```
+
 ## Add the orders table and the outbox
 
 ```ts title="src/services/orders/tables/orders.table.ts"
@@ -48,6 +100,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const orders = sqliteTable("orders", {
   id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
   email: text("email").notNull(),
   item: text("item").notNull(),
   totalCents: integer("total_cents").notNull(),
@@ -63,27 +116,49 @@ export const outbox = outboxTable("sqlite");
 ```
 
 ```ts title="src/database.ts"
-import { defineDatabase, syncSchema } from "@brickkit/core";
+import { defineDatabase, migrateDatabase } from "@brickkit/core";
 import { Layer } from "effect";
+import { databasePath } from "./secrets";
 import { orders } from "./services/orders/tables/orders.table";
 import { outbox } from "./services/orders/tables/outbox.table";
 
 export const database = defineDatabase({
-  sqlite: process.env.DATABASE_FILE ?? "./app.db",
+  name: "main",
+  sqlite: databasePath.require(),
   tables: { orders, outbox },
 });
 
-// Creates the tables at startup. Use migrations in production.
-export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
-  Layer.provide(database.layer),
-);
+// Applies the migrations in drizzle/main when the app starts.
+export const migrated = Layer.effectDiscard(
+  migrateDatabase(database, "drizzle/main"),
+).pipe(Layer.provide(database.layer));
 ```
+
+`name: "main"` is the folder the migrations go to, `drizzle/main`. Every action of the service runs the middleware first:
 
 ```ts title="src/services/orders/orders.service.ts"
 import { defineService } from "@brickkit/core";
+import { Authenticated } from "../../auth";
 import { database } from "../../database";
 
-export const ordersService = defineService("orders", { database });
+export const ordersService = defineService("orders", {
+  database,
+  middleware: [Authenticated],
+});
+```
+
+The prices live in code on the server. A client picks an item, and the server says what it costs:
+
+```ts title="src/services/orders/catalog.ts"
+import { Schema } from "effect";
+
+// Prices live on the server. A client picks an item, never a price.
+export const catalog = {
+  "desk-lamp": { name: "Desk lamp", priceCents: 4900 },
+  "desk-mat": { name: "Desk mat", priceCents: 2500 },
+} as const;
+
+export const ItemId = Schema.Literals(["desk-lamp", "desk-mat"]);
 ```
 
 ## Declare the event
@@ -93,13 +168,14 @@ The payload has a schema. `emitEvent` checks it, and the listener gets it typed:
 ```ts title="src/services/orders/orders.events.ts"
 import { defineEvents } from "@brickkit/core";
 import { Schema } from "effect";
+import { Email } from "../../auth";
 
 export const orderEvents = defineEvents("orders", {
   placed: Schema.Struct({
     orderId: Schema.String,
-    email: Schema.String,
+    email: Email,
     item: Schema.String,
-    totalCents: Schema.Number,
+    totalCents: Schema.Int,
   }),
 });
 ```
@@ -111,32 +187,44 @@ Put everything the email needs in the payload. The listener runs later, outside 
 ```ts title="src/services/orders/actions/place-order.action.ts"
 import { emitEvent, runInTransaction } from "@brickkit/core";
 import { Effect, Schema } from "effect";
+import { Actor } from "../../../auth";
+import { catalog, ItemId } from "../catalog";
 import { orderEvents } from "../orders.events";
 import { ordersService } from "../orders.service";
 import { orders } from "../tables/orders.table";
 
 export const placeOrder = ordersService.action({
   name: "placeOrder",
-  public: true,
-  input: Schema.Struct({
-    email: Schema.String,
-    item: Schema.String,
-    totalCents: Schema.Int,
-  }),
-  output: Schema.Struct({ id: Schema.String }),
+  input: Schema.Struct({ item: ItemId }),
+  output: Schema.Struct({ id: Schema.String, totalCents: Schema.Int }),
   rateLimit: { per: "ip", max: 10, windowMs: 60_000 },
   execute: function* ({ input, ctx }) {
-    const id = crypto.randomUUID();
+    const actor = yield* Actor;
+    const { name, priceCents } = catalog[input.item];
+    const order = {
+      id: crypto.randomUUID(),
+      userId: actor.id,
+      email: actor.email,
+      item: name,
+      totalCents: priceCents,
+    };
     yield* runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
-        yield* tx.insert(orders).values({ id, ...input });
-        yield* emitEvent(orderEvents.placed, { orderId: id, ...input });
+        yield* tx.insert(orders).values(order);
+        yield* emitEvent(orderEvents.placed, {
+          orderId: order.id,
+          email: order.email,
+          item: order.item,
+          totalCents: order.totalCents,
+        });
       }),
     );
-    return { id };
+    return { id: order.id, totalCents: order.totalCents };
   },
 });
 ```
+
+The input is only `{ item }`. A body that also sends `totalCents` or `email` gets a `400`, because a struct refuses properties it doesn't declare.
 
 `runInTransaction` is the important part. Without it, `emitEvent` commits the event in a transaction of its own, and you're back to two writes. Inside it, the event commits or rolls back with the insert.
 
@@ -176,7 +264,8 @@ export class Mailer extends Context.Service<
   }
 >()("app/Mailer") {}
 
-// Logs each email. Replace it with your provider's API in production.
+// shortcut: logs each email and sends nothing. Replace it with your
+// provider's API before customers place real orders.
 export const ConsoleMailer = Layer.succeed(Mailer)({
   send: (email) =>
     Effect.log(
@@ -239,18 +328,22 @@ import { Layer } from "effect";
 import "../_brick/services.gen";
 import { migrated } from "./database";
 import { ConsoleMailer } from "./mailer";
-import { ordersService } from "./services/orders/orders.service";
 import { sendOrderConfirmation } from "./services/orders/listeners/send-order-confirmation.listener";
+import { ordersService } from "./services/orders/orders.service";
 
 export default brick({
   services: [ordersService],
   layer: Layer.merge(migrated, ConsoleMailer),
+  // Counts the rate limits. Use redis() when several processes serve the app.
   storage: defineStorage({ driver: memory() }),
   events: { listeners: [sendOrderConfirmation] },
 });
 ```
 
+Write the first migration from the tables, then check the types and the lint rules:
+
 ```sh
+bun run db:generate
 bunx tsc --noEmit
 bunx brick lint
 ```
@@ -271,13 +364,7 @@ Events are also not ordered once retries happen, so don't write a listener that 
 
 ## Test it
 
-Point the tests at an in-memory database:
-
-```sh title=".env.test"
-DATABASE_FILE=:memory:
-```
-
-`dispatch: { timer: false }` leaves delivery to `drain()`, and the retry's 1 second backoff is a `TestClock.adjust` away:
+`dispatch: { timer: false }` leaves delivery to `drain()`, and the retry's 1 second backoff is a `TestClock.adjust` away. `placeOrder.run` has no request for the middleware to read, so the test provides Ada as the `Actor`. The migrations run on the in-memory database from `.env.test`, so each test starts empty:
 
 ```ts title="src/services/orders/listeners/send-order-confirmation.test.ts"
 import { expect, test } from "bun:test";
@@ -290,6 +377,7 @@ import {
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import { Actor } from "../../../auth";
 import { database, migrated } from "../../../database";
 import {
   AddressRejected,
@@ -320,28 +408,33 @@ const fakeMailer = (failures: (AddressRejected | MailerUnavailable)[] = []) => {
   return { tries, sent, layer };
 };
 
+const ada = { id: "u1", email: "ada@example.com" };
+
+// The app, plus Ada as the signed-in user for `placeOrder.run`.
 const appWith = (mailer: Layer.Layer<Mailer>) =>
-  TestApp.layer({
-    services: [ordersService],
-    layer: Layer.mergeAll(migrated, mailer),
-    storage: defineStorage({ driver: memory() }),
-    events: {
-      listeners: [sendOrderConfirmation],
-      dispatch: { timer: false },
-    },
-  });
+  Layer.mergeAll(
+    TestApp.layer({
+      services: [ordersService],
+      layer: Layer.mergeAll(migrated, mailer),
+      storage: defineStorage({ driver: memory() }),
+      events: {
+        listeners: [sendOrderConfirmation],
+        dispatch: { timer: false },
+      },
+    }),
+    Layer.succeed(Actor)(ada),
+  );
 
 const deliver = Effect.gen(function* () {
   const { app } = yield* TestApp;
   return yield* Effect.promise(() => app.events!.drain());
 });
 
-const order = { email: "ada@example.com", item: "Desk lamp", totalCents: 4900 };
-
-test("the email goes out after the order commits", async () => {
+test("the email goes to the signed-in user after the order commits", async () => {
   const mailer = fakeMailer();
   const body = Effect.gen(function* () {
-    const { id } = yield* placeOrder.run(order);
+    const { id, totalCents } = yield* placeOrder.run({ item: "desk-lamp" });
+    expect(totalCents).toBe(4900); // The price comes from the server.
     expect(mailer.sent).toEqual([]); // Nothing is sent inside the request.
     yield* deliver;
     expect(mailer.sent).toHaveLength(1);
@@ -354,15 +447,43 @@ test("the email goes out after the order commits", async () => {
   await Effect.runPromise(body.pipe(Effect.provide(appWith(mailer.layer))));
 });
 
+test("a caller who is not signed in can't place an order", async () => {
+  const mailer = fakeMailer();
+  const body = Effect.gen(function* () {
+    const { fetch } = yield* TestApp;
+    const response = yield* Effect.promise(() =>
+      fetch("/api/orders/place-order", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ item: "desk-lamp" }),
+      }),
+    );
+    expect(response.status).toBe(401);
+  });
+  await Effect.runPromise(body.pipe(Effect.provide(appWith(mailer.layer))));
+});
+
 test("a rolled-back write sends no email", async () => {
   const mailer = fakeMailer();
+  const order = {
+    id: "o1",
+    userId: ada.id,
+    email: ada.email,
+    item: "Desk lamp",
+    totalCents: 4900,
+  };
   const body = Effect.gen(function* () {
     const db = yield* database.Database;
     const failed = yield* Effect.flip(
       runInTransaction(db, (tx) =>
         Effect.gen(function* () {
-          yield* tx.insert(orders).values({ id: "o1", ...order });
-          yield* emitEvent(orderEvents.placed, { orderId: "o1", ...order });
+          yield* tx.insert(orders).values(order);
+          yield* emitEvent(orderEvents.placed, {
+            orderId: order.id,
+            email: order.email,
+            item: order.item,
+            totalCents: order.totalCents,
+          });
           return yield* Effect.fail("payment declined");
         }),
       ),
@@ -378,7 +499,7 @@ test("a rolled-back write sends no email", async () => {
 test("a failed send is retried after its backoff with the same key", async () => {
   const mailer = fakeMailer([new MailerUnavailable({ message: "503" })]);
   const body = Effect.gen(function* () {
-    yield* placeOrder.run(order);
+    yield* placeOrder.run({ item: "desk-lamp" });
     yield* deliver;
     expect(mailer.sent).toEqual([]);
 
@@ -398,7 +519,7 @@ test("a rejected address is parked as dead at once", async () => {
   const mailer = fakeMailer([new AddressRejected({ message: "No mailbox" })]);
   const body = Effect.gen(function* () {
     const { app } = yield* TestApp;
-    yield* placeOrder.run(order);
+    yield* placeOrder.run({ item: "desk-lamp" });
     yield* deliver;
     yield* TestClock.adjust("10 minutes");
     yield* deliver;
@@ -425,16 +546,16 @@ bunx brick dev
 
 ```sh
 curl -s -X POST localhost:4000/api/orders/place-order \
-  -H 'content-type: application/json' \
-  -d '{"email":"ada@example.com","item":"Desk lamp","totalCents":4900}'
-# {"id":"6568ea4f-ed52-4f70-84c1-4eddf461dfba"}
+  -H 'authorization: Bearer ada@example.com' \
+  -H 'content-type: application/json' -d '{"item":"desk-lamp"}'
+# {"id":"9f4e6f90-5816-4346-8d35-dfda4974c43e","totalCents":4900}
 ```
 
 The dev server logs the email right after the request:
 
 ```text
 POST /api/orders/place-order → 200 (10ms)
-[INFO] To ada@example.com: Order 6568ea4f confirmed (key evt_01M996V99XR35JYP57JH463KKF:send-order-confirmation)
+[INFO] To ada@example.com: Order 9f4e6f90 confirmed (key evt_01M999932XW91MWKY20JY0284T:send-order-confirmation)
 ```
 
 `bunx brick events` lists dead deliveries, and `bunx brick events --retry all` puts them back in line once you've fixed whatever killed them.

@@ -1,7 +1,7 @@
 ---
 title: How to add rate limiting to a TypeScript API
 description: Add rate limiting to a TypeScript API with Brick. Limit per IP and per user, answer 429 with Retry-After, count in memory or Redis, and test with TestClock.
-date: "2026-12-08"
+date: 2026-12-08
 category: guide
 author: Chandra Prakash
 snippets: checked
@@ -16,17 +16,20 @@ What you'll build:
 - A public `listSlots` action limited to 30 calls a minute per IP address.
 - A signed-in `book` action limited to 3 calls a minute per user, and 20 per IP.
 - A 429 response with `Retry-After` and a JSON error body.
-- The switch from memory to Redis for more than one process.
+- Counters in memory on one process, and in Redis when you set `REDIS_URL`.
+- A client address that trusts `x-real-ip` only from your own proxies.
 - A test that moves a fake clock past the window instead of waiting 60 seconds.
 
 ## Create the app
 
-Start a new project and add the layout lint preset, so `brick lint` checks where each file goes:
+Start a new project:
 
 ```sh
 bunx @brickkit/cli new my-app
 cd my-app
 ```
+
+Turn on the layout lint preset, so `brick lint` checks where each file goes:
 
 ```ts title="brick.config.ts"
 import { defineConfig } from "@brickkit/cli/config";
@@ -36,11 +39,44 @@ export default defineConfig({
 });
 ```
 
+## Read the environment in one place
+
+The app needs two settings from the environment: where Redis is, and which proxies may tell it the client's address. Both are optional. Replace `src/secrets.ts` with them:
+
+```ts title="src/secrets.ts"
+import { defineSecret } from "@brickkit/core";
+
+// The only place that reads the environment. The app checks every secret at startup.
+
+// Empty counts in this process's memory. Set it when more than one process serves the app.
+export const redisUrl = defineSecret("REDIS_URL")
+  .default("")
+  .validate(
+    (url) =>
+      url === "" || /^rediss?:\/\//.test(url) || "must be a redis:// URL",
+  );
+
+// The addresses of your own proxies, comma separated. Empty trusts no header.
+export const trustedProxies = defineSecret("TRUSTED_PROXIES")
+  .default("")
+  .transform(
+    (list) =>
+      new Set(
+        list
+          .split(",")
+          .map((ip) => ip.trim())
+          .filter(Boolean),
+      ),
+  );
+```
+
+A typo such as `REDIS_URL=localhost:6379` stops the app at startup with `Invalid value for secret "REDIS_URL"`, instead of on the first limited call.
+
 ## Say who the caller is
 
 A per-user limit needs to know the user. In Brick that is a middleware that resolves the caller from the request and declares an `identity`. The rate limiter counts by `identity.id`.
 
-This one reads `Authorization: Bearer <user id>`, which is enough for this guide. Replace the body of `resolve` with your session lookup.
+This one reads `Authorization: Bearer <user id>` and believes it, which keeps the guide about rate limits. It is not authentication, and the comment says so, so it survives a copy and paste:
 
 ```ts title="src/auth.ts"
 import { middleware, Unauthorized } from "@brickkit/core";
@@ -52,7 +88,8 @@ export interface User {
 
 export class Actor extends Context.Service<Actor, User>()("app/Actor") {}
 
-// A stand-in for your session lookup: "Bearer <user id>".
+// A stand-in that trusts "Bearer <user id>" as it is, so anyone can claim any id.
+// Never deploy this: replace `resolve` with your session lookup first.
 export const Authenticated = middleware({
   provides: Actor,
   resolve: ({ request }) => {
@@ -127,25 +164,40 @@ export const book = bookings.action({
 
 The two limits count at different points, and that is on purpose:
 
-- `per: "ip"` counts before the middleware. A client that sends 500 made-up tokens gets refused after 20, even though none of them was a real user.
 - `per: "actor"` counts after the middleware, once the user is known. Ada gets 3 bookings a minute and Grace gets her own 3.
+- `per: "ip"` counts before the middleware. A per-user limit alone can't stop a client that makes up a new identity for every call, because each one starts a fresh count. The IP limit is what bounds that: 20 calls a minute from one address, whatever the tokens say.
 
 Both count after the input check, so a malformed request costs nothing. If you need another key, such as an email address on a sign-in form, `per` also takes a function: `per: ({ input }) => input.email.toLowerCase()`.
 
-## Give the counters a store
+## Trust the client address only from your proxy
 
-The counters need a key-value store. Without one, a call to a limited action fails with a message that tells you to add one. Put it in its own file so the test can use the same one:
+By default the address is the TCP peer. Behind a load balancer, that is the load balancer, and every user shares one count. The fix is to read the header your proxy sets, such as `x-real-ip`.
 
-```ts title="src/storage.ts"
-import { defineStorage, memory, redis } from "@brickkit/core";
+That header is just text, though. If the app believes it from anyone, a client can send a new `x-real-ip` on every call and never hit the IP limit. So read it only when the request comes straight from an address in `TRUSTED_PROXIES`:
 
-// Redis when REDIS_URL is set, so several processes share one count.
-export const storage = defineStorage({
-  driver: process.env.REDIS_URL ? redis() : memory(),
-});
+```ts title="src/client-ip.ts"
+import type { ClientIp } from "@brickkit/core";
+
+// Reads x-real-ip only when the request comes straight from one of your proxies.
+// The proxy must overwrite that header, never append to what the client sent.
+export const clientIpBehind =
+  (trusted: ReadonlySet<string>): ClientIp =>
+  ({ request, peer }) => {
+    // Bun reports an IPv4 peer as ::ffff:10.0.0.2.
+    const from = peer?.replace(/^::ffff:/, "");
+    return from && trusted.has(from)
+      ? request.headers.get("x-real-ip") || peer
+      : peer;
+  };
 ```
 
-Then build the app. `brick gen manifest` writes `_brick/services.gen.ts`, which imports every definition file under `src/services`. `brick dev` keeps it current after that.
+The proxy has to set the header itself and drop whatever the client sent. In nginx that is `proxy_set_header X-Real-IP $remote_addr;`. With `TRUSTED_PROXIES` empty, the default, the function returns the peer and no header counts.
+
+## Give the counters a store
+
+The counters need a key-value store. Without one, a call to a limited action fails with a message that tells you to add one. `memory()` counts inside one process. With two instances behind a load balancer, each one keeps its own count, so a client gets twice the limit. `redis()` makes every process count in one place.
+
+`brick gen manifest` writes `_brick/services.gen.ts`, which imports every definition file under `src/services`. `brick dev` keeps it current after that.
 
 ```sh
 bunx brick gen manifest
@@ -162,14 +214,26 @@ import "../src/services/bookings/actions/list-slots.action";
 export {};
 ```
 
-```ts title="src/app.ts"
-import { brick } from "@brickkit/core";
-import "../_brick/services.gen";
-import { bookings } from "./services/bookings/bookings.service";
-import { storage } from "./storage";
+The app picks the store from `REDIS_URL` and the client address from `TRUSTED_PROXIES`:
 
-export default brick({ services: [bookings], storage });
+```ts title="src/app.ts"
+import { brick, defineStorage, memory, redis } from "@brickkit/core";
+import "../_brick/services.gen";
+import { clientIpBehind } from "./client-ip";
+import { redisUrl, trustedProxies } from "./secrets";
+import { bookings } from "./services/bookings/bookings.service";
+
+const url = redisUrl.require();
+
+export default brick({
+  services: [bookings],
+  // The rate limit counters. Several processes share one count only in Redis.
+  storage: defineStorage({ driver: url ? redis({ url }) : memory() }),
+  clientIp: clientIpBehind(trustedProxies.require()),
+});
 ```
+
+If Redis goes down, Brick does not refuse every call. It counts in the process's memory, probes Redis once a second, and goes back to Redis once it answers again. While Redis is down, a client can get more calls through across processes. I prefer that to an outage that takes the whole API with it.
 
 Check it compiles and passes the lint rules:
 
@@ -177,30 +241,6 @@ Check it compiles and passes the lint rules:
 bunx tsc --noEmit
 bunx brick lint
 ```
-
-### Set REDIS_URL when you run more than one process
-
-`memory()` counts inside one process. With two instances behind a load balancer, each one keeps its own count, so a client gets twice the limit. Set `REDIS_URL` in production and `redis()` makes every process count in one place. In dev and in tests the variable is unset, so the counters stay in memory.
-
-If Redis goes down, Brick does not refuse every call. It counts in the process's memory, probes Redis once a second, and goes back to Redis once it has answered for ten seconds. While Redis is down, a client can get more calls through across processes. I prefer that to an outage that takes the whole API with it.
-
-### Behind a proxy, read the client address from a header
-
-By default the address is the TCP peer. Behind a load balancer, that is the load balancer, and every user shares one count. If that is your setup, add `clientIp` to the `brick()` call in `src/app.ts` and read the header your proxy sets:
-
-```ts
-import { brick, defineService, defineStorage, memory } from "@brickkit/core";
-const bookings = defineService("bookings");
-const storage = defineStorage({ driver: memory() });
-// ---cut---
-export default brick({
-  services: [bookings],
-  storage,
-  clientIp: ({ request, peer }) => request.headers.get("x-real-ip") ?? peer,
-});
-```
-
-Only do this when every request goes through the proxy. A client that can reach the app directly can put anything in that header. Skip this step if nothing sits in front of the app.
 
 ## Test it
 
@@ -236,14 +276,25 @@ retry-after: 60
 {"name":"ActionExecutionError","code":"RATE_LIMITED","message":"Too many calls to 'book'; retry in 60 s","status":429,"details":{"retryAfterSeconds":60},"requestId":"req_…"}
 ```
 
-A test should not wait 60 seconds. `TestApp.layer` runs the app on Effect's `TestClock`, and a `memory()` window follows that clock. `TestClock.adjust` moves time forward without waiting:
+Now make up a new user for every call from one address. The per-user limit never trips, and the IP limit refuses the 21st call:
+
+```sh
+for i in $(seq 1 21); do
+  curl -s -o /dev/null -w "%{http_code} " -X POST localhost:4000/api/bookings/book \
+    -H "authorization: Bearer fake$i" -H 'content-type: application/json' \
+    -d '{"slot":"2026-12-09T09:00"}'
+done
+# 200 200 … 200 429
+```
+
+A test should not wait 60 seconds. `TestApp.layer` runs the app on Effect's `TestClock`, and a `memory()` window follows that clock. `TestClock.adjust` moves time forward without waiting. The test passes its own `memory()` storage, so it never touches a Redis that `REDIS_URL` points to:
 
 ```ts title="src/services/bookings/actions/book.test.ts"
 import { expect, test } from "bun:test";
+import { defineStorage, memory } from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
-import { storage } from "../../../storage";
 import { bookings } from "../bookings.service";
 import "./book.action";
 
@@ -286,8 +337,36 @@ test("a user gets 3 bookings a minute, then 429 until the window ends", async ()
       yield* TestClock.adjust("1 second");
       const again = yield* Effect.promise(() => book(fetch, "ada"));
       expect(again.status).toBe(200);
-    }).pipe(Effect.provide(TestApp.layer({ services: [bookings], storage }))),
+    }).pipe(
+      Effect.provide(
+        TestApp.layer({
+          services: [bookings],
+          // A memory count follows TestClock. Redis keeps its own time.
+          storage: defineStorage({ driver: memory() }),
+        }),
+      ),
+    ),
   );
+});
+```
+
+The test's requests come in without a network address, so the `per: "ip"` limit skips them and only the per-user limit counts. That is why the test can make seven calls without touching the IP limit.
+
+The proxy rule gets a test of its own, because it is the part that decides whether the IP limit can be bypassed:
+
+```ts title="src/client-ip.test.ts"
+import { expect, test } from "bun:test";
+import { clientIpBehind } from "./client-ip";
+
+const clientIp = clientIpBehind(new Set(["10.0.0.2"]));
+const request = new Request("http://app.test", {
+  headers: { "x-real-ip": "203.0.113.7" },
+});
+
+test("x-real-ip counts only when your proxy sent it", () => {
+  expect(clientIp({ request, peer: "::ffff:10.0.0.2" })).toBe("203.0.113.7");
+  expect(clientIp({ request, peer: "198.51.100.9" })).toBe("198.51.100.9");
+  expect(clientIp({ request, peer: undefined })).toBeUndefined();
 });
 ```
 
@@ -295,12 +374,8 @@ test("a user gets 3 bookings a minute, then 429 until the window ends", async ()
 bun test
 ```
 
-The test's requests come in without a network address, so the `per: "ip"` limit skips them and only the per-user limit counts. That is why the test can make seven calls without touching the IP limit. To test an IP limit, pass a `clientIp` that reads a header to `TestApp.layer` and send that header.
-
-A `redis()` window follows the Redis server's clock, which `TestClock` can't move. Keep `REDIS_URL` unset when you run `bun test`.
-
 ## Next steps
 
 - [Rate limits](/docs/rate-limits) covers every `per` option and the error body.
 - [Authentication](/docs/authentication) replaces the stand-in middleware with a real session lookup.
-- [Files and storage](/docs/files-and-storage) sets up the Redis storage for production.
+- [Configuration and secrets](/docs/configuration-and-secrets) covers `defineSecret` and how tests override a value.
