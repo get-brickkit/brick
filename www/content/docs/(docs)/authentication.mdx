@@ -1,5 +1,180 @@
 ---
-title: "Authentication"
-description: "Identify the caller of a request."
-draft: true
+title: Authentication
+description: How a middleware turns a request into the caller, and how every action of a service reads it with yield* Actor.
+snippets: checked
 ---
+
+Brick does not own your users. You declare who the caller is as an Effect service, `Actor`, and a middleware that resolves it from the request. Every action of the service then runs with the caller in its context.
+
+```ts title="src/auth.ts"
+import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { Context, Effect } from "effect";
+
+export interface User {
+  readonly id: string;
+  readonly email: string;
+  readonly orgId: string;
+  readonly role: "reader" | "editor" | "admin";
+}
+
+// Your own session lookup.
+declare const readSession: (
+  request: Request,
+) => Effect.Effect<User | undefined>;
+
+export class Actor extends Context.Service<Actor, User>()("app/Actor") {}
+
+export const Authenticated = middleware({
+  provides: Actor,
+  resolve: function* ({ request }) {
+    const user = yield* readSession(request);
+    if (!user) return yield* new Unauthorized({ message: "Sign in" });
+    return user;
+  },
+  identity: (user) => ({ id: user.id, label: user.email, tenant: user.orgId }),
+});
+
+export const articles = defineService("articles", {
+  middleware: [Authenticated],
+});
+```
+
+An action reads the caller with `yield* Actor`. The value is never `null`: a request the middleware cannot resolve fails with `UNAUTHORIZED` (401) before any of your action's code runs.
+
+```ts
+import { defineService, middleware } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1" }),
+});
+const articles = defineService("articles", { middleware: [Authenticated] });
+// ---cut---
+export const whoAmI = articles.action({
+  name: "whoAmI",
+  output: Schema.Struct({ id: Schema.String }),
+  execute: function* () {
+    const actor = yield* Actor;
+    return { id: actor.id };
+  },
+});
+```
+
+## The middleware runs once per call
+
+`middleware({ provides, resolve, identity, error })` takes four options:
+
+| Option     | Holds                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `provides` | The `Context.Service` it provides, such as `Actor`.                                                                             |
+| `resolve`  | `({ request })` to the value, as an Effect or a generator. It may read services from the app's layer. Failing refuses the call. |
+| `identity` | Optional. Maps the value to `{ id, label?, tenant? }`, the identity Brick keys by.                                              |
+| `error`    | Optional. Error classes `resolve` may fail with besides the standard ones.                                                      |
+
+It runs after the input is checked, so a malformed call answers 400 without a session lookup. It runs before the rate limit counts `per: "actor"`, before the `guard`, and before `execute`. A guard, a handler, a CRUD callback, and any function they call all read the same value.
+
+Your session store, cookie format and token check stay yours. [Add Better Auth](/docs/guides/add-better-auth) wires a real one, and [Protect actions with API keys](/docs/guides/protect-actions-with-api-keys) resolves the caller from a header.
+
+## The identity is what Brick keys by
+
+`Actor` has your app's shape, which Brick cannot know. `identity` maps it to `{ id, label?, tenant? }`:
+
+- the [audit log](/docs/audit-log) records `id`, `label` and `tenant` as the actor of each change,
+- `per: "actor"` [rate limits](/docs/rate-limits) count by `id`,
+- `yield* CurrentIdentity` reads it anywhere in the call, such as to pick a tenant for [file storage](/docs/files-and-storage).
+
+`CurrentIdentity` is `null` in a public action, and where no middleware with an `identity` has run. A service with an audit table, or with a `per: "actor"` limit, needs a middleware that declares one. Brick refuses to start without it.
+
+## A later middleware may read an earlier one
+
+A value derived from the request, such as the active team from a header or a locale, is another middleware that provides another service. List it after the one it reads:
+
+```ts
+import { defineService, Forbidden, middleware } from "@brickkit/core";
+import { Context, Effect } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string; orgId: string }>()(
+  "app/Actor",
+) {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1", orgId: "o1" }),
+});
+// ---cut---
+export class ActiveTeam extends Context.Service<ActiveTeam, { id: string }>()(
+  "app/ActiveTeam",
+) {}
+
+export const TeamFromHeader = middleware({
+  provides: ActiveTeam,
+  resolve: function* ({ request }) {
+    const actor = yield* Actor;
+    const requested = request.headers.get("x-team-id");
+    if (requested && requested !== actor.orgId)
+      return yield* new Forbidden({ message: "Not a member of this team" });
+    return { id: requested ?? actor.orgId };
+  },
+});
+
+export const crm = defineService("crm", {
+  middleware: [Authenticated, TeamFromHeader],
+});
+```
+
+## A call without a request needs an actor
+
+Over HTTP the middleware always resolves the caller from the request. An in-process call works differently, and the types show it: `action.run` requires `Actor` for an action that is not public, so the compiler marks each call that must provide one.
+
+- Inside a guarded action, a call to another action behind the same middleware passes the actor on.
+- A caller can provide an actor by hand with `Effect.provideService(Actor, value)`. Tests do this.
+- A listener, a schedule, a workflow or a webhook has no user. Give it a system actor of your own type. Brick ships none, because it cannot build your `User`.
+
+```ts
+import { defineListener, defineService, middleware } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+interface User {
+  readonly id: string;
+  readonly role: "admin" | "member";
+}
+class Actor extends Context.Service<Actor, User>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed<User>({ id: "u1", role: "member" }),
+});
+const orders = defineService("orders", {
+  middleware: [Authenticated],
+  events: { shipped: Schema.Struct({ id: Schema.String }) },
+});
+const sendNotice = orders.action({
+  name: "sendNotice",
+  input: Schema.Struct({ orderId: Schema.String }),
+  execute: () => Effect.void,
+});
+// ---cut---
+const systemActor = (job: string): User => ({
+  id: `system:${job}`,
+  role: "admin",
+});
+
+export const notifyOnShip = defineListener({
+  name: "notify-on-ship",
+  on: orders.events.shipped,
+  run: ({ payload }) =>
+    sendNotice
+      .run({ orderId: payload.id })
+      .pipe(Effect.provideService(Actor, systemActor("listeners"))),
+});
+```
+
+Keep the system actor out of `brick({ layer })`. In the app's layer, every in-process call that forgot its actor would run as the system. The middleware's `identity` maps the system actor too, so the audit log records a job's writes as `system:listeners`.
+
+An actor that a different middleware provided, even under the same service tag, is resolved again by the target's own middleware. A stricter middleware is never skipped.
+
+## Next
+
+- [Guards](/docs/guards) refuses a call based on the actor.
+- [Add Better Auth](/docs/guides/add-better-auth) connects a real session store.
+- [Layers and dependencies](/docs/layers-and-dependencies) provides the services `resolve` reads.
