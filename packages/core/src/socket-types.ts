@@ -201,8 +201,8 @@ export interface SocketSession {
     wire: SocketWire,
   ): Effect.Effect<void, unknown, any>;
   join(room: string, wire: SocketWire): Effect.Effect<boolean, unknown, any>;
-  /** After the connection left `room`, which is no longer in `wire.rooms`. */
-  leave(room: string, wire: SocketWire): Effect.Effect<void, unknown, any>;
+  /** After the connection left `room`, which is no longer in `wire.rooms`. Absent when the socket declares no `leave`. */
+  leave?(room: string, wire: SocketWire): Effect.Effect<void, unknown, any>;
   close(
     wire: SocketWire,
     code: number,

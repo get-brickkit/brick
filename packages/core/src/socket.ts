@@ -314,10 +314,10 @@ export function defineServiceSocket<
                 ? yield* join({ ctx, room, socket: typed(wire) })
                 : false;
             }),
-          leave: (room, wire) =>
-            leave
-              ? leave({ ctx: initial, room, socket: typed(wire) })
-              : Effect.void,
+          ...(leave && {
+            leave: (room: string, wire: SocketWire) =>
+              leave({ ctx: initial, room, socket: typed(wire) }),
+          }),
           close: (wire, code, reason) =>
             close
               ? close({

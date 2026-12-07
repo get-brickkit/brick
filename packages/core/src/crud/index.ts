@@ -75,6 +75,10 @@ function rateLimitsByOperation(
     return Object.fromEntries(
       Object.keys(methods).map((operation) => [operation, rateLimit]),
     ) as Partial<Record<Operation | BulkOperation, RateLimits>>;
+  if (!Object.keys(rateLimit).length)
+    throw new Error(
+      `CRUD resource '${resource}': rateLimit names no operation, so it would limit nothing`,
+    );
   for (const key of Object.keys(rateLimit))
     if (!(key in methods))
       throw new Error(

@@ -333,9 +333,20 @@ function mountSocket(
         room: roomOf(message.topic),
         ...(message.reason !== undefined ? { reason: message.reason } : {}),
       });
-      attempt(
-        connection.session.leave(roomOf(message.topic), connection.wire),
-      ).catch((error: unknown) => fail(connection.ws, error));
+      // Behind what the connection sent, so a join that follows a kick runs after its leave. It runs even once the connection closed: the app's leave undoes what its join recorded.
+      const { leave: onLeave } = connection.session;
+      if (onLeave)
+        connection.tail = connection.tail
+          .then(() =>
+            attempt(
+              onLeave.call(
+                connection.session,
+                roomOf(message.topic),
+                connection.wire,
+              ),
+            ),
+          )
+          .catch((error: unknown) => fail(connection.ws, error));
     }
   };
   /** `$join` and `$leave`, acknowledged with the same event. */
@@ -351,7 +362,9 @@ function mountSocket(
     if (event === SOCKET_CONTROL.leave) {
       if (connection.requested.has(topic)) {
         leave(connection, topic);
-        await attempt(connection.session.leave(name, connection.wire));
+        await attempt(
+          connection.session.leave?.(name, connection.wire) ?? Effect.void,
+        );
       }
       control(connection.ws, SOCKET_CONTROL.leave, { room: name });
       return;
@@ -361,7 +374,14 @@ function mountSocket(
       connection.rooms.has(topic) ||
       (connection.rooms.size < definition.maxRooms &&
         (await attempt(connection.session.join(name, connection.wire))));
-    if (!isOpen()) return;
+    if (!isOpen()) {
+      // Closed while join ran: close saw no room, so the app's leave is the only call that can undo what join recorded.
+      if (ok && !connection.rooms.has(topic))
+        await attempt(
+          connection.session.leave?.(name, connection.wire) ?? Effect.void,
+        );
+      return;
+    }
     const replay = definition.replay;
     let seq: string | undefined;
     if (ok && !connection.rooms.has(topic)) {

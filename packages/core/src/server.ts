@@ -396,11 +396,12 @@ export interface BrickApp<ROut = any> {
   };
 }
 
+/** A `Response` the action returns is answered as it is, whatever `status` says. */
 const success = (result: unknown, status = 200) =>
-  result === undefined || status === 204 || status === 205
-    ? HttpServerResponse.empty({ status })
-    : result instanceof Response
-      ? HttpServerResponse.fromWeb(result)
+  result instanceof Response
+    ? HttpServerResponse.fromWeb(result)
+    : result === undefined || status === 204 || status === 205
+      ? HttpServerResponse.empty({ status })
       : typeof result === "string"
         ? HttpServerResponse.text(result, { status })
         : HttpServerResponse.jsonUnsafe(result, { status });

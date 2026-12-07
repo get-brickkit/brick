@@ -68,3 +68,11 @@ test("rateLimit per operation refuses a name that is not an operation", () => {
     }),
   ).toThrow("unknown operation");
 });
+
+test("rateLimit refuses an empty map, as it refuses an empty list", () => {
+  const f = sqliteFixture({ notes }, ddl);
+  expect(() => crud(f.service, { ...options, rateLimit: {} })).toThrow(
+    /rateLimit/,
+  );
+  expect(() => crud(f.service, { ...options, rateLimit: [] })).toThrow();
+});

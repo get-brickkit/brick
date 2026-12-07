@@ -180,3 +180,36 @@ it("rejects a `status` that is not a success status", () => {
       service.action({ name: "x", status, execute: () => Effect.void }),
     ).toThrow(/status/);
 });
+
+it("answers a Response the action returns as it is, whatever `status` says, and documents no body for 204", async () => {
+  const service = defineService("responses");
+  for (const status of [201, 204, 205] as const)
+    service.action({
+      name: `s${status}`,
+      status,
+      execute: () =>
+        Effect.succeed(
+          new Response("raw", { status: 207, headers: { "x-raw": "1" } }),
+        ),
+    });
+  service.action({
+    name: "nobody",
+    status: 204,
+    output: Schema.Struct({ id: Schema.String }),
+    execute: () => Effect.succeed({ id: "a" }),
+  });
+  const app = track(brick({ services: [service], requestLogging: false }));
+  for (const status of [201, 204, 205]) {
+    const response = await postJson(app, `/api/responses/s${status}`);
+    expect(response.status).toBe(207);
+    expect(response.headers.get("x-raw")).toBe("1");
+    expect(await response.text()).toBe("raw");
+  }
+  const empty = await postJson(app, "/api/responses/nobody");
+  expect(empty.status).toBe(204);
+  expect(await empty.text()).toBe("");
+  const paths = generateOpenApiSpec({ services: [service] }).paths;
+  expect(paths["/api/responses/nobody"].post.responses["204"].content).toBe(
+    undefined,
+  );
+});

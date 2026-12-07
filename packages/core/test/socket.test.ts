@@ -18,6 +18,8 @@ import {
   type SocketBroker,
   type SocketBrokerMessage,
 } from "../src";
+import { defineServiceSocket } from "../src/socket";
+import type { SocketSession } from "../src/socket-types";
 import { track } from "./helpers";
 import {
   chatContract,
@@ -1392,4 +1394,104 @@ it("gives a handler a stable socket id and the rooms of the connection, and call
   other.send(JSON.stringify({ event: "ping", data: "x" }));
   await waitFor(() => log.at(-1) === "ping [user:b]");
   expect(ids.size).toBe(2);
+});
+
+it("calls leave for a room whose join finished after the connection closed", async () => {
+  const log: string[] = [];
+  const present = new Set<string>();
+  const service = defineService("presence", { middleware: [AnyCaller] });
+  service.socket({
+    name: "live",
+    input: { ping: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    join: ({ room, socket }) =>
+      Effect.promise(() => Bun.sleep(100)).pipe(
+        Effect.map(() => {
+          present.add(socket.id);
+          log.push(`join ${room}`);
+          return true;
+        }),
+      ),
+    leave: ({ room, socket }) =>
+      Effect.sync(() => {
+        present.delete(socket.id);
+        log.push(`leave ${room}`);
+      }),
+    close: ({ socket }) =>
+      Effect.sync(() => {
+        present.delete(socket.id);
+        log.push(`close [${[...socket.rooms]}]`);
+      }),
+    handlers: { ping: () => Effect.void },
+  });
+  const ws = await open(startOne(service) + "/v2/presence/live");
+  ws.send(JSON.stringify({ event: "$join", data: { room: "room:1" } }));
+  await Bun.sleep(20);
+  ws.close();
+  await waitFor(() => log.includes("leave room:1"));
+  expect(log).toEqual(["close []", "join room:1", "leave room:1"]);
+  expect(present.size).toBe(0);
+});
+
+it("queues the leave of a kick behind the messages the connection sent", async () => {
+  const log: string[] = [];
+  const service = defineService("presence", { middleware: [AnyCaller] });
+  const live = service.socket({
+    name: "live",
+    input: { slow: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    join: ({ room }) =>
+      Effect.sync(() => {
+        log.push(`join ${room}`);
+        return true;
+      }),
+    leave: ({ room }) => Effect.sync(() => void log.push(`leave ${room}`)),
+    handlers: {
+      slow: () =>
+        Effect.promise(async () => {
+          log.push("slow start");
+          await Bun.sleep(80);
+          log.push("slow end");
+        }),
+    },
+  });
+  const ws = await open(startOne(service) + "/v2/presence/live");
+  await joinRaw(ws, "r:1");
+  ws.send(JSON.stringify({ event: "slow", data: "x" }));
+  await waitFor(() => log.includes("slow start"));
+  const kicked = next(ws, "$left");
+  await run(live.kick("r:1"));
+  await kicked;
+  // The re-join is behind the kick's leave, as the connection's messages are in order.
+  const again = next(ws, "$join");
+  ws.send(JSON.stringify({ event: "$join", data: { room: "r:1" } }));
+  await again;
+  expect(log).toEqual([
+    "join r:1",
+    "slow start",
+    "slow end",
+    "leave r:1",
+    "join r:1",
+  ]);
+});
+
+it("gives a session a leave only when the socket declares one", async () => {
+  const base = {
+    name: "live",
+    input: { ping: Schema.String },
+    output: {},
+    handlers: { ping: () => Effect.void },
+  };
+  const connect = (leave?: () => Effect.Effect<void>) =>
+    Effect.runPromise(
+      defineServiceSocket("s", { ...base, ...(leave && { leave }) }, () =>
+        Effect.succeed({}),
+      ).connect(
+        new Request("http://localhost/"),
+      ) as Effect.Effect<SocketSession>,
+    );
+  expect((await connect()).leave).toBeUndefined();
+  expect((await connect(() => Effect.void)).leave).toBeFunction();
 });
