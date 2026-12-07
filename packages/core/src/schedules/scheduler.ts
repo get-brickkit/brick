@@ -11,6 +11,7 @@ import {
 } from "drizzle-orm";
 import {
   Cause,
+  type Context,
   Effect,
   Fiber,
   Result,
@@ -114,9 +115,13 @@ export function makeScheduler(config: {
     run: ScheduleRun,
   ) => Effect.Effect<void, unknown>;
   options: SchedulerOptions;
+  /** The app's context, which the timer and the runs fork on, never a request's. */
+  context: Context.Context<never>;
   scope: Scope.Scope;
 }): Scheduler {
   const { db, runner, options, scope } = config;
+  const fork = <A>(effect: Effect.Effect<A>) =>
+    Effect.forkIn(Effect.setContext(effect, config.context), scope);
   const table = config.table as any;
   const postgres = scheduleEngine(config.table) === "postgres";
   const byName = new Map(config.schedules.map((s) => [s.name, s]));
@@ -460,7 +465,7 @@ export function makeScheduler(config: {
       );
       if (!row) continue; // Another process won it, or changed it.
       started++;
-      const fiber = yield* Effect.forkIn(
+      const fiber = yield* fork(
         Effect.interruptible(
           execute(
             schedule,
@@ -472,7 +477,6 @@ export function makeScheduler(config: {
             Effect.ensuring(Effect.sync(() => inFlight.delete(schedule.name))),
           ),
         ),
-        scope,
       );
       inFlight.set(schedule.name, fiber);
     }
@@ -491,8 +495,7 @@ export function makeScheduler(config: {
   return {
     start: Effect.suspend(() => {
       if (worker || !options.timer) return Effect.void;
-      return pollUnref(tick, Every.spaced(options.intervalMs)).pipe(
-        Effect.forkIn(scope),
+      return fork(pollUnref(tick, Every.spaced(options.intervalMs))).pipe(
         Effect.map((fiber) => {
           worker = fiber;
         }),
@@ -552,7 +555,7 @@ export function makeScheduler(config: {
           trigger: "manual",
         });
         if (!set) return false;
-        if (worker) yield* Effect.forkIn(tick, scope);
+        if (worker) yield* fork(tick);
         return true;
       }).pipe(Effect.catch((error) => Effect.die(error))),
     drain: Effect.gen(function* () {

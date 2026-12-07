@@ -1,6 +1,6 @@
 // A process that claims a schedule's due time and hangs in its run, for the
 // test to kill: `bun schedule-crash.ts <database url> <table name>`.
-import { Effect, Scope } from "effect";
+import { Context, Effect, Scope } from "effect";
 import { defineDatabase, defineSchedule, scheduleTable } from "../../src";
 import { makeScheduler } from "../../src/schedules/scheduler";
 
@@ -25,6 +25,7 @@ await Effect.runPromise(
           Effect.andThen(Effect.never),
         ),
       options: { timer: false, intervalMs: 1000, claimTimeoutMs: 2000 },
+      context: Context.empty(),
       scope,
     });
     yield* scheduler.drain;

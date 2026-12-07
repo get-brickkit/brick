@@ -1,9 +1,9 @@
-import { and, asc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
 import {
   Cause,
+  type Context,
   Effect,
   Fiber,
-  References,
   Result,
   Schedule,
   Semaphore,
@@ -18,13 +18,25 @@ import {
   type OutboxStatus,
   type OutboxTable,
 } from "./outbox";
-import { outsideTransaction, runInTransaction } from "./transaction";
+import { runInTransaction } from "./transaction";
 import { query } from "./query";
 import { pollUnref } from "./unref";
 import type { DispatchOptions, EventDelivery, EventListener } from "./types";
 
 /** How many outbox rows are in each state. */
 export type OutboxCounts = Record<OutboxStatus, number>;
+
+/** A delivery parked as dead, as plain data. Pass `deliveryId` to `retryDead`. */
+export interface DeadDelivery {
+  deliveryId: string;
+  eventId: string;
+  name: string;
+  listener: string;
+  attempts: number;
+  lastError: string | null;
+  occurredAt: string;
+  traceId: string | null;
+}
 
 /** What the dispatcher runs for a delivery: the listener, with the app's services already provided. */
 export interface Deliverable {
@@ -46,6 +58,8 @@ export interface Dispatcher {
   readonly counts: Effect.Effect<OutboxCounts>;
   /** Put parked deliveries back in line, with their attempts reset. */
   readonly retryDead: (deliveryId?: string) => Effect.Effect<number>;
+  /** The newest `limit` dead deliveries, newest first. */
+  readonly listDead: (limit: number) => Effect.Effect<DeadDelivery[]>;
 }
 
 const PURGE_INTERVAL_MS = 60_000;
@@ -124,15 +138,20 @@ const logged = (write: Effect.Effect<unknown, unknown>) =>
  * same `deliveryId`.
  *
  * The timer and the deliveries are fibers of `scope`, so closing it stops them.
+ * They run on `context`, the app's, never on that of the request whose commit
+ * woke the dispatcher: a listener gets no `CurrentCall` or dashboard identity.
  */
 export function makeDispatcher(config: {
   db: any;
   table: OutboxTable;
   listener: (name: string) => Deliverable | undefined;
   options: DispatchOptions;
+  context: Context.Context<never>;
   scope: Scope.Scope;
 }): Dispatcher {
   const { db, listener: listenerOf, scope } = config;
+  const fork = <A>(effect: Effect.Effect<A>) =>
+    Effect.forkIn(Effect.setContext(effect, config.context), scope);
   const table = config.table as any;
   const postgres = outboxEngine(config.table) === "postgres";
   const options = resolveDispatchOptions(config.options);
@@ -264,11 +283,6 @@ export function makeDispatcher(config: {
     if (!listener)
       return park(row, `No listener named '${row.listener}' is registered`);
     return Effect.suspend(() => listener.run(deliveryOf(row))).pipe(
-      // The tick may run in the fiber of whichever request notified it: its ids are not this delivery's.
-      Effect.updateService(
-        References.CurrentLogAnnotations,
-        ({ requestId: _request, traceId: _trace, ...rest }) => rest,
-      ),
       Effect.matchCauseEffect({
         onFailure: (cause) => {
           if (Cause.hasInterruptsOnly(cause))
@@ -294,10 +308,7 @@ export function makeDispatcher(config: {
     if (room <= 0) return 0;
     const rows = yield* claim(room);
     for (const row of rows) {
-      const fiber = yield* Effect.forkIn(
-        Effect.interruptible(deliver(row)),
-        scope,
-      );
+      const fiber = yield* fork(Effect.interruptible(deliver(row)));
       inFlight.add(fiber);
       fiber.addObserver(() => inFlight.delete(fiber));
     }
@@ -325,11 +336,7 @@ export function makeDispatcher(config: {
   return {
     start: Effect.suspend(() => {
       if (worker || !options.timer) return Effect.void;
-      return outsideTransaction(
-        db,
-        pollUnref(tick, Schedule.fixed(options.intervalMs)),
-      ).pipe(
-        Effect.forkIn(scope),
+      return fork(pollUnref(tick, Schedule.fixed(options.intervalMs))).pipe(
         Effect.map((fiber) => {
           worker = fiber;
         }),
@@ -343,11 +350,7 @@ export function makeDispatcher(config: {
       yield* settled;
     }),
     notify: Effect.suspend(() =>
-      worker
-        ? Effect.asVoid(
-            Effect.forkIn(outsideTransaction(db, backgroundTick), scope),
-          )
-        : Effect.void,
+      worker ? Effect.asVoid(fork(backgroundTick)) : Effect.void,
     ),
     drain: Effect.gen(function* () {
       let total = 0;
@@ -371,6 +374,28 @@ export function makeDispatcher(config: {
       for (const row of rows) counts[row.status] = Number(row.count);
       return counts;
     }).pipe(Effect.orDie),
+    listDead: (limit) =>
+      Effect.map(
+        query<OutboxRow[]>(
+          db
+            .select()
+            .from(table)
+            .where(eq(table.status, "dead"))
+            .orderBy(desc(table.seq))
+            .limit(limit),
+        ),
+        (rows) =>
+          rows.map((row) => ({
+            deliveryId: row.id,
+            eventId: row.eventId,
+            name: row.name,
+            listener: row.listener,
+            attempts: row.attempts,
+            lastError: row.lastError,
+            occurredAt: row.occurredAt.toISOString(),
+            traceId: row.traceId,
+          })),
+      ).pipe(Effect.orDie),
     retryDead: (deliveryId) =>
       Effect.gen(function* () {
         const rows = yield* query<{ id: string }[]>(
@@ -384,7 +409,7 @@ export function makeDispatcher(config: {
             )
             .returning({ id: table.id }),
         );
-        if (rows.length && worker) yield* Effect.forkIn(backgroundTick, scope);
+        if (rows.length && worker) yield* fork(backgroundTick);
         return rows.length;
       }).pipe(Effect.orDie),
   };

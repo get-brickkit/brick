@@ -219,7 +219,7 @@ export {
   Events,
   stopAllEvents,
 } from "./events/hub";
-export type { OutboxCounts } from "./events/dispatcher";
+export type { DeadDelivery, OutboxCounts } from "./events/dispatcher";
 export { defineListener } from "./events/listener";
 export {
   type OutboxRow,
