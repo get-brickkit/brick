@@ -452,7 +452,7 @@ describe("the dashboard's MCP endpoint", () => {
     }
   });
 
-  it("finds the lines of a schedule run, in memory and with history", async () => {
+  it("finds the lines of a schedule run, and opens its trace, in memory and with history", async () => {
     const memory = await dev();
     const stored = await dev({ history: true });
     const at = Date.now() - 500;
@@ -499,6 +499,14 @@ describe("the dashboard's MCP endpoint", () => {
           span: "schedule nightly",
         });
         expect(lines).toHaveLength(6);
+        // search_logs tells the agent to open the trace id with get_trace.
+        const trace = (await call(base, "get_trace", {
+          trace_id: "job-1",
+        })) as any;
+        expect(trace.data).toMatchObject({
+          traceId: "job-1",
+          endpoint: "schedule nightly",
+        });
       }
     } finally {
       memory.stop();

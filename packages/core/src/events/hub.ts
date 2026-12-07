@@ -342,7 +342,18 @@ export function createEvents(
                   const ran = Effect.suspend(() => run(delivery)).pipe(
                     Effect.provideContext(context),
                   );
-                  return telemetry ? traceListenerDelivery(delivery, ran) : ran;
+                  // The outbox row keeps the message; the log keeps the whole cause, inside the delivery's span.
+                  const logged = Effect.tapCause(ran, (cause) =>
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.void
+                      : Effect.logError(
+                          `[Brick] Listener '${name}' failed (attempt ${delivery.attempt})`,
+                          cause,
+                        ),
+                  );
+                  return telemetry
+                    ? traceListenerDelivery(delivery, logged)
+                    : logged;
                 },
           };
           deliverables.set(name, found);

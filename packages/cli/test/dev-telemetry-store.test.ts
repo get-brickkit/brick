@@ -59,30 +59,42 @@ const rootAttributes = {
 };
 
 describe("DevTelemetryStore", () => {
-  it("lists a request whose child span is reported before it", () => {
+  it("keeps no entry for a span that ends after its job, so 200 requests still fit", () => {
     const store = new DevTelemetryStore();
+    const requests = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, k) => {
+        const i = from + k;
+        return [
+          start(`r${i}`, "root", "GET /api/hello", 2000 + i, {
+            attributes: get,
+          }),
+          end(`r${i}`, "root", "GET /api/hello", 2001 + i, {
+            attributes: { "http.response.status_code": 200 },
+          }),
+        ];
+      }).flat();
+    store.ingest(requests(0, 150), 1);
     store.ingest(
       [
-        start("t", "action", "action hello.greet", 1001, {
-          parentSpanId: "root",
-        }),
-        end("t", "action", "action hello.greet", 1002),
-        start("t", "root", "GET /api/hello/greet", 1000, {
-          attributes: { ...get, "http.route": "/api/hello/greet" },
-        }),
-        end("t", "root", "GET /api/hello/greet", 1004, {
-          attributes: { "http.response.status_code": 200 },
+        start("job", "run", "listener mail", 3000),
+        start("job", "fork", "send", 3001, { parentSpanId: "run" }),
+        end("job", "run", "listener mail", 3002, {
+          events: [
+            {
+              name: "log",
+              timeMs: 3001,
+              attributes: { "log.level": "info", "log.message": "sent" },
+            },
+          ],
         }),
       ],
       1,
     );
-    expect(store.snapshot().traces[0]).toMatchObject({
-      name: "GET /api/hello/greet",
-      method: "GET",
-      route: "/api/hello/greet",
-      httpStatus: 200,
-      status: "ok",
-    });
+    store.ingest([end("job", "fork", "send", 3050)], 1);
+    store.ingest(requests(150, 200), 1);
+    const { traces, jobs } = store.snapshot();
+    expect(traces).toHaveLength(200);
+    expect(jobs.map((job) => job.name)).toEqual(["listener mail"]);
   });
 
   it("lists one failure for a request whose action and request spans both carry the error, with the request's route", () => {
@@ -94,6 +106,9 @@ describe("DevTelemetryStore", () => {
     };
     store.ingest(
       [
+        start("t", "root", "POST /api/hello/fail", 1000, {
+          attributes: { ...rootAttributes, "http.route": "/api/hello/fail" },
+        }),
         start("t", "action", "action hello.fail", 1001, {
           parentSpanId: "root",
         }),
@@ -111,9 +126,6 @@ describe("DevTelemetryStore", () => {
               attributes: { "exception.message": "boom" },
             },
           ],
-        }),
-        start("t", "root", "POST /api/hello/fail", 1000, {
-          attributes: { ...rootAttributes, "http.route": "/api/hello/fail" },
         }),
         end("t", "root", "POST /api/hello/fail", 1004, {
           status: "error",

@@ -62,7 +62,7 @@ POST /api/billing/refund                the HTTP request
       POST api.stripe.com/v1/refunds    one span per outbound fetch
 ```
 
-Listeners, schedules, and background loops get root spans of their own: `listener <name>`, `schedule <name>`, and `background <name>`. A listener runs after the request that emitted the event, so its span starts a new trace. Its log lines still carry the `requestId` and `traceId` of that request.
+Listeners, schedules, and background loops get root spans of their own: `listener <name>`, `schedule <name>`, and `background <name>`. A listener runs after the request that emitted the event, so its span starts a new trace, and its log lines carry no `requestId` or `traceId`. The span's `brick.listener`, `brick.listener.event`, and `brick.listener.attempt` attributes name the listener, the event, and the try. When a delivery fails, the terminal prints `[Brick] Listener '<name>' failed (attempt <n>)` with the cause once, as it does for a schedule run.
 
 Brick records nothing until you turn telemetry on, so an app without it does no tracing work. The production `dashboard` option also turns it on.
 

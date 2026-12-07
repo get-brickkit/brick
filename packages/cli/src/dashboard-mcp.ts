@@ -107,8 +107,10 @@ function memorySource(store: DevTelemetryStore): Source {
       };
     },
     facets: (query) => computeFacets(rows(query), query),
-    trace: (traceId) =>
-      store.snapshot().traces.find((trace) => trace.traceId === traceId),
+    trace: (traceId) => {
+      const { traces, jobs } = store.snapshot();
+      return [...traces, ...jobs].find((trace) => trace.traceId === traceId);
+    },
   };
 }
 

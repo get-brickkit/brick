@@ -174,6 +174,8 @@ class BrickSpan extends Tracer.NativeSpan {
     if (this.#started) return;
     this.#started = true;
     const parent = Option.getOrUndefined(this.parent);
+    // A child that ends before its parent's microtask runs must not report first.
+    if (parent instanceof BrickSpan) parent.#begin();
     spanStore.start({
       phase: "start",
       traceId: this.traceId,

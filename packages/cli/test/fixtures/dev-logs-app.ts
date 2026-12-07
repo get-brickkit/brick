@@ -14,7 +14,9 @@ import {
   scheduleTable,
 } from "@brickkit/core";
 
-// A listener and a schedule that log, and an action that dies: what `brick dev` prints and the Logs view lists.
+// Listeners and schedules that log, some through a child span that ends before
+// their first await, listeners that fail, and an action that dies: what
+// `brick dev` prints and the Logs view lists.
 const directory = mkdtempSync(join(tmpdir(), "brick-dev-logs-"));
 process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
 const file = join(directory, "app.sqlite");
@@ -68,6 +70,11 @@ notes.action({
     }),
 });
 notes.action({
+  name: "fail",
+  method: "POST",
+  execute: () => Effect.as(emitEvent("notes.failing", {}), { ok: true }),
+});
+notes.action({
   name: "explode",
   method: "POST",
   execute: () => Effect.die(new Error("db down")),
@@ -84,6 +91,40 @@ export default brick({
         run: ({ payload }) =>
           Effect.log(`listener line ${(payload as { title: string }).title}`),
       }),
+      defineListener({
+        name: "split",
+        on: "notes.created",
+        run: () =>
+          Effect.gen(function* () {
+            yield* Effect.log("split root 1");
+            yield* Effect.log("split child").pipe(Effect.withSpan("child"));
+            yield* Effect.sleep(30);
+            yield* Effect.log("split root 2");
+          }),
+      }),
+      defineListener({
+        name: "gen",
+        on: "notes.created",
+        run: function* () {
+          yield* Effect.log("gen line");
+        },
+      }),
+      defineListener({
+        name: "flaky",
+        on: "notes.failing",
+        maxAttempts: 2,
+        run: ({ attempt }) =>
+          Effect.gen(function* () {
+            yield* Effect.log(`flaky try ${attempt}`);
+            return yield* Effect.fail(new Error("flaky boom"));
+          }),
+      }),
+      defineListener({
+        name: "silent",
+        on: "notes.failing",
+        maxAttempts: 1,
+        run: () => Effect.die(new Error("silent boom")),
+      }),
     ],
     schedules: [
       defineSchedule({
@@ -91,8 +132,19 @@ export default brick({
         every: "1h",
         run: () => Effect.log("schedule line"),
       }),
+      defineSchedule({
+        name: "purge",
+        every: "1h",
+        run: () =>
+          Effect.gen(function* () {
+            yield* Effect.log("purge start");
+            yield* Effect.sync(() => 3).pipe(Effect.withSpan("count rows"));
+            yield* Effect.sleep(30);
+            yield* Effect.log("purge done");
+          }),
+      }),
     ],
-    dispatch: { intervalMs: 20 },
+    dispatch: { intervalMs: 20, maxBackoffMs: 20 },
   },
   docs: false,
 });

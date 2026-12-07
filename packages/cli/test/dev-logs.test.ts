@@ -41,11 +41,13 @@ async function dev() {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-  const logLines = async () => {
-    const state = (await (
+  const state = async () =>
+    (await (
       await fetch(`http://127.0.0.1:${dashboardPort}/api/state`)
     ).json()) as DashboardSnapshot;
-    return [...state.traces, ...state.jobs].flatMap((trace) =>
+  const logLines = async () => {
+    const { traces, jobs } = await state();
+    return [...traces, ...jobs].flatMap((trace) =>
       trace.spans.flatMap((span) =>
         span.events
           .filter((event) => event.name === "log")
@@ -56,7 +58,7 @@ async function dev() {
       ),
     );
   };
-  return { read, post, logLines };
+  return { read, post, state, logLines };
 }
 
 describe("log lines under brick dev with the dashboard", () => {
@@ -66,16 +68,110 @@ describe("log lines under brick dev with the dashboard", () => {
     await waitForOutput(read, "[INFO] schedule line");
     await waitForOutput(read, "[INFO] listener line hi");
     await waitForOutput(read, "[INFO] request line hi");
-    await waitFor(async () => (await logLines()).length >= 3);
+    const unsplit = async () =>
+      (await logLines()).filter(
+        (line) => !line.trace.startsWith("listener split"),
+      );
+    await waitFor(async () => (await unsplit()).length >= 6);
     // Each line once: the console capture does not record Brick's own print again.
     const byMessage = (a: { message: string }, b: { message: string }) =>
       a.message.localeCompare(b.message);
-    expect((await logLines()).sort(byMessage)).toEqual([
+    expect((await unsplit()).sort(byMessage)).toEqual([
+      { trace: "listener gen", message: "gen line" },
       { trace: "listener log-created", message: "listener line hi" },
+      { trace: "schedule purge", message: "purge done" },
+      { trace: "schedule purge", message: "purge start" },
       { trace: "POST /api/notes/create", message: "request line hi" },
       { trace: "schedule tick", message: "schedule line" },
     ]);
     expect(read().split("[INFO] request line hi")).toHaveLength(2);
+  }, 60_000);
+
+  it("keeps a job's lines in one trace when a child span ends before its first await", async () => {
+    const { read, post, state, logLines } = await dev();
+    expect((await post("/api/notes/create", { title: "hi" })).status).toBe(200);
+    await waitForOutput(read, "[INFO] split root 2");
+    await waitFor(async () =>
+      (await logLines()).some((line) => line.message === "split root 2"),
+    );
+    const split = (await logLines()).filter((line) =>
+      line.message.startsWith("split"),
+    );
+    expect(split.map((line) => line.trace)).toEqual([
+      "listener split",
+      "listener split",
+      "listener split",
+    ]);
+    const { traces, jobs } = await state();
+    const all = [...traces, ...jobs];
+    expect(all.filter((trace) => trace.name === "listener split")).toEqual([
+      expect.objectContaining({ status: "ok" }),
+    ]);
+    expect(all.some((trace) => trace.status === "running")).toBe(false);
+  }, 60_000);
+
+  it("keeps the request traces while 120 requests' listeners run", async () => {
+    const { read, post, state } = await dev();
+    const titles = Array.from({ length: 120 }, (_, i) => `n${i}`);
+    for (const title of titles)
+      expect((await post("/api/notes/create", { title })).status).toBe(200);
+    await waitFor(
+      () => read().split("[INFO] split root 2").length === titles.length + 1,
+      15_000,
+      "every split delivery",
+    );
+    // Records arrive in order: once this request is listed, every delivery's are in.
+    expect((await post("/api/notes/fail", {})).status).toBe(200);
+    await waitFor(async () =>
+      (await state()).traces.some(
+        (trace) => trace.name === "POST /api/notes/fail",
+      ),
+    );
+    const requests = (await state()).traces.filter(
+      (trace) => trace.name === "POST /api/notes/create",
+    );
+    expect(requests).toHaveLength(titles.length);
+  }, 60_000);
+
+  it("prints a failed delivery's cause, records each attempt, and leaves request ids off its lines", async () => {
+    const { read, post, state } = await dev();
+    expect((await post("/api/notes/fail", {})).status).toBe(200);
+    await waitForOutput(read, "[ERROR] [Brick] Listener 'silent' failed");
+    await waitForOutput(
+      read,
+      "[ERROR] [Brick] Listener 'flaky' failed (attempt 2)",
+    );
+    const output = read();
+    expect(output.split("Error: silent boom")).toHaveLength(2);
+    // A delivery is not the request that emitted the event.
+    const flakyLine = output
+      .split("\n")
+      .find((line) => line.includes("flaky try 1"));
+    expect(flakyLine?.trimEnd().endsWith("[INFO] flaky try 1")).toBe(true);
+    const root = async (name: string) =>
+      (await state()).jobs
+        .filter((job) => job.name === name)
+        .map((job) => job.spans.find((span) => !span.parentSpanId)!);
+    await waitFor(
+      async () =>
+        (await root("listener flaky")).length === 2 &&
+        (await root("listener silent")).length === 1,
+    );
+    expect(
+      (await root("listener flaky"))
+        .map((span) => span.attributes["brick.listener.attempt"])
+        .sort(),
+    ).toEqual([1, 2]);
+    expect(await root("listener silent")).toEqual([
+      expect.objectContaining({
+        status: "error",
+        attributes: expect.objectContaining({
+          "brick.listener": "silent",
+          "brick.listener.event": "notes.failing",
+          "brick.listener.attempt": 1,
+        }),
+      }),
+    ]);
   }, 60_000);
 
   it("prints the cause of a 500 above its request line", async () => {

@@ -3,6 +3,7 @@ import {
   Cause,
   Effect,
   Fiber,
+  References,
   Result,
   Schedule,
   Semaphore,
@@ -264,6 +265,11 @@ export function makeDispatcher(config: {
     if (!listener)
       return park(row, `No listener named '${row.listener}' is registered`);
     return Effect.suspend(() => listener.run(deliveryOf(row))).pipe(
+      // The tick may run in the fiber of whichever request notified it: its ids are not this delivery's.
+      Effect.updateService(
+        References.CurrentLogAnnotations,
+        ({ requestId: _request, traceId: _trace, ...rest }) => rest,
+      ),
       Effect.matchCauseEffect({
         onFailure: (cause) => {
           if (Cause.hasInterruptsOnly(cause))
