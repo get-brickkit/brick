@@ -1,0 +1,99 @@
+---
+title: Run a nightly cleanup
+description: Delete expired rows at 03:00 every night with a cron schedule that runs once across all processes.
+snippets: checked
+---
+
+You will add a schedule that deletes expired sessions at 03:00 Berlin time every night. Brick keeps the schedule's state in your database, so the cleanup runs once per night however many processes you start, and a restart carries on where it stopped.
+
+You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
+
+## Add the schedule
+
+`defineSchedule` takes a name, a cron expression with its time zone, and a `run` generator. A schedule stores its next due time and its last run in the table that `scheduleTable()` defines, so add that table to your database.
+
+```ts title="src/app.ts"
+import {
+  brick,
+  defineDatabase,
+  defineSchedule,
+  defineService,
+  scheduleTable,
+  syncSchema,
+} from "@brickkit/core";
+import { lt } from "drizzle-orm";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Layer } from "effect";
+
+const sessions = sqliteTable("sessions", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+});
+const schedules = scheduleTable("sqlite");
+
+const database = defineDatabase({
+  sqlite: "./app.db",
+  tables: { sessions, schedules },
+});
+
+const auth = defineService("auth", { database });
+
+const cleanup = defineSchedule({
+  name: "delete-expired-sessions",
+  cron: "0 3 * * *",
+  timeZone: "Europe/Berlin",
+  run: function* ({ slot }) {
+    const db = yield* database.Database;
+    const deleted = yield* db
+      .delete(sessions)
+      .where(lt(sessions.expiresAt, new Date(slot)))
+      .returning({ id: sessions.id });
+    yield* Effect.log(`Deleted ${deleted.length} expired sessions`);
+  },
+});
+
+// Creates the tables at startup. Use migrations in production.
+const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({
+  services: [auth],
+  layer: migrated,
+  events: { schedules: [cleanup] },
+});
+```
+
+On PostgreSQL, call `scheduleTable("postgres")` and define `sessions` with `drizzle-orm/pg-core`.
+
+A schedule runs outside any request, so `run` reads the database with `yield* database.Database` instead of `ctx.db`. `slot` is the time the run was due. Compare against it instead of the clock, so a run that starts late or is retried deletes the same rows.
+
+A run that fails is retried 3 times, with a wait of 1 minute that doubles on each retry. Set `maxAttempts` and `backoff` on `defineSchedule` to change that. If no process was running at 03:00, the first process to start runs the missed night once. Set `catchUp: "skip"` to wait for the next night instead.
+
+## Run it now
+
+Start the app. Then, in a second terminal, make the schedule due now instead of waiting for 03:00.
+
+```sh
+brick dev src/app.ts
+brick schedules src/app.ts --run delete-expired-sessions
+```
+
+The second command prints `'delete-expired-sessions' is due now`. Within a few seconds, the first terminal logs the result:
+
+```txt
+[INFO] Deleted 1 expired sessions
+```
+
+Run `brick schedules src/app.ts` without `--run` to list every schedule with its next and last run.
+
+## Run it in a worker process
+
+`brick dev` and `brick start` run schedules in the same process that serves HTTP. To keep the cleanup away from your API, start the API with `--role api` and run the schedules in a separate `brick worker` process. [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) shows the setup.
+
+## Next
+
+- [Schedules](/docs/schedules) explains due times, catch-up, and retries.
+- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) runs a schedule in a test without waiting.
+- [The `brick schedules` command](/docs/cli/schedules) lists and triggers schedules.

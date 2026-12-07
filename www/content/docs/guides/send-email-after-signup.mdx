@@ -1,0 +1,165 @@
+---
+title: Send an email after signup
+description: Emit an event when a user signs up, and send the welcome email from a listener after the write commits.
+snippets: checked
+---
+
+You will add a `signUp` action that saves a user and emits an `accounts.signedUp` event, and a listener that sends the welcome email. The email goes out after the user row is committed, and a failed send is retried without failing the signup request.
+
+You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
+
+## Declare the event and emit it
+
+Declare the event's payload in `events` on the service. Brick names it `<service>.<event>`, so this one is `accounts.signedUp`. Brick records each event in the table that `outboxTable()` defines, so add that table to the service's database.
+
+`emitEvent` inside `runInTransaction` commits the user row and the event together. If the insert fails, no event is recorded.
+
+```ts title="src/app.ts"
+import {
+  brick,
+  defineDatabase,
+  defineListener,
+  defineService,
+  emitEvent,
+  outboxTable,
+  runInTransaction,
+  syncSchema,
+} from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Effect, Layer, Schema } from "effect";
+
+const users = sqliteTable("users", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  name: text("name").notNull(),
+});
+const outbox = outboxTable("sqlite");
+
+const database = defineDatabase({
+  sqlite: "./app.db",
+  tables: { users, outbox },
+});
+
+const accounts = defineService("accounts", {
+  database,
+  events: {
+    signedUp: Schema.Struct({
+      userId: Schema.String,
+      email: Schema.String,
+      name: Schema.String,
+    }),
+  },
+});
+
+accounts.action({
+  name: "signUp",
+  public: true,
+  input: Schema.Struct({ email: Schema.String, name: Schema.String }),
+  output: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    const id = crypto.randomUUID();
+    yield* runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.insert(users).values({ id, ...input });
+        yield* emitEvent(accounts.events.signedUp, { userId: id, ...input });
+      }),
+    );
+    return { id };
+  },
+});
+
+class Mailer extends Context.Service<
+  Mailer,
+  {
+    readonly send: (message: {
+      to: string;
+      subject: string;
+      text: string;
+      idempotencyKey: string;
+    }) => Effect.Effect<void>;
+  }
+>()("app/Mailer") {}
+
+// Logs each email. Replace it with a real provider in production.
+const consoleMailer = Layer.succeed(Mailer)({
+  send: (message) =>
+    Effect.log(
+      `Sending "${message.subject}" to ${message.to} (${message.idempotencyKey})`,
+    ),
+});
+
+const welcomeEmail = defineListener({
+  name: "welcome-email",
+  on: accounts.events.signedUp,
+  run: function* ({ payload, deliveryId }) {
+    const mailer = yield* Mailer;
+    yield* mailer.send({
+      to: payload.email,
+      subject: "Welcome to Acme",
+      text: `Hi ${payload.name}, thanks for signing up.`,
+      idempotencyKey: deliveryId,
+    });
+  },
+});
+
+// Creates the tables at startup. Use migrations in production.
+const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({
+  services: [accounts],
+  layer: Layer.merge(migrated, consoleMailer),
+  events: { listeners: [welcomeEmail] },
+});
+```
+
+On PostgreSQL, call `outboxTable("postgres")` and define `users` with `drizzle-orm/pg-core`.
+
+## Send the email from a listener
+
+The second half of the file defines the listener. `defineListener` takes a unique `name`, the event in `on`, and a `run` generator. Because `on` is the declared event, `payload` has the event's type.
+
+`run` reads the mailer with `yield* Mailer`. `Mailer` is a `Context.Service`, and the app's `layer` provides the console version. To send through a real provider, provide a layer that calls its API instead. [Send email with Resend](/docs/guides/send-email-with-resend) shows one. A test provides a fake in the same way.
+
+## Make the send safe to repeat
+
+Brick delivers each event at least once. If the process stops after the email went out but before Brick marks the delivery done, the listener runs again for the same event.
+
+`deliveryId` is the same on every attempt of one delivery. Pass it to your provider as the idempotency key, so the provider drops the second send. If the provider has no such key, record `deliveryId` in a table in the same step as the send, and skip the send when the row exists.
+
+## Sign up a user
+
+Start the app.
+
+```sh
+brick dev src/app.ts
+```
+
+In a second terminal, call the action:
+
+```sh
+curl -X POST http://localhost:4000/api/accounts/sign-up \
+	-H "content-type: application/json" \
+	-d '{"email":"ada@example.com","name":"Ada"}'
+```
+
+The response holds the new user's ID:
+
+```json
+{ "id": "93781142-32c0-46b4-a400-908b932cee05" }
+```
+
+A moment later, the first terminal logs the email with its delivery ID:
+
+```txt
+[INFO] Sending "Welcome to Acme" to ada@example.com (evt_01M98S27JRFG0AP9XZCTSKH98A:welcome-email)
+```
+
+If `send` fails, the request has already answered 200. Brick retries the delivery with a growing delay. [Retry a failed listener](/docs/guides/retry-a-failed-listener) shows how to tune the retries and replay a delivery that gave up.
+
+## Next
+
+- [Events and listeners](/docs/events-and-listeners) explains the outbox, delivery, and event names.
+- [Retry a failed listener](/docs/guides/retry-a-failed-listener) handles a mailer that fails.
+- [Send email with Resend](/docs/guides/send-email-with-resend) replaces the console mailer with a real provider.
