@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1439,17 +1439,25 @@ describe("review findings", () => {
       ],
       { claimTimeoutMs: 20 },
     );
-    await ctx.record();
-    const first = ctx.hub.drain();
-    await waitFor(() => calls === 1);
-    await Bun.sleep(40);
-    const second = ctx.hub.drain();
-    await waitFor(() => calls === 2);
-    gates[0]!();
-    await Bun.sleep(30);
-    expect((await ctx.rows())[0].status).toBe("claimed");
-    gates[1]!();
-    await Promise.all([first, second]);
-    expect((await ctx.rows())[0].status).toBe("delivered");
+    // The clock moves only when the test moves it: on a busy machine the second
+    // claim would otherwise go stale too, and a third drain take it.
+    const start = Date.now();
+    setSystemTime(start);
+    try {
+      await ctx.record();
+      const first = ctx.hub.drain();
+      await waitFor(() => calls === 1);
+      setSystemTime(start + 40);
+      const second = ctx.hub.drain();
+      await waitFor(() => calls === 2);
+      gates[0]!();
+      await Bun.sleep(30);
+      expect((await ctx.rows())[0].status).toBe("claimed");
+      gates[1]!();
+      await Promise.all([first, second]);
+      expect((await ctx.rows())[0].status).toBe("delivered");
+    } finally {
+      setSystemTime();
+    }
   });
 });
