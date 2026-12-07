@@ -19,7 +19,21 @@ export const apiReference = [
   "cli-lint-oxlint",
 ];
 
+// The blog restarted with 0.17. Posts from earlier versions are gone.
+export const removedPosts = [
+  "brick-v0-12-0",
+  "brick-v0-16-0",
+  "brickkit-v0-11-0",
+  "brickkit-v0-2-0",
+  "build-a-rest-api-with-brick",
+  "build-a-typed-api-with-brickkit",
+  "durable-workflows-with-brick-events",
+  "full-stack-with-the-brick-typed-client",
+  "monitor-your-app-with-the-brick-dev-dashboard",
+];
+
 export const redirects: Record<string, string> = {
+  ...Object.fromEntries(removedPosts.map((slug) => [`/blog/${slug}`, "/blog"])),
   "/docs/api-reference": "/docs/reference/api",
   "/docs/api-reference/crud": "/docs/reference/api",
   "/docs/api-reference/core-pg": "/docs/reference/api",

@@ -42,11 +42,12 @@ for (const collection of ["blog", "docs"]) {
     recursive: true,
   })) {
     if (!/\.mdx?$/.test(file)) continue;
-    const data = postSchema.parse(
-      matter(
-        await readFile(new URL(`content/${collection}/${file}`, root), "utf8"),
-      ).data,
-    );
+    const front = matter(
+      await readFile(new URL(`content/${collection}/${file}`, root), "utf8"),
+    ).data;
+    // A draft has no page, so it needs no image.
+    if (front.draft) continue;
+    const data = postSchema.parse(front);
     const slug = getSlugs(file);
     pages.push({
       path: `/${collection}${slug.length ? `/${slug.join("/")}` : ""}`,

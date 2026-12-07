@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { docsPagePaths } from "../scripts/docs-pages";
 import { ENTRY_POINTS } from "../scripts/api-reference/entries";
-import { apiReference, redirectFor, redirects } from "../src/lib/redirects";
+import {
+  apiReference,
+  redirectFor,
+  redirects,
+  removedPosts,
+} from "../src/lib/redirects";
 
 const pages = new Set(
   docsPagePaths(fileURLToPath(new URL("../content/docs", import.meta.url))),
@@ -59,6 +64,11 @@ test("every generated API reference page keeps a redirect from its old URL", () 
   expect(redirectFor("/docs/api-reference/core-pg")).toBe(
     "/docs/reference/api",
   );
+});
+
+test("removed blog posts redirect to the blog index", () => {
+  for (const slug of removedPosts)
+    expect(redirectFor(`/blog/${slug}`)).toBe("/blog");
 });
 
 test("markdown twins follow their page", () => {
