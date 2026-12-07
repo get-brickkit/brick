@@ -165,7 +165,8 @@ async function processExample(slug: string) {
   return true;
 }
 
-const slugs = (await readdir(examplesDir)).sort((a, b) => a.localeCompare(b));
+const slugs = existsSync(examplesDir)
+  ? (await readdir(examplesDir)).sort((a, b) => a.localeCompare(b))
+  : [];
 const processed = await Promise.all(slugs.map((slug) => processExample(slug)));
-if (!processed.some(Boolean))
-  throw new Error("no examples/*/brick.example.json found");
+if (!processed.some(Boolean)) console.log("[examples] no examples yet");

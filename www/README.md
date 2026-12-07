@@ -39,17 +39,17 @@ rewrite still resolves, and that a URL that is a live page has no redirect.
 
 A page with `snippets: checked` in its frontmatter has its `ts` and `tsx` code
 blocks typechecked by `bun run docs:check` (`scripts/check-doc-snippets.ts`).
-Build the packages first: the blocks are checked inside `examples/effect`, so
+Build the packages first: the blocks are checked inside `www`, so
 `@brickkit/core` and `@brickkit/cli` resolve to the workspace packages and
-`effect`, `drizzle-orm` and `@effect/sql-sqlite-bun` to the versions installed
-there.
+`effect`, `drizzle-orm` and `@effect/sql-sqlite-bun` to the versions in
+`www/package.json`.
 
 - Each block is its own module. A block cannot use a name from another block.
 - ` ```ts nocheck ` skips a block.
 - Lines above a `// ---cut---` line are hidden setup. They are checked, and the
   page and its Markdown twin do not show them.
 - Blocks of other languages are not checked. A `tsx` block can import only what
-  `examples/effect` installs, so add a dependency there or use `nocheck`.
+  `www/package.json` installs, so add a dependency there or use `nocheck`.
 
 The landing page code samples live in `src/lib/landing-source.ts`, and the same
 command checks them. Their copy and results are in `src/lib/landing-content.ts`.
@@ -71,8 +71,8 @@ has no description; `bun scripts/generate-api-reference.ts --coverage` lists the
 
 A page with `snippets: checked` in its frontmatter has its `ts` and `tsx` blocks
 typechecked by `bun scripts/check-doc-snippets.ts` (run by `docs:check`, after
-`bun run build`). The blocks are checked inside `examples/effect`, so a package
-a block imports must be in that example's dependencies.
+`bun run build`). The blocks are checked inside `www`, so a package a block
+imports must be in `www/package.json`.
 
 - A block without a `title` is its own module.
 - Blocks with a `title` are the files of one project. The title is the file's

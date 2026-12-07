@@ -17,7 +17,7 @@ bun install
 - `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, schedules, workflows, sockets, `brick()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`.
 - `packages/cli/` is `@brickkit/cli`, the `brick` binary: `dev`, `start`, `build`, `gen`, `lint`, `db` and `info`. Details live in `packages/cli/README.md`.
 - `www/` is the docs site. Content lives in `www/content/docs`. The agent skill lives in `skills/brick/SKILL.md`.
-- `examples/effect/` is a small uptime checker that uses the workspace packages, so no npm publish is needed to try a framework change.
+- `examples/<name>/` holds example apps that use the workspace packages, so no npm publish is needed to try a framework change. `bun scripts/check-examples.ts` lints, typechecks and tests every one, and runs in `bun run test` and in CI.
 
 ## Make a first change
 

@@ -8,7 +8,7 @@
   },
   "workspaces": [
     "packages/*",
-    "examples/effect",
+    "examples/*",
     "www"
   ],
   "scripts": {
@@ -16,7 +16,7 @@
     "check": "bun run lint && bun run format:check && bun run build && bun run typecheck && bun run test",
     "build": "bun run --filter './packages/*' build",
     "release": "bun scripts/release.ts",
-    "test": "bun test --parallel packages scripts && bun run --cwd examples/effect test",
+    "test": "bun test --parallel packages scripts && bun scripts/check-examples.ts",
     "typecheck": "bun run --filter './packages/*' typecheck",
     "check:www": "bun run build && bun run --cwd www lint && bun run --cwd www types:check && bun run --cwd www docs:check",
     "lint": "oxlint .",

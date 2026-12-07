@@ -64,4 +64,4 @@ docs/
 dashboard-dist/
 
 .hallmark/
-examples/effect/.doc-snippets/
+www/.doc-snippets/

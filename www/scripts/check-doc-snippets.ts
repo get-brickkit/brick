@@ -86,11 +86,11 @@ export function extractSnippets(file: string, mdx: string): Snippet[] {
   return snippets;
 }
 
-// The blocks are written as an app's code, so they are checked inside the
-// example app: its node_modules link the workspace packages (built types) and
-// hold the `effect`, `drizzle-orm` and `@effect/sql-sqlite-bun` versions the
-// install instructions name. The folder is gitignored and removed after a run.
-const scratchRoot = join(repoRoot, "examples/effect/.doc-snippets");
+// The blocks are written as an app's code, so they are checked inside the docs
+// site: its node_modules link the workspace packages (built types) and hold the
+// `effect`, `drizzle-orm` and `@effect/sql-sqlite-bun` versions the install
+// instructions name. The folder is gitignored and removed after a run.
+const scratchRoot = join(wwwRoot, ".doc-snippets");
 
 /** The file a block is written to: its title, or a name of its own. */
 function pathOf(snippet: Snippet): string {
