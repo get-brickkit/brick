@@ -43,7 +43,7 @@ After the output is checked, Brick removes each sensitive field unless `reveal` 
 import {
   CurrentIdentity,
   defineService,
-  middleware,
+  defineMiddleware,
   Sensitive,
   Unauthorized,
 } from "@brickkit/core";
@@ -55,7 +55,7 @@ const users: Record<string, string> = {
   "admin-token": "admin",
   "bob-token": "bob",
 };
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = users[request.headers.get("authorization") ?? ""];

@@ -28,9 +28,9 @@ const REMOVED: Readonly<Record<string, string>> = {
   authorize:
     "`authorize` is gone: use `guard`, which fails to refuse the call (yield* new Forbidden()) instead of returning a boolean",
   context:
-    "`context` is gone: declare `middleware: [...]` on the service, which provides the caller as a service (see `middleware`)",
+    "`context` is gone: declare `middleware: [...]` on the service, which provides the caller as a service (see `defineMiddleware`)",
   identity:
-    "`identity` is gone from the service: declare it on the middleware, `middleware({ provides, resolve, identity })`",
+    "`identity` is gone from the service: declare it on the middleware, `defineMiddleware({ provides, resolve, identity })`",
 };
 
 /**

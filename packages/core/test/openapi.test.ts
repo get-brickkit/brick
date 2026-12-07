@@ -5,7 +5,7 @@ import {
   Unauthorized,
   defineService,
   generateOpenApiSpec,
-  middleware,
+  defineMiddleware,
 } from "../src";
 
 class SlugExists extends Schema.TaggedError<SlugExists>()(
@@ -141,7 +141,7 @@ it("handles actions without inputs, outputs or authorization", () => {
 
 it("marks an action behind the middleware, or with a guard, as secured, and a public one as not", () => {
   class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-  const Authenticated = middleware({
+  const Authenticated = defineMiddleware({
     provides: Actor,
     error: Unauthorized,
     resolve: () => Effect.succeed({ id: "u" }),

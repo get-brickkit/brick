@@ -20,7 +20,7 @@ import {
   defineStorage,
   defineService,
   memory,
-  middleware,
+  defineMiddleware,
   outboxTable,
   scheduleTable,
   workflowEngine,
@@ -54,7 +54,7 @@ const token = (request: Request) =>
   request.headers.get("authorization")?.replace("Bearer ", "") ?? "";
 
 let resolved = 0;
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) => {
@@ -71,7 +71,7 @@ const Authenticated = middleware({
   }),
 });
 // Another middleware reads what the first provided: a value derived from the request.
-const TeamFromHeader = middleware({
+const TeamFromHeader = defineMiddleware({
   provides: ActiveTeam,
   resolve: function* ({ request }) {
     const actor = yield* Actor;

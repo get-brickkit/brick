@@ -7,7 +7,7 @@ import {
   Unauthorized,
   definePlugin,
   defineService,
-  middleware,
+  defineMiddleware,
   resetGlobalRegistry,
   spanStore,
   type BrickOptions,
@@ -124,7 +124,7 @@ describe("raw sockets", () => {
   it("refuses an upgrade the guard turns down, and browser origins", async () => {
     const service = defineService("calls", {
       middleware: [
-        middleware({
+        defineMiddleware({
           provides: Actor,
           resolve: ({ request }) =>
             Effect.succeed({
@@ -159,7 +159,7 @@ describe("raw sockets", () => {
   it("lets a handler read the Actor, and refuses an upgrade the middleware turns down", async () => {
     const service = defineService("calls", {
       middleware: [
-        middleware({
+        defineMiddleware({
           provides: Actor,
           error: Unauthorized,
           resolve: ({ request }) => {
@@ -201,7 +201,7 @@ describe("raw sockets", () => {
     let resolved = 0;
     const service = defineService("calls", {
       middleware: [
-        middleware({
+        defineMiddleware({
           provides: Actor,
           resolve: () => Effect.sync(() => ({ token: "", n: ++resolved })),
         }),
@@ -920,7 +920,7 @@ describe("raw socket telemetry", () => {
     });
 
     it("answers 403 to a refusal the middleware declared with a 401", async () => {
-      const Session = middleware({
+      const Session = defineMiddleware({
         provides: Actor,
         error: SessionExpired,
         resolve: () => Effect.fail(new SessionExpired({ message: "Expired" })),
@@ -932,7 +932,7 @@ describe("raw socket telemetry", () => {
     });
 
     it("opens a public raw socket without the middleware, so preAuth can authenticate in-band", async () => {
-      const Never = middleware({
+      const Never = defineMiddleware({
         provides: Actor,
         error: Unauthorized,
         resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),

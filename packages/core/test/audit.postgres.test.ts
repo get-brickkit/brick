@@ -7,7 +7,7 @@ import {
   auditTable,
   defineDatabase,
   defineService,
-  middleware,
+  defineMiddleware,
   recordAudit,
   syncSchema,
 } from "../src";
@@ -23,7 +23,7 @@ import {
 class Session extends Context.Service<Session, { id: string | null }>()(
   "test/Session",
 ) {}
-const Caller = middleware({
+const Caller = defineMiddleware({
   provides: Session,
   resolve: ({ request }) =>
     Effect.succeed({ id: request.headers.get("x-session") }),
@@ -299,7 +299,7 @@ suite("audit log on Postgres", () => {
     const service = defineService(`role_${made.suffix}`, {
       database: restricted,
       middleware: [
-        middleware({
+        defineMiddleware({
           provides: Session,
           resolve: () => Effect.succeed({ id: "u1" }),
           identity: ({ id }) => (id ? { id } : null),

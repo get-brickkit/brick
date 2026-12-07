@@ -50,7 +50,7 @@ import {
   Forbidden,
   Unauthorized,
   defineService,
-  middleware,
+  defineMiddleware,
 } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
@@ -58,7 +58,7 @@ class Actor extends Context.Service<Actor, { id: string; admin: boolean }>()(
   "app/Actor",
 ) {}
 
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer admin"

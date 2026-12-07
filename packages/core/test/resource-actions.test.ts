@@ -10,7 +10,7 @@ import {
   generateOpenApiSpec,
   idSchema,
   loadRecord,
-  middleware,
+  defineMiddleware,
   Unauthorized,
 } from "../src";
 import { json } from "./crud-helpers";
@@ -52,7 +52,7 @@ function database<const T extends Record<string, unknown>>(
 
 class Actor extends Context.Service<Actor, { user: string }>()("test/Actor") {}
 /** The caller named by `x-user`; an anonymous request is refused. */
-const Signed = middleware({
+const Signed = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) => {

@@ -10,7 +10,7 @@ import {
   Forbidden,
   hmacSignature,
   memory,
-  middleware,
+  defineMiddleware,
   NotFound,
   spanStore,
   Unauthorized,
@@ -31,14 +31,14 @@ class Origin extends Context.Service<Origin, { name: string }>()(
 ) {}
 
 // Both middleware are generators: each records a span named after what it provides.
-const FromOrigin = middleware({
+const FromOrigin = defineMiddleware({
   provides: Origin,
   resolve: function* ({ request }) {
     yield* Effect.void;
     return { name: request.headers.get("x-origin") ?? "web" };
   },
 });
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: function* ({ request }) {

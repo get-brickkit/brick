@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Context, Effect, Schema } from "effect";
-import { brick, defineService, middleware, redisBroker } from "../src";
+import { brick, defineService, defineMiddleware, redisBroker } from "../src";
 import { heapStats } from "bun:jsc";
 import { connection, reconnectDelay } from "../src/socket-redis";
 import { redisReachable, requireService, track } from "./helpers";
@@ -14,7 +14,7 @@ if (url && !(await redisReachable(url)))
 class Actor extends Context.Service<Actor, { id: string }>()(
   "test/socket-redis/Actor",
 ) {}
-const Caller = middleware({
+const Caller = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) =>
     Effect.succeed({ id: request.headers.get("x-user") ?? "" }),

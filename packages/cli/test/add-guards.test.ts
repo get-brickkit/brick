@@ -279,7 +279,7 @@ export const order = orders.resource({
     "leaves a todo test when the middleware is a shorthand property",
     async () => {
       const root = await app({
-        [`${S}/orders.service.ts`]: `import { defineService, middleware as guard } from "@brickkit/core";
+        [`${S}/orders.service.ts`]: `import { defineService, defineMiddleware as guard } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export class Actor extends Context.Service<Actor, { readonly id: string }>()("app/Actor") {}

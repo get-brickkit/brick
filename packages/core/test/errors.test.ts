@@ -13,7 +13,7 @@ import {
   brick,
   defineService,
   generateOpenApiSpec,
-  middleware,
+  defineMiddleware,
   toErrorResponse,
   toWireError,
 } from "../src";
@@ -184,7 +184,7 @@ for (const scenario of [
     ) {}
     const service = defineService(`errors_${scenario}`, {
       middleware: [
-        middleware({
+        defineMiddleware({
           provides: Actor,
           resolve: () =>
             scenario === "anonymous"

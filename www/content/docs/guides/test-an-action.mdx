@@ -18,7 +18,7 @@ import {
   brick,
   defineDatabase,
   defineService,
-  middleware,
+  defineMiddleware,
   syncSchema,
 } from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -46,7 +46,7 @@ export class Mailer extends Context.Service<
 >()("app/Mailer") {}
 
 // Reads the caller from a header. Replace it with your session lookup.
-const signedIn = middleware({
+const signedIn = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user-id");

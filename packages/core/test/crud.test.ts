@@ -6,7 +6,7 @@ import {
   crud,
   definePlugin,
   Forbidden,
-  middleware,
+  defineMiddleware,
   Sensitive,
   Unauthorized,
   type AnyMiddleware,
@@ -432,7 +432,7 @@ test("guard receives validated inputs for each operation", async () => {
 class Actor extends Context.Service<Actor, { id: string; role: string }>()(
   "test/Actor",
 ) {}
-const Signed = middleware({
+const Signed = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) => {

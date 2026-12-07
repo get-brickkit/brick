@@ -7,12 +7,12 @@ snippets: checked
 A tool is an action that AI agents call through the [Model Context Protocol](https://modelcontextprotocol.io) (MCP). It takes the same schemas, `guard`, and `errors` as an action, and the service's middleware checks the caller. Brick does not serve a tool over HTTP unless you ask, so a tool and the app's API stay separate.
 
 ```ts
-import { middleware, Unauthorized } from "@brickkit/core";
+import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context } from "effect";
 class Actor extends Context.Service<Actor, { readonly id: string }>()(
   "app/Actor",
 ) {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer secret"

@@ -55,7 +55,7 @@ export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
 Every chat call needs a sender. A middleware reads it from the request and provides it to the code behind it as a `Chatter` service. Here the nickname is the bearer token, which keeps the post about chat.
 
 ```ts title="src/services/chat/chatter.ts"
-import { Forbidden, middleware, Unauthorized } from "@brickkit/core";
+import { Forbidden, defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 // Letters, digits, `_` and `-`: it travels as a socket subprotocol token, which allows no space.
@@ -71,7 +71,7 @@ export class Chatter extends Context.Service<
 
 // Demo shortcut: a nickname is a claim, not a credential.
 // Swap resolve for your session lookup before you deploy.
-export const chatter = middleware({
+export const chatter = defineMiddleware({
   provides: Chatter,
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization") ?? "";

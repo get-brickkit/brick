@@ -4,7 +4,7 @@ import {
   Unauthorized,
   brick,
   defineService,
-  middleware,
+  defineMiddleware,
   type HttpMethod,
 } from "../src";
 import { track } from "./helpers";
@@ -115,7 +115,7 @@ it("defaults read-like names to POST without inferring other methods", () => {
 
 it("marks a route as authorized when the middleware or a guard protects it, and context when there is a middleware", () => {
   class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-  const Authenticated = middleware({
+  const Authenticated = defineMiddleware({
     provides: Actor,
     error: Unauthorized,
     resolve: () => Effect.succeed({ id: "u" }),

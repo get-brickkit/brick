@@ -7,7 +7,7 @@ snippets: checked
 Brick does not own your users. You declare who the caller is as an Effect service, `Actor`, and a middleware that resolves it from the request. Every action of the service then runs with the caller in its context.
 
 ```ts title="src/auth.ts"
-import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export interface User {
@@ -24,7 +24,7 @@ declare const readSession: (
 
 export class Actor extends Context.Service<Actor, User>()("app/Actor") {}
 
-export const Authenticated = middleware({
+export const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: function* ({ request }) {
     const user = yield* readSession(request);
@@ -42,11 +42,11 @@ export const articles = defineService("articles", {
 An action reads the caller with `yield* Actor`. The value is never `null`. A request the middleware cannot resolve fails with `UNAUTHORIZED` (401) before any of your action's code runs.
 
 ```ts
-import { defineService, middleware } from "@brickkit/core";
+import { defineService, defineMiddleware } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
 });
@@ -64,7 +64,7 @@ export const whoAmI = articles.action({
 
 ## The middleware runs once per call
 
-`middleware({ provides, resolve, identity, error })` takes four options:
+`defineMiddleware({ provides, resolve, identity, error })` takes four options:
 
 | Option     | Holds                                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -92,13 +92,13 @@ Your session store, cookie format and token check stay yours. [Add Better Auth](
 A value derived from the request, such as the active team from a header or a locale, is another middleware that provides another service. List it after the one it reads:
 
 ```ts
-import { defineService, Forbidden, middleware } from "@brickkit/core";
+import { defineService, Forbidden, defineMiddleware } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string; orgId: string }>()(
   "app/Actor",
 ) {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1", orgId: "o1" }),
 });
@@ -107,7 +107,7 @@ export class ActiveTeam extends Context.Service<ActiveTeam, { id: string }>()(
   "app/ActiveTeam",
 ) {}
 
-export const TeamFromHeader = middleware({
+export const TeamFromHeader = defineMiddleware({
   provides: ActiveTeam,
   resolve: function* ({ request }) {
     const actor = yield* Actor;
@@ -132,7 +132,11 @@ Over HTTP the middleware always resolves the caller from the request. An in-proc
 - A listener, a schedule, a workflow, or a webhook has no user. Give it a system actor of your own type. Brick ships none, because it cannot build your `User`.
 
 ```ts
-import { defineListener, defineService, middleware } from "@brickkit/core";
+import {
+  defineListener,
+  defineService,
+  defineMiddleware,
+} from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 interface User {
@@ -140,7 +144,7 @@ interface User {
   readonly role: "admin" | "member";
 }
 class Actor extends Context.Service<Actor, User>()("app/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed<User>({ id: "u1", role: "member" }),
 });

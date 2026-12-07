@@ -12,7 +12,7 @@ import {
   brick,
   defineService,
   localBroker,
-  middleware,
+  defineMiddleware,
   runInTransaction,
   type Service,
   type SocketBroker,
@@ -42,7 +42,7 @@ class Actor extends Context.Service<Actor, { id: string }>()(
 ) {}
 
 /** Resolves the caller from the `x-user` header: anyone, `anon` without one. */
-const AnyCaller = middleware({
+const AnyCaller = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) =>
     Effect.succeed({ id: request.headers.get("x-user") ?? "anon" }),
@@ -334,7 +334,7 @@ it("lets handlers use the services of the app's layer", async () => {
 it("resolves the middleware again before every message and refuses once it fails", async () => {
   let active = true;
   let handled = 0;
-  const Session = middleware({
+  const Session = defineMiddleware({
     provides: Actor,
     error: Unauthorized,
     resolve: ({ request }) =>
@@ -406,7 +406,7 @@ it("lets a failing guard deny the upgrade and a later message", async () => {
 it("answers 500 when the middleware dies, and logs it", async () => {
   const service = defineService("chat", {
     middleware: [
-      middleware({
+      defineMiddleware({
         provides: Actor,
         resolve: () => Effect.die(new Error("broken context")),
       }),
@@ -629,7 +629,7 @@ it("does not start a handler when the middleware resolves after closure", async 
   let cleanups = 0;
   const service = defineService("chat", {
     middleware: [
-      middleware({
+      defineMiddleware({
         provides: Actor,
         resolve: () =>
           Effect.gen(function* () {
@@ -849,7 +849,7 @@ it("refuses output its JSON codec cannot encode", async () => {
 
 function tokenApp() {
   const seen: { auth: string | null; protocol: string | null }[] = [];
-  const Token = middleware({
+  const Token = defineMiddleware({
     provides: Actor,
     error: Unauthorized,
     resolve: ({ request }) =>
@@ -1273,7 +1273,7 @@ it("denies a guard that succeeds with a verdict, as an old authorize returned on
 
 it("denies the upgrade and a later message for a refusal the middleware declared with a 401", async () => {
   let active = true;
-  const Session = middleware({
+  const Session = defineMiddleware({
     provides: Actor,
     error: SessionExpired,
     resolve: () =>
@@ -1299,7 +1299,7 @@ it("denies the upgrade and a later message for a refusal the middleware declared
 });
 
 it("opens a public socket without the service's middleware", async () => {
-  const Never = middleware({
+  const Never = defineMiddleware({
     provides: Actor,
     error: Unauthorized,
     resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),

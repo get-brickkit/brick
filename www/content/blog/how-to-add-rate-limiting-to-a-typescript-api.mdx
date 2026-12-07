@@ -72,7 +72,7 @@ A per-user limit needs to know the user. In Brick that is a middleware that reso
 This one reads `Authorization: Bearer <user id>` and believes it, which keeps the guide about rate limits. It is not authentication, and the comment says so, so it survives a copy and paste:
 
 ```ts title="src/auth.ts"
-import { middleware, Unauthorized } from "@brickkit/core";
+import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export interface User {
@@ -83,7 +83,7 @@ export class Actor extends Context.Service<Actor, User>()("app/Actor") {}
 
 // A stand-in that trusts "Bearer <user id>" as it is, so anyone can claim any id.
 // Never deploy this: replace `resolve` with your session lookup first.
-export const Authenticated = middleware({
+export const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("authorization")?.replace(/^Bearer /, "");

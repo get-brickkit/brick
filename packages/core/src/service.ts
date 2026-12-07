@@ -90,7 +90,7 @@ export interface ServiceOptions<
    * What runs once per call, in order, after the input is checked: each
    * resolves a value from the request, such as the caller, and provides it as a
    * service to the guard and the handler. An action skips them with
-   * `public: true`. See `middleware`.
+   * `public: true`. See `defineMiddleware`.
    */
   readonly middleware?: TMiddleware;
   /**

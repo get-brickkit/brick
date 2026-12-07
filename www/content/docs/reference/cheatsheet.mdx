@@ -75,7 +75,7 @@ export const ship = ordersService.action({
 import {
   defineService,
   Forbidden,
-  middleware,
+  defineMiddleware,
   Unauthorized,
 } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
@@ -86,7 +86,7 @@ interface User {
 }
 class Actor extends Context.Service<Actor, User>()("app/Actor") {}
 
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user-id");

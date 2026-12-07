@@ -6,7 +6,7 @@ import {
   Unauthorized,
   brick,
   defineService,
-  middleware,
+  defineMiddleware,
   spanStore,
 } from "../src";
 import { get, postJson, track } from "./helpers";
@@ -41,7 +41,7 @@ class Tenant extends Context.Service<Tenant, { id: string }>()(
 
 let actors = 0;
 let tenants = 0;
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) => {
@@ -53,7 +53,7 @@ const Authenticated = middleware({
   },
 });
 // A second middleware reads what the first provided, as `context` once read what `identity` returned.
-const TenantOfActor = middleware({
+const TenantOfActor = defineMiddleware({
   provides: Tenant,
   resolve: function* () {
     tenants++;
@@ -188,7 +188,7 @@ class Sender extends Context.Service<Sender, { from: string }>()(
 
 it("gives callbacks, and the middleware, the services of the app layer", async () => {
   // The middleware needs the app's Mailer to resolve; the action needs it too.
-  const FromMailer = middleware({
+  const FromMailer = defineMiddleware({
     provides: Sender,
     resolve: () =>
       Mailer.use((mailer) => mailer.send("sender")).pipe(

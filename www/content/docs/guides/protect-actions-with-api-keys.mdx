@@ -20,7 +20,7 @@ import {
   brick,
   defineDatabase,
   defineService,
-  middleware,
+  defineMiddleware,
   syncSchema,
   Unauthorized,
 } from "@brickkit/core";
@@ -40,7 +40,7 @@ class Actor extends Context.Service<Actor, { keyId: string; owner: string }>()(
   "app/Actor",
 ) {}
 
-const ApiKey = middleware({
+const ApiKey = defineMiddleware({
   provides: Actor,
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization");

@@ -9,7 +9,7 @@ import {
   defineService,
   generateOpenApiSpec,
   markDashboardArrival,
-  middleware,
+  defineMiddleware,
   signDashboardIdentity,
 } from "../src";
 import { track } from "./helpers";
@@ -146,7 +146,7 @@ describe("action({ dashboard: true })", () => {
     ) {}
     const service = defineService("gated", {
       middleware: [
-        middleware({
+        defineMiddleware({
           provides: Actor,
           resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
         }),

@@ -7,14 +7,14 @@ snippets: checked
 A `guard` decides whether this caller may make this call. It runs after the [middleware](/docs/authentication) has resolved the caller and before `execute`. It fails to refuse the call, and succeeds with nothing to let it through.
 
 ```ts
-import { defineService, Forbidden, middleware } from "@brickkit/core";
+import { defineService, Forbidden, defineMiddleware } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<
   Actor,
   { id: string; role: "reader" | "editor" }
 >()("app/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1", role: "editor" as const }),
 });
@@ -68,11 +68,11 @@ export const editorOf = (orgId: string) =>
 A public action runs without the service's middleware. Anyone may call it, and `yield* Actor` inside it is a type error, since no actor exists. A `guard` can still refuse the call. An action of a service with no middleware is public too.
 
 ```ts
-import { defineService, middleware } from "@brickkit/core";
+import { defineService, defineMiddleware } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
 });
@@ -99,7 +99,7 @@ import {
   defineDatabase,
   defineService,
   Forbidden,
-  middleware,
+  defineMiddleware,
 } from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -109,7 +109,7 @@ class Actor extends Context.Service<
   Actor,
   { id: string; role: "member" | "admin" }
 >()("app/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1", role: "member" as const }),
 });

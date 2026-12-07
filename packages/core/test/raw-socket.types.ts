@@ -1,12 +1,12 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
-import { defineService, middleware } from "../src";
+import { defineService, defineMiddleware } from "../src";
 
 class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 
 const service = defineService("calls", {
   middleware: [
-    middleware({
+    defineMiddleware({
       provides: Actor,
       resolve: () => Effect.succeed({ id: "user" }),
     }),

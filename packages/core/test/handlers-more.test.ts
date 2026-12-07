@@ -15,7 +15,7 @@ import {
   defineSchedule,
   defineService,
   getHostHooks,
-  middleware,
+  defineMiddleware,
   spanStore,
   type PluginHookArgs,
 } from "../src";
@@ -32,7 +32,7 @@ const run = <A>(effect: Effect.Effect<A, any, any>) =>
 class Actor extends Context.Service<Actor, { name: string }>()(
   "test/MoreActor",
 ) {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) => {

@@ -6,7 +6,7 @@ import {
   defineAction,
   defineService,
   defineTool,
-  middleware,
+  defineMiddleware,
 } from "../src";
 
 type Equal<A, B> =
@@ -30,7 +30,7 @@ class Origin extends Context.Service<Origin, { url: string }>()(
 // What a middleware provides is required to run a non-public action.
 type Provided = Actor | Origin;
 
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: function* ({ request }) {
@@ -39,7 +39,7 @@ const Authenticated = middleware({
     return { id: "u" };
   },
 });
-const FromRequest = middleware({
+const FromRequest = defineMiddleware({
   provides: Origin,
   resolve: ({ request }) => Effect.succeed({ url: request.url }),
 });

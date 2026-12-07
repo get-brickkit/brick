@@ -3,7 +3,7 @@ import { CurrentIdentity, identityOf, type Identity } from "./actor";
 import type { ErrorCheck, ErrorClass, ErrorClasses } from "./errors";
 import { handler, type Handled, type Yielded } from "./handler";
 
-/** What `middleware` returns: it resolves the caller from the request and provides it as a service. */
+/** What `defineMiddleware` returns: it resolves the caller from the request and provides it as a service. */
 export interface Middleware<Id, A, R> {
   readonly provides: Context.Service<Id, A>;
   /** The error classes `resolve` may fail with besides the standard ones. */
@@ -85,7 +85,7 @@ type Listed<T> = T extends readonly ErrorClass[] ? T : readonly [T];
  *
  * @example
  * class Actor extends Context.Service<Actor, { id: string; email: string }>()("app/Actor") {}
- * export const Authenticated = middleware({
+ * export const Authenticated = defineMiddleware({
  *   provides: Actor,
  *   error: Unauthorized,
  *   resolve: ({ request }) => readSession(request),
@@ -93,7 +93,7 @@ type Listed<T> = T extends readonly ErrorClass[] ? T : readonly [T];
  * });
  * const app = defineService("app", { middleware: [Authenticated] });
  */
-export function middleware<
+export function defineMiddleware<
   Id,
   A,
   const TError extends ErrorClass | ErrorClasses = readonly [],
