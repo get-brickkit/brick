@@ -83,9 +83,14 @@ suite("Postgres connection options", () => {
         max_lifetime: 0,
         connect_timeout: 0,
       });
-      const [short] = await (tiny.getDb() as any)
-        .$client`select current_setting('statement_timeout') as timeout`;
-      expect(short.timeout).toBe("1ms");
+      const short = await (tiny.getDb() as any)
+        .$client`select current_setting('statement_timeout') as timeout`.then(
+        ([row]: any[]) => row.timeout,
+        (error: Error) => error.message,
+      );
+      // A 1 ms timeout can cancel the probe itself while a new connection warms
+      // up; that cancel proves a timeout is set, since "0" never cancels.
+      if (short !== "1ms") expect(short).toContain("statement timeout");
     } finally {
       await infinite.close?.();
       await tiny.close?.();
