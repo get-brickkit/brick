@@ -4,7 +4,7 @@ description: How a durable workflow splits work into steps that survive a restar
 snippets: checked
 ---
 
-A workflow is an Effect whose progress Brick saves in your database. It splits its work into activities, and an activity that finished does not run again after a crash or a deploy. A workflow can sleep for days or wait for a signal without holding a process. Brick runs the `effect/workflow` engine and stores its state in the app's database.
+A workflow is an Effect whose progress Brick saves in your database. It splits its work into activities, and an activity that finished does not run again after a crash or a deploy. A workflow can sleep for days or wait for a signal without holding a process.
 
 ```ts
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -70,14 +70,14 @@ export default brick({
 
 ## The engine lives in your database
 
-`workflowEngine(database)` is a layer that provides the `WorkflowEngine` service. Put it in `brick({ layer })`. It creates the `brick_workflow_state` table on first use and writes through what a restart needs:
+Brick runs the `effect/workflow` engine. `workflowEngine(database)` is a layer that provides the `WorkflowEngine` service. Put it in `brick({ layer })`. It creates the `brick_workflow_state` table on first use and saves what a restart needs:
 
-- each run with its payload, and its result once it ends;
-- the result of each activity attempt that finished;
-- each durable deferred that completed;
-- the wake time of each durable clock.
+- Each run with its payload, and its result once it ends.
+- The result of each activity attempt that finished.
+- Each durable deferred that completed.
+- The wake time of each durable clock.
 
-A run ends `done`, or `failed` when its handler fails or an activity's failure escapes. Finished runs are deleted by a sweep that runs every hour: `done` runs after 7 days and `failed` runs after 30. Change this with `workflowEngine(database, { retention: { doneDays, failedDays, intervalMs } })`, or keep every run with `retention: false`.
+A run ends `done`, or `failed` when its handler fails or an activity's failure escapes. A sweep that runs every hour deletes finished runs. It deletes `done` runs after 7 days and `failed` runs after 30. Change this with `workflowEngine(database, { retention: { doneDays, failedDays, intervalMs } })`, or keep every run with `retention: false`.
 
 The engine is the only workflow runtime in Brick.
 
@@ -85,7 +85,7 @@ The engine is the only workflow runtime in Brick.
 
 `Activity.make({ name, execute, success, error })` wraps one step with a side effect: a charge, an email, a call to another API. The engine saves the activity's result under its `name`. When the run replays after a restart, a finished activity returns the saved result and its `execute` does not run again. Give `success` and `error` schemas when the activity returns a value or fails with one, so the engine can save and read them back.
 
-Code between activities runs again on every replay. Keep side effects inside activities, and keep the code around them deterministic. An activity that was running when the process died runs again, so make it idempotent: pass the run's id or the event's `deliveryId` to the provider as an idempotency key.
+Code between activities runs again on every replay. Keep side effects inside activities, and keep the code around them deterministic. An activity that was running when the process died runs again. To make it idempotent, pass the run's id or the event's `deliveryId` to the provider as an idempotency key.
 
 ## Sleeps and waits outlast the process
 

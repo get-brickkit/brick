@@ -4,7 +4,7 @@ description: How crud gives a table its list, get, create, update and delete act
 snippets: checked
 ---
 
-`crud` turns a Drizzle table into validated HTTP actions: `list`, `get`, `create`, `update`, `delete`, `findOne`, `count` and `exists`. It allows nothing until you say so, per field and per caller.
+`crud` turns a Drizzle table into validated HTTP actions: `list`, `get`, `create`, `update`, `delete`, `findOne`, `count`, and `exists`. It denies everything by default, and you turn on access per field and per caller.
 
 ```ts title="src/pages.ts"
 import { crud, defineDatabase, defineService } from "@brickkit/core";
@@ -89,11 +89,11 @@ const program = Effect.gen(function* () {
 });
 ```
 
-The input and output types follow `fields`: `found.items` has only the `read: true` fields, and `where` accepts only the operators each field lists.
+The input and output types follow `fields`. `found.items` has only the `read: true` fields, and `where` accepts only the operators each field lists.
 
 ## Every field opts in
 
-A column with no entry in `fields` is invisible: it is never read, written, filtered or sorted on. Each entry turns on what callers may do:
+A column with no entry in `fields` is invisible. Callers never read, write, filter, or sort on it. Each entry turns on what callers may do:
 
 | Key      | Allows                                                                                                                                                        |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -105,13 +105,13 @@ A column with no entry in `fields` is invisible: it is never read, written, filt
 | `schema` | An Effect schema for the field's JSON value, in place of the one the column implies.                                                                          |
 | `scrub`  | A function that replaces the value a caller reads, per row. It may read the actor.                                                                            |
 
-Brick checks the operators against the column when the service starts: `contains` on an integer column throws. A field marked [`Sensitive`](/docs/sensitive-fields) can be written but never read, filtered or sorted on. A field with `resolve` and no column is computed for the rows a call returns. See [Relations](/docs/relations).
+Brick checks the operators against the column when the service starts. `contains` on an integer column throws. A field marked [`Sensitive`](/docs/sensitive-fields) can be written but never read, filtered or sorted on. A field with `resolve` and no column is computed for the rows a call returns. See [Relations](/docs/relations).
 
 A `Date` column travels as an ISO string, and a `bigint` column as a string.
 
 ## Access is required and denies by default
 
-`access: "public"` lets anyone call every operation, and the actions skip the service's middleware. Otherwise `access` is `{ guard, scope }`: `guard` refuses calls, and `scope` returns a SQL condition that every statement of the call carries. An access object without `guard` refuses every call with 403. [Guards](/docs/guards#crud-access-has-a-guard-and-a-scope) shows both.
+`access: "public"` lets anyone call every CRUD action, and the actions skip the service's middleware. Otherwise `access` is `{ guard, scope }`. `guard` refuses calls, and `scope` returns a SQL condition that every statement of the call carries. An access object without `guard` refuses every call with 403. [Guards](/docs/guards#crud-access-has-a-guard-and-a-scope) shows both.
 
 ## Lists page by offset or by cursor
 
@@ -202,11 +202,11 @@ crud(app, {
 - `afterCreate`, `afterUpdate` and `afterDelete` receive the written row or id, and a `tx` to write other tables in the same transaction.
 - `afterCommit` runs after the commit, for side effects that must not happen when the write is undone. Its failure is logged, not returned.
 
-When the database has an `outboxTable`, a create, update or delete also records a `page.create`, `page.update` or `page.delete` event in the same transaction for any listener that wants it. `events: false` turns that off. See [Events and listeners](/docs/events-and-listeners).
+When the database has an `outboxTable`, a create, update, or delete also records a `page.create`, `page.update` or `page.delete` event in the same transaction for any listener that wants it. `events: false` turns that off. See [Events and listeners](/docs/events-and-listeners).
 
 ## A resource holds your own actions too
 
-`service.resource({ name, table })` declares the resource that `crud` fills. Declare it with the same `name` to add actions next to the CRUD routes:
+`service.resource({ name, table })` declares the resource that `crud` fills. Declare it with the same `name` to add actions next to the CRUD actions:
 
 ```ts
 import { defineDatabase, defineService } from "@brickkit/core";
@@ -303,5 +303,5 @@ export const ship = order.command("ship", {
 ## Next
 
 - [Relations](/docs/relations) returns related rows with `include`.
-- [Guards](/docs/guards) limits who may call each operation and which rows they see.
+- [Guards](/docs/guards) limits who may call each CRUD action and which rows they see.
 - [Paginate results](/docs/guides/paginate-results) builds an infinite list on cursors.

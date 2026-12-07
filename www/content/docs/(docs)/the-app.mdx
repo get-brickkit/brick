@@ -35,7 +35,7 @@ export default brick({
 
 ## The app is the default export
 
-`brick dev src/app.ts`, `brick start`, `brick build`, `brick info` and `brick gen` import the entry file and read its default export. Keep the file free of side effects: no `listen()` call, no top-level work. The CLI decides when to start the app and on which port.
+`brick dev src/app.ts`, `brick start`, `brick build`, `brick info`, and `brick gen` import the entry file and read its default export. Keep the file free of side effects: no `listen()` call, no top-level work. The CLI decides when to start the app and on which port.
 
 Without the CLI, start the server yourself:
 
@@ -64,17 +64,17 @@ The options of `brick()` fall into a few groups. Each has its own page:
 | `telemetry`, `dashboard`, `requestLogging`             | What the app records. See [Logging and tracing](/docs/logging-and-tracing).                                     |
 | `prefix`, `cors`, `endpoints`, `onResponse`, `onError` | How the app answers HTTP. See [Routes and HTTP](/docs/routes-and-http).                                         |
 | `docs`, `title`, `version`, `description`              | The OpenAPI document and its pages. See [OpenAPI](/docs/openapi).                                               |
-| `storage`, `files`, `sockets`, `plugins`, `secrets`    | Rate-limit storage, file storage, socket delivery, plugins and secret checks.                                   |
+| `storage`, `files`, `sockets`, `plugins`, `secrets`    | Rate-limit storage, file storage, socket delivery, plugins, and secret checks.                                  |
 
 ## The layer is built when the app starts
 
-`brick()` checks the declarations and the secrets, and throws when one is wrong, but it opens nothing. `app.start()` builds the app's layer: it opens the databases, builds your services and starts any `background` work. `listen()`, `serve()`, `brick dev` and `brick start` call it for you. A layer that fails to build fails the start, so an unreachable database stops the process at boot, not at the first request.
+`brick()` checks the declarations and the secrets, and throws when one is wrong, but it opens nothing. `app.start()` builds the app's layer. It opens the databases, builds your services and starts any `background` work. `listen()`, `serve()`, `brick dev`, and `brick start` call it for you. A layer that fails to build fails the start, so an unreachable database stops the process at boot, not at the first request.
 
 `app.stop()` runs the other way. It stops accepting connections, stops the plugins and event delivery, then releases the layer, which closes the databases. The CLI calls it on `SIGINT` and `SIGTERM`.
 
 ## Code outside a request runs in the app's runtime
 
-A callback from a library, a script or a test sometimes needs the app's services without an HTTP request. `app.runPromise` runs an Effect with everything the app's layer provides:
+A callback from a library, a script, or a test sometimes needs the app's services without an HTTP request. `app.runPromise` runs an Effect with everything the app's layer provides:
 
 ```ts
 import { brick, defineService, emitEvent } from "@brickkit/core";
@@ -98,7 +98,7 @@ Every app serves a few routes of its own, beside your actions:
 | `/openapi.json`     | The OpenAPI 3.1 document of every action.                            |
 | `/docs`, `/swagger` | Interactive API references, while `docs` is on (the default).        |
 
-The CLI's dashboard, `brick info` and `brick gen client` read the same description: `app.architecture()` and `app.clientContract()`.
+The dashboard, `brick info`, and `brick gen client` read the same description: `app.architecture()` and `app.clientContract()`.
 
 ## Next
 

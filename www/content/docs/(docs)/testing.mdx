@@ -64,7 +64,7 @@ it("ships an order", () =>
 
 `TestApp.layer(options)` takes the options of `brick()`. When the layer is built, Brick starts the app, so its `background` work runs. When the layer's scope closes at the end of the test, Brick stops the app and releases the layer and the databases. Request logging is off.
 
-`action.run(input)` runs the whole call as HTTP would: it decodes the input, runs the rate limit and `guard`, runs `execute`, and checks the output. A failure arrives in the Effect's error channel with its tag, so `Effect.flip` turns a refused call into a value you can assert on.
+`action.run(input)` runs the whole call as HTTP would. It decodes the input, runs the rate limit and `guard`, runs `execute`, and checks the output. A failure arrives in the Effect's error channel with its tag, so `Effect.flip` turns a refused call into a value you can assert on.
 
 ## Provide a double for what the middleware provides
 
@@ -99,15 +99,15 @@ it("refuses a caller without a session", () =>
 
 ## Replace services with layers
 
-A callback reads a service with `yield* Carrier`. In a test, give `TestApp.layer` a different layer for that service, such as `CarrierTest` above. Nothing else changes: the action code is the same in production and in the test.
+A callback reads a service with `yield* Carrier`. In a test, give `TestApp.layer` a different layer for that service, such as `CarrierTest` above. The action code stays the same in production and in the test.
 
 For a database, use SQLite in memory: `defineDatabase({ tables, sqlite: ":memory:" })`, with `syncSchema(database)` in the test's layer to create the tables. Each test that builds its own layer gets a fresh database. To test against Postgres, see [Test against Postgres](/docs/guides/test-against-postgres).
 
 ## One test clock runs the app and the test
 
-The app's fibers and the test share one `TestClock`. It starts at the real time and moves only when the test calls `TestClock.adjust` from `effect/testing`. That covers `background` loops, schedules, the outbox's retry delays, and every `Effect.sleep`, including one inside a handler.
+The app's fibers and the test share one `TestClock`. It starts at the real time and moves only when the test calls `TestClock.adjust` from `effect/testing`. That covers `background` loops, schedules, the outbox's retry delays, and every `Effect.sleep`, including one inside an action.
 
-Events are not delivered on their own in a test. After the clock moves, deliver and run what is due by hand:
+In a test, nothing delivers events on its own. After the clock moves, deliver and run what is due by hand:
 
 - `app.events.drain()` delivers the events that are due and returns how many ran.
 - `app.events.schedules.drain()` runs the schedules that are due.

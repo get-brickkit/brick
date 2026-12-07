@@ -43,7 +43,7 @@ Brick does not wrap the schema. Import table builders from `drizzle-orm/sqlite-c
 
 `ctx.db` is the Drizzle database of the service, with every query builder returning an Effect. `yield*` runs the query. A query you build and never yield does not run, and `brick lint` reports it.
 
-A query can fail with a database error. You do not declare it in the action's `errors`: Brick treats it as an infrastructure error, and the call answers 500.
+A query can fail with a database error. You do not declare it in the action's `errors`. Brick treats it as an infrastructure error, and the call answers 500.
 
 ## One handle per database
 
@@ -102,7 +102,7 @@ The app provides `database.Database` for every database its services use. Code o
 
 ## Group writes in a transaction
 
-`runInTransaction(ctx.db, (tx) => ...)` commits everything `fn` writes together, or nothing when it fails. A transaction opened inside it joins as a savepoint, and `onTransactionCommit` queues work for after the commit:
+`runInTransaction(ctx.db, (tx) => ...)` commits everything the callback writes, or nothing when the callback fails. A transaction opened inside it joins as a savepoint. `onTransactionCommit` queues work for after the commit:
 
 ```ts
 import {
@@ -181,6 +181,6 @@ Drizzle's `timestamp(name, { mode: "string", withTimezone: true })` fails on eve
 
 ## Next
 
-- [Resources and CRUD](/docs/resources-and-crud) gives a table its list, get, create, update and delete routes.
+- [Resources and CRUD](/docs/resources-and-crud) gives a table its list, get, create, update, and delete actions.
 - [Migrations](/docs/migrations) explains how the schema changes in production.
 - [Test against Postgres](/docs/guides/test-against-postgres) runs the suites on a real database.

@@ -47,7 +47,7 @@ For the service `orders` and its resource `order`, the routes are:
 
 ## A method decides where the input comes from
 
-An action is `POST` unless it sets `method`. `GET` and `DELETE` actions read their input from the query string, and the others from the JSON body. Use `GET` for reads, so caches and browsers treat them as safe. The `get-is-read-only` lint rule reports a `GET` action that writes to the database.
+An action is `POST` unless it sets `method`. `GET` and `DELETE` actions read their input from the query string, and the others from the JSON body. Use `GET` for reads, so caches, and browsers treat them as safe. The `get-is-read-only` lint rule reports a `GET` action that writes to the database.
 
 ## An explicit path is relative to its owner
 
@@ -57,7 +57,7 @@ Path parameters join the input by name, as strings. Decode a number with `Schema
 
 ## Two names cannot share a URL segment
 
-`brick()` throws when two actions of one service have names with the same kebab case, such as `getSummary` and `GetSummary`. A resource action named after a CRUD route, such as `query`, `count` or `findOne`, throws when you define it. Both errors name the segment and the service.
+`brick()` throws when two actions of one service have names with the same kebab case, such as `getSummary` and `GetSummary`. A resource action named after a CRUD route, such as `query`, `count`, or `findOne`, throws when you define it. Both errors name the segment and the service.
 
 Explicit paths are not checked this way. When two actions set the same method and `path`, the first one declared keeps the route and the second is not served, so give each explicit path a distinct URL.
 
@@ -95,9 +95,9 @@ A few `brick()` options shape every answer the app sends:
 
 Every response carries an `x-trace-id` and an `x-request-id` header. A client that sends either header keeps its value, so a trace can span a frontend and the API.
 
-## The app's own routes
+## Brick reserves a few routes of its own
 
-Brick reserves a few paths: `/_health`, `/_brick/*`, `/openapi.json`, `/docs` and `/swagger`. The `docs`, `openApiPath`, `docsPath` and `swaggerPath` options move or turn off the documentation pages.
+The reserved paths are `/_health`, `/_brick/*`, `/openapi.json`, `/docs`, and `/swagger`. The `docs`, `openApiPath`, `docsPath`, and `swaggerPath` options move or turn off the documentation pages.
 
 ## Next
 

@@ -4,7 +4,7 @@ description: How related tables link with foreign keys, and how a CRUD resource 
 snippets: checked
 ---
 
-A relation in Brick is a foreign key in your Drizzle tables. Brick adds no relation layer of its own: a CRUD resource returns related data through a computed field, and a custom action joins with Drizzle.
+A relation in Brick is a foreign key in your Drizzle tables. Brick adds no relation layer of its own. A CRUD resource returns related data through a computed field, and a custom action joins with Drizzle.
 
 ```ts title="src/blog.ts"
 import { defineDatabase, defineService } from "@brickkit/core";
@@ -118,11 +118,11 @@ export const article = crud(blog, {
 });
 ```
 
-A computed field is read only when a call asks for it: `api.blog.article.get({ id, include: ["commentCount"] })`. It runs only for the rows the caller's `scope` allows, after the main query. It cannot be created, updated, filtered or sorted on, and its `schema` is required, since there is no column to infer one from. `resolve` may read the actor, so it can apply the related table's own rules.
+A computed field is read only when a call asks for it: `api.blog.article.get({ id, include: ["commentCount"] })`. It runs only for the rows the caller's `scope` allows, after the main query. It cannot be created, updated, filtered, or sorted on, and its `schema` is required, since there is no column to infer one from. `resolve` may read the actor, so it can apply the related table's own rules.
 
 ## A custom action joins
 
-When one route must return a parent and its children in a shape of your own, write an action and query with Drizzle:
+When one action must return a parent and its children in a shape of your own, write an action and query with Drizzle:
 
 ```ts
 import { defineDatabase, defineService, NotFound } from "@brickkit/core";

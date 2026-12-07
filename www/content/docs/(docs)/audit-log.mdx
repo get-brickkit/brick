@@ -61,7 +61,7 @@ export const order = crud(ordersService, {
 });
 ```
 
-`order.create`, `order.update` and `order.delete` are now recorded, over HTTP and in-process. Brick does not create the table: your [migrations](/docs/migrations) do, as for any table.
+`order.create`, `order.update`, and `order.delete` are now recorded, over HTTP and in-process. Brick does not create the table. Your [migrations](/docs/migrations) create it, as for any table.
 
 ## Brick records every write, not every call
 
@@ -71,10 +71,10 @@ export const order = crud(ordersService, {
 | CRUD bulk writes                                                     | One row per record                                       | In the bulk call's transaction |
 | A [command](/docs/resources-and-crud#a-command-keeps-the-rules-pure) | Always, unless `audit: false`                            | In the command's transaction   |
 | Any other action, resource action or tool                            | When its HTTP method is not `GET`, unless `audit: false` | After the action succeeded     |
-| A [webhook](/docs/webhooks) delivery                                 | When `execute` returns, unless `audit: false`            | After the handler returned     |
+| A [webhook](/docs/webhooks) delivery                                 | When `execute` returns, unless `audit: false`            | After `execute` returned       |
 | A `GET`, a CRUD read, a refused or failed call                       | Never                                                    |                                |
 
-The method decides, not the name: an action named `getReport` is a `POST` unless it says otherwise, so it is recorded. A `POST` that only reads, such as a search or a read-only MCP tool, sets `audit: false`. A plain action can say which record it changed, so a reader can find it:
+The method decides, not the name. An action named `getReport` is a `POST` unless it says otherwise, so it is recorded. A `POST` that only reads, such as a search or a read-only MCP tool, sets `audit: false`. A plain action can say which record it changed, so a reader can find it:
 
 ```ts
 import {
@@ -113,7 +113,7 @@ ordersService.action({
 
 ## The actor comes from the middleware's identity
 
-A service with an audit table needs a middleware that declares an `identity`. Brick refuses to start without one. The row stores exactly the `id`, `label` and `tenant` it returned, as opaque strings. A job that provides a [system actor](/docs/authentication#a-call-without-a-request-needs-an-actor) is recorded under it. A public action that the dashboard calls has no middleware, so its row names the signed-in dashboard user.
+A service with an audit table needs a middleware that declares an `identity`. Brick refuses to start without one. The row stores exactly the `id`, `label`, and `tenant` it returned, as opaque strings. A listener or schedule that provides a [system actor](/docs/authentication#a-call-without-a-request-needs-an-actor) is recorded under it. A public action that the dashboard calls has no middleware, so its row names the signed-in dashboard user.
 
 ## The table holds no values
 
@@ -193,7 +193,7 @@ ordersService.action({
 });
 ```
 
-Once `tx` commits, that row is the record of the call, and Brick adds no row of its own. Without `tx`, `recordAudit` inserts at once. Its error type is `unknown`, so end it in `Effect.orDie`: a failed insert then fails the call with 500 and rolls the write back.
+Once `tx` commits, that row is the record of the call, and Brick adds no row of its own. Without `tx`, `recordAudit` inserts at once. Its error type is `unknown`, so end it in `Effect.orDie`. A failed insert then fails the call with 500 and rolls the write back.
 
 ## Make the table append-only in the database
 
@@ -294,7 +294,7 @@ export const auditEntry = crud(ordersService, {
 });
 ```
 
-On Postgres, `seq` is taken when a row is inserted, not when its transaction commits. A row with a higher `seq` can become visible before a lower one, and a rollback leaves a gap. A reader that polls for `seq > last` can skip a row for good, so stop at rows newer than your longest transaction plus a margin.
+On Postgres, `seq` is taken when a row is inserted, not when its transaction commits. A row with a higher `seq` can become visible before a lower one, and a rollback leaves a gap. A reader that polls for `seq > last` can skip a row and never see it. Stop the read at rows newer than your longest transaction plus a margin.
 
 ## The design has limits
 

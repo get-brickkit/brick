@@ -53,7 +53,7 @@ Operations are tagged with their service. The routes of a resource, such as its 
 
 A [webhook](/docs/webhooks) is listed with its verification failure (`401`) and its body limit (`413`), and is marked `x-brick-webhook: true`. A [tool](/docs/tools-and-mcp) is not listed unless it sets `http: true`. Declared events appear under `x-brick-events` with their payload schemas.
 
-## Options of `brick()`
+## `brick()` options set the document and its paths
 
 | Option        | Default           | Meaning                                                     |
 | ------------- | ----------------- | ----------------------------------------------------------- |
@@ -68,9 +68,9 @@ A [webhook](/docs/webhooks) is listed with its verification failure (`401`) and 
 
 These routes are mounted at the root of the app, not under the `/api` prefix.
 
-`reference: true` serves a Scalar page at `/reference`, for apps whose `/docs` path belongs to something else. `reference: { path, title }` picks the path. `reference: { documents }` adds other OpenAPI documents, such as the one your auth library generates, to the APIs view of the `brick dev` dashboard. Each document is an object, or a function that returns one, called each time the app starts.
+`reference: true` serves a Scalar page at `/reference`, for apps whose `/docs` path belongs to something else. `reference: { path, title }` picks the path. `reference: { documents }` adds other OpenAPI documents, such as the one your auth library generates, to the APIs view of the dashboard. Each document is an object, or a function that returns one, called each time the app starts.
 
-## Generate the document without a server
+## `brick gen openapi` writes the document without a server
 
 `brick gen openapi src/app.ts --output openapi.json` imports the app's default export and writes the document. It does not start a server, so it works in CI.
 

@@ -35,7 +35,7 @@ The entry must default-export the app that `brick()` returns, and must not call 
 | `BRICK_ROLE` | `brick()`                  | `api`, `worker`, or `all`. See [Process roles](/docs/process-roles).                                                              |
 | `REDIS_URL`  | `redisBroker()`, `redis()` | The Redis server for sockets across processes and for storage.                                                                    |
 
-Everything else is your own configuration. Read it with `defineSecret("DATABASE_URL").require()`, not with `process.env` in a handler. `brick()` checks every declared secret when the app loads, so a missing one stops the process at startup with the names of all missing secrets, not at the first request that needs it. See [Configuration and secrets](/docs/configuration-and-secrets).
+Everything else is your own configuration. Read it with `defineSecret("DATABASE_URL").require()`, not with `process.env` in an action. `brick()` checks every declared secret when the app loads. A missing secret stops the process at startup, with the names of all missing secrets, not at the first request that needs it. See [Configuration and secrets](/docs/configuration-and-secrets).
 
 ## Migrations run before the server takes traffic
 
@@ -62,9 +62,9 @@ On `SIGINT` or `SIGTERM`, the server stops in order:
 4. It stops the plugins, then the event dispatcher and the schedules, and waits for the deliveries and runs in progress.
 5. It releases the app's layer and closes the databases.
 
-An event that a listener was handling when the process died is delivered again by the next process. Give the platform's stop timeout more time than `drainTimeoutMs` so the drain can finish.
+When a process dies during a delivery, the next process delivers that event again. Give the platform's stop timeout more time than `drainTimeoutMs` so the drain can finish.
 
-## A Docker image
+## One Docker image runs every role
 
 This image builds the bundle in one stage and runs it in a slim Bun image:
 
@@ -93,7 +93,7 @@ docker run -e BRICK_ROLE=api -e DATABASE_URL=... -p 4000:4000 my-app
 docker run -e BRICK_ROLE=worker -e DATABASE_URL=... my-app
 ```
 
-With SQLite, mount a volume for the database file, and run one process only: SQLite does not share a file across machines. Use Postgres to run more than one process.
+With SQLite, mount a volume for the database file, and run one process only. SQLite does not share a file across machines. Use Postgres to run more than one process.
 
 ## Next
 

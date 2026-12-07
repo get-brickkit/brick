@@ -50,9 +50,9 @@ export default brick({
 
 `scheduleTable("sqlite")` or `scheduleTable("postgres")` returns a Drizzle table named `brick_schedules`. Put it in one of the app's databases and create it with your migrations. It has one row per schedule: when it is next due, which process runs it now, and its last runs.
 
-Processes that share the table share the schedules. A process claims a due time by writing a lease on the row, and renews the lease while the run goes on. If the process dies, the lease runs out and another process takes the run over. A new run never starts while the last one is still going: due times that pass in the meantime are skipped.
+Processes that share the table share the schedules. A process claims a due time by writing a lease on the row, and renews the lease while the run goes on. If the process dies, the lease runs out and another process takes the run over. A new run never starts while the last one is still going. Brick skips the due times that pass in the meantime.
 
-The schedule's `name` is the key of its row. Renaming a schedule starts it afresh.
+The schedule's `name` is the key of its row. A renamed schedule gets a new row and starts with no history.
 
 ## `cron` fixes the time of day
 
@@ -65,7 +65,7 @@ Times are wall-clock times in `timeZone`, which defaults to `"UTC"`. Brick handl
 
 ## `every` fixes the gap between runs
 
-`every` takes a duration such as `"15m"`, `"6h"`, or `"1h30m"`, or a number of milliseconds. The next run is due that long after the last run finished. The first run is due as soon as a process starts the schedules. Use `every` when the time between runs matters more than the time of day: an hourly cron schedule runs 23 times on the day the clocks go forward.
+`every` takes a duration such as `"15m"`, `"6h"`, or `"1h30m"`, or a number of milliseconds. The next run is due that long after the last run finished. The first run is due as soon as a process starts the schedules. Use `every` when the time between runs matters more than the time of day. An hourly cron schedule runs 23 times on the day the clocks go forward.
 
 ```ts
 import { defineSchedule } from "@brickkit/core";
@@ -95,13 +95,13 @@ When `run` fails, Brick retries the same due time. The first retry waits `backof
 | `attempt`  | `1` on the first try, `2` on the first retry, and so on.            |
 | `runKey`   | `<schedule>:<slot>`. The same on every retry, for idempotency keys. |
 
-A run can repeat after a crash, so make a run that sends something idempotent: pass `runKey` to the provider, or store it with a unique constraint.
+A run can repeat after a crash. To make a run that sends something idempotent, pass `runKey` to the provider, or store it with a unique constraint.
 
 ## Missed due times run once
 
 A due time can pass while no process runs the schedules, such as during a long deploy. With `catchUp: "once"`, the default, Brick runs it once when a process starts, however many due times it missed. With `catchUp: "skip"`, Brick records the missed time as `skipped` and waits for the next one. With `"skip"`, a due time that a process reaches more than a minute late also counts as missed.
 
-## The other options
+## More options tune retries and jitter
 
 | Option        | Default | Meaning                                                                         |
 | ------------- | ------- | ------------------------------------------------------------------------------- |
@@ -115,7 +115,7 @@ A due time can pass while no process runs the schedules, such as during a long d
 
 Schedules run in the processes that deliver events, and follow the same `dispatch` settings. An `api` process does not run them, and a `worker` process does. See [Process roles](/docs/process-roles).
 
-`app.events.schedules` lists and triggers the schedules from code: `list()` returns each schedule with its next due time and last runs, and `trigger(name)` makes one due now. From the terminal, `brick schedules` lists them and `brick schedules --run <name>` makes one due now. The dashboard's Schedules view shows the same state.
+`app.events.schedules` lists and triggers the schedules from code. `list()` returns each schedule with its next due time and last runs, and `trigger(name)` makes one due now. From the terminal, `brick schedules` lists them and `brick schedules --run <name>` makes one due now. The dashboard's Schedules view shows the same state.
 
 A schedule runs without a request, so no middleware provides an actor. Provide one yourself before you call an action that needs it.
 

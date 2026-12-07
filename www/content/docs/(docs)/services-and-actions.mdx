@@ -4,7 +4,7 @@ description: How a service groups actions around one database, and how an action
 snippets: checked
 ---
 
-A service is a named group of actions that share a database and a middleware. An action is one operation: it decodes its input, runs `execute`, and checks its output. Brick serves each action as an HTTP route, and your code calls the same action in process with `run`.
+A service is a named group of actions that share a database and a middleware. An action is one typed call that decodes its input, runs `execute`, and checks its output. Brick serves each action as an HTTP route, and your code calls the same action in process with `run`.
 
 ```ts
 import { defineService, NotFound } from "@brickkit/core";
@@ -40,7 +40,7 @@ export const getBook = library.action({
 | `events`     | The event catalog: a payload schema per event name, used as `service.events.<name>`.                |
 | `storage`    | Where the service's rate limits and webhook replay keep their counts, instead of the app's storage. |
 
-The name is the first segment of every route, and it names the service in traces, the dashboard and the client: `api.library.getBook()`.
+The name is the first segment of every route, and it names the service in traces, the dashboard, and the client: `api.library.getBook()`.
 
 A service is the boundary of its tables. Other services call its actions or listen to its events, and never query its tables. The [project structure](/docs/project-structure) page explains the rule and the lint that enforces it.
 
@@ -62,7 +62,7 @@ The declaration says everything a caller can rely on, so Brick builds the route,
 | `strict`              | Rejects input keys the schema does not declare (the default). `false` drops them.        |
 | `description`, `tags` | Text for the OpenAPI document.                                                           |
 
-[Input and output](/docs/input-and-output), [Errors](/docs/errors), [Guards](/docs/guards) and [Rate limits](/docs/rate-limits) cover these in depth.
+[Input and output](/docs/input-and-output), [Errors](/docs/errors), [Guards](/docs/guards), and [Rate limits](/docs/rate-limits) cover these in depth.
 
 ## `execute` is a generator or an Effect
 
@@ -93,13 +93,13 @@ people.action({
 
 When there is nothing to `yield*`, return an Effect instead: `execute: () => Effect.succeed({ ok: true })`. A generator with no `yield` fails the `require-yield` lint rule.
 
-Never `await` or `throw` inside `execute`. A thrown value is a defect: the call answers `500` and the error is logged. Fail with an error class instead, as [Errors](/docs/errors) shows.
+Never `await` or `throw` inside `execute`. A thrown value is a defect. The call answers `500`, and Brick logs the error. Fail with an error class instead, as [Errors](/docs/errors) shows.
 
 The second argument holds `ctx`. `ctx.db` is the service's database, and `ctx.request`, `ctx.traceId` and `ctx.requestId` describe the call. Everything else, such as the caller or an API client, comes from `yield*`.
 
 ## One action, three ways to call it
 
-The same action runs over HTTP, from another action and from a test. Each way runs the whole pipeline: the middleware, the input check, the guard, `execute` and the output check.
+The same action runs over HTTP, from another action and from a test. Each way runs the whole pipeline: the middleware, the input check, the guard, `execute`, and the output check.
 
 ```ts
 import { defineService } from "@brickkit/core";
@@ -120,7 +120,7 @@ const program = Effect.gen(function* () {
 });
 ```
 
-`getBook.run(input)` is an Effect. Its error type is the action's declared errors plus the standard ones, so a caller can handle each one with `Effect.catchTag`. Its requirements include what the service's middleware provides, so a test or a job must provide the caller. [Layers and dependencies](/docs/layers-and-dependencies) shows how.
+`getBook.run(input)` is an Effect. Its error type is the action's declared errors plus the standard ones, so a caller can handle each one with `Effect.catchTag`. Its requirements include what the service's middleware provides, so a test or a schedule must provide the caller. [Layers and dependencies](/docs/layers-and-dependencies) shows how.
 
 To call a service without importing its action modules, use `useService(service)`. Each action is a method that returns an Effect: `useService(library).getBook({ id: "1" })`.
 

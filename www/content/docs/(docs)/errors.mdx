@@ -37,7 +37,7 @@ shop.action({
 
 ## Fail with `return yield*`
 
-`return yield* new OutOfStock({ ... })` fails the call and stops `execute`. The `return` tells TypeScript that the code after it does not run. Never `throw`: a thrown error is not typed, and Brick treats it as a bug.
+`return yield* new OutOfStock({ ... })` fails the call and stops `execute`. The `return` tells TypeScript that the code after it does not run. Never `throw`. A thrown error is not typed, and Brick treats it as a bug.
 
 ## The status and code come from the class
 
@@ -116,7 +116,7 @@ A defect is an error nobody planned for: a thrown exception, `Effect.die`, an `E
 }
 ```
 
-The message never reaches the client, so a database error cannot leak a table name or a connection string. The dashboard's **Errors** view lists each one with its trace. To send it to an error tracker as well, give `brick()` an `onError` hook.
+The message never reaches the client, so a database error cannot leak a table name or a connection string. The dashboard's **Errors** view lists each one with its trace. To send it to an error tracker as well, set the `onError` option of `brick()`.
 
 ## Callers can handle each error
 

@@ -77,7 +77,7 @@ A frame larger than 64 KiB closes the connection with code `1009`.
 
 The service's middleware runs when the client asks to upgrade, and again before each message. When it fails with `Unauthorized`, the upgrade is refused. A handler, `guard`, `rooms`, and `join` can all read what the middleware provides, such as `yield* Actor`.
 
-`guard` refuses a connection that the middleware let through: fail it with `Forbidden` or `Unauthorized`. A refused upgrade answers `403`, and a refused message closes the connection with code `1008`.
+`guard` refuses a connection that the middleware let through. To refuse, fail it with `Forbidden` or `Unauthorized`. A refused upgrade answers `403`, and a refused message closes the connection with code `1008`.
 
 `public: true` skips the middleware. The socket then opens with no actor, and its `guard` decides who may connect.
 
@@ -92,7 +92,7 @@ A room is a string such as `user:42` or `room:general`. A connection enters room
 
 One connection can be in 100 rooms at once. Change the limit with `maxRooms`.
 
-`live.emit(rooms, event, payload)` sends an event to every connection in one room or a list of rooms. It returns an Effect, so it works from an action, a listener, a schedule, or another socket's handler. Brick checks the payload once and sends the same frame to every connection. Delivery is at most once and not acknowledged: a client that is offline misses the event.
+`live.emit(rooms, event, payload)` sends an event to every connection in one room or a list of rooms. It returns an Effect, so it works from an action, a listener, a schedule, or another socket's handler. Brick checks the payload once and sends the same frame to every connection. Delivery is at most once and not acknowledged. A client that is offline misses the event.
 
 `live.kick(room)` removes every connection from a room. `live.kick(room, { also: "user:42" })` removes only the connections that are also in `user:42`, such as one user's tabs.
 
@@ -144,7 +144,7 @@ chat.action({
 
 With `after`, Brick sends the emit once the transaction commits, and drops it when the transaction rolls back. Outside a transaction it sends at once.
 
-## Handler errors
+## A declared handler error keeps the connection open
 
 Declare the errors that a handler may fail with in `errors`, as an action does. A declared error, or a standard one such as `Forbidden`, reaches the client's `onHandlerError` with its `code` and `message`, and the connection stays open. Any other failure or defect is logged, and the connection closes with code `1011`.
 

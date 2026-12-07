@@ -34,9 +34,9 @@ A call to `getCredential` answers `{ "id": "c1" }`. The token never leaves the s
 
 After the output is checked, Brick removes each sensitive field unless `reveal` allows it for this call. An HTTP call, an in-process `run` and an MCP tool call get the same result.
 
-- **No `reveal`, or `false`**: the field is always removed.
-- **`reveal: true`**: the field is always sent. Use it for an action whose job is to show a secret once, such as creating an API key.
-- **A function** `({ field, input, ctx })` returns an Effect of a boolean, or is a generator. Brick calls it for each sensitive field present in the result. `field` is the JSON pointer, such as `/accessToken` or `/items/0/token`. Only `true` reveals: any other answer, or a failure, removes the field.
+- **No `reveal`, or `false`.** The field is always removed.
+- **`reveal: true`.** The field is always sent. Use it for an action whose job is to show a secret once, such as creating an API key.
+- **A function** `({ field, input, ctx })` returns an Effect of a boolean, or is a generator. Brick calls it for each sensitive field present in the result. `field` is the JSON pointer, such as `/accessToken` or `/items/0/token`. Only `true` reveals. Any other answer, or a failure, removes the field.
 
 ```ts
 import { CurrentIdentity, defineService, Sensitive } from "@brickkit/core";
@@ -64,7 +64,7 @@ keys.action({
 
 The response must still match its schema after the field is gone. So unless `reveal` is `true`, a sensitive output field must be optional (`Schema.optionalKey`) wherever it appears. Brick refuses at startup a required field, an array item, and other shapes that removal would break, with a message that names the path.
 
-The typed client and OpenAPI follow: the field is optional, and with `reveal: true` it is required. A sensitive input field is `writeOnly: true` in OpenAPI.
+The typed client and OpenAPI follow the same rule. The field is optional, and with `reveal: true` it is required. A sensitive input field is `writeOnly: true` in OpenAPI.
 
 ## Logs and errors hide the value for the whole call
 
@@ -93,7 +93,7 @@ const key = Effect.gen(function* () {
 
 ## CRUD fields can be written but not read
 
-A [`crud`](/docs/resources-and-crud) field whose `schema` is `Sensitive` cannot be read, filtered or sorted: Brick throws at startup when you allow it. A filter or a sort would give the value away through which rows match and in what order. The field can still be set with `create` and `update`, and CRUD events carry only readable fields.
+A [`crud`](/docs/resources-and-crud) field whose `schema` is `Sensitive` cannot be read, filtered or sorted. Brick throws at startup when you allow it. A filter or a sort would give the value away through which rows match and in what order. The field can still be set with `create` and `update`, and CRUD events carry only readable fields.
 
 ## Some places refuse a mark
 

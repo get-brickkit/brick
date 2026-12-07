@@ -4,7 +4,7 @@ description: How log lines and traces follow each request, where they show up, a
 snippets: checked
 ---
 
-Log with Effect's own functions. Brick ties each line to the request that wrote it, and with `telemetry: true` it records a trace of every request: the action, each SQL statement and each outbound `fetch`, with their timing.
+Log with Effect's own functions, and Brick ties each line to the request that wrote it. With `telemetry: true`, Brick also records a trace of every request: the action, each SQL statement and each outbound `fetch`, with their timing.
 
 ```ts
 import { brick, defineService } from "@brickkit/core";
@@ -27,7 +27,7 @@ export default brick({ services: [billing], telemetry: true });
 
 ## A log line carries its request
 
-`Effect.log`, `Effect.logWarning`, `Effect.logError` and `Effect.logDebug` work in every callback. Brick's logger prints each line with its level, and adds the call's ids:
+`Effect.log`, `Effect.logWarning`, `Effect.logError`, and `Effect.logDebug` work in every callback. Brick's logger prints each line with its level, and adds the call's ids:
 
 ```text
 [INFO] refunding o_42 {
@@ -62,15 +62,15 @@ POST /api/billing/refund                the HTTP request
       POST api.stripe.com/v1/refunds    one span per outbound fetch
 ```
 
-Listeners, schedules and background loops get spans of their own, such as `listener <name>` and `schedule <name>.run`. An event keeps the trace id of the request that emitted it, so its listener's work joins the same trace.
+Listeners, schedules, and background loops get spans of their own, such as `listener <name>` and `schedule <name>.run`. An event keeps the trace id of the request that emitted it, so its listener's work joins the same trace.
 
-Brick records nothing until you turn telemetry on, so an app that does not need traces pays nothing for them. A `dashboard` option, for production, turns it on too.
+Brick records nothing until you turn telemetry on, so an app without it does no tracing work. The production `dashboard` option also turns it on.
 
-## The dev dashboard reads the traces
+## The dashboard reads the traces
 
-Under `brick dev`, the dashboard at `http://127.0.0.1:9400` shows each request with its trace. A log line written during a traced request becomes an event on its span. The dashboard shows it there, in the **Logs** view, and not in the terminal. The terminal keeps the request lines, errors and Brick's own messages.
+Under `brick dev`, the dashboard at `http://127.0.0.1:9400` shows each request with its trace. A log line written during a traced request becomes an event on its span. The dashboard shows it there, in the **Logs** view, and not in the terminal. The terminal keeps the request lines, errors, and Brick's own messages.
 
-## Send traces to your own backend
+## OTLP sends traces to your own backend
 
 `telemetry: { otlp }` also exports the spans over OTLP/HTTP, as JSON, to any OpenTelemetry backend such as Honeycomb, Grafana Tempo or Jaeger:
 
@@ -88,7 +88,7 @@ export default brick({
 });
 ```
 
-`otlp: true` reads the standard variables instead: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME`. It exports only when `OTEL_TRACES_EXPORTER=otlp`, an endpoint and a service name are all set. Brick exports spans only, not logs or metrics.
+`otlp: true` reads the standard variables instead: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `OTEL_SERVICE_NAME`. It exports only when `OTEL_TRACES_EXPORTER=otlp`, an endpoint and a service name are all set. Brick exports spans only, not logs or metrics.
 
 ## Next
 

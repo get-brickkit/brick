@@ -32,11 +32,11 @@ export const publish = articles.action({
 });
 ```
 
-## A guard fails, it does not return a boolean
+## A guard fails instead of returning a boolean
 
 Fail with `Forbidden` (403) when the caller is known but may not do this, or `Unauthorized` (401) when the caller must sign in. A guard may also fail with an error the action lists in `errors`. Any other error is a type error.
 
-A guard that returns a value, `false`, `true`, `null` or `0`, is a bug. TypeScript cannot catch it, since an `Effect<boolean>` is assignable to an `Effect<void>`, so Brick catches it at run time. The call answers 500 and never goes through, wherever the guard runs: actions, tools, CRUD access, sockets and raw sockets.
+A guard that returns a value, `false`, `true`, `null`, or `0`, is a bug. TypeScript cannot catch it, since an `Effect<boolean>` is assignable to an `Effect<void>`, so Brick catches it at run time. The call answers 500 and never goes through, wherever the guard runs: actions, tools, CRUD access, sockets, and raw sockets.
 
 0.16's `authorize`, and `context` or `identity` on `defineService`, are refused when you define them, with a message that names the replacement. An option that was silently ignored would leave open a call you meant to close.
 
@@ -87,11 +87,11 @@ export const health = accounts.action({
 });
 ```
 
-Use it for sign-in, sign-up, health checks and public forms, and give each one a [rate limit](/docs/rate-limits). The `public-rate-limit` rule of [`brick lint`](/docs/cli/lint) warns on a public action without one. Sockets, raw sockets and a plugin's `routes.endpoint` take `public: true` as well.
+Use it for sign-in, sign-up, health checks, and public forms, and give each one a [rate limit](/docs/rate-limits). The `public-rate-limit` rule of [`brick lint`](/docs/cli/lint) warns on a public action without one. Sockets, raw sockets and a plugin's `routes.endpoint` take `public: true` as well.
 
 ## CRUD access has a guard and a scope
 
-A [CRUD resource](/docs/resources-and-crud) denies by default, so `access` is required. `access: "public"` opens every operation and skips the middleware. Otherwise `access` takes a `guard` that decides each call, and a `scope` that limits the rows:
+A [CRUD resource](/docs/resources-and-crud) denies by default, so `access` is required. `access: "public"` opens every CRUD action and skips the middleware. Otherwise `access` takes a `guard` that decides each call, and a `scope` that limits the rows:
 
 ```ts
 import {
@@ -154,7 +154,7 @@ export const document = crud(docs, {
 ```
 
 - **`guard`** receives `{ operation, input, ctx }`. Checking `operation` narrows `input`, so after `operation === "update"` the compiler knows `input.id` and `input.data`. A bulk write calls it once per item. An access object without `guard` refuses every call with 403.
-- **`scope`** receives `{ operation, ctx }` and returns a Drizzle condition, or `undefined` for none. Brick joins it to the client's `where` and to the id match. A caller cannot read, update or delete another owner's row even with its id: the call answers 404, so it does not reveal that the row exists.
+- **`scope`** receives `{ operation, ctx }` and returns a Drizzle condition, or `undefined` for none. Brick joins it to the client's `where` and to the id match. A caller cannot read, update or delete another owner's row even with its id. The call answers 404, so it does not reveal that the row exists.
 - **A scope cannot constrain a create.** A condition returned for `create` refuses the call with 403. Set the owner in a `beforeCreate` hook, as above.
 
 Record actions and commands take `access: "public"` or `{ scope }`, and a `guard` and `public` of their own. Brick loads the row through `scope` and answers 404 before `execute` runs.

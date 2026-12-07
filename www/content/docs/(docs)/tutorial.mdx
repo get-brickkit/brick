@@ -4,9 +4,7 @@ description: Build a notes API with a database, sign-in, an event, a schedule an
 snippets: checked
 ---
 
-In this tutorial you build a notes API. Each user signs in with a token and sees only their own notes. The app records an event when a note is created, purges old notes every night, has tests, and compiles to one server file. It takes about 30 minutes.
-
-You need [Bun](https://bun.sh) and `curl`. Step 5 also uses the `sqlite3` command, which macOS and most Linux systems include.
+In about 30 minutes you build a notes API where each user signs in with a token and sees only their own notes. The app records an event for each new note, purges old notes every night, has tests, and compiles to one server file. You need [Bun](https://bun.sh), `curl`, and for step 5 the `sqlite3` command that macOS and most Linux systems include.
 
 When you finish, this call returns Alice's notes:
 
@@ -127,7 +125,7 @@ export const create = notesService.action({
 });
 ```
 
-`execute` is a generator: each `yield*` runs one step, here a query on `ctx.db`, the service's database. `returning()` gives back an array, and the `!` tells TypeScript that it holds one row.
+`execute` is a generator. Each `yield*` runs one step, here a query on `ctx.db`, the service's database. `returning()` gives back an array, and the `!` tells TypeScript that it holds one row.
 
 Give `Migrated` to the app as its layer, so the table exists before the first request:
 
@@ -159,7 +157,7 @@ curl localhost:4000/api/notes/create \
 }
 ```
 
-The `Note` schema turned the `Date` into an ISO string. Open the dashboard at [http://127.0.0.1:9400](http://127.0.0.1:9400) and click the request: its trace shows the `SQL INSERT` statement and how long it took.
+The `Note` schema turns the `Date` into an ISO string. Open the dashboard at [http://127.0.0.1:9400](http://127.0.0.1:9400) and click the request. Its trace shows the `SQL INSERT` statement and how long it took.
 
 ## 3. Read notes back
 
@@ -253,7 +251,7 @@ export const Authenticated = middleware({
 });
 ```
 
-`Actor` is the caller. The `Authenticated` middleware runs before every action of the service: it reads the token and provides the `Actor`, or refuses the call with `401`.
+`Actor` is the caller. The `Authenticated` middleware runs before every action of the service. It reads the token and provides the `Actor`, or refuses the call with `401`.
 
 Add an `ownerId` column to the table in `src/schema.ts`:
 
@@ -497,7 +495,7 @@ The event reached the `log-created` listener. In the dashboard, the trace of the
 
 ## 6. Purge old notes every night
 
-A schedule runs a job at fixed times. Brick stores its state in a table, so a restart does not skip or repeat a run.
+A schedule runs an Effect at fixed times. Brick stores its state in a table, so a restart does not skip or repeat a run.
 
 Add the schedule table to `src/schema.ts`, beside the outbox:
 
@@ -675,9 +673,9 @@ bun dist/brick/server.js
 curl localhost:4000/api/notes/list -H 'authorization: Bearer alice-token'
 ```
 
-The server prints `Brick compiled server listening on http://localhost:4000`, and Alice's notes are still there, because the server opened the same `notes.sqlite`. The compiled server needs no `node_modules` for Brick: deploy the `dist/brick` folder and run it with Bun.
+The server prints `Brick compiled server listening on http://localhost:4000`, and Alice's notes are still there, because the server opened the same `notes.sqlite`. The compiled server needs no `node_modules` for Brick. Deploy the `dist/brick` folder and run it with Bun.
 
-You built a Brick app with a database, sign-in, an event, a schedule and tests. Before you deploy it, replace `syncSchema` with migrations, so a column you add later reaches the production database.
+You built a Brick app with a database, sign-in, an event, a schedule, and tests. Before you deploy it, replace `syncSchema` with migrations, so a column you add later reaches the production database.
 
 ## Next
 

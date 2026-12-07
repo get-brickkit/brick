@@ -4,7 +4,7 @@ description: Go from an empty folder to a running Brick app, a curl call and the
 snippets: checked
 ---
 
-You build an app with one endpoint, call it with curl, and watch the call in the dev dashboard. You need [Bun](https://bun.sh) installed.
+You build an app with one action, call it with curl, and watch the call in the dashboard. You need [Bun](https://bun.sh) installed.
 
 ```sh
 curl 'localhost:4000/api/greetings/hello?name=Ada'
@@ -130,10 +130,10 @@ Edit the message in `src/app.ts`:
 execute: ({ input }) => Effect.succeed({ message: `Welcome, ${input.name}!` }),
 ```
 
-Save the file and call the action again. The dev server reloaded the app, and the answer is `{"message":"Welcome, Ada!"}`.
+Save the file and call the action again. The dev server reloads the app on save, so the answer is now `{"message":"Welcome, Ada!"}`.
 
 ## Next
 
-- [Tutorial](/docs/tutorial) builds a notes API with a database, sign-in, events, a schedule and tests.
+- [Tutorial](/docs/tutorial) builds a notes API with a database, sign-in, events, a schedule, and tests.
 - [Services and actions](/docs/services-and-actions) explains the code you wrote.
-- [Dev dashboard](/docs/dashboard) shows what else the dashboard records.
+- [Dashboard](/docs/dashboard) shows what else the dashboard records.

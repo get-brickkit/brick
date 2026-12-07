@@ -44,7 +44,7 @@ export default brick({
 
 A layer builds the value. `Layer.succeed(Mailer)(value)` wraps a value you already have. `Layer.effect(Mailer, effect)` builds it with an Effect, which may read a secret, open a connection or need another service. `Layer.mergeAll(a, b, c)` combines layers. Brick builds the layer once, when the app starts, and releases it when the app stops.
 
-Any callback can `yield*` a service from the layer: actions, guards, middleware, listeners, schedules, webhooks, socket handlers and tools.
+Any callback can `yield*` a service from the layer: actions, guards, middleware, listeners, schedules, webhooks, socket handlers, and tools.
 
 ## The compiler can check the layer
 
@@ -166,7 +166,7 @@ const test = invite
   );
 ```
 
-[Testing](/docs/testing) covers the rest: the test clock, events and databases.
+[Testing](/docs/testing) covers the rest: the test clock, events, and databases.
 
 ## Next
 

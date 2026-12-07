@@ -41,16 +41,16 @@ The route is `POST /api/billing/payment-events`, the same scheme as an action. T
 
 ## Verified means the provider sent it
 
-A webhook route is public: it skips the service's middleware, and a `guard` on one is refused at startup. The signature is the only check, so Brick runs it first, on the body exactly as it arrived, and nothing else runs until it accepts. A delivery that fails it answers 401.
+A webhook route is public. It skips the service's middleware, and Brick refuses a `guard` on one at startup. The signature is the only check, so Brick runs it first, on the body exactly as it arrived, and nothing else runs until it accepts. A delivery that fails it answers 401.
 
-Each step after that has its own answer:
+Brick checks each delivery in this order, and each check has its own answer:
 
-1. The body is larger than `maxBodyBytes` (default 1 MiB): 413.
-2. `verify` refuses: 401.
-3. The payload does not match `input`, or has no event id: 400. JSON and form bodies both work, and undeclared properties are dropped.
-4. The event id was handled before: 200 with `{ "duplicate": true }`, and `execute` does not run.
-5. Another delivery of the same event is running: 409, so the provider retries later.
-6. `rateLimit` refuses: 429.
+1. The body is larger than `maxBodyBytes` (default 1 MiB). Brick answers 413.
+2. `verify` refuses. Brick answers 401.
+3. The payload does not match `input`, or has no event id. Brick answers 400. JSON and form bodies both work, and Brick drops undeclared properties.
+4. The event id was handled before. Brick answers 200 with `{ "duplicate": true }`, and `execute` does not run.
+5. Another delivery of the same event is running. Brick answers 409, so the provider retries later.
+6. `rateLimit` refuses. Brick answers 429.
 7. `execute` runs.
 
 ## Three verifiers cover most providers
@@ -63,7 +63,7 @@ Each step after that has its own answer:
 
 Every secret is a string, a `Redacted`, or a `defineSecret` reference read at each delivery. A list of secrets accepts any one of them, so you can rotate a secret without dropped deliveries. Twilio signs the public URL, which the server cannot know behind a proxy, so `url` says what it is. [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) writes a verifier for Stripe's scheme.
 
-A verifier of your own is a function of `{ rawBody, headers, url, method }` that returns an Effect, or a generator. It returns `true` to accept, `false` or a failure to refuse, or `{ eventId }` to accept and name the event.
+A verifier of your own is a function of `{ rawBody, headers, url, method }` that returns an Effect, or a generator. It returns `true` to accept, `false`, or a failure to refuse, or `{ eventId }` to accept and name the event.
 
 ## A repeated delivery runs once
 
@@ -90,7 +90,7 @@ repos.webhook({
 });
 ```
 
-Read the id from the signed payload. An id from a header the signature does not cover stops accidental repeats only: anyone who captured a delivery can resend it with another id. Brick refuses at startup a webhook with neither an `eventId` nor a verifier that supplies one, unless `replay: false` turns the check off.
+Read the id from the signed payload. An id from a header the signature does not cover stops only accidental repeats. Anyone who captured a delivery can resend it with another id. Brick refuses at startup a webhook with neither an `eventId` nor a verifier that supplies one, unless `replay: false` turns the check off.
 
 When the storage cannot answer, the delivery gets 503 and the provider retries.
 
@@ -98,7 +98,7 @@ When the storage cannot answer, the delivery gets 503 and the provider retries.
 
 A webhook has no user, so its `execute` cannot read `Actor`. To call an action that sits behind the middleware, provide a system actor, as a listener does. See [Authentication](/docs/authentication#a-call-without-a-request-needs-an-actor).
 
-When the service's database has an audit table, a delivery writes an audit row once `execute` returns. A refused or repeated delivery, or one whose handler fails, writes none.
+When the service's database has an audit table, a delivery writes an audit row once `execute` returns. A refused or repeated delivery, or one whose `execute` fails, writes none.
 
 ## Next
 

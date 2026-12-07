@@ -26,7 +26,7 @@ BRICK_ROLE=worker brick start src/app.ts
 
 An `api` process records events in the same transaction as its writes and returns. A `worker` process reads the outbox and delivers them. The two talk only through the database, so either side can restart without losing an event.
 
-A workflow run that an `api` process starts, such as one an action starts with `execute`, stays with that process while it lives: the process renews the run's lease and wakes it when a sleep ends. When the `api` process stops or dies, a `worker` process takes the run over.
+A workflow run that an `api` process starts, such as one an action starts with `execute`, stays with that process while it lives. The process renews the run's lease and wakes it when a sleep ends. When the `api` process stops or dies, a `worker` process takes the run over.
 
 ## Set the role in one of three places
 
@@ -54,11 +54,11 @@ In the `api` and `all` roles, `app.listen(port)` serves HTTP and starts nothing 
 
 `brick worker src/app.ts` is a shorter command for a process that only delivers events and runs schedules. It needs the app's `events` option, and refuses to start when `events.dispatch` is `false`. It does not set `BRICK_ROLE`, so it runs `background` layers and takes over workflow runs unless the role says otherwise. Use `brick start --role worker` when you want the role to be explicit.
 
-## When to split the roles
+## Split the roles when traffic and work scale apart
 
-One `all` process is enough for most apps. Split them when the background work and the HTTP traffic need different scaling, or when a slow listener must not take CPU from requests. Run as many `api` processes as the traffic needs and one or more `worker` processes: the outbox, the schedule table, and the workflow leases make sure each piece of work runs in one process at a time.
+One `all` process is enough for most apps. Split them when the background work and the HTTP traffic need different scaling, or when a slow listener must not take CPU from requests. Run as many `api` processes as the traffic needs and one or more `worker` processes. The outbox, the schedule table, and the workflow leases make sure each piece of work runs in one process at a time.
 
-Sockets need a shared broker once more than one process serves them: set `sockets: { broker: redisBroker() }`. See [WebSockets](/docs/websockets).
+Sockets need a shared broker once more than one process serves them. Set `sockets: { broker: redisBroker() }`. See [WebSockets](/docs/websockets).
 
 `dispatch: false` in `brick({ events })` stops a process from delivering events and running schedules whatever its role. Use it for a process that must never deliver, such as a one-off script that imports the app.
 

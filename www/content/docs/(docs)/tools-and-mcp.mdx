@@ -88,13 +88,13 @@ An MCP client that supports the HTTP transport connects to `POST /api/mcp` with 
 
 ## The handler does no authentication of its own
 
-`createMcpHandler({ registry, serverInfo })` returns a function from a `Request` to an Effect of a `Response`. It answers `initialize`, `ping`, `tools/list`, and `tools/call` over JSON-RPC 2.0, on `POST` only. It is stateless: each request stands alone.
+`createMcpHandler({ registry, serverInfo })` returns a function from a `Request` to an Effect of a `Response`. It answers `initialize`, `ping`, `tools/list`, and `tools/call` over JSON-RPC 2.0, on `POST` only. It keeps no session, so each request stands alone.
 
 The handler does not check the caller. Each `tools/call` runs the tool's service middleware against the MCP request, as an HTTP call would. A middleware that fails refuses the call, and a `guard` refuses it after that. The tool can read what the middleware provides, such as `yield* Actor`.
 
 A tool that fails with a declared or standard error returns an MCP result with `isError: true` and the error's message, so the agent can read it and try something else. An unknown tool name answers a JSON-RPC error.
 
-## Mount the handler as a plugin endpoint
+## A plugin endpoint mounts the handler
 
 `defineServicePlugin` with `routes.endpoint` mounts the handler as a plain route. `scope: "app"` puts it under the app's prefix, so `path: "/mcp"` serves `/api/mcp`. The handler runs with the app's layer, so the tools can read every service it provides. See [Build a plugin](/docs/plugins/build-plugin).
 

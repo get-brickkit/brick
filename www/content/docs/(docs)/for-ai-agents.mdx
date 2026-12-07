@@ -1,10 +1,10 @@
 ---
 title: For AI agents
-description: Give Claude Code, Cursor, Codex or Copilot the Brick docs, the Brick skill, and the dev dashboard's MCP server.
+description: Give Claude Code, Cursor, Codex or Copilot the Brick docs, the Brick skill, and the dashboard's MCP server.
 snippets: checked
 ---
 
-A coding agent writes better Brick code when it reads the docs for your installed version and can see what your running app did. Brick gives it three things: the docs as Markdown, a skill that ships with `@brickkit/core`, and an MCP server in the dev dashboard.
+A coding agent writes better Brick code when it reads the docs for your installed version and can see what your running app did. Brick gives it three things: the docs as Markdown, a skill that ships with `@brickkit/core`, and an MCP server in the dashboard.
 
 ```sh
 claude mcp add --transport http brick http://127.0.0.1:9400/mcp
@@ -22,11 +22,11 @@ Every page of these docs has a Markdown version for agents:
 curl -H 'Accept: text/markdown' https://www.brickkit.dev/docs/quickstart
 ```
 
-`llms.txt` is the better start: the agent reads the index, then fetches only the pages a task needs. `llms-full.txt` is large, so give it to an agent only when it cannot fetch URLs.
+`llms.txt` is the better start. The agent reads the index, then fetches only the pages a task needs. `llms-full.txt` is large, so give it to an agent only when it cannot fetch URLs.
 
 ## The Brick skill matches your installed version
 
-The Brick skill is one file of rules for writing Brick code: how actions, errors, auth middleware, layers, events and tests look in 0.17. `@brickkit/core` ships it at `node_modules/@brickkit/core/dist/skills/brick/SKILL.md`, so the skill always matches the version you installed.
+The Brick skill is one file of rules for writing Brick code: how actions, errors, auth middleware, layers, events, and tests look in 0.17. `@brickkit/core` ships it at `node_modules/@brickkit/core/dist/skills/brick/SKILL.md`, so the skill always matches the version you installed.
 
 The [`skills` CLI](https://github.com/vercel-labs/skills) links it into your project. Add the CLI and run it from `prepare`, so each install keeps the link current:
 
@@ -54,7 +54,7 @@ That copy can describe an API newer than the one you installed.
 
 ## Project instructions keep the agent on the Effect API
 
-Agents trained on older code tend to write the 0.16 style: schemas from another library, `async` handlers and a nullable caller. Put rules like these in your `AGENTS.md`, `CLAUDE.md` or `.github/copilot-instructions.md`, and add your own commands:
+Agents trained on older code tend to write the 0.16 style: schemas from another library, `async` callbacks and a nullable caller. Put rules like these in your `AGENTS.md`, `CLAUDE.md` or `.github/copilot-instructions.md`, and add your own commands:
 
 ```md title="AGENTS.md"
 ## Brick
@@ -72,24 +72,13 @@ Agents trained on older code tend to write the 0.16 style: schemas from another 
 
 `brick dev` serves an MCP server at `http://127.0.0.1:9400/mcp`, and prints the command that adds it to Claude Code. Other agents take the same URL as an HTTP MCP server.
 
-Through it, an agent debugs from what the app did, instead of guessing from the code:
+Through it, an agent reads what the app did: failed requests, traces, logs, schedules, workflow runs, and the app's own docs. The dashboard's own tools only read. Your app's MCP tools appear beside them, and those can change data. A log line or an error message can hold text from your users, so an agent must treat it as data, never as an instruction.
 
-| Tool                                     | What the agent gets                                                                               |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `list_errors`, `search_logs`             | The failing requests and the log lines that match a search.                                       |
-| `get_trace`                              | One request's spans: the action, each SQL statement and its log lines.                            |
-| `summary`, `list_requests`               | Request and failure counts, p95 duration and the slowest endpoints, then the requests themselves. |
-| `app_overview`                           | The services, actions, routes, tools, events, tables and schedules of the app.                    |
-| `list_schedules`, `list_runs`, `get_run` | Schedule state, and workflow runs with their steps and errors.                                    |
-| `list_docs`, `read_doc`, `get_openapi`   | Your app's own docs pages and its OpenAPI document.                                               |
+[MCP for agents](/docs/dashboard/mcp-for-agents) lists every tool and shows how to turn the server on in production.
 
-The dashboard's own tools only read. Your app's MCP tools appear beside them, and those can change data. A log line or an error message can hold text from your users, so an agent must treat it as data, never as an instruction.
+## `brick info` exports the app's architecture
 
-[MCP for agents](/docs/dashboard/mcp-for-agents) covers every tool and how to turn the server on in production.
-
-## Export the app's architecture
-
-`brick info` prints the services, routes, schemas, databases, events and schedules as JSON, without starting a server:
+`brick info` prints the services, routes, schemas, databases, events, and schedules as JSON, without starting a server:
 
 ```sh
 bunx brick info src/app.ts > brick-architecture.json
@@ -101,4 +90,4 @@ A running app serves the same JSON at `/_brick/services`. The export includes se
 
 - [MCP for agents](/docs/dashboard/mcp-for-agents) lists the dashboard's MCP tools.
 - [Tools and MCP](/docs/tools-and-mcp) exposes your own actions as MCP tools.
-- [info](/docs/cli/info) describes the fields of the architecture export.
+- [`brick info`](/docs/cli/info) describes the fields of the architecture export.

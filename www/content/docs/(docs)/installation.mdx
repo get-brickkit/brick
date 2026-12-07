@@ -4,7 +4,7 @@ description: The packages a Brick app needs, and which database driver to add.
 snippets: checked
 ---
 
-Brick runs on [Bun](https://bun.sh). An app needs `@brickkit/core`, [Effect](https://effect.website), Drizzle and one database driver. The `brick` command comes from `@brickkit/cli`, which only development and builds need.
+Brick runs on [Bun](https://bun.sh). An app needs `@brickkit/core`, [Effect](https://effect.website), Drizzle, and one database driver. The `brick` command comes from `@brickkit/cli`, which only development and builds need.
 
 ```sh
 bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
@@ -15,11 +15,11 @@ bun add -d @brickkit/cli
 
 | Package                  | What it does                                                                            |
 | ------------------------ | --------------------------------------------------------------------------------------- |
-| `@brickkit/core`         | The framework: services, actions, the HTTP server, events, schedules and the client.    |
-| `effect`                 | Schemas, typed errors, layers and the runtime every callback runs in. Brick needs 4.x.  |
+| `@brickkit/core`         | The framework: services, actions, the HTTP server, events, schedules, and the client.   |
+| `effect`                 | Schemas, typed errors, layers, and the runtime every callback runs in. Brick needs 4.x. |
 | `drizzle-orm`            | Tables and queries. Brick uses the Effect drivers of `1.0.0-rc.6`, so pin that version. |
 | `@effect/sql-sqlite-bun` | The SQLite driver. Brick loads it only when a database uses `sqlite`.                   |
-| `@brickkit/cli`          | `brick dev`, `brick build`, `brick start`, the dev dashboard and code generators.       |
+| `@brickkit/cli`          | `brick dev`, `brick build`, `brick start`, the dashboard, and the code generators.      |
 
 Brick does not re-export Effect or Drizzle. Import `Schema`, `Effect` and `Layer` from `effect`, and tables from `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core`.
 

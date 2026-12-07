@@ -36,7 +36,7 @@ export const backfillSlugs = definePatch({
 | Runs        | First                                        | After the migrations                                  |
 | Recorded in | `__drizzle_migrations`                       | `brick_patches`                                       |
 
-If the change is in a table's definition, it is a [migration](/docs/migrations). If it needs a query over your rows, a loop, or a call to your own code, it is a patch. A new column that needs values takes both: the migration adds the column, and a patch fills it.
+If the change is in a table's definition, it is a [migration](/docs/migrations). If it needs a query over your rows, a loop, or a call to your own code, it is a patch. A new column that needs values takes both. The migration adds the column, and a patch fills it.
 
 ## The name is the patch's identity
 
@@ -110,7 +110,7 @@ On Postgres, `runPatches` holds an advisory lock for the whole run. A second run
 
 SQLite has one writer. A second process that runs the same transactional patch fails when it records it, and its work is undone. A `transaction: false` patch has no such guard, so run patches from one process.
 
-## The patch table
+## The patch table records each run
 
 | Column        | Type                     | Holds                                                |
 | ------------- | ------------------------ | ---------------------------------------------------- |

@@ -4,7 +4,7 @@ description: Move an app from 0.16's classic @brickkit/core or its @brickkit/eff
 snippets: checked
 ---
 
-Brick 0.17 is Effect only. The `@brickkit/effect` package of 0.16 is now `@brickkit/core`. The classic API (Elysia, TypeBox `t`, Promise callbacks, `@brickkit/crud`, Workflow SDK worlds) is gone, with no shims and no aliases. An action in 0.17 looks like this:
+Brick 0.17 is Effect only, and the `@brickkit/effect` package of 0.16 is now `@brickkit/core`. The classic API (Elysia, TypeBox `t`, Promise callbacks, `@brickkit/crud`, Workflow SDK worlds) is gone, with no shims and no aliases. An action in 0.17 looks like this:
 
 ```ts
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -52,32 +52,32 @@ bun add @brickkit/core @brickkit/cli
 
 These changes landed after 0.16.0 and break 0.16.0 code. Each links to its before and after.
 
-| Change in 0.17                                                                       | Section                                             |
-| ------------------------------------------------------------------------------------ | --------------------------------------------------- |
-| `strict` is on, so an extra input key answers 400.                                   | [Schemas](#schemas)                                 |
-| `deps`, `useDeps` and `ctx.deps` are gone. Dependencies live in a layer.             | [Layers replace deps](#layers-replace-deps)         |
-| `context`, `identity`, `ctx.user` and `authorize` are gone. A middleware takes over. | [Auth is a middleware](#auth-is-a-middleware)       |
-| `errors: { CODE: ... }` and `error.CODE()` are gone. Errors are classes.             | [Errors](#errors)                                   |
-| A thrown 0.16 `ActionExecutionError` answers a generic 500.                          | [Errors](#errors)                                   |
-| `ctx.logger`, `Logger` and `createLogger` are gone. Log with `Effect.log`.           | [Actions](#actions)                                 |
-| `emitEvent` takes no `ctx`.                                                          | [Events and listeners](#events-and-listeners)       |
-| A file storage handle has only `in(tenant)`.                                         | [Rate limits and storage](#rate-limits-and-storage) |
-| The app's layer is built at `start()`, not on the first request.                     | [Run the app](#run-the-app-and-split-processes)     |
-| `createTestApp` is gone. Use `TestApp.layer`.                                        | [Testing](#testing)                                 |
-| `app.workflowWorld()` is gone. Use `app.workflowRuns()`.                             | [Workflows](#workflows)                             |
-| The CRUD plugin id is `@brickkit/core/crud`, in the contract and `x-brick-plugin`.   | [CRUD](#crud)                                       |
+| Change in 0.17                                                                        | Section                                             |
+| ------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `strict` is on, so an extra input key answers 400.                                    | [Schemas](#schemas)                                 |
+| `deps`, `useDeps` and `ctx.deps` are gone. Dependencies live in a layer.              | [Layers replace deps](#layers-replace-deps)         |
+| `context`, `identity`, `ctx.user`, and `authorize` are gone. A middleware takes over. | [Auth is a middleware](#auth-is-a-middleware)       |
+| `errors: { CODE: ... }` and `error.CODE()` are gone. Errors are classes.              | [Errors](#errors)                                   |
+| A thrown 0.16 `ActionExecutionError` answers a generic 500.                           | [Errors](#errors)                                   |
+| `ctx.logger`, `Logger` and `createLogger` are gone. Log with `Effect.log`.            | [Actions](#actions)                                 |
+| `emitEvent` takes no `ctx`.                                                           | [Events and listeners](#events-and-listeners)       |
+| A file storage handle has only `in(tenant)`.                                          | [Rate limits and storage](#rate-limits-and-storage) |
+| The app's layer is built at `start()`, not on the first request.                      | [Run the app](#run-the-app-and-split-processes)     |
+| `createTestApp` is gone. Use `TestApp.layer`.                                         | [Testing](#testing)                                 |
+| `app.workflowWorld()` is gone. Use `app.workflowRuns()`.                              | [Workflows](#workflows)                             |
+| The CRUD plugin id is `@brickkit/core/crud`, in the contract and `x-brick-plugin`.    | [CRUD](#crud)                                       |
 
-Generator handlers, `background` layers, process roles and `brick({ actions })` are new and break nothing. Skip [Install 0.17](#install-017) and [Change the imports](#change-the-imports).
+Generator callbacks, `background` layers, process roles and `brick({ actions })` are new and break nothing. Skip [Install 0.17](#install-017) and [Change the imports](#change-the-imports).
 
 ## The wire stays the same
 
 The 0.17 server answers as 0.16 did. Brick's test suite records what 0.16 answered and compares 0.17's answers with it.
 
 - **Routes.** `POST {prefix}/{service}/{action}` by default, the same `method` and `path` overrides, and `GET` input from the query string. CRUD and resource routes keep their paths.
-- **Bodies and errors.** The same success JSON and error JSON: `name`, `code`, `message`, `status`, `details` and `errors`. A failed input check is a 400 `VALIDATION_FAILED` with `errors` items of `{ path, message }`, worded as TypeBox worded them.
+- **Bodies and errors.** The same success JSON and error JSON: `name`, `code`, `message`, `status`, `details`, and `errors`. A failed input check is a 400 `VALIDATION_FAILED` with `errors` items of `{ path, message }`, worded as TypeBox worded them.
 - **Ids.** `x-trace-id` and `x-request-id` on every response, with `tr_` and `req_` ids when the caller sends none.
 - **Sockets.** The `brick.v1` subprotocol, `$` control frames and close codes.
-- **Built-in routes.** `/_health`, `/openapi.json`, `/docs`, `/swagger` and `/_brick/*`, with the same OpenAPI document.
+- **Built-in routes.** `/_health`, `/openapi.json`, `/docs`, `/swagger`, and `/_brick/*`, with the same OpenAPI document.
 - **The client.** `createBrickClient` from `@brickkit/core/client` works against a 0.17 server.
 - **Framework tables.** The outbox, schedule and audit tables keep their columns, so 0.17 reads the rows 0.16 wrote.
 
@@ -116,7 +116,7 @@ Classic 0.16 ran drizzle-orm 0.45, so this is a Drizzle upgrade too. Read [Drizz
 | `@brickkit/core/workflow`, `WorkflowEvent`, `"use workflow"` | `Workflow`, `Activity`, `DurableClock`, `workflowEngine` from `@brickkit/core` |
 | `@brickkit/core/client`, `@brickkit/core/tanstack-query`     | Unchanged                                                                      |
 
-`defineService`, `defineDatabase`, `defineListener`, `defineSchedule`, `defineSecret`, `defineStorage`, `definePlugin`, `brick` and the framework tables keep their names.
+`defineService`, `defineDatabase`, `defineListener`, `defineSchedule`, `defineSecret`, `defineStorage`, `definePlugin`, `brick`, and the framework tables keep their names.
 
 ## Work through the app in order
 
@@ -127,7 +127,7 @@ Classic 0.16 ran drizzle-orm 0.45, so this is a Drizzle upgrade too. Read [Drizz
 5. Replace `context` and `identity` with a middleware. Rename `authorize` to `guard`, and make it fail instead of returning `false`.
 6. Rewrite each action: `function*` instead of `async`, `yield*` instead of `await`, an error class instead of `error.CODE()`.
 7. Replace `resource(...).use(crud(...))` with `crud(service, { name, table })`.
-8. Rewrite listeners, schedules, webhooks, sockets, tools and plugins.
+8. Rewrite listeners, schedules, webhooks, sockets, tools, and plugins.
 9. Move workflows to `workflowEngine`.
 10. Move the tests to `TestApp.layer`.
 11. Send the same requests to the old and the new app, and compare the responses.
@@ -162,7 +162,7 @@ An action rejects an input key its schema does not declare with a 400 `Unexpecte
 
 ### Database
 
-Table definitions keep their shape. `defineDatabase` takes `sqlite: "<file or :memory:>"` or `postgres: "<url>"` in place of `engine`, `filename` and `url`.
+Table definitions keep their shape. `defineDatabase` takes `sqlite: "<file or :memory:>"` or `postgres: "<url>"` in place of `engine`, `filename`, and `url`.
 
 ```ts
 import { defineDatabase, outboxTable } from "@brickkit/core";
@@ -180,11 +180,11 @@ export const database = defineDatabase({
 });
 ```
 
-The connection options sit beside `sqlite` or `postgres`: `foreignKeys` and `wal` on SQLite, and `ssl`, `max`, `min`, `idleTimeout`, `maxLifetime`, `connectTimeout`, `statementTimeout`, `applicationName` and `prepare` on Postgres. `idleTimeout`, `maxLifetime` and `statementTimeout` take a Duration such as `"30 seconds"`, where 0.16 took milliseconds.
+The connection options sit beside `sqlite` or `postgres`: `foreignKeys` and `wal` on SQLite, and `ssl`, `max`, `min`, `idleTimeout`, `maxLifetime`, `connectTimeout`, `statementTimeout`, `applicationName`, and `prepare` on Postgres. `idleTimeout`, `maxLifetime` and `statementTimeout` take a Duration such as `"30 seconds"`, where 0.16 took milliseconds.
 
-The handle has no `getDb()`, `close()`, `client` or `schemaName`, and `attachDatabase` is gone. `brick` opens the database when the app starts and closes it when the app stops. Outside an action, read it with `yield* database.Database`.
+The handle has no `getDb()`, `close()`, `client`, or `schemaName`, and `attachDatabase` is gone. `brick` opens the database when the app starts and closes it when the app stops. Outside an action, read it with `yield* database.Database`.
 
-`syncSchema(database)` and `ensureResourceIndexes` are Effects now. To migrate at startup, put `migrateDatabase` in the app's layer: `Layer.effectDiscard(migrateDatabase(database, "./drizzle"))`. It reads drizzle-kit 1.0's layout, one folder per migration. It refuses a folder with `meta/_journal.json`, which 0.16 wrote: keep running `brick db migrate` on that folder, or convert it once with `drizzle-kit up`.
+`syncSchema(database)` and `ensureResourceIndexes` are Effects now. To migrate at startup, put `migrateDatabase` in the app's layer: `Layer.effectDiscard(migrateDatabase(database, "./drizzle"))`. It reads drizzle-kit 1.0's layout, one folder per migration. It refuses a folder with `meta/_journal.json`, which 0.16 wrote. Keep running `brick db migrate` on that folder, or convert it once with `drizzle-kit up`.
 
 On Postgres, 0.17 uses `@effect/sql-pg` in place of postgres-js. Typed queries map back to your columns, but a raw ``db.execute(sql`...`)`` returns other values:
 
@@ -273,11 +273,11 @@ export const cancel = ordersService.action({
 - **`guard` fails, and succeeds with nothing.** Drop the trailing `return true`. A guard that succeeds with any value, `false` included, answers 500 and never lets the call through.
 - **Helpers read the actor themselves.** A policy that took `ctx.session` becomes an `Effect<void, Forbidden, Actor>`.
 - **A value derived from the request is another middleware.** List it after the one it reads: `middleware: [Authenticated, TeamFromHeader]`.
-- **Jobs provide an actor.** Listeners, schedules, workflows and webhooks have no request. Where one calls a guarded action, provide a system actor of your own type: `cancel.run(input).pipe(Effect.provideService(Actor, systemActor))`.
+- **Jobs provide an actor.** Listeners, schedules, workflows, and webhooks have no request. Where one calls a guarded action, provide a system actor of your own type: `cancel.run(input).pipe(Effect.provideService(Actor, systemActor))`.
 - **Identity comes from the middleware.** Its `identity` feeds the audit log, `per: "actor"` rate limits and `yield* CurrentIdentity`.
 - **The wire is the same.** A refusal has the code `UNAUTHORIZED` or `FORBIDDEN` and its status. The message is yours.
 
-`guard` replaces `authorize` on actions, tools, resource actions, commands, sockets and raw sockets, and in CRUD `access`.
+`guard` replaces `authorize` on actions, tools, resource actions, commands, sockets, and raw sockets, and in CRUD `access`.
 
 ### Layers replace deps
 
@@ -415,14 +415,14 @@ export const ship = ordersService.action({
 - **A generator's literal return is widened.** `return { kind: "a" }` has the type `{ kind: string }`, which fails against `Schema.Literal("a")`. Add `as const`.
 - **A callback with nothing to `yield*`** is `() => Effect.succeed(value)`. A generator without `yield` fails the `require-yield` lint rule.
 - **Path parameters** reach `input` as strings. Decode a number with `Schema.NumberFromString`.
-- **`ctx`** keeps `db`, `traceId`, `requestId`, `caller` and `dashboard`. It loses `user`, `deps`, `logger`, `services` and `metadata`.
+- **`ctx`** keeps `db`, `traceId`, `requestId`, `caller`, and `dashboard`. It loses `user`, `deps`, `logger`, `services`, and `metadata`.
 
 ### Errors
 
 An action lists its errors as classes, and the type checker holds `execute` to them. The standard codes keep their statuses, and each is a class that takes `{ message?, details? }`: `BadRequest` (400), `Unauthorized` (401), `Forbidden` (403), `NotFound` (404), `Conflict` (409), `RateLimited` (429) and `InternalServerError` (500). A failed input check is a `ValidationError`.
 
 - **A declared error is a `Schema.TaggedError` with an `httpApiStatus` from 400 to 599.** Its wire `code` is the tag in `SCREAMING_SNAKE_CASE` (`AlreadyShipped` is `ALREADY_SHIPPED`), unless the class sets `brickCode` in its annotations. Its other fields are the `details`.
-- **`execute` may fail only with declared, standard and infrastructure errors.** A database query, `runInTransaction`, storage and the outbox need no declaring, and answer 500 with the cause logged. Any other tagged error is a type error that names the fix.
+- **`execute` may fail only with declared, standard, and infrastructure errors.** A database query, `runInTransaction`, storage, and the outbox need no declaring, and answer 500 with the cause logged. Any other tagged error is a type error that names the fix.
 - **A third-party call fails with its own error type.** End it with `Effect.orDie`, which answers 500 and logs, or map it to an error you declared.
 - **A thrown error is a defect.** In 0.16, a thrown `ActionExecutionError` answered with its code. In 0.17, `throw` answers a generic 500.
 - **The caller sees the error type.** Match a failure with `Effect.catchTag` where 0.16 used `try`, `catch` and `instanceof`: `ship.run({ id }).pipe(Effect.catchTag("AlreadyShipped", () => Effect.succeed(null)))`.
@@ -431,11 +431,11 @@ The lint rules `declared-errors` and `return-error` are gone, because the type c
 
 ### Calling another service
 
-`yield* charge.run(input, ctx)` calls another service's action in process. The import makes a rename a compile error. `useService(billingService, { from: "orders" })` still works, returns Effects, and is typed from the generated contract. Either way the call runs the target's middleware, input check, rate limit and guard. `from` becomes `ctx.caller` in the target, and the caller's actor crosses when the target's middleware provides the same service.
+`yield* charge.run(input, ctx)` calls another service's action in process. The import makes a rename a compile error. `useService(billingService, { from: "orders" })` still works, returns Effects, and is typed from the generated contract. Either way the call runs the target's middleware, input check, rate limit, and guard. `from` becomes `ctx.caller` in the target, and the caller's actor crosses when the target's middleware provides the same service.
 
 ### CRUD
 
-`crud` is a function of the service, not a resource plugin. `crud(service, { name, table, ... })` registers the actions and returns them. `fields`, `operations`, `defaultLimit`, `maxLimit`, `maxBatchSize`, `routes` and the routes themselves are unchanged. The plugin id is `@brickkit/core/crud`, so drop `requires: ["@brickkit/crud"]` from your plugins.
+`crud` is a function of the service, not a resource plugin. `crud(service, { name, table, ... })` registers the actions and returns them. `fields`, `operations`, `defaultLimit`, `maxLimit`, `maxBatchSize`, `routes`, and the routes themselves are unchanged. The plugin id is `@brickkit/core/crud`, so drop `requires: ["@brickkit/crud"]` from your plugins.
 
 <Tabs items={["0.16", "0.17"]}>
 <Tab value="0.16">
@@ -498,11 +498,11 @@ export const order = crud(ordersService, {
 </Tab>
 </Tabs>
 
-An `access` object without `guard` refuses every call with 403, where 0.16 answered 401 or 403 by whether `ctx.user` was set. `access: "public"` skips the middleware. `scope`, `scrub`, `resolve` and the hooks may `yield* Actor`, and a hook logs with `Effect.log`. CRUD events, audit rows and sensitive-field rules work as in 0.16. In process, the returned actions run as Effects: `yield* order.list.run({ limit: 10 })`.
+An `access` object without `guard` refuses every call with 403, where 0.16 answered 401 or 403 by whether `ctx.user` was set. `access: "public"` skips the middleware. `scope`, `scrub`, `resolve`, and the hooks may `yield* Actor`, and a hook logs with `Effect.log`. CRUD events, audit rows and sensitive-field rules work as in 0.16. In process, the returned actions run as Effects: `yield* order.list.run({ limit: 10 })`.
 
 ### Resources, record actions and commands
 
-`service.resource`, `resource.action` and `resource.command` keep their options and routes. `access.scope` returns an Effect or is a generator, `errors` is a list of classes, and `decide` returns the error to reject instead of calling a helper:
+`service.resource`, `resource.action`, and `resource.command` keep their options and routes. `access.scope` returns an Effect or is a generator, `errors` is a list of classes, and `decide` returns the error to reject instead of calling a helper:
 
 ```ts
 import { defineService } from "@brickkit/core";
@@ -538,7 +538,7 @@ Every record action and command needs `access`, either `"public"` or `{ scope }`
 
 ### Events and listeners
 
-The outbox table, delivery, retries and dead letters work as in 0.16. Listeners return Effects. `emitEvent` takes no `ctx`: it reads the running call from the Effect context. Inside `runInTransaction` or drizzle's `db.transaction`, it joins the open transaction, so the `{ tx }` option is gone.
+The outbox table, delivery, retries, and dead letters work as in 0.16. Listeners return Effects. `emitEvent` takes no `ctx`: it reads the running call from the Effect context. Inside `runInTransaction` or drizzle's `db.transaction`, it joins the open transaction, so the `{ tx }` option is gone.
 
 <Tabs items={["0.16", "0.17"]}>
 <Tab value="0.16">
@@ -719,13 +719,13 @@ export const announce = (text: string) =>
   live.emit("room:all", "message", { text });
 ```
 
-Rooms, `join`, `maxRooms`, `replay`, `allowedOrigins` and `emit(..., { after: tx })` are unchanged. `sockets: { broker: redisBroker({ url }) }` fans out across processes, and a broker written for 0.16's `SocketBroker` interface still fits. Sockets are served by `app.listen`, not by `app.fetch`.
+Rooms, `join`, `maxRooms`, `replay`, `allowedOrigins`, and `emit(..., { after: tx })` are unchanged. `sockets: { broker: redisBroker({ url }) }` fans out across processes, and a broker written for 0.16's `SocketBroker` interface still fits. Sockets are served by `app.listen`, not by `app.fetch`.
 
-`service.rawSocket` keeps its route, options, close codes and limits. Every callback returns an Effect: `guard`, `state`, `open`, `message`, `close`, `preAuth.message` and `error`, which succeeds with `"continue"` or `"close"`. `socket.send`, `close`, `authenticate` and `link` are Effects, and `socket.state` stays a plain mutable property. `schema` is an Effect Schema, so a frame is decoded, not only checked.
+`service.rawSocket` keeps its route, options, close codes, and limits. Every callback returns an Effect: `guard`, `state`, `open`, `message`, `close`, `preAuth.message`, and `error`, which succeeds with `"continue"` or `"close"`. `socket.send`, `close`, `authenticate`, and `link` are Effects, and `socket.state` stays a plain mutable property. `schema` is an Effect Schema, so a frame is decoded, not only checked.
 
 ### Tools and MCP
 
-`service.tool`, `defineTool`, `createMcpRegistry` and `createMcpHandler` keep their options, and the handler is an Effect. The app has no Elysia router, so `app.post("/mcp", ...)` is gone. Mount the handler as a plugin endpoint:
+`service.tool`, `defineTool`, `createMcpRegistry`, and `createMcpHandler` keep their options, and the handler is an Effect. The app has no Elysia router, so `app.post("/mcp", ...)` is gone. Mount the handler as a plugin endpoint:
 
 ```ts
 import { defineService } from "@brickkit/core";
@@ -765,7 +765,7 @@ An `app` scope route sits under the prefix, so the endpoint is `POST /api/mcp`, 
 
 ### Secrets, telemetry and the dashboard
 
-`defineSecret`, `resolveSecrets`, `overrideSecret` and `brick({ secrets })` are unchanged, and a missing secret fails at startup.
+`defineSecret`, `resolveSecrets`, `overrideSecret`, and `brick({ secrets })` are unchanged, and a missing secret fails at startup.
 
 `telemetry: true` records spans from Effect's tracer into Brick's own store, which the dashboard reads. 0.16 handed spans to a global OpenTelemetry provider. In 0.17, `telemetry: { otlp: { url } }` sends every span over OTLP/HTTP, and `telemetry: { otlp: true }` reads the standard `OTEL_EXPORTER_OTLP_*` variables. Only spans are exported.
 
@@ -842,7 +842,7 @@ The dashboard's Workflows view reads runs through `app.workflowRuns()`, and cann
 
 ### Run the app and split processes
 
-`brick(...)` returns an app with `fetch`, `listen`, `start`, `stop`, `runPromise`, `runFork` and `definition`. The CLI commands are the same: `brick dev`, `start`, `worker`, `schedules`, `build`, `gen`, `info`, `lint` and `db`.
+`brick(...)` returns an app with `fetch`, `listen`, `start`, `stop`, `runPromise`, `runFork`, and `definition`. The CLI commands are the same: `brick dev`, `start`, `worker`, `schedules`, `build`, `gen`, `info`, `lint`, and `db`.
 
 The app's layer is built at `start()`, so a failing layer fails `brick start` at boot, not the first request. Work that starts at boot is a `background` layer, which replaces hand-written `Effect.forkScoped` and `setInterval` loops:
 
@@ -858,7 +858,7 @@ export default brick({
 });
 ```
 
-`brick({ role })`, `BRICK_ROLE` or `brick start --role` picks what a process runs. `BRICK_ROLE` wins over the option.
+`brick({ role })`, `BRICK_ROLE`, or `brick start --role` picks what a process runs. `BRICK_ROLE` wins over the option.
 
 | Subsystem                              | `api` | `worker` | `all` (default) |
 | -------------------------------------- | ----- | -------- | --------------- |
@@ -872,7 +872,7 @@ export default brick({
 
 ### HTTP options
 
-`brick` keeps `prefix`, `cors`, `clientIp`, `openApiPath`, `docsPath`, `swaggerPath`, `reference` and `endpoints`. Elysia hooks such as `onRequest` and `onAfterHandle` are gone. The callbacks return Effects:
+`brick` keeps `prefix`, `cors`, `clientIp`, `openApiPath`, `docsPath`, `swaggerPath`, `reference`, and `endpoints`. Elysia hooks such as `onRequest` and `onAfterHandle` are gone. The callbacks return Effects:
 
 ```ts
 declare const report: (error: unknown) => void;
@@ -943,7 +943,7 @@ test("ships an order", async () => {
 
 For an action behind a middleware, merge a double of what it provides, such as `Layer.succeed(Actor)({ userId: "u1" })`. `yield* TestApp` gives `{ app, fetch }`, and `createBrickClient` takes that `fetch` for a test over the wire. Call `resetGlobalRegistry()` in `beforeEach` when tests define the same service names again.
 
-The app and the test share one `TestClock`. `TestClock.adjust` from `effect/testing` moves `background` loops, schedules, outbox retries and every sleep. `TestApp.layer` does not start the events, so run what is due with `app.events.schedules.drain()` and `app.events.drain()`.
+The app and the test share one `TestClock`. `TestClock.adjust` from `effect/testing` moves `background` loops, schedules, outbox retries, and every sleep. `TestApp.layer` does not start the events, so run what is due with `app.events.schedules.drain()` and `app.events.drain()`.
 
 ## What 0.17 removes
 

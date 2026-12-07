@@ -37,11 +37,11 @@ export default brick({
 
 Brick builds the app's layer when the app starts: on `app.start()`, `app.serve()`, `app.listen()`, and `brick start`. A `background` layer forks its work during that build, so the work starts with the app and can read every service the rest of the layer provides. When the app stops, Brick interrupts the work before it stops the plugins and the event dispatcher.
 
-Do not write your own `setInterval` loop or `Effect.forkScoped` fiber for this. A hand-written loop gets none of what this page describes: the stop with the app, the logged cause, the span per run, the timer that does not hold the process open, and the skip in an `api` process.
+Do not write your own `setInterval` loop or `Effect.forkScoped` fiber for this. A hand-written loop gets none of what this page describes. It does not stop with the app, log the cause, or open a span per run. Its timer can hold the process open, and an `api` process does not skip it.
 
 ## `every` makes a fixed-rate poller
 
-With `every`, Brick runs the effect at a fixed rate, anchored to the first run: at 0, 30, 60 seconds, and so on. The pauses do not add up to a drift. A run that takes longer than the interval makes Brick skip the beats it covered, and the next run starts on the following beat. Runs never overlap.
+With `every`, Brick runs the effect at a fixed rate, anchored to the first run: at 0, 30, 60 seconds, and so on. Slow runs do not shift the later beats. A run that takes longer than the interval makes Brick skip the beats it covered, and the next run starts on the following beat. Runs never overlap.
 
 `every` takes an Effect duration, such as `"30 seconds"`, `"5 minutes"`, or a number of milliseconds. `background` throws at startup when it is not a positive duration.
 
