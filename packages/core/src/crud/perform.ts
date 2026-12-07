@@ -777,7 +777,7 @@ export function operations(model: CrudModel) {
       const body = (tx: any, record?: EventRecorder) =>
         Effect.forEach(items, (item, index) =>
           perform(single, item, ctx, { tx, record }).pipe(
-            // A core error thrown by a hook arrives as a defect; core prefixes it like a declared one.
+            // A declared error thrown by a hook arrives as a defect; it is prefixed like a failed one.
             Effect.catchCause((cause) => {
               const failure = failureOfCause(cause);
               return failure !== undefined &&

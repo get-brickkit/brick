@@ -1,6 +1,5 @@
 import { expect, it, spyOn } from "bun:test";
 import { format } from "node:util";
-import { ActionExecutionError } from "./classic-errors";
 import { Effect, Schema } from "effect";
 import {
   brick,
@@ -308,19 +307,24 @@ it("redacts a secret registered with redact() before execute logs it or fails wi
   expect(body.details).toEqual({ key: "[REDACTED]", nested: ["[REDACTED]"] });
 });
 
-it("logs a core 5xx error with its cause, with the input's secrets redacted from both", async () => {
+class Broke extends Schema.TaggedError<Broke>()(
+  "Broke",
+  { message: Schema.String },
+  { httpApiStatus: 500 },
+) {}
+
+it("logs a declared 5xx error with its cause, with the input's secrets redacted from both", async () => {
   const service = defineService("secrets");
   service.action({
     name: "load",
     input: Schema.Struct({ password: Sensitive(Schema.String) }),
     execute: ({ input }) =>
       Effect.sync(() => {
-        throw new ActionExecutionError(
-          "INTERNAL_SERVER_ERROR",
-          `failed for ${input.password}`,
-          500,
-          undefined,
-          { cause: new Error(`ROOT CAUSE ${input.password}`) },
+        throw Object.assign(
+          new Broke({ message: `failed for ${input.password}` }),
+          {
+            cause: new Error(`ROOT CAUSE ${input.password}`),
+          },
         );
       }),
   });

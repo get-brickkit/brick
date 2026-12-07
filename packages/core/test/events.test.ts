@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { Clock, Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
-import { ActionExecutionError } from "./classic-errors";
 import {
   brick,
   defineDatabase,
@@ -1238,22 +1237,17 @@ describe("typed listener errors", () => {
     expect((await hub.counts()).dead).toBe(1);
   });
 
-  it("hands retry a core error, failed or thrown, as an UnknownFailure with the error as its cause", async () => {
+  it("hands retry an error that is not declared, failed or thrown, as an UnknownFailure with the error as its cause", async () => {
     for (const run of [Effect.fail, Effect.die]) {
       const { seen } = await runWith(
-        () =>
-          run(
-            new ActionExecutionError("CARD_DECLINED", "Card declined", 402, {
-              reason: "x",
-            }),
-          ),
+        () => run(new Error("Card declined")),
         (error) => (error._tag === "CardDeclined" ? "dead" : "retry"),
       );
       expect(seen[0]).toMatchObject({
         _tag: "UnknownFailure",
         message: "Card declined",
       });
-      expect((seen[0] as any).cause).toBeInstanceOf(ActionExecutionError);
+      expect((seen[0] as any).cause).toBeInstanceOf(Error);
     }
   });
 

@@ -6,6 +6,7 @@ import {
   Forbidden,
   UploadedFile,
   Unauthorized,
+  ValidationError,
   brick,
   createMcpHandler,
   createMcpRegistry,
@@ -16,7 +17,6 @@ import {
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
 import { recorded, recordedResponse } from "./recorded";
-import { ActionExecutionError, ValidationError } from "./classic-errors";
 import { effectTestApp, postJson, track } from "./helpers";
 import {
   APP,
@@ -577,9 +577,9 @@ describe("raw sockets, against core", () => {
   });
 });
 
-// What core answered for a value an action throws, `@brickkit/core` answers the same, however the value reaches it.
+// What 0.16 answered for a value an action throws that is not a declared error, `@brickkit/core` answers the same, however the value reaches it.
 describe("errors an action throws, against core", () => {
-  const kinds = errorKinds({ ActionExecutionError, ValidationError });
+  const kinds = errorKinds();
   const forms = {
     sync: (make: () => unknown) =>
       Effect.sync(() => {
@@ -615,7 +615,7 @@ describe("errors an action throws, against core", () => {
     return track(brick({ services: [effect], requestLogging: false }));
   }
 
-  it("answers every kind of thrown value as core does: a throw, a rejection, Effect.die and Effect.fail", async () => {
+  it("answers every kind of undeclared thrown value as 0.16 did: a throw, a rejection, Effect.die and Effect.fail", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       const effect = build();
@@ -635,7 +635,7 @@ describe("errors an action throws, against core", () => {
     }
   });
 
-  it("logs a core error with status 500 or more once, with its cause, as core does, and nothing below 500", async () => {
+  it("logs an undeclared throw once, as 0.16 did", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       const effect = build();
@@ -646,14 +646,7 @@ describe("errors an action throws, against core", () => {
           args.map((arg) => inspect(arg)).join(" "),
         );
       };
-      for (const kind of [
-        "internal-with-cause",
-        "upstream",
-        "validation-500",
-        "plain",
-        "not-found",
-        "validation",
-      ]) {
+      for (const kind of ["plain"]) {
         const expected = (await recorded("wire/errors", kind)).throw;
         for (const form of Object.keys(forms)) {
           const got = await logged(`${kind}-${form}`);
@@ -669,15 +662,12 @@ describe("errors an action throws, against core", () => {
           ]);
         }
       }
-      const [line] = await logged("internal-with-cause-die");
-      expect(line).toContain("Server action error");
-      expect(line).toContain("ROOT CAUSE");
     } finally {
       log.mockRestore();
     }
   });
 
-  // The sensitive stage rebuilds every failure it redacts; the answer and the log must stay core's.
+  // The sensitive stage rebuilds every failure it redacts; the answer and the log must stay as 0.16's.
   const sensitiveAsCore = async (names: string[]) => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -696,32 +686,27 @@ describe("errors an action throws, against core", () => {
     }
   };
 
-  it("answers and logs a failure of an action with Sensitive fields as core does for one without", () =>
-    sensitiveAsCore(
-      Object.keys(kinds).filter((kind) => kind !== "internal-with-cause"),
-    ));
+  it("answers and logs a failure of an action with Sensitive fields as 0.16 did for one without", () =>
+    sensitiveAsCore(Object.keys(kinds)));
 
-  it("logs a core 5xx error of an action with Sensitive fields with its cause, as core does", () =>
-    sensitiveAsCore(["internal-with-cause"]));
-
-  it("redacts a Sensitive input from the message of a core error, as core does", async () => {
+  it("redacts a Sensitive input from the message of a declared error", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       resetEffectRegistry();
       const service = defineService("leak");
       const errors = {
         validation: (token: string) =>
-          new ValidationError(`bad token ${token}`, [
-            { path: "/token", message: "x" },
-          ]),
+          new ValidationError({
+            message: `bad token ${token}`,
+            errors: [{ path: "/token", message: "x" }],
+          }),
         "validation-500": (token: string) =>
-          new ValidationError(
-            `bad token ${token}`,
-            [{ path: "/token", message: "x" }],
-            500,
-          ),
-        action: (token: string) =>
-          new ActionExecutionError("BAD", `bad token ${token}`, 400),
+          new ValidationError({
+            message: `bad token ${token}`,
+            status: 500,
+            errors: [{ path: "/token", message: "x" }],
+          }),
+        action: (token: string) => new Down({ message: `bad token ${token}` }),
       };
       for (const [name, make] of Object.entries(errors))
         service.action({
@@ -754,24 +739,10 @@ describe("errors an action throws, against core", () => {
     }
   });
 
-  it("keeps core's code, status, message and details, and hides everything core hides", async () => {
+  it("hides everything an undeclared throw carries", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       const effect = build();
-      expect(await seen(await post(effect, "conflict-die"))).toEqual({
-        status: 409,
-        body: {
-          name: "ActionExecutionError",
-          code: "CLASH",
-          message: "Clash",
-          status: 409,
-          details: { id: "a", n: [1, 2] },
-        },
-      });
-      // A 5xx core error keeps its message; a library error with a status is a 500 with no message.
-      expect(
-        (await seen(await post(effect, "upstream-sync"))).body.message,
-      ).toBe("Bad gateway: x");
       for (const kind of [
         "library-404",
         "library-500",
@@ -838,9 +809,9 @@ describe("errors an action throws, against core", () => {
 });
 
 describe("socket handler failures, against core", () => {
-  it("answers a declared 5xx core error with an error frame and logs the same lines as core", async () => {
+  it("answers a declared 5xx error with an error frame and logs the same lines as 0.16", async () => {
     resetEffectRegistry();
-    const down = () => new ActionExecutionError("DOWN", "Down", 503);
+    const down = () => new Down({ message: "Down" });
     const effect = defineService("chat");
     effect.socket({
       name: "live",

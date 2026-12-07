@@ -123,20 +123,12 @@ const STANDARD_CLASSES: ErrorClasses = [
   InternalServerError,
 ];
 
-/**
- * Whether `failure` is a standard error (validation apart) or an instance of
- * one of the `declared` classes. An error thrown by 0.16's core counts when its
- * code is one of theirs, as it did when `errors` was a map of codes.
- */
+/** Whether `failure` is a standard error (validation apart) or an instance of one of the `declared` classes. */
 export const isDeclaredOrStandard = (
   failure: unknown,
   declared: ErrorClasses = [],
 ): failure is Failure =>
-  [...STANDARD_CLASSES, ...declared].some(
-    (cls) =>
-      failure instanceof cls ||
-      (failure instanceof BrickError && failure.code === classCode(cls)),
-  );
+  [...STANDARD_CLASSES, ...declared].some((cls) => failure instanceof cls);
 
 /**
  * What Brick's own infrastructure fails with: drizzle's Effect drivers, the SQL
@@ -186,7 +178,7 @@ const CLIENT_CLOSED_REQUEST = {
 
 /**
  * A failure with no class of its own: a body over its limit (413), a store that
- * is down (503), or an error thrown by 0.16's core. It carries a free `code`, an
+ * is down (503). It carries a free `code`, an
  * HTTP `status` and optional `details`. An action does not fail with it.
  */
 export class BrickError extends Data.TaggedError("BrickError")<{
@@ -194,7 +186,7 @@ export class BrickError extends Data.TaggedError("BrickError")<{
   readonly message: string;
   readonly status: number;
   readonly details?: unknown;
-  /** The error this one stands for, kept for the log: core's error with its own `cause`. */
+  /** The error this one stands for, kept for the log, as a prefixed CRUD failure keeps the one it prefixes. */
   readonly cause?: unknown;
 }> {}
 
@@ -346,86 +338,9 @@ function withCause<E extends Error>(error: E, cause: unknown): E {
   return error;
 }
 
-const isIssue = (item: unknown): item is ValidationIssue & { type?: number } =>
-  item !== null &&
-  typeof item === "object" &&
-  typeof (item as ValidationIssue).path === "string" &&
-  typeof (item as ValidationIssue).message === "string";
-
-/**
- * Whether `value` is an error of core's class `name`, or of a subclass: core's
- * `instanceof`, without importing core (a second copy of core has its own
- * classes). Core sets `name` in its constructors, which a minifier cannot
- * rename, so that settles it for an `Error`. A class name does not survive
- * minification, so the prototype chain is only the fallback for a subclass that
- * sets its own `name`.
- */
-const inheritsFrom = (value: object, name: string): boolean => {
-  if (value instanceof Error && value.name === name) return true;
-  for (
-    let at = Object.getPrototypeOf(value);
-    at;
-    at = Object.getPrototypeOf(at)
-  )
-    if (Object.hasOwn(at, "constructor") && at.constructor?.name === name)
-      return true;
-  return false;
-};
-
-/** The `name` of the core error a failure stands for, as core answers the error's `name`. */
-const names = new WeakMap<object, string>();
-
-function named<F extends object>(failure: F, core: object): F {
-  const { name } = core as { name?: unknown };
-  if (typeof name === "string") names.set(failure, name);
-  return failure;
-}
-
-/**
- * The failure `value` stands for, or `undefined`. It takes this package's own
- * errors, and an error thrown by 0.16's core, which that core answered with its code,
- * status and details wherever it came from: an `ActionExecutionError` (or a
- * subclass of it) with a string `code` and `message` and a 4xx or 5xx `status`,
- * and a `ValidationError` with its `errors`. Core checks the class and nothing
- * else, so any other value that carries a `status` (an Elysia or third-party
- * error, a plain `Error`) is not one.
- */
-export function asFailure(value: unknown): Failure | undefined {
-  if (value instanceof BrickError || isTagged(value)) return value;
-  if (value === null || typeof value !== "object") return undefined;
-  const { code, message, status, details, errors } = value as Record<
-    string,
-    unknown
-  >;
-  if (typeof message !== "string" || !isHttpStatus(status)) return undefined;
-  if (inheritsFrom(value, "ActionExecutionError") && typeof code === "string")
-    return named(
-      new BrickError({ code, message, status, details, cause: value }),
-      value,
-    );
-  if (
-    inheritsFrom(value, "ValidationError") &&
-    code === "VALIDATION_FAILED" &&
-    Array.isArray(errors) &&
-    errors.every(isIssue)
-  )
-    return named(
-      withCause(
-        new ValidationError({
-          message,
-          status,
-          errors: errors.map(({ path, message, type }) => ({
-            path,
-            message,
-            ...(typeof type === "number" && { type }),
-          })),
-        }),
-        value,
-      ),
-      value,
-    );
-  return undefined;
-}
+/** The failure `value` stands for: a `BrickError` or an instance of a declared error class, else `undefined`. */
+export const asFailure = (value: unknown): Failure | undefined =>
+  value instanceof BrickError || isTagged(value) ? value : undefined;
 
 /** The first failure in `cause`, typed or a defect, that `asFailure` recognises. */
 export function failureOfCause(
@@ -488,8 +403,6 @@ export function redactedCopy<F extends Failure>(
       ...(own !== undefined && { details }),
     });
   }
-  const name = names.get(failure);
-  if (name !== undefined) names.set(copy, name);
   if (built.has(failure)) built.add(copy);
   if (logged.has(failure)) logged.add(copy);
   return copy as F;
@@ -523,7 +436,7 @@ function logServerFailure(
 export function toWireError(error: Failure): WireError {
   if (error instanceof ValidationError)
     return {
-      name: names.get(error) ?? "ValidationError",
+      name: "ValidationError",
       code: codeOf(error),
       message: error.message,
       status: error.status,
@@ -532,9 +445,7 @@ export function toWireError(error: Failure): WireError {
       }),
     };
   return {
-    name:
-      names.get(error) ??
-      (built.has(error) ? "InternalServerError" : "ActionExecutionError"),
+    name: built.has(error) ? "InternalServerError" : "ActionExecutionError",
     code: codeOf(error),
     message: error.message,
     status: statusOf(error),
@@ -543,9 +454,9 @@ export function toWireError(error: Failure): WireError {
 }
 
 /**
- * The failure a cause stands for: a declared one, or a core error (see
- * `asFailure`), is kept; anything else (an unknown failure or a defect) is logged and becomes `INTERNAL_SERVER_ERROR`
- * (500), with the cause kept out of the result.
+ * The failure a cause stands for: a declared one (see `asFailure`) is kept;
+ * anything else (an unknown failure or a defect) is logged and becomes
+ * `INTERNAL_SERVER_ERROR` (500), with the cause kept out of the result.
  */
 export function toFailure(
   cause: Cause.Cause<unknown>,

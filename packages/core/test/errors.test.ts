@@ -1,6 +1,4 @@
 import { expect, it, spyOn } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { Cause, Context, Effect, Schema } from "effect";
 import {
   BadRequest,
@@ -20,10 +18,6 @@ import {
   toWireError,
 } from "../src";
 import { asFailure, checkErrorClasses } from "../src/errors";
-import {
-  ActionExecutionError,
-  ValidationError as CoreValidation,
-} from "./classic-errors";
 import { postJson, track } from "./helpers";
 
 class Taken extends Schema.TaggedError<Taken>()(
@@ -351,34 +345,20 @@ it("groups declared errors in OpenAPI under shared envelopes", () => {
   ).toEqual(["FIRST", "SECOND"]);
 });
 
-it("recognises core's errors by their class and shape, and nothing else", () => {
-  expect(
-    asFailure(new ActionExecutionError("A", "m", 409, { x: 1 })),
-  ).toMatchObject({
-    _tag: "BrickError",
-    code: "A",
-    status: 409,
-    details: { x: 1 },
-  });
-  expect(
-    asFailure(new CoreValidation("bad", [{ path: "/a", message: "m" }], 500)),
-  ).toMatchObject({
-    _tag: "ValidationError",
-    status: 500,
-    errors: [{ path: "/a" }],
-  });
+it("recognises only a BrickError and an instance of a declared class", () => {
   const own = new BrickError({ code: "A", message: "m", status: 400 });
   expect(asFailure(own)).toBe(own);
-  const core = new ActionExecutionError("A", "m", 400);
+  const taken = new Taken({ message: "m" });
+  expect(asFailure(taken)).toBe(taken);
+  // A shape that 0.16's core answered with its code and status is a plain defect now.
   for (const value of [
-    Object.assign(new Error("m"), { status: 404, code: "A" }),
-    Object.assign(new Error("m"), { status: 404 }),
     { name: "ActionExecutionError", code: "A", message: "m", status: 404 },
-    Object.assign(new ActionExecutionError("A", "m", 400), { status: 404.5 }),
-    Object.assign(new ActionExecutionError("A", "m", 400), { status: 200 }),
-    Object.assign(new ActionExecutionError("A", "m", 400), { code: 5 }),
-    Object.assign(new CoreValidation("bad"), { errors: [{ path: 1 }] }),
-    Object.assign(core, { message: undefined }),
+    Object.assign(new Error("m"), {
+      name: "ActionExecutionError",
+      code: "A",
+      status: 409,
+    }),
+    Object.assign(new Error("m"), { status: 404 }),
     "string",
     null,
     undefined,
@@ -386,35 +366,32 @@ it("recognises core's errors by their class and shape, and nothing else", () => 
     expect(asFailure(value)).toBeUndefined();
 });
 
-it("recognises core's errors in a minified bundle, where class names are renamed", async () => {
-  const dir = mkdtempSync(join(import.meta.dir, ".minified-"));
+it("answers 500 with the generic message for a thrown object shaped like 0.16's ActionExecutionError", async () => {
+  const log = spyOn(console, "error").mockImplementation(() => {});
   try {
-    const entry = join(dir, "app.ts");
-    writeFileSync(
-      entry,
-      `export { ActionExecutionError, ValidationError } from ${JSON.stringify(join(import.meta.dir, "classic-errors"))};`,
-    );
-    const built = await Bun.build({
-      entrypoints: [entry],
-      target: "bun",
-      minify: true,
-      outdir: dir,
-      naming: "bundle.js",
+    const service = defineService("classic_shape");
+    service.action({
+      name: "go",
+      execute: () =>
+        Effect.die(
+          Object.assign(new Error("classic secret"), {
+            name: "ActionExecutionError",
+            code: "NOT_FOUND",
+            status: 404,
+            details: { secret: 1 },
+          }),
+        ),
     });
-    expect(built.success).toBe(true);
-    const bundle = await import(join(dir, "bundle.js"));
-    // The bundle's classes are not the test's own, and minified to other names.
-    expect(bundle.ActionExecutionError).not.toBe(ActionExecutionError);
-    expect(bundle.ActionExecutionError.name).not.toBe("ActionExecutionError");
-    expect(
-      asFailure(new bundle.ActionExecutionError("A", "m", 409, { x: 1 })),
-    ).toMatchObject({ _tag: "BrickError", code: "A", status: 409 });
-    expect(
-      asFailure(
-        new bundle.ValidationError("bad", [{ path: "/a", message: "m" }]),
-      ),
-    ).toMatchObject({ _tag: "ValidationError", status: 400 });
+    const app = track(brick({ services: [service], requestLogging: false }));
+    const response = await postJson(app, "/api/classic_shape/go", {});
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      name: "InternalServerError",
+      code: "INTERNAL_SERVER_ERROR",
+      message: "Internal Server Error",
+      status: 500,
+    });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    log.mockRestore();
   }
 });

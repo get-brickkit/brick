@@ -1,4 +1,5 @@
 // What `crud-wire.test.ts` asks of the app: the inputs the frozen 0.16 answers in `fixtures/wire/crud.json` were recorded with.
+import { Forbidden, InternalServerError, ValidationError } from "../src";
 
 export const fields = {
   id: { read: true, filter: ["eq", "in", "gt"], sort: true },
@@ -100,38 +101,18 @@ export async function readAnswer(response: Response) {
   return { status: response.status, body: await response.json() };
 }
 
-type Classes = {
-  ActionExecutionError: new (
-    code: string,
-    message: string,
-    status?: number,
-    details?: unknown,
-    options?: ErrorOptions,
-  ) => Error;
-  ValidationError: new (
-    message: string,
-    errors?: { path: string; message: string; type?: number }[],
-    status?: number,
-  ) => Error;
-};
-
-/** A hook that throws or fails on the second item. Core prefixes only an ActionExecutionError; anything else passes through. */
-export const hookErrors = ({
-  ActionExecutionError,
-  ValidationError,
-}: Classes): Record<string, () => unknown> => ({
-  core: () => new ActionExecutionError("FORBIDDEN", "nope", 403),
-  "core-502": () => new ActionExecutionError("UPSTREAM", "down", 502, { a: 1 }),
+/** A hook that throws or fails on the second item. A standard error is prefixed with the item; anything else passes through. */
+export const hookErrors = (): Record<string, () => unknown> => ({
+  core: () => new Forbidden({ message: "nope" }),
   validation: () =>
-    new ValidationError("Bad input", [{ path: "/a", message: "required" }]),
+    new ValidationError({
+      message: "Bad input",
+      errors: [{ path: "/a", message: "required" }],
+    }),
   "core-500-cause": () =>
-    new ActionExecutionError(
-      "INTERNAL_SERVER_ERROR",
-      "db failed",
-      500,
-      undefined,
-      { cause: new Error("ROOT CAUSE") },
-    ),
+    Object.assign(new InternalServerError({ message: "db failed" }), {
+      cause: new Error("ROOT CAUSE"),
+    }),
   plain: () => new Error("private"),
 });
 

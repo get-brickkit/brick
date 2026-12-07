@@ -7,7 +7,6 @@ import {
   spyOn,
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { ActionExecutionError } from "./classic-errors";
 import { Context, Effect, Redacted, Schema } from "effect";
 import {
   Sensitive,
@@ -112,6 +111,12 @@ function integrations(
   return { service, webhook, calls };
 }
 
+class Gone extends Schema.TaggedError<Gone>()(
+  "Gone",
+  { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+  { httpApiStatus: 410 },
+) {}
+
 const body = JSON.stringify({ action: "a" });
 const send = (
   app: ReturnType<typeof serve>,
@@ -120,13 +125,12 @@ const send = (
 ) => post(app, body, signed(id, extra)(body));
 
 describe("failures", () => {
-  it("answers a core error a delivery throws or fails with by its code and status, and any other as a 500", async () => {
+  it("answers a declared error a delivery throws or fails with by its code and status, and any other as a 500", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       for (const run of [Effect.fail, Effect.die]) {
         const { service } = integrations({
-          execute: () =>
-            run(new ActionExecutionError("GONE", "Gone", 410, { a: 1 })),
+          execute: () => run(new Gone({ message: "Gone", details: { a: 1 } })),
         });
         const response = await send(serve(service), "1");
         expect(response.status).toBe(410);

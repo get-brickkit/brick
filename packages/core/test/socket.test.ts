@@ -4,7 +4,6 @@ import {
   createBrickClient,
   type BrickClientSocket,
 } from "../src/client";
-import { ActionExecutionError } from "./classic-errors";
 import { Context, Effect, Layer, Schema } from "effect";
 import {
   BrickError,
@@ -159,7 +158,7 @@ it("sends a declared handler error to the client and keeps the connection open",
   }
 });
 
-it("answers a core error as a declared one, failed or thrown, and closes on one it does not declare", async () => {
+it("answers a declared error, failed or thrown", async () => {
   const service = defineService("chat");
   service.socket({
     name: "live",
@@ -169,12 +168,10 @@ it("answers a core error as a declared one, failed or thrown, and closes on one 
     errors: [TooLong],
     handlers: {
       say: ({ input }) => {
-        const error = new ActionExecutionError(
-          input === "other" ? "OTHER" : "TOO_LONG",
-          "Core says no",
-          422,
-          { max: 3 },
-        );
+        const error = new TooLong({
+          message: "Core says no",
+          details: { max: 3 },
+        });
         return input === "die" ? Effect.die(error) : Effect.fail(error);
       },
     },
@@ -193,9 +190,6 @@ it("answers a core error as a declared one, failed or thrown, and closes on one 
   }).chat.live.connect({ reconnect: false });
   const failures: any[] = [];
   live.onHandlerError((error) => failures.push(error));
-  const closed = new Promise((resolve) =>
-    live.onClose(({ code }) => resolve(code)),
-  );
   await live.ready;
   live.send("say", "fail");
   live.send("say", "die");
@@ -209,13 +203,6 @@ it("answers a core error as a declared one, failed or thrown, and closes on one 
       status: 422,
       details: { max: 3 },
     });
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    live.send("say", "other");
-    expect(await closed).toBe(1011);
-  } finally {
-    log.mockRestore();
-  }
 });
 
 it("closes on an error code the socket does not declare, and logs it", async () => {

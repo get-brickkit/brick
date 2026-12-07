@@ -182,7 +182,7 @@ export async function generatedFrom(
 
 // Errors an action throws
 
-/** An error a library throws with a `status`: core does not know it, and answers 500. */
+/** An error a library throws with a `status`: Brick does not know it, and answers 500. */
 const library = (status: number) =>
   Object.assign(new Error("library secret"), {
     status,
@@ -190,78 +190,19 @@ const library = (status: number) =>
     details: { secret: 1 },
   });
 
-/** The values an action throws, built with the error classes of whichever version runs them. */
-export const errorKinds = (classes: {
-  ActionExecutionError: new (
-    code: string,
-    message: string,
-    status?: number,
-    details?: unknown,
-    options?: ErrorOptions,
-  ) => Error;
-  ValidationError: new (
-    message: string,
-    errors?: { path: string; message: string; type?: number }[],
-    status?: number,
-  ) => Error;
-}): Record<string, () => unknown> => {
-  const { ActionExecutionError, ValidationError } = classes;
-  return {
-    "not-found": () =>
-      new ActionExecutionError("NOT_FOUND", "No such row", 404),
-    conflict: () =>
-      new ActionExecutionError("CLASH", "Clash", 409, { id: "a", n: [1, 2] }),
-    "no-details": () => new ActionExecutionError("FORBIDDEN", "Nope", 403),
-    upstream: () =>
-      new ActionExecutionError("UPSTREAM", "Bad gateway: x", 502, { a: 1 }),
-    subclass: () =>
-      new (class Locked extends ActionExecutionError {})(
-        "LOCKED",
-        "Locked",
-        423,
-      ),
-    // Core answers the error's own `name`.
-    "renamed-4xx": () =>
-      Object.assign(new ActionExecutionError("TEAPOT", "Short", 418), {
-        name: "TeapotError",
-      }),
-    "renamed-internal": () =>
-      Object.assign(
-        new ActionExecutionError("INTERNAL_SERVER_ERROR", "boom", 500),
-        { name: "InternalServerError" },
-      ),
-    "renamed-validation": () =>
-      Object.assign(
-        new ValidationError("Bad output", [{ path: "/a", message: "x" }], 500),
-        { name: "OutputError" },
-      ),
-    validation: () =>
-      new ValidationError("Bad input", [
-        { path: "/a", message: "required", type: 45 },
-        { path: "/b", message: "too long" },
-      ]),
-    "validation-500": () =>
-      new ValidationError("Bad output", [{ path: "/a", message: "x" }], 500),
-    "library-404": () => library(404),
-    "library-500": () => library(500),
-    "internal-with-cause": () =>
-      new ActionExecutionError(
-        "INTERNAL_SERVER_ERROR",
-        "db failed",
-        500,
-        undefined,
-        { cause: new Error("ROOT CAUSE") },
-      ),
-    plain: () => new Error("private"),
-    string: () => "private",
-    lookalike: () => ({
-      code: "NOT_FOUND",
-      message: "Looks like one",
-      status: 404,
-    }),
-    "code-only": () => Object.assign(new Error("x"), { code: "NOT_FOUND" }),
-  };
-};
+/** The values an action throws that are not one of its declared errors: each answers a generic 500, whatever its shape. */
+export const errorKinds = (): Record<string, () => unknown> => ({
+  "library-404": () => library(404),
+  "library-500": () => library(500),
+  plain: () => new Error("private"),
+  string: () => "private",
+  lookalike: () => ({
+    code: "NOT_FOUND",
+    message: "Looks like one",
+    status: 404,
+  }),
+  "code-only": () => Object.assign(new Error("x"), { code: "NOT_FOUND" }),
+});
 
 export const postAction = (instance: Handles, name: string) =>
   instance.handle(

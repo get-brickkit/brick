@@ -1,6 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { ActionExecutionError } from "./classic-errors";
-import { Effect, Layer, Context } from "effect";
+import { Effect, Layer, Context, Schema } from "effect";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
@@ -12,6 +11,17 @@ import {
   type EndpointDefinition,
 } from "../src";
 import { get, postJson, track } from "./helpers";
+
+class Gone extends Schema.TaggedError<Gone>()(
+  "Gone",
+  { message: Schema.String, details: Schema.optional(Schema.Unknown) },
+  { httpApiStatus: 410 },
+) {}
+class Missing extends Schema.TaggedError<Missing>()(
+  "Missing",
+  { message: Schema.String },
+  { httpApiStatus: 404 },
+) {}
 
 class Greeter extends Context.Service<Greeter, { hello(): string }>()(
   "test/Greeter",
@@ -283,7 +293,7 @@ describe("app.endpoint()", () => {
     }
   });
 
-  it("answers a thrown { status } and a core error as core's endpoints do", async () => {
+  it("answers a thrown { status } and a declared error", async () => {
     const error = spyOn(console, "error").mockImplementation(() => {});
     try {
       const app = track(brick({ services: [], requestLogging: false }));
@@ -293,10 +303,9 @@ describe("app.endpoint()", () => {
         "/die-server-status": () =>
           Effect.die(Object.assign(new Error("secret"), { status: 502 })),
         "/die-core": () =>
-          Effect.die(new ActionExecutionError("GONE", "Gone", 410, { a: 1 })),
-        // A core error is answered as it is, even when its status is 4xx.
-        "/fail-core": () =>
-          Effect.fail(new ActionExecutionError("MISSING", "Missing", 404)),
+          Effect.die(new Gone({ message: "Gone", details: { a: 1 } })),
+        // A declared error is answered as it is, even when its status is 4xx.
+        "/fail-core": () => Effect.fail(new Missing({ message: "Missing" })),
       };
       for (const [path, handler] of Object.entries(paths))
         app.endpoint({ method: "GET", path, handler });

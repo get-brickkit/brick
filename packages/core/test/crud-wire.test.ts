@@ -4,7 +4,6 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import { crud, defineAction } from "../src";
 import { recorded } from "./recorded";
-import { ActionExecutionError, ValidationError } from "./classic-errors";
 import { json, sqliteFixture } from "./crud-helpers";
 import {
   actionAnswer,
@@ -92,7 +91,7 @@ test("the OpenAPI document types a number id as core does, a number in the path"
   expect(idOf).toBe(expected);
 });
 
-const hookKinds = hookErrors({ ActionExecutionError, ValidationError });
+const hookKinds = hookErrors();
 const hookForms: Record<string, (make: () => unknown) => unknown> = {
   throw: (make) => {
     throw make();
