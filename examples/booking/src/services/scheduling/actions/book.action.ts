@@ -17,6 +17,7 @@ import { isUniqueViolation } from "../unique-violation";
 
 export const book = scheduling.action({
   name: "book",
+  emits: ["scheduling.bookingCreated"],
   input: Schema.Struct({
     eventTypeId: Schema.String,
     startsAt: Schema.Date,

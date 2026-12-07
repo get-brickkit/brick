@@ -11,6 +11,7 @@ import { messages } from "../tables/messages.table";
 
 export const postMessage = chat.action({
   name: "postMessage",
+  emits: ["chat.messagePosted"],
   input: Schema.Struct({ roomId: RoomId, text: MessageText }),
   rateLimit: { per: "actor", max: 20, windowMs: 10_000 },
   output: Message,
