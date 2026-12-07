@@ -1,6 +1,6 @@
 ---
-title: How to give Claude Code or Cursor access to your backend's requests and logs
-description: Give Claude Code or Cursor read access to your backend's requests, traces and logs over MCP, so the agent debugs a failing API call from the evidence.
+title: How to give Claude Code and Cursor access to your API logs
+description: Give Claude Code and Cursor access to your API logs, requests and traces over MCP, so the agent debugs a failing call from the evidence instead of a guess.
 date: 2026-12-08
 category: guide
 author: Chandra Prakash
@@ -26,15 +26,18 @@ The answer was already on my machine. `brick dev` records every request with its
 
 ```sh
 bunx @brickkit/cli new my-app
+cd my-app
+rm -rf src/services/todos drizzle
 ```
 
-Or set one up by hand, which is what the rest of this post assumes:
+The last line deletes the template's `todos` service and its migrations, because the waitlist service replaces it. Or set the app up by hand:
 
 ```sh
 mkdir my-app && cd my-app
 bun init -y
-bun add @brickkit/core @effect/sql-sqlite-bun
+bun add @brickkit/core @effect/sql-sqlite-bun effect drizzle-orm@1.0.0-rc.6
 bun add -d @brickkit/cli oxlint
+bun pm pkg set scripts.db:generate="brick db generate src/app.ts"
 ```
 
 ## Give the agent the rules first
@@ -106,6 +109,7 @@ import { databasePath } from "../../secrets";
 import { signups } from "./tables/signups.table";
 
 export const database = defineDatabase({
+  name: "main",
   sqlite: databasePath.require(),
   tables: { signups },
 });
@@ -122,7 +126,12 @@ export const join = waitlist.action({
   name: "join",
   public: true,
   rateLimit: [{ per: "ip", max: 10, windowMs: 60_000 }],
-  input: Schema.Struct({ email: Schema.String }),
+  input: Schema.Struct({
+    email: Schema.String.check(
+      Schema.isMaxLength(254),
+      Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/),
+    ),
+  }),
   output: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input, ctx }) {
     const email = input.email.trim().toLowerCase();
@@ -147,27 +156,31 @@ export {};
 ```
 
 ```ts title="src/app.ts"
-import { brick, defineStorage, memory, syncSchema } from "@brickkit/core";
+import { brick, defineStorage, memory, migrateDatabase } from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { database, waitlist } from "./services/waitlist/waitlist.service";
 
-// Creates the tables at startup. Use migrations in production.
-const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
-  Layer.provide(database.layer),
-);
+// Applies the migrations in drizzle/main when the app starts.
+const Migrated = Layer.effectDiscard(
+  migrateDatabase(database, "drizzle/main"),
+).pipe(Layer.provide(database.layer));
 
 export const appOptions = {
   services: [waitlist],
   layer: Migrated,
-  // Counts the rate limit. Use redis() when several processes serve the app.
+  // shortcut: memory() counts the rate limit in one process and resets on restart.
+  // With several processes, use redis() with a REDIS_URL from src/secrets.ts.
   storage: defineStorage({ driver: memory() }),
 };
 
 export default brick(appOptions);
 ```
 
+Write the first migration from the table, then check the project:
+
 ```sh
+bun run db:generate
 bunx brick lint
 bunx tsc --noEmit
 ```
@@ -198,16 +211,16 @@ claude mcp add --transport http brick http://127.0.0.1:9400/mcp
 
 The server lists these tools for this app:
 
-| Tool            | What the agent gets                                                                               |
-| --------------- | ------------------------------------------------------------------------------------------------- |
-| `summary`       | Request count, client and server errors, median and p95 duration, the five slowest endpoints.     |
+| Tool            | What the agent gets                                                                              |
+| --------------- | ------------------------------------------------------------------------------------------------ |
+| `summary`       | Request count, client and server errors, median and p95 duration, the five slowest endpoints.    |
 | `list_requests` | One row per request: trace ID, endpoint, status, outcome, duration, action, the failure message. |
-| `get_trace`     | One request as a tree of spans, with attributes such as the SQL, log lines and errors.            |
-| `search_logs`   | Log lines by text and level, newest first, each with its trace ID.                                |
-| `list_errors`   | Server errors and crashes since the dashboard started, with stacks.                               |
-| `list_reloads`  | Each start and restart of the app and why.                                                        |
-| `app_overview`  | Services, actions and their routes, tables, events, listeners, schedules.                         |
-| `get_openapi`   | The app's OpenAPI operations.                                                                     |
+| `get_trace`     | One request as a tree of spans, with attributes such as the SQL, log lines and errors.           |
+| `search_logs`   | Log lines by text and level, newest first, each with its trace ID.                               |
+| `list_errors`   | Server errors and crashes since the dashboard started, with stacks.                              |
+| `list_reloads`  | Each start and restart of the app and why.                                                       |
+| `app_overview`  | Services, actions and their routes, tables, events, listeners, schedules.                        |
+| `get_openapi`   | The app's OpenAPI operations.                                                                    |
 
 An app with schedules or workflows also gets `list_schedules`, `list_runs` and `get_run`. [MCP for agents](/docs/dashboard/mcp-for-agents) lists every tool and when it appears.
 
@@ -258,7 +271,7 @@ The client sees nothing useful, which is right. A 500 shouldn't leak internals. 
 }
 ```
 
-The row names the action and the failed query, but not why the query failed. So the agent called `get_trace` with that `traceId`. The answer is a tree of spans: the HTTP request, the action, its handler, and the SQL statement. Here is the SQL span, trimmed to its status and attributes, and the last line of the error log on the request span:
+The row names the action and the failed query, but not why the query failed. So the agent called `get_trace` with that trace ID. The answer is a tree of spans: the HTTP request, the action, its handler, and the SQL statement. Here is the SQL span, trimmed to its status and attributes, and the last line of the error log on the request span:
 
 ```json
 {
@@ -281,7 +294,7 @@ The row names the action and the failed query, but not why the query failed. So 
 
 `UNIQUE constraint failed: signups.email`. The action lowercases the email, `Ada@Example.com` becomes `ada@example.com`, and that row already exists. The agent got there in two tool calls, without opening a file.
 
-Joining twice should just work, so the fix is to ignore the conflict:
+Joining twice should succeed, so the fix is to ignore the conflict:
 
 ```ts title="src/services/waitlist/actions/join.action.ts"
 import { Effect, Schema } from "effect";
@@ -292,7 +305,12 @@ export const join = waitlist.action({
   name: "join",
   public: true,
   rateLimit: [{ per: "ip", max: 10, windowMs: 60_000 }],
-  input: Schema.Struct({ email: Schema.String }),
+  input: Schema.Struct({
+    email: Schema.String.check(
+      Schema.isMaxLength(254),
+      Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/),
+    ),
+  }),
   output: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input, ctx }) {
     const email = input.email.trim().toLowerCase();

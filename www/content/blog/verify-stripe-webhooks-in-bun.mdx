@@ -1,6 +1,6 @@
 ---
 title: How to verify Stripe webhooks in Bun
-description: Verify Stripe webhook signatures in Bun, reject replays, run each event once, and handle checkout and subscription events, with tests that sign payloads.
+description: Verify Stripe webhook signatures in Bun, reject replays, run each event once, and keep subscriptions right when events arrive out of order, with signed tests.
 date: 2026-12-08
 category: guide
 author: Chandra Prakash
@@ -13,9 +13,11 @@ What you'll build:
 
 - A `POST /api/billing/stripe` route that answers 401 to anything Stripe didn't sign.
 - Duplicate deliveries answered with `{ "duplicate": true }`, without running the handler again.
-- A `subscriptions` table kept up to date from `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted`.
-- A warning in the logs for `invoice.payment_failed`.
+- A `subscriptions` table kept up to date from checkout and subscription events, even when Stripe sends them out of order.
+- A warning in the logs for `invoice.payment_failed`, where your "update your card" email goes.
 - Local testing with the Stripe CLI, and `bun test` tests that sign their own payloads.
+
+The payloads in this post follow Stripe API version `2026-11-18.endive`.
 
 ## Create the app
 
@@ -25,6 +27,12 @@ cd my-app
 ```
 
 To start from the finished code instead, run `bunx @brickkit/cli new my-app --example billing`.
+
+The template ships a `todos` service. Delete it and its migrations, because the billing service replaces it:
+
+```sh
+rm -rf src/services/todos drizzle
+```
 
 The app uses the `layout` lint preset, so every file below goes where its kind says: a webhook in `webhooks/`, a table in `tables/`. If your `brick.config.ts` doesn't turn it on yet, make it look like this:
 
@@ -36,29 +44,34 @@ export default defineConfig({
 });
 ```
 
-## Declare the signing secret
+## Declare the secrets
 
-Every environment value goes through `defineSecret` in one file. The app checks them all when it starts, so a deploy without the Stripe secret fails at boot, not at the first webhook.
+Every environment value goes through `defineSecret` in one file. The app checks them all when it starts, so a deploy without the Stripe secret or the Redis URL fails at boot, not at the first webhook.
 
 ```ts title="src/secrets.ts"
 import { defineSecret } from "@brickkit/core";
 
 export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
 export const stripeWebhookSecret = defineSecret("STRIPE_WEBHOOK_SECRET");
+// Where Brick remembers the Stripe event IDs it handled.
+export const redisUrl = defineSecret("REDIS_URL").url();
 ```
 
 ## Add the table and the service
 
-I keep one row per Stripe subscription. `userId` is your own user, which you pass to Checkout as `client_reference_id`.
+I keep one row per Stripe subscription. `userId` is your own user, which you pass to Checkout as `client_reference_id`. `stripeEventAt` holds the `created` time of the last event applied to the row, which is how the webhook tells a late event from a new one.
 
 ```ts title="src/services/billing/tables/subscriptions.table.ts"
-import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const subscriptions = sqliteTable("subscriptions", {
   id: text("id").primaryKey(),
   customerId: text("customer_id").notNull(),
   userId: text("user_id"),
   status: text("status").notNull(),
+  priceId: text("price_id"),
+  // The `created` time, in Unix seconds, of the last subscription event applied.
+  stripeEventAt: integer("stripe_event_at").notNull(),
 });
 ```
 
@@ -68,6 +81,7 @@ import { databasePath } from "../../secrets";
 import { subscriptions } from "./tables/subscriptions.table";
 
 export const database = defineDatabase({
+  name: "main",
   sqlite: databasePath.require(),
   tables: { subscriptions },
 });
@@ -75,12 +89,15 @@ export const database = defineDatabase({
 export const billing = defineService("billing", { database });
 ```
 
+`name: "main"` is the folder the migrations go to, `drizzle/main`.
+
 ## Write the webhook
 
 This is the whole thing. Read it once, then I'll go through the parts that matter.
 
 ```ts title="src/services/billing/webhooks/stripe.webhook.ts"
 import { stripeSignature } from "@brickkit/core";
+import { lte, ne, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { stripeWebhookSecret } from "../../../secrets";
 import { billing } from "../billing.service";
@@ -89,6 +106,8 @@ import { subscriptions } from "../tables/subscriptions.table";
 const StripeEvent = Schema.Struct({
   id: Schema.String,
   type: Schema.String,
+  // When Stripe created the event, in Unix seconds.
+  created: Schema.Number,
   data: Schema.Struct({ object: Schema.Unknown }),
 });
 
@@ -101,16 +120,32 @@ const Subscription = Schema.Struct({
   id: Schema.String,
   customer: Schema.String,
   status: Schema.String,
+  items: Schema.Struct({
+    data: Schema.Array(
+      Schema.Struct({ price: Schema.Struct({ id: Schema.String }) }),
+    ),
+  }),
 });
 const Invoice = Schema.Struct({
   id: Schema.String,
-  customer: Schema.String,
+  customer: Schema.NullOr(Schema.String),
   attempt_count: Schema.Number,
 });
 
-// A signed event whose object does not match is a bug on our side: a 500, so Stripe retries.
-const read = <S extends Schema.Top>(schema: S, object: unknown) =>
-  Schema.decodeUnknownEffect(schema)(object).pipe(Effect.orDie);
+// An object that doesn't match is logged and answered with 200. A 500 would make
+// Stripe resend the same payload for days, and Stripe disables failing endpoints.
+const read = <S extends Schema.Top>(
+  schema: S,
+  event: typeof StripeEvent.Type,
+) =>
+  Schema.decodeUnknownEffect(schema)(event.data.object).pipe(
+    Effect.tapError((error) =>
+      Effect.logError(
+        `Stripe event ${event.id} (${event.type}) did not decode: ${error.message}`,
+      ),
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
 
 export const stripe = billing.webhook({
   name: "stripe",
@@ -118,19 +153,21 @@ export const stripe = billing.webhook({
   input: StripeEvent,
   eventId: ({ input }) => Effect.succeed(input.id),
   execute: function* ({ input, ctx }) {
-    const object = input.data.object;
     switch (input.type) {
       case "checkout.session.completed": {
-        const session = yield* read(CheckoutSession, object);
+        const session = yield* read(CheckoutSession, input);
         // A one-time payment has no subscription.
-        if (!session.subscription || !session.customer) return;
+        if (!session?.subscription || !session.customer) return;
+        // Links the subscription to your user. Only subscription events set its status.
         yield* ctx.db
           .insert(subscriptions)
           .values({
             id: session.subscription,
             customerId: session.customer,
             userId: session.client_reference_id,
-            status: "active",
+            status: "incomplete",
+            // 0, so the first subscription event always applies.
+            stripeEventAt: 0,
           })
           .onConflictDoUpdate({
             target: subscriptions.id,
@@ -138,26 +175,40 @@ export const stripe = billing.webhook({
           });
         return;
       }
+      case "customer.subscription.created":
       case "customer.subscription.updated":
       case "customer.subscription.deleted": {
-        const subscription = yield* read(Subscription, object);
+        const subscription = yield* read(Subscription, input);
+        if (!subscription) return;
+        const latest = {
+          status: subscription.status,
+          priceId: subscription.items.data[0]?.price.id ?? null,
+          stripeEventAt: input.created,
+        };
         yield* ctx.db
           .insert(subscriptions)
           .values({
             id: subscription.id,
             customerId: subscription.customer,
-            status: subscription.status,
+            ...latest,
           })
           .onConflictDoUpdate({
             target: subscriptions.id,
-            set: { status: subscription.status },
+            set: latest,
+            // Skip an event older than the row, and never reopen a canceled subscription.
+            // shortcut: `created` counts whole seconds, so two events in one second apply
+            // in arrival order; fetch the subscription from Stripe if that matters to you.
+            setWhere: sql`${lte(subscriptions.stripeEventAt, input.created)} and ${ne(subscriptions.status, "canceled")}`,
           });
         return;
       }
       case "invoice.payment_failed": {
-        const invoice = yield* read(Invoice, object);
+        const invoice = yield* read(Invoice, input);
+        if (!invoice) return;
+        // Send the "update your card" email here, with input.id as the email
+        // provider's idempotency key, so a retried delivery never sends it twice.
         yield* Effect.logWarning(
-          `Payment failed for ${invoice.customer}: invoice ${invoice.id}, attempt ${invoice.attempt_count}`,
+          `Payment failed for ${invoice.customer ?? "no customer"}: invoice ${invoice.id}, attempt ${invoice.attempt_count}`,
         );
         return;
       }
@@ -184,15 +235,22 @@ If two deliveries of one event arrive at the same time, the second gets 409 whil
 
 Read the ID from the body, never from a header. Stripe doesn't sign headers, so anyone with a captured delivery could resend it with a new ID.
 
-### Each event writes what it carries
+The same ID is the right key for anything the handler sends. If your email call succeeds and a later step fails, Stripe retries the event. With `input.id` as the idempotency key, your email provider drops the second send.
 
-Stripe doesn't promise any order. `customer.subscription.updated` can land before `checkout.session.completed`. So every branch is an upsert. Checkout links the subscription to your user, and the subscription events set its status. Whichever comes first creates the row.
+### Stripe doesn't send events in order
+
+`customer.subscription.updated` can land before `checkout.session.completed`, and a retried `updated` from an hour ago can land after `deleted`. So every branch is an upsert, and each one writes only what its event owns:
+
+- Checkout links the subscription to your user. A new row starts as `incomplete` with `stripeEventAt` at 0, and an existing row only gets its `userId`. Checkout never sets the status, because the session doesn't know it.
+- The subscription events set the status and the price. `setWhere` skips the update when the row already holds a newer event, so a late event can't roll the status back. It also skips any update to a `canceled` row. Stripe never reactivates a canceled subscription, so a late `updated` with `active` must not either.
 
 `customer.subscription.deleted` needs no branch of its own. Its object has `status: "canceled"`, so the same upsert handles it.
 
-`invoice.payment_failed` only logs here. That's where your "update your card" email goes. Stripe also sends `customer.subscription.updated` with `past_due` when the retries start, so the status column stays right without it.
+`invoice.payment_failed` only logs here. Stripe also sends `customer.subscription.updated` with `past_due` when the retries start, so the status column stays right without it. `customer` is `null` on an invoice without a customer, so the schema says `NullOr`.
 
-The input schema only declares `id`, `type` and `data.object`. Brick drops the rest of Stripe's payload. Then each branch decodes the object it expects. An event type you didn't subscribe to still gets 200, because Stripe disables endpoints that keep failing.
+### A payload that doesn't decode still gets 200
+
+The input schema only declares `id`, `type`, `created` and `data.object`. Brick drops the rest of Stripe's payload. Then each branch decodes the object it expects. If that fails, `read` logs the error with the event ID and the handler returns. Stripe would only resend the same payload, so a 500 buys nothing, and Stripe disables an endpoint that keeps failing. The error log is where you find it. An event type you didn't subscribe to gets 200 for the same reason.
 
 ## Wire up the app
 
@@ -209,44 +267,51 @@ import "../src/services/billing/webhooks/stripe.webhook";
 export {};
 ```
 
-The entry imports the manifest, then builds the app. The `storage` is where Brick remembers event IDs. `memory()` is fine for one process. With two or more, use `redis()`, so every process sees the same IDs.
+The entry applies the migrations, then builds the app. The `storage` is where Brick remembers event IDs. Use `redis()`, so the IDs survive a restart and every process sees the same ones. `memory()` keeps them in one process and loses them when it restarts, so a retry that arrives after a deploy would run again.
 
 ```ts title="src/app.ts"
-import { brick, defineStorage, memory, syncSchema } from "@brickkit/core";
+import { brick, defineStorage, migrateDatabase, redis } from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
+import { redisUrl } from "./secrets";
 import { billing, database } from "./services/billing/billing.service";
 
-// Creates the tables at startup. Use migrations in production.
-const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
-  Layer.provide(database.layer),
-);
+// Applies the migrations in drizzle/main when the app starts.
+const Migrated = Layer.effectDiscard(
+  migrateDatabase(database, "drizzle/main"),
+).pipe(Layer.provide(database.layer));
 
 export const appOptions = {
   services: [billing],
   layer: Migrated,
-  // Remembers the event IDs. Use redis() when several processes serve the app.
-  storage: defineStorage({ driver: memory() }),
+  // Remembers the Stripe event IDs for 7 days, across restarts and processes.
+  storage: defineStorage({ driver: redis({ url: redisUrl.require() }) }),
 };
 
 export default brick(appOptions);
 ```
 
-Check the project:
+Write the first migration from the table, then check the project:
 
 ```sh
+bun run db:generate
 bunx brick lint
 bunx tsc --noEmit
 ```
 
-Both should report no problems.
+Both checks should report no problems.
 
 ## Try it with curl first
 
-Put a secret in `.env` and start the app:
+Start Redis, put the secrets in `.env`, and start the app:
+
+```sh
+docker run -d --name redis -p 6379:6379 redis:7
+```
 
 ```sh title=".env"
 STRIPE_WEBHOOK_SECRET=whsec_test_123
+REDIS_URL=redis://localhost:6379
 ```
 
 ```sh
@@ -257,7 +322,7 @@ In another terminal, sign an event the way Stripe does and send it:
 
 ```sh
 SECRET=whsec_test_123
-BODY='{"id":"evt_1","type":"checkout.session.completed","data":{"object":{"id":"cs_1","client_reference_id":"user_1","customer":"cus_1","subscription":"sub_1"}}}'
+BODY='{"id":"evt_1","type":"checkout.session.completed","created":1796083200,"data":{"object":{"id":"cs_1","client_reference_id":"user_1","customer":"cus_1","subscription":"sub_1"}}}'
 T=$(date +%s)
 SIG=$(printf '%s' "$T.$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')
 curl -i http://localhost:4000/api/billing/stripe \
@@ -282,7 +347,7 @@ Now set `SIG=deadbeef`, or `T` to ten minutes ago, and send it once more:
 
 ```txt
 HTTP/1.1 401 Unauthorized
-{"name":"ActionExecutionError","code":"UNAUTHORIZED","message":"Webhook verification failed","status":401,"requestId":"req_11e42684-978d-4d75-adc1-b3aecbcaac5c"}
+{"name":"ActionExecutionError","code":"UNAUTHORIZED","message":"Webhook verification failed","status":401,"requestId":"req_b50750a4-2149-4e7e-bd1f-e7526b3663b9"}
 ```
 
 ## Test locally with the Stripe CLI
@@ -299,30 +364,39 @@ In a third terminal, fire events:
 
 ```sh
 stripe trigger checkout.session.completed
-stripe trigger customer.subscription.updated
+stripe trigger customer.subscription.created
 stripe trigger invoice.payment_failed
 ```
 
-`stripe trigger checkout.session.completed` makes a one-time payment, so the handler returns early without a row. The subscription triggers create test subscriptions, and their rows show up in `subscriptions`. Open the dashboard at `http://127.0.0.1:9400` to see each delivery with its SQL and log lines.
+`stripe trigger checkout.session.completed` makes a one-time payment, so the handler returns early without a row. The subscription trigger creates a test subscription, and its row shows up in `subscriptions` with its status and price. Open the dashboard at `http://127.0.0.1:9400` to see each delivery with its SQL and log lines.
 
 ## Test it
 
-The tests sign their own payloads with `node:crypto`. No Stripe account, no network. `bun test` loads `.env.test`, so point the database at memory and set a test secret there:
+The tests sign their own payloads with `node:crypto`. No Stripe account, no network, no Redis. `bun test` loads `.env.test`, so point the database at memory and set a test secret there:
 
 ```sh title=".env.test"
 DATABASE_PATH=:memory:
 STRIPE_WEBHOOK_SECRET=whsec_test_secret
+# src/app.ts reads it when it loads. The tests swap Redis for memory(), so nothing connects.
+REDIS_URL=redis://localhost:6379
 ```
 
 ```ts title="src/services/billing/webhooks/stripe.test.ts"
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
+import { defineStorage, memory } from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { appOptions } from "../../../app";
 import { database } from "../billing.service";
 import { subscriptions } from "../tables/subscriptions.table";
+
+// Each test gets an empty memory() storage in place of Redis.
+const testApp = TestApp.layer({
+  ...appOptions,
+  storage: defineStorage({ driver: memory() }),
+});
 
 // The same secret as STRIPE_WEBHOOK_SECRET in .env.test.
 const secret = "whsec_test_secret";
@@ -368,6 +442,7 @@ const subscription = (id: string) =>
 const checkout = {
   id: "evt_1",
   type: "checkout.session.completed",
+  created: 100,
   data: {
     object: {
       id: "cs_1",
@@ -378,33 +453,90 @@ const checkout = {
   },
 };
 
-test("checkout.session.completed creates the subscription", () =>
+const subscriptionEvent = (
+  id: string,
+  type: string,
+  created: number,
+  status: string,
+) => ({
+  id,
+  type,
+  created,
+  data: {
+    object: {
+      id: "sub_1",
+      customer: "cus_1",
+      status,
+      items: { data: [{ price: { id: "price_pro" } }] },
+    },
+  },
+});
+
+test("checkout links the user, and the subscription event sets the status", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const response = yield* deliver(checkout);
       expect(response).toEqual({ status: 200, json: { ok: true } });
+      expect((yield* subscription("sub_1"))?.status).toBe("incomplete");
+
+      yield* deliver(
+        subscriptionEvent(
+          "evt_2",
+          "customer.subscription.created",
+          101,
+          "active",
+        ),
+      );
       expect(yield* subscription("sub_1")).toEqual({
         id: "sub_1",
         customerId: "cus_1",
         userId: "user_1",
         status: "active",
+        priceId: "price_pro",
+        stripeEventAt: 101,
       });
-    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+    }).pipe(Effect.provide(testApp)),
   ));
 
-test("customer.subscription.deleted cancels it", () =>
+test("a late event neither rolls back the status nor reopens a cancellation", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      yield* deliver(checkout);
-      yield* deliver({
-        id: "evt_2",
-        type: "customer.subscription.deleted",
-        data: {
-          object: { id: "sub_1", customer: "cus_1", status: "canceled" },
-        },
-      });
+      yield* deliver(
+        subscriptionEvent(
+          "evt_3",
+          "customer.subscription.updated",
+          200,
+          "past_due",
+        ),
+      );
+      yield* deliver(
+        subscriptionEvent(
+          "evt_2",
+          "customer.subscription.updated",
+          150,
+          "active",
+        ),
+      );
+      expect((yield* subscription("sub_1"))?.status).toBe("past_due");
+
+      yield* deliver(
+        subscriptionEvent(
+          "evt_4",
+          "customer.subscription.deleted",
+          300,
+          "canceled",
+        ),
+      );
+      yield* deliver(
+        subscriptionEvent(
+          "evt_5",
+          "customer.subscription.updated",
+          400,
+          "active",
+        ),
+      );
       expect((yield* subscription("sub_1"))?.status).toBe("canceled");
-    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+    }).pipe(Effect.provide(testApp)),
   ));
 
 test("a second delivery of the same event does not run again", () =>
@@ -413,7 +545,21 @@ test("a second delivery of the same event does not run again", () =>
       yield* deliver(checkout);
       const again = yield* deliver(checkout);
       expect(again).toEqual({ status: 200, json: { duplicate: true } });
-    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+    }).pipe(Effect.provide(testApp)),
+  ));
+
+test("an object that does not decode is acknowledged and changes nothing", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const response = yield* deliver({
+        id: "evt_6",
+        type: "customer.subscription.updated",
+        created: 100,
+        data: { object: { id: "sub_1" } },
+      });
+      expect(response).toEqual({ status: 200, json: { ok: true } });
+      expect(yield* subscription("sub_1")).toBeUndefined();
+    }).pipe(Effect.provide(testApp)),
   ));
 
 test("a wrong signature or an old timestamp is refused", () =>
@@ -425,7 +571,7 @@ test("a wrong signature or an old timestamp is refused", () =>
       const stale = yield* deliver(checkout, sign(body, now() - 10 * 60));
       expect(stale.status).toBe(401);
       expect(yield* subscription("sub_1")).toBeUndefined();
-    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+    }).pipe(Effect.provide(testApp)),
   ));
 ```
 
@@ -434,14 +580,14 @@ bun test
 ```
 
 ```txt
- 4 pass
+ 5 pass
  0 fail
 ```
 
-Each test builds its own app, so each starts with an empty database and an empty set of event IDs. The stale-timestamp test signs with a timestamp ten minutes back instead of moving a clock, because `stripeSignature` compares against the wall clock, which `TestClock` doesn't move.
+Each test builds its own app, so each starts with an empty database and an empty set of event IDs. The tests replace the Redis storage with `memory()`, so they need no Redis server, and the event IDs you sent with curl don't leak in. Bun loads `.env` under `bun test` too, so without the swap the tests would use your local Redis. The stale-timestamp test signs with a timestamp ten minutes back instead of moving a clock, because `stripeSignature` compares against the wall clock, which `TestClock` doesn't move.
 
 ## Next steps
 
 - [Webhooks](/docs/webhooks) covers the order of checks, the other verifiers, and writing your own.
 - [Files and storage](/docs/files-and-storage) explains the key-value storage that holds the event IDs, and `redis()`.
-- [Testing](/docs/testing) explains `TestApp.layer` and the test clock.
+- [Migrations](/docs/migrations) explains `migrateDatabase` and how to review a generated migration.
