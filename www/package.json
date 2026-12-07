@@ -7,7 +7,7 @@
     "examples:generate": "bun scripts/generate-examples.ts",
     "api:generate": "bun scripts/generate-api-reference.ts && bun scripts/generate-cli-reference.ts",
     "dev": "bun run api:generate && bun run examples:generate && bun run og:generate && vite dev",
-    "build": "bun run docs:check && bun run examples:generate && bun run og:generate && vite build",
+    "build": "bun run api:generate && bun scripts/check-docs-markdown.ts && bun scripts/check-docs-links.ts && bun run examples:generate && bun run og:generate && vite build",
     "start": "vite preview",
     "preview": "vite preview",
     "types:check": "bun run api:generate && fumadocs-mdx && bun run examples:generate && tsc --noEmit",
