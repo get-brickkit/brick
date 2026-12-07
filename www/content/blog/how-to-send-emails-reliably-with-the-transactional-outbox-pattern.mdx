@@ -54,7 +54,7 @@ An order belongs to a signed-in user, and the confirmation goes to that user's a
 This one reads `Authorization: Bearer <email>` and checks that it looks like an address, which keeps the guide about the outbox. It is not authentication, and the comment says so, so it survives a copy and paste:
 
 ```ts title="src/auth.ts"
-import { middleware, Unauthorized } from "@brickkit/core";
+import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 export const Email = Schema.String.check(
@@ -72,7 +72,7 @@ export class Actor extends Context.Service<Actor, User>()("app/Actor") {}
 
 // A stand-in that trusts "Bearer <email>" as it is, so anyone can sign in as anyone.
 // Never deploy this: replace `resolve` with your session lookup first.
-export const Authenticated = middleware({
+export const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => {
     const email = request.headers.get("authorization")?.replace(/^Bearer /, "");

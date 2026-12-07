@@ -1,4 +1,4 @@
-import { Forbidden, middleware, Unauthorized } from "@brickkit/core";
+import { Forbidden, defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 /** Letters, digits, `_` and `-`: it travels as a socket subprotocol token, which allows no space. */
@@ -13,7 +13,7 @@ export class Chatter extends Context.Service<
 >()("chat/Chatter") {}
 
 /** A nickname is a claim, not a credential: swap this for your session lookup. */
-export const chatter = middleware({
+export const chatter = defineMiddleware({
   provides: Chatter,
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization") ?? "";

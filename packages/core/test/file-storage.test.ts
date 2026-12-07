@@ -22,7 +22,7 @@ import {
   defineSecret,
   defineService,
   defineStorage,
-  middleware,
+  defineMiddleware,
   resetSecrets,
   s3,
   type FileStorage,
@@ -53,7 +53,7 @@ class Member extends Context.Service<Member, { org: string }>()(
   "test/file-storage/Member",
 ) {}
 /** The caller, in the organisation of the `x-org` header; their identity carries it as the tenant. */
-const Signed = middleware({
+const Signed = defineMiddleware({
   provides: Member,
   resolve: ({ request }) =>
     Effect.succeed({ org: request.headers.get("x-org") ?? "acme" }),

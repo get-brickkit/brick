@@ -10,7 +10,7 @@ snippets: checked
 import {
   defineService,
   defineStorage,
-  middleware,
+  defineMiddleware,
   s3,
   Unauthorized,
   UploadedFile,
@@ -27,7 +27,7 @@ class Actor extends Context.Service<Actor, { tenant: string }>()("app/Actor") {}
 
 // Demo tokens. A real app checks a session.
 const tenants: Record<string, string> = { "acme-token": "acme" };
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => {
     const tenant = tenants[request.headers.get("authorization") ?? ""];

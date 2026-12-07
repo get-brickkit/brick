@@ -14,7 +14,7 @@ import {
   defineService,
   emitEvent,
   generateOpenApiSpec,
-  middleware,
+  defineMiddleware,
   outboxTable,
   toWireError,
   Unauthorized,
@@ -23,7 +23,7 @@ import {
 import { postJson, track } from "./helpers";
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-const Signed = middleware({
+const Signed = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) => {

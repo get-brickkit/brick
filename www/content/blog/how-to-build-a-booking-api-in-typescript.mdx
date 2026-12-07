@@ -137,7 +137,7 @@ Hosts and event types are the operator's data, so their endpoints need the admin
 
 ```ts title="src/services/scheduling/admin.ts"
 import { createHash, timingSafeEqual } from "node:crypto";
-import { middleware, Unauthorized } from "@brickkit/core";
+import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context } from "effect";
 import { adminKey } from "../../secrets";
 
@@ -148,7 +148,7 @@ export class Admin extends Context.Service<Admin, { readonly id: string }>()(
 // Equal-length hashes, so the compare takes the same time whatever the caller sends.
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-export const admin = middleware({
+export const admin = defineMiddleware({
   provides: Admin,
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization") ?? "";

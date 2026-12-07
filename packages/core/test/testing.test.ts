@@ -9,7 +9,7 @@ import {
   defineSchedule,
   defineService,
   emitEvent,
-  middleware,
+  defineMiddleware,
   outboxTable,
   defineSecret,
   resetSecrets,
@@ -29,7 +29,7 @@ const settle = Effect.yieldNow.pipe(Effect.repeat({ times: 3 }));
 function orders() {
   const service = defineService("orders", {
     middleware: [
-      middleware({
+      defineMiddleware({
         provides: Actor,
         error: Unauthorized,
         resolve: ({ request }) => {

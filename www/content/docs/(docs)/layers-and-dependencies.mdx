@@ -7,11 +7,16 @@ snippets: checked
 An action that needs something outside its input, such as a payment client, reads it with `yield*`. You declare the dependency as an Effect service, build it in a layer, and give the layer to `brick()`. A test gives the app another layer, and the action runs against the fake without a change.
 
 ```ts
-import { brick, defineService, middleware, Unauthorized } from "@brickkit/core";
+import {
+  brick,
+  defineService,
+  defineMiddleware,
+  Unauthorized,
+} from "@brickkit/core";
 import { Context, Effect, Layer, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer demo-token"
@@ -79,7 +84,7 @@ Brick provides some services itself, so the layer never needs them: the database
 The current user is a dependency too, but it changes with every request. A middleware resolves it from the request and provides it as a service of your own, usually called `Actor`. Actions read it with `yield* Actor`, as they read `Mailer`:
 
 ```ts
-import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 declare const readSession: (
@@ -90,7 +95,7 @@ class Actor extends Context.Service<Actor, { id: string; email: string }>()(
   "app/Actor",
 ) {}
 
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => readSession(request),
   identity: (actor) => ({ id: actor.id, label: actor.email }),
@@ -106,11 +111,11 @@ const accounts = defineService("accounts", { middleware: [Authenticated] });
 `action.run` requires what the middleware provides, because no request exists to resolve it from. A listener, a schedule or a test provides it by hand:
 
 ```ts
-import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
 });

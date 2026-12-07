@@ -48,7 +48,12 @@ bunx --bun auth@latest migrate --yes
 The middleware calls `auth.api.getSession` with the request headers. It returns `null` when the request has no valid session cookie, and the middleware then fails with `Unauthorized`.
 
 ```ts title="src/app.ts"
-import { brick, defineService, middleware, Unauthorized } from "@brickkit/core";
+import {
+  brick,
+  defineService,
+  defineMiddleware,
+  Unauthorized,
+} from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 import { auth } from "./auth";
 
@@ -56,7 +61,7 @@ class Actor extends Context.Service<Actor, { id: string; email: string }>()(
   "app/Actor",
 ) {}
 
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: function* ({ request }) {
     const session = yield* Effect.promise(() =>

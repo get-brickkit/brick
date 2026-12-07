@@ -12,7 +12,7 @@ import {
   createMcpRegistry,
   defineService,
   hmacSignature,
-  middleware,
+  defineMiddleware,
   Sensitive,
   resetGlobalRegistry as resetEffectRegistry,
 } from "../src";
@@ -70,7 +70,7 @@ class Caller extends Context.Service<Caller, { id: string; role: string }>()(
   "test/Caller",
 ) {}
 /** The caller named by `authorization`, with the role of `x-role`; none is refused. */
-const SignedIn = middleware({
+const SignedIn = defineMiddleware({
   provides: Caller,
   error: Unauthorized,
   resolve: ({ request }) => {
@@ -512,7 +512,7 @@ describe("raw sockets, against core", () => {
     ) {}
     const effect = defineService("calls", {
       middleware: [
-        middleware({
+        defineMiddleware({
           provides: Token,
           resolve: ({ request }) =>
             Effect.succeed({ value: request.headers.get("x-token") ?? "" }),

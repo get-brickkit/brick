@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { middleware, Unauthorized } from "@brickkit/core";
+import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect } from "effect";
 import { adminKey } from "./secrets";
 
@@ -11,7 +11,7 @@ export class Caller extends Context.Service<
 const digest = (text: string) => createHash("sha256").update(text).digest();
 
 /** Resolves who is calling: an admin when `x-admin-key` holds the key from `ADMIN_KEY`. */
-export const AdminKey = middleware({
+export const AdminKey = defineMiddleware({
   provides: Caller,
   resolve: ({ request }) =>
     Effect.sync(() => {

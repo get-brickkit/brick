@@ -16,7 +16,7 @@ import {
   defineServicePlugin,
   defineService,
   hmacSignature,
-  middleware,
+  defineMiddleware,
 } from "../src";
 import { resolveAll } from "../src/middleware";
 import { get, postJson, track } from "./helpers";
@@ -41,7 +41,7 @@ const as = (who: string, extra: Record<string, string> = {}) => ({
 });
 
 let resolved = 0;
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) => {
@@ -54,7 +54,7 @@ const Authenticated = middleware({
   identity: (actor) => ({ id: actor.id }),
 });
 // The same service tag as `Authenticated`, but stricter: only an admin gets through.
-const AdminOnly = middleware({
+const AdminOnly = defineMiddleware({
   provides: Actor,
   error: [Unauthorized, Forbidden],
   resolve: function* ({ request }) {
@@ -337,7 +337,7 @@ it("resolves only what the middleware provides, with the identity, and nothing e
 });
 
 it("keeps an earlier middleware's identity when a later one has none", async () => {
-  const Labelled = middleware({
+  const Labelled = defineMiddleware({
     provides: Tag,
     resolve: () => Effect.succeed("tag"),
     identity: () => null,

@@ -7,12 +7,12 @@ snippets: checked
 `service.socket()` declares a WebSocket route with typed events in both directions. The client sends the events in `input`, the server sends the events in `output`, and each payload is checked against its `effect/Schema`. The service's middleware decides who connects, and rooms decide who receives what.
 
 ```ts
-import { middleware, Unauthorized } from "@brickkit/core";
+import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context } from "effect";
 class Actor extends Context.Service<Actor, { readonly id: string }>()(
   "app/Actor",
 ) {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user");

@@ -8,7 +8,7 @@ import {
   defineDatabase,
   defineService,
   Unauthorized,
-  middleware,
+  defineMiddleware,
   migrateDatabase,
   runInTransaction,
   type AnyAction,
@@ -34,7 +34,7 @@ class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 const BillingLive = Layer.succeed(Billing)({ charge: Effect.void });
 
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: () => Effect.succeed({ id: "u" }),

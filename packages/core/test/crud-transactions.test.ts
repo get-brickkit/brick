@@ -8,7 +8,7 @@ import {
   type AnyMiddleware,
   crud,
   generateOpenApiSpec,
-  middleware,
+  defineMiddleware,
 } from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
@@ -28,7 +28,7 @@ const ddl = [
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
 /** Resolves the caller from the `x-user` header. */
-const Signed = middleware({
+const Signed = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) => {

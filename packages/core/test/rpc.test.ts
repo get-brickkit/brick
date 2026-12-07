@@ -5,7 +5,7 @@ import {
   brick,
   defineService,
   defineServicePlugin,
-  middleware,
+  defineMiddleware,
   spanStore,
   useService,
 } from "../src";
@@ -17,7 +17,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) =>

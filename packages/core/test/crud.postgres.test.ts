@@ -11,7 +11,7 @@ import {
   timestamp,
 } from "drizzle-orm/pg-core";
 import { Context, Effect } from "effect";
-import { auditTable, crud, middleware } from "../src";
+import { auditTable, crud, defineMiddleware } from "../src";
 import { json } from "./crud-helpers";
 import {
   postgresFixture,
@@ -23,7 +23,7 @@ import {
 class Actor extends Context.Service<Actor, { id: string; tenant: string }>()(
   "test/Actor",
 ) {}
-const Signed = middleware({
+const Signed = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1", tenant: "acme" }),
   identity: (actor) => actor,

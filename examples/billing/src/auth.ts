@@ -1,4 +1,4 @@
-import { middleware, Unauthorized } from "@brickkit/core";
+import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export class Actor extends Context.Service<
@@ -11,7 +11,7 @@ const demoTokens: Record<string, string> = {
   "grace-token": "cus_grace",
 };
 
-export const Authenticated = middleware({
+export const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => {
     const token = request.headers.get("authorization")?.replace("Bearer ", "");

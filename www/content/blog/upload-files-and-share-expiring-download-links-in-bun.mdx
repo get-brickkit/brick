@@ -113,7 +113,7 @@ An upload endpoint without auth is a free file host, so both actions sit behind 
 
 ```ts title="src/services/documents/api-key.ts"
 import { createHash } from "node:crypto";
-import { middleware, Unauthorized } from "@brickkit/core";
+import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Context } from "effect";
 import { database } from "./database";
@@ -125,7 +125,7 @@ export class Caller extends Context.Service<
 >()("documents/Caller") {}
 
 // Any middleware that provides Caller works here, such as your session lookup.
-export const apiKey = middleware({
+export const apiKey = defineMiddleware({
   provides: Caller,
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization") ?? "";

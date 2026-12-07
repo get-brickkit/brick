@@ -122,7 +122,7 @@ export {
   type Needed,
   type NoneOf,
   type Provided,
-  middleware,
+  defineMiddleware,
 } from "./middleware";
 export {
   type AuditOptions,

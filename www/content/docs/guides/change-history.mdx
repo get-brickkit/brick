@@ -20,7 +20,7 @@ import {
   defineDatabase,
   definePlugin,
   defineService,
-  middleware,
+  defineMiddleware,
   syncSchema,
   Unauthorized,
 } from "@brickkit/core";
@@ -73,7 +73,7 @@ const database = defineDatabase({
 class User extends Context.Service<User, { id: string }>()("app/User") {}
 
 // A demo: a real app verifies a session here.
-const Caller = middleware({
+const Caller = defineMiddleware({
   provides: User,
   error: Unauthorized,
   resolve: ({ request }) => {

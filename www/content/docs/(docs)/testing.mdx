@@ -7,7 +7,7 @@ snippets: checked
 A Brick test is an Effect. `TestApp.layer` from `@brickkit/core/testing` builds the app as a layer: the services of your `layer`, the databases, and a `TestApp` service with a `fetch` that needs no port. The test runs actions directly, replaces services with doubles, and moves a test clock instead of waiting.
 
 ```ts
-import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context, Schema } from "effect";
 class Actor extends Context.Service<Actor, { readonly id: string }>()(
   "app/Actor",
@@ -16,7 +16,7 @@ class Carrier extends Context.Service<
   Carrier,
   { readonly book: (id: string) => Effect.Effect<string> }
 >()("app/Carrier") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user");

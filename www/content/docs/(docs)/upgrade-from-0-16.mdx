@@ -237,14 +237,14 @@ declare const readSession: (request: Request) => Promise<Session | null>;
 import {
   defineService,
   Forbidden,
-  middleware,
+  defineMiddleware,
   Unauthorized,
 } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 export class Actor extends Context.Service<Actor, Session>()("app/Actor") {}
 
-export const Authenticated = middleware({
+export const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: function* ({ request }) {
     const session = yield* Effect.promise(() => readSession(request));
@@ -694,12 +694,12 @@ Storage methods (`get`, `put`, `putIfAbsent`, `increment`, `delete`) return Effe
 `service.socket` keeps its options and the `brick.v1` protocol, so client sockets connect unchanged. `input` and `output` are maps of Schemas. Handlers return Effects, and `socket.send`, `emit` and `kick` are Effects that run when you `yield*` them. The middleware replaces `authorize`: it runs at the upgrade and before every message, refuses with 403 at the upgrade, and closes with `1008` afterwards.
 
 ```ts
-import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context } from "effect";
 class Caller extends Context.Service<Caller, { id: string }>()("chat/Caller") {}
 const chat = defineService("chat", {
   middleware: [
-    middleware({
+    defineMiddleware({
       provides: Caller,
       resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
     }),
@@ -961,7 +961,7 @@ None of these has a shim or an alias.
 | `@brickkit/crud`, `resource.use(crud())`                        | `crud(service, { name, table })`                    |
 | `@brickkit/effect`                                              | `@brickkit/core`                                    |
 | `deps`, `useDeps`, `ctx.deps`                                   | A `Context.Service` in `brick({ layer })`           |
-| `context`, `identity`, `ctx.user`, `authorize`, `deny()`        | `middleware`, `Actor`, `guard`                      |
+| `context`, `identity`, `ctx.user`, `authorize`, `deny()`        | `defineMiddleware`, `Actor`, `guard`                |
 | `errors: { CODE }`, `error.CODE()`, `STANDARD_ERRORS`           | Error classes                                       |
 | `ctx.logger`, `Logger`, `createLogger`                          | `Effect.log`                                        |
 | `emitEvent(ctx, ...)`, the `{ tx }` option                      | `emitEvent(event, payload)`                         |

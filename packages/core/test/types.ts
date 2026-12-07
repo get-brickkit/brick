@@ -5,7 +5,7 @@ import {
   Unauthorized,
   defineDatabase,
   defineService,
-  middleware,
+  defineMiddleware,
 } from "../src";
 
 type Equal<A, B> =
@@ -18,7 +18,7 @@ class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 class Origin extends Context.Service<Origin, { url: string }>()(
   "types/Origin",
 ) {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: ({ request }) =>
@@ -26,7 +26,7 @@ const Authenticated = middleware({
       ? Effect.succeed({ id: "u" })
       : Effect.fail(new Unauthorized({ message: "Sign in" })),
 });
-const FromRequest = middleware({
+const FromRequest = defineMiddleware({
   provides: Origin,
   resolve: ({ request }) => Effect.succeed({ url: request.url }),
 });

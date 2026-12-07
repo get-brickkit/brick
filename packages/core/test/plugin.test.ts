@@ -10,7 +10,7 @@ import {
   generateOpenApiSpec,
   getPluginActionRoute,
   getPluginEndpoints,
-  middleware,
+  defineMiddleware,
   type ResourcePluginContext,
   type ServicePluginContext,
 } from "../src";
@@ -25,7 +25,7 @@ const pages = sqliteTable("plugin_pages", {
   title: text("title").notNull(),
 });
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-const Alice = middleware({
+const Alice = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "alice" }),
 });

@@ -17,7 +17,7 @@ import {
   brick,
   defineSecret,
   defineService,
-  middleware,
+  defineMiddleware,
   Unauthorized,
 } from "@brickkit/core";
 import { Context, Data, Effect, Layer, Schema } from "effect";
@@ -104,7 +104,7 @@ export class Actor extends Context.Service<Actor, { readonly id: string }>()(
 ) {}
 
 // A demo token. A real app checks a session.
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer demo-token"

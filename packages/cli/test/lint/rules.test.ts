@@ -658,6 +658,7 @@ describe("lint file rules", () => {
     const ignored = [
       "defineDatabase",
       "defineEvents",
+      "defineMiddleware",
       "definePatch",
       "defineSecret",
       "defineServicePlugin",

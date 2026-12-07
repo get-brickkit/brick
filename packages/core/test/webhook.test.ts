@@ -19,7 +19,7 @@ import {
   generateOpenApiSpec,
   hmacSignature,
   memory,
-  middleware,
+  defineMiddleware,
   overrideSecret,
   resetSecrets,
   standardWebhooks,
@@ -862,7 +862,7 @@ describe("nothing runs before the verifier accepts", () => {
     const ran: string[] = [];
     const service = defineService("integrations", {
       middleware: [
-        middleware({
+        defineMiddleware({
           provides: Actor,
           resolve: () =>
             Effect.sync(() => {
@@ -898,7 +898,7 @@ describe("nothing runs before the verifier accepts", () => {
     const order: string[] = [];
     const service = defineService("integrations", {
       middleware: [
-        middleware({
+        defineMiddleware({
           provides: Actor,
           resolve: () =>
             Effect.sync(() => {
@@ -1456,7 +1456,7 @@ describe("startup errors", () => {
 describe("a service with a middleware", () => {
   it("skips the middleware for a webhook, which runs an action in-process with the system actor it provides", async () => {
     let resolved = 0;
-    const Authenticated = middleware({
+    const Authenticated = defineMiddleware({
       provides: Actor,
       error: Unauthorized,
       resolve: () => {

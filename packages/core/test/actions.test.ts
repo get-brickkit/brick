@@ -6,7 +6,7 @@ import {
   brick,
   defineService,
   generateOpenApiSpec,
-  middleware,
+  defineMiddleware,
   toWireError,
 } from "../src";
 import { postJson, track } from "./helpers";
@@ -84,7 +84,7 @@ it("lets execute call another action with the same ctx", async () => {
   ) {}
   const service = defineService("pair", {
     middleware: [
-      middleware({
+      defineMiddleware({
         provides: Actor,
         resolve: ({ request }) =>
           Effect.succeed({ id: request.headers.get("x-user") }),

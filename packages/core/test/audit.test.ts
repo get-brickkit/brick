@@ -15,7 +15,7 @@ import {
   defineService,
   Forbidden,
   hmacSignature,
-  middleware,
+  defineMiddleware,
   recordAudit,
   setActionAudit,
   type AnyService,
@@ -37,7 +37,7 @@ const NOTES_DDL = `create table notes (id integer primary key autoincrement, bod
 class Session extends Context.Service<Session, { id: string | null }>()(
   "test/Session",
 ) {}
-const Caller = middleware({
+const Caller = defineMiddleware({
   provides: Session,
   resolve: ({ request }) =>
     Effect.succeed({ id: request.headers.get("x-session") }),
@@ -337,7 +337,7 @@ describe("a plain action is recorded", () => {
 
   it("fails the call, before it runs, when identity is not an actor", async () => {
     const made = fixture();
-    const BadIdentity = middleware({
+    const BadIdentity = defineMiddleware({
       provides: Session,
       resolve: () => Effect.succeed({ id: "u1" }),
       identity: () => ({ id: 7 }) as never,

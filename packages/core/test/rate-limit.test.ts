@@ -5,7 +5,7 @@ import {
   RateLimited,
   StorageUnavailableError,
   Unauthorized,
-  middleware,
+  defineMiddleware,
   toWireError,
   brick,
   clientAddress,
@@ -350,7 +350,7 @@ describe('per: "actor"', () => {
     "test/Actor",
   ) {}
   // An anonymous caller is an actor without an id, so it has no identity and counts by IP.
-  const Caller = middleware({
+  const Caller = defineMiddleware({
     provides: Actor,
     resolve: ({ request }) =>
       Effect.succeed({ id: request.headers.get("x-user") }),

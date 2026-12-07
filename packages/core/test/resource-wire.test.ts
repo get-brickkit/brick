@@ -13,7 +13,7 @@ import {
   defineDatabase,
   defineListener,
   defineService,
-  middleware,
+  defineMiddleware,
   outboxTable,
 } from "../src";
 import { recorded } from "./recorded";
@@ -32,7 +32,7 @@ import {
 class Actor extends Context.Service<Actor, { user: string | null }>()(
   "test/Actor",
 ) {}
-const Caller = middleware({
+const Caller = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) =>
     Effect.succeed({ user: request.headers.get("x-user") }),

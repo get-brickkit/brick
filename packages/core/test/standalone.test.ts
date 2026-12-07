@@ -19,7 +19,7 @@ import {
   hmacSignature,
   isWebhook,
   memory,
-  middleware,
+  defineMiddleware,
   setActionAccess,
   defineStorage,
   toWireError,
@@ -32,7 +32,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
 // Everyone is alice; the identity is what a rate limit per "actor" and the audit log need.
-const Alice = middleware({
+const Alice = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "alice" }),
   identity: (actor) => ({ id: actor.id }),

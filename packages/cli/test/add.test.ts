@@ -227,12 +227,12 @@ export const orders = defineService("orders");
     "leaves a todo test, and no lint warning, for a service with middleware",
     async () => {
       const root = await app({
-        [`${S}/orders.service.ts`]: `import { defineService, middleware } from "@brickkit/core";
+        [`${S}/orders.service.ts`]: `import { defineService, defineMiddleware } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export class Actor extends Context.Service<Actor, { readonly id: string }>()("app/Actor") {}
 
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
   identity: (user) => ({ id: user.id }),

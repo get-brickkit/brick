@@ -5,7 +5,7 @@ import {
   Unauthorized,
   defineService,
   hmacSignature,
-  middleware,
+  defineMiddleware,
 } from "../src";
 
 type Equal<A, B> =
@@ -21,7 +21,7 @@ type Requirement<
 class Actor extends Context.Service<Actor, { id: string }>()(
   "features/Actor",
 ) {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   error: Unauthorized,
   resolve: () => Effect.succeed({ id: "u" }),

@@ -12,7 +12,7 @@ import {
   crud,
   defineDatabase,
   defineService,
-  middleware,
+  defineMiddleware,
   Unauthorized,
 } from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
@@ -38,7 +38,7 @@ const database = defineDatabase({
   tables: { orders, auditLog },
 });
 
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: ({ request }) => readSession(request),
   // Required: the log names the actor from it.
@@ -81,13 +81,13 @@ import {
   auditTable,
   defineDatabase,
   defineService,
-  middleware,
+  defineMiddleware,
 } from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
   identity: (a) => ({ id: a.id }),
@@ -143,7 +143,7 @@ import {
   auditTable,
   defineDatabase,
   defineService,
-  middleware,
+  defineMiddleware,
   recordAudit,
   runInTransaction,
 } from "@brickkit/core";
@@ -152,7 +152,7 @@ import { pgTable, text } from "drizzle-orm/pg-core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
   identity: (a) => ({ id: a.id }),
@@ -249,14 +249,14 @@ import {
   defineDatabase,
   defineService,
   Forbidden,
-  middleware,
+  defineMiddleware,
 } from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string; role: string }>()(
   "app/Actor",
 ) {}
-const Authenticated = middleware({
+const Authenticated = defineMiddleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1", role: "auditor" }),
   identity: (a) => ({ id: a.id }),
