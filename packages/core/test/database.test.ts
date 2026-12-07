@@ -270,7 +270,7 @@ describe("syncSchema on SQLite", () => {
     const executed: string[] = [];
     const exec = (query: any) => {
       executed.push(JSON.stringify(query.queryChunks));
-      return Effect.succeed({ rows: [] });
+      return Effect.succeed({ rows: [{ locked: true }] });
     };
     const pg = {
       execute: exec,
@@ -279,9 +279,12 @@ describe("syncSchema on SQLite", () => {
     await Effect.runPromise(syncSchema({ mood, things }, pg) as any);
     expect(executed.some((s) => s.includes("CREATE TABLE"))).toBe(true);
 
-    await Effect.runPromise(
-      syncSchema({ mood, items }, { run: () => Effect.void }),
-    );
+    const sqlite = {
+      all: () => Effect.succeed([]),
+      run: () => Effect.void,
+      transaction: (body: (tx: unknown) => unknown) => body(sqlite),
+    };
+    await Effect.runPromise(syncSchema({ mood, items }, sqlite) as any);
   });
 
   it("makes the framework tables, and does nothing without tables", async () => {

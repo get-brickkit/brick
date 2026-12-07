@@ -1360,7 +1360,9 @@ export function brick<
         websocket: sockets?.websocket ?? { message() {} },
       });
       ready.then(startEvents).catch((error) => {
-        console.error("[Brick] The app failed to start:", error);
+        console.error(
+          `[Brick] The app failed to start: ${Cause.pretty(Cause.fail(error))}`,
+        );
         app
           .stop()
           .catch((stopError) =>

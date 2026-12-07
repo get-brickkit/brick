@@ -27,6 +27,11 @@ Review the SQL before you commit it. When a table or column looks renamed, Drizz
 
 A database records the migrations it has applied in its `__drizzle_migrations` table. Applying the folder again runs only the new files, in order, so the step is safe to run on every deploy. A database's pending migrations run in one transaction, and on Postgres the app's `statementTimeout` is lifted for it.
 
+Processes that migrate one database at the same time take turns, whether they run `brick db migrate` or `migrateDatabase`. The second process waits for the first, then finds the migrations applied. So replicas that each migrate when they start do not fail on the same table. A process first checks for pending migrations without the lock, and takes the lock only when it finds some, so a start with nothing to apply never waits.
+
+- **Postgres.** An advisory lock holds the turn. A process that has to wait logs `waiting for another process to finish setting up the database`, then waits until the other process finishes, with no time limit.
+- **SQLite.** The database's write lock holds the turn. A process waits up to 5 seconds for it, then fails with `database is locked`.
+
 You can apply migrations in two places:
 
 - **A deploy step.** Run `brick db migrate` before the new version starts. It opens its own connection from what `defineDatabase` was given, so set the same environment variables for it. Choose this by default. One process migrates, and the app starts only on a schema that is ready.
