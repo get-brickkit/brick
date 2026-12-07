@@ -25,12 +25,45 @@ export interface ExampleTable {
   }[];
 }
 
+export interface ExampleEvent {
+  /** `<service>.<event>`. */
+  name: string;
+  plugin?: string;
+}
+
+export interface ExampleSocket {
+  name: string;
+  path: string;
+  input: string[];
+  output: string[];
+}
+
+export interface ExampleListener {
+  name: string;
+  /** The events of the service it listens for. */
+  on: string[];
+  kind: "handler" | "workflow";
+}
+
+export interface ExampleSchedule {
+  name: string;
+  kind: "handler" | "workflow";
+  cron?: string;
+  /** Milliseconds. */
+  every?: number;
+  enabled: boolean;
+}
+
 export interface ExampleService {
   name: string;
   engine?: "sqlite" | "postgres";
   resources: string[];
   tables: ExampleTable[];
   actions: ExampleAction[];
+  events: ExampleEvent[];
+  sockets: ExampleSocket[];
+  listeners: ExampleListener[];
+  schedules: ExampleSchedule[];
 }
 
 /** One `examples/<slug>/brick.example.json` plus its generated architecture. */
@@ -102,18 +135,38 @@ export const tagDocsHref = (tag: string): string | undefined => tagDocs[tag];
 export const exampleCloneCommand = (slug: string) =>
   `git clone ${site.repo}.git && cd brick/examples/${slug}`;
 
+const sum = (services: ExampleService[], pick: (s: ExampleService) => number) =>
+  services.reduce((total, service) => total + pick(service), 0);
+
 export function exampleStats(example: Example) {
   const { services } = example.architecture;
   return {
     services: services.length,
-    actions: services.reduce((sum, s) => sum + s.actions.length, 0),
-    tables: services.reduce((sum, s) => sum + s.tables.length, 0),
+    actions: sum(services, (s) => s.actions.length),
+    tables: sum(services, (s) => s.tables.length),
+    events: sum(services, (s) => s.events.length),
+    listeners: sum(services, (s) => s.listeners.length),
+    sockets: sum(services, (s) => s.sockets.length),
+    schedules: sum(services, (s) => s.schedules.length),
   };
 }
 
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** "1 service, 2 actions, 2 tables, 1 event, 1 listener": a kind the example lacks is left out. */
 export function exampleSummary(example: Example) {
-  const { services, actions, tables } = exampleStats(example);
-  return `${count(services, "service")}, ${count(actions, "action")}, ${count(tables, "table")}`;
+  const stats = exampleStats(example);
+  const kinds = [
+    ["service", stats.services],
+    ["action", stats.actions],
+    ["table", stats.tables],
+    ["event", stats.events],
+    ["listener", stats.listeners],
+    ["socket", stats.sockets],
+    ["schedule", stats.schedules],
+  ] as const;
+  return kinds
+    .filter(([, n]) => n > 0)
+    .map(([word, n]) => count(n, word))
+    .join(", ");
 }
