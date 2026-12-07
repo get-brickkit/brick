@@ -69,6 +69,7 @@ const CASES: string[][] = [
   ["dev", entry, "--port", ""],
   ["dev", entry, "--port", "-1"],
   ["start", entry, "--port", "abc"],
+  ["start", entry, "--role", "web"],
   ["build", entry, "--port", "abc"],
   ["dev", entry, "--dashboard-port", "abc"],
   ["dev", entry, "--dashboard-port"],

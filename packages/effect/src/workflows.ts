@@ -20,6 +20,7 @@ import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AnyDatabaseHandle } from "./db";
 import { pollUnref } from "./events/unref";
+import { ProcessRole } from "./role";
 import { makeStore, runIdOf } from "./workflow-store";
 
 export {
@@ -185,6 +186,12 @@ export function workflowEngine(
     const store = makeStore(database, db);
     yield* store.ensure();
     const scope = yield* Effect.scope;
+    // An `api` process does not look for runs to take; it only keeps its own.
+    const takesRuns =
+      Option.getOrElse(
+        yield* Effect.serviceOption(ProcessRole),
+        () => "all",
+      ) !== "api";
     // Names the process in the `owner` column of the runs it holds.
     const owner = randomUUID();
     yield* Effect.addFinalizer(() =>
@@ -741,9 +748,9 @@ export function workflowEngine(
       }
     });
     let maintaining = false;
-    /** What a process does once it runs workflows: take what is free now, and go on renewing, taking and sweeping. A process that registers none never starts it. */
+    /** What a process does once it runs workflows: take what is free now, and go on renewing, taking and sweeping. A process that registers none never starts it, and an `api` process only renews. */
     const maintain = Effect.gen(function* () {
-      yield* recover;
+      if (takesRuns) yield* recover;
       if (maintaining) return;
       maintaining = true;
       const every = Schedule.spaced(Math.max(10, Math.floor(leaseMs / 3)));
@@ -752,7 +759,7 @@ export function workflowEngine(
         pollUnref(guarded("lease renewal", renew), every),
         scope,
       );
-      yield* Effect.forkIn(pollUnref(turn, every), scope);
+      if (takesRuns) yield* Effect.forkIn(pollUnref(turn, every), scope);
     });
 
     const engine: WorkflowEngine.WorkflowEngine["Service"] =

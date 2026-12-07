@@ -32,7 +32,8 @@ Brick rebuilt on Effect alone. It reaches feature parity with `@brickkit/core` s
   - File fields are Schemas (`UploadedFile`, `UploadedFiles`), read from `multipart/form-data` by the server.
   - `definition` matches core's `BrickApp.definition` shape, so the CLI and dashboard can read it.
   - The CLI holds no copy of `effect`, so it knows an Effect app by `architecture()` and `clientContract()` (JSON Schemas of what travels), and reads `events`, `serve`, `shutdown` and `referenceDocuments` as it does core's. `brick db migrate` and `push` open their own connection from the handle's `name` and `connection` (not enumerable, since the URL may hold a password). The dashboard's Workflows view reads `app.workflowRuns()`, a plain reader (`list`, `get`) over the `workflowEngine`'s state rows. Its tracer hears the spans through a `Set` of listeners under `brickkit.effect.telemetry.listeners`.
-  - One `ManagedRuntime` per app is built from `layer`, and it is released on `stop`.
+  - One `ManagedRuntime` per app is built from `layer`, and it is released on `stop`. `start()` builds it, so a `background(name, effect, { every })` layer (src/background.ts) starts at boot; a layer that fails fails `start()`. The layer is provided the logger, tracer, `ProcessRole` and databases, so a forked loop logs and traces like a request.
+  - `role` (`api` | `worker` | `all`, or `BRICK_ROLE`, src/role.ts) is the `ProcessRole` service. `api` makes the events hub behave as `dispatch: false`, makes `background` do nothing, and makes the workflow engine only renew leases. `worker` serves no HTTP: `listen` throws and `serve` starts delivery instead.
 - **Database.**
   - Drizzle 1.0 rc Effect drivers: `drizzle-orm/effect-postgres` and `drizzle-orm/effect-sqlite-bun`.
   - `defineDatabase` returns a Layer plus the tables. Queries are Effects.

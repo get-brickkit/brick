@@ -88,8 +88,11 @@ export function printBanner(
         console.log(`     -> ${route.method.padEnd(6)} ${route.path}`);
   }
   const base = `http://localhost:${options.port}`;
-  console.log(`\n⚡ API Gateway running on: ${base}`);
-  console.log(`🩺 Health check:        ${base}/_health`);
+  const serves = app.role !== "worker";
+  if (serves) {
+    console.log(`\n⚡ API Gateway running on: ${base}`);
+    console.log(`🩺 Health check:        ${base}/_health`);
+  } else console.log("\n🛠️ Worker: no HTTP, only the app's background work");
   const dashboard = options.dashboard;
   if (dashboard) {
     const shown =
@@ -102,5 +105,7 @@ export function printBanner(
       `📊 Dashboard:           http://${shown}:${dashboard.port} (health: /_health)`,
     );
   }
-  console.log(`🗺️ Architecture graph:  ${base}/_brick/services\n`);
+  console.log(
+    serves ? `🗺️ Architecture graph:  ${base}/_brick/services\n` : "",
+  );
 }
