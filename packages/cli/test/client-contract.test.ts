@@ -7,6 +7,7 @@ import {
   hmacSignature,
   resetGlobalRegistry,
   UploadedFile,
+  UploadedFiles,
 } from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Schema } from "effect";
@@ -474,18 +475,67 @@ it("does not share identical reference spellings from different document scopes"
   expect(source).toContain('"field0": BrickValue_2;');
 });
 
-// Fails today: the JSON Schema `app.clientContract()` writes for `UploadedFile()`
-// is `{ type: "string" }` with no `format: "binary"`, so the file is typed `string`.
-it.failing("types file input fields as Blob", () => {
+it("types file input fields as Blob, and the client uploads them", async () => {
   const files = defineService("files");
   files.action({
     name: "upload",
-    input: Schema.Struct({ file: UploadedFile(), name: Schema.String }),
-    execute: () => Effect.succeed(null),
+    input: Schema.Struct({
+      file: UploadedFile(),
+      attachments: Schema.optional(UploadedFiles({ maxItems: 3 })),
+      name: Schema.String,
+    }),
+    output: Schema.Struct({
+      name: Schema.String,
+      sizes: Schema.Array(Schema.Number),
+    }),
+    execute: ({ input }) =>
+      Effect.succeed({
+        name: input.name,
+        sizes: [input.file, ...(input.attachments ?? [])].map(
+          (file) => file.size,
+        ),
+      }),
   });
-  const source = generateClientContract(brick({ services: [files] }));
+  const app = brick({ services: [files], requestLogging: false });
+  const source = generateClientContract(app);
   expect(source).toContain('"file": Blob;');
-  expect(source).toContain('"name": string;');
+  expect(source).toContain('"attachments"?: Array<Blob>;');
+  await checkContractTypes(
+    source,
+    `
+import { createBrickClient } from "@brickkit/core/client";
+import { contract } from "./contract";
+const api = createBrickClient({ baseUrl: "http://localhost", contract });
+api.files.upload({ file: new File(["a"], "a.txt"), attachments: [new Blob(["b"])], name: "a" });
+// @ts-expect-error A file field takes a Blob, not a string.
+api.files.upload({ file: "a.txt", name: "a" });
+`,
+  );
+
+  const dir = await tempProject("client-upload");
+  try {
+    await Bun.write(join(dir, "contract.ts"), source);
+    const { contract } = await import(join(dir, "contract.ts"));
+    let body: unknown;
+    const api = createBrickClient<any>({
+      baseUrl: "http://localhost",
+      contract,
+      fetch: (url, init) => {
+        body = init?.body;
+        return app.handle(new Request(url, init));
+      },
+    });
+    expect(
+      await api.files.upload({
+        file: new File(["abc"], "a.txt", { type: "text/plain" }),
+        attachments: [new Blob(["de"]), new Blob(["f"])],
+        name: "a",
+      }),
+    ).toEqual({ name: "a", sizes: [3, 2, 1] });
+    expect(body).toBeInstanceOf(FormData);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 it("leaves webhooks out of the browser contract and the useService types", () => {
