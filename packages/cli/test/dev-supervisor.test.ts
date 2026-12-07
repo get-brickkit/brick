@@ -146,7 +146,8 @@ for (const mode of ["programmatic", "SIGTERM"] as const) {
     );
     await writeFile(
       join(directory, "descendant.ts"),
-      `const server = Bun.serve({ port: 0, fetch: () => new Response("frontend") }); await Bun.write("descendant.txt", process.pid + ":" + server.port);`,
+      // Written whole and renamed into place: the test reads it as soon as it exists.
+      `import { renameSync } from "node:fs"; const server = Bun.serve({ port: 0, fetch: () => new Response("frontend") }); await Bun.write("descendant.tmp", process.pid + ":" + server.port); renameSync("descendant.tmp", "descendant.txt");`,
     );
     await writeFile(
       join(directory, "frontend.ts"),
