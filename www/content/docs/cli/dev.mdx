@@ -30,6 +30,8 @@ brick dev src/app.ts
 🗺️ Architecture graph:  http://localhost:4000/_brick/services
 ```
 
+Under each service, the banner lists its routes and then its sockets, as `-> WS     /api/<service>/<socket>`.
+
 ## Each change starts a fresh process
 
 The app runs in a child process, apart from the `brick dev` process that watches files. When a file changes, `brick dev` waits 100 ms for more changes, stops the child, and starts a new one. The new process imports the entry and everything it imports from scratch, so a removed action or a changed layer never lingers from the last run.
