@@ -47,7 +47,7 @@ This layout deploys the API and the frontend apart, scales them apart, and works
 
 The `brickClient` Vite plugin can also serve the app to your own server code, through the module `virtual:brick-app`. Add the plugin before `tanstackStart()`:
 
-```ts nocheck title="vite.config.ts"
+```ts title="vite.config.ts"
 import { brickClient } from "@brickkit/cli/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
@@ -64,7 +64,7 @@ export default defineConfig({
 
 Then send Brick's paths to `app.fetch` in a custom server entry, and let Start answer the rest:
 
-```ts nocheck title="src/server.ts"
+```ts title="src/server.ts"
 import {
   createStartHandler,
   defaultStreamHandler,

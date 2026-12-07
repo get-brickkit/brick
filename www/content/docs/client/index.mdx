@@ -1,12 +1,13 @@
 ---
-title: Overview
+title: Client overview
+sidebarTitle: Overview
 description: How the typed client calls a Brick app from the browser without importing the server.
 snippets: checked
 ---
 
 `@brickkit/core/client` turns your app's actions into typed functions for the browser. The types come from a generated contract file, so the frontend never imports server code.
 
-```ts nocheck
+```ts nocheck="imports the contract that brick gen client writes"
 import { createBrickClient } from "@brickkit/core/client";
 import { contract } from "./_brick/contract"; // written by brick gen client
 

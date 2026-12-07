@@ -181,7 +181,7 @@ A test must not send email. `TestApp.layer` from `@brickkit/core/testing` builds
 
 `TestApp.layer` does not check secrets, so the test needs no Resend key.
 
-```ts nocheck title="test/app.test.ts"
+```ts title="test/app.test.ts"
 import { expect, test } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Exit, Layer } from "effect";

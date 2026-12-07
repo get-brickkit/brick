@@ -29,7 +29,7 @@ export interface LogEntry {
 
 /**
  * Lines are span events named `log` with `log.level` and `log.message`, which
- * `ctx.logger` in @brickkit/core writes. A span that kept only part of them
+ * Brick's logger writes for `Effect.log` and its relatives. A span that kept only part of them
  * says how many it left out in `brick.logs.dropped`.
  */
 const EVENT = SPAN.logEvent;

@@ -33,9 +33,11 @@ const BADGE_VARIANTS = {
 
 export type BadgeVariant = keyof typeof BADGE_VARIANTS;
 
+/** The class string of a badge in `variant`, for an element that is not a `Badge` but should look like one. */
 export const badgeClass = (variant: BadgeVariant = "default"): string =>
   `${BADGE_BASE} ${BADGE_VARIANTS[variant]}`;
 
+/** A small pill for a status or a count. Chain `.children(...)` for its text. */
 export const Badge = <M>(h: Html.H<M>, variant: BadgeVariant = "default") =>
   h.span.class(badgeClass(variant));
 
@@ -49,18 +51,24 @@ export const Panel = <M>(h: Html.H<M>) =>
 export const PanelTitle = <M>(h: Html.H<M>, title: View.Input<M>) =>
   h.div.class("border-b px-4 py-3 text-sm font-medium").children(title);
 
+/** A rounded surface that groups related content. Compose it from `CardHeader` and `CardContent`. */
 export const Card = <M>(h: Html.H<M>) =>
   h.div.class(
     "flex flex-col gap-4 overflow-hidden rounded-xl bg-card py-4 text-sm text-card-foreground ring-1 ring-foreground/10",
   );
+/** The top of a `Card`, holding a `CardTitle` and a `CardDescription`. */
 export const CardHeader = <M>(h: Html.H<M>) =>
   h.div.class("grid auto-rows-min items-start gap-1 px-4");
+/** A card's heading. */
 export const CardTitle = <M>(h: Html.H<M>) =>
   h.div.class("text-base leading-snug font-medium");
+/** Muted text under a card's title. */
 export const CardDescription = <M>(h: Html.H<M>) =>
   h.div.class("text-sm text-muted-foreground");
+/** The body of a `Card`. */
 export const CardContent = <M>(h: Html.H<M>) => h.div.class("px-4");
 
+/** A keyboard key, such as `⌘K`, set in a small muted box. */
 export const Kbd = <M>(h: Html.H<M>) =>
   h.kbd.class(
     "pointer-events-none inline-flex h-5 w-fit min-w-5 items-center justify-center gap-1 rounded-sm bg-muted px-1 font-sans text-xs font-medium text-muted-foreground select-none",
@@ -80,26 +88,33 @@ export const Separator = <M>(
 
 // Tables
 // `forward` wraps the root in what it returns: the scroll box goes around the table, not inside it.
+/** A table in a box that scrolls sideways when it is too wide. Compose it from `TableHeader`, `TableBody`, `TableRow`, `TableHead` and `TableCell`. */
 export const Table = <M>(h: Html.H<M>) =>
   h.table
     .class("w-full caption-bottom text-sm")
     .forward((root) =>
       h.div.class("relative w-full overflow-x-auto").children(root),
     );
+/** The `thead` of a `Table`. */
 export const TableHeader = <M>(h: Html.H<M>) =>
   h.thead.class("[&_tr]:border-b");
+/** The `tbody` of a `Table`. */
 export const TableBody = <M>(h: Html.H<M>) =>
   h.tbody.class("[&_tr:last-child]:border-0");
+/** A row of a `Table`, highlighted on hover. */
 export const TableRow = <M>(h: Html.H<M>) =>
   h.tr.class("border-b transition-colors hover:bg-muted/50");
+/** A column heading cell in a `TableRow`. */
 export const TableHead = <M>(h: Html.H<M>) =>
   h.th.class(
     "h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground",
   );
+/** A data cell in a `TableRow`. */
 export const TableCell = <M>(h: Html.H<M>) =>
   h.td.class("p-2 align-middle whitespace-nowrap");
 
 // Page furniture
+/** The title row at the top of a view, with an optional description and a slot for `actions` on the right. */
 export const PageHeader = <M, A extends View.Input<M, unknown> = never>(
   h: Html.H<M>,
   options: { title: string; description?: string; actions?: A },
@@ -118,6 +133,7 @@ export const PageHeader = <M, A extends View.Input<M, unknown> = never>(
       options.actions ?? null,
     );
 
+/** A centered placeholder for a view with nothing to show: a `title` and an optional `hint` that says what to do next. */
 export const Empty = <M>(h: Html.H<M>, title: string, hint?: string) =>
   h.div
     .class(

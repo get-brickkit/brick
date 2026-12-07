@@ -91,7 +91,7 @@ export interface ActionConfigBase<
   readonly checkInput?: (
     input: unknown,
   ) => ReadonlyArray<ValidationIssue> | undefined;
-  /** Only the dashboard may call it: through its `/app/*` proxy, which signs the caller. Anyone else gets `UNAUTHORIZED` (401). `ctx.dashboard` is then set. */
+  /** Only the dashboard may call it: through its `/app/*` proxy, which signs the caller. Anyone else gets `UNAUTHORIZED` (401). Read who it is with `yield* DashboardIdentity`. */
   readonly dashboard?: boolean;
 }
 
@@ -253,7 +253,7 @@ export interface Stage {
 /**
  * The stages of an action, outermost first: `dashboard` → `checkInput` →
  * `input` → `rateLimit` (per ip or function) → `middleware` → `sensitive` →
- * `rateLimit` (per actor) → `guard` → `audit` → `output` → `execute`. This is where the order of a call is decided, as in core. A stage
+ * `rateLimit` (per actor) → `guard` → `audit` → `output` → `execute`. This is where the order of a call is decided. A stage
  * a call has no use for is left out.
  */
 export function stagesOf(

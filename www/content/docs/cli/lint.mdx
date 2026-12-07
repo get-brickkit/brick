@@ -64,7 +64,7 @@ The `layout` preset holds these rules. Each enforces one part of the [project st
 
 A `*.action.ts` file defines exactly one action, and no other file defines an action.
 
-```ts title="src/services/orders/actions/get-summary.action.ts" nocheck
+```ts title="src/services/orders/actions/get-summary.action.ts" nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: the file already defines an action.
 ordersService.action({ name: "getSummary" /* ... */ });
 ordersService.action({ name: "getTotals" /* ... */ });
@@ -76,7 +76,7 @@ ordersService.action({ name: "getTotals" /* ... */ });
 
 Each kind of definition goes in a file with its suffix: `.service`, `.action`, `.command`, `.tool`, `.webhook`, `.socket`, `.listener`, `.schedule`, `.workflow`, `.step`, `.resource`, `.table`, or `.events`.
 
-```ts title="src/services/orders/helpers.ts" nocheck
+```ts title="src/services/orders/helpers.ts" nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Define this action in a *.action.ts file.
 ordersService.action({ name: "getSummary" /* ... */ });
 ```
@@ -122,7 +122,7 @@ src/services/orders/orders.service.ts   defines "orders"   correct
 
 Everything under `services/<name>/` attaches to that service or one of its resources.
 
-```ts title="src/services/orders/actions/charge.action.ts" nocheck
+```ts title="src/services/orders/actions/charge.action.ts" nocheck="a code sample a rule flags, with names it does not define"
 import { billingService } from "../../billing/billing.service";
 
 // Flagged: This file is in orders/ but attaches to billing; move it to src/services/billing/.
@@ -133,7 +133,7 @@ billingService.action({ name: "charge" /* ... */ });
 
 An app rule. The project calls `brick()` once, in the configured entry. A second app in another file splits the routes, events, and schedules between two objects that never see each other.
 
-```ts title="src/services/orders/test-app.ts" nocheck
+```ts title="src/services/orders/test-app.ts" nocheck="a code sample a rule flags, with names it does not define"
 import { brick } from "@brickkit/core";
 
 // Flagged: brick() is called outside the entry (src/app.ts); keep one app.
@@ -148,7 +148,7 @@ These rules keep services apart and keep server code out of the browser.
 
 An app rule, and always an error. A service never imports a table that another service owns, even when both use one database. A service owns the tables of its resources, and the tables of a database that it alone uses. Call the other service's action or listen to its events instead.
 
-```ts title="src/services/billing/actions/charge.action.ts" nocheck
+```ts title="src/services/billing/actions/charge.action.ts" nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Service "billing" imports orders.table.ts from orders/; call that service's actions or listen to its events instead.
 import { orders } from "../../orders/tables/orders.table";
 
@@ -168,7 +168,7 @@ billingService.action({
 
 An app rule. Service names are unique, and within a service no two actions, sockets, or resources share a URL segment. The app refuses to start with such names, so `brick lint` reports the startup error under this rule even when you turn the rule off.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: both serve /api/orders/order.
 ordersService.action({ name: "order" /* ... */ });
 ordersService.resource({ name: "order", table: orders });
@@ -178,7 +178,7 @@ ordersService.resource({ name: "order", table: orders });
 
 Files under `web/` are browser code. They import only `@brickkit/core/client`, `@brickkit/core/tanstack-query`, other files under `web/`, and the generated contract. Type-only imports are allowed.
 
-```ts title="web/src/api.ts" nocheck
+```ts title="web/src/api.ts" nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Browser code imports only @brickkit/core/client and the generated contract, not "@brickkit/core".
 import { brick } from "@brickkit/core";
 
@@ -191,7 +191,7 @@ import { contract } from "../../_brick/contract";
 
 In the `strict` preset. A module-level `let` that a function assigns is a global context: every request and every test shares it. Provide the dependency as a `Context.Service` in a layer instead, and read it with `yield*`.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Module-level "mailer" is set from a function, a global context.
 let mailer: Mailer;
 export function setOrdersContext(next: Mailer) {
@@ -210,12 +210,12 @@ class Mailer extends Context.Service<
 
 In the `strict` preset. `process.env`, `Bun.env`, and `import.meta.env` are read only in a `secrets.ts` file and in config files. Read the rest through `defineSecret()`, which checks the value once at startup.
 
-```ts title="src/services/billing/actions/charge.action.ts" nocheck
+```ts title="src/services/billing/actions/charge.action.ts"
 // Flagged: Read configuration through defineSecret() in secrets.ts, not from the environment directly.
 const key = process.env.STRIPE_KEY;
 ```
 
-```ts title="src/secrets.ts" nocheck
+```ts title="src/secrets.ts"
 import { defineSecret } from "@brickkit/core";
 
 export const stripeKey = defineSecret("STRIPE_KEY").require();
@@ -229,7 +229,7 @@ These rules are in `recommended`.
 
 Every action, command, and tool declares `input` and `output`. Without them the client contract and OpenAPI say `unknown`, and nothing checks what `execute` returns.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: action "status" declares no output.
 uptime.action({
   name: "status",
@@ -245,7 +245,7 @@ uptime.action({
 
 Each `:param` in `path` is a field of `input`, so the route and the schema agree.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Path parameter :id is not a field of input.
 ordersService.action({
   name: "getSummary",
@@ -261,7 +261,7 @@ ordersService.action({
 
 A `GET` action or command does not call `insert`, `update`, `delete`, or `emitEvent`. Browsers, proxies, and crawlers repeat GET requests.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: A GET action only reads; insert() writes. Use POST.
 uptime.action({
   name: "check",
@@ -276,7 +276,7 @@ uptime.action({
 
 An app rule. When a service has an event catalog, every name it emits is in that catalog: the names an action lists in `emits`, and the string names passed to `emitEvent("name", ...)` in the service's folder. A service without a catalog may emit any name. An event passed as a reference, such as `emitEvent(ordersService.events.shipped, ...)`, is always declared.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 const ordersService = defineService("orders", {
   events: { shipped: Schema.Struct({ id: Schema.String }) },
 });
@@ -289,7 +289,7 @@ ordersService.action({ name: "ship", emits: ["orders.shiped"] /* ... */ });
 
 A warning. A listener that writes keys the write by `deliveryId` or uses `onConflictDoNothing` or `onConflictDoUpdate`. Delivery is at least once, so a redelivered event would otherwise write twice.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: This listener writes without deliveryId or onConflictDoNothing.
 defineListener({
   name: "record-shipment",
@@ -318,7 +318,7 @@ defineListener({
 
 A socket's `input` and `output` event names do not start with `$`, which the socket protocol keeps for control frames. Their schemas use no `format` and no transform, because the socket checks frames as plain JSON.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 chat.socket({
   name: "live",
   // Flagged: Socket input event "$ping" starts with $, which is reserved for control messages.
@@ -331,7 +331,7 @@ chat.socket({
 
 An Effect from `emitEvent` or from a service proxy that `useService` returns is `yield*`ed or returned. An Effect that is neither never runs, and nothing fails. ESLint and oxlint can fix it: `--fix` adds `yield*` inside a generator.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 ordersService.action({
   name: "ship",
   execute: function* ({ input }) {
@@ -352,7 +352,7 @@ These rules are in `recommended`. `explicit-access` is in `plugin` too.
 
 Every record action, every command, and every `crud()` sets `access`. They load a row by id, so `access` decides which rows a caller may load. None of them is public because you left `access` out.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Set access on this record action: access: { scope } or "public".
 order.action({ name: "archive", record: true, execute: archive });
 
@@ -369,7 +369,7 @@ order.action({
 
 A warning. An action, command, or tool that anyone can call has a `rateLimit`. One counts as public when it sets `public: true`, or when it has no `guard`, is not `dashboard: true`, and its service has no `middleware`. The rule does not flag one whose service it cannot read.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Anyone can call this action as often as they like; add rateLimit: { per: "ip", max, windowMs }, or guard.
 accounts.action({ name: "requestReset", public: true /* ... */ });
 
@@ -386,7 +386,7 @@ accounts.action({
 
 A socket declares `guard` and `join`, so it decides who may connect and which rooms they enter.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Socket declares no guard or join; add them.
 chat.socket({ name: "live", input: { say: Schema.String } /* ... */ });
 ```
@@ -395,7 +395,7 @@ chat.socket({ name: "live", input: { say: Schema.String } /* ... */ });
 
 `allowedOrigins` and `trustedOrigins` hold no `"*"`, which would let any site in. List the origins.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: "*" in allowedOrigins lets any site in; list the origins.
 chat.socket({ name: "live", allowedOrigins: ["*"] /* ... */ });
 
@@ -414,7 +414,7 @@ These rules are in `strict`. `description-required` is in `plugin` too.
 
 Actions, commands, tools, sockets, and catalog events have a `description`. It feeds OpenAPI, MCP tool lists, and the dashboard.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Describe this action: the description feeds OpenAPI, MCP and the dashboard.
 ordersService.action({ name: "getSummary" /* ... */ });
 
@@ -429,7 +429,7 @@ ordersService.action({
 
 Actions and commands are camelCase names that start with a verb, such as `getUser` or `archive`. Catalog events are camelCase past tense, such as `shipped` or `itemAdded`, and an event name passed to `emitEvent` as a string is `service.pastTense`. Socket rooms are `prefix:value`, such as `doc:42`.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 ordersService.action({ name: "summary" /* ... */ }); // flagged: should be a camelCase verb, such as getUser
 emitEvent("orders.ship", payload); // flagged: should be service.pastTense, such as orders.shipped
 live.emit("general", "message", payload); // flagged: Room "general" should be prefix:value
@@ -439,7 +439,7 @@ live.emit("general", "message", payload); // flagged: Room "general" should be p
 
 Service code logs with `Effect.log`, `Effect.logWarning`, or `Effect.logError`, so each line carries the request id and trace id and shows up under the request in the dashboard.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 ordersService.action({
   name: "ship",
   execute: function* ({ input }) {
@@ -465,7 +465,7 @@ actions/get-summary.test.ts                   correct
 
 In the `plugin` preset. `definePlugin` has a scoped package name, a `brick` version range, and `options` declared as a schema with a description on each option. Its setup parts are synchronous and open no connections: open them in `on("start")` and close them in `on("stop")`.
 
-```ts nocheck
+```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Give the plugin a scoped package name, such as "@acme/brick-comments".
 // Flagged: Declare the Brick versions this plugin supports: brick: "^0.17.0".
 export default definePlugin({ name: "comments" /* ... */ });

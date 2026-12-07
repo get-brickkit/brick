@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { renderDocsMarkdown } from "../scripts/check-docs-markdown";
+import {
+  assertRendered,
+  renderDocsMarkdown,
+} from "../scripts/check-docs-markdown";
 
 describe("documentation markdown", () => {
   test("flattens code tabs without losing examples", () => {
@@ -121,5 +124,22 @@ Define a tool.
         'import { Widget } from "./widget";\n\n```tsx\n<Widget />\n```',
       ).trim(),
     ).toBe("```tsx\n<Widget />\n```");
+  });
+});
+
+describe("assertRendered", () => {
+  test("refuses a JSX element that is still in the served Markdown", () => {
+    expect(() =>
+      assertRendered('<Tabs items={["a"]}>\n<Tab value="a">'),
+    ).toThrow("Unrendered <Tabs");
+    expect(() =>
+      assertRendered('<DatabaseTable name="t" fields={[{"name":"id"}]} />'),
+    ).toThrow("Unrendered <DatabaseTable");
+  });
+
+  test("lets braces, angle brackets and code through", () => {
+    assertRendered(
+      "A `<Tabs>` in code, {braces} in prose, and a < b.\n\n```tsx\n<Tabs />\n```\n",
+    );
   });
 });

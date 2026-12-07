@@ -63,7 +63,7 @@ The actions serve `GET /api/todo/list` and `POST /api/todo/add`. `/api` is Brick
 
 A Start server route handles raw HTTP requests. The file `src/routes/api/$.ts` matches every path under `/api`. `app.fetch` takes a `Request` and returns a `Response`, so each handler passes the request through unchanged.
 
-```ts nocheck title="src/routes/api/$.ts"
+```ts title="src/routes/api/$.ts" nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import { createFileRoute } from "@tanstack/react-router";
 import app from "../../server/brick";
 
@@ -100,7 +100,7 @@ curl -X POST http://localhost:3000/api/todo/add \
 
 The browser must not import `src/server/brick.ts`. It reads the contract instead, a generated file with each action's method, path, and types. The `brickClient` Vite plugin from `@brickkit/cli/vite` loads the app through Vite, writes `_brick/contract.ts` when the dev server starts, and writes it again when a file that the app imports changes.
 
-```ts nocheck title="vite.config.ts"
+```ts title="vite.config.ts"
 import { brickClient } from "@brickkit/cli/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
@@ -122,7 +122,7 @@ The plugin also serves the dashboard at port 9400 during `vite dev`. Pass `dashb
 
 `createBrickClient` from `@brickkit/core/client` takes the contract and a base URL. In the browser, the base URL is the page's origin. During server rendering, there is no page, so the client calls the server by the URL in `APP_URL`.
 
-```ts nocheck title="src/lib/client.ts"
+```ts title="src/lib/client.ts" nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import { createBrickClient } from "@brickkit/core/client";
 import { contract, type AppContract } from "../../_brick/contract";
 
@@ -138,7 +138,7 @@ export const api = createBrickClient<AppContract>({
 
 The route loads the list in its loader, which runs on the server for the first page and in the browser after that. The form calls `api.todo.add` and then reloads the route's data with `router.invalidate()`.
 
-```tsx nocheck title="src/routes/index.tsx"
+```tsx title="src/routes/index.tsx" nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 import { api } from "../lib/client";

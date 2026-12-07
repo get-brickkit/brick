@@ -111,7 +111,7 @@ DATABASE_FILE=:memory:
 
 The app does not deliver events or run schedules by itself in a test. Call `app.events.drain()` to deliver the events that are due, and `app.events.schedules.drain()` to run the schedules that are due. Set `dispatch: { timer: false }` so that nothing else delivers.
 
-```ts nocheck title="test/clock.test.ts"
+```ts title="test/clock.test.ts"
 import { expect, test } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
 import { Clock, Effect, Layer } from "effect";
