@@ -148,6 +148,7 @@ const blog = defineService("blog", {
 // ---cut---
 export const articleWithComments = blog.action({
   name: "articleWithComments",
+  public: true,
   method: "GET",
   path: "/articles/:id",
   input: Schema.Struct({ id: Schema.String }),

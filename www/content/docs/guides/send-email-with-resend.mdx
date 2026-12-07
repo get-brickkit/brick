@@ -97,6 +97,7 @@ export const accounts = defineService("accounts");
 
 export const invite = accounts.action({
   name: "invite",
+  public: true,
   input: Schema.Struct({ email: Schema.String }),
   output: Schema.Struct({ emailId: Schema.String }),
   errors: [MailNotSent],

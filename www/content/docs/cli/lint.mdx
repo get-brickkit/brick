@@ -360,6 +360,8 @@ These rules are in `recommended`. `explicit-access` is in `plugin` too.
 
 Every record action, every command, and every `crud()` sets `access`. They load a row by id, so `access` decides which rows a caller may load. None of them is public because you left `access` out.
 
+A plain action says how it is protected. In a service with no `middleware`, an action needs a `guard`, `dashboard: true`, or `public: true`. Without one, anyone can call it and nothing in the file says so. The rule does not flag an action whose service it cannot read.
+
 ```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Set access on this record action: access: { scope } or "public".
 order.action({ name: "archive", record: true, execute: archive });
@@ -371,6 +373,13 @@ order.action({
   access: { scope: ownOrders },
   execute: archive,
 });
+
+// Flagged: Anyone can call this action: its service has no middleware. Add middleware to the service, a guard here, or public: true to say it is open.
+const status = defineService("status");
+status.action({ name: "ping", execute: ping });
+
+// Correct:
+status.action({ name: "ping", public: true, execute: ping });
 ```
 
 ### public-rate-limit

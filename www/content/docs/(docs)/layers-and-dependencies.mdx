@@ -23,6 +23,7 @@ const accounts = defineService("accounts");
 
 const invite = accounts.action({
   name: "invite",
+  public: true,
   input: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input }) {
     const mailer = yield* Mailer;
@@ -147,6 +148,7 @@ class Mailer extends Context.Service<
 const accounts = defineService("accounts");
 const invite = accounts.action({
   name: "invite",
+  public: true,
   input: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input }) {
     yield* (yield* Mailer).send(input.email, "You are invited");

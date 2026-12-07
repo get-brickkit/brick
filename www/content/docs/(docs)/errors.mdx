@@ -21,6 +21,7 @@ class OutOfStock extends Schema.TaggedError<OutOfStock>()(
 
 shop.action({
   name: "reserve",
+  public: true,
   input: Schema.Struct({ sku: Schema.String, quantity: Schema.Int }),
   output: Schema.Struct({ reserved: Schema.Number }),
   errors: [OutOfStock],
@@ -136,6 +137,7 @@ class OutOfStock extends Schema.TaggedError<OutOfStock>()(
 const shop = defineService("shop");
 const reserve = shop.action({
   name: "reserve",
+  public: true,
   input: Schema.Struct({ sku: Schema.String, quantity: Schema.Int }),
   errors: [OutOfStock],
   execute: ({ input }) =>

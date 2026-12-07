@@ -45,6 +45,7 @@ const shop = defineService("shop", {
 
 shop.action({
   name: "placeOrder",
+  public: true,
   input: Schema.Struct({ item: Schema.String }),
   output: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input, ctx }) {

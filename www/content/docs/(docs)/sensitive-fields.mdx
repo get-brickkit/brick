@@ -15,6 +15,7 @@ declare const loadToken: (id: string) => Effect.Effect<string>;
 // ---cut---
 export const getCredential = integrations.action({
   name: "getCredential",
+  public: true,
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({
     id: Schema.String,
@@ -46,6 +47,7 @@ const keys = defineService("keys");
 // ---cut---
 keys.action({
   name: "getKey",
+  public: true,
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({
     id: Schema.String,

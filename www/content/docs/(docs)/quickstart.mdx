@@ -41,6 +41,7 @@ const greetings = defineService("greetings");
 
 greetings.action({
   name: "hello",
+  public: true,
   method: "GET",
   input: Schema.Struct({ name: Schema.String }),
   output: Schema.Struct({ message: Schema.String }),
@@ -50,7 +51,7 @@ greetings.action({
 export default brick({ services: [greetings] });
 ```
 
-`greetings` is a service, a named group of actions. `hello` is an action: its `input` schema checks the query string, and its `output` schema checks the result.
+`greetings` is a service, a named group of actions. `hello` is an action: its `input` schema checks the query string, and its `output` schema checks the result. `public: true` says that anyone may call it. An action with no `public: true` and no `guard`, in a service with no `middleware`, is also open to anyone, and `brick lint` reports it, so say it out loud.
 
 ## Start the dev server
 

@@ -116,6 +116,7 @@ const Note = Schema.Struct({
 
 export const create = notesService.action({
   name: "create",
+  public: true,
   input: Schema.Struct({ title: Schema.String, body: Schema.String }),
   output: Note,
   execute: function* ({ input, ctx }) {

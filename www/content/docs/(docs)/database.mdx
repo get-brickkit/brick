@@ -26,6 +26,7 @@ export const ordersService = defineService("orders", { database });
 
 export const getOrder = ordersService.action({
   name: "getOrder",
+  public: true,
   input: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input, ctx }) {
     const [order] = yield* ctx.db
@@ -123,6 +124,7 @@ const bank = defineService("bank", { database });
 // ---cut---
 bank.action({
   name: "open",
+  public: true,
   input: Schema.Struct({ id: Schema.String }),
   execute: ({ input, ctx }) =>
     runInTransaction(ctx.db, (tx) =>

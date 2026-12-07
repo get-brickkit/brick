@@ -427,7 +427,7 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "explicit-access": rule(
-    "Every record action, command and `crud()` sets `access`; nothing that loads a row is public by omission.",
+    "Every record action, command and `crud()` sets `access`, and an action says how it is protected; nothing is public by omission.",
     (context) => {
       if (skip(context)) return {};
       return {
@@ -443,6 +443,24 @@ export const checkRules: Record<string, Rule> = {
             context.report({
               node: definition.nameNode ?? node,
               message: `Set access on this ${definition.kind === "command" ? "command" : "record action"}: access: { scope } or "public"; it decides which rows it can load.`,
+            });
+          // A plain action in a service with no middleware is open to anyone unless it has a
+          // guard, is for the dashboard, or says `public: true`. A service we cannot read is not flagged.
+          if (
+            definition.kind === "action" &&
+            !record &&
+            objectKeys(definition.config) !== undefined &&
+            !getProperty(definition.config, "access") &&
+            !getProperty(definition.config, "guard") &&
+            getProperty(definition.config, "dashboard")?.value?.value !==
+              true &&
+            getProperty(definition.config, "public")?.value?.value !== true &&
+            serviceHasMiddleware(context, node, definition.owner) === false
+          )
+            context.report({
+              node: definition.nameNode ?? node,
+              message:
+                "Anyone can call this action: its service has no middleware. Add middleware to the service, a guard here, or public: true to say it is open.",
             });
           if (
             definition.kind === "crud" &&

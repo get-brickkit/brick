@@ -55,6 +55,7 @@ export const accounts = defineService("accounts", {
 
 export const signUp = accounts.action({
   name: "signUp",
+  public: true,
   input: Schema.Struct({ email: Schema.String }),
   output: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input }) {

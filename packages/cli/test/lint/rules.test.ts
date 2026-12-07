@@ -399,6 +399,36 @@ const CASES: Record<string, Case[]> = {
       code: `s.action({ name: "a" });\n`,
       errors: 0,
     },
+    {
+      // No middleware on the service, no guard and no `public: true`: public by omission.
+      file: "src/d.ts",
+      code: `const s = defineService("s", {});\ns.action({ name: "a" });\ns.action({ name: "b", dashboard: false });\ns.action({ name: "c", public: false });\n`,
+      errors: 3,
+    },
+    {
+      // Said out loud, or protected: nothing to report.
+      file: "src/e.ts",
+      code: `const s = defineService("s", {});\ns.action({ name: "a", public: true });\ns.action({ name: "b", guard: () => Effect.void });\ns.action({ name: "c", dashboard: true });\ns.action({ name: "d", record: true, access: { scope } });\n`,
+      errors: 0,
+    },
+    {
+      // The service's middleware protects its actions; `public: true` still opts one out.
+      file: "src/f.ts",
+      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.action({ name: "a" });\ns.action({ name: "b", public: true });\n`,
+      errors: 0,
+    },
+    {
+      // A service this file cannot see is not flagged, as in public-rate-limit.
+      file: "src/g.ts",
+      code: `import { s } from "./elsewhere";\ns.action({ name: "a" });\n`,
+      errors: 0,
+    },
+    {
+      // A record action without access is one report, not two.
+      file: "src/h.ts",
+      code: `const s = defineService("s", {});\ns.action({ name: "a", record: true });\n`,
+      errors: 1,
+    },
   ],
   "public-rate-limit": [
     {

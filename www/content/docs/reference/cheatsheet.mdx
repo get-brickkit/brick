@@ -48,6 +48,7 @@ class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
 // POST /api/orders/ship
 export const ship = ordersService.action({
   name: "ship",
+  public: true,
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({ status: Schema.String }),
   errors: [AlreadyShipped],
@@ -147,6 +148,7 @@ const billing = defineService("billing", {
 
 export const pay = billing.action({
   name: "pay",
+  public: true,
   input: Schema.Struct({ invoiceId: Schema.String }),
   execute: function* ({ input }) {
     yield* emitEvent(billing.events.paid, { invoiceId: input.invoiceId });

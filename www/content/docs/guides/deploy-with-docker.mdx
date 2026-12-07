@@ -31,6 +31,7 @@ const notebook = defineService("notebook", { database });
 
 notebook.action({
   name: "add",
+  public: true,
   input: Schema.Struct({ body: Schema.String }),
   output: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input, ctx }) {
