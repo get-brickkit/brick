@@ -34,6 +34,7 @@ import {
   onTransactionCommitOnce,
   runInTransaction,
 } from "./transaction";
+import type { Role } from "../role";
 import type { EventListener, EventsOptions } from "./types";
 
 export function matchesEvent(pattern: string, name: string): boolean {
@@ -207,6 +208,7 @@ export function createEvents(
   options: EventsOptions,
   services: readonly AnyService[],
   telemetry = false,
+  role: Role = "all",
 ) {
   const byName = new Map<string, EventListener>();
   for (const listener of options.listeners ?? []) {
@@ -224,8 +226,9 @@ export function createEvents(
       throw new DuplicateNameError(`Duplicate schedule '${schedule.name}'`);
     scheduleNames.add(schedule.name);
   }
+  // An `api` process only records events, as with `dispatch: false`.
   const dispatch =
-    options.dispatch === false
+    options.dispatch === false || role === "api"
       ? false
       : options.dispatch === true || options.dispatch === undefined
         ? {}
@@ -388,7 +391,16 @@ export function createEvents(
               : Effect.suspend(() => schedule.run(run)).pipe(
                   Effect.provideContext(context),
                 );
-            return telemetry ? traceScheduleRun(run, ran) : ran;
+            // The run's table row keeps the message; the log keeps the whole cause, inside the run's span.
+            const logged = Effect.tapCause(ran, (cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.logError(
+                    `[Brick] Schedule '${schedule.name}' failed (attempt ${run.attempt})`,
+                    cause,
+                  ),
+            );
+            return telemetry ? traceScheduleRun(run, logged) : logged;
           },
           options: {
             timer: settings.timer ?? true,

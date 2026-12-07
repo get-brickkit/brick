@@ -447,6 +447,32 @@ describe("startProductionDashboard", () => {
     }
   });
 
+  it("reports a worker healthy by asking the app in this process, since it listens on nothing", async () => {
+    const port = await freePort();
+    const app = brick({
+      services: [defineService("pages", {})],
+      role: "worker",
+      requestLogging: false,
+      dashboard: { port, auth: { token } },
+    });
+    // Nothing listens on the app's port.
+    const dashboard = await startProductionDashboard(app, {
+      appPort: await freePort(),
+    });
+    try {
+      let health: Response | undefined;
+      await waitFor(
+        async () =>
+          (health = await fetch(`http://127.0.0.1:${port}/_health`)) &&
+          health.status === 200,
+      );
+      expect(health?.status).toBe(200);
+    } finally {
+      dashboard?.stop();
+      await app.stop();
+    }
+  });
+
   it("serves the schedules of an app that asks for the inspector, until it stops", async () => {
     const database = await schedulesDatabase();
     const port = await freePort();

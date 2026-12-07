@@ -94,3 +94,67 @@ export default brick({ services: [], dashboard: { port: ${dashboardPort}, auth: 
     await rm(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+it("a built server in the worker role starts its work and serves no HTTP, instead of crashing", async () => {
+  const root = resolve(import.meta.dir, "../../..");
+  const dir = await mkdtemp(join(tmpdir(), "brick-worker-build-"));
+  let server: ReturnType<typeof Bun.spawn> | undefined;
+  try {
+    await mkdir(join(dir, "node_modules/@brickkit"), { recursive: true });
+    for (const name of ["effect", "cli"])
+      await symlink(
+        join(root, "packages", name),
+        join(dir, "node_modules/@brickkit", name),
+      );
+    await symlink(
+      join(root, "packages/effect/node_modules/effect"),
+      join(dir, "node_modules/effect"),
+    );
+    await Bun.write(
+      join(dir, "app.ts"),
+      `import { Effect } from "effect";
+import { background, brick } from "@brickkit/effect";
+export default brick({
+  services: [],
+  layer: background("tick", Effect.sync(() => console.log("worker tick")), { every: "50 millis" }),
+});
+`,
+    );
+    const build = Bun.spawn(
+      [
+        process.execPath,
+        join(root, "packages/cli/src/bin.ts"),
+        "build",
+        "app.ts",
+      ],
+      { cwd: dir, stdout: "pipe", stderr: "pipe" },
+    );
+    const [code, stderr] = await Promise.all([
+      build.exited,
+      new Response(build.stderr).text(),
+    ]);
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    server = Bun.spawn([process.execPath, "dist/brick/server.js"], {
+      cwd: dir,
+      env: { ...process.env, BRICK_ROLE: "worker", PORT: String(freePort()) },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = new Response(server.stdout).text();
+    const err = new Response(server.stderr).text();
+    await Bun.sleep(1500);
+    // Still running: it did not die reading the port of a server it never opened.
+    expect(server.exitCode).toBeNull();
+    server.kill();
+    await server.exited;
+    const text = await out;
+    expect(await err).not.toContain("TypeError");
+    expect(text).toContain("worker tick");
+    expect(text).toContain("serving no HTTP");
+  } finally {
+    server?.kill();
+    await server?.exited;
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30000);

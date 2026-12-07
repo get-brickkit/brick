@@ -429,6 +429,80 @@ What changes:
 
 [Access Control](/docs/access-control) covers each of these, and [Context and middleware](/docs/context) covers `ctx` and in-process calls.
 
+### Background work and process roles
+
+The app's layer is built when the app starts (`start()`, `serve()`, `listen()`, so `brick start` and `brick dev`), not on the first request. Work that starts at boot is a layer: `background(name, effect)` forks the effect when the layer is built and interrupts it first when the app stops, before the plugins and events stop. A layer that fails to build now fails `start()`, instead of the first request.
+
+`background` does what an app wrote by hand around `Effect.forkScoped`: a root span `background <name>` per run, so its SQL, fetches and log lines reach the dashboard's traces, and a failure or a defect logged as the full `Cause` with `Effect.logError`. With `every`, it is a poller: the effect runs on beats anchored to its first run (`first + n * every`, so a late timer never adds up to a drift), a run that is still going makes the process skip the beats it covers (runs never overlap), and a failure, a defect or an interrupt from inside the run is logged and the next beat runs. Only stopping the app ends it. Its pauses use Brick's clock that does not hold the process open. Without `every`, the effect runs once, and one that fails ends there.
+
+<Tabs items={["0.16", "0.17"]}>
+  <Tab value="0.16">
+
+```ts title="src/shared/effect-flow.ts"
+// A copy of Brick's private clock, a runner that keeps the layer's services
+// in AsyncLocalStorage, and a tracer of its own.
+export const startLoop = (
+  label: string,
+  everyMs: number,
+  tick: Effect.Effect<void, unknown>,
+) =>
+  forkStarted(
+    tick.pipe(
+      Effect.catchCause((cause) => logged(label, cause)),
+      Effect.repeat(Schedule.spaced(everyMs)),
+      Effect.provideService(Clock.Clock, unrefClock),
+    ),
+  );
+```
+
+  </Tab>
+  <Tab value="0.17">
+
+```ts title="src/app.ts"
+import { background, brick } from "@brickkit/effect";
+import { Layer } from "effect";
+
+const OrgResearchPoller = background("org-research.poll", pollQueue, {
+  every: "30 seconds",
+});
+
+export default brick({
+  services,
+  layer: Layer.mergeAll(WorkflowLive, OrgResearchPoller),
+});
+```
+
+  </Tab>
+</Tabs>
+
+The layer you pass is built with the app's databases, storages, logger and tracer in reach, so the background effect can use `database.Database` and the like. Its other requirements must still be provided by a layer you compose in.
+
+A schedule's failure is logged the same way now, as `[Brick] Schedule '<name>' failed (attempt N)` with the full `Cause`, inside the run's span. The run's row keeps the message, as before. A wrapper that only logged the failure can go.
+
+**Roles.** One app file can run as different processes. `brick({ role })`, `BRICK_ROLE` or `brick start --role` picks what a process does, and `BRICK_ROLE` wins over the option. `app.role` reads it. An unknown value throws.
+
+| Subsystem                                                                | `api` | `worker`             | `all` (default) |
+| ------------------------------------------------------------------------ | ----- | -------------------- | --------------- |
+| HTTP server and sockets                                                  | yes   | no (`listen` throws) | yes             |
+| Recording events (outbox writes)                                         | yes   | yes                  | yes             |
+| Delivering events, listeners                                             | no    | yes                  | yes             |
+| Schedules                                                                | no    | yes                  | yes             |
+| Workflow engine: taking runs nobody holds, backfill, retention           | no    | yes                  | yes             |
+| Workflow engine: renewing, saving and waking the runs this process holds | yes   | yes                  | yes             |
+| `background(...)` layers                                                 | no    | yes                  | yes             |
+| The app's own layer, and plugin `app.start` and `app.stop`               | yes   | yes                  | yes             |
+
+An `api` process acts as `events: { dispatch: false }` does, with no change to your `events` option. A `worker` is what `brick worker` runs, and it also runs `background` layers and the workflow engine. `brick start --role worker` serves no HTTP, and a dashboard the app configures still starts on its own port and reports the worker healthy from inside the process. In a worker, `start()` also starts event delivery and schedules, since it has no server to start for; `listen()` throws. The services your own layer provides never replace the ones Brick provides (databases, storage, tracer), though it may replace the logger.
+
+<Callout type="warn">
+  A workflow that an `api` process starts runs there while the process lives.
+  The process renews its lease, saves its end and wakes it when a
+  `DurableDeferred` it waits on is completed, in any process. It does not take
+  runs that nobody holds, such as those of a process that crashed: a `worker`
+  does that after the lease runs out. Start workflows from the `worker`, or from
+  an event listener, when you want a crash to cost nothing.
+</Callout>
+
 ## Checklist
 
 Work through the app in this order. Each step has a before and after below.
@@ -444,9 +518,10 @@ Work through the app in this order. Each step has a before and after below.
 9. Rewrite listeners, schedules and event emits.
 10. Rewrite webhooks, rate limits, audit and sensitive fields.
 11. Rewrite sockets, tools and plugins.
-12. Keep the CLI commands you used (`brick dev`, `start`, `build`, `gen client`, `schedules`, `db`). `brick db` takes the `name` your `defineDatabase` now has.
-13. Move the tests to `@brickkit/effect/testing`.
-14. Run the old and the new app against the same requests, and compare the responses.
+12. Move work you started at boot, such as pollers and consumers, into `background` layers. Choose which processes run what with `role`.
+13. Keep the CLI commands you used (`brick dev`, `start`, `build`, `gen client`, `schedules`, `db`). `brick db` takes the `name` your `defineDatabase` now has.
+14. Move the tests to `@brickkit/effect/testing`.
+15. Run the old and the new app against the same requests, and compare the responses.
 
 ## Before and after
 
@@ -1446,7 +1521,7 @@ export const purgeCancelled = defineSchedule({
   </Tab>
 </Tabs>
 
-Pass listeners and schedules to `brick({ events: { listeners, schedules } })`, as before. The `dispatch` option is the same too. In a test, `app.events.schedules.drain()` runs what is due.
+Pass listeners and schedules to `brick({ events: { listeners, schedules } })`, as before. The `dispatch` option is the same too. A failed run is logged with its full `Cause` (see [Background work and process roles](#background-work-and-process-roles)), and `role: "api"` stops a process from running schedules. In a test, `app.events.schedules.drain()` runs what is due.
 
 ### Webhooks and verifiers
 
@@ -2285,6 +2360,8 @@ process.on("SIGTERM", () => void app.stop().then(() => process.exit(0)));
 
 Run it with `bun run src/server.ts`, or with `brick start src/app.ts`. As in core, `services` is optional: without it `brick` serves every service `defineService` registered, from the global registry (`getGlobalRegistry()`, and `resetGlobalRegistry()` for tests that define the same names again). A service, or an action, defined twice from one file replaces the first (a dev reload), and from another file throws, as in core. Importing an action's module is what registers it on its service, so import them all.
 
+`app.start()` builds the app's layer, so [`background`](#background-work-and-process-roles) work starts, then starts the plugins. `app.serve({ port })` starts the app and serves it, or, with the `worker` role, starts delivering events instead of serving.
+
 `app.stop()` first drains raw sockets (see [Sockets](#sockets)), then stops the server, the plugins, the events and the layer, which closes the databases and storages. `app.stop(true)` skips the drain.
 
 ### HTTP: CORS, raw endpoints, uploads and docs pages
@@ -2495,6 +2572,7 @@ These are what `@brickkit/effect` cannot do yet, as of this branch. They come fr
 
 **Sockets, workflows and events**
 
+- **`background` and roles exist only in `@brickkit/effect`.** Classic core has neither: its layer is built on the first request, and `dispatch: false` plus `brick worker` is how it splits processes. A workflow started in an `api` process is not recovered by it after a crash (see [Background work and process roles](#background-work-and-process-roles)).
 - **The workflow engine's runs are held by one process, and only that process acts on them.** `interrupt` and `resume` of a run act in the process that holds it, and do nothing in another. A run is not handed to another process while its holder lives, so a long run does not spread over several. A stalled holder (a pause longer than `leaseMs`) loses its run, and the activity it was in the middle of may run again in the process that takes it.
 - **`Activity.retry` takes no `schedule`.** Effect's `Activity.retry` omits it from its options, so a delay between attempts is a sleep inside the activity, and a restart during it runs that attempt again. A `DurableClock` between separate activities is saved.
 - **Workflow listeners and schedules run on `workflowEngine`**, not on the Workflow SDK. There is no `world`, and `@brickkit/redis-world` and `@brickkit/bullmq-world` do not apply. A listener's `workflow` is `true`, not a `"use workflow"` function.

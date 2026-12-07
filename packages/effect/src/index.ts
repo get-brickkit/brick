@@ -206,6 +206,8 @@ export {
   defineEvents,
   isCrudEvent,
 } from "./events/catalog";
+export { type BackgroundOptions, background } from "./background";
+export { type Role, ProcessRole } from "./role";
 export { emitEvent } from "./events/emit";
 export {
   type AppEvents,

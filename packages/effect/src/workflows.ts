@@ -20,6 +20,7 @@ import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AnyDatabaseHandle } from "./db";
 import { pollUnref } from "./events/unref";
+import { ProcessRole } from "./role";
 import { makeStore, runIdOf } from "./workflow-store";
 
 export {
@@ -185,6 +186,12 @@ export function workflowEngine(
     const store = makeStore(database, db);
     yield* store.ensure();
     const scope = yield* Effect.scope;
+    // An `api` process does not look for runs to take, backfill or sweep; it keeps its own runs going.
+    const takesRuns =
+      Option.getOrElse(
+        yield* Effect.serviceOption(ProcessRole),
+        () => "all",
+      ) !== "api";
     // Names the process in the `owner` column of the runs it holds.
     const owner = randomUUID();
     yield* Effect.addFinalizer(() =>
@@ -731,19 +738,19 @@ export function workflowEngine(
     let lastSweep = 0;
     const turn = Effect.gen(function* () {
       yield* guarded("saving the end of runs", saveUnsaved);
-      yield* guarded("backfill", store.backfill);
-      yield* guarded("recovery", recover);
+      if (takesRuns) yield* guarded("backfill", store.backfill);
+      if (takesRuns) yield* guarded("recovery", recover);
       yield* guarded("deferred check", wake);
       yield* guarded("lost runs", settleLost);
-      if (Date.now() - lastSweep >= (retention?.intervalMs ?? 0)) {
+      if (takesRuns && Date.now() - lastSweep >= (retention?.intervalMs ?? 0)) {
         lastSweep = Date.now();
         yield* guarded("retention sweep", sweep);
       }
     });
     let maintaining = false;
-    /** What a process does once it runs workflows: take what is free now, and go on renewing, taking and sweeping. A process that registers none never starts it. */
+    /** What a process does once it runs workflows: take what is free now, and go on renewing, taking and sweeping. A process that registers none never starts it. An `api` process does not take runs, backfill or sweep: it renews, saves and wakes the runs it holds. */
     const maintain = Effect.gen(function* () {
-      yield* recover;
+      if (takesRuns) yield* recover;
       if (maintaining) return;
       maintaining = true;
       const every = Schedule.spaced(Math.max(10, Math.floor(leaseMs / 3)));

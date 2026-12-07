@@ -378,6 +378,39 @@ describe("schedules", () => {
     ]);
   });
 
+  it("logs a failed run as the full cause, not only the message", async () => {
+    at("2026-01-01T00:00:00Z");
+    const logged: unknown[][] = [];
+    const log = spyOn(console, "log").mockImplementation((...args) => {
+      logged.push(args);
+    });
+    const error = spyOn(console, "error").mockImplementation((...args) => {
+      logged.push(args);
+    });
+    try {
+      const { schedules } = await setup([
+        {
+          name: "crash",
+          every: "1h",
+          maxAttempts: 1,
+          run: () =>
+            Effect.sync(() => {
+              throw new Error("thrown by the run");
+            }),
+        },
+      ]);
+      await schedules.drain();
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+    const text = logged.flat().map(String).join("\n");
+    expect(text).toContain("Schedule 'crash' failed (attempt 1)");
+    expect(text).toContain("thrown by the run");
+    // The stack of the defect is in it: the whole cause, not `error.message`.
+    expect(text).toContain("schedules.test.ts");
+  });
+
   it("counts a slot done only after success", async () => {
     at("2026-01-01T00:00:00Z");
     let fail = true;

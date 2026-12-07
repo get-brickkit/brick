@@ -130,6 +130,22 @@ const file = (
 const optionalValue = (name: string, metavar: string, description: string) =>
   value(name, metavar, description).pipe(Flag.optional);
 
+const ROLES = ["api", "worker", "all"];
+const ROLE_HELP =
+  "What this process does: api (HTTP, records events), worker (background work, no HTTP) or all (default). Sets BRICK_ROLE";
+const role = Flag.String("role").pipe(
+  Flag.withMetavar("api|worker|all"),
+  Flag.withDescription(ROLE_HELP),
+  Flag.mapTryCatch((text) => {
+    if (!ROLES.includes(text))
+      throw new Error(
+        `--role must be one of ${ROLES.join(", ")} (got '${text}')`,
+      );
+    return text;
+  }, message),
+  Flag.optional,
+);
+
 /** Options that take the next word as their value, even one that starts with a dash. */
 const VALUE_OPTIONS = new Set([
   "--config",
@@ -139,6 +155,7 @@ const VALUE_OPTIONS = new Set([
   "--history-days",
   "--dashboard-extension",
   "--port",
+  "--role",
   "--outdir",
   "--prefix",
   "--output",
@@ -336,6 +353,7 @@ const start = Command.make(
   "start",
   {
     port: port("port", PORT_HELP),
+    role,
     dashboardExtension: optionalValue(
       "dashboard-extension",
       "file",
@@ -345,6 +363,8 @@ const start = Command.make(
   },
   Effect.fn(function* (opts) {
     const entry = yield* positional(["brick", "start"], opts.entry);
+    // Before the entry loads: `brick()` reads it.
+    if (Option.isSome(opts.role)) process.env.BRICK_ROLE = opts.role.value;
     const project = yield* projectOf;
     const port = yield* Effect.try({
       try: () => resolvePort(Option.getOrUndefined(opts.port)),
