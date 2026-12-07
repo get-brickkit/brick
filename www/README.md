@@ -86,6 +86,13 @@ a block imports must be in that example's dependencies.
   not define, code an API removed, or imports of files a tool generates.
   `nocheck` without a reason fails the check.
 
+## Page titles and sidebar labels
+
+A page's `title` is its heading, its browser tab, its search result and its
+`llms.txt` entry. Set `sidebarTitle` in the frontmatter when the sidebar should
+say something shorter. The four tab index pages do: `title: CLI overview` and
+`sidebarTitle: Overview`.
+
 ## Markdown for agents
 
 `/llms.txt` links to every page. `/llms-full.txt` concatenates pages in sidebar

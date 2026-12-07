@@ -4,8 +4,24 @@ import { lucideIconsPlugin } from "fumadocs-core/source/lucide-icons";
 import { docsRoute } from "./shared";
 import { site } from "./site";
 import type { Node } from "fumadocs-core/page-tree";
+import type { LoaderPlugin } from "fumadocs-core/source";
 
 const { files } = docs.toFumadocsSource();
+
+/** A page's `sidebarTitle` is its name in the sidebar, in place of its title. */
+const sidebarTitles: LoaderPlugin = {
+  name: "brick:sidebar-titles",
+  transformPageTree: {
+    file(node, filePath) {
+      const file = filePath ? this.storage.read(filePath) : undefined;
+      const title =
+        file?.format === "page"
+          ? (file.data as { sidebarTitle?: string }).sidebarTitle
+          : undefined;
+      return title ? { ...node, name: title } : node;
+    },
+  },
+};
 
 export const source = loader({
   // Drafts are not pages yet: no route, sidebar entry, search hit or sitemap URL.
@@ -13,7 +29,7 @@ export const source = loader({
     files: files.filter((file) => file.type !== "page" || !file.data.draft),
   },
   baseUrl: docsRoute,
-  plugins: [lucideIconsPlugin()],
+  plugins: [lucideIconsPlugin(), sidebarTitles],
 });
 
 export function markdownPathToSlugs(segs: string[]) {

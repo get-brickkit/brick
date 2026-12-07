@@ -18,6 +18,10 @@ export const docs = defineDocs({
       draft: z.boolean().default(false),
       // `checked` makes `bun run docs:check` typecheck the page's ts blocks.
       snippets: z.literal("checked").optional(),
+      // The label in the sidebar, when it should differ from the page's title.
+      // The four tab index pages read "Overview" there and say which tab in
+      // their title, for the browser tab, search and `llms.txt`.
+      sidebarTitle: z.string().optional(),
     }),
     postprocess: {
       includeProcessedMarkdown: docsMarkdownOptions,
