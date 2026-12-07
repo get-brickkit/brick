@@ -42,7 +42,7 @@ export function setTheme(theme: Theme) {
   listeners.forEach((l) => l());
 }
 
-function subscribe(listener: () => void) {
+export function subscribe(listener: () => void) {
   listeners.add(listener);
   const media = matchMedia(query);
   const onChange = () => apply(stored());
