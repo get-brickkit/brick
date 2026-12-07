@@ -4,9 +4,9 @@ import { repoUrl } from "./shared";
 export const site = {
   name: "Brick",
   url: "https://www.brickkit.dev",
-  title: "Brick: TypeScript backend framework for Bun",
+  title: "Brick: the backend framework for Effect",
   description:
-    "Open-source TypeScript backend framework for Bun. Turn Drizzle tables into CRUD APIs, and get OpenAPI, a typed client and MCP tools from the same code.",
+    "Open-source backend framework for Effect, on Bun. Write actions and Drizzle tables once, and get HTTP routes, OpenAPI, a typed client, MCP tools and a dev dashboard.",
   repo: repoUrl,
   version: corePackage.version,
 };

@@ -218,31 +218,39 @@ describe("the app the CLI loads", () => {
 });
 
 describe("secrets at startup", () => {
-  it("fails fast when a required secret is missing, listing all of them", () => {
+  it("builds and answers without them, so a test can import the app", async () => {
+    defineSecret("BRICK_APP_MISSING_A");
+    const app = pagesApp();
+    expect((await get(app, "/api/pages/get-page?id=p1")).status).toBe(200);
+  });
+
+  it("fails start() and listen() when a required secret is missing, listing all of them", async () => {
     defineSecret("BRICK_APP_MISSING_A");
     defineSecret("BRICK_APP_MISSING_B");
-    expect(() => brick({ services: [] })).toThrow(
-      "Missing required secrets: BRICK_APP_MISSING_A, BRICK_APP_MISSING_B",
-    );
+    const app = track(brick({ services: [], requestLogging: false }));
+    const message =
+      "Missing required secrets: BRICK_APP_MISSING_A, BRICK_APP_MISSING_B";
+    await expect(app.start()).rejects.toThrow(message);
+    // Before it binds the port, so nothing is served.
+    expect(() => app.listen(0)).toThrow(message);
+    expect(app.server).toBeUndefined();
   });
 
-  it("starts once they are set, or when validation is off", () => {
+  it("starts once they are set, or when validation is off", async () => {
     defineSecret("BRICK_APP_MISSING_A");
-    expect(() =>
-      brick({ services: [], secrets: { validate: false } }),
-    ).not.toThrow();
+    await track(brick({ services: [], secrets: { validate: false } })).start();
     overrideSecret("BRICK_APP_MISSING_A", "set");
-    track(brick({ services: [], requestLogging: false }));
+    await track(brick({ services: [], requestLogging: false })).start();
   });
 
-  it("reads from the source the app is given", () => {
+  it("reads from the source the app is given", async () => {
     defineSecret("BRICK_APP_MISSING_A");
-    track(
+    await track(
       brick({
         services: [],
         requestLogging: false,
         secrets: { source: { get: () => "from-source" } },
       }),
-    );
+    ).start();
   });
 });

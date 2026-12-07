@@ -10,7 +10,6 @@ import {
   type Scope,
 } from "effect";
 import { nowDate } from "../clock";
-import { asFailure } from "../errors";
 import {
   deliveryOf,
   OUTBOX_STATUSES,
@@ -93,11 +92,11 @@ function decideRetry(
   error: unknown,
 ): "retry" | "dead" {
   if (!listener.retry) return "retry";
-  const declared = asFailure(error);
   try {
+    // By class alone: a listener's error answers no request, so it needs no `httpApiStatus`.
     return listener.retry(
-      declared && listener.errors?.some((cls) => declared instanceof cls)
-        ? declared
+      listener.errors?.some((cls) => error instanceof cls)
+        ? error
         : {
             _tag: "UnknownFailure",
             message: error instanceof Error ? error.message : String(error),

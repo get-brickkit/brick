@@ -47,10 +47,10 @@ greetings.action({
   execute: ({ input }) => Effect.succeed({ message: `Hello, ${input.name}!` }),
 });
 
-export default brick({ services: [greetings], telemetry: true });
+export default brick({ services: [greetings] });
 ```
 
-`greetings` is a service, a named group of actions. `hello` is an action: its `input` schema checks the query string, and its `output` schema checks the result. `telemetry: true` records each request, so the dashboard can show it.
+`greetings` is a service, a named group of actions. `hello` is an action: its `input` schema checks the query string, and its `output` schema checks the result.
 
 ## Start the dev server
 

@@ -23,7 +23,7 @@ export const Route = createFileRoute("/llms.txt")({
         return markdownResponse(
           [
             "# Brick",
-            "> Brick is a TypeScript backend framework for Bun. Define services, actions, resources, and MCP tools with typed schemas.",
+            "> Brick is a backend framework for Effect, on Bun. Define services, actions, resources, and MCP tools with typed schemas.",
             "Follow the page links for focused context, or read [all documentation](" +
               origin +
               "/llms-full.txt).",

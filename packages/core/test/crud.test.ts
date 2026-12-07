@@ -777,3 +777,23 @@ test("refuses filters and sorting on a Sensitive field, which would tell its val
     }),
   ).not.toThrow();
 });
+
+test("a plugin that requires @brickkit/core/crud installs on a resource once crud() ran", () => {
+  const fx = sqliteFixture({ records }, [recordsDdl]);
+  const needsCrud = definePlugin({
+    name: "@acme/needs-crud",
+    requires: ["@brickkit/core/crud"],
+    resource: () => ({ ok: true }),
+  });
+  const resource = fx.service.resource({ name: "record", table: records });
+  expect(() => resource.use(needsCrud())).toThrow(
+    '@acme/needs-crud requires @brickkit/core/crud, installed on resource "record" before it',
+  );
+  crud(fx.service, {
+    name: "record",
+    table: records,
+    access: "public",
+    fields: { id: { read: true } },
+  });
+  expect(resource.use(needsCrud()).ok).toBe(true);
+});

@@ -58,7 +58,7 @@ Give every action a `description`, an `input` and an `output` schema, and an acc
 
 ## Fail with Brick errors
 
-End an action with an error from `@brickkit/core`, such as `BadRequest`, `NotFound`, or `Conflict`, and list it in the action's `errors`. The client then gets the standard error JSON with `code` and `status`. Turn the untyped errors of `ctx.db` into a defect with `Effect.orDie`, or map them to one of these. [Errors](/docs/errors) explains the error JSON.
+End an action with an error from `@brickkit/core`, such as `BadRequest`, `NotFound`, or `Conflict`, and list it in the action's `errors`. The client then gets the standard error JSON with `code` and `status`. The errors of `ctx.db` need no declaring: they answer 500. [Errors](/docs/errors) explains the error JSON.
 
 ## Next
 

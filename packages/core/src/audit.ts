@@ -1,4 +1,5 @@
 import { inArray } from "drizzle-orm";
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import {
   bigserial,
   jsonb,
@@ -323,7 +324,7 @@ export const recordAudit = (
     meta?: unknown;
   },
   options: { tx?: any } = {},
-): Effect.Effect<void, unknown> =>
+): Effect.Effect<void, EffectDrizzleQueryError> =>
   Effect.gen(function* () {
     const target = targets.get(ctx);
     if (!target)
@@ -347,7 +348,7 @@ export const recordAudit = (
     const handle = options.tx ?? (ctx as { db: any }).db;
     yield* handle.insert(target.table).values(row) as Effect.Effect<
       unknown,
-      unknown
+      EffectDrizzleQueryError
     >;
     if (options.tx !== undefined && call?.action)
       call.inTransaction.push(row.id);

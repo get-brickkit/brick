@@ -158,7 +158,6 @@ const VALUE_OPTIONS = new Set([
   "--port",
   "--role",
   "--outdir",
-  "--prefix",
   "--output",
   "--out",
   "--name",
@@ -476,26 +475,11 @@ const build = Command.make(
       "file",
       "Dashboard extension module to build into <outdir>/dashboard",
     ),
-    prefix: optionalValue(
-      "prefix",
-      "path",
-      "DEPRECATED: configure prefix in brick() app instead",
-    ),
-    noRequestLogging: toggle(
-      "no-request-logging",
-      "DEPRECATED: configure requestLogging in brick() app instead",
-    ),
     entry: entryArgument("entry", APP_ENTRY_HELP),
   },
   Effect.fn(function* (opts) {
     const path = ["brick", "build"];
     const entryArg = yield* positional(path, opts.entry);
-    if (Option.isSome(opts.prefix) || opts.noRequestLogging)
-      return yield* Effect.fail(
-        new ConfigError(
-          "Brick: configure prefix and requestLogging in your default-exported brick() app instead of build flags.",
-        ),
-      );
     const project = yield* projectOf;
     const build = project.config.build;
     // shortcut: brick() sets up request logging when the app is created, so

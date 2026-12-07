@@ -135,6 +135,30 @@ it("answers each over HTTP with its status and wire JSON", async () => {
   ]);
 });
 
+class MailDown extends Schema.TaggedError<MailDown>()(
+  "MailDown",
+  { message: Schema.String },
+  { httpApiStatus: 502 },
+) {}
+
+it("logs a declared 5xx failure as one line, without a stack, since it is an expected outcome", () => {
+  const logged: unknown[][] = [];
+  const logger = { error: (...args: unknown[]) => void logged.push(args) };
+  expect(
+    toErrorResponse(Cause.fail(new MailDown({ message: "Resend refused" })), {
+      logger,
+      requestId: "req_1",
+    }),
+  ).toMatchObject({ code: "MAIL_DOWN", status: 502 });
+  expect(logged).toEqual([
+    [
+      "Server action error",
+      { requestId: "req_1" },
+      "MAIL_DOWN (502): Resend refused",
+    ],
+  ]);
+});
+
 it("answers an infrastructure error without declaring it as a 500 with the generic message, and logs it", () => {
   const logged: unknown[][] = [];
   const logger = { error: (...args: unknown[]) => void logged.push(args) };

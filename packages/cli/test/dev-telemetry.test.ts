@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { capture, freePort, settle, tempProject, waitFor } from "./helpers";
 
-function appSource(revision: number, telemetry = true, documentation = "") {
+function appSource(revision: number, telemetry?: boolean, documentation = "") {
   return `// revision ${revision}
 import { Effect, Schema } from "effect";
 import { brick, defineService } from "@brickkit/core";
@@ -19,7 +19,7 @@ demo.action({
   execute: () => Effect.die(new Error("boom")),
 });
 
-export default brick({ services: [demo]${telemetry ? ", telemetry: true" : ""}${documentation ? `, documentation: ${JSON.stringify(documentation)}` : ""} });
+export default brick({ services: [demo]${telemetry === undefined ? "" : `, telemetry: ${telemetry}`}${documentation ? `, documentation: ${JSON.stringify(documentation)}` : ""} });
 `;
 }
 
@@ -30,7 +30,7 @@ test("brick dev shows requests, failures, history across restarts, and startup c
   // The app is in src/ and its docs beside src/: "../docs", as it reads in main.ts.
   const entry = join(directory, "src", "main.ts");
   await mkdir(join(directory, "src"), { recursive: true });
-  await writeFile(entry, appSource(1, true, "../docs"));
+  await writeFile(entry, appSource(1, undefined, "../docs"));
   await mkdir(join(directory, "docs"), { recursive: true });
   await writeFile(
     join(directory, "docs/index.mdx"),
@@ -193,7 +193,7 @@ test("brick dev shows requests, failures, history across restarts, and startup c
   }
 }, 60000);
 
-test("brick dev explains an app that does not opt in to telemetry", async () => {
+test("brick dev explains an app that turns telemetry off", async () => {
   const directory = await tempProject("dev-telemetry");
   const entry = join(directory, "main.ts");
   await writeFile(entry, appSource(1, false));
@@ -225,7 +225,7 @@ test("brick dev explains an app that does not opt in to telemetry", async () => 
       headers: json,
       body: JSON.stringify({ text: "hi" }),
     });
-    await waitFor(() => logs.read().includes("telemetry: true"));
+    await waitFor(() => logs.read().includes("telemetry: false"));
     await settle();
     const snapshot = await (
       await fetch(`http://127.0.0.1:${dashboardPort}/api/state`)

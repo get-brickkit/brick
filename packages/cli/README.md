@@ -70,12 +70,9 @@ Source: <https://github.com/get-brickkit/brick>.
 each request's action and remote-call spans, and collects failures and reloads,
 including startup crashes. The live views survive restarts within the same session.
 
-Requests appear only from apps that opt in with `telemetry: true`. `brick dev`
-warns when the dashboard is on but the entry doesn't set it:
-
-```ts
-const app = brick({ services: [pagesService], telemetry: true });
-```
+Under `brick dev`, `telemetry` is on by default, so requests appear with no
+option. An app that sets `telemetry: false` records none, and `brick dev` warns
+that the dashboard shows no requests.
 
 ```sh
 brick dev src/app.ts                          # dashboard on 9400
@@ -348,8 +345,8 @@ declarations.
 During `vite dev` the plugin also serves the local dashboard at
 `http://127.0.0.1:9400`. Pass `dashboard: { port }` to move it or
 `dashboard: false` to turn it off. `dashboard: { historyDays }` sets how many days
-of requests are kept in `.brick/` (default 90; 0 for none). The app must still
-pass `telemetry: true` to `brick()`. Dev servers such as TanStack Start with Nitro run the app in a
+of requests are kept in `.brick/` (default 90; 0 for none). `telemetry` is on by
+default there too, unless the app sets `telemetry: false`. Dev servers such as TanStack Start with Nitro run the app in a
 worker, so the plugin imports a reporter into `virtual:brick-app` that sends
 the worker's spans to the dashboard over loopback HTTP. History stays in the
 Vite process and survives worker restarts. If the port is taken, Vite starts

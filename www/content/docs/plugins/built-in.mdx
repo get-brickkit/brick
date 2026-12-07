@@ -69,9 +69,9 @@ Writes that go through your own actions with `ctx.db` do not run plugin hooks. O
 
 The audit log is not a plugin. When the service database has an `auditTable()`, every action that is not a `GET` records a row in it, unless the action sets `audit: false`. CRUD writes record their rows, and CRUD reads record none. [Audit log](/docs/audit-log) explains the rows and the `audit` option.
 
-## Requiring CRUD from a plugin does not work yet
+## A plugin can require CRUD
 
-`crud()` registers its routes but does not record a plugin install. A plugin with `requires: ["@brickkit/core/crud"]` is therefore refused on every resource, even after `crud()` ran. Leave CRUD out of `requires`. A plugin that needs CRUD writes runs on them with `hooks`, and those hooks do nothing on a resource without `crud()`.
+`crud()` records `@brickkit/core/crud` as installed on its resource. A plugin with `requires: ["@brickkit/core/crud"]` installs on that resource after `crud()` ran, and is refused before it, or on a resource without `crud()`.
 
 ## Next
 

@@ -1,5 +1,8 @@
 import type { HttpMethod } from "./http";
 import type { ActionExecutionError } from "./errors";
+// The names match the wire's `name` field. Import as an alias next to the server's `ValidationError`.
+export { ActionExecutionError, ValidationError } from "./errors";
+export type { ValidationErrorItem } from "./errors";
 import { decodeError, type StandardErrorCode } from "./protocol";
 import { connectSocket } from "./socket";
 import { kebabCase } from "./kebab";

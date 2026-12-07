@@ -11,6 +11,8 @@ import {
   emitEvent,
   middleware,
   outboxTable,
+  defineSecret,
+  resetSecrets,
   scheduleTable,
   Unauthorized,
 } from "../src";
@@ -85,6 +87,19 @@ it("builds an app with a fetch that needs no port, and cleans it up", async () =
   await expect(
     globalThis.fetch(new URL("/_health", server.url)),
   ).rejects.toThrow();
+});
+
+it("starts without the app's secrets, which a test's doubles replace, unless asked to check them", async () => {
+  defineSecret("BRICK_TESTAPP_MISSING");
+  try {
+    const { cleanup } = await effectTestApp({ services: [] });
+    await cleanup();
+    await expect(
+      effectTestApp({ services: [], secrets: { validate: true } }),
+    ).rejects.toThrow("Missing required secrets: BRICK_TESTAPP_MISSING");
+  } finally {
+    resetSecrets();
+  }
 });
 
 it("runs an action in the test's own Effect, with a double for what the middleware provides", async () => {
