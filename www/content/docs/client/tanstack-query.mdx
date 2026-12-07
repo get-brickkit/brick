@@ -1,0 +1,181 @@
+---
+title: TanStack Query
+description: How createBrickQueryClient turns each action into typed query options, mutation options, and cache keys.
+snippets: checked
+---
+
+`@brickkit/core/tanstack-query` gives every action three helpers for TanStack Query v5: `queryOptions`, `mutationOptions`, and `queryKey`. Brick builds the options. Your `QueryClient` still owns the cache.
+
+```tsx nocheck
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
+
+export function OrderList() {
+  const { data } = useQuery(
+    api.orders.order.list.queryOptions({ input: { limit: 20 } }),
+  );
+  return (
+    <ul>
+      {data?.items.map((order) => (
+        <li key={order.id}>{order.item}</li>
+      ))}
+    </ul>
+  );
+}
+```
+
+Create the client with the same options as [`createBrickClient`](/docs/client/calls-and-errors), and install `@tanstack/query-core` next to your framework's adapter, such as `@tanstack/react-query`:
+
+```ts title="src/api.ts"
+import { createBrickQueryClient } from "@brickkit/core/tanstack-query";
+import type { BrickClientAction } from "@brickkit/core/client";
+
+type Order = { id: string; item: string; quantity: number };
+type AppContract = {
+  orders: {
+    order: {
+      list: BrickClientAction<
+        { limit?: number; offset?: number },
+        { items: Order[] },
+        {}
+      >;
+      get: BrickClientAction<{ id: string }, Order, {}>;
+      create: BrickClientAction<{ item: string; quantity: number }, Order, {}>;
+    };
+  };
+};
+declare const contract: AppContract;
+// ---cut---
+// import { contract } from "../_brick/contract";
+
+export const api = createBrickQueryClient({
+  baseUrl: "http://localhost:4000",
+  contract,
+});
+```
+
+Every action stays callable, so `await api.orders.order.get({ id })` works as with the plain client.
+
+## Queries and mutations share one transport
+
+`queryOptions({ input })` returns a `queryKey` and a `queryFn`. `mutationOptions()` returns a `mutationKey` and a `mutationFn` that takes the input. Both send the same request as a direct call, with the method and path from the contract. Brick does not decide which actions are queries. A `POST` action used through `queryOptions` still sends `POST`.
+
+Spread the options and add TanStack's own fields beside them:
+
+```tsx nocheck
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { api } from "./api";
+
+export function useOrders(page: number) {
+  return useQuery({
+    ...api.orders.order.list.queryOptions({
+      input: { offset: page * 20, limit: 20 },
+    }),
+    placeholderData: keepPreviousData,
+    select: (response) => response.items,
+  });
+}
+
+export function useCreateOrder() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    ...api.orders.order.create.mutationOptions(),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: api.orders.order.list.queryKey(),
+      }),
+  });
+}
+```
+
+A required input stays required in `queryOptions`. An action whose input type allows `undefined` takes `queryOptions()` with no argument.
+
+## Keys name the server, the action, and the input
+
+A key is an array that starts with `"brick"`, then the `baseUrl`, the prefix, the path of the action in the client, the action's route, and the input:
+
+```ts
+import { createBrickQueryClient } from "@brickkit/core/tanstack-query";
+import type { BrickClientAction } from "@brickkit/core/client";
+
+type Order = { id: string; item: string; quantity: number };
+type AppContract = {
+  orders: { order: { get: BrickClientAction<{ id: string }, Order, {}> } };
+};
+declare const contract: AppContract;
+const api = createBrickQueryClient({
+  baseUrl: "http://localhost:4000",
+  contract,
+});
+// ---cut---
+api.orders.order.get.queryKey({ input: { id: "o_1" } });
+// ["brick", "http://localhost:4000", "/api", ["orders", "order", "get"],
+//   { method: "GET", path: "/api/orders/order/:id", serviceName: "orders", name: "order.get" },
+//   { id: "o_1" }]
+
+api.orders.order.get.queryKey();
+// The same key without the input: matches every cached input of the action.
+```
+
+Two consequences follow from this shape:
+
+- `queryKey()` with no argument is a prefix of every input's key. Pass it to `invalidateQueries` to refresh all cached inputs of one action. Brick does not know which queries a mutation changes, so you name them in `onSuccess`.
+- Headers are not in the key. When the signed-in user changes, call `queryClient.clear()`, or the next user can see the last user's cached data.
+
+The key from `queryKey({ input })` carries the output type, so `queryClient.getQueryData(key)` returns the action's output type, not `unknown`.
+
+## The options work outside hooks
+
+`queryOptions` is a plain object, so `ensureQueryData`, `prefetchQuery`, and a TanStack Router `loader` take it as they take any options:
+
+```ts nocheck title="src/routes/orders/$id.tsx"
+import { createFileRoute } from "@tanstack/react-router";
+import { api } from "../../api";
+
+export const Route = createFileRoute("/orders/$id")({
+  loader: ({ context, params }) =>
+    context.queryClient.ensureQueryData(
+      api.orders.order.get.queryOptions({ input: { id: params.id } }),
+    ),
+});
+```
+
+## Cancellation reaches `fetch`
+
+TanStack Query passes a signal to every `queryFn`. Brick combines it with the signal in `request` or the client's `signal`, and the request aborts when either fires. `request` also takes `headers` and `timeoutMs`:
+
+```ts
+import { createBrickQueryClient } from "@brickkit/core/tanstack-query";
+import type { BrickClientAction } from "@brickkit/core/client";
+
+type AppContract = {
+  orders: {
+    order: {
+      list: BrickClientAction<{ limit?: number }, { items: string[] }, {}>;
+    };
+  };
+};
+declare const contract: AppContract;
+const api = createBrickQueryClient({
+  baseUrl: "http://localhost:4000",
+  contract,
+});
+// ---cut---
+const options = api.orders.order.list.queryOptions({
+  input: { limit: 20 },
+  request: { timeoutMs: 5_000, headers: { "x-request-id": "orders" } },
+});
+```
+
+`mutationOptions({ request })` takes the same `request`. TanStack Query does not cancel mutations. Errors are the ones a direct call rejects with, described in [Calls and errors](/docs/client/calls-and-errors).
+
+## Next
+
+- [Use TanStack Query](/docs/guides/use-tanstack-query) is the recipe for a list with a create form.
+- [React and TanStack Start](/docs/client/react-and-tanstack-start) shows where the client and the `QueryClient` live in a React app.
+- [Calls and errors](/docs/client/calls-and-errors) lists the client options and the errors a query can fail with.

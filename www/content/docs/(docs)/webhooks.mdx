@@ -1,0 +1,128 @@
+---
+title: Webhooks
+description: How service.webhook runs your code only for deliveries the provider signed, and only once per event.
+snippets: checked
+---
+
+`service.webhook` declares a route that a provider such as Stripe or Twilio calls. Brick verifies the raw body against the provider's signature before anything else runs, then drops a delivery it has already handled.
+
+```ts title="src/billing.ts"
+import {
+  brick,
+  defineSecret,
+  defineService,
+  defineStorage,
+  redis,
+  standardWebhooks,
+} from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const billing = defineService("billing");
+
+export const paymentEvents = billing.webhook({
+  name: "paymentEvents",
+  verify: standardWebhooks({ secret: defineSecret("BILLING_WEBHOOK_SECRET") }),
+  input: Schema.Struct({
+    type: Schema.String,
+    data: Schema.Struct({ invoiceId: Schema.String }),
+  }),
+  execute: function* ({ input, eventId }) {
+    yield* Effect.log(`${eventId}: ${input.type} for ${input.data.invoiceId}`);
+  },
+});
+
+export default brick({
+  services: [billing],
+  storage: defineStorage({ driver: redis() }),
+});
+```
+
+The route is `POST /api/billing/payment-events`, the same scheme as an action. The provider gets `{ "ok": true }` unless `execute` returns something else, which may be a `Response`.
+
+## Verified means the provider sent it
+
+A webhook route is public. It skips the service's middleware, and Brick refuses a `guard` on one at startup. The signature is the only check. Brick runs it on the body exactly as it arrived, after only the size check, and nothing else runs until it accepts. A delivery that fails it answers 401.
+
+Brick checks each delivery in this order, and each check has its own answer:
+
+1. The body is larger than `maxBodyBytes` (default 1 MiB). Brick answers 413.
+2. `verify` refuses. Brick answers 401.
+3. The payload does not match `input`, or has no event id. Brick answers 400. JSON and form bodies both work, and Brick drops undeclared properties.
+4. The event id was handled before. Brick answers 200 with `{ "duplicate": true }`, and `execute` does not run.
+5. Another delivery of the same event is running. Brick answers 409, so the provider retries later.
+6. `rateLimit` refuses. Brick answers 429.
+7. `execute` runs.
+
+## Three verifiers cover most providers
+
+| Verifier                                                            | Checks                                                                                                                                      | Event id           |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `hmacSignature({ secret, header, prefix?, algorithm?, encoding? })` | An HMAC of the raw body in one header, such as GitHub's `x-hub-signature-256` with `prefix: "sha256="`. No timestamp.                       | Give `eventId`     |
+| `standardWebhooks({ secret, toleranceMs? })`                        | The [Standard Webhooks](https://www.standardwebhooks.com) scheme, and Svix's `svix-*` headers. Rejects a timestamp more than 5 minutes off. | From the id header |
+| `twilioSignature({ authToken, url })`                               | Twilio's `X-Twilio-Signature` over the URL and the form parameters, or the body's hash for JSON.                                            | Give `eventId`     |
+
+Every secret is a string, a `Redacted`, or a `defineSecret` reference read at each delivery. A list of secrets accepts any one of them, so you can rotate a secret without dropped deliveries. Twilio signs the public URL, which the server cannot know behind a proxy, so `url` says what it is. [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) writes a verifier for Stripe's scheme.
+
+A verifier of your own is a function of `{ rawBody, headers, url, method }` that returns an Effect, or a generator. It returns `true` to accept, `false` or a failure to refuse, or `{ eventId }` to accept and name the event.
+
+## A signed test delivery shows the verifier works
+
+A Standard Webhooks secret is `whsec_` followed by a base64 key. The provider signs `<id>.<timestamp>.<body>` with HMAC-SHA256 under the decoded key, and sends the base64 result as `v1,<signature>`. With `BILLING_WEBHOOK_SECRET` set to the same secret, this sends a delivery that the example accepts:
+
+```sh
+SECRET=whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw
+KEY=$(printf '%s' "${SECRET#whsec_}" | base64 -d | xxd -p -c 256)
+BODY='{"type":"invoice.paid","data":{"invoiceId":"inv_1"}}'
+ID=msg_1
+T=$(date +%s)
+SIG=$(printf '%s' "$ID.$T.$BODY" | openssl dgst -sha256 -mac HMAC -macopt hexkey:$KEY -binary | base64)
+curl -i http://localhost:4000/api/billing/payment-events \
+  -H "content-type: application/json" \
+  -H "webhook-id: $ID" \
+  -H "webhook-timestamp: $T" \
+  -H "webhook-signature: v1,$SIG" \
+  -d "$BODY"
+```
+
+The same request a second time answers `{ "duplicate": true }`, because `webhook-id` is the event id.
+
+## A repeated delivery runs once
+
+Providers retry, so the same event can arrive twice. Brick claims each event id in the key-value storage before `execute` runs, and remembers a handled id for 7 days, or `replay.ttlMs`. The storage is the service's or the app's, as for [rate limits](/docs/rate-limits).
+
+Without a verifier that supplies the id, give the webhook an `eventId`:
+
+```ts
+import { defineSecret, defineService, hmacSignature } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const repos = defineService("repos");
+// ---cut---
+repos.webhook({
+  name: "push",
+  verify: hmacSignature({
+    secret: defineSecret("GITHUB_WEBHOOK_SECRET"),
+    header: "x-hub-signature-256",
+    prefix: "sha256=",
+  }),
+  input: Schema.Struct({ after: Schema.String, ref: Schema.String }),
+  eventId: ({ input }) => Effect.succeed(input.after),
+  execute: ({ input }) => Effect.log(`pushed ${input.after} to ${input.ref}`),
+});
+```
+
+Read the id from the signed payload. An id from a header the signature does not cover stops only accidental repeats. Anyone who captured a delivery can resend it with another id. Brick refuses at startup a webhook with neither an `eventId` nor a verifier that supplies one, unless `replay: false` turns the check off.
+
+When the storage cannot answer, the delivery gets 503 and the provider retries.
+
+## A webhook that runs a guarded action provides an actor
+
+A webhook has no user, so its `execute` cannot read `Actor`. To call an action that sits behind the middleware, provide a system actor, as a listener does. See [Authentication](/docs/authentication#a-call-without-a-request-needs-an-actor).
+
+When the service's database has an audit table, a delivery writes an audit row once `execute` returns. A refused or repeated delivery, or one whose `execute` fails, writes none.
+
+## Next
+
+- [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) is the full recipe for one provider.
+- [Rate limits](/docs/rate-limits) limits deliveries per key.
+- [Configuration and secrets](/docs/configuration-and-secrets) declares the signing secrets.

@@ -1,0 +1,200 @@
+---
+title: Mount Brick in TanStack Start
+description: Serve a Brick app from a TanStack Start server route and call it from your pages with the typed client.
+snippets: checked
+---
+
+Serve a Brick app under `/api` of a TanStack Start app, so one Vite dev server and one deploy run both. Then call its actions from a page with `createBrickClient`.
+
+You need a TanStack Start app on Vite. [TanStack Start's guide to building a project from scratch](https://tanstack.com/start/latest/docs/framework/react/build-from-scratch) sets one up. Add Brick to it:
+
+```sh
+bun add @brickkit/core @brickkit/cli effect
+```
+
+## Write the Brick app
+
+Put the Brick app in its own module, outside `src/routes`. Its default export is the app that `brick()` returns. Do not call `app.listen()`, because Start serves the requests.
+
+```ts title="src/server/brick.ts"
+import { brick, defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const Todo = Schema.Struct({
+  id: Schema.Number,
+  title: Schema.String,
+  done: Schema.Boolean,
+});
+const todos: (typeof Todo.Type)[] = [];
+
+const todo = defineService("todo");
+
+todo.action({
+  name: "list",
+  method: "GET",
+  input: Schema.Struct({ done: Schema.optional(Schema.Boolean) }),
+  output: Schema.Array(Todo),
+  execute: ({ input }) =>
+    Effect.succeed(
+      input.done === undefined
+        ? todos
+        : todos.filter((item) => item.done === input.done),
+    ),
+});
+
+todo.action({
+  name: "add",
+  input: Schema.Struct({ title: Schema.String }),
+  output: Todo,
+  execute: ({ input }) =>
+    Effect.sync(() => {
+      const item = { id: todos.length + 1, title: input.title, done: false };
+      todos.push(item);
+      return item;
+    }),
+});
+
+export default brick({ services: [todo] });
+```
+
+The actions serve `GET /api/todo/list` and `POST /api/todo/add`. `/api` is Brick's default prefix.
+
+## Forward `/api` to Brick
+
+A Start server route handles raw HTTP requests. The file `src/routes/api/$.ts` matches every path under `/api`. `app.fetch` takes a `Request` and returns a `Response`, so each handler passes the request through unchanged.
+
+```ts nocheck title="src/routes/api/$.ts"
+import { createFileRoute } from "@tanstack/react-router";
+import app from "../../server/brick";
+
+const forward = ({ request }: { request: Request }) => app.fetch(request);
+
+export const Route = createFileRoute("/api/$")({
+  server: {
+    handlers: {
+      GET: forward,
+      POST: forward,
+      PUT: forward,
+      PATCH: forward,
+      DELETE: forward,
+    },
+  },
+});
+```
+
+Start has no handler that catches every method, so the route lists the methods your actions use.
+
+Run `vite dev` and call an action through Start's port:
+
+```sh
+curl -X POST http://localhost:3000/api/todo/add \
+	-H "content-type: application/json" \
+	-d '{"title":"Buy milk"}'
+```
+
+```txt
+{"id":1,"title":"Buy milk","done":false}
+```
+
+## Generate the client contract
+
+The browser must not import `src/server/brick.ts`. It reads the contract instead, a generated file with each action's method, path, and types. The `brickClient` Vite plugin from `@brickkit/cli/vite` loads the app through Vite, writes `_brick/contract.ts` when the dev server starts, and writes it again when a file that the app imports changes.
+
+```ts nocheck title="vite.config.ts"
+import { brickClient } from "@brickkit/cli/vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import viteReact from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  server: { port: 3000 },
+  plugins: [
+    brickClient({ entry: "src/server/brick.ts" }),
+    tanstackStart(),
+    viteReact(),
+  ],
+});
+```
+
+The plugin also serves the dashboard at port 9400 during `vite dev`. Pass `dashboard: false` to turn it off. Without the plugin, run `brick gen client src/server/brick.ts` after each change to the actions.
+
+## Call the actions from a page
+
+`createBrickClient` from `@brickkit/core/client` takes the contract and a base URL. In the browser, the base URL is the page's origin. During server rendering, there is no page, so the client calls the server by the URL in `APP_URL`.
+
+```ts nocheck title="src/lib/client.ts"
+import { createBrickClient } from "@brickkit/core/client";
+import { contract, type AppContract } from "../../_brick/contract";
+
+// In the browser, call the page's own origin. During server rendering, call the server by its URL.
+export const api = createBrickClient<AppContract>({
+  baseUrl:
+    typeof window === "undefined"
+      ? (process.env.APP_URL ?? "http://localhost:3000")
+      : window.location.origin,
+  contract,
+});
+```
+
+The route loads the list in its loader, which runs on the server for the first page and in the browser after that. The form calls `api.todo.add` and then reloads the route's data with `router.invalidate()`.
+
+```tsx nocheck title="src/routes/index.tsx"
+import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { useState } from "react";
+import { api } from "../lib/client";
+
+export const Route = createFileRoute("/")({
+  loader: () => api.todo.list({}),
+  component: Todos,
+});
+
+function Todos() {
+  const todos = Route.useLoaderData();
+  const router = useRouter();
+  const [title, setTitle] = useState("");
+  return (
+    <main>
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          await api.todo.add({ title });
+          setTitle("");
+          await router.invalidate();
+        }}
+      >
+        <input
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+        <button type="submit">Add</button>
+      </form>
+      <ul>
+        {todos.map((todo) => (
+          <li key={todo.id}>{todo.title}</li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+```
+
+`api.todo.list({})` returns `Promise<{ id: number; title: string; done: boolean }[]>`, the action's output type. A failed call rejects with an error that carries the wire `code` and `status`. [Calls and errors](/docs/client/calls-and-errors) lists them.
+
+## Run it
+
+```sh
+APP_URL=http://localhost:3000 vite dev
+```
+
+Open `http://localhost:3000`. The list that the server rendered shows `Buy milk`. Type a title and press **Add**. The browser sends `POST /api/todo/add`, then `GET /api/todo/list`, and the new todo appears. Brick logs both requests in the Vite terminal:
+
+```txt
+POST /api/todo/add → 200 (2ms)
+GET /api/todo/list → 200 (0ms)
+```
+
+## Next
+
+- [Use TanStack Query](/docs/guides/use-tanstack-query) caches these calls and invalidates them after a change.
+- [Generate the contract](/docs/client/generate-the-contract) explains the contract file and when it is written.
+- [The Vite plugin](/docs/cli/vite) lists the options of `brickClient`.

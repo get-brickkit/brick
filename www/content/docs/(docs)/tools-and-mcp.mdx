@@ -1,0 +1,109 @@
+---
+title: Tools and MCP
+description: How service.tool exposes actions to AI agents, and how an MCP endpoint serves them with the service's own auth.
+snippets: checked
+---
+
+A tool is an action that AI agents call through the [Model Context Protocol](https://modelcontextprotocol.io) (MCP). It takes the same schemas, `guard`, and `errors` as an action, and the service's middleware checks the caller. Brick does not serve a tool over HTTP unless you ask, so a tool and the app's API stay separate.
+
+```ts
+import { middleware, Unauthorized } from "@brickkit/core";
+import { Context } from "effect";
+class Actor extends Context.Service<Actor, { readonly id: string }>()(
+  "app/Actor",
+) {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    request.headers.get("authorization") === "Bearer secret"
+      ? Effect.succeed({ id: "agent" })
+      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+});
+// ---cut---
+import {
+  brick,
+  createMcpHandler,
+  createMcpRegistry,
+  defineService,
+  defineServicePlugin,
+} from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const notes = defineService("notes", { middleware: [Authenticated] });
+
+notes.tool({
+  name: "searchNotes",
+  title: "Search notes",
+  description: "Find the caller's notes that contain a phrase.",
+  annotations: { readOnlyHint: true },
+  input: Schema.Struct({ phrase: Schema.String }),
+  output: Schema.Array(Schema.String),
+  execute: function* ({ input }) {
+    const actor = yield* Actor;
+    return [`${actor.id}: a note about ${input.phrase}`];
+  },
+});
+
+const handler = createMcpHandler({
+  registry: createMcpRegistry({ services: [notes] }),
+  serverInfo: { name: "notes", version: "1.0.0" },
+});
+
+notes.use(
+  defineServicePlugin({
+    name: "mcp",
+    setup: ({ routes }) =>
+      routes.endpoint({
+        name: "mcp",
+        method: "POST",
+        path: "/mcp",
+        scope: "app",
+        handler: ({ request }) => handler(request),
+      }),
+  }),
+);
+
+export default brick({ services: [notes] });
+```
+
+An MCP client that supports the HTTP transport connects to `POST /api/mcp` with the header `Authorization: Bearer secret`.
+
+## A tool is an action that agents call
+
+`service.tool(config)` takes what `service.action` takes, plus three fields:
+
+- `title` is the name a client shows to the user.
+- `annotations` are the MCP hints: `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint`.
+- `http: true` also serves the tool as an HTTP action, with a route and an entry in OpenAPI.
+
+`input` must be an object schema, because MCP passes arguments by name. A tool cannot take file uploads, because MCP carries JSON only. Write the `description` for the agent: say what the tool does, what it returns, and when to use it.
+
+`defineTool(config)` makes a tool outside a service. Register it later with `service.tool(tool)`.
+
+## The registry lists only tools
+
+`createMcpRegistry({ services })` collects the tools of those services. It never lists a plain action, so adding MCP does not expose your API to agents. Pass `tools: [...]` to add tools from `defineTool` directly. Two tools with the same name fail when the registry is built.
+
+`tools/list` describes each tool with the JSON Schema of its `input` and `output`. MCP requires an object for `outputSchema`, so Brick wraps any other output, such as the array above, as `{ result: <schema> }`. `tools/call` returns the result as text and as `structuredContent`.
+
+## The handler does no authentication of its own
+
+`createMcpHandler({ registry, serverInfo })` returns a function from a `Request` to an Effect of a `Response`. It answers `initialize`, `ping`, `tools/list`, and `tools/call` over JSON-RPC 2.0, on `POST` only. It keeps no session, so each request stands alone.
+
+The handler does not check the caller. Each `tools/call` runs the tool's service middleware against the MCP request, as an HTTP call would. A middleware that fails refuses the call, and a `guard` refuses it after that. The tool can read what the middleware provides, such as `yield* Actor`.
+
+A tool that fails with a declared or standard error returns an MCP result with `isError: true` and the error's message, so the agent can read it and try something else. An unknown tool name answers a JSON-RPC error.
+
+## A plugin endpoint mounts the handler
+
+`defineServicePlugin` with `routes.endpoint` mounts the handler as a plain route. `scope: "app"` puts it under the app's prefix, so `path: "/mcp"` serves `/api/mcp`. The handler runs with the app's layer, so the tools can read every service it provides. See [Build a plugin](/docs/plugins/build-plugin).
+
+## The dashboard has its own MCP server
+
+`brick dev` serves a separate MCP server for the dashboard, which lets an agent read the app's logs, traces, and workflow runs. A tool with `dashboard: true` shows up there as well. See [MCP for agents](/docs/dashboard/mcp-for-agents).
+
+## Next
+
+- [Services and actions](/docs/services-and-actions) covers the fields a tool shares with an action.
+- [Guards](/docs/guards) explains how the middleware and `guard` refuse a call.
+- [MCP for agents](/docs/dashboard/mcp-for-agents) connects an agent to the dashboard.

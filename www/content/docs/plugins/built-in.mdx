@@ -1,134 +1,80 @@
 ---
-title: Built-in Capabilities
-description: Explore built-in framework plugins for CRUD, request logging, and interactive documentation.
+title: Built-in plugins
+description: The CRUD routes that ship in @brickkit/core, how they act as a plugin, and how other plugins hook into them.
+snippets: checked
 ---
 
-Brick-TS ships with built-in capabilities and plugins for declarative database operations, request timing, health checks, and API documentation.
+`@brickkit/core` ships one plugin: the CRUD routes that `crud()` adds to a table. Their owner is `@brickkit/core/crud`. OpenAPI marks each route with `x-brick-plugin: "@brickkit/core/crud"`, and the dashboard labels each action with it.
 
-## The CRUD Plugin (`@brickkit/crud`)
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-The primary resource plugin in Brick-TS is `crud()`, published in `@brickkit/crud`. It installs declarative, field-guarded operations onto any table resource:
-
-```ts title="src/services/catalog.ts"
-import {
-  defineDatabase,
-  defineService,
-  sqliteTable,
-  text,
-} from "@brickkit/core";
-import { crud } from "@brickkit/crud";
-
-export const products = sqliteTable("products", {
-  id: text("id")
-    .primaryKey()
-    .$defaultFn(() => crypto.randomUUID()),
+const products = sqliteTable("products", {
+  id: text("id").primaryKey(),
   name: text("name").notNull(),
-  price: text("price").notNull(),
 });
+const database = defineDatabase({ sqlite: "app.db", tables: { products } });
+const catalog = defineService("catalog", { database });
 
-const database = defineDatabase({ tables: { products } });
-const service = defineService("catalog", { database });
-
-// Install the CRUD plugin onto the product resource:
-export const product = service
-  .resource({ name: "product", table: products, id: products.id })
-  .use(
-    crud({
-      access: "public",
-      fields: {
-        id: { read: true, filter: ["eq", "in"] },
-        name: {
-          read: true,
-          create: true,
-          update: true,
-          filter: ["contains"],
-          sort: true,
-        },
-        price: { read: true, create: true, update: true },
-      },
-    }),
-  );
+export const product = crud(catalog, {
+  name: "product",
+  table: products,
+  access: "public",
+  fields: {
+    id: { read: true, filter: ["eq", "in"] },
+    name: { read: true, create: true, update: true, sort: true },
+  },
+  routes: { delete: false, list: { path: "/search" } },
+});
 ```
 
-### Schema
+`crud()` is a function, not an instance you pass to `use()`. It takes the service and creates the `product` resource, or reuses one that `catalog.resource()` already made. [Resources and CRUD](/docs/resources-and-crud) covers its fields, access rules and filters.
 
-These columns match the Drizzle tables in the example. Defaults marked as application defaults run in Drizzle, rather than in SQL.
+## The routes belong to the plugin, the actions to the service
 
-export const productsSchemaFields = [
-  {
-    name: "id",
-    type: "text",
-    description: "Row identifier.",
-    isPrimaryKey: true,
-    defaultValue: "crypto.randomUUID() (application)",
-  },
-  {
-    name: "name",
-    type: "text",
-    description: "Display name.",
-  },
-  {
-    name: "price",
-    type: "text",
-    description: "Product price stored as text.",
-  },
-];
+`crud()` adds one action per operation, named `<resource>.<operation>`: `product.list`, `product.get`, `product.create`, `product.update`, `product.delete`, `product.findOne`, `product.count`, and `product.exists`. The bulk operations `bulkCreate`, `bulkUpdate` and `bulkDelete` are off until `operations` turns them on.
 
-<DatabaseTable name="products" fields={productsSchemaFields} />
+The `routes` option changes only the HTTP side. In the example above, `delete: false` removes `DELETE /api/catalog/product/:id`, and `list` moves from `POST /query` to `POST /search`. The `product.delete` action still exists, and your code calls it in-process with `product.delete.run(...)`. `routes: false` removes every route and keeps every action. A route can also move with `scope: "service"` or `scope: "app"`, which mounts it under the service or under the app prefix.
 
-For full field policy options, query filter syntax, and operations control, see **[Resources and CRUD](/docs/resources)**.
+## Other plugins hook into CRUD writes
 
-## Request Logging Plugin
+The `hooks` that `definePlugin` gives a plugin run on CRUD writes. On a resource, a plugin sees that resource's writes. On a service, it sees the writes of every resource in the service. This is how a plugin adds behavior to `crud()` without wrapping it:
 
-Request timing and logging are enabled by default in `brick()`. Every incoming route is measured and logged with status code and duration:
+```ts
+import { definePlugin } from "@brickkit/core";
+import { Effect } from "effect";
 
-```ts title="src/server.ts"
-import { brick } from "@brickkit/core";
-
-// Enabled by default:
-const app = brick({
-  requestLogging: true,
-});
-
-// Or customize options:
-const customApp = brick({
-  requestLogging: {
-    enabled: true,
-    logger: (msg) => console.log(msg),
+export const logWrites = definePlugin({
+  name: "@acme/brick-log-writes",
+  service: ({ hooks }) => {
+    hooks.afterCommit(({ operation, id }) =>
+      Effect.log(`${operation} ${String(id)}`),
+    );
   },
 });
 ```
 
-To disable logging entirely, pass `requestLogging: false`.
+Within one write, the hooks run in this order:
 
-## Interactive API Documentation
+1. The `hooks` you pass to `crud()`.
+2. Hooks of plugins on the resource, in install order.
+3. Hooks of plugins on the service, in install order.
 
-Interactive documentation is built into `brick()` and requires no separate middleware:
+The `before*` and `after*` hooks run inside the write's transaction, once per row. A hook that fails rolls the whole write back, and the caller gets the error. `afterCommit` runs after the commit. Brick logs its failure and does not return it, because the write has already happened.
 
-- **Scalar API Docs**: Modern documentation available at `/docs` (e.g. `http://localhost:4000/docs`).
-- **Swagger UI**: Traditional Swagger documentation available at `/swagger` (e.g. `http://localhost:4000/swagger`).
-- **Raw OpenAPI 3.1 Spec**: Machine-readable specification at `/openapi.json`.
+Writes that go through your own actions with `ctx.db` do not run plugin hooks. Only the CRUD actions run them.
 
-These documentation routes mount at the root and are not affected by `prefix`.
+## The audit log is built into actions
 
-For configuration options and mounting custom reference routes, see **[OpenAPI 3.1 & Interactive Documentation](/docs/openapi)**.
+The audit log is not a plugin. When the service database has an `auditTable()`, every action that is not a `GET` records a row in it, unless the action sets `audit: false`. CRUD writes record their rows, and CRUD reads record none. [Audit log](/docs/audit-log) explains the rows and the `audit` option.
 
-## Diagnostics & Health Check (`/_health`)
+## Requiring CRUD from a plugin does not work yet
 
-Every Brick server automatically mounts a diagnostics route at `/_health`:
+`crud()` registers its routes but does not record a plugin install. A plugin with `requires: ["@brickkit/core/crud"]` is therefore refused on every resource, even after `crud()` ran. Leave CRUD out of `requires`. A plugin that needs CRUD writes runs on them with `hooks`, and those hooks do nothing on a resource without `crud()`.
 
-```bash
-curl http://localhost:4000/_health
-```
+## Next
 
-Response:
-
-```json
-{
-  "status": "ok",
-  "uptime": 12.45,
-  "timestamp": 1728821400000
-}
-```
-
-This endpoint is ideal for Kubernetes liveness/readiness probes, Docker health checks, and load balancer pinging.
+- [Resources and CRUD](/docs/resources-and-crud) covers the CRUD fields, access rules, and filters.
+- [Build a plugin](/docs/plugins/build-plugin) explains the `hooks` a plugin receives.
+- [Add comments to a resource](/docs/guides/comments) builds a plugin that adds routes next to CRUD.

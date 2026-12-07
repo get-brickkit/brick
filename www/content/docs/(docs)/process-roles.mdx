@@ -1,0 +1,69 @@
+---
+title: Process roles
+description: How the api, worker, and all roles split HTTP and background work between processes of one app.
+snippets: checked
+---
+
+One Brick app can run as several processes from the same code. The role of a process decides what it does: `api` serves HTTP, `worker` runs the background work, and `all` does both. The default is `all`, so a single process needs no setting.
+
+```sh
+# Two processes of one app, sharing one database
+BRICK_ROLE=api brick start src/app.ts --port 4000
+BRICK_ROLE=worker brick start src/app.ts
+```
+
+## What each role runs
+
+| Work                                    | `api` | `worker` | `all` |
+| --------------------------------------- | ----- | -------- | ----- |
+| Serve HTTP and sockets                  | Yes   | No       | Yes   |
+| Record events in the outbox             | Yes   | Yes      | Yes   |
+| Deliver events to listeners             | No    | Yes      | Yes   |
+| Run schedules                           | No    | Yes      | Yes   |
+| `background` layers                     | No    | Yes      | Yes   |
+| Take over workflow runs, sweep old runs | No    | Yes      | Yes   |
+| Keep its own workflow runs going        | Yes   | Yes      | Yes   |
+
+An `api` process records events in the same transaction as its writes and returns. A `worker` process reads the outbox and delivers them. The two talk only through the database, so either side can restart without losing an event.
+
+A workflow run that an `api` process starts, such as one an action starts with `execute`, stays with that process while it lives. The process renews the run's lease and wakes it when a sleep ends. When the `api` process stops or dies, a `worker` process takes the run over.
+
+## Set the role in one of three places
+
+Brick reads the role in this order:
+
+1. The `BRICK_ROLE` environment variable.
+2. The `role` option of `brick()`.
+3. The default, `all`.
+
+`brick start --role worker` sets `BRICK_ROLE` for you. Any other value than `api`, `worker`, or `all` fails at startup.
+
+```ts
+import { brick } from "@brickkit/core";
+// ---cut---
+export default brick({ services: [], role: "worker" });
+```
+
+`app.role` tells code which role the process has. Inside an Effect, the `ProcessRole` service holds the same value.
+
+## A worker serves no HTTP
+
+In the `worker` role, `app.listen()` throws. `app.serve()` and `brick start` start the app and begin delivering events and running schedules, with no server. A built server from `brick build` does the same when `BRICK_ROLE` is `worker`.
+
+In the `api` and `all` roles, `app.listen(port)` serves HTTP and starts nothing else. `app.serve({ port })` and `brick start` serve HTTP and also start delivery and schedules where the role allows them.
+
+`brick worker src/app.ts` is a shorter command for a process that only delivers events and runs schedules. It needs the app's `events` option, and refuses to start when `events.dispatch` is `false`. It does not set `BRICK_ROLE`, so it runs `background` layers and takes over workflow runs unless the role says otherwise. Use `brick start --role worker` when you want the role to be explicit.
+
+## Split the roles when traffic and work scale apart
+
+One `all` process is enough for most apps. Split them when the background work and the HTTP traffic need different scaling, or when a slow listener must not take CPU from requests. Run as many `api` processes as the traffic needs and one or more `worker` processes. The outbox, the schedule table, and the workflow leases make sure each piece of work runs in one process at a time.
+
+Sockets need a shared broker once more than one process serves them. Set `sockets: { broker: redisBroker() }`. See [WebSockets](/docs/websockets).
+
+`dispatch: false` in `brick({ events })` stops a process from delivering events and running schedules whatever its role. Use it for a process that must never deliver, such as a one-off script that imports the app.
+
+## Next
+
+- [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) sets up the two processes.
+- [Deploy](/docs/deploy) covers building, environment variables, and health checks.
+- [Events and listeners](/docs/events-and-listeners) explains what the worker delivers.

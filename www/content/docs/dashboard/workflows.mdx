@@ -1,0 +1,77 @@
+---
+title: Workflows
+description: How the Workflows view lists the runs of the workflow engine, and what one run shows.
+snippets: checked
+---
+
+The Workflows view lists the runs of your app's workflow engine, newest first, and opens each run with its payload, its activities, and its clocks. It appears when the app's layer has a `workflowEngine`. This listener runs as a workflow:
+
+```ts
+import {
+  Activity,
+  DurableClock,
+  defineDatabase,
+  defineListener,
+  outboxTable,
+  workflowEngine,
+} from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const database = defineDatabase({
+  tables: { outbox: outboxTable("sqlite") },
+  sqlite: "app.sqlite",
+});
+export const layer = workflowEngine(database);
+// ---cut---
+const fulfil = defineListener({
+  name: "fulfil",
+  on: "shop.placed",
+  workflow: true,
+  run: function* () {
+    yield* Activity.make({
+      name: "reserve",
+      success: Schema.String,
+      execute: Effect.succeed("reserved"),
+    });
+    yield* DurableClock.sleep({ name: "cooldown", duration: "10 minutes" });
+    yield* Activity.make({ name: "charge", execute: Effect.void });
+  },
+});
+```
+
+Each delivery of `shop.placed` starts one run of `BrickListener/fulfil`. While the run sleeps, the view shows it as `running`, with `reserve` done and a `cooldown` clock that wakes in ten minutes.
+
+## The list shows every run
+
+Each row has the workflow, the run id, the status (`running`, `completed`, or `failed`), when the run started, and when it last changed. Filter the list by status with **All**, **running**, **completed**, and **failed**, and by workflow with the select next to them. The view loads 50 runs at a time. **Show more** loads the next 50.
+
+A workflow you define with `Workflow.make` is listed under its own name. A listener or a schedule with `workflow: true` is listed as `BrickListener/<name>` or `BrickSchedule/<name>`.
+
+The list and an open run refresh every three seconds, so a run that is going shows each activity as it finishes.
+
+## An open run shows each activity
+
+Click a run id to open the run at `#/workflows/<runId>`. The page has these sections:
+
+- The run id, when it started and finished, and how long it took.
+- **Payload**: what started the run. For a workflow listener, it is the delivery: the event id and name, its payload, `occurredAt`, the trace id of the request that recorded the event, the listener, and the `deliveryId`.
+- **Result**, or **Error** with its stack trace when the run failed.
+- **Activities**: each attempt of each activity, in order, with its status, timing, and its result or error. An activity that failed and then succeeded shows both attempts.
+- **Deferreds**: each `DurableDeferred` that was completed, with its value or error.
+- **Clocks**: each `DurableClock` and the time it wakes.
+
+The data comes from the engine's `brick_workflow_state` table, read through `app.workflowRuns()`. There is nothing to install and no separate server.
+
+## The view only reads runs
+
+The Workflows view cannot cancel, replay, or wake a run.
+
+The view shows each run's payload and results to anyone who can open the dashboard. That matters in production: a token that your workflow puts in a payload or an activity result is shown with it. The production dashboard turns the view off by default in a process that does not dispatch events. See [Production dashboard](/docs/dashboard/production-dashboard#schedules-and-workflows-follow-event-dispatch).
+
+An agent connected over MCP reads the same runs with `list_runs` and `get_run`. Start with `list_runs` and `status: "failed"`.
+
+## Next
+
+- [Workflows](/docs/workflows) explains activities, durable clocks, and deferreds.
+- [Onboarding with a durable sleep](/docs/guides/onboarding-with-a-durable-sleep) builds a workflow that waits for days.
+- [Events](/docs/dashboard/events) shows where the events that start workflow listeners appear.

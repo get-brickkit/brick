@@ -8,23 +8,37 @@ test("docs pages follow Fumadocs paths: groups are dropped and index is its fold
   const dir = mkdtempSync(join(tmpdir(), "docs-pages-"));
   try {
     for (const file of [
-      "(brick)/index.mdx",
-      "(brick)/quickstart.mdx",
-      "(brick)/meta.json",
+      "(docs)/index.mdx",
+      "(docs)/quickstart.mdx",
+      "(docs)/meta.json",
       "plugins/index.mdx",
-      "plugins/audit.mdx",
-      "api-reference/core.mdx",
+      "plugins/built-in.mdx",
+      "reference/api/core.mdx",
     ]) {
       mkdirSync(join(dir, file, ".."), { recursive: true });
       writeFileSync(join(dir, file), "");
     }
     expect(docsPagePaths(dir)).toEqual([
       "/docs",
-      "/docs/api-reference/core",
       "/docs/plugins",
-      "/docs/plugins/audit",
+      "/docs/plugins/built-in",
       "/docs/quickstart",
+      "/docs/reference/api/core",
     ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("drafts are not pages", () => {
+  const dir = mkdtempSync(join(tmpdir(), "docs-pages-"));
+  try {
+    writeFileSync(join(dir, "written.mdx"), "---\ntitle: A\n---\nBody\n");
+    writeFileSync(
+      join(dir, "planned.mdx"),
+      "---\ntitle: B\ndraft: true\n---\n",
+    );
+    expect(docsPagePaths(dir)).toEqual(["/docs/written"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

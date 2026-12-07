@@ -1,0 +1,98 @@
+---
+title: Primary keys
+description: How a resource finds a row by its id column, and which kinds of id to choose.
+snippets: checked
+---
+
+Every CRUD resource and record action addresses a row by one column: its id. By default it is the table's single primary key. The id's type follows the column, so a `text` id is a string in the client and an `integer` id is a number.
+
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const logs = sqliteTable("logs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  message: text("message").notNull(),
+});
+
+const ops = defineService("ops", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { logs } }),
+});
+
+// GET /api/ops/log/42 decodes "42" to the number 42.
+export const log = crud(ops, {
+  name: "log",
+  table: logs,
+  access: "public",
+  fields: { id: { read: true }, message: { read: true, create: true } },
+});
+```
+
+## The database or your code makes the id
+
+Drizzle decides how a new id is made. Brick inserts the row and returns what the database stored, so `create` replies with the id whatever made it. Three choices cover most tables:
+
+```ts
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+// ---cut---
+// A random UUID, made in the app.
+export const documents = sqliteTable("documents", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+});
+
+// A prefixed id that names its kind in logs and support tickets.
+const prefixed = (prefix: string) => () =>
+  `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+export const users = sqliteTable("users", {
+  id: text("id").primaryKey().$defaultFn(prefixed("usr")),
+});
+
+// A sequence, made by the database.
+export const events = sqliteTable("events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+});
+```
+
+Prefer a random id for anything a client can see. A sequence tells an outsider how many rows exist and lets them guess the next one. A guessed id still meets the resource's `scope`, which answers 404 for a row the caller may not see. A random id gives an outsider nothing to guess. Use a sequence for internal tables such as logs, where order matters and nobody outside reads the ids.
+
+A client may set the id itself when the field has `create: true`. Leave it off, and the default applies. `update` never changes the id. `update: true` on the id field throws when the service starts.
+
+## Name the id column when there is no single primary key
+
+Pass `id` to `crud` or `service.resource` when the table has a composite primary key, or when callers should address rows by another unique column, such as a slug:
+
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+const articles = sqliteTable("articles", {
+  id: text("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  title: text("title").notNull(),
+});
+const blog = defineService("blog", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { articles } }),
+});
+// ---cut---
+// GET /api/blog/article/hello-world
+export const article = crud(blog, {
+  name: "article",
+  table: articles,
+  id: articles.slug,
+  access: "public",
+  fields: {
+    slug: { read: true, create: true },
+    title: { read: true, create: true },
+  },
+});
+```
+
+The column must belong to the resource's table, and its values must be unique, because Brick looks up one row by it. Brick uses it for `get`, `update`, `delete`, record actions, and commands, and to break ties in cursor pages. A table with a composite key and no single unique column cannot be a CRUD resource. Add a surrogate id column, or serve the table through your own actions.
+
+## Next
+
+- [Resources and CRUD](/docs/resources-and-crud) covers the actions that take an id.
+- [Relations](/docs/relations) links tables by their ids.
+- [Guards](/docs/guards) explains how `scope` hides rows from a caller.

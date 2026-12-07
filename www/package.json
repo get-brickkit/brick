@@ -5,7 +5,7 @@
   "sideEffects": false,
   "scripts": {
     "examples:generate": "bun scripts/generate-examples.ts",
-    "api:generate": "bun scripts/generate-api-reference.ts",
+    "api:generate": "bun scripts/generate-api-reference.ts && bun scripts/generate-cli-reference.ts",
     "dev": "bun run api:generate && bun run examples:generate && bun run og:generate && vite dev",
     "build": "bun run docs:check && bun run examples:generate && bun run og:generate && vite build",
     "start": "vite preview",
@@ -16,7 +16,7 @@
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "docs:check": "bun run api:generate && bun scripts/check-docs-markdown.ts && bun test test",
+    "docs:check": "bun run api:generate && bun scripts/check-docs-markdown.ts && bun scripts/check-docs-links.ts && bun scripts/check-doc-snippets.ts && bun test test",
     "docs:http-check": "bun scripts/check-docs-http.ts",
     "og:generate": "bun scripts/generate-og.tsx"
   },

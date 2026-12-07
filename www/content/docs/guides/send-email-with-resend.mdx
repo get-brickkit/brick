@@ -1,0 +1,245 @@
+---
+title: Send email with Resend
+description: Wrap Resend's REST API in an Effect service, map its errors, and swap in a fake mailer for tests.
+snippets: checked
+---
+
+Add a `Mailer` service that sends email through Resend's REST API with `fetch`, an action that sends an invitation through it, and a fake mailer that your tests use instead.
+
+You need a Brick app and a Resend API key (it starts with `re_`). The [quickstart](/docs/quickstart) sets up an app.
+
+## Define the mailer and its Resend layer
+
+Code that calls the mailer depends on the `Mailer` service and its typed `MailError`. It does not depend on Resend. The `ResendMailer` layer is the one place that knows Resend's URL, its headers, and its answers.
+
+```ts title="src/app.ts"
+import { brick, defineSecret, defineService } from "@brickkit/core";
+import { Context, Data, Effect, Layer, Schema } from "effect";
+
+export interface Email {
+  readonly from: string;
+  readonly to: readonly string[];
+  readonly subject: string;
+  readonly html: string;
+}
+
+export class MailError extends Data.TaggedError("MailError")<{
+  readonly status: number;
+  readonly message: string;
+}> {}
+
+export class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (email: Email) => Effect.Effect<{ id: string }, MailError> }
+>()("app/Mailer") {}
+
+const resendKey = defineSecret("RESEND_API_KEY");
+const resendUrl = defineSecret("RESEND_BASE_URL").default(
+  "https://api.resend.com",
+);
+
+export const ResendMailer = Layer.sync(Mailer, () => {
+  const key = resendKey.require();
+  const baseUrl = resendUrl.require();
+  return {
+    send: (email) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.tryPromise({
+          try: (signal) =>
+            fetch(`${baseUrl}/emails`, {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${key}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify(email),
+              signal,
+            }),
+          catch: (cause) =>
+            new MailError({ status: 0, message: String(cause) }),
+        }).pipe(
+          Effect.timeout("10 seconds"),
+          Effect.catchTag("TimeoutError", () =>
+            Effect.fail(
+              new MailError({
+                status: 0,
+                message: "Resend did not answer in 10s",
+              }),
+            ),
+          ),
+        );
+        const body = yield* Effect.tryPromise({
+          try: () =>
+            response.json() as Promise<{ id?: string; message?: string }>,
+          catch: () =>
+            new MailError({
+              status: response.status,
+              message: "Resend sent a body that is not JSON",
+            }),
+        });
+        if (!response.ok || !body.id)
+          return yield* new MailError({
+            status: response.status,
+            message: body.message ?? response.statusText,
+          });
+        return { id: body.id };
+      }),
+  };
+});
+
+class MailNotSent extends Schema.TaggedError<MailNotSent>()(
+  "MailNotSent",
+  { message: Schema.String, resendStatus: Schema.Number },
+  { httpApiStatus: 502 },
+) {}
+
+export const accounts = defineService("accounts");
+
+export const invite = accounts.action({
+  name: "invite",
+  input: Schema.Struct({ email: Schema.String }),
+  output: Schema.Struct({ emailId: Schema.String }),
+  errors: [MailNotSent],
+  execute: function* ({ input }) {
+    const mailer = yield* Mailer;
+    const sent = yield* mailer
+      .send({
+        from: "Acme <onboarding@resend.dev>",
+        to: [input.email],
+        subject: "You are invited",
+        html: '<p>Join us at <a href="https://acme.test">Acme</a>.</p>',
+      })
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new MailNotSent({
+              message: error.message,
+              resendStatus: error.status,
+            }),
+        ),
+      );
+    return { emailId: sent.id };
+  },
+});
+
+export default brick({ services: [accounts], layer: ResendMailer });
+```
+
+`ResendMailer` sends `POST /emails` with the key as a bearer token, as [Resend's API reference](https://resend.com/docs/api-reference/emails/send-email) describes. Resend answers `{ "id": "..." }` on success. On failure, it answers a 4xx or 5xx status with a `message`. The layer turns every way a call can go wrong into a `MailError`:
+
+- A network failure or no answer within 10 seconds gives `status: 0`.
+- A body that is not JSON gives Resend's status.
+- An error answer gives Resend's status and its `message`.
+
+The action maps `MailError` to `MailNotSent`, a declared error. The caller then gets a 502 with code `MAIL_NOT_SENT` and Resend's status in `details`, instead of a bare 500.
+
+`defineSecret("RESEND_API_KEY")` declares the key. `brick()` checks every declared secret when the app starts, so a missing key stops the app at boot, not at the first email. `RESEND_BASE_URL` defaults to `https://api.resend.com`. Set it to send to a local stand-in instead of Resend.
+
+## Set the API key
+
+Add the key to `.env`. Bun loads it into the environment.
+
+```sh title=".env"
+RESEND_API_KEY=re_xxxxxxxxx
+```
+
+`onboarding@resend.dev` sends only to the address of your own Resend account. To send to anyone else, verify a domain in Resend and use it in `from`.
+
+## Send an invitation
+
+Start the app:
+
+```sh
+brick dev src/app.ts
+```
+
+In a second terminal, call the action:
+
+```sh
+curl -i http://localhost:4000/api/accounts/invite \
+	-H "content-type: application/json" \
+	-d '{"email":"ada@example.com"}'
+```
+
+The action answers with the ID that Resend gave the email:
+
+```txt
+HTTP/1.1 200 OK
+{"emailId":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}
+```
+
+When Resend refuses the email, the action answers 502 with Resend's message and status:
+
+```txt
+HTTP/1.1 502 Bad Gateway
+{"name":"ActionExecutionError","code":"MAIL_NOT_SENT","message":"Invalid `to` field.","status":502,"details":{"resendStatus":422},"requestId":"req_8e531bc2-67de-4622-a56d-eeb35a92daf2"}
+```
+
+## Use a fake mailer in tests
+
+A test must not send email. `TestApp.layer` from `@brickkit/core/testing` builds the app with the layer you give it, so pass a `Mailer` that keeps each email in an array. It refuses one address, so the test also covers the error path.
+
+`brick()` checks secrets in tests too. Give the tests a key in `.env.test`, which `bun test` loads:
+
+```sh title=".env.test"
+RESEND_API_KEY=re_test
+```
+
+```ts nocheck title="test/app.test.ts"
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect, Exit, Layer } from "effect";
+import { accounts, invite, MailError, Mailer, type Email } from "../src/app";
+
+// Keeps each email in an array. Refuses one address, as Resend refuses a bad `to`.
+const sent: Email[] = [];
+const MailerTest = Layer.succeed(Mailer)({
+  send: (email) =>
+    email.to.includes("bounce@example.com")
+      ? Effect.fail(
+          new MailError({ status: 422, message: "Invalid `to` field" }),
+        )
+      : Effect.sync(() => {
+          sent.push(email);
+          return { id: `test_${sent.length}` };
+        }),
+});
+
+const app = TestApp.layer({ services: [accounts], layer: MailerTest });
+
+test("invite sends one email", async () => {
+  const result = await Effect.runPromise(
+    invite.run({ email: "ada@example.com" }).pipe(Effect.provide(app)),
+  );
+  expect(result).toEqual({ emailId: "test_1" });
+  expect(sent.map((email) => email.to)).toEqual([["ada@example.com"]]);
+});
+
+test("a refused email answers 502 with Resend's status", async () => {
+  const exit = await Effect.runPromiseExit(
+    invite.run({ email: "bounce@example.com" }).pipe(Effect.provide(app)),
+  );
+  expect(exit).toMatchObject(
+    Exit.fail({ _tag: "MailNotSent", resendStatus: 422 }),
+  );
+});
+```
+
+`invite.run` calls the action inside the test app, without HTTP. The second test reads the failure with `Effect.runPromiseExit` and checks that it is a `MailNotSent` that carries Resend's 422.
+
+```sh
+bun test
+```
+
+```txt
+ 2 pass
+ 0 fail
+ 3 expect() calls
+Ran 2 tests across 1 file.
+```
+
+## Next
+
+- [Layers and dependencies](/docs/layers-and-dependencies) explains how `brick({ layer })` provides services.
+- [Send an email after signup](/docs/guides/send-email-after-signup) sends from a listener, which Brick retries.
+- [Test an action](/docs/guides/test-an-action) covers `TestApp.layer` in more depth.

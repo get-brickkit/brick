@@ -1,0 +1,186 @@
+---
+title: Database
+description: How a service gets a SQLite or Postgres database, and how its queries run as Effects.
+snippets: checked
+---
+
+A service reads and writes one database, declared with `defineDatabase`. The tables are ordinary Drizzle tables, and every query is an Effect that you `yield*`.
+
+```ts title="src/orders.ts"
+import { defineDatabase, defineService } from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Schema } from "effect";
+
+export const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+  total: integer("total").notNull(),
+});
+
+export const database = defineDatabase({
+  sqlite: "./data/app.db",
+  tables: { orders },
+});
+export const ordersService = defineService("orders", { database });
+
+export const getOrder = ordersService.action({
+  name: "getOrder",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    const [order] = yield* ctx.db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, input.id));
+    return order ?? null;
+  },
+});
+```
+
+## The tables are Drizzle's
+
+Brick does not wrap the schema. Import table builders from `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core`, and query with Drizzle's own operators (`eq`, `and`, `inArray`). Brick needs `drizzle-orm@1.0.0-rc.6`, the release that ships the Effect drivers.
+
+`ctx.db` is the Drizzle database of the service, with every query builder returning an Effect. `yield*` runs the query. A query you build and never yield does not run, and `brick lint` reports it.
+
+A query can fail with a database error. You do not declare it in the action's `errors`. Brick treats it as an infrastructure error, and the call answers 500.
+
+## One handle per database
+
+`defineDatabase` returns a handle. Nothing connects when you call it. The connection opens when the app builds its layer, and closes when the app stops.
+
+```ts
+import { defineDatabase } from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+
+const users = pgTable("users", { id: text("id").primaryKey() });
+// ---cut---
+export const database = defineDatabase({
+  postgres: process.env.DATABASE_URL!,
+  tables: { users },
+  name: "accounts",
+  max: 10,
+  ssl: true,
+  statementTimeout: "30 seconds",
+});
+```
+
+The engine follows the key you pass:
+
+| Engine   | Key        | Driver package           | Options                                                                                                               |
+| -------- | ---------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| SQLite   | `sqlite`   | `@effect/sql-sqlite-bun` | `foreignKeys` (default `true`), `wal` (default `true`, not for `":memory:"`)                                          |
+| Postgres | `postgres` | `@effect/sql-pg`         | `ssl`, `max`, `min`, `idleTimeout`, `maxLifetime`, `connectTimeout`, `statementTimeout`, `applicationName`, `prepare` |
+
+Brick loads only the driver of the engine in use, so install only that one. Durations are Effect durations, such as `"30 seconds"`. Set `prepare: false` behind a pooler in transaction mode, such as Supavisor on port 6543.
+
+`name` names the folder that [`brick db`](/docs/cli/db) keeps this database's migrations in. Without it, the folder takes the name of the first service that uses the database. Give a `name` to a handle that several services share.
+
+## Reach the database outside an action
+
+The handle carries a `Database` service. `ctx.db` reads it inside an action, and any other Effect reads it with `yield*`. A listener, a schedule, a layer, or a helper that an action calls all work this way:
+
+```ts
+import { defineDatabase } from "@brickkit/core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect } from "effect";
+
+const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  total: integer("total").notNull(),
+});
+const database = defineDatabase({ sqlite: ":memory:", tables: { orders } });
+// ---cut---
+const countOrders = Effect.gen(function* () {
+  const db = yield* database.Database;
+  const rows = yield* db.select().from(orders);
+  return rows.length;
+});
+```
+
+The app provides `database.Database` for every database its services use. Code outside the app, such as a script, provides `database.layer` itself.
+
+## Group writes in a transaction
+
+`runInTransaction(ctx.db, (tx) => ...)` commits everything the callback writes, or nothing when the callback fails. A transaction opened inside it joins as a savepoint. `onTransactionCommit` queues work for after the commit:
+
+```ts
+import {
+  defineDatabase,
+  defineService,
+  onTransactionCommit,
+  runInTransaction,
+} from "@brickkit/core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Schema } from "effect";
+
+const accounts = sqliteTable("accounts", {
+  id: text("id").primaryKey(),
+  balance: integer("balance").notNull(),
+});
+const database = defineDatabase({ sqlite: ":memory:", tables: { accounts } });
+const bank = defineService("bank", { database });
+// ---cut---
+bank.action({
+  name: "open",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: ({ input, ctx }) =>
+    runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.insert(accounts).values({ id: input.id, balance: 0 });
+        yield* onTransactionCommit(Effect.log(`opened ${input.id}`));
+        return { id: input.id };
+      }),
+    ),
+});
+```
+
+[Run a transaction](/docs/guides/run-a-transaction) walks through a transfer between two rows. [Events and listeners](/docs/events-and-listeners) records events in the same transaction.
+
+## Framework tables live in your database
+
+Some features keep their state in a table that you add to `tables`. Brick makes the Drizzle table, and your migrations create it:
+
+| Function                | Default name      | Used by                              |
+| ----------------------- | ----------------- | ------------------------------------ |
+| `outboxTable(engine)`   | `brick_outbox`    | [Events](/docs/events-and-listeners) |
+| `scheduleTable(engine)` | `brick_schedules` | [Schedules](/docs/schedules)         |
+| `auditTable(engine)`    | `brick_audit`     | [Audit log](/docs/audit-log)         |
+| `patchTable(engine)`    | `brick_patches`   | [Patches](/docs/patches), optional   |
+
+`engine` is `"sqlite"` or `"postgres"`. The columns of these tables match 0.16, so an app keeps its data across the upgrade.
+
+## Create tables in development and tests
+
+`syncSchema(database)` creates the declared tables that do not exist yet. It never changes a table that exists, and Brick never calls it for you. Use it for an in-memory test database or a first local run:
+
+```ts
+import { brick, defineDatabase, syncSchema } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Layer } from "effect";
+
+const notes = sqliteTable("notes", { id: text("id").primaryKey() });
+// ---cut---
+const database = defineDatabase({ sqlite: ":memory:", tables: { notes } });
+
+export default brick({
+  services: [],
+  layer: Layer.effectDiscard(syncSchema(database)).pipe(
+    Layer.provide(database.layer),
+  ),
+});
+```
+
+For a database that holds real data, change the schema with [migrations](/docs/migrations).
+
+## Raw SQL and Postgres timestamps
+
+``ctx.db.execute(sql`select 1`)`` runs a raw statement and returns `{ rows }`. Values come back as the driver reads them, so a timestamp is a `Date` and a `bigint` column is a `bigint`.
+
+Drizzle's `timestamp(name, { mode: "string", withTimezone: true })` fails on every read through the Effect driver. Use `timestamptzText(name)` from `@brickkit/core` for a `timestamptz` column read as text.
+
+## Next
+
+- [Resources and CRUD](/docs/resources-and-crud) gives a table its list, get, create, update, and delete actions.
+- [Migrations](/docs/migrations) explains how the schema changes in production.
+- [Test against Postgres](/docs/guides/test-against-postgres) runs the suites on a real database.

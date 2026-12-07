@@ -1,0 +1,144 @@
+---
+title: Sockets
+description: How the typed socket client connects, joins rooms, reconnects, and reports errors.
+snippets: checked
+---
+
+A socket in the contract has a `connect()` method instead of a call. It returns a client that sends and receives the events the socket declares, with their payload types.
+
+```ts
+import {
+  createBrickClient,
+  type BrickClientSocket,
+} from "@brickkit/core/client";
+
+type AppContract = {
+  chat: {
+    live: BrickClientSocket<
+      { say: { room: string; text: string } },
+      { message: { from: string; text: string } },
+      {}
+    >;
+  };
+};
+declare const contract: AppContract;
+// ---cut---
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
+const live = api.chat.live.connect();
+
+live.on("message", (payload) => console.log(payload.from, payload.text));
+
+await live.ready;
+await live.join("room:lobby");
+live.send("say", { room: "room:lobby", text: "hello" });
+```
+
+`connect()` opens a WebSocket at the socket's path, with `ws:` or `wss:` taken from `baseUrl`. The event names and payload types come from the socket's `input` and `output` maps on the server. See [WebSockets](/docs/websockets) for the server side.
+
+## Wait for `ready` before you send
+
+`connect()` returns at once. `live.ready` resolves on the first open, and rejects if the client closes before that. `send()` throws a `BrickSocketError` while the socket is not open, and it does not queue messages. `status` holds the current state: `"connecting"`, `"open"`, `"reconnecting"`, or `"closed"`. `onStatus` calls a listener on every change.
+
+`send()` accepts the message locally. It does not confirm that the server handled it. A message must be JSON under 64 KiB. If more than 1 MiB waits in the browser's send buffer, the client closes with code 4001 and throws a `BrickSocketError` of kind `"backpressure"`.
+
+## The browser checks what the server sends
+
+The contract holds the JSON Schema of each output event. The client checks every incoming message against it. A message that fails the check, or an event the contract does not list, closes the connection with code 4000 and reports a `BrickSocketError` of kind `"protocol"`. The client does not reconnect after that, because the server and the contract disagree. Regenerate the contract.
+
+## Rooms are joined on the server's terms
+
+`join(room)` asks the server to add the connection to a room. The promise resolves when the server accepts. It rejects with kind `"refused"` when the socket's `join` rule says no. A room name is `prefix:value`, such as `room:lobby`, at most 200 bytes. `leave(room)` leaves it, and `onLeave` reports a room that the server removed the connection from.
+
+## Reconnects are automatic
+
+When the connection drops, the client tries again with backoff: 500 ms at first, doubling up to 30 seconds, with 20% random spread. While the browser is offline, it waits for the `online` event. When the browser comes back online or the page becomes visible again, it tries at once. Pass `reconnect` to change the delays, or `reconnect: false` to stop at the first close:
+
+```ts
+import {
+  createBrickClient,
+  type BrickClientSocket,
+} from "@brickkit/core/client";
+
+type AppContract = {
+  chat: { live: BrickClientSocket<{ say: string }, { message: string }, {}> };
+};
+declare const contract: AppContract;
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
+// ---cut---
+const live = api.chat.live.connect({
+  reconnect: { minDelayMs: 1_000, maxDelayMs: 10_000, jitter: 0.1 },
+  timeoutMs: 5_000,
+});
+live.onReconnect(() => console.log("back online"));
+```
+
+The client does not reconnect after a close code that a retry cannot fix: 1000, 1003, 1007, 1008, 1009, 4000, 4401, and 4403.
+
+After a reconnect, the client joins its rooms again. Messages sent while it was offline are lost. If the socket has `replay` on the server, the client sends the last sequence it saw in each room, and the server sends what it missed. When the server's history no longer covers that point, `onGap(room)` fires. Refetch the room's state over HTTP then. A room that the server joined for the connection, rather than a `join()` call, also fires `onGap` after a reconnect, because the client cannot ask for what it missed there.
+
+## A token travels as a subprotocol
+
+Browsers cannot set headers on a WebSocket. Pass `token` and the client sends it as the subprotocol `brick.token.<token>`. The server moves it into an `authorization: Bearer <token>` header, so the socket's middleware reads it as it reads an HTTP call. The function runs before every connect and reconnect, so a fresh token is used each time.
+
+```ts
+import {
+  createBrickClient,
+  type BrickClientSocket,
+} from "@brickkit/core/client";
+
+type AppContract = {
+  chat: { live: BrickClientSocket<{ say: string }, { message: string }, {}> };
+};
+declare const contract: AppContract;
+declare function getSessionToken(): Promise<string>;
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
+// ---cut---
+const live = api.chat.live.connect({ token: () => getSessionToken() });
+```
+
+The token must be a valid subprotocol token: letters, digits, and the characters ``!#$%&'*+.^_`|~-``. A JWT qualifies.
+
+## The socket client reports two kinds of errors
+
+`onError` reports problems with the connection itself, as a `BrickSocketError` whose `kind` is `"connection"`, `"protocol"`, `"backpressure"`, or `"refused"`. `BrickSocketError` is exported from `@brickkit/core/client`, so `instanceof` works.
+
+`onHandlerError` reports an error that a handler on the server raised for a message this client sent. It carries the `event` it was handling, the `code`, and the `message`. The connection stays open. `onClose` reports each close with its `code` and `reason`.
+
+```ts
+import {
+  createBrickClient,
+  type BrickClientSocket,
+} from "@brickkit/core/client";
+
+type AppContract = {
+  chat: {
+    live: BrickClientSocket<
+      { say: string },
+      { message: string },
+      { TOO_LONG: { message: string; status: 422 } }
+    >;
+  };
+};
+declare const contract: AppContract;
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
+const live = api.chat.live.connect();
+// ---cut---
+live.onHandlerError((error) => {
+  if (error.code === "TOO_LONG")
+    console.log(`${error.event}: ${error.message}`);
+});
+live.onError((error) => console.log(error.kind, error.message));
+live.onClose(({ code, reason }) => console.log("closed", code, reason));
+```
+
+Every `on…` method returns a function that removes the listener. `close()` closes the connection with code 1000, and the client does not reconnect.
+
+## Sockets need a listening server
+
+Sockets run under `app.listen()` and `brick dev`. An app mounted through `app.fetch` inside another server, such as TanStack Start, serves HTTP calls but not sockets. By default, the server accepts an upgrade only from its own origin. A frontend on another origin needs that origin in the socket's `allowedOrigins`.
+
+## Next
+
+- [WebSockets](/docs/websockets) explains how to declare a socket, its rooms, and replay on the server.
+- [Build a chat room](/docs/guides/build-a-chat-room) walks through a socket from server to browser.
+- [React and TanStack Start](/docs/client/react-and-tanstack-start) shows where sockets work when Brick runs inside Start.

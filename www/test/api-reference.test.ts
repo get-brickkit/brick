@@ -313,7 +313,7 @@ describe("links between types", () => {
           name,
           home.slug === current
             ? `#${home.anchor}`
-            : `/docs/api-reference/${home.slug}#${home.anchor}`,
+            : `/docs/reference/api/${home.slug}#${home.anchor}`,
         );
     }
     return { hrefs: new Map(), types };
@@ -333,7 +333,7 @@ describe("links between types", () => {
 
   it("links to the page that has the type when it is on another", () => {
     expect(linkTypes("Options | Service<1, 2>", links("b"))).toBe(
-      "[`Options`](#options) \\| [`Service`](/docs/api-reference/a#service)`<1, 2>`",
+      "[`Options`](#options) \\| [`Service`](/docs/reference/api/a#service)`<1, 2>`",
     );
   });
 
@@ -360,7 +360,7 @@ describe("links between types", () => {
       { url: "https://x", branch: "main" },
       index,
     );
-    expect(page).toContain("| `service` | `unknown` |  |");
+    expect(page).toContain("| `service` | `unknown` |");
     const own: EntryPage = {
       slug: "b",
       specifier: "pkg/b",
@@ -380,10 +380,8 @@ describe("links between types", () => {
       buildSymbolIndex([entries[0]!, own]),
     );
     // Both are on this page: its own sections win over the other page's.
-    expect(linked).toContain(
-      "| `service` | [`Service`](#service)`<1, 2>` |  |",
-    );
-    expect(linked).toContain("| `options` | [`Options`](#options) |  |");
+    expect(linked).toContain("| `service` | [`Service`](#service)`<1, 2>` |");
+    expect(linked).toContain("| `options` | [`Options`](#options) |");
     expect(linked).toContain("**Returns** [`Service`](#service)`<1, 2>`");
     expect(linked).toContain("Uses [`Service`](#service) from the other page.");
   });
@@ -463,7 +461,7 @@ describe("renderEntry", () => {
     expect(section).toContain(
       "| `b?` | `number` default `2` | the second, defaults to two |",
     );
-    expect(section).toContain("**Returns** `number` — the sum");
+    expect(section).toContain("**Returns** `number`, the sum");
     expect(section).toContain("**Throws**\n\n- `Error` when it overflows");
     expect(section).toContain("**Example**\n\n```ts\nadd(1, 2); // 3\n```");
     expect(section).toContain(
@@ -479,7 +477,7 @@ describe("renderEntry", () => {
 
   it("renders members as tables and marks deprecation", () => {
     expect(page).toContain("| `port?` | `number` | The port. Default: `80` |");
-    expect(page).toContain("| `readonly name` | `T` |  |");
+    expect(page).toContain("| `readonly name` | `T` |");
     expect(page).toContain("| `static of` |");
     expect(page).toContain("> **Deprecated.** use add");
     expect(page).toContain("| `Red` | `red` | The red one. |");
@@ -503,10 +501,9 @@ describe("renderIndex and renderMeta", () => {
 
   it("links every entry point, and groups them by package in the sidebar", () => {
     const index = renderIndex(entries);
-    expect(index).toContain("[`@x/a/sub`](/docs/api-reference/a-sub)");
+    expect(index).toContain("[`@x/a/sub`](/docs/reference/api/a-sub)");
     expect(JSON.parse(renderMeta(entries))).toMatchObject({
       title: "API Reference",
-      root: true,
       pages: ["index", "---@x/a---", "a", "a-sub", "---@x/b---", "b"],
     });
   });

@@ -1,0 +1,88 @@
+---
+title: Introduction
+description: What Brick is, what a small Brick app looks like, and what it gives you without extra code.
+snippets: checked
+---
+
+Brick is a TypeScript backend framework for [Bun](https://bun.sh), built on [Effect](https://effect.website) and [Drizzle](https://orm.drizzle.team). You declare services, actions and tables. Brick serves them over HTTP, checks every input and output, and records what each request did.
+
+This app stores todos in SQLite and serves eight CRUD routes: `query`, `find-one`, `get`, `count`, `exists`, `create`, `patch`, and `delete`.
+
+```ts title="src/app.ts"
+import {
+  brick,
+  crud,
+  defineDatabase,
+  defineService,
+  syncSchema,
+} from "@brickkit/core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Layer } from "effect";
+
+const todos = sqliteTable("todos", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  title: text("title").notNull(),
+  done: integer("done", { mode: "boolean" }).notNull().default(false),
+});
+
+const database = defineDatabase({ sqlite: "todos.sqlite", tables: { todos } });
+const todosService = defineService("todos", { database });
+
+crud(todosService, {
+  name: "todo",
+  table: todos,
+  access: "public",
+  fields: {
+    id: { read: true },
+    title: { read: true, create: true, update: true, sort: true },
+    done: { read: true, update: true, filter: ["eq"] },
+  },
+});
+
+export default brick({
+  services: [todosService],
+  layer: Layer.effectDiscard(syncSchema(database)).pipe(
+    Layer.provide(database.layer),
+  ),
+});
+```
+
+Run it with `bunx brick dev src/app.ts`, then create a todo:
+
+```sh
+curl localhost:4000/api/todos/todo -H 'content-type: application/json' -d '{"title":"Write docs"}'
+# {"id":"62425af0-d01a-4384-9e04-c014c1e0ad12","title":"Write docs","done":false}
+```
+
+`crud` denies by default. Each column opts in to `read`, `create`, `update`, `filter`, and `sort`, so a client cannot set `id` or filter on `title` here. `access: "public"` lets anyone call the routes. A real app passes a guard instead.
+
+## The app gives you more than routes
+
+Brick builds these tools from the same declarations:
+
+- **The dashboard.** `brick dev` opens it at `http://127.0.0.1:9400`. It lists each request with its trace: the action, every SQL statement, and the log lines, with their timing. It also shows errors, schedules, workflow runs, and reloads.
+- **OpenAPI.** The app serves its OpenAPI 3.1 document at `/openapi.json` and an interactive reference at `/docs`. Each action's schemas and declared errors are in it.
+- **A typed client.** `brick gen client src/app.ts` writes a contract, and `createBrickClient` from `@brickkit/core/client` turns it into calls such as `api.todos.todo.create({ title })`. Renaming an action is a type error in the frontend.
+- **An MCP server for your coding agent.** The dashboard serves one at `http://127.0.0.1:9400/mcp`. An agent reads the trace of a failed request, the logs, and the schedules from it.
+
+Your app can expose its own MCP tools too. [Tools and MCP](/docs/tools-and-mcp) shows how.
+
+## Brick fixes the shape of a backend
+
+Most backend frameworks route requests and leave three questions open: where business logic lives, how services call each other, and how errors reach the client. Brick answers them once, so two Brick apps look alike.
+
+- **A service owns its tables.** Other services call its actions or listen to its events. `brick lint` reports a service that imports another service's tables.
+- **An action is the unit of work.** It has an input schema, an output schema and a list of errors. It runs the same way over HTTP, from another service, from a test and from an agent.
+- **Errors are typed.** An action declares the errors it can fail with, and the compiler holds it to that list. The client sees the same list.
+- **Access is denied until you allow it.** CRUD columns, routes and sockets start closed. A middleware resolves the caller, and a guard refuses calls.
+- **Work outside a request is built in.** Events go through an outbox in the same transaction as the write. Schedules and durable workflows keep their state in the database, so a restart does not lose them.
+
+Every callback is an Effect. Effect gives Brick typed errors, typed dependencies through layers, and one trace per call. If you have not used Effect, the [tutorial](/docs/tutorial) introduces the parts Brick needs.
+
+## Next
+
+- [Quickstart](/docs/quickstart) runs your first app in five minutes.
+- [Tutorial](/docs/tutorial) builds a notes API with sign-in, events, a schedule, and tests.
+- [For AI agents](/docs/for-ai-agents) connects your coding agent to the docs and the dashboard.

@@ -1,0 +1,84 @@
+---
+title: Requests and traces
+description: How the Requests view lists every request, and what the trace of one request holds.
+snippets: checked
+---
+
+The Requests view is a log of every HTTP request your app served. Open a row and the dashboard shows the trace of that request: the action that handled it, each SQL statement, each outbound `fetch`, and the log lines, on one timeline. This action makes a trace with all four kinds of span:
+
+```ts title="src/orders.ts"
+import { defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Schema } from "effect";
+
+const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+});
+const database = defineDatabase({ tables: { orders }, sqlite: "app.sqlite" });
+// ---cut---
+export const shop = defineService("shop", { database });
+
+shop.action({
+  name: "place",
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    yield* Effect.log("placing order", { id: input.id }); // a log line
+    yield* ctx.db.insert(orders).values({ id: input.id, status: "new" }); // an SQL span
+    yield* Effect.promise(() => fetch("https://api.example.com/stock")); // an outbound HTTP span
+    return { id: input.id };
+  },
+});
+```
+
+The trace of `POST /api/shop/place` has a request span, an `action shop.place` span below it, and one span for each statement and call. The dashboard draws them as a waterfall, colored by kind: request, action, service call, SQL, outbound HTTP, event, and other.
+
+## The list follows the range and the filters
+
+Choose **Live** to see the requests of this run, or **1H**, **24H**, **7D**, **30D**, or **90D** to look back through the history on disk. **Custom** takes an exact start and end, to the second, in your time zone. Everything on the page follows the range you choose:
+
+- Four cards at the top show the request count, the error rate, the median duration, and the duration of the slowest 5%.
+- The timeline below them shows volume by outcome. Drag across it to zoom the list to that time.
+- The filters on the left count each value: **Outcome** (succeeded, 4xx, 5xx), **Service**, **Method**, **Route**, and **Duration** (100 ms, 500 ms, or 1 s or more). You can select several values in one filter.
+- The search field matches routes, paths, actions, and failure messages.
+
+Each row shows the time, the method and status, the route, the duration, and the action that handled the request or the reason it failed. **Newest** and **Slowest** sort the list. **Export** saves the filtered requests as a CSV file.
+
+The view leaves out requests for files under `/assets/` and for `/_health`. Work that does not start from an HTTP request is not listed either: a schedule run, a `background` loop, or a listener that runs later. A [raw socket](/docs/raw-sockets) connection is listed as one request, `socket <service>.<name>`, from its upgrade to its close.
+
+## A request opens in full beside the list
+
+Click a row to open the request beside the list. Its address is `#/requests/<traceId>`, so you can share a link to it. The drawer shows these parts, in order:
+
+- When the request started, its trace id, route, status, duration, and the action that handled it.
+- The error and its stack trace, when the request failed.
+- **Database**: how many queries ran, their total time, and the slowest one. **Outbound HTTP** gives the same totals for `fetch` calls.
+- **Logs**: each line written during the request, with the time since the request started.
+- **Trace**: the waterfall. Hover over an SQL span to read the statement.
+
+The copy button at the top copies everything about the request as text, which you can paste into an issue or a chat with an agent.
+
+An outbound `fetch` span records the method, the scheme, host, and path of the URL, the response status, and the error when the call throws or is aborted. It never records the query string, credentials in the URL, headers, or bodies, because they carry API keys and tokens. The span ends when the response headers arrive, so it does not count the time spent reading the body.
+
+A request that arrives with a W3C `traceparent` header joins the caller's trace, and the dashboard shows it under that trace id.
+
+## History is kept on disk for 90 days
+
+`brick dev` keeps finished requests in `.brick/telemetry.sqlite` in the project folder, for 90 days by default and at most 100,000 requests, oldest dropped first. The `.brick/` folder has its own `.gitignore`, so git never commits it. History needs Bun, or Node 22.5 or later. Without either, the dashboard shows live requests only.
+
+Live, the dashboard holds the last 200 requests in memory. A request cut off by a restart is not kept.
+
+Stored requests include their spans, so the file holds SQL statement text, error messages, and stack traces. Treat `.brick/` like a log file. `--history-days 0` keeps nothing on disk, and deleting `.brick/` starts the history over.
+
+## Errors and reloads have views of their own
+
+The Errors view lists failed requests, startup failures, and crashes of the app process, newest first. Each entry has the error code, the HTTP status, the message, the route and action, the stack trace when there is one, and an **Open request** button that opens the request in the Requests view. The view holds the last 200 failures since the dashboard started.
+
+The Reloads view lists each time the app started, restarted, or exited, with the reason (such as `source changed`) and the process generation. When the app fails to start, the error, and its stack are there, and the dashboard stays up so you can read them.
+
+## Next
+
+- [Logs](/docs/dashboard/logs) searches the log lines of every request.
+- [Logging and tracing](/docs/logging-and-tracing) explains how Brick makes spans and what it records.
+- [MCP for agents](/docs/dashboard/mcp-for-agents) gives a coding agent the same requests and traces.

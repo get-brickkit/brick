@@ -1,0 +1,175 @@
+---
+title: Layers and dependencies
+description: How actions get an API client, a mailer or the current user, and how a test swaps them out.
+snippets: checked
+---
+
+An action that needs something outside its input, such as a payment client, reads it with `yield*`. You declare the dependency as an Effect service, build it in a layer, and give the layer to `brick()`. A test gives the app another layer, and the action runs against the fake without a change.
+
+```ts
+import { brick, defineService } from "@brickkit/core";
+import { Context, Effect, Layer, Schema } from "effect";
+
+class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string, text: string) => Effect.Effect<void> }
+>()("app/Mailer") {}
+
+const MailerLive = Layer.succeed(Mailer)({
+  send: (to, text) => Effect.log(`mail to ${to}: ${text}`),
+});
+
+const accounts = defineService("accounts");
+
+const invite = accounts.action({
+  name: "invite",
+  input: Schema.Struct({ email: Schema.String }),
+  execute: function* ({ input }) {
+    const mailer = yield* Mailer;
+    yield* mailer.send(input.email, "You are invited");
+    return { invited: true };
+  },
+});
+
+export default brick({
+  services: [accounts],
+  actions: [invite],
+  layer: MailerLive,
+});
+```
+
+## A dependency is a `Context.Service`
+
+`Context.Service<Mailer, Shape>()("app/Mailer")` declares a key and the shape of its value. The key string must be unique in the app, so prefix it with the app's name. The class is both the type and the tag you `yield*`.
+
+A layer builds the value. `Layer.succeed(Mailer)(value)` wraps a value you already have. `Layer.effect(Mailer, effect)` builds it with an Effect, which may read a secret, open a connection or need another service. `Layer.mergeAll(a, b, c)` combines layers. Brick builds the layer once, when the app starts, and releases it when the app stops.
+
+Any callback can `yield*` a service from the layer: actions, guards, middleware, listeners, schedules, webhooks, socket handlers, and tools.
+
+## The compiler can check the layer
+
+An action's type records each service it reads. Give `brick()` the actions in a literal array, and a layer that misses one is a type error that names it:
+
+```ts nocheck
+export default brick({
+  services: [accounts],
+  actions: [invite],
+  layer: Layer.empty,
+  // Type error: the layer does not provide a service the actions need: Mailer
+});
+```
+
+The check is opt-in and has no effect at run time. Without `actions`, a missing service fails the first call that reads it, with a `500`.
+
+Brick provides some services itself, so the layer never needs them: the databases, the app's `storage` and `events`, `ProcessRole`, `BackgroundScope`, and whatever the service's middleware provides.
+
+## The middleware provides the caller
+
+The current user is a dependency too, but it changes with every request. A middleware resolves it from the request and provides it as a service of your own, usually called `Actor`. Actions read it with `yield* Actor`, as they read `Mailer`:
+
+```ts
+import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { Context, Effect } from "effect";
+
+declare const readSession: (
+  request: Request,
+) => Effect.Effect<{ id: string; email: string }, Unauthorized>;
+// ---cut---
+class Actor extends Context.Service<Actor, { id: string; email: string }>()(
+  "app/Actor",
+) {}
+
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => readSession(request),
+  identity: (actor) => ({ id: actor.id, label: actor.email }),
+});
+
+const accounts = defineService("accounts", { middleware: [Authenticated] });
+```
+
+`resolve` runs once per call, before the guard. It fails with `Unauthorized` to refuse the call. `identity` tells the audit log and per-caller rate limits who the caller is. [Authentication](/docs/authentication) covers sign-in, and [Guards](/docs/guards) covers refusing a call.
+
+## A call without a request needs an actor
+
+`action.run` requires what the middleware provides, because no request exists to resolve it from. A listener, a schedule or a test provides it by hand:
+
+```ts
+import { defineService, middleware, Unauthorized } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+});
+const accounts = defineService("accounts", { middleware: [Authenticated] });
+const deactivate = accounts.action({
+  name: "deactivate",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: ({ input }) => Effect.succeed({ id: input.id }),
+});
+// ---cut---
+const nightly = deactivate
+  .run({ id: "u_42" })
+  .pipe(Effect.provideService(Actor, { id: "system:cleanup" }));
+```
+
+Never put an actor in `brick({ layer })`. It would make every request run as that user.
+
+## `ctx` holds what describes the call
+
+The second thing `execute` receives, `ctx`, holds the call itself rather than dependencies:
+
+| Field       | What it is                                                                      |
+| ----------- | ------------------------------------------------------------------------------- |
+| `db`        | The service's database, from `defineService(name, { database })`.               |
+| `request`   | The HTTP request. In process, a placeholder request unless the caller gave one. |
+| `traceId`   | The trace id, from the `x-trace-id` header or a new one.                        |
+| `requestId` | The request id, from the `x-request-id` header or a new one.                    |
+| `caller`    | The name of the calling service, for calls through `useService`.                |
+
+Code that runs outside an action, such as a schedule, reads the database as a service instead: `yield* database.Database`.
+
+## A test swaps the layer
+
+`TestApp.layer` from `@brickkit/core/testing` builds the app with any layer you give it. Pass a fake in place of the live one:
+
+```ts
+import { defineService } from "@brickkit/core";
+import { TestApp } from "@brickkit/core/testing";
+import { Context, Effect, Layer, Schema } from "effect";
+
+class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string, text: string) => Effect.Effect<void> }
+>()("app/Mailer") {}
+const accounts = defineService("accounts");
+const invite = accounts.action({
+  name: "invite",
+  input: Schema.Struct({ email: Schema.String }),
+  execute: function* ({ input }) {
+    yield* (yield* Mailer).send(input.email, "You are invited");
+    return { invited: true };
+  },
+});
+// ---cut---
+const sent: string[] = [];
+const MailerTest = Layer.succeed(Mailer)({
+  send: (to) => Effect.sync(() => void sent.push(to)),
+});
+
+const test = invite
+  .run({ email: "ada@example.com" })
+  .pipe(
+    Effect.provide(TestApp.layer({ services: [accounts], layer: MailerTest })),
+  );
+```
+
+[Testing](/docs/testing) covers the rest: the test clock, events, and databases.
+
+## Next
+
+- [Authentication](/docs/authentication) builds the middleware that provides the caller.
+- [Testing](/docs/testing) runs actions against fake layers.
+- [Background tasks](/docs/background-tasks) starts work from the layer when the app boots.

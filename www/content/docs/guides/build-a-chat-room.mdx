@@ -1,0 +1,124 @@
+---
+title: Build a chat room
+description: Add a socket with rooms, broadcast each message to everyone in the room, and connect two clients.
+snippets: checked
+---
+
+Add a chat socket where clients join a room and every message goes to everyone in that room. Then connect two clients from the terminal and send a message from one to the other.
+
+You need a Brick app. The [quickstart](/docs/quickstart) sets one up. Sockets need a running server, so use `brick dev`, `brick start`, or `app.listen`. `app.fetch` does not serve them.
+
+## Declare the socket
+
+`service.socket` takes the events the client sends in `input` and the events the server sends in `output`, each with a Schema. Every input event needs a handler.
+
+```ts title="src/app.ts"
+import { brick, defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const chat = defineService("chat");
+
+const Message = Schema.Struct({
+  room: Schema.String,
+  name: Schema.String,
+  text: Schema.String,
+});
+
+const live = chat.socket({
+  name: "live",
+  public: true,
+  input: { say: Message },
+  output: { message: Message },
+  join: ({ room }) => Effect.succeed(room.startsWith("room:")),
+  handlers: {
+    // The annotation lets the handler use `live` inside its own definition.
+    say: ({ input }): Effect.Effect<void> =>
+      live.emit(input.room, "message", input),
+  },
+});
+
+export default brick({ services: [chat] });
+```
+
+The socket serves `GET /api/chat/live`. Its options do the following:
+
+- `join` decides each room a client asks to join. This one allows any room name that starts with `room:`. Without `join`, Brick refuses every join.
+- `live.emit` sends an event to every connection in the room, the sender included. It reaches the other processes too when you set a shared broker, such as `sockets: { broker: redisBroker() }` on `brick`.
+- `public: true` lets anyone connect. To know who is talking, remove it and give the service an auth middleware. Then `join` and the handlers can read the actor with `yield* Actor`. [Authentication](/docs/authentication) shows the middleware.
+
+A handler does not see which rooms its connection joined. In this example, a client can post to a room it did not join. To prevent that, check the room against the actor in the handler, as `join` does.
+
+## Write a client
+
+A Brick socket sends and receives JSON frames of the form `{ "event": ..., "data": ... }` over the `brick.v1` subprotocol. A client joins a room by sending the `$join` control event, and the server answers with `$join` and `ok: true` or `ok: false`.
+
+This Bun script joins `room:lobby`, prints every message, and sends one message when you pass a text after the name:
+
+```ts nocheck title="scripts/chat.ts"
+const [user = "anon", text] = process.argv.slice(2);
+const room = "room:lobby";
+
+// A browser sends its page's origin. Bun sends none, so set the one Brick expects.
+const ws = new WebSocket("ws://localhost:4000/api/chat/live", {
+  protocols: ["brick.v1"],
+  headers: { origin: "http://localhost:4000" },
+});
+const send = (event: string, data: unknown) =>
+  ws.send(JSON.stringify({ event, data }));
+
+ws.onopen = () => send("$join", { room });
+ws.onmessage = ({ data }) => {
+  const frame = JSON.parse(String(data));
+  if (frame.event === "$join" && frame.data.ok) {
+    console.log(`${user} joined ${room}`);
+    if (text) send("say", { room, name: user, text });
+  }
+  if (frame.event === "message")
+    console.log(`[${frame.data.room}] ${frame.data.name}: ${frame.data.text}`);
+};
+ws.onclose = ({ code, reason }) => console.log(`closed ${code} ${reason}`);
+```
+
+Brick refuses an upgrade with a 403 when its `Origin` header is missing or is not the server's own origin. To accept other origins, list them in `allowedOrigins` on the socket.
+
+In a browser, use the typed client from `@brickkit/core/client` instead: `api.chat.live.connect()` returns a socket with `join`, `on`, and `send`. [The socket client](/docs/client/sockets) shows it.
+
+## Send a message across
+
+Start the app.
+
+```sh
+brick dev src/app.ts
+```
+
+In a second terminal, connect as Ada and leave the script running:
+
+```sh
+bun scripts/chat.ts ada
+```
+
+In a third terminal, connect as Bob and send a message:
+
+```sh
+bun scripts/chat.ts bob "hi ada"
+```
+
+Bob's terminal shows his own message, because `emit` reaches the sender too:
+
+```txt
+bob joined room:lobby
+[room:lobby] bob: hi ada
+```
+
+Ada's terminal shows the same message:
+
+```txt
+ada joined room:lobby
+[room:lobby] bob: hi ada
+```
+
+## Next
+
+- [WebSockets](/docs/websockets) explains rooms, guards, replay, and close codes.
+- [The socket client](/docs/client/sockets) connects from a browser with typed events.
+- [Authentication](/docs/authentication) explains the middleware that provides the actor to `join` and the handlers.

@@ -18,9 +18,42 @@ bun run start
 
 Content lives in `content/docs` (fumadocs-mdx).
 
+## Docs tabs
+
+Each tab is a root folder under `content/docs` with its own `meta.json`:
+`(docs)` (the Docs tab, served at `/docs/<page>`), `cli`, `dashboard`, `client`,
+`plugins`, `guides` and `reference`. The docs route uses the Fumadocs notebook
+layout with `tabMode="navbar"`, which shows each root folder as a tab in the
+navbar. A root folder's `meta.json` sets the tab's title, description and icon.
+A `---Group---` entry in `meta.json` starts a sidebar group. `content/TEMPLATES.md` has a template for each kind of page.
+
+A page with `draft: true` in its frontmatter is planned and has no content yet.
+It has no route and is left out of the sidebar, search, the sitemap, `llms.txt`
+and the prerender. Remove the line when the page is written.
+
+When you move or delete a page, add its old URL to `src/lib/redirects.ts`.
+`test/redirects.test.ts` checks that every page the docs had before the 0.17
+rewrite still resolves, and that a URL that is a live page has no redirect.
+
+## Check the snippets
+
+A page with `snippets: checked` in its frontmatter has its `ts` and `tsx` code
+blocks typechecked by `bun run docs:check` (`scripts/check-doc-snippets.ts`).
+Build the packages first: the blocks are checked inside `examples/effect`, so
+`@brickkit/core` and `@brickkit/cli` resolve to the workspace packages and
+`effect`, `drizzle-orm` and `@effect/sql-sqlite-bun` to the versions installed
+there.
+
+- Each block is its own module. A block cannot use a name from another block.
+- ` ```ts nocheck ` skips a block.
+- Lines above a `// ---cut---` line are hidden setup. They are checked, and the
+  page and its Markdown twin do not show them.
+- Blocks of other languages are not checked. A `tsx` block can import only what
+  `examples/effect` installs, so add a dependency there or use `nocheck`.
+
 ## API reference
 
-`content/docs/api-reference/` is generated, not committed. `bun run api:generate`
+`content/docs/reference/api/` is generated, not committed. `bun run api:generate`
 reads every export of each package entry point in `scripts/api-reference/entries.ts`
 with ts-morph and writes one page per entry point, using the JSDoc above each
 export: the first paragraph is the summary, `@param name - text`, `@returns`,

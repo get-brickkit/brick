@@ -1,0 +1,85 @@
+---
+title: dev
+description: How brick dev runs the app, restarts it on each change, keeps the client contract current, and serves the local dashboard.
+snippets: checked
+---
+
+`brick dev` runs your app for development. It starts the app in a child process, restarts that process when a file changes, and serves a dashboard of the app's requests on a second port.
+
+```sh
+brick dev src/app.ts
+```
+
+```text
+📊 Dev dashboard:       http://127.0.0.1:9400
+🤖 Agent MCP:           http://127.0.0.1:9400/mcp (claude mcp add --transport http brick <url>)
+
+👀 Watching for changes in: /work/uptime/src
+
+🧱 Brick-TS Development Server
+   Registered Services: 1
+   • uptime (9 actions)
+     -> GET    /api/uptime/monitor/:id
+     -> GET    /api/uptime/status
+     -> POST   /api/uptime/check
+     -> POST   /api/uptime/monitor
+     ...
+
+⚡ API Gateway running on: http://localhost:4000
+🩺 Health check:        http://localhost:4000/_health
+🗺️ Architecture graph:  http://localhost:4000/_brick/services
+```
+
+## Each change starts a fresh process
+
+The app runs in a child process, apart from the `brick dev` process that watches files. When a file changes, `brick dev` waits 100 ms for more changes, stops the child, and starts a new one. The new process imports the entry and everything it imports from scratch, so a removed action or a changed layer never lingers from the last run.
+
+`brick dev` watches the entry's folder and the `services` folder from `brick.config.ts`. It also restarts for files outside those folders that the entry imports. Changes under `node_modules` are ignored. When a definition file is added to or removed from `services`, `brick dev` rewrites `<generated>/services.gen.ts` before the restart, so the new file registers itself.
+
+Before it stops a child, `brick dev` lets the child finish the event deliveries it has started, for up to 3 seconds. A second Ctrl-C exits at once. On Windows the child is terminated without that wait.
+
+## The client contract is written before each start
+
+With `--client <file>` or `client.output` in the config, `brick dev` writes the [typed client contract](/docs/client/generate-the-contract) before it starts the app, and again before each restart. `--frontend <command>` starts your frontend's own dev server once, after the first contract is written, and stops it when `brick dev` stops:
+
+```sh
+brick dev src/app.ts --client web/src/contract.ts --frontend "bun run --cwd web dev"
+```
+
+A contract with the same content is not rewritten, so the frontend's compiler sees no change for an edit inside an action's `execute`. When the contract cannot be generated, `brick dev` prints the error, keeps the previous file, and tries again on the next edit.
+
+If your frontend runs inside Vite, use the [`brickClient` Vite plugin](/docs/cli/vite) instead.
+
+## The dashboard runs on its own port
+
+`brick dev` serves the [dashboard](/docs/dashboard) on `127.0.0.1:9400` and an MCP endpoint at `/mcp`. The app records requests only when it passes `telemetry: true` to `brick()`, and `brick dev` prints a reminder when it does not.
+
+The dashboard port must differ from the API port. If the port is taken, `brick dev` stops with `Brick: dashboard port 9400 is unavailable. Use --dashboard-port <number> or --no-dashboard.` To serve a dashboard from `brick start`, read [Production dashboard](/docs/dashboard/production-dashboard).
+
+## Flags
+
+| Flag                           | Default                              | Description                                                                                                             |
+| :----------------------------- | :----------------------------------- | :---------------------------------------------------------------------------------------------------------------------- |
+| `[entry]`                      | `entry` from the config              | The module that default-exports the app.                                                                                |
+| `--port <number>`              | `PORT`, then `dev.port`, then `4000` | The API port.                                                                                                           |
+| `--client <file>`              | `client.output`                      | Writes the client contract to this file before each start.                                                              |
+| `--frontend <command>`         | `dev.frontend`                       | Starts this command once, after the first contract is written. Needs `--client`.                                        |
+| `--dashboard-port <number>`    | `dev.dashboard.port`, `9400`         | The dashboard port.                                                                                                     |
+| `--history-days <number>`      | `dev.dashboard.historyDays`, `90`    | Days of finished requests kept on disk. `0` keeps only the live requests in memory.                                     |
+| `--no-dashboard`               | off                                  | Serves no dashboard. Cannot be combined with the other dashboard flags.                                                 |
+| `--dashboard-extension <file>` | `dashboard.extension`                | A [dashboard extension](/docs/dashboard/build-an-extension) module, or the `dashboard` folder that `brick build` wrote. |
+| `--config <path>`              | nearest `brick.config.ts`            | The config file to read.                                                                                                |
+
+## Config keys
+
+`brick dev` reads `entry`, `services`, `generated`, `client.output`, `dev.port`, `dev.frontend`, `dev.dashboard`, `dashboard.extension`, and `dashboard.theme`. See [`brick.config.ts`](/docs/cli/config).
+
+## Exit codes
+
+`brick dev` runs until you stop it, and then exits with `0`, or with `130` after a second Ctrl-C. It exits with `1` at startup when it has no entry, a flag is wrong, or a port is taken. A crash of the app itself does not stop `brick dev`: it prints the error and waits for the next change.
+
+## Next
+
+- [The dashboard](/docs/dashboard) explains requests, traces, and the other views.
+- [MCP for agents](/docs/dashboard/mcp-for-agents) connects a coding agent to `/mcp`.
+- [`brick start`](/docs/cli/start) runs the same app in production.

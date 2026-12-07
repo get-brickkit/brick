@@ -1,0 +1,17 @@
+{
+  "title": "Dashboard",
+  "description": "Inspect a running app",
+  "icon": "LayoutDashboard",
+  "root": true,
+  "pages": [
+    "index",
+    "requests-and-traces",
+    "logs",
+    "events",
+    "schedules",
+    "workflows",
+    "mcp-for-agents",
+    "production-dashboard",
+    "build-an-extension"
+  ]
+}

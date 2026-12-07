@@ -1,0 +1,79 @@
+---
+title: Migrations
+description: How a Brick app changes its database schema with SQL migration files that Drizzle Kit writes and the app applies in order.
+snippets: checked
+---
+
+A migration is a SQL file that changes the shape of your tables. Drizzle Kit writes it from the difference between your Drizzle tables and the last migration. You review it, commit it, and apply it on every deploy.
+
+```bash
+brick db generate --name add_status   # write the SQL for what changed
+brick db migrate                      # apply what has not run yet
+```
+
+## The tables in code are the source of truth
+
+You never write `CREATE TABLE` by hand. The tables you pass to `defineDatabase` describe the schema you want, and each migration moves the database one step toward it. [`brick db generate`](/docs/cli/db) loads your app the way the server does, so it sees every table the app uses:
+
+- the tables in `defineDatabase({ tables })`, including `outboxTable`, `scheduleTable`, `auditTable`, and `patchTable`,
+- the table of every resource and CRUD resource,
+- the tables that [plugins](/docs/plugins/build-plugin) own.
+
+Each database writes to its own folder, such as `drizzle/accounts/`, named after `defineDatabase({ name })` or the one service that uses it.
+
+Review the SQL before you commit it. When a table or column looks renamed, Drizzle Kit writes a drop and an add, which loses the data. Edit the SQL into a rename when it was one.
+
+## Each migration runs once per database
+
+A database records the migrations it has applied in its `__drizzle_migrations` table. Applying the folder again runs only the new files, in order, so the step is safe to run on every deploy. A database's pending migrations run in one transaction, and on Postgres the app's `statementTimeout` is lifted for it.
+
+You can apply migrations in two places:
+
+- **A deploy step.** Run `brick db migrate` before the new version starts. It opens its own connection from what `defineDatabase` was given, so set the same environment variables for it. Choose this by default. One process migrates, and the app starts only on a schema that is ready.
+- **The app's layer.** `migrateDatabase(database, folder)` applies the folder when the app builds its layer, before it serves a request.
+
+```ts nocheck
+import { brick, defineDatabase, migrateDatabase } from "@brickkit/core";
+import { Layer } from "effect";
+import { users } from "./schema";
+
+const database = defineDatabase({
+  postgres: process.env.DATABASE_URL!,
+  tables: { users },
+  name: "accounts",
+});
+
+const Migrated = Layer.effectDiscard(
+  migrateDatabase(database, "./drizzle/accounts"),
+).pipe(Layer.provide(database.layer));
+
+export default brick({ services: [], layer: Migrated });
+```
+
+<Callout type="warn">
+  The two tools read different folder layouts. `brick db generate` writes the
+  layout of Drizzle Kit 0.31, with `meta/_journal.json`, which `brick db
+  migrate` applies. `migrateDatabase` reads the Drizzle 1.0 layout, a folder per
+  migration with a `migration.sql`, and refuses a folder that has a journal. To
+  migrate from the app's layer, write the migrations with `drizzle-kit generate`
+  1.0, or convert the folder with `drizzle-kit up`.
+</Callout>
+
+On Postgres, `migrateDatabase` also accepts a hand-written file that holds several statements without `--> statement-breakpoint` lines between them.
+
+## Development and tests skip the files
+
+Two shortcuts change a database without migration files. Neither belongs in production:
+
+- `brick db push` changes a development database to match the tables directly. It stops and prints what would be lost before it drops a column or a table, and `--force` applies it anyway.
+- `syncSchema(database)` creates the declared tables that are missing and changes nothing else. Tests call it on an in-memory SQLite database. See [Database](/docs/database#create-tables-in-development-and-tests).
+
+## Data changes are patches
+
+A migration changes the shape of tables. A change to rows, such as a backfill or a set of records a feature needs, is a [patch](/docs/patches). A patch is an Effect that runs once per database, after the migrations. To fill a new column, the migration adds the column and a patch fills it.
+
+## Next
+
+- [`brick db`](/docs/cli/db) lists the commands and their flags.
+- [Patches](/docs/patches) runs data changes after the migrations.
+- [Deploy with Docker](/docs/guides/deploy-with-docker) adds the migrate step to a deploy.

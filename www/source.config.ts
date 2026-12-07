@@ -12,6 +12,13 @@ export const docs = defineDocs({
   dir: "content/docs",
   docs: {
     lastModified: true,
+    schema: pageSchema.extend({
+      // A draft is a planned page with no content yet. It is left out of the
+      // sidebar, search, the sitemap, llms.txt, and the build.
+      draft: z.boolean().default(false),
+      // `checked` makes `bun run docs:check` typecheck the page's ts blocks.
+      snippets: z.literal("checked").optional(),
+    }),
     postprocess: {
       includeProcessedMarkdown: docsMarkdownOptions,
     },

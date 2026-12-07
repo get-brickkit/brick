@@ -1,95 +1,71 @@
 ---
-title: Plugins Overview
-description: Extend services and resources with modular plugins, typed APIs, and scoped routes.
+title: Overview
+description: What a Brick plugin is, where it installs, and what one plugin can add to an app.
+snippets: checked
 ---
 
-Brick-TS provides modular plugin primitives to package reusable capabilities, custom endpoints, and typed resource extensions.
+A plugin packages a feature so that one call installs it. You write it once with `definePlugin`, and an app adds it to a resource, a service, or the whole app with `use()`.
 
-<Callout type="info">
-  New plugins use **`definePlugin`**: a manifest Brick checks at install (name,
-  supported Brick versions, required plugins, typed options, secrets), tables
-  the plugin owns, hooks into the host's CRUD writes, events, and an app-wide
-  part with a start/stop lifecycle. See [Authoring
-  Plugins](/docs/plugins/build-plugin). `defineServicePlugin` and
-  `defineResourcePlugin`, below, keep working.
-</Callout>
+```ts
+import { defineDatabase, definePlugin, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect } from "effect";
 
-## Minimal Example
-
-Define a reusable service plugin that registers a health check action and install it with `service.use()`:
-
-```ts title="src/plugins/ping.ts"
-import { defineServicePlugin, defineService, t } from "@brickkit/core";
-
-// 1. Declare the plugin descriptor
-export function pingPlugin(options: { endpointPath?: string } = {}) {
-  return defineServicePlugin({
-    name: "ping",
-    setup({ routes }) {
-      const ping = routes.action({
-        name: "ping",
-        method: "GET",
-        path: options.endpointPath ?? "/ping",
-        output: t.Object({ status: t.String(), timestamp: t.Number() }),
-        execute: () => ({ status: "ok", timestamp: Date.now() }),
-      });
-
-      return { ping };
-    },
-  });
-}
-
-// 2. Install the plugin onto a service
-const service = defineService("system");
-const api = service.use(pingPlugin());
-
-// The returned API is fully typed in TypeScript:
-const result = await api.ping({});
-console.log(result.status); // "ok"
-```
-
-## Two Plugin Kinds
-
-Brick-TS divides plugins into two distinct scopes:
-
-### 1. Service Plugins (`defineServicePlugin`)
-
-- Installed with `service.use(plugin)`.
-- Scope: Service-level capabilities (e.g. rate limiters, health endpoints, event emitters).
-- Returns a typed API object that becomes accessible to callers.
-
-### 2. Resource Plugins (`defineResourcePlugin`)
-
-- Installed with `resource.use(plugin)`.
-- Scope: Table-level capabilities (e.g. `@brickkit/crud`, comments, audit logs, file attachments).
-- Receives `{ resource, service, routes }` and attaches properties directly onto the host resource.
-
-```ts title="src/example-resource-plugin.ts"
-// Attaching CRUD plugin to a resource:
-const page = service
-  .resource({ name: "page", table: pages, id: pages.id })
-  .use(crud({ access: "public", fields: { id: { read: true } } }));
-```
-
-## Plugin Lifecycle & Guarantees
-
-All plugins follow strict design rules:
-
-- **Synchronous Registration**: The `setup()` function must be synchronous. Plugins register actions, routes, and hooks before the server compiles.
-- **Connection Isolation**: Plugins do not open database pools or mutate schemas during setup. Database connections flow through `ctx.db` at runtime.
-- **Namespaced Actions**: Actions registered by plugins stay scoped to their host resource or service, preventing naming collisions.
-
-### Schema
-
-The ping service plugin requires no database table. The resource-plugin example requires a host table; its CRUD field policy exposes only `id`.
-
-export const pageFields = [
-  {
-    name: "id",
-    type: "text",
-    description: "Page identifier.",
-    isPrimaryKey: true,
+export const stamp = definePlugin({
+  name: "@acme/brick-stamp",
+  brick: "^0.17.0",
+  resource: ({ hooks }) => {
+    hooks.afterCreate(({ row }) => Effect.log(`created ${String(row.id)}`));
+    return {};
   },
-];
+});
 
-<DatabaseTable name="pages" fields={pageFields} />
+const pages = sqliteTable("pages", { id: text("id").primaryKey() });
+const database = defineDatabase({ sqlite: ":memory:", tables: { pages } });
+const cms = defineService("cms", { database });
+
+cms.resource({ name: "page", table: pages }).use(stamp());
+```
+
+`stamp` is a factory. `stamp()` checks the options and the running Brick version, then returns an instance. `use()` installs the instance on its host.
+
+## Scope comes from where you install it
+
+One plugin can have a part for each kind of host. The part that runs depends on the `use()` call, not on the plugin.
+
+| Install with                | Part that runs | What the part sees                                    |
+| --------------------------- | -------------- | ----------------------------------------------------- |
+| `resource.use(plugin())`    | `resource`     | One resource: its table, its CRUD writes, its routes. |
+| `service.use(plugin())`     | `service`      | A service and the CRUD writes of all its resources.   |
+| `brick({ plugins: [...] })` | `app` only     | The app: start and stop, middleware, listeners.       |
+
+The `app` part also runs for an instance that you install on a resource or a service, once per instance, when `brick()` creates the app. A plugin with tables or events cannot go in `brick({ plugins })`, because it needs a host database and a host event catalog.
+
+## One plugin can bring several things
+
+Each field of the `definePlugin` manifest adds one kind of thing to the host. Brick checks the manifest when you call the factory and when you install the instance.
+
+| Manifest field | What it adds                                                                    |
+| -------------- | ------------------------------------------------------------------------------- |
+| `options`      | A `Schema` for the options. Its decoding defaults fill what the app leaves out. |
+| `secrets`      | Values from `defineSecret`, read when the plugin needs them.                    |
+| `tables`       | Tables in the host database, named after the host.                              |
+| `events`       | Events in the host's catalog, named `<service>.<plugin>.<event>`.               |
+| `resource`     | Actions, routes and CRUD hooks on a resource.                                   |
+| `service`      | Actions, routes and CRUD hooks on a service.                                    |
+| `app`          | Start and stop handlers, middleware and event listeners for the whole app.      |
+| `dashboard`    | A dashboard extension module.                                                   |
+
+Every callback is an Effect or a generator, like the rest of Brick. The setup parts themselves are synchronous. They run while the app is defined, before it serves a request.
+
+## A plugin is code you could write in the app
+
+A plugin uses the same actions, tables, and hooks that an app uses. It is worth writing when the same feature goes on several resources or several apps. For a feature that one resource needs, write the action on the service and skip the plugin.
+
+The CRUD routes that `crud()` adds are a plugin in this sense: they belong to `@brickkit/core/crud`, and OpenAPI and the dashboard show that name. [Built-in plugins](/docs/plugins/built-in) covers what ships in `@brickkit/core`.
+
+## Next
+
+- [Use a plugin](/docs/plugins/use-a-plugin) explains options, install order and what install checks.
+- [Build a plugin](/docs/plugins/build-plugin) explains each part of the manifest.
+- [Keep a change history](/docs/guides/change-history) builds a small plugin step by step.

@@ -1,0 +1,78 @@
+---
+title: Overview
+description: What the dashboard shows, where it runs, and what it needs from your app.
+snippets: checked
+---
+
+`brick dev` serves a dashboard beside your app at `http://127.0.0.1:9400`. It shows each request as it runs, the log lines and SQL of every request, failures, restarts, schedules, and workflow runs. It needs one option in your app: `telemetry: true`.
+
+```ts title="src/app.ts"
+import { brick, defineService } from "@brickkit/core";
+
+const shop = defineService("shop");
+
+export default brick({ services: [shop], telemetry: true });
+```
+
+```sh
+brick dev src/app.ts
+```
+
+```txt
+📊 Dev dashboard:       http://127.0.0.1:9400
+🤖 Agent MCP:           http://127.0.0.1:9400/mcp (claude mcp add --transport http brick <url>)
+```
+
+Without `telemetry`, the dashboard still starts, but it has no requests or logs to show. `brick dev` says so in the terminal: `The dashboard shows no requests: pass { telemetry: true } to brick() in your app entry.`
+
+## Each view answers one question
+
+The sidebar lists a view only when your app has something for it.
+
+| View      | Shows                                                                                   | Listed when                                    |
+| --------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| Overview  | The service graph, each route with its request and failure counts, sockets, and events. | Always                                         |
+| Requests  | Every request the app served, with filters, a timeline, and the trace of each one.      | Always                                         |
+| Logs      | The `Effect.log` and `console` lines written during requests, newest first.             | Always                                         |
+| APIs      | The app's OpenAPI documents, with a form that sends a request to the app.               | `brick dev`                                    |
+| Docs      | The pages of the app's `documentation` folder.                                          | `brick dev`, when the app sets `documentation` |
+| Workflows | The runs of the app's workflow engine, with each run's activities.                      | The app has a `workflowEngine` in its layer    |
+| Schedules | Each schedule's next run, last success, and last five runs, with a **Run now** button.  | The app has schedules                          |
+| Errors    | Failed requests, startup failures, and crashes, each with a link to its request.        | Always                                         |
+| Reloads   | Each start, restart, and exit of the app, with the reason and the process generation.   | Always                                         |
+
+Every view has an address in the URL fragment, such as `#/requests/<traceId>` or `#/workflows/<runId>`. You can paste a link to one request into an issue, and the dashboard opens that request.
+
+The top bar is the same on every view. The dot beside **Live** turns gray when the page loses its connection to the dashboard server. The search field filters the Requests view, and the <kbd>/</kbd> key focuses it. The bell opens the Errors view, and it has a red dot when there is a new failure. **Restart app** restarts the app process. <kbd>Cmd</kbd>+<kbd>B</kbd> (<kbd>Ctrl</kbd>+<kbd>B</kbd> on Windows and Linux) collapses the sidebar to its icons.
+
+## The dashboard runs outside your app
+
+The dashboard is a separate server that `brick dev` starts before it starts your app. Your app sends it finished spans. So the dashboard stays up when the app crashes, and it shows the crash in Errors and Reloads. When you save a file, `brick dev` restarts the app, and the live views keep what they had.
+
+The Overview view draws the app from what `GET /_brick/services` returns: clients, services, databases, the events outbox, and listeners. Recent requests add the call counts, the durations, and the health of each node.
+
+Hover over a node to follow its calls. Click a node to keep it highlighted.
+
+## Three flags set the port and the history
+
+`brick dev` takes three flags for the dashboard:
+
+```sh
+brick dev src/app.ts --dashboard-port 9500   # another port
+brick dev src/app.ts --history-days 30       # keep 30 days of requests on disk
+brick dev src/app.ts --no-dashboard          # no dashboard
+```
+
+The same settings live in `brick.config.ts` as `dev.dashboard`, which takes `false` or `{ port, historyDays }`. A flag wins over the config. The Vite plugin starts the same dashboard and takes `dashboard: { port, historyDays }` or `dashboard: false`. See [`brick dev`](/docs/cli/dev) and [the Vite plugin](/docs/cli/vite).
+
+## Only your machine can open it
+
+Under `brick dev`, the dashboard listens on `127.0.0.1` and refuses a request whose `Host` header is not local. It has no sign-in. Anyone with access to your machine can read what it holds: error messages, stack traces, log lines, and SQL statement text. It never records request bodies or headers.
+
+`brick start` serves a dashboard only when the app asks for one with `brick({ dashboard })`. That dashboard needs a sign-in to listen beyond the machine. See [Production dashboard](/docs/dashboard/production-dashboard).
+
+## Next
+
+- [Requests and traces](/docs/dashboard/requests-and-traces) explains the request log and the waterfall of one request.
+- [MCP for agents](/docs/dashboard/mcp-for-agents) connects a coding agent to the same data.
+- [Build an extension](/docs/dashboard/build-an-extension) adds your own pages to the dashboard.

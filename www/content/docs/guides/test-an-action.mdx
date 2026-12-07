@@ -1,0 +1,179 @@
+---
+title: Test an action
+description: Run an action in a Bun test against an in-memory database, with a fake service and a stand-in for the signed-in caller.
+snippets: checked
+---
+
+Write two tests for an action that saves an order and mails the caller. The first test calls the action directly. The second test sends it an HTTP request. Both tests run on a fresh in-memory SQLite database and a fake mailer, and neither test opens a port.
+
+You need a Brick app with a SQLite database. The [quickstart](/docs/quickstart) sets one up.
+
+## Export what the test replaces
+
+The test needs the service, the action, the service that the middleware provides, and the services of the app's layer. Export them from the app. The database file comes from `DATABASE_FILE`, so a test can use an in-memory database.
+
+```ts title="src/app.ts"
+import {
+  Unauthorized,
+  brick,
+  defineDatabase,
+  defineService,
+  middleware,
+  syncSchema,
+} from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Effect, Layer, Schema } from "effect";
+
+const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  item: text("item").notNull(),
+  placedBy: text("placed_by").notNull(),
+});
+
+const database = defineDatabase({
+  sqlite: process.env.DATABASE_FILE ?? "./app.db",
+  tables: { orders },
+});
+
+export class Actor extends Context.Service<
+  Actor,
+  { id: string; email: string }
+>()("app/Actor") {}
+
+export class Mailer extends Context.Service<
+  Mailer,
+  { send: (to: string, subject: string) => Effect.Effect<void> }
+>()("app/Mailer") {}
+
+// Reads the caller from a header. Replace it with your session lookup.
+const signedIn = middleware({
+  provides: Actor,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user-id");
+    return id
+      ? Effect.succeed({ id, email: `${id}@example.com` })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+
+export const shop = defineService("shop", { database, middleware: [signedIn] });
+
+export const placeOrder = shop.action({
+  name: "placeOrder",
+  input: Schema.Struct({ item: Schema.String }),
+  output: Schema.Struct({ id: Schema.String, item: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    const actor = yield* Actor;
+    const id = crypto.randomUUID();
+    yield* ctx.db
+      .insert(orders)
+      .values({ id, item: input.item, placedBy: actor.id });
+    yield* (yield* Mailer).send(actor.email, `Order ${id} placed`);
+    return { id, item: input.item };
+  },
+});
+
+// Creates the tables at startup. Use migrations in production.
+export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+const MailerLive = Layer.succeed(Mailer)({
+  send: (to, subject) => Effect.log(`Mail to ${to}: ${subject}`),
+});
+
+export default brick({
+  services: [shop],
+  layer: Layer.mergeAll(migrated, MailerLive),
+});
+```
+
+`placeOrder` reads two services. `Actor` comes from the `signedIn` middleware on each request. `Mailer` comes from the app's layer. A test supplies both.
+
+## Use an in-memory database in tests
+
+`bun test` loads `.env.test`. Point the database at memory there.
+
+```sh title=".env.test"
+DATABASE_FILE=:memory:
+```
+
+Each test that builds the app opens its own connection, so each test starts with empty tables. The `migrated` layer creates them.
+
+## Write the tests
+
+`TestApp.layer` from `@brickkit/core/testing` takes the same options as `brick` and builds the app for one test. Pass a layer with the fake mailer in place of `MailerLive`. The app starts when the layer is built and stops when the test's Effect ends.
+
+```ts nocheck title="test/shop.test.ts"
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect, Layer } from "effect";
+import { Actor, Mailer, migrated, placeOrder, shop } from "../src/app";
+
+// A fake mailer that keeps what it sends in an array.
+const sent: string[] = [];
+const MailerTest = Layer.succeed(Mailer)({
+  send: (to, subject) => Effect.sync(() => void sent.push(`${to}: ${subject}`)),
+});
+
+const app = TestApp.layer({
+  services: [shop],
+  layer: Layer.mergeAll(migrated, MailerTest),
+});
+
+const ada = Layer.succeed(Actor)({ id: "ada", email: "ada@example.com" });
+
+test("placeOrder saves the order and mails the caller", async () => {
+  sent.length = 0;
+  const test = Effect.gen(function* () {
+    const order = yield* placeOrder.run({ item: "Desk lamp" });
+    expect(order.item).toBe("Desk lamp");
+    expect(sent).toEqual([`ada@example.com: Order ${order.id} placed`]);
+  });
+  await Effect.runPromise(test.pipe(Effect.provide(Layer.mergeAll(app, ada))));
+});
+
+test("POST /api/shop/place-order needs a signed-in caller", async () => {
+  const test = Effect.gen(function* () {
+    const { fetch } = yield* TestApp;
+    const post = (headers: Record<string, string>) =>
+      Effect.promise(() =>
+        fetch("/api/shop/place-order", {
+          method: "POST",
+          headers: { "content-type": "application/json", ...headers },
+          body: JSON.stringify({ item: "Desk lamp" }),
+        }),
+      );
+    const anonymous = yield* post({});
+    expect(anonymous.status).toBe(401);
+    const signedIn = yield* post({ "x-user-id": "ada" });
+    expect(signedIn.status).toBe(200);
+  });
+  await Effect.runPromise(test.pipe(Effect.provide(app)));
+});
+```
+
+The first test calls `placeOrder.run` inside the app. A direct call skips the middleware, so the test provides `Actor` itself with `Layer.succeed(Actor)`. If you leave it out, `Effect.runPromise` fails to typecheck, with `Actor` in the error. The action's guard, if it has one, still runs.
+
+The second test reads `fetch` from `TestApp`. It sends the request to the app without a server. The request passes through the middleware, so the `x-user-id` header decides the status.
+
+## Run the tests
+
+```sh
+bun test
+```
+
+```txt
+ 2 pass
+ 0 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [156.00ms]
+```
+
+No `app.db` file appears. Both tests used the in-memory database.
+
+## Next
+
+- [Testing](/docs/testing) explains what `TestApp.layer` provides and how the test clock works.
+- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) runs schedules, retries, and sleeps without waiting.
+- [Test against PostgreSQL](/docs/guides/test-against-postgres) runs the same tests on a real database.

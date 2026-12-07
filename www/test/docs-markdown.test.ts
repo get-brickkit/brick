@@ -25,32 +25,28 @@ npm install @brickkit/core
     );
   });
 
-  test("renders the rewritten quickstart's package manager tabs", async () => {
+  test("renders the quickstart's commands and routes", async () => {
     const markdown = renderDocsMarkdown(
       await Bun.file(
-        new URL("../content/docs/(brick)/quickstart.mdx", import.meta.url),
+        new URL("../content/docs/(docs)/quickstart.mdx", import.meta.url),
       ).text(),
     );
-    expect(markdown).toContain("**bun**");
-    expect(markdown).toContain("**pnpm**");
-    expect(markdown).toContain("**npm**");
     expect(markdown).toContain(
-      "pnpm add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun",
+      "bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun",
     );
-    expect(markdown).toContain("POST   /api/pages/page/query");
+    expect(markdown).toContain("GET    /api/greetings/hello");
   });
 
-  test("keeps tutorial steps and card links from the rewritten docs", async () => {
+  test("keeps the tutorial's steps and links", async () => {
     const markdown = renderDocsMarkdown(
       await Bun.file(
-        new URL("../content/docs/(brick)/tutorial.mdx", import.meta.url),
+        new URL("../content/docs/(docs)/tutorial.mdx", import.meta.url),
       ).text(),
     );
-    expect(markdown).toContain("### Step 1: Project Setup and Dependencies");
+    expect(markdown).toContain("## 1. Create the project");
     expect(markdown).toContain(
-      "[Services & Actions](/docs/services-and-actions)",
+      "[Services and actions](/docs/services-and-actions)",
     );
-    expect(markdown).toContain("[Relational Data Modeling](/docs/relations)");
   });
 
   test("renders exported schema fields with constraints and escaped cells", () => {

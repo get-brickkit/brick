@@ -1,0 +1,99 @@
+---
+title: Raw sockets
+description: How service.rawSocket serves WebSocket clients that send their own frames, such as telephony streams and devices.
+snippets: checked
+---
+
+A raw socket is a WebSocket route for a client that you do not write: a telephony media stream, device firmware, another company's server. It is a plain upgrade without the `brick.v1` protocol, and its frames reach your callbacks exactly as the client sent them.
+
+```ts
+import { Effect } from "effect";
+const verifyDeviceToken = (token: string) =>
+  Effect.succeed(token.startsWith("dev_") ? token.slice(4) : undefined);
+// ---cut---
+import { brick, defineService } from "@brickkit/core";
+import { Schema } from "effect";
+
+const Frame = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("auth"), token: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("reading"), value: Schema.Number }),
+]);
+
+const devices = defineService("devices");
+
+devices.rawSocket({
+  name: "stream",
+  public: true,
+  schema: Frame,
+  maxConnections: 500,
+  state: () => Effect.succeed({ deviceId: "" }),
+  preAuth: {
+    timeoutMs: 5000,
+    message: function* ({ data, socket }) {
+      const deviceId =
+        data.type === "auth" ? yield* verifyDeviceToken(data.token) : undefined;
+      if (!deviceId) return yield* socket.close(1008, "Authenticate first");
+      yield* socket.authenticate({ deviceId });
+    },
+  },
+  message: function* ({ data, socket }) {
+    if (data.type !== "reading") return;
+    yield* Effect.log(`${socket.state.deviceId} read ${data.value}`);
+    yield* socket.send(JSON.stringify({ ok: true }));
+  },
+});
+
+export default brick({ services: [devices] });
+```
+
+The route is `/api/devices/stream`. A raw socket is not part of the contract or the OpenAPI document. `app.rawSockets()` lists the routes and their open connections.
+
+## Pick a typed socket when you write the client
+
+A [typed socket](/docs/websockets) gives you rooms, a broker across processes, replay, and the typed client. A raw socket gives you none of these. Use a raw socket only when the client's protocol is fixed by someone else.
+
+## Frames are decoded one of three ways
+
+- `schema` treats each frame as JSON text and decodes it with an `effect/Schema`. An invalid frame closes the connection with code `1007`, and a binary frame with `1003`.
+- `parse` is a function that decodes each frame. When it throws, the connection closes with `1007`.
+- With neither, `data` is the raw frame: a `string` or a `Uint8Array`.
+
+A frame larger than `maxPayloadBytes` (64 KiB by default) closes the connection with `1009`. Frames wait in a queue while a callback runs, so the callbacks of one connection see frames in order. When more than 1024 frames, or more than 1 MiB of them, wait in the queue, the connection closes with `1013`.
+
+`socket.send(data)` sends a string or bytes. It returns `false` when the frame was dropped because the client reads too slowly, or because the socket closed.
+
+## Authenticate at the upgrade or in the first frame
+
+Without `public`, the service's middleware runs on the upgrade request, and the callbacks can read what it provides. `guard` runs after the middleware and refuses the upgrade with `403` when it fails with `Unauthorized` or `Forbidden`.
+
+Many third-party clients cannot set headers on the upgrade. They send a token in their first frame instead. For those, set `public: true` and `preAuth`:
+
+1. Until `socket.authenticate()` runs, every frame goes to `preAuth.message`, not to `message`.
+2. `socket.authenticate(patch)` merges `patch` into `socket.state` and ends the pre-auth stage.
+3. A connection that does not authenticate within `timeoutMs` closes with `1008`.
+
+`socket.authenticated` tells a callback which stage the connection is in.
+
+## Each connection has its own state
+
+`state` returns the starting value of `socket.state` for each connection. It defaults to `{}`. The callbacks may change it, and it lives until the connection closes. `socket.id` identifies the connection, and `socket.request` is the upgrade request.
+
+When a trace id arrives in a frame instead of a header, `socket.link(traceparent)` links the connection's span to that trace.
+
+## Errors close the connection unless you say otherwise
+
+When a callback fails or dies, Brick calls `error` with the error and the phase: `"open"`, `"message"`, `"close"`, or `"preAuth"`. Without `error`, Brick logs the failure and closes the connection with `1011`. Succeed with `"continue"` from `error` to keep the connection open.
+
+## Origins and a connection cap refuse upgrades
+
+By default, Brick refuses an upgrade that carries an `Origin` header with `403`, and accepts one without, as servers send. List browser origins in `allowedOrigins` to accept them. `maxConnections` caps the open connections of the route. An upgrade over the cap answers `503`.
+
+## Draining closes connections on deploy
+
+`app.drain()` stops new upgrades with `503` and waits for open raw sockets to close. After `drainTimeoutMs` (30 seconds by default, set in `brick()`), Brick closes the rest with `1001`. `app.stop()` and `brick start`'s shutdown on `SIGTERM` drain first, so a media stream gets time to finish its call before the process exits. Typed `brick.v1` sockets are not drained. They close when the server stops.
+
+## Next
+
+- [WebSockets](/docs/websockets) explains typed sockets with rooms and the typed client.
+- [Deploy](/docs/deploy) covers shutdown signals and health checks.
+- [Webhooks](/docs/webhooks) receives signed HTTP callbacks from the same kind of providers.

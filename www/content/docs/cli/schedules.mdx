@@ -1,0 +1,71 @@
+---
+title: schedules
+description: How brick schedules lists the app's schedules from its database and makes one due now with --run.
+snippets: checked
+---
+
+`brick schedules` reads the schedule table of your app's database and prints each schedule with when it runs, when it is next due, and how its last run ended.
+
+```sh
+brick schedules src/app.ts
+```
+
+```text
+NAME       WHEN      NEXT RUN                  LAST RUN
+check-all  every 1m  2026-12-07T17:34:47.107Z  succeeded 2026-12-07T17:33:47.107Z
+```
+
+## The table comes from the database
+
+The command loads the app, opens its database, and reads the rows of the `scheduleTable()`. So it shows the state that the running processes share, not a guess from the code. It runs nothing itself and exits when it has printed the table.
+
+| Column     | Shows                                                                                                                                        |
+| :--------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NAME`     | The `name` given to `defineSchedule`.                                                                                                        |
+| `WHEN`     | The cron expression and time zone, or the interval, such as `every 1m`.                                                                      |
+| `NEXT RUN` | The next due time in ISO 8601, `running` while a run is going, `disabled`, or `not started yet` before any process has claimed the schedule. |
+| `LAST RUN` | The outcome and finish time of the last run, with its error when it failed, or `never`.                                                      |
+
+## --run makes one schedule due now
+
+`--run <name>` sets the schedule's next due time to now. It does not run the schedule in the CLI process. The next poll of a process that runs schedules starts the run. That process is `brick worker`, or `brick start` with the `all` or `worker` role:
+
+```sh
+brick schedules src/app.ts --run check-all
+```
+
+```text
+'check-all' is due now: a process running the schedules starts it at its next poll.
+```
+
+If the schedule is running already, the command leaves it alone and prints `'check-all' is running now, so it was not started again.` The dashboard's **Run now** button in the [Schedules view](/docs/dashboard/schedules) does the same thing.
+
+## Flags
+
+| Flag              | Default                   | Description                                     |
+| :---------------- | :------------------------ | :---------------------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that default-exports the app.        |
+| `--run <name>`    | none                      | Makes this schedule due now instead of listing. |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.                        |
+
+## Config keys
+
+`brick schedules` reads `entry` only.
+
+## Exit codes
+
+| Code | When                                                                                          |
+| :--- | :-------------------------------------------------------------------------------------------- |
+| `0`  | The table was printed, or the schedule was made due or is running already.                    |
+| `1`  | The entry is missing, the app has no schedules, or no schedule has the name given to `--run`. |
+
+```text
+Brick: this app has no schedules. Add them with brick({ events: { schedules } }).
+No schedule named 'nope'
+```
+
+## Next
+
+- [Schedules](/docs/schedules) explains cron, intervals, and how one run is claimed across processes.
+- [Run a nightly cleanup](/docs/guides/run-a-nightly-cleanup) is a recipe that uses a schedule.
+- [`brick worker`](/docs/cli/worker) runs the schedules without HTTP.

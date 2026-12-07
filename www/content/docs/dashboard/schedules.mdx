@@ -1,0 +1,63 @@
+---
+title: Schedules
+description: What the Schedules view shows about each schedule, and who may run one now.
+snippets: checked
+---
+
+The Schedules view lists every schedule of the app, with when it is next due, when it last succeeded, and its last five runs. It reads the schedule table, so what you see is what the scheduler sees. These two schedules:
+
+```ts
+import { defineSchedule } from "@brickkit/core";
+import { Effect } from "effect";
+// ---cut---
+const cleanup = defineSchedule({
+  name: "cleanup",
+  every: "1m",
+  run: () => Effect.log("cleanup ran"),
+});
+
+const nightlyReport = defineSchedule({
+  name: "nightly-report",
+  cron: "0 3 * * *",
+  timeZone: "Europe/Berlin",
+  run: () => Effect.void,
+});
+```
+
+show as two rows:
+
+| Schedule         | When                        | Next run     | Last success | Last runs   |
+| ---------------- | --------------------------- | ------------ | ------------ | ----------- |
+| `cleanup`        | `every 1m`                  | Dec 7, 23:00 | Dec 7, 22:59 | `succeeded` |
+| `nightly-report` | `0 3 * * * (Europe/Berlin)` | Dec 8, 03:00 | none         |             |
+
+The view needs the app to have schedules, which means a `scheduleTable()` in one database and the schedules in `brick({ events: { schedules } })`. See [Schedules](/docs/schedules).
+
+## Each column comes from the schedule table
+
+- **When** is the cron expression or the interval. A cron schedule with a time zone other than UTC shows the zone after it.
+- **Next run** is the time the schedule is next due, in your browser's time zone. While a run is going it says `running`. After a failure it adds the try number, such as `retry 2`. A disabled schedule says `disabled`.
+- **Last success** is when a run last finished without a failure.
+- **Last runs** has one badge per run, newest first, up to five: `succeeded`, `failed` in red, or `skipped`. A slot is `skipped` when no process ran at its due time and the schedule does not catch up. Hover over a badge to read what started the run (the schedule or a manual run), the slot, the try number, the start, and finish times, and the error of a failed run.
+
+A schedule with `workflow: true` carries `· workflow` after its name. Its runs are workflow runs too, so they also appear in the [Workflows](/docs/dashboard/workflows) view.
+
+The view refreshes every three seconds while it is open.
+
+## Run now starts a run at once
+
+**Run now** makes the schedule due now. The process that serves the dashboard also runs the schedules, so it starts the run at once. `brick schedules --run` waits for the next poll instead, because the CLI process runs no schedules. It works on a disabled schedule too. The hover text of the run's badge says it was a `manual` run. When the schedule is already running, the dashboard does not start a second run and says `'cleanup' is running now, so it was not started again.` Runs of one schedule never overlap, across all the processes of the app.
+
+From a terminal, `brick schedules src/app.ts` prints the same list, and `brick schedules src/app.ts --run cleanup` runs one. See [`brick schedules`](/docs/cli/schedules).
+
+## A process that only records events can only look
+
+The Schedules view runs schedules through the process that serves the dashboard. When that process does not dispatch events (`events: { dispatch: false }`), another process runs the schedules. The view then says so, and it has no **Run now** buttons.
+
+Under `brick dev`, the view is always there when the app has schedules, and anyone who can open the dashboard may run one. In production the view is off by default in a process that does not dispatch events, and only a signed-in user may run a schedule. See [Production dashboard](/docs/dashboard/production-dashboard#schedules-and-workflows-follow-event-dispatch).
+
+## Next
+
+- [Schedules](/docs/schedules) explains cron, intervals, time zones, and retries.
+- [Run a nightly cleanup](/docs/guides/run-a-nightly-cleanup) is the recipe for a common schedule.
+- [Workflows](/docs/dashboard/workflows) shows the runs of a schedule with `workflow: true`.

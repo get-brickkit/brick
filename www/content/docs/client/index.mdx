@@ -1,0 +1,59 @@
+---
+title: Overview
+description: How the typed client calls a Brick app from the browser without importing the server.
+snippets: checked
+---
+
+`@brickkit/core/client` turns your app's actions into typed functions for the browser. The types come from a generated contract file, so the frontend never imports server code.
+
+```ts nocheck
+import { createBrickClient } from "@brickkit/core/client";
+import { contract } from "./_brick/contract"; // written by brick gen client
+
+const api = createBrickClient({
+  baseUrl: "http://localhost:4000",
+  contract,
+});
+
+const order = await api.orders.create({ item: "mug", quantity: 2 });
+order.id; // string
+```
+
+`brick gen client` writes `_brick/contract.ts` from your app. The client reads two things from it: the TypeScript types of each action's input, output, and declared errors, and the method and path of each route.
+
+## The frontend imports a contract, not the server
+
+A Brick app pulls in Effect, database drivers, and your secrets. None of that belongs in a browser bundle. The contract holds only what travels over HTTP: JSON-shaped types and a JSON object of routes. The client entry point imports nothing from the server side either, and a test in Brick keeps it that way.
+
+The cost is one generated file that must stay current. The Vite plugin and `brick dev --client` regenerate it when the app changes. [Generate the contract](/docs/client/generate-the-contract) covers the three ways to write it.
+
+## Calls follow the service tree
+
+A call is a path through the contract: the service name, then the action name. Dotted action names and resources become nested objects.
+
+| Server                                    | Client call                    | HTTP request                    |
+| ----------------------------------------- | ------------------------------ | ------------------------------- |
+| action `create` on service `orders`       | `api.orders.create(input)`     | `POST /api/orders/create`       |
+| action `getSummary`, `method: "GET"`      | `api.orders.getSummary(input)` | `GET /api/orders/get-summary?…` |
+| `crud(service, { name: "order" })`, `get` | `api.orders.order.get({ id })` | `GET /api/orders/order/:id`     |
+| socket `live` on service `orders`         | `api.orders.live.connect()`    | `GET /api/orders/live` upgrade  |
+
+The client keeps the names you declared. Only the URLs are kebab-case. The contract carries each route's exact method and path, so custom paths, CRUD routes, and plugin routes resolve without any configuration in the browser.
+
+## The contract leaves out what the frontend does not call
+
+The contract does not include:
+
+- [Webhooks](/docs/webhooks), because a provider calls them, not your frontend.
+- MCP-only [tools](/docs/tools-and-mcp), because an agent calls them over MCP.
+- Raw endpoints and [raw sockets](/docs/raw-sockets), because they have no schema.
+
+## Two entry points take the same options
+
+`@brickkit/core/client` exports `createBrickClient`, the error classes for transport failures, and the type helpers. `@brickkit/core/tanstack-query` exports `createBrickQueryClient`, which adds `queryOptions`, `mutationOptions`, and `queryKey` to every action. Both are safe to bundle for the browser, and both take the same options.
+
+## Next
+
+- [Generate the contract](/docs/client/generate-the-contract) explains how the contract file is written and kept current.
+- [Calls and errors](/docs/client/calls-and-errors) explains the request each call sends and the errors it can reject with.
+- [React and TanStack Start](/docs/client/react-and-tanstack-start) shows the client in a frontend, with Brick on its own server or inside Start.

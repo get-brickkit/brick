@@ -3,6 +3,9 @@
 The blog lives at `/blog`. Posts are MDX files in `content/blog`; the filename
 becomes the URL slug. Keep posts directly in this directory.
 
+The folder holds a `.gitkeep` while there are no posts. The blog index shows an
+empty state until the first post lands.
+
 Create a file such as `content/blog/brickkit-v0-3-0.mdx`:
 
 ```md

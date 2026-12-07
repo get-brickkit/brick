@@ -1,0 +1,160 @@
+---
+title: Errors
+description: How an action declares the errors it can fail with, what the client receives, and what happens to an error nobody declared.
+snippets: checked
+---
+
+An error in Brick is a class. An action lists the classes it can fail with in `errors`, and the type checker holds `execute` to that list. The client, the OpenAPI document and in-process callers see the same list.
+
+```ts
+import { defineService, NotFound } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const stock = new Map([["mug", 3]]);
+const shop = defineService("shop");
+// ---cut---
+class OutOfStock extends Schema.TaggedError<OutOfStock>()(
+  "OutOfStock",
+  { message: Schema.String, sku: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
+shop.action({
+  name: "reserve",
+  input: Schema.Struct({ sku: Schema.String, quantity: Schema.Int }),
+  output: Schema.Struct({ reserved: Schema.Number }),
+  errors: [OutOfStock],
+  execute: function* ({ input }) {
+    const left = stock.get(input.sku);
+    if (left === undefined)
+      return yield* new NotFound({ message: "No such item" });
+    if (left < input.quantity)
+      return yield* new OutOfStock({ message: "Sold out", sku: input.sku });
+    return { reserved: input.quantity };
+  },
+});
+```
+
+## Fail with `return yield*`
+
+`return yield* new OutOfStock({ ... })` fails the call and stops `execute`. The `return` tells TypeScript that the code after it does not run. Never `throw`. A thrown error is not typed, and Brick treats it as a bug.
+
+## The status and code come from the class
+
+A declared error is a `Schema.TaggedError` with an `httpApiStatus` annotation between 400 and 599. Brick refuses a class without one when the action is defined. The class gives the response everything it needs:
+
+- The status is `httpApiStatus`.
+- The `code` is the tag in screaming snake case: `OutOfStock` is `OUT_OF_STOCK`. A `brickCode` annotation sets another code.
+- The `details` are the error's other fields: `{ "sku": "mug" }`.
+
+The call above answers:
+
+```json
+{
+  "name": "ActionExecutionError",
+  "code": "OUT_OF_STOCK",
+  "message": "Sold out",
+  "status": 409,
+  "details": { "sku": "mug" },
+  "requestId": "req_b30b1521-292a-4b8e-a3be-2c23aa6a41f1"
+}
+```
+
+Every error Brick sends has this shape: `name`, `code`, `message`, `status`, and `details` or `errors` when there are any. Clients read `code`. The response also carries `x-trace-id` and `x-request-id` headers, so a user's bug report leads to the trace.
+
+## The standard errors need no declaring
+
+`@brickkit/core` exports one class per common status. Any action may fail with them without listing them:
+
+| Class                 | Status | Code                    |
+| --------------------- | ------ | ----------------------- |
+| `BadRequest`          | 400    | `BAD_REQUEST`           |
+| `ValidationError`     | 400    | `VALIDATION_FAILED`     |
+| `Unauthorized`        | 401    | `UNAUTHORIZED`          |
+| `Forbidden`           | 403    | `FORBIDDEN`             |
+| `NotFound`            | 404    | `NOT_FOUND`             |
+| `Conflict`            | 409    | `CONFLICT`              |
+| `RateLimited`         | 429    | `RATE_LIMITED`          |
+| `InternalServerError` | 500    | `INTERNAL_SERVER_ERROR` |
+
+Each takes `{ message?, details? }`. Brick raises `ValidationError` itself when the input fails its schema, with an `errors` list of paths and messages.
+
+Declare a class of your own when a client must tell the case apart from the others. `OUT_OF_STOCK` lets a shop offer a waiting list, where a generic `CONFLICT` would not.
+
+## An undeclared error is a type error
+
+`execute` may fail only with the declared errors, the standard ones, and Brick's own infrastructure errors. Anything else does not compile, and the message names the fix: add the class to `errors: [...]`.
+
+Infrastructure errors are those of a database query, a transaction, file storage, the rate-limit store and the event outbox. They need no declaring. When one happens the call answers `500` with a generic message, and the cause goes to the log.
+
+A third-party library fails with its own error types, or with `unknown`. Map each one to an error you declared, or end the call with `Effect.orDie`:
+
+```ts
+import { Effect } from "effect";
+
+declare const stripe: {
+  readonly charge: (cents: number) => Effect.Effect<string, unknown>;
+};
+// ---cut---
+const program = Effect.gen(function* () {
+  const chargeId = yield* stripe.charge(1200).pipe(Effect.orDie);
+  return chargeId;
+});
+```
+
+## A defect answers 500 and hides its message
+
+A defect is an error nobody planned for: a thrown exception, `Effect.die`, an `Effect.orDie` that fired. Brick logs it with its stack trace and answers:
+
+```json
+{
+  "name": "InternalServerError",
+  "code": "INTERNAL_SERVER_ERROR",
+  "message": "Internal Server Error",
+  "status": 500,
+  "requestId": "req_5f4b5173-7e2c-4fed-a390-aa107167c13a"
+}
+```
+
+The message never reaches the client, so a database error cannot leak a table name or a connection string. The dashboard's **Errors** view lists each one with its trace. To send it to an error tracker as well, set the `onError` option of `brick()`.
+
+## Callers can handle each error
+
+`action.run` fails with the union of the declared and standard errors. An in-process caller handles one case by its tag, and the compiler checks the tag:
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+class OutOfStock extends Schema.TaggedError<OutOfStock>()(
+  "OutOfStock",
+  { message: Schema.String, sku: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+const shop = defineService("shop");
+const reserve = shop.action({
+  name: "reserve",
+  input: Schema.Struct({ sku: Schema.String, quantity: Schema.Int }),
+  errors: [OutOfStock],
+  execute: ({ input }) =>
+    input.quantity > 3
+      ? Effect.fail(new OutOfStock({ message: "Sold out", sku: input.sku }))
+      : Effect.succeed({ reserved: input.quantity }),
+});
+// ---cut---
+const reserveOrWait = reserve
+  .run({ sku: "mug", quantity: 2 })
+  .pipe(
+    Effect.catchTag("OutOfStock", (error) =>
+      Effect.succeed({ waitlisted: error.sku }),
+    ),
+  );
+```
+
+The typed client gets the same list from the generated contract, with each error's status. [Calls and errors](/docs/client/calls-and-errors) shows how a frontend reads them.
+
+## Next
+
+- [Input and output](/docs/input-and-output) explains the validation errors in full.
+- [Guards](/docs/guards) refuses a call with `Unauthorized` or `Forbidden`.
+- [Wire format](/docs/reference/wire-format) lists the exact error JSON for every case.

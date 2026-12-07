@@ -1,0 +1,307 @@
+---
+title: Resources and CRUD
+description: How crud gives a table its list, get, create, update and delete actions, and how resource actions and commands add your own.
+snippets: checked
+---
+
+`crud` turns a Drizzle table into validated HTTP actions: `list`, `get`, `create`, `update`, `delete`, `findOne`, `count`, and `exists`. It denies everything by default, and you turn on access per field and per caller.
+
+```ts title="src/pages.ts"
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const pages = sqliteTable("pages", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  title: text("title").notNull(),
+  views: integer("views").notNull().default(0),
+});
+
+const database = defineDatabase({ sqlite: "./data/app.db", tables: { pages } });
+export const cms = defineService("cms", { database });
+
+export const page = crud(cms, {
+  name: "page",
+  table: pages,
+  access: "public",
+  fields: {
+    id: { read: true, filter: ["eq", "in"] },
+    title: {
+      read: true,
+      create: true,
+      update: true,
+      filter: ["contains"],
+      sort: true,
+    },
+    views: { read: true, sort: true },
+  },
+});
+```
+
+## Each operation is an action with a route
+
+The actions are named `<name>.<operation>` and mount under the service and the resource name:
+
+| Operation | Route                         | Input                                                                       |
+| --------- | ----------------------------- | --------------------------------------------------------------------------- |
+| `list`    | `POST /api/cms/page/query`    | `where`, `orderBy`, `select`, `limit`, `offset` or `cursor`, `includeTotal` |
+| `get`     | `GET /api/cms/page/:id`       | `id`, `select`                                                              |
+| `create`  | `POST /api/cms/page`          | The `create: true` fields                                                   |
+| `update`  | `PATCH /api/cms/page/:id`     | `id`, and `data` with the `update: true` fields                             |
+| `delete`  | `DELETE /api/cms/page/:id`    | `id`                                                                        |
+| `findOne` | `POST /api/cms/page/find-one` | As `list`, without paging. Returns a row or `null`.                         |
+| `count`   | `POST /api/cms/page/count`    | `where`                                                                     |
+| `exists`  | `POST /api/cms/page/exists`   | `where`                                                                     |
+
+`list` is a `POST` because its filter is a JSON tree, which a query string carries badly. The typed client calls it `api.cms.page.list()`. In your own code, every operation runs in-process with `run`:
+
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect } from "effect";
+
+const pages = sqliteTable("pages", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  title: text("title").notNull(),
+});
+const cms = defineService("cms", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { pages } }),
+});
+const page = crud(cms, {
+  name: "page",
+  table: pages,
+  access: "public",
+  fields: {
+    id: { read: true },
+    title: { read: true, create: true, filter: ["startsWith"] },
+  },
+});
+// ---cut---
+const program = Effect.gen(function* () {
+  const created = yield* page.create.run({ title: "Hello" });
+  const found = yield* page.list.run({
+    where: { field: "title", op: "startsWith", value: "He" },
+  });
+  return [created.id, found.items.length];
+});
+```
+
+The input and output types follow `fields`. `found.items` has only the `read: true` fields, and `where` accepts only the operators each field lists.
+
+## Every field opts in
+
+A column with no entry in `fields` is invisible. Callers never read, write, filter, or sort on it. Each entry turns on what callers may do:
+
+| Key      | Allows                                                                                                                                                        |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`   | Returning the field. `select` may narrow to it.                                                                                                               |
+| `create` | Setting it in `create`.                                                                                                                                       |
+| `update` | Changing it in `update`.                                                                                                                                      |
+| `filter` | The listed operators in `where`: `eq`, `ne`, `in`, `notIn`, `gt`, `gte`, `lt`, `lte`, `between`, `contains`, `startsWith`, `endsWith`, `isNull`, `isNotNull`. |
+| `sort`   | Ordering by it in `orderBy`.                                                                                                                                  |
+| `schema` | An Effect schema for the field's JSON value, in place of the one the column implies.                                                                          |
+| `scrub`  | A function that replaces the value a caller reads, per row. It may read the actor.                                                                            |
+
+Brick checks the operators against the column when the service starts. `contains` on an integer column throws. A field marked [`Sensitive`](/docs/sensitive-fields) can be written but never read, filtered or sorted on. A field with `resolve` and no column is computed for the rows a call returns. See [Relations](/docs/relations).
+
+A `Date` column travels as an ISO string, and a `bigint` column as a string.
+
+## Access is required and denies by default
+
+`access: "public"` lets anyone call every CRUD action, and the actions skip the service's middleware. Otherwise `access` is `{ guard, scope }`. `guard` refuses calls, and `scope` returns a SQL condition that every statement of the call carries. An access object without `guard` refuses every call with 403. [Guards](/docs/guards#crud-access-has-a-guard-and-a-scope) shows both.
+
+## Lists page by offset or by cursor
+
+`list` returns `{ items, limit, offset }`, with `total` when you pass `includeTotal: true`. `limit` defaults to `defaultLimit` (20) and is capped at `maxLimit` (100).
+
+For a long or changing list, pass `cursor: null` for the first page, then the `nextCursor` of the previous page. A cursor page starts after the last row of the previous one, so it stays fast deep into the list and never skips or repeats a row. The sort fields must be `NOT NULL`, readable and unscrubbed, and every page must send the same `orderBy`. [Paginate results](/docs/guides/paginate-results) has the full recipe.
+
+## Switch operations off, or bulk writes on
+
+`operations` turns operations off by name, and turns on the three bulk writes, which are off by default:
+
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+const pages = sqliteTable("pages", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+});
+const cms = defineService("cms", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { pages } }),
+});
+// ---cut---
+crud(cms, {
+  name: "page",
+  table: pages,
+  access: "public",
+  operations: { delete: false, bulkCreate: true, bulkDelete: true },
+  maxBatchSize: 50,
+  routes: { list: { path: "/search" } },
+  fields: {
+    id: { read: true, create: true },
+    title: { read: true, create: true },
+  },
+});
+```
+
+The bulk writes mount at `POST /bulk-create`, `/bulk-update` and `/bulk-delete`. Each accepts at most `maxBatchSize` items (default 100) and runs in one transaction. `routes` moves a route, or switches it off with `false`. An action whose route is off still runs in-process.
+
+## Hooks run inside the write's transaction
+
+`hooks` run once per row, bulk writes included, inside the transaction of the write. A hook that fails rolls the whole write back, so a hook can refuse a write with a standard error such as `Conflict`.
+
+```ts
+import {
+  crud,
+  defineDatabase,
+  defineService,
+  middleware,
+} from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Effect } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1" }),
+});
+const notes = sqliteTable("notes", {
+  id: text("id").primaryKey(),
+  body: text("body").notNull(),
+  ownerId: text("owner_id").notNull(),
+});
+const app = defineService("app", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { notes } }),
+  middleware: [Authenticated],
+});
+// ---cut---
+crud(app, {
+  name: "note",
+  table: notes,
+  access: { guard: () => Effect.void },
+  fields: {
+    id: { read: true, create: true },
+    body: { read: true, create: true },
+    ownerId: { read: true },
+  },
+  hooks: {
+    beforeCreate: function* ({ data }) {
+      data.ownerId = (yield* Actor).id;
+    },
+    afterCommit: ({ operation, id }) => Effect.log(`note ${id}: ${operation}`),
+  },
+});
+```
+
+- `beforeCreate` and `beforeUpdate` receive `data` and may change it before the write.
+- `afterCreate`, `afterUpdate` and `afterDelete` receive the written row or id, and a `tx` to write other tables in the same transaction.
+- `afterCommit` runs after the commit, for side effects that must not happen when the write is undone. Its failure is logged, not returned.
+
+When the database has an `outboxTable`, a create, update, or delete also records a `page.create`, `page.update` or `page.delete` event in the same transaction for any listener that wants it. `events: false` turns that off. See [Events and listeners](/docs/events-and-listeners).
+
+## A resource holds your own actions too
+
+`service.resource({ name, table })` declares the resource that `crud` fills. Declare it with the same `name` to add actions next to the CRUD actions:
+
+```ts
+import { defineDatabase, defineService } from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Schema } from "effect";
+
+const pages = sqliteTable("pages", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+});
+const cms = defineService("cms", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { pages } }),
+});
+// ---cut---
+const page = cms.resource({ name: "page", table: pages });
+
+export const archive = page.action({
+  name: "archive",
+  record: true,
+  access: "public",
+  output: Schema.Struct({ id: Schema.String, status: Schema.String }),
+  execute: function* ({ row, ctx }) {
+    yield* ctx.db
+      .update(pages)
+      .set({ status: "archived" })
+      .where(eq(pages.id, row.id));
+    return { id: row.id, status: "archived" };
+  },
+});
+```
+
+With `record: true` the action mounts at `POST /api/cms/page/:id/archive`. Brick loads the row through `access` before `execute` runs, and answers 404 for a row that is missing or that the caller's `scope` hides. Without `record`, the action mounts at `/api/cms/page/<name>` and works on no row. A record action needs its own `access`, `"public"` or `{ scope }`, and takes `guard` and `public` as any action does.
+
+An action name that matches a CRUD route segment, such as `query` or `count`, fails at startup.
+
+## A command keeps the rules pure
+
+A command is a record action whose body is a pure function. `decide(row, input)` returns an error to reject the call, or the changes to make. Brick loads the row in a transaction, runs `decide`, writes the changes and the events, and commits:
+
+```ts
+import { defineDatabase, defineService } from "@brickkit/core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Schema } from "effect";
+
+const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+});
+const items = sqliteTable("order_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orderId: text("order_id").notNull(),
+  qty: integer("qty").notNull(),
+});
+const shop = defineService("shop", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { orders, items } }),
+  events: {
+    shipped: Schema.Struct({ id: Schema.String, trackingId: Schema.String }),
+  },
+});
+// ---cut---
+class NotPaid extends Schema.TaggedError<NotPaid>()(
+  "NotPaid",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
+const order = shop.resource({
+  name: "order",
+  table: orders,
+  children: { items: { table: items, parent: items.orderId } },
+});
+
+export const ship = order.command("ship", {
+  input: Schema.Struct({ trackingId: Schema.String }),
+  errors: [NotPaid],
+  access: "public",
+  load: { children: ["items"] },
+  decide: (row, input) =>
+    row.status !== "paid"
+      ? new NotPaid({ message: "Only paid orders ship" })
+      : {
+          set: { status: "shipped" },
+          emit: { shipped: { id: row.id, trackingId: input.trackingId } },
+        },
+});
+```
+
+- The route is `POST /api/shop/order/:id/ship`. The reply is `{ id }`, or the updated row cut to `output` when you give one.
+- `children` returns `insert`, `update` and `delete` per child table. Brick writes them only under this parent.
+- `emit` records events by their name in the service's `events`, in the same transaction.
+- `ship.decide(row, input)` runs the rules alone, so a unit test needs no database.
+
+## Next
+
+- [Relations](/docs/relations) returns related rows with `include`.
+- [Guards](/docs/guards) limits who may call each CRUD action and which rows they see.
+- [Paginate results](/docs/guides/paginate-results) builds an infinite list on cursors.

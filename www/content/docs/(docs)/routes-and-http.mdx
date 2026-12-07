@@ -1,0 +1,106 @@
+---
+title: Routes and HTTP
+description: The route each action, resource and socket gets, and the HTTP options around them.
+snippets: checked
+---
+
+You never write a route table. Each route comes from where a definition sits: the app's prefix, the service name, the resource name and the action name, each in kebab case. A frontend developer can guess the URL from the code, and the typed client uses the same path.
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const orders = defineService("orders");
+
+// POST /api/orders/get-summary
+orders.action({
+  name: "getSummary",
+  execute: () => Effect.succeed({ total: 0 }),
+});
+
+// GET /api/orders/:id/receipt
+orders.action({
+  name: "receipt",
+  method: "GET",
+  path: "/:id/receipt",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: ({ input }) => Effect.succeed({ id: input.id }),
+});
+```
+
+## Every route follows the owner tree
+
+For the service `orders` and its resource `order`, the routes are:
+
+| Definition                   | Route                                                  | Client call                        |
+| ---------------------------- | ------------------------------------------------------ | ---------------------------------- |
+| Service action `getSummary`  | `POST /api/orders/get-summary`                         | `api.orders.getSummary()`          |
+| CRUD list                    | `POST /api/orders/order/query`                         | `api.orders.order.list()`          |
+| CRUD get, update, delete     | `GET`, `PATCH`, `DELETE /api/orders/order/:id`         | `api.orders.order.get({ id })`     |
+| CRUD create                  | `POST /api/orders/order`                               | `api.orders.order.create(data)`    |
+| CRUD find one, count, exists | `POST /api/orders/order/find-one`, `/count`, `/exists` | `api.orders.order.count()`         |
+| Resource action `importCsv`  | `POST /api/orders/order/import-csv`                    | `api.orders.order.importCsv()`     |
+| Record action `archive`      | `POST /api/orders/order/:id/archive`                   | `api.orders.order.archive({ id })` |
+| Socket `live`                | `GET /api/orders/live`, upgraded to a WebSocket        | `api.orders.live.connect()`        |
+
+`/api` is the default prefix. `brick({ prefix: "/v1" })` changes it for every action.
+
+## A method decides where the input comes from
+
+An action is `POST` unless it sets `method`. `GET` and `DELETE` actions read their input from the query string, and the others from the JSON body. Use `GET` for reads, so caches, and browsers treat them as safe. The `get-is-read-only` lint rule reports a `GET` action that writes to the database.
+
+## An explicit path is relative to its owner
+
+`path` replaces the action's name segment, never the prefix or the service. `path: "/:id/receipt"` on `orders` is `/api/orders/:id/receipt`. Writing `/api/orders/...` in `path` would repeat the prefix.
+
+Path parameters join the input by name, as strings. Decode a number with `Schema.NumberFromString`. The `path-params-in-input` lint rule reports a parameter that the input schema does not declare.
+
+## Two names cannot share a URL segment
+
+`brick()` throws when two actions of one service have names with the same kebab case, such as `getSummary` and `GetSummary`. A resource action named after a CRUD route, such as `query`, `count`, or `findOne`, throws when you define it. Both errors name the segment and the service.
+
+Explicit paths are not checked this way. When two actions set the same method and `path`, the first one declared keeps the route and the second is not served, so give each explicit path a distinct URL.
+
+## Raw endpoints answer what an action cannot
+
+An action takes JSON and returns JSON. For a redirect, an HTML page, or a webhook from a provider Brick has no verifier for, mount a raw endpoint. It sits outside the prefix, and its handler returns a `Response`, text or JSON:
+
+```ts
+import { brick } from "@brickkit/core";
+import { Effect } from "effect";
+// ---cut---
+export default brick({
+  endpoints: [
+    {
+      method: "GET",
+      path: "/go/:slug",
+      handler: ({ params }) =>
+        Effect.succeed(
+          Response.redirect(`https://example.com/${params.slug}`, 302),
+        ),
+    },
+  ],
+});
+```
+
+A raw endpoint has no schemas and no middleware. It does not appear in the typed client. Set `maxBodyBytes` on one that reads a body, since an endpoint's body has no limit by default.
+
+## HTTP options apply to every response
+
+A few `brick()` options shape every answer the app sends:
+
+- **`cors`** allows browser calls from other origins. `cors: "https://app.example.com"` allows one origin, a list allows several, and `{ origin, credentials: true }` allows cookies. Origins are compared exactly, and preflight requests are answered.
+- **`onResponse`** runs last on every response, so it is the place for security headers.
+- **`onError`** runs on each `5xx` that came from a failure or a defect, to report it.
+
+Every response carries an `x-trace-id` and an `x-request-id` header. A client that sends either header keeps its value, so a trace can span a frontend and the API.
+
+## Brick reserves a few routes of its own
+
+The reserved paths are `/_health`, `/_brick/*`, `/openapi.json`, `/docs`, and `/swagger`. The `docs`, `openApiPath`, `docsPath`, and `swaggerPath` options move or turn off the documentation pages.
+
+## Next
+
+- [Input and output](/docs/input-and-output) explains how the query string and body decode.
+- [OpenAPI](/docs/openapi) shows the document these routes produce.
+- [Typed client](/docs/client) calls the routes from a frontend.

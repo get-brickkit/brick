@@ -1,0 +1,116 @@
+---
+title: Input and output
+description: How an action's schemas decode the request, encode the response, and give every caller the same types.
+snippets: checked
+---
+
+An action's `input` and `output` are [Effect schemas](https://effect.website/docs/schema/introduction). Brick decodes the request with `input` before `execute` runs, and encodes the result with `output` before it answers. The same schemas give `execute`, in-process callers, the OpenAPI document and the typed client their types.
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const events = defineService("events");
+// ---cut---
+const Booking = Schema.Struct({
+  seats: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  date: Schema.Date,
+  note: Schema.optional(Schema.String),
+});
+
+events.action({
+  name: "book",
+  input: Booking,
+  output: Schema.Struct({ seats: Schema.Number, date: Schema.Date }),
+  execute: ({ input }) =>
+    // input.date is a Date here; the client sent an ISO string.
+    Effect.succeed({ seats: input.seats, date: input.date }),
+});
+```
+
+## Input is decoded, output is encoded
+
+A schema has two sides: the type your code works with, and the JSON in the request or the response. `Schema.Date` is a `Date` in your code and an ISO string on the wire. Brick decodes the input, so `execute` receives a `Date`. It encodes the output, so the response carries `"2026-12-07T17:29:48.732Z"`. `typeof Booking.Type` is the decoded type, if you need to name it.
+
+The output check runs on every call. A result whose declared fields do not fit `output` answers `500`. Brick drops the fields that the output schema does not name instead of refusing them, so a bug never leaks one. A table row with an `ownerId` column comes back without it.
+
+An action with no `output` returns its result as JSON, unchecked. Declare one on every action that a client calls. The typed client and the OpenAPI document type the response from it.
+
+## A bad input answers 400 with every issue
+
+A call whose input fails the schema never reaches `execute`. Brick answers `400` with a `ValidationError` that lists each issue with its JSON path:
+
+```json
+{
+  "name": "ValidationError",
+  "code": "VALIDATION_FAILED",
+  "message": "Validation failed for action 'book' input",
+  "status": 400,
+  "errors": [
+    {
+      "path": "/seats",
+      "message": "Expected integer to be greater or equal to 1"
+    }
+  ],
+  "requestId": "req_3dde75fa-29e9-4899-a239-280e989d739c"
+}
+```
+
+Constraints such as `Schema.isGreaterThanOrEqualTo(1)` and `Schema.isMinLength(1)` are checked here and published in the OpenAPI document, so a client sees them too.
+
+## Unknown keys are rejected
+
+By default an input that carries a key the schema does not declare answers `400` with `Unexpected property`. A client that sends `{ "seats": 2, "admin": true }` learns about its mistake instead of having the key ignored. The `strict` option changes this per action:
+
+- `strict: true`, the default, rejects unknown keys on the top-level object.
+- `strict: "deep"` rejects them in nested objects too.
+- `strict: false` drops unknown keys and lets the call through.
+
+Webhooks are never strict, because providers add fields to their payloads.
+
+## The method decides where the input comes from
+
+Brick reads the input from a different place for each method:
+
+| Method                 | Input comes from                                            |
+| ---------------------- | ----------------------------------------------------------- |
+| `POST`, `PUT`, `PATCH` | The JSON body, or a `multipart/form-data` form for uploads. |
+| `GET`, `DELETE`        | The query string.                                           |
+| Any, with `path`       | Path parameters join the input, by name.                    |
+
+Query strings and path parameters are text. A field that must be a number decodes from a string, so use `Schema.NumberFromString`:
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const shop = defineService("shop");
+// ---cut---
+shop.action({
+  name: "getItem",
+  method: "GET",
+  path: "/items/:id",
+  input: Schema.Struct({ id: Schema.NumberFromString }),
+  execute: ({ input }) => Effect.succeed({ id: input.id }),
+});
+```
+
+`GET /api/shop/items/7` runs `execute` with `{ id: 7 }`.
+
+## Some fields need special schemas
+
+Three kinds of field have helpers in `@brickkit/core`:
+
+- **Files.** `UploadedFile({ maxSize })` and `UploadedFiles({ maxItems })` are top-level fields of a `multipart/form-data` input. See the [upload a file](/docs/guides/upload-a-file) guide.
+- **Secrets in the output.** `Sensitive(schema)` hides a field from every response unless the action's `reveal` allows it. See [Sensitive fields](/docs/sensitive-fields).
+- **JSON blobs.** `Schema.Json` accepts any JSON value, for a column you store as is.
+
+## A generator's return needs `as const` for literals
+
+TypeScript widens a literal in a generator's `return`. `return { status: "shipped" }` is typed `{ status: string }`, which does not fit `Schema.Literal("shipped")`. Write `return { status: "shipped" } as const`, or `satisfies typeof Output.Type`. The check at run time is the same either way.
+
+## Next
+
+- [Errors](/docs/errors) shows the other answers an action gives.
+- [Routes and HTTP](/docs/routes-and-http) explains methods and paths in full.
+- [Typed client](/docs/client) shows the types a frontend gets from these schemas.

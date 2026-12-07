@@ -1,0 +1,228 @@
+---
+title: Test with a fake clock
+description: Run a nightly schedule and wait out a listener's retry in a test, by moving the test clock instead of waiting.
+snippets: checked
+---
+
+Test two things that wait for time to pass: a schedule that runs at 03:00 every night, and a listener that retries a failed email after a backoff. Each test moves a fake clock forward and finishes in milliseconds.
+
+You need a Brick app with a SQLite database. [Test an action](/docs/guides/test-an-action) shows the test setup this guide builds on.
+
+## Export the schedule and the listener
+
+The app below deletes expired sessions at 03:00 Berlin time and sends a welcome email when someone signs up. The test passes the schedule and the listener to `TestApp.layer`, so export them with the tables and the `Mailer` service.
+
+```ts title="src/app.ts"
+import {
+  brick,
+  defineDatabase,
+  defineListener,
+  defineSchedule,
+  defineService,
+  emitEvent,
+  outboxTable,
+  scheduleTable,
+  syncSchema,
+} from "@brickkit/core";
+import { lt } from "drizzle-orm";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Effect, Layer, Schema } from "effect";
+
+export const sessions = sqliteTable("sessions", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export const database = defineDatabase({
+  sqlite: process.env.DATABASE_FILE ?? "./app.db",
+  tables: {
+    sessions,
+    schedules: scheduleTable("sqlite"),
+    outbox: outboxTable("sqlite"),
+  },
+});
+
+export class Mailer extends Context.Service<
+  Mailer,
+  { send: (to: string, subject: string) => Effect.Effect<void, Error> }
+>()("app/Mailer") {}
+
+export const accounts = defineService("accounts", {
+  database,
+  events: { signedUp: Schema.Struct({ email: Schema.String }) },
+});
+
+export const signUp = accounts.action({
+  name: "signUp",
+  input: Schema.Struct({ email: Schema.String }),
+  output: Schema.Struct({ email: Schema.String }),
+  execute: function* ({ input }) {
+    yield* emitEvent(accounts.events.signedUp, { email: input.email });
+    return { email: input.email };
+  },
+});
+
+export const welcome = defineListener({
+  name: "welcome-email",
+  on: accounts.events.signedUp,
+  run: function* ({ payload }) {
+    yield* (yield* Mailer).send(payload.email, "Welcome");
+  },
+});
+
+export const cleanup = defineSchedule({
+  name: "delete-expired-sessions",
+  cron: "0 3 * * *",
+  timeZone: "Europe/Berlin",
+  run: function* ({ slot }) {
+    const db = yield* database.Database;
+    yield* db.delete(sessions).where(lt(sessions.expiresAt, new Date(slot)));
+  },
+});
+
+// Creates the tables at startup. Use migrations in production.
+export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+const MailerLive = Layer.succeed(Mailer)({
+  send: (to, subject) => Effect.log(`Mail to ${to}: ${subject}`),
+});
+
+export default brick({
+  services: [accounts],
+  layer: Layer.mergeAll(migrated, MailerLive),
+  events: { listeners: [welcome], schedules: [cleanup] },
+});
+```
+
+The schedule needs the `scheduleTable()` and the event needs the `outboxTable()`. Both tables are in the database.
+
+Point the database at memory for tests in `.env.test`:
+
+```sh title=".env.test"
+DATABASE_FILE=:memory:
+```
+
+## Write the tests
+
+`TestApp.layer` runs the app and the test on one `TestClock` from `effect/testing`. The clock starts at the real time and moves only when the test calls `TestClock.adjust`. The app's schedules, outbox retries, and sleeps all read it.
+
+The app does not deliver events or run schedules by itself in a test. Call `app.events.drain()` to deliver the events that are due, and `app.events.schedules.drain()` to run the schedules that are due. Set `dispatch: { timer: false }` so that nothing else delivers.
+
+```ts nocheck title="test/clock.test.ts"
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Clock, Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
+import {
+  Mailer,
+  accounts,
+  cleanup,
+  database,
+  migrated,
+  sessions,
+  signUp,
+  welcome,
+} from "../src/app";
+
+// A mailer that fails its first send, then records each mail.
+let attempts = 0;
+const sent: string[] = [];
+const FlakyMailer = Layer.succeed(Mailer)({
+  send: (to, subject) =>
+    Effect.suspend(() =>
+      ++attempts === 1
+        ? Effect.fail(new Error("SMTP timeout"))
+        : Effect.sync(() => void sent.push(`${to}: ${subject}`)),
+    ),
+});
+
+const app = TestApp.layer({
+  services: [accounts],
+  layer: Layer.mergeAll(migrated, FlakyMailer),
+  events: {
+    listeners: [welcome],
+    schedules: [cleanup],
+    dispatch: { timer: false },
+  },
+});
+
+const hour = 60 * 60 * 1000;
+
+test("the nightly cleanup deletes expired sessions", async () => {
+  const test = Effect.gen(function* () {
+    const { app } = yield* TestApp;
+    const db = yield* database.Database;
+    const now = yield* Clock.currentTimeMillis;
+    yield* db.insert(sessions).values([
+      { id: "old", email: "ada@example.com", expiresAt: new Date(now - hour) },
+      {
+        id: "new",
+        email: "bob@example.com",
+        expiresAt: new Date(now + 48 * hour),
+      },
+    ]);
+
+    const schedules = app.events?.schedules;
+    if (!schedules) throw new Error("The app has no schedules");
+    const runDue = Effect.promise(() => schedules.drain());
+
+    // Nothing is due yet. This first call stores the next 03:00.
+    expect(yield* runDue).toBe(0);
+    // Move past that 03:00, then run what is due.
+    yield* TestClock.adjust("1 day");
+    expect(yield* runDue).toBe(1);
+
+    const left = yield* db.select({ id: sessions.id }).from(sessions);
+    expect(left).toEqual([{ id: "new" }]);
+  });
+  await Effect.runPromise(test.pipe(Effect.provide(app)));
+});
+
+test("a failed welcome email is sent again after its backoff", async () => {
+  const test = Effect.gen(function* () {
+    const { app } = yield* TestApp;
+    const events = app.events;
+    if (!events) throw new Error("The app has no events");
+    const deliver = Effect.promise(() => events.drain());
+    yield* signUp.run({ email: "ada@example.com" });
+
+    yield* deliver;
+    expect(attempts).toBe(1);
+    expect(sent).toEqual([]);
+
+    // The retry waits 1 second, on the test clock.
+    yield* TestClock.adjust("1 second");
+    yield* deliver;
+    expect(sent).toEqual(["ada@example.com: Welcome"]);
+  });
+  await Effect.runPromise(test.pipe(Effect.provide(app)));
+});
+```
+
+The first test reads the clock with `Clock.currentTimeMillis` to date the two sessions. Call `drain()` once before you move the clock. The first call stores the schedule's next due time, worked out from the clock at that moment. A schedule seen for the first time after the move would wait for the 03:00 after that. Moving the clock by one day passes the next 03:00, whatever the time is when the test runs.
+
+The second test fails the first send. The outbox retries a failed delivery after 1 second, and doubles the wait on each retry, up to 5 minutes. Until the clock moves, `drain()` finds nothing due.
+
+On PostgreSQL, the database's `now()` decides when a schedule is due, and `TestClock` does not move it. Trigger the schedule with `app.events.schedules.trigger("delete-expired-sessions")`, then call `drain()`.
+
+## Run the tests
+
+```sh
+bun test
+```
+
+```txt
+ 2 pass
+ 0 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [190.00ms]
+```
+
+## Next
+
+- [Schedules](/docs/schedules) explains due times, catch-up, and retries.
+- [Events and listeners](/docs/events-and-listeners) explains delivery and its retries.
+- [Test against PostgreSQL](/docs/guides/test-against-postgres) runs the tests on a real database.

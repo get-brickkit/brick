@@ -1,0 +1,154 @@
+---
+title: db
+description: How brick db generates, applies, and pushes schema changes for every database the app uses, with drizzle-kit 1.0 rc.
+snippets: checked
+---
+
+`brick db` manages the schema of your app's databases with drizzle-kit 1.0 rc. It loads the app, finds every table the app uses, and connects with the settings you gave `defineDatabase`. You need no `drizzle.config.ts`.
+
+```sh
+brick db generate src/app.ts --name init   # write a migration
+brick db migrate src/app.ts                # apply it
+brick db push src/app.ts                   # or: sync a development database directly
+```
+
+```text
+uptime (sqlite): wrote /work/uptime/drizzle/uptime/0000_init.sql
+uptime (sqlite): migrations in /work/uptime/drizzle/uptime applied
+uptime (sqlite): no schema changes
+```
+
+## The app decides which tables exist
+
+`brick db` reads the tables from the loaded app, not from a schema file. For each database it collects:
+
+- The tables passed to `defineDatabase({ tables })`, including `outboxTable()`, `scheduleTable()`, and `auditTable()`.
+- The table of every resource and every `crud()` call.
+- The tables that plugins own.
+
+A table you define but never hand to the app is not part of any database. Postgres schemas made with `pgSchema()` and the enums your columns use are created with the tables.
+
+## Each database has its own migrations folder
+
+Migrations go under `drizzle/`, beside `brick.config.ts` or in the working folder when there is no config. Each database gets a subfolder named after `defineDatabase({ name })`, or after the first service that uses it when it has no name:
+
+```text
+drizzle/
+	uptime/
+		0000_init.sql
+		0001_add_paused.sql
+		meta/
+			_journal.json
+			0000_snapshot.json
+			0001_snapshot.json
+```
+
+The layout is the same for one database or several, so adding a second database never moves the first one's migrations. `brick db` refuses two handles with the same name, and a handle without a name that several services share, because the folder would then depend on service order:
+
+```text
+Brick: services share a database without a name, so its migrations folder would follow service order; give it `defineDatabase({ name })`.
+```
+
+## generate writes a migration
+
+`brick db generate` compares the app's tables with the last snapshot in the folder and writes the difference as SQL. It names the file `<number>_<name>.sql`, with `migration` as the default name. When nothing changed, it prints `no schema changes` and writes nothing.
+
+```sql title="drizzle/uptime/0000_init.sql"
+CREATE TABLE `monitors` (
+	`id` text PRIMARY KEY,
+	`name` text NOT NULL,
+	`url` text NOT NULL
+);
+
+--> statement-breakpoint
+CREATE TABLE `checks` (
+	`id` text PRIMARY KEY,
+	`monitor_id` text NOT NULL,
+	...
+```
+
+Read the SQL before you commit it. drizzle-kit cannot tell a renamed table or column from a new one, so `generate` takes it as new. It drops the old one, creates the new one, and prints a line for each. Edit the SQL into a rename when it was one, or add a data migration to the same file.
+
+## migrate applies what has not run yet
+
+`brick db migrate` opens its own connection to each database and applies the migrations that the database has not recorded. It records each one in the `__drizzle_migrations` table, in the `drizzle` schema on Postgres, as drizzle's own migrator does. So you can run it on every deploy.
+
+- It checks every database's folder before it changes any database. A missing `meta/_journal.json` stops the command with `run brick db generate first`.
+- It applies one database's pending migrations in one transaction, so a failed statement leaves that database as it was.
+- On Postgres it sets `statement_timeout` to `0` for that transaction, so the app's `statementTimeout` does not cut a long migration short.
+
+The connection comes from what `defineDatabase` was given: the SQLite file with its `foreignKeys` and `wal` settings, or the Postgres URL with `ssl`, `max`, and `prepare`. It runs through Bun's built-in `bun:sqlite` and `Bun.SQL`, so the CLI needs no database driver. An entry that reads `DATABASE_URL` reads it again when the CLI loads it, so set the variable for the command too.
+
+## push syncs a development database
+
+`brick db push` changes the database to match the app's tables with no migration files. Use it on a database whose data you can lose, such as your local one.
+
+It touches only the tables that the app knows. Tables of other apps and the SQLite search tables that `ensureSQLiteFts` creates are left alone. A change that would lose data, such as dropping a column, stops the command and names what would be lost:
+
+```text
+column public.monitors.notes: its data would be lost
+Brick: pushing uptime would lose data (see above). Rerun with --force to apply it, or use `brick db generate` and edit the migration.
+```
+
+Run it again with `--force` to apply the change:
+
+```text
+uptime (sqlite): applied 1 change
+```
+
+## Folders from Brick 0.16 keep working
+
+Brick 0.16 wrote its migrations with drizzle-kit 0.31. `brick db generate` writes the same layout, with `meta/_journal.json` and numbered snapshots, so it adds the next migration to a folder that 0.16 made. It reads the older snapshots: drizzle-kit upgrades a Postgres snapshot itself, and `brick db` upgrades a version 6 SQLite snapshot before it compares.
+
+Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no change after the upgrade:
+
+- A `.unique()` column's Postgres constraint is named `<table>_<column>_unique`, not drizzle-kit 1.0's `<table>_<column>_key`.
+- A `.unique()` column on SQLite stays a unique index, not a table constraint. A move to a constraint would rebuild the table.
+
+`brick db migrate` reads the journal the way drizzle's migrator did, so it does not run a migration that 0.16 applied again.
+
+`migrateDatabase(database, folder)` from `@brickkit/core` reads drizzle-kit 1.0's own layout, a folder per migration, and refuses a folder with `meta/_journal.json`. To migrate a `brick db` folder, run `brick db migrate`. See [Migrations](/docs/migrations) for applying migrations from the app at startup.
+
+## Flags
+
+`brick db generate`:
+
+| Flag              | Default                   | Description                                                 |
+| :---------------- | :------------------------ | :---------------------------------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that default-exports the app.                    |
+| `--out <dir>`     | `drizzle`                 | The migrations folder. Each database writes to a subfolder. |
+| `--name <name>`   | `migration`               | The name part of the migration file.                        |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.                                    |
+
+`brick db migrate`:
+
+| Flag              | Default                   | Description                              |
+| :---------------- | :------------------------ | :--------------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that default-exports the app. |
+| `--out <dir>`     | `drizzle`                 | The migrations folder to read.           |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.                 |
+
+`brick db push`:
+
+| Flag              | Default                   | Description                              |
+| :---------------- | :------------------------ | :--------------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that default-exports the app. |
+| `--force`         | off                       | Applies changes that lose data.          |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.                 |
+
+## Config keys
+
+`brick db` reads `entry`, `services`, and `generated`. The migrations folder is not a config key: it is `drizzle/` beside the config file unless you pass `--out`.
+
+## Exit codes
+
+| Code | When                                                                                                                                                       |
+| :--- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | The command wrote, applied, or pushed the changes, or found none.                                                                                          |
+| `1`  | The app has no database with tables, two databases share a name, a folder has no journal, a statement failed, or `push` would lose data without `--force`. |
+
+## Next
+
+- [Migrations](/docs/migrations) explains when to generate, migrate, and push.
+- [Database](/docs/database) covers `defineDatabase` and its options.
+- [Test against Postgres](/docs/guides/test-against-postgres) uses a real database in tests.

@@ -1,0 +1,20 @@
+{
+  "title": "CLI",
+  "description": "The brick command",
+  "icon": "Terminal",
+  "root": true,
+  "pages": [
+    "index",
+    "config",
+    "dev",
+    "start",
+    "worker",
+    "build",
+    "schedules",
+    "db",
+    "gen",
+    "lint",
+    "info",
+    "vite"
+  ]
+}

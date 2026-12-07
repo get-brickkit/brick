@@ -1,74 +1,67 @@
 ---
-title: Plugin Best Practices
-description: Guidelines for plugins that install safely, behave the same on every host and say what they need.
+title: Best practices
+description: The rules that make a plugin safe to install, the same on every host, and clear about what it needs.
+snippets: checked
 ---
 
-Most of these are checked by the `plugin` preset of [`brick lint`](/docs/brick-cli/lint): a scoped name, a `brick` range, declared options with descriptions, synchronous setup, no connections outside `on("start")`, explicit access and a description on every route.
-
-## 1. Declare the manifest
-
-Give the plugin its npm name (`@acme/brick-comments`), the Brick versions it supports (`brick: "^0.11.0"`) and the plugins it needs on the same host (`requires: ["@brickkit/core/crud"]`). Brick checks all three at install, so a user gets a clear error instead of a broken route.
-
-## 2. Type the options, describe them
-
-Declare `options` as a TypeBox schema with defaults and a `description` on each one. Brick fills the defaults, checks the values at install and names the plugin and option in the error. Do not read options from `process.env`: use `secrets` with `defineSecret`, so the app checks them at boot and the dashboard can list them.
+A plugin runs inside apps you have not seen. These rules keep it from surprising them. The `plugin` preset of [`brick lint`](/docs/cli/lint) checks the first three.
 
 ```ts
-options: t.Object({
-  maxLength: t.Integer({ default: 2000, minimum: 1, description: "Longest comment." }),
-}),
+import { definePlugin } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+export const notes = definePlugin({
+  name: "@acme/brick-notes",
+  brick: "^0.17.0",
+  options: Schema.Struct({
+    maxLength: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+      .pipe(Schema.withDecodingDefault(Effect.succeed(2000)))
+      .annotate({ description: "The longest note, in characters." }),
+  }),
+  resource: () => ({}),
+});
 ```
 
-## 3. Keep setup synchronous; connect in `on("start")`
+## Name it, and give the Brick range
 
-The `resource`, `service`, `app` and `tables` parts run while the app is defined, before it serves. They must be synchronous and must not open connections or run queries.
+Give the plugin its scoped npm name, such as `@acme/brick-notes`, and the same string in `name`. Set `brick` to the range you test against. Brick refuses the plugin outside that range at startup, which is better than a route that breaks on the first request.
 
-```ts
-// ❌ Opens a client while the plugin installs
-app: () => {
-  const client = createClient(url);
-},
+## Declare the options as a schema, with descriptions
 
-// ✅ Opens it when the app starts, closes it when it stops
-app: ({ on }) => {
-  let client: Client | undefined;
-  on("start", async ({ secrets }) => {
-    client = await createClient(secrets.url.require()).connect();
-  });
-  on("stop", () => client?.close());
-},
-```
+Put every option in the `options` schema, with a default and a `description` annotation. Brick fills the defaults and names the plugin and the option in the error for a bad value. A directory reads the descriptions from `info.options`.
 
-## 4. Own your tables with `tables`
+Do not read options from `process.env`. Declare credentials in `secrets` with `defineSecret`, so the app checks them at boot.
 
-Declare the tables in `tables` and use the builders it receives. Brick builds them for the host's engine, prefixes their names so two installs do not clash, and adds them to the host's database, where schema sync and migrations find them. Do not ask users to create or pass in your tables.
+## Keep setup synchronous, and connect in `on("start")`
 
-## 5. Use the host's transaction
+The `tables`, `resource`, `service`, and `app` parts run while the app is defined. They must not return a Promise, open a connection or run a query. A connection belongs in `on("start")`, and its close in `on("stop")`. The lint rule reports a `connect`, `createClient` or `new ...Client` call anywhere else in a plugin.
 
-In hooks, write through `tx`, so your rows commit or roll back with the user's write. In actions, use `ctx.db`, the host service's database, so tenant routing and context stay intact. Side effects outside the database (email, webhooks) belong in `afterCommit` or in a listener.
+## Declare your tables in `tables`
 
-## 6. Subscribe with `hooks`; do not ask for wiring
+Use the builders that `tables` receives, so the plugin works on SQLite and Postgres and its tables get the host prefix. Do not ask the app to create or pass in your tables. Brick adds them to the host database, and the app's migrations include them.
 
-An audit or cascade plugin subscribes to the host's CRUD writes with `hooks.after*` itself. Users install it with one `use()` call.
+## Write through the host's transaction
 
-## 7. Explicit access and validation on routes
+In a hook, write with `tx`, so your rows commit or roll back with the host's write. In an action, use `ctx.db`, the host service's database. Put email, webhooks and other outside effects in `afterCommit` or in a listener. A hook that fails before the commit undoes the write, and an email cannot be undone.
 
-Every action a plugin registers with `routes.action()` needs TypeBox `input` and `output`, an explicit `method` and `path`, a `description`, and an access decision: `authorize`, or a documented `access: "public"`.
+## React with `hooks`, and ask the app for no wiring
 
-## 8. Avoid property collisions on host resources
+A plugin that reacts to CRUD writes registers its own `hooks`. The app installs it with one `use()` call and changes nothing else. Do not ask the app to call your functions from its own `crud()` hooks.
 
-What a `resource` part returns is attached to the host resource. Do not return keys that the resource already has (`name`, `serviceName`, `table`, `id`, `idField`, `config`, `use`, `action`, `command`) or `__proto__`, `prototype` and `constructor`. Brick refuses a collision at install.
+## Decide access on every route
 
-## 9. Structured errors
+Give every action a `description`, an `input` and an `output` schema, and an access decision: a `guard`, or `public: true` with a reason in the description. A raw `routes.endpoint` with `public: true` skips the service middleware, so it must check the caller itself.
 
-Reject operations with `ActionExecutionError` and a standard code and status, so typed clients get the JSON error envelope:
+## Return only new keys from `resource`
 
-```ts
-import { ActionExecutionError } from "@brickkit/core";
+`resource.use()` copies the returned keys onto the resource. Return names the resource does not have, such as `notes` or `addNote`, never `name`, `table` or `use`. Brick refuses a clash at install.
 
-throw new ActionExecutionError(
-  "BAD_REQUEST",
-  "Comment body cannot be blank",
-  400,
-);
-```
+## Fail with Brick errors
+
+End an action with an error from `@brickkit/core`, such as `BadRequest`, `NotFound`, or `Conflict`, and list it in the action's `errors`. The client then gets the standard error JSON with `code` and `status`. Turn the untyped errors of `ctx.db` into a defect with `Effect.orDie`, or map them to one of these. [Errors](/docs/errors) explains the error JSON.
+
+## Next
+
+- [Build a plugin](/docs/plugins/build-plugin) explains each part these rules refer to.
+- [`brick lint`](/docs/cli/lint) explains how to turn on the `plugin` preset.
+- [Plugin directory](/docs/plugins/directory) shows how a published plugin is found.

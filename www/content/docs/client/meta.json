@@ -1,0 +1,14 @@
+{
+  "title": "Client",
+  "description": "Call a Brick app from the frontend",
+  "icon": "Globe",
+  "root": true,
+  "pages": [
+    "index",
+    "generate-the-contract",
+    "calls-and-errors",
+    "sockets",
+    "tanstack-query",
+    "react-and-tanstack-start"
+  ]
+}

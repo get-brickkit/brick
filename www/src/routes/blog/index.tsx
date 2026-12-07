@@ -4,6 +4,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { ArrowUpRightIcon } from "lucide-react";
 import { BlogMeta } from "@/components/blog-meta";
 import { getBlogPosts } from "@/lib/blog";
+import { site } from "@/lib/site";
 
 const loadPosts = createServerFn({ method: "GET" }).handler(() =>
   getBlogPosts(),
@@ -33,6 +34,16 @@ function Blog() {
         </p>
       </header>
       <section aria-label="Blog posts" className="border-t border-border">
+        {posts.length === 0 && (
+          <p className="py-9 text-muted-foreground">
+            No posts yet. The blog restarts with Brick 0.17. Until then, release
+            notes are on{" "}
+            <a className="underline" href={`${site.repo}/releases`}>
+              GitHub
+            </a>
+            .
+          </p>
+        )}
         {posts.map((post) => (
           <article key={post.slug} className="border-b border-border">
             <Link

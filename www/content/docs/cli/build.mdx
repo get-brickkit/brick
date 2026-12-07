@@ -1,0 +1,102 @@
+---
+title: build
+description: How brick build bundles the app into one server.js, what the output folder holds, and how the built server picks its port.
+snippets: checked
+---
+
+`brick build` bundles your app, its services, and their dependencies into one ES module that Bun runs. Production then needs the output folder and Bun, not your source tree or a `bun install`.
+
+```sh
+brick build src/app.ts
+bun dist/brick/server.js
+```
+
+```text
+Compiled 1 services / 9 routes
+IR: /work/uptime/dist/brick/brick-ir.json
+Run: bun /work/uptime/dist/brick/server.js
+```
+
+## The output folder holds the server and its route list
+
+`brick build` writes to `dist/brick`, or to `build.outdir` from the config, or to `--outdir`. It replaces the files it writes and leaves other files in the folder alone.
+
+| File            | What it is                                                                                                                              |
+| :-------------- | :-------------------------------------------------------------------------------------------------------------------------------------- |
+| `server.js`     | The bundled app. Run it with `bun server.js`. It also default-exports the app, so other code can import it.                             |
+| `server.js.map` | The source map, so stack traces name your source files.                                                                                 |
+| `brick-ir.json` | The services and routes of the app: method, path, service, action, and whether each has input and output. Shortened below to one route. |
+| `dashboard/`    | The built dashboard extension. Written only when the app has one.                                                                       |
+
+```json title="dist/brick/brick-ir.json"
+{
+  "version": 1,
+  "target": "bun-effect",
+  "prefix": "/api",
+  "services": ["uptime"],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/uptime/monitor/:id",
+      "service": "uptime",
+      "action": "monitor.get",
+      "kind": "action",
+      "plugin": "@brickkit/core/crud",
+      "input": true,
+      "output": true,
+      "context": true,
+      "authorize": false,
+      "inputSource": "query"
+    }
+  ],
+  "preparations": [],
+  "diagnostics": []
+}
+```
+
+## The built server runs the app as it was written
+
+`server.js` serves the app with the options you gave `brick()`: prefix, docs, request logging, events, and the production dashboard. The build flags cannot change those. `--prefix` and `--no-request-logging` still parse, but they stop the build with an error that points to `brick()`.
+
+The built server picks its port from `PORT`, then from `--port` at build time, then `4000`. It reads `BRICK_ROLE` as `brick start` does, so one bundle can run as the API and as the worker:
+
+```sh
+PORT=8080 bun dist/brick/server.js
+BRICK_ROLE=worker bun dist/brick/server.js
+```
+
+A worker prints `Brick compiled worker running, serving no HTTP`. On `SIGINT` or `SIGTERM` the server finishes its event deliveries in flight and exits.
+
+## What the bundle leaves out
+
+The bundle includes the database driver your app has installed, `@effect/sql-sqlite-bun` or `@effect/sql-pg`. The other driver stays an import that never runs, so you do not need it installed.
+
+The production dashboard is the one part that stays outside. Its pages ship as files with `@brickkit/cli`, so a built server whose app passes `dashboard` to `brick()` imports `@brickkit/cli/production-dashboard` at run time. Install `@brickkit/cli` next to `server.js` in that case. Without a dashboard, the bundle needs nothing installed.
+
+`brick build` imports the entry to read its routes, so the entry must load without side effects such as opening a port. Before the build, it rewrites `<generated>/services.gen.ts` when the project has a config file.
+
+## Flags
+
+| Flag                           | Default                      | Description                                                      |
+| :----------------------------- | :--------------------------- | :--------------------------------------------------------------- |
+| `[entry]`                      | `entry` from the config      | The module that default-exports the app.                         |
+| `--outdir <dir>`               | `build.outdir`, `dist/brick` | The output folder.                                               |
+| `--port <number>`              | `4000`                       | The port the built server uses when `PORT` is not set.           |
+| `--dashboard-extension <file>` | `dashboard.extension`        | A dashboard extension module to build into `<outdir>/dashboard`. |
+| `--prefix <path>`              | none                         | Removed. Fails the build. Set `prefix` in `brick()`.             |
+| `--no-request-logging`         | none                         | Removed. Fails the build. Set `requestLogging` in `brick()`.     |
+| `--config <path>`              | nearest `brick.config.ts`    | The config file to read.                                         |
+
+## Config keys
+
+`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build, for the same reason as `--no-request-logging`.
+
+## Exit codes
+
+`brick build` exits with `0` when it wrote the bundle. It exits with `1` when the entry is missing or exports no app, the bundle fails, the dashboard extension is not found, or a removed flag or config value is set.
+
+## Next
+
+- [Deploy with Docker](/docs/guides/deploy-with-docker) puts the bundle in an image.
+- [`brick start`](/docs/cli/start) runs the app from source instead.
+- [Production dashboard](/docs/dashboard/production-dashboard) explains the dashboard that the bundle imports at run time.

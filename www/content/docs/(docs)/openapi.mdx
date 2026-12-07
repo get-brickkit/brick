@@ -1,0 +1,83 @@
+---
+title: OpenAPI
+description: How Brick builds an OpenAPI 3.1 document from your actions' schemas and errors, and where it serves it.
+snippets: checked
+---
+
+Brick builds an OpenAPI 3.1 document from what your actions already declare: their routes, their input and output schemas, and their errors. A running app serves the document at `/openapi.json`, a Scalar page at `/docs`, and Swagger UI at `/swagger`. There is nothing to keep in sync by hand.
+
+```ts
+import { brick, defineService } from "@brickkit/core";
+import { Schema } from "effect";
+
+class SlugTaken extends Schema.TaggedError<SlugTaken>()(
+  "SlugTaken",
+  { message: Schema.String },
+  { httpApiStatus: 409, description: "The slug is already taken." },
+) {}
+
+const pages = defineService("pages");
+
+pages.action({
+  name: "createPage",
+  description: "Create a page with a unique slug.",
+  input: Schema.Struct({
+    slug: Schema.String.annotate({ description: "The page's URL segment." }),
+    title: Schema.String,
+  }),
+  output: Schema.Struct({ id: Schema.String }),
+  errors: [SlugTaken],
+  execute: function* () {
+    return { id: "p1" };
+  },
+});
+
+export default brick({
+  services: [pages],
+  title: "Pages API",
+  version: "2.0.0",
+});
+```
+
+## Each action becomes one operation
+
+The operation's path and method are the route Brick serves, so `createPage` above is `POST /api/pages/create-page`. A path parameter such as `/:id` becomes `{id}`. Brick fills in the rest from the action:
+
+- `summary` is `<service>.<action>`, such as `pages.createPage`, and `description` is the action's `description`.
+- The request body, or the query parameters of a `GET` or `DELETE`, come from `input`. A schema's `description` annotation becomes the field's description.
+- The `200` response comes from `output`.
+- Each operation lists its errors with the shared `ErrorEnvelope` schema: `400` when it has an `input`, each class in `errors` at its `httpApiStatus`, and `500`. A class's `description` annotation describes its response.
+- An action that the service's middleware or a `guard` checks also lists `401` and `403`, and carries a `bearerAuth` security requirement. A `public: true` action without a `guard` carries none.
+
+Operations are tagged with their service. The routes of a resource, such as its CRUD routes, are tagged `<service> · <resource>`. An action's own `tags` are added after that tag.
+
+A [webhook](/docs/webhooks) is listed with its verification failure (`401`) and its body limit (`413`), and is marked `x-brick-webhook: true`. A [tool](/docs/tools-and-mcp) is not listed unless it sets `http: true`. Declared events appear under `x-brick-events` with their payload schemas.
+
+## `brick()` options set the document and its paths
+
+| Option        | Default           | Meaning                                                     |
+| ------------- | ----------------- | ----------------------------------------------------------- |
+| `title`       | `"Brick API"`     | `info.title`.                                               |
+| `version`     | `"1.0.0"`         | `info.version`.                                             |
+| `description` | none              | `info.description`.                                         |
+| `docs`        | `true`            | `false` stops serving the document and both pages.          |
+| `openApiPath` | `"/openapi.json"` | Where the document is served.                               |
+| `docsPath`    | `"/docs"`         | Where the Scalar page is served.                            |
+| `swaggerPath` | `"/swagger"`      | Where Swagger UI is served.                                 |
+| `reference`   | `false`           | A second Scalar page, and more documents for the dashboard. |
+
+These routes are mounted at the root of the app, not under the `/api` prefix.
+
+`reference: true` serves a Scalar page at `/reference`, for apps whose `/docs` path belongs to something else. `reference: { path, title }` picks the path. `reference: { documents }` adds other OpenAPI documents, such as the one your auth library generates, to the APIs view of the dashboard. Each document is an object, or a function that returns one, called each time the app starts.
+
+## `brick gen openapi` writes the document without a server
+
+`brick gen openapi src/app.ts --output openapi.json` imports the app's default export and writes the document. It does not start a server, so it works in CI.
+
+In code, `generateOpenApiSpec({ services, title, version, prefix })` returns the same document as a plain object. `app.openApiDocument()` returns the document of a built app, also when `docs` is `false`.
+
+## Next
+
+- [Input and output](/docs/input-and-output) covers the schemas that the document describes.
+- [Errors](/docs/errors) explains error classes and the error envelope.
+- [brick gen](/docs/cli/gen) lists the other generators.

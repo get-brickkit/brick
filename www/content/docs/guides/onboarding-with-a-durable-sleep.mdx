@@ -1,0 +1,151 @@
+---
+title: Run onboarding with a durable sleep
+description: Send a welcome email at signup and a follow-up 3 days later, in a workflow that survives restarts.
+snippets: checked
+---
+
+Write an onboarding workflow that sends a welcome email when a user signs up, waits 3 days, and sends a follow-up. Brick saves each step's result and the wake time in your database, so a restart during the 3 days neither sends the welcome email twice nor starts the wait again.
+
+You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up. The workflow is a listener, as in [Send an email after signup](/docs/guides/send-email-after-signup).
+
+## Write the workflow listener
+
+Add `workflowEngine(database)` to the app's `layer`. It keeps the state of each run in the `brick_workflow_state` table, which it creates on first use.
+
+A listener with `workflow: true` runs `run` as a durable workflow. Put each side effect in an `Activity.make` step. When a run resumes after a restart, Brick reads the saved result of a finished step instead of running it again. `DurableClock.sleep` saves its wake time, so the resumed run sleeps only what was left.
+
+```ts title="src/app.ts"
+import {
+  Activity,
+  brick,
+  defineDatabase,
+  defineListener,
+  defineService,
+  DurableClock,
+  emitEvent,
+  outboxTable,
+  syncSchema,
+  workflowEngine,
+} from "@brickkit/core";
+import { Context, Effect, Layer, Schema } from "effect";
+
+const outbox = outboxTable("sqlite");
+const database = defineDatabase({ sqlite: "./app.db", tables: { outbox } });
+
+const accounts = defineService("accounts", {
+  database,
+  events: {
+    signedUp: Schema.Struct({ email: Schema.String, name: Schema.String }),
+  },
+});
+
+accounts.action({
+  name: "signUp",
+  public: true,
+  input: Schema.Struct({ email: Schema.String, name: Schema.String }),
+  execute: function* ({ input }) {
+    yield* emitEvent(accounts.events.signedUp, input);
+    return { ok: true };
+  },
+});
+
+class Mailer extends Context.Service<
+  Mailer,
+  {
+    readonly send: (to: string, subject: string) => Effect.Effect<void>;
+  }
+>()("app/Mailer") {}
+
+// Logs each email. Replace it with a real provider in production.
+const consoleMailer = Layer.succeed(Mailer)({
+  send: (to, subject) => Effect.log(`Sending "${subject}" to ${to}`),
+});
+
+const onboarding = defineListener({
+  name: "onboarding",
+  on: accounts.events.signedUp,
+  workflow: true,
+  run: function* ({ payload }) {
+    yield* Activity.make({
+      name: "welcome-email",
+      execute: Mailer.use((mailer) =>
+        mailer.send(payload.email, `Welcome, ${payload.name}`),
+      ),
+    });
+    yield* DurableClock.sleep({ name: "wait-3-days", duration: "3 days" });
+    yield* Activity.make({
+      name: "follow-up-email",
+      execute: Mailer.use((mailer) =>
+        mailer.send(payload.email, "How is it going?"),
+      ),
+    });
+  },
+});
+
+// Creates the tables at startup. Use migrations in production.
+const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({
+  services: [accounts],
+  layer: Layer.mergeAll(migrated, consoleMailer, workflowEngine(database)),
+  events: { listeners: [onboarding] },
+});
+```
+
+On PostgreSQL, call `outboxTable("postgres")`.
+
+Each step name must be unique within the workflow, because Brick saves results by name. Brick starts one run per delivery, named after the delivery ID, so a retried delivery never starts a second run. The workflow retries its own steps, and a failure of `run` is logged instead of retrying the delivery.
+
+To trigger the same workflow on a timer instead of an event, give a `defineSchedule` the same `workflow: true` option.
+
+## Restart during the sleep
+
+To see the restart behavior in minutes, change the duration to `"2 minutes"`. Start the app.
+
+```sh
+brick dev src/app.ts
+```
+
+In a second terminal, sign up a user:
+
+```sh
+curl -X POST http://localhost:4000/api/accounts/sign-up \
+	-H "content-type: application/json" \
+	-d '{"email":"ada@example.com","name":"Ada"}'
+```
+
+The first terminal logs the welcome email:
+
+```txt
+[INFO] Sending "Welcome, Ada" to ada@example.com
+```
+
+Stop the app with Ctrl+C, and start it again with `brick dev src/app.ts`. The restarted app does not send the welcome email again. Two minutes after the signup, it sends the follow-up:
+
+```txt
+[INFO] Sending "How is it going?" to ada@example.com
+```
+
+The saved state is in `brick_workflow_state`. It holds one row for the run, one for the finished `welcome-email` step, and one for the clock with its wake time in milliseconds:
+
+```sh
+sqlite3 app.db "select key, value from brick_workflow_state where key like 'sleep/%'"
+```
+
+```txt
+sleep/6f118fb8de55987a2be8c2e4060c3c27/DurableClock/wait-3-days/1|1796665093633
+```
+
+## Keep side effects inside activities
+
+Code in `run` outside an `Activity.make` step runs again on every replay. Put each email, payment, or API call in its own step. A step that is interrupted before it finishes runs again, so pass an idempotency key to the provider when a repeat would hurt.
+
+In a deployment with an API process and a worker process, the worker takes the runs of a process that stopped. [Run the API and the worker separately](/docs/guides/run-api-and-worker-separately) shows the setup.
+
+## Next
+
+- [Workflows](/docs/workflows) explains activities, durable clocks, and how runs resume.
+- [The Workflows view of the dashboard](/docs/dashboard/workflows) shows each run and its steps.
+- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) moves time forward in a test instead of waiting.

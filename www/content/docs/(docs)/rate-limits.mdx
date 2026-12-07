@@ -1,0 +1,91 @@
+---
+title: Rate limits
+description: How rateLimit refuses calls over a limit per IP address, per caller or per any key, counted in a shared storage.
+snippets: checked
+---
+
+`rateLimit` on an action allows at most `max` calls per `windowMs` for each key. A call over the limit answers `RATE_LIMITED` (429) with a `Retry-After` header, and `execute` does not run.
+
+```ts
+import { brick, defineService, defineStorage, redis } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const accounts = defineService("accounts");
+
+export const signIn = accounts.action({
+  name: "signIn",
+  input: Schema.Struct({ email: Schema.String, password: Schema.String }),
+  rateLimit: [
+    { per: "ip", max: 20, windowMs: 60_000 },
+    {
+      per: ({ input }) => input.email.toLowerCase(),
+      max: 5,
+      windowMs: 15 * 60_000,
+    },
+  ],
+  execute: () => Effect.succeed({ ok: true }),
+});
+
+export default brick({
+  services: [accounts],
+  storage: defineStorage({ driver: redis() }),
+});
+```
+
+Every limit in a list applies. Here a client gets 20 tries a minute from one address, and one email gets 5 tries in 15 minutes from anywhere.
+
+## The counter lives in a storage
+
+Each limit is a fixed window. Brick counts it in a key-value storage, the service's own `storage` or else the app's. An action with `rateLimit` in an app with neither fails with a message that says to add one. Use `memory()` in tests and on one process, and `redis()` when several processes serve the app, so they share one count. See [Files and storage](/docs/files-and-storage#key-value-storage-holds-counters-and-markers).
+
+When Redis cannot be reached, Brick counts in the process's memory, probes Redis once a second, and goes back once it answers. A Redis outage lets more calls through across processes, but never refuses every call.
+
+## `per` picks whose calls count together
+
+| `per`      | Key                                                                                  | Counts                |
+| ---------- | ------------------------------------------------------------------------------------ | --------------------- |
+| `"ip"`     | The client address. A limit with no address, such as an in-process call, is skipped. | Before the middleware |
+| `"actor"`  | The `id` of the middleware's `identity`. An anonymous caller counts by IP.           | After the middleware  |
+| A function | `({ input, ctx })` to a string. `null` or `undefined` skips the limit for this call. | Before the middleware |
+
+The order matters. A limit that counts before the middleware also counts the calls the middleware refuses, so it slows down a client that guesses tokens. A `per: "actor"` limit counts after it, once the caller is known, and before the `guard`, so it slows down a signed-in caller who guesses ids. Every limit counts after the input check, so a malformed call costs nothing.
+
+A `per: "actor"` limit needs a middleware with an `identity`. Brick refuses to start a service that has one without the other.
+
+A function's input is the validated input, typed from the action's schema. Lowercase and trim an email before you key by it, or `Ada@x.com` and `ada@x.com` count apart. An IPv6 address counts by its `/64`, and an IPv4 address in IPv6 form counts as the IPv4 address.
+
+## Behind a proxy, say where the address is
+
+By default the address is the socket peer, which behind a load balancer is the balancer itself. Set `clientIp` on the app to read the header your proxy sets:
+
+```ts
+import { brick } from "@brickkit/core";
+// ---cut---
+export default brick({
+  services: [],
+  clientIp: ({ request, peer }) => request.headers.get("x-real-ip") ?? peer,
+});
+```
+
+Trust the header only when every request passes through the proxy, because a client that reaches the app directly can send any value. `clientIp` must return a string or `undefined`, and must not be async. To combine the address with another key in a `per` function, call `clientAddress(ctx)`.
+
+## The response says when to retry
+
+A refused call answers 429 with the standard error JSON. `details.retryAfterSeconds` holds the wait, and the server sends it as `Retry-After`:
+
+```json
+{
+  "name": "ActionExecutionError",
+  "code": "RATE_LIMITED",
+  "message": "Too many calls to 'signIn'; retry in 42 s",
+  "status": 429,
+  "details": { "retryAfterSeconds": 42 }
+}
+```
+
+[Webhooks](/docs/webhooks) take the same `rateLimit` option.
+
+## Next
+
+- [Guards](/docs/guards) refuses calls by who makes them.
+- [Files and storage](/docs/files-and-storage) sets up the Redis storage the counters use.

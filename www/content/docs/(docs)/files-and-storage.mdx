@@ -1,0 +1,107 @@
+---
+title: Files and storage
+description: How Brick stores uploaded files per tenant in S3, and keeps keys and counters in Redis or memory.
+snippets: checked
+---
+
+`defineStorage` declares a store, and its driver decides the kind. `s3()` makes file storage, kept per tenant. `redis()` and `memory()` make key-value storage, which rate limits and webhooks count in.
+
+```ts title="src/attachments.ts"
+import {
+  CurrentIdentity,
+  defineService,
+  defineStorage,
+  s3,
+  UploadedFile,
+  type FileStorage,
+} from "@brickkit/core";
+import { Context, Schema } from "effect";
+
+export const files = defineStorage({
+  driver: s3({ bucket: "acme-uploads", prefix: "files/" }),
+});
+export class Files extends Context.Service<Files, FileStorage>()("app/Files") {}
+
+const crm = defineService("crm");
+
+export const attach = crm.action({
+  name: "attach",
+  input: Schema.Struct({
+    file: UploadedFile({
+      maxSize: 10 * 1024 * 1024,
+      accept: ["application/pdf", "image/*"],
+    }),
+  }),
+  output: Schema.Struct({ id: Schema.String, size: Schema.Number }),
+  execute: function* ({ input }) {
+    const tenant = (yield* CurrentIdentity)?.tenant ?? "public";
+    const stored = yield* (yield* Files).in(tenant).put(input.file);
+    return { id: stored.id, size: stored.size };
+  },
+});
+```
+
+Provide the handle in the app's layer with `Layer.succeed(Files, files)`, and pass it to `brick({ files: [files] })` so the app serves the links of [local mode](#local-mode-writes-to-a-directory).
+
+## Files belong to a tenant
+
+Every file lives under a tenant, and every method goes through `in(tenant)`:
+
+| Method                                 | Does                                                                                               |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `put(blob, { contentType? })`          | Stores the file under a new UUID. Returns `{ id, size, contentType }`.                             |
+| `url(id, { expiresInMs?, download? })` | Returns a signed link that downloads the file as an attachment. Default 5 minutes, at most 7 days. |
+| `get(id)`                              | Returns the `Blob`, or `undefined` when this tenant has no such file.                              |
+| `delete(id)`                           | Removes the file. Does nothing when this tenant has no such file.                                  |
+
+No method takes a key, a path or a URL. Brick generates the id, checks that an id is a UUID, and builds the key under the current tenant. Another tenant's id, a pasted URL or a `../` resolves to a file that does not exist, so `get` returns `undefined`.
+
+The tenant usually comes from the caller. A middleware's `identity` can return a `tenant`, and `yield* CurrentIdentity` reads it, as above. A listener, a schedule or a webhook has no caller, so it names the tenant from its payload. Keep the file ids in your own tables, because the storage cannot list a tenant's files.
+
+Methods fail with `StorageError`. You do not declare it in the action's `errors`. It answers 500, as a database error does.
+
+## Credentials come from Bun's S3 client
+
+`s3()` takes `bucket`, `prefix`, `local`, and the settings of Bun's built-in S3 client: `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`, and `endpoint`. Each is a string or a [`defineSecret`](/docs/configuration-and-secrets) reference. A setting you leave out comes from Bun's `S3_*` or `AWS_*` environment variables. `endpoint` points the client at R2 or MinIO.
+
+Nothing connects and no credential is read until the first call, so `brick info` and `brick gen` can import the app without them. Give the credentials `s3:ListBucket` as well as `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject`. Without `ListBucket`, S3 answers a missing file with 403 instead of 404, and `get` fails instead of returning `undefined`.
+
+A signed link is a bearer credential until it expires, so do not log it. Brick's own errors never include one.
+
+## Local mode writes to a directory
+
+With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the storages in `brick({ files })`. The token is signed with a key made per process, so links stop working after a restart. Use local mode for development and tests. Brick warns at startup when it sees local mode with `NODE_ENV=production`.
+
+## Uploads are checked before `execute`
+
+`UploadedFile({ maxSize, accept })` and `UploadedFiles({ maxSize, maxItems, accept })` are schemas for top-level input fields of a `multipart/form-data` call. A file over `maxSize`, or of a type `accept` does not list, fails with `VALIDATION_FAILED` (400) before `execute` runs. `maxSize` also caps the request body before Bun reads it.
+
+Over HTTP, Bun takes a file's type from the extension of its file name, not from the part's `Content-Type`. A client must send a name whose extension matches: `form.append("file", blob, "photo.png")`. The name and the bytes both come from the client, so this is not content inspection. Links download as attachments, so a mislabeled file is never rendered inline. [Upload a file](/docs/guides/upload-a-file) builds the form and the action end to end.
+
+## Key-value storage holds counters and markers
+
+A key-value store from `redis()` or `memory()` is where [rate limits](/docs/rate-limits) count and [webhooks](/docs/webhooks) remember the deliveries they handled. Give it to the app, or to one service:
+
+```ts
+import { brick, defineStorage, memory, redis } from "@brickkit/core";
+import { Effect } from "effect";
+// ---cut---
+const storage = defineStorage({
+  driver: process.env.REDIS_URL ? redis() : memory(),
+});
+
+export default brick({ services: [], storage });
+
+// Your own keys, in an action or any Effect:
+const remember = (email: string, code: string) =>
+  storage.put(`otp:${email}`, code, 5 * 60_000);
+const forget = (email: string) => Effect.asVoid(storage.delete(`otp:${email}`));
+```
+
+The handle has `get`, `put` (with a time to live in milliseconds), `putIfAbsent`, `increment`, and `delete`, each an Effect. `redis({ url, prefix })` reads `REDIS_URL` by default, and `prefix` lets several apps share one Redis database. While Redis cannot be reached, calls fail with `StorageUnavailableError`. `memory()` is lost on restart and not shared between processes, so it suits tests and a single development process.
+
+## Next
+
+- [Upload a file](/docs/guides/upload-a-file) is the step-by-step recipe.
+- [Rate limits](/docs/rate-limits) counts calls in the key-value storage.
+- [Sensitive fields](/docs/sensitive-fields) keeps tokens out of responses and logs.

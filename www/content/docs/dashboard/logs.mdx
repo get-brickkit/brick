@@ -1,0 +1,75 @@
+---
+title: Logs
+description: Where log lines go while the dashboard runs, and how to find one in the Logs view.
+snippets: checked
+---
+
+A line you write with `Effect.log` during a request goes to the dashboard instead of the terminal. The line carries the request it belongs to. The Logs view shows the route and the action next to the message, and the request's trace shows the line in order.
+
+```ts
+import { defineService, NotFound } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const shop = defineService("shop");
+// ---cut---
+shop.action({
+  name: "get",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input }) {
+    yield* Effect.log("looking up order", { id: input.id });
+    yield* Effect.logWarning("order not found");
+    return yield* new NotFound({ message: "No such order" });
+  },
+});
+```
+
+In the Logs view these are two lines, `INFO looking up order { id: '42' }` and `WARN order not found`, each tagged `POST /api/shop/get` and `shop.get`. `Effect.logError` and `Effect.logDebug` work the same way.
+
+## `console` is captured too
+
+`console.log`, `console.info`, `console.warn`, `console.error`, and `console.debug` calls made while a request runs go to the dashboard in the same way. Code and libraries that log with `console` need no change.
+
+Capture happens only while a dashboard is on: under `brick dev`, and under `brick start` when the app sets [`dashboard`](/docs/dashboard/production-dashboard). Otherwise `Effect.log` and `console` print as usual.
+
+A line belongs to the call that is being traced. So capture needs `telemetry: true`, and a line written outside any traced call, such as a startup or shutdown message, still prints to the terminal.
+
+The Logs view lists lines of requests only. A schedule run, a `background` loop, and a listener delivered after its request are traced as their own spans, and their lines do not appear in the Logs view. Use the [Schedules](/docs/dashboard/schedules) and [Workflows](/docs/dashboard/workflows) views to see how those runs ended.
+
+## Find one line
+
+The Logs view lists the lines of the requests in this run, newest first. The search field takes three kinds of terms:
+
+- Words that must all appear in the line: `order failed`.
+- An exact phrase in quotes: `"order not found"`.
+- A word to leave out, with a minus sign: `-healthcheck`.
+
+Fields narrow a search to one part of a line:
+
+| Field    | Matches                                   | Example            |
+| -------- | ----------------------------------------- | ------------------ |
+| `level`  | One level, or several separated by commas | `level:warn,error` |
+| `route`  | Routes that contain the text              | `route:/api/shop`  |
+| `action` | The action that wrote the line            | `action:shop.get`  |
+| `method` | The HTTP method                           | `method:post`      |
+| `trace`  | Trace ids that start with the text        | `trace:2ef0d1`     |
+
+Put `-` before a field to negate it, such as `-level:debug`. Quote a value that has spaces: `route:"/api/a b"`. Matches are highlighted in each line.
+
+The level buttons (**Debug**, **Info**, **Warn**, **Error**) show how many lines match at each level, and **5m**, **15m**, and **1h** limit how far back the view looks. The dashboard remembers both in your browser. **Pause** holds the list still while you read, and shows how many new lines arrived.
+
+Hover over a line to copy it, to show only the lines of its request, or to open its request. A long message folds to three lines until you click **Show more**.
+
+## Two caps limit the lines of a request
+
+A log line is an event on the running span: one context lookup and a small record. The dashboard receives nothing until the span ends. Two caps keep a chatty action from slowing a request or filling the dashboard:
+
+- A line is cut at 4,000 characters.
+- A span keeps its first 100 lines. The request's details say how many more were dropped.
+
+A raw socket connection is one span, so the 100-line cap applies to the whole connection. A socket that logs on every frame fills it within seconds.
+
+## Next
+
+- [Requests and traces](/docs/dashboard/requests-and-traces) shows each line inside its request.
+- [Logging and tracing](/docs/logging-and-tracing) explains Brick's logger and the request and trace ids on each line.
+- [MCP for agents](/docs/dashboard/mcp-for-agents) lets an agent search the same lines with `search_logs`.

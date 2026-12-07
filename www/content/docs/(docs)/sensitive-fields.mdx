@@ -1,0 +1,118 @@
+---
+title: Sensitive fields
+description: How Sensitive keeps tokens and passwords out of responses, logs, traces and error messages.
+snippets: checked
+---
+
+Wrap a schema in `Sensitive` to mark a secret. The type and the validation do not change. Brick removes the field from the output unless `reveal` allows it, and replaces its value with `[REDACTED]` in everything the call logs.
+
+```ts
+import { defineService, Sensitive } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const integrations = defineService("integrations");
+declare const loadToken: (id: string) => Effect.Effect<string>;
+// ---cut---
+export const getCredential = integrations.action({
+  name: "getCredential",
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.Struct({
+    id: Schema.String,
+    accessToken: Schema.optionalKey(Sensitive(Schema.String)),
+  }),
+  execute: function* ({ input }) {
+    const accessToken = yield* loadToken(input.id);
+    yield* Effect.log(`loaded ${accessToken}`); // logs "loaded [REDACTED]"
+    return { id: input.id, accessToken };
+  },
+});
+```
+
+A call to `getCredential` answers `{ "id": "c1" }`. The token never leaves the server, and the log line hides it.
+
+## Output fields are removed unless revealed
+
+After the output is checked, Brick removes each sensitive field unless `reveal` allows it for this call. An HTTP call, an in-process `run` and an MCP tool call get the same result.
+
+- **No `reveal`, or `false`.** The field is always removed.
+- **`reveal: true`.** The field is always sent. Use it for an action whose job is to show a secret once, such as creating an API key.
+- **A function** `({ field, input, ctx })` returns an Effect of a boolean, or is a generator. Brick calls it for each sensitive field present in the result. `field` is the JSON pointer, such as `/accessToken` or `/items/0/token`. Only `true` reveals. Any other answer, or a failure, removes the field.
+
+```ts
+import { CurrentIdentity, defineService, Sensitive } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const keys = defineService("keys");
+// ---cut---
+keys.action({
+  name: "getKey",
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.Struct({
+    id: Schema.String,
+    secret: Schema.optionalKey(Sensitive(Schema.String)),
+  }),
+  reveal: function* () {
+    const caller = yield* CurrentIdentity;
+    return caller?.id === "admin";
+  },
+  execute: ({ input }) =>
+    Effect.succeed({ id: input.id, secret: "sk_live_4f9a8b7c6d5e" }),
+});
+```
+
+## A removed field must be allowed to be absent
+
+The response must still match its schema after the field is gone. So unless `reveal` is `true`, a sensitive output field must be optional (`Schema.optionalKey`) wherever it appears. Brick refuses at startup a required field, an array item, and other shapes that removal would break, with a message that names the path.
+
+The typed client and OpenAPI follow the same rule. The field is optional, and with `reveal: true` it is required. A sensitive input field is `writeOnly: true` in OpenAPI.
+
+## Logs and errors hide the value for the whole call
+
+While a call with a sensitive input or output field runs, Brick collects the values at those paths. Its logger, the error responses, the span events and the dashboard replace them with `[REDACTED]`:
+
+- A string of 8 characters or more is replaced wherever it appears, also inside a longer line.
+- A shorter string, or a number of 4 digits or more, is replaced only when it is a whole value, such as `{ pin: "4821" }`. Inside `` `pin=${pin}` `` it is not matched, so log a short secret as its own value.
+- A boolean, or a number under 4 digits, is removed from the output but not redacted from logs.
+
+The output's values are known only when `execute` returns. A secret that `execute` loads and logs before then is not yet in the set, so register it with `redact` as soon as you have it:
+
+```ts
+import { redact } from "@brickkit/core";
+import { Effect } from "effect";
+
+declare const loadKey: Effect.Effect<string>;
+// ---cut---
+const key = Effect.gen(function* () {
+  const value = yield* loadKey;
+  yield* redact(value);
+  return value;
+});
+```
+
+`redact` does nothing outside a call that has a sensitive field.
+
+## CRUD fields can be written but not read
+
+A [`crud`](/docs/resources-and-crud) field whose `schema` is `Sensitive` cannot be read, filtered or sorted. Brick throws at startup when you allow it. A filter or a sort would give the value away through which rows match and in what order. The field can still be set with `create` and `update`, and CRUD events carry only readable fields.
+
+## Some places refuse a mark
+
+Brick fails at startup, naming the owner and the path, for:
+
+- a mark in an event payload. Carry an id in the event and load the secret in the listener.
+- a mark inside a recursive schema (`Schema.suspend`), which the walk does not follow. Move the secret out of it.
+
+Keep a secret out of the path, such as `path: "/reset/:token"`. The request log and the trace record the path, and a mark does not hide it there. Take the value in the body.
+
+## The design has limits
+
+- Only Brick's logger, spans and error responses are covered. A direct `console.log` or a logger of your own sees the raw value.
+- A plain action that calls a `reveal: true` action in-process and logs the result is not covered. The inner call's set closes when it returns.
+- Fields are matched by path, not by union branch. When one branch marks `/token`, a `token` in any branch is removed.
+- A call keeps at most 10,000 values. Past that, its log lines are replaced whole with `[REDACTED: too many sensitive values in this call]`. Give an input that marks an unbounded record or array a maximum size.
+
+## Next
+
+- [Input and output](/docs/input-and-output) covers the schemas around the mark.
+- [Logging and tracing](/docs/logging-and-tracing) shows where log lines go.
+- [Audit log](/docs/audit-log) records changes without copying values.

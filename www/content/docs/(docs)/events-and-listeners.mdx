@@ -1,0 +1,198 @@
+---
+title: Events and listeners
+description: How Brick records an event in the same transaction as your write, and delivers it to listeners after the commit, with retries.
+snippets: checked
+---
+
+An event says that something happened, such as `orders.shipped`. Brick writes it to an outbox table in the same transaction as the data that changed, and runs your listeners after that transaction commits. The request that caused the event does not wait for them.
+
+```ts
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Layer } from "effect";
+const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+});
+class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string, text: string) => Effect.Effect<void> }
+>()("app/Mailer") {}
+const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
+// ---cut---
+import {
+  brick,
+  defineDatabase,
+  defineListener,
+  defineService,
+  emitEvent,
+  outboxTable,
+  runInTransaction,
+} from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+
+const database = defineDatabase({
+  sqlite: "./app.db",
+  tables: { orders, outbox: outboxTable("sqlite") },
+});
+
+const ordersService = defineService("orders", {
+  database,
+  events: {
+    shipped: Schema.Struct({ id: Schema.String, email: Schema.String }),
+  },
+});
+
+ordersService.action({
+  name: "ship",
+  input: Schema.Struct({ id: Schema.String, email: Schema.String }),
+  execute: ({ input, ctx }) =>
+    runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        yield* tx
+          .update(orders)
+          .set({ status: "shipped" })
+          .where(eq(orders.id, input.id));
+        yield* emitEvent(ordersService.events.shipped, input);
+      }),
+    ),
+});
+
+const sendShippedEmail = defineListener({
+  name: "send-shipped-email",
+  on: ordersService.events.shipped,
+  run: function* ({ payload }) {
+    const mailer = yield* Mailer;
+    yield* mailer.send(payload.email, `Order ${payload.id} has shipped.`);
+  },
+});
+
+export default brick({
+  services: [ordersService],
+  layer: MailerLive,
+  events: { listeners: [sendShippedEmail] },
+});
+```
+
+## An event is a row in the outbox
+
+`outboxTable("sqlite")` or `outboxTable("postgres")` returns a Drizzle table named `brick_outbox`. A service whose database holds it records events, and a service without it does not. Brick does not create the table. Add it to the database's `tables` and create it with your migrations, or with `syncSchema(database)` in a test.
+
+When an event is recorded, Brick inserts one row per listener that wants it, in the same transaction as your write. If the process dies after the commit, the rows are still there and the next dispatcher delivers them. If the write rolls back, the rows roll back with it, so no listener hears about a change that never happened. When no listener wants an event, Brick records nothing.
+
+Each row has a `status`: `pending`, `claimed`, `delivered`, or `dead`. Delivered rows are deleted after one day by default.
+
+## Declare events to type their payloads
+
+The `events` option of `defineService` declares the events the service emits, each with an `effect/Schema` for its payload. The service then offers each one as `service.events.<name>`, named `<service>.<name>` on the wire. `defineEvents("orders", { ... })` does the same without a service.
+
+A declared event gives you two checks:
+
+- `emitEvent(ordersService.events.shipped, payload)` checks the payload against the schema and fails as a defect when it does not match.
+- `defineListener({ on: ordersService.events.shipped })` types `payload` and decodes it with the schema before `run` sees it.
+
+A service that declares events records only those events and the CRUD events of its resources. A service without a declaration records any name. A payload cannot mark a field `Sensitive`. Carry an id instead, and load the secret in the listener.
+
+## CRUD writes record their own events
+
+A resource registered with `crud` records `<resource>.create`, `<resource>.update`, and `<resource>.delete` in the transaction of the write. The payloads have these shapes:
+
+| Event               | Payload                 |
+| ------------------- | ----------------------- |
+| `<resource>.create` | `{ id, row }`           |
+| `<resource>.update` | `{ id, before, after }` |
+| `<resource>.delete` | `{ id, row }`           |
+
+Rows hold the fields that are readable, so a field without `read: true` never reaches a listener. A bulk write records one event per row. Reads record nothing. Set `events: false` in the `crud` options to turn this off for one resource.
+
+## `emitEvent` reads the call it runs in
+
+`emitEvent(event, payload)` takes no `ctx`. Inside an action, a hook, or a tool, it records into the outbox of the service's own database, and the call's `traceId` follows the event to its listeners. Outside a call, in a listener or in `app.runPromise`, it records into the outbox that owns the event name. That is the app's only outbox, or the outbox of the service whose name starts the event name.
+
+```ts
+import { brick, emitEvent } from "@brickkit/core";
+const app = brick({ services: [], events: {} });
+// ---cut---
+// A callback that a third-party library calls, outside any request.
+const queueEmail = (to: string) =>
+  app.runPromise(emitEvent("email.queued", { to }));
+```
+
+`emitEvent` fails as a defect when the app has no `events` option, or when no database with an outbox table can take the event.
+
+## Group writes and events in one transaction
+
+On its own, `emitEvent` commits the event in a transaction of its own. Inside `runInTransaction(ctx.db, (tx) => ...)`, it joins that transaction. The event commits with your writes, or rolls back with them. The listeners see it only after the outermost transaction commits. A `runInTransaction` inside another one becomes a savepoint, so a nested failure undoes only the nested work.
+
+`onTransactionCommit(effect)` runs an effect after the open transaction commits, and never when it rolls back. Use it for work that must not happen for a rolled-back write but does not need the retries of a listener, such as clearing a cache. Outside a transaction it runs at once.
+
+## A listener runs after the commit
+
+`defineListener({ name, on, run })` makes a listener. Pass it to `brick({ events: { listeners } })`.
+
+- `name` is unique among the app's listeners, and cannot contain `:`.
+- `on` is a declared event, an event name, or a list of either. A trailing `*` matches a prefix, as in `orders.*`, and `*` alone matches every event.
+- `run` is a generator function or a function that returns an Effect. It may read any service of the app's `layer`.
+
+`run` receives the delivery: `id`, `name`, `payload`, `occurredAt`, `traceId`, `source`, `listener`, `deliveryId`, and `attempt`. The delivery continues the trace of the request that caused the event, so the dashboard shows both in one trace.
+
+Delivery is at least once. A listener that times out or fails after its side effect can run again for the same event. `deliveryId` is `<event id>:<listener>` and stays the same on every retry. Pass it to the email or payment provider as an idempotency key, or store it with a unique constraint.
+
+A listener runs without a request, so no middleware provides an actor. To call an action that needs one, provide a system actor of your app's type: `ship.run(input).pipe(Effect.provideService(Actor, systemActor))`.
+
+## Failed deliveries retry, then park as dead
+
+When `run` fails or dies, Brick schedules the delivery again. The wait starts at one second and doubles on each attempt, up to `maxBackoffMs` (five minutes). After `maxAttempts` attempts (eight by default), the row becomes `dead` and Brick stops trying.
+
+A listener can decide what to do for each error. Declare `errors`, as an action does, and return `"retry"` or `"dead"` from `retry`:
+
+```ts
+import { defineListener } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+// ---cut---
+class AddressRejected extends Schema.TaggedError<AddressRejected>()(
+  "AddressRejected",
+  { message: Schema.String },
+) {}
+
+const welcome = defineListener({
+  name: "welcome-email",
+  on: "user.create",
+  errors: [AddressRejected],
+  retry: (error) => (error._tag === "AddressRejected" ? "dead" : "retry"),
+  maxAttempts: 5,
+  run: () => Effect.fail(new AddressRejected({ message: "Bounced" })),
+});
+```
+
+An error that the listener does not declare arrives as `{ _tag: "UnknownFailure", message, cause }`. `retry` cannot add attempts. Once `maxAttempts` runs out, the delivery is dead whatever `retry` returns.
+
+`app.events.retryDead()` puts every dead delivery back in line, and `app.events.retryDead(deliveryId)` puts back one. `app.events.counts()` returns how many rows are in each status.
+
+## Tune the dispatcher in `dispatch`
+
+The dispatcher polls the outbox, claims due rows, and runs their listeners. It also runs right after a commit that recorded an event, so a listener usually starts within milliseconds. Set its options in `brick({ events: { dispatch } })`:
+
+| Option              | Default    | Meaning                                                                    |
+| ------------------- | ---------- | -------------------------------------------------------------------------- |
+| `timer`             | `true`     | Poll on a timer and after each commit. `false` delivers only on `drain()`. |
+| `intervalMs`        | `1000`     | How often to look for due rows.                                            |
+| `batchSize`         | `50`       | Most rows claimed at once.                                                 |
+| `maxAttempts`       | `8`        | Attempts before a row is dead, unless the listener sets its own.           |
+| `claimTimeoutMs`    | `60000`    | How long a claimed row may run before another dispatcher takes it.         |
+| `maxBackoffMs`      | `300000`   | The longest wait before a retry.                                           |
+| `retainDeliveredMs` | `86400000` | How long delivered rows stay. `0` deletes them at once.                    |
+
+`dispatch: false` makes the process record events without delivering them. The [process role](/docs/process-roles) decides the same thing per process: an `api` process only records, and a `worker` process delivers.
+
+Several processes can share one outbox. Each one claims rows before it runs them, so a delivery runs in one process at a time. A process that dies mid-delivery leaves a claimed row, and another process takes it over after `claimTimeoutMs`.
+
+## Listeners can be durable workflows
+
+With `workflow: true`, a listener's `run` is a durable workflow. It can split its work into activities that do not repeat after a restart, and it can sleep for days. See [Workflows](/docs/workflows).
+
+## Next
+
+- [Send an email after sign-up](/docs/guides/send-email-after-signup) wires a listener to a CRUD event.
+- [Retry a failed listener](/docs/guides/retry-a-failed-listener) shows how to find and replay dead deliveries.
+- [Schedules](/docs/schedules) runs work at set times instead of after a write.

@@ -1,104 +1,233 @@
 ---
-title: API Cheatsheet
-description: Quick reference of all public functions, classes, and types in Brick-TS.
+title: Cheatsheet
+description: The most-used Brick 0.17 calls on one page, each in a block that compiles.
+snippets: checked
 ---
 
-A quick reference of commonly used public exports from `@brickkit/core`, `@brickkit/crud`, and `@brickkit/cli`. For the full surface, see `packages/core/src/index.ts`.
+The calls you write most often, grouped by task. Every block compiles against `@brickkit/core` 0.17. The [API reference](/docs/reference/api) has the full signatures.
 
-## Core Primitives (`@brickkit/core`)
+## Declare a database and a service
 
-| Export                             | Kind     | Description                                                                                 |
-| :--------------------------------- | :------- | :------------------------------------------------------------------------------------------ |
-| `defineService(name, options)`     | Function | Creates an isolated service domain with optional database, context resolver, and lifecycle. |
-| `defineAction(config)`             | Function | Constructs a typed action with input/output validation, error helpers, and authorization.   |
-| `defineResource(service, config)`  | Function | Binds a Drizzle table to a service with explicit primary key identity.                      |
-| `useService(service, { from })`    | Function | Calls another service's actions in-process, typed from the service, with context isolation. |
-| `useDeps(service)`                 | Function | Reads a service's deps in listeners, schedules and steps (`ctx.deps` elsewhere).            |
-| `defineStorage({ driver })`        | Function | Declares key-value storage (`redis()`, `memory()`) or tenant-scoped file storage (`s3()`).  |
-| `brick(options)`                   | Function | Instantiates an Elysia HTTP server gateway precompiled with services and routes.            |
-| `t` / `Type`                       | Object   | TypeBox schema builder for declaring runtime input and output data shapes.                  |
-| `Static<typeof Schema>`            | Type     | Incurs static TypeScript compile-time types from TypeBox runtime schemas.                   |
-| `validateWithSchema(schema, data)` | Function | Directly validates arbitrary data against a TypeBox schema.                                 |
+```ts
+import { brick, defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-## Database Integration (`@brickkit/core`)
+export const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+});
 
-| Export                                   | Kind     | Description                                                                        |
-| :--------------------------------------- | :------- | :--------------------------------------------------------------------------------- |
-| `defineDatabase(options)`                | Function | Configures a lazy database handle for SQLite or PostgreSQL.                        |
-| `syncSchema(serviceOrTables, db?)`       | Function | Explicit development/test helper to create SQLite tables from Drizzle definitions. |
-| `ensureResourceIndexes(db, table, opts)` | Function | Generates secondary B-Tree indexes and PostgreSQL trigram search indexes.          |
-| `ensureSQLiteFts(db, table, searchCols)` | Function | Creates an FTS5 full-text search sidecar table with sync triggers on SQLite.       |
-| `buildFtsMatchQuery(query)`              | Function | Formats user search queries into sanitized SQLite FTS5 MATCH expressions.          |
-| `isDatabaseHandle(value)`                | Function | Type guard checking if an object is a Brick database handle.                       |
+const database = defineDatabase({ tables: { orders }, sqlite: "./app.db" });
+export const ordersService = defineService("orders", { database });
 
-## Errors & Builders (`@brickkit/core`)
+export default brick({ services: [ordersService] });
+```
 
-| Export                          | Kind     | Description                                                                              |
-| :------------------------------ | :------- | :--------------------------------------------------------------------------------------- |
-| `ActionExecutionError`          | Class    | Standard domain error with HTTP status, machine error code, and optional details.        |
-| `ValidationError`               | Class    | Thrown when TypeBox input (400) or output (500) validation fails.                        |
-| `buildErrorHelpers(errorsDef?)` | Function | Generates standard HTTP error helpers (`error.NOT_FOUND`, etc.) and custom action codes. |
+## Add an action
 
-## Typed Client SDK (`@brickkit/core/client`)
+```ts
+import { defineDatabase, defineService, NotFound } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+});
+const ordersService = defineService("orders", {
+  database: defineDatabase({ tables: { orders }, sqlite: ":memory:" }),
+});
+// ---cut---
+import { eq } from "drizzle-orm";
+import { Schema } from "effect";
 
-| Export                       | Kind     | Description                                                                                                                                                                      |
-| :--------------------------- | :------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `createBrickClient(options)` | Function | Instantiates an end-to-end typed HTTP client proxy from backend server types.                                                                                                    |
-| `BrickTransportError`        | Class    | Client error thrown when network connectivity fails, bodies are unparsable, or responses fall outside the declared contract. Aborts propagate the native `AbortError` unwrapped. |
-| `BrickServerError`           | Class    | Client error thrown when the server responds with an unhandled 5xx status code.                                                                                                  |
-| `isBrickTransportError(err)` | Function | Type guard for checking if an error originated from client transport failure.                                                                                                    |
-| `isBrickServerError(err)`    | Function | Type guard for checking if an error is an unexpected 5xx server failure.                                                                                                         |
-| `InferActionInput<T>`        | Type     | Extracts the static TypeScript input payload type for an action.                                                                                                                 |
-| `InferActionOutput<T>`       | Type     | Extracts the static TypeScript return type for an action.                                                                                                                        |
-| `InferActionErrorCodes<T>`   | Type     | Union of all error code strings declared by an action.                                                                                                                           |
+class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
+  "AlreadyShipped",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
 
-## AI & Model Context Protocol (`@brickkit/core`)
+// POST /api/orders/ship
+export const ship = ordersService.action({
+  name: "ship",
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.Struct({ status: Schema.String }),
+  errors: [AlreadyShipped],
+  execute: function* ({ input, ctx }) {
+    const [order] = yield* ctx.db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, input.id));
+    if (!order) return yield* new NotFound({ message: "No such order" });
+    if (order.status === "shipped")
+      return yield* new AlreadyShipped({ message: "Already shipped" });
+    yield* ctx.db
+      .update(orders)
+      .set({ status: "shipped" })
+      .where(eq(orders.id, input.id));
+    return { status: "shipped" };
+  },
+});
+```
 
-| Export                       | Kind     | Description                                                                                                                |
-| :--------------------------- | :------- | :------------------------------------------------------------------------------------------------------------------------- |
-| `defineTool(config)`         | Function | Constructs an LLM-invocable tool. When `input` is present it must be an object schema.                                     |
-| `isTool(value)`              | Function | Type guard checking if an action is designated as an AI tool.                                                              |
-| `createMcpRegistry(options)` | Function | Collects explicitly declared tools into a Model Context Protocol registry.                                                 |
-| `createMcpHandler(options)`  | Function | Generates an MCP-compliant JSON-RPC 2.0 HTTP POST handler from `{ registry, serverInfo }`. Non-POST requests return `405`. |
-| `UnknownToolError`           | Class    | Error thrown when an MCP client requests an unregistered tool name.                                                        |
+## Authenticate and guard
 
-## Plugins (`@brickkit/core`)
+```ts
+import {
+  defineService,
+  Forbidden,
+  middleware,
+  Unauthorized,
+} from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+// ---cut---
+interface User {
+  readonly id: string;
+  readonly admin: boolean;
+}
+class Actor extends Context.Service<Actor, User>()("app/Actor") {}
 
-| Export                                           | Kind     | Description                                                                                    |
-| :----------------------------------------------- | :------- | :--------------------------------------------------------------------------------------------- |
-| `defineServicePlugin(descriptor)`                | Function | Packages reusable capabilities installed at service scope via `service.use()`.                 |
-| `defineResourcePlugin(descriptor)`               | Function | Packages table-attached capabilities installed at resource scope via `resource.use()`.         |
-| `getPluginActionRoute(action, prefix)`           | Function | Retrieves the effective HTTP route configuration bound to a plugin action.                     |
-| `getPluginEndpoints(service, prefix)`            | Function | Retrieves raw HTTP endpoints registered by service and resource plugins.                       |
-| `getActionRoute(action, prefix)`                 | Function | Returns the method and path any action is served at (see [URL Scheme](/docs/routes)).          |
-| `kebabCase(name)`                                | Function | Turns a declared name into its URL segment (`getSummary` → `get-summary`).                     |
-| `loadRecord(resource, { id, ctx, db?, access })` | Function | Loads one row the way [record actions](/docs/resources#resource-actions) do, through `access`. |
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user-id");
+    return id
+      ? Effect.succeed({ id, admin: false })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+  identity: (user) => ({ id: user.id }),
+});
 
-## CRUD Plugin (`@brickkit/crud`)
+const admin = defineService("admin", { middleware: [Authenticated] });
 
-| Export           | Kind      | Description                                                                                                    |
-| :--------------- | :-------- | :------------------------------------------------------------------------------------------------------------- |
-| `crud(options)`  | Function  | Deny-by-default resource plugin providing field-level operations, filtering, and hooks.                        |
-| `FieldPolicy`    | Interface | Configuration options for column visibility (`read`, `create`, `update`, `filter`, `sort`, `schema`, `scrub`). |
-| `CrudOptions`    | Interface | Full options object accepted by `crud()` (`fields`, `access`, `hooks`, `operations`, `routes`, limits).        |
-| `FilterOperator` | Type      | Union of allowed query operators (`eq`, `ne`, `in`, `contains`, `between`, `isNull`, etc.).                    |
+export const purge = admin.action({
+  name: "purge",
+  input: Schema.Struct({}),
+  guard: function* () {
+    const actor = yield* Actor;
+    if (!actor.admin) return yield* new Forbidden({ message: "Admins only" });
+  },
+  execute: () => Effect.succeed({ purged: true }),
+});
+```
 
-## Secrets Management (`@brickkit/core`)
+## Generate CRUD actions
 
-| Export                         | Kind     | Description                                                                                                                                   |
-| :----------------------------- | :------- | :-------------------------------------------------------------------------------------------------------------------------------------------- |
-| `defineSecret(name, options?)` | Function | Declares a secret reference resolved lazily from environment variables or custom sources.                                                     |
-| `SecretRef`                    | Class    | Container wrapping secret names with `.default()`, `.transform()`, `.validate()`, `.url()`, `.value()`, `.require()`, and `.isSet()` methods. |
-| `resolveSecrets(options?)`     | Function | Eagerly validates and resolves all declared secret references.                                                                                |
-| `overrideSecret(name, value)`  | Function | Overrides a secret value in test environments.                                                                                                |
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+const pages = sqliteTable("pages", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+});
+const pagesService = defineService("pages", {
+  database: defineDatabase({ tables: { pages }, sqlite: ":memory:" }),
+});
+// ---cut---
+// POST /api/pages/page/query, GET|PATCH|DELETE /api/pages/page/:id, POST /api/pages/page
+crud(pagesService, {
+  name: "page",
+  table: pages,
+  id: pages.id,
+  access: "public",
+  fields: {
+    id: { read: true, filter: ["eq"] },
+    title: { read: true, create: true, update: true, sort: true },
+  },
+});
+```
 
-## CLI Commands (`@brickkit/cli`)
+## Emit and listen to events
 
-| Command             | Usage                                         | Description                                                            |
-| :------------------ | :-------------------------------------------- | :--------------------------------------------------------------------- |
-| `brick dev`         | `brick dev [entry] [--port <number>]`         | Starts development server with live reload and route banners.          |
-| `brick start`       | `brick start [entry] [--port <number>]`       | Starts production server without file system watching.                 |
-| `brick build`       | `brick build <entry> [--outdir <dir>]`        | Compiles a default-exported `BrickApp` into an AOT Bun server bundle.  |
-| `brick gen openapi` | `brick gen openapi <entry> [--output <file>]` | Extracts OpenAPI 3.1 JSON specification from services.                 |
-| `brick gen client`  | `brick gen client <entry> [--output <file>]`  | Generates a typed browser client contract file (`_brick/contract.ts`). |
-| `brick info`        | `brick info <entry>`                          | Exports the runtime service graph and access policies as JSON.         |
+```ts
+import { defineListener, defineService, emitEvent } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+// ---cut---
+const billing = defineService("billing", {
+  events: { paid: Schema.Struct({ invoiceId: Schema.String }) },
+});
+
+export const pay = billing.action({
+  name: "pay",
+  input: Schema.Struct({ invoiceId: Schema.String }),
+  execute: function* ({ input }) {
+    yield* emitEvent(billing.events.paid, { invoiceId: input.invoiceId });
+  },
+});
+
+export const receipt = defineListener({
+  name: "send-receipt",
+  on: billing.events.paid,
+  run: (delivery) => Effect.log("paid", delivery.payload.invoiceId),
+});
+```
+
+## Run on a schedule
+
+```ts
+import { brick, defineSchedule } from "@brickkit/core";
+import { Effect } from "effect";
+// ---cut---
+const cleanup = defineSchedule({
+  name: "nightly-cleanup",
+  cron: "0 3 * * *",
+  timeZone: "UTC",
+  run: () => Effect.log("cleaning up"),
+});
+
+export default brick({ events: { schedules: [cleanup] } });
+```
+
+## Read a secret
+
+```ts
+import { defineSecret } from "@brickkit/core";
+// ---cut---
+const stripeKey = defineSecret("STRIPE_SECRET_KEY");
+const key: string = stripeKey.require();
+```
+
+## Test an action
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+const svc = defineService("math", {});
+const add = svc.action({
+  name: "add",
+  public: true,
+  input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
+  execute: ({ input }) => Effect.succeed(input.a + input.b),
+});
+// ---cut---
+import { TestApp } from "@brickkit/core/testing";
+
+const sum = await Effect.runPromise(
+  add
+    .run({ a: 1, b: 2 })
+    .pipe(Effect.provide(TestApp.layer({ services: [svc] }))),
+);
+```
+
+## Call from a browser
+
+```ts nocheck
+import { createBrickClient } from "@brickkit/core/client";
+import { contract } from "./_brick/contract"; // brick gen client src/app.ts
+
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
+const { status } = await api.orders.ship({ id: "ord_1" });
+```
+
+## Run the CLI
+
+```sh
+brick dev src/app.ts           # app on :4000, dashboard on :9400
+brick gen client src/app.ts    # write _brick/contract.ts
+brick db generate              # write a migration
+brick start --role worker      # events and schedules, no HTTP
+```
+
+## Next
+
+- [API reference](/docs/reference/api) lists every export with its signature.
+- [Services and actions](/docs/services-and-actions) explains actions, input, and output.
+- [CLI commands](/docs/reference/cli) lists every command and flag.

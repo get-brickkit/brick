@@ -1,0 +1,137 @@
+---
+title: Services and actions
+description: How a service groups actions around one database, and how an action runs the same way over HTTP and in process.
+snippets: checked
+---
+
+A service is a named group of actions that share a database and a middleware. An action is one typed call that decodes its input, runs `execute`, and checks its output. Brick serves each action as an HTTP route, and your code calls the same action in process with `run`.
+
+```ts
+import { defineService, NotFound } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const books = new Map([["1", { id: "1", title: "Dune" }]]);
+
+export const library = defineService("library");
+
+export const getBook = library.action({
+  name: "getBook",
+  method: "GET",
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.Struct({ id: Schema.String, title: Schema.String }),
+  execute: function* ({ input }) {
+    const book = books.get(input.id);
+    if (!book) return yield* new NotFound({ message: "No such book" });
+    return book;
+  },
+});
+```
+
+`getBook` answers `GET /api/library/get-book?id=1`.
+
+## A service owns its data
+
+`defineService(name, options)` takes four options, all optional:
+
+| Option       | What it does                                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------------- |
+| `database`   | A handle from `defineDatabase`. Every action of the service reads it as `ctx.db`.                   |
+| `middleware` | What runs before each action, in order: usually the one that resolves the caller.                   |
+| `events`     | The event catalog: a payload schema per event name, used as `service.events.<name>`.                |
+| `storage`    | Where the service's rate limits and webhook replay keep their counts, instead of the app's storage. |
+
+The name is the first segment of every route, and it names the service in traces, the dashboard, and the client: `api.library.getBook()`.
+
+A service is the boundary of its tables. Other services call its actions or listen to its events, and never query its tables. The [project structure](/docs/project-structure) page explains the rule and the lint that enforces it.
+
+## An action declares its whole contract
+
+The declaration says everything a caller can rely on, so Brick builds the route, the OpenAPI entry and the client types from it:
+
+| Option                | What it does                                                                             |
+| --------------------- | ---------------------------------------------------------------------------------------- |
+| `name`                | The action's name. The route uses its kebab case: `getBook` is `/get-book`.              |
+| `method`              | `POST` unless set. `GET` and `DELETE` read the input from the query string.              |
+| `path`                | A route relative to the service, such as `/books/:id`.                                   |
+| `input`               | The schema the call's input is decoded with. A call that fails it answers `400`.         |
+| `output`              | The schema the result is checked and encoded with. A result that fails it answers `500`. |
+| `errors`              | The error classes `execute` may fail with, besides the standard ones.                    |
+| `guard`               | Runs before `execute`, and refuses the call by failing.                                  |
+| `public`              | Skips the service's middleware, so anyone may call the action.                           |
+| `rateLimit`           | At most `max` calls per `windowMs`, per IP, per caller, or per a key you compute.        |
+| `strict`              | Rejects input keys the schema does not declare (the default). `false` drops them.        |
+| `description`, `tags` | Text for the OpenAPI document.                                                           |
+
+[Input and output](/docs/input-and-output), [Errors](/docs/errors), [Guards](/docs/guards), and [Rate limits](/docs/rate-limits) cover these in depth.
+
+## `execute` is a generator or an Effect
+
+Write `execute` as a generator function. Each `yield*` runs an Effect and gives back its value: a query, another action, a service from the layer. Brick runs the generator as one traced span named `<service>.<action>`:
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+class Greeter extends Context.Service<
+  Greeter,
+  { readonly greet: (name: string) => Effect.Effect<string> }
+>()("app/Greeter") {}
+
+const people = defineService("people");
+// ---cut---
+people.action({
+  name: "welcome",
+  input: Schema.Struct({ name: Schema.String }),
+  execute: function* ({ input }) {
+    const greeter = yield* Greeter;
+    const message = yield* greeter.greet(input.name);
+    yield* Effect.log(`welcomed ${input.name}`);
+    return { message };
+  },
+});
+```
+
+When there is nothing to `yield*`, return an Effect instead: `execute: () => Effect.succeed({ ok: true })`. A generator with no `yield` fails the `require-yield` lint rule.
+
+Never `await` or `throw` inside `execute`. A thrown value is a defect. The call answers `500`, and Brick logs the error. Fail with an error class instead, as [Errors](/docs/errors) shows.
+
+The second argument holds `ctx`. `ctx.db` is the service's database, and `ctx.request`, `ctx.traceId` and `ctx.requestId` describe the call. Everything else, such as the caller or an API client, comes from `yield*`.
+
+## One action, three ways to call it
+
+The same action runs over HTTP, from another action and from a test. Each way runs the whole pipeline: the middleware, the input check, the guard, `execute`, and the output check.
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const library = defineService("library");
+const getBook = library.action({
+  name: "getBook",
+  method: "GET",
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.Struct({ id: Schema.String, title: Schema.String }),
+  execute: ({ input }) => Effect.succeed({ id: input.id, title: "Dune" }),
+});
+// ---cut---
+const program = Effect.gen(function* () {
+  const book = yield* getBook.run({ id: "1" });
+  return book.title;
+});
+```
+
+`getBook.run(input)` is an Effect. Its error type is the action's declared errors plus the standard ones, so a caller can handle each one with `Effect.catchTag`. Its requirements include what the service's middleware provides, so a test or a schedule must provide the caller. [Layers and dependencies](/docs/layers-and-dependencies) shows how.
+
+To call a service without importing its action modules, use `useService(service)`. Each action is a method that returns an Effect: `useService(library).getBook({ id: "1" })`.
+
+## Importing a file registers its actions
+
+`library.action({ ... })` registers the action on the service when the module runs. A module that nothing imports registers nothing, and its route does not exist. Import every module that defines actions before `brick()` runs, or let the CLI's [services manifest](/docs/project-structure#the-manifest-imports-every-definition) import them for you.
+
+A service name, or an action name within one service, defined again from another file throws. A module that runs again, as on a dev reload, replaces its own definitions instead.
+
+## Next
+
+- [Input and output](/docs/input-and-output) explains how schemas decode and encode a call.
+- [Errors](/docs/errors) explains how an action fails.
+- [Routes and HTTP](/docs/routes-and-http) lists the route each action gets.

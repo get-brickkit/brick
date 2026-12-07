@@ -1,0 +1,310 @@
+---
+title: Audit log
+description: How Brick records who changed what, in the same transaction as the change, once a database holds an audit table.
+snippets: checked
+---
+
+An audit log answers "who changed this record, when, and through which request". Add `auditTable` to a service's database, and Brick inserts a row for every change the service makes. A service without the table records nothing and pays nothing.
+
+```ts title="src/orders.ts"
+import {
+  auditTable,
+  crud,
+  defineDatabase,
+  defineService,
+  middleware,
+  Unauthorized,
+} from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { Context, Effect } from "effect";
+
+const orders = pgTable("orders", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+});
+
+class Actor extends Context.Service<
+  Actor,
+  { id: string; email: string; orgId: string }
+>()("app/Actor") {}
+declare const readSession: (
+  request: Request,
+) => Effect.Effect<Actor["Service"], Unauthorized>;
+// ---cut---
+export const auditLog = auditTable("postgres");
+
+const database = defineDatabase({
+  postgres: process.env.DATABASE_URL!,
+  tables: { orders, auditLog },
+});
+
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => readSession(request),
+  // Required: the log names the actor from it.
+  identity: (user) => ({ id: user.id, label: user.email, tenant: user.orgId }),
+});
+
+export const ordersService = defineService("orders", {
+  database,
+  middleware: [Authenticated],
+});
+
+export const order = crud(ordersService, {
+  name: "order",
+  table: orders,
+  access: { guard: () => Effect.void },
+  fields: {
+    id: { read: true, create: true },
+    status: { read: true, create: true, update: true },
+  },
+});
+```
+
+`order.create`, `order.update`, and `order.delete` are now recorded, over HTTP and in-process. Brick does not create the table. Your [migrations](/docs/migrations) create it, as for any table.
+
+## Brick records every write, not every call
+
+| Change                                                               | Recorded                                                 | Written                        |
+| -------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------ |
+| CRUD `create`, `update`, `delete`                                    | Always                                                   | In the write's own transaction |
+| CRUD bulk writes                                                     | One row per record                                       | In the bulk call's transaction |
+| A [command](/docs/resources-and-crud#a-command-keeps-the-rules-pure) | Always, unless `audit: false`                            | In the command's transaction   |
+| Any other action, resource action or tool                            | When its HTTP method is not `GET`, unless `audit: false` | After the action succeeded     |
+| A [webhook](/docs/webhooks) delivery                                 | When `execute` returns, unless `audit: false`            | After `execute` returned       |
+| A `GET`, a CRUD read, a refused or failed call                       | Never                                                    |                                |
+
+The method decides, not the name. An action named `getReport` is a `POST` unless it says otherwise, so it is recorded. A `POST` that only reads, such as a search or a read-only MCP tool, sets `audit: false`. A plain action can say which record it changed, so a reader can find it:
+
+```ts
+import {
+  auditTable,
+  defineDatabase,
+  defineService,
+  middleware,
+} from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { Context, Effect, Schema } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1" }),
+  identity: (a) => ({ id: a.id }),
+});
+const orders = pgTable("orders", { id: text("id").primaryKey() });
+const ordersService = defineService("orders", {
+  database: defineDatabase({
+    postgres: "postgres://localhost/app",
+    tables: { orders, auditLog: auditTable("postgres") },
+  }),
+  middleware: [Authenticated],
+});
+// ---cut---
+ordersService.action({
+  name: "refund",
+  input: Schema.Struct({ orderId: Schema.String }),
+  audit: { resource: "order", record: ({ input }) => input.orderId },
+  execute: () => Effect.succeed({ refunded: true }),
+});
+```
+
+`record` receives the validated `input` and the `result`. On a sign-up action nobody is signed in yet, so name the new user by the record: `record: ({ result }) => result.userId`.
+
+## The actor comes from the middleware's identity
+
+A service with an audit table needs a middleware that declares an `identity`. Brick refuses to start without one. The row stores exactly the `id`, `label`, and `tenant` it returned, as opaque strings. A listener or schedule that provides a [system actor](/docs/authentication#a-call-without-a-request-needs-an-actor) is recorded under it. A public action that the dashboard calls has no middleware, so its row names the signed-in dashboard user.
+
+## The table holds no values
+
+The default name is `brick_audit`. `auditTable("postgres", { name: "audit_log" })` renames it. Its columns match 0.16, so an app keeps its log across the upgrade.
+
+| Column                              | Holds                                                                      |
+| ----------------------------------- | -------------------------------------------------------------------------- |
+| `seq`                               | The primary key, in insertion order.                                       |
+| `id`                                | A unique row id.                                                           |
+| `at`                                | When the change ran.                                                       |
+| `service`, `action`                 | What ran, such as `orders` and `order.update`.                             |
+| `resource`, `record_id`             | Which record, such as `order` and `42`. Null when the action does not say. |
+| `actor_id`, `actor_label`, `tenant` | What `identity` returned. Null for an anonymous call.                      |
+| `trace_id`, `request_id`            | The ids of the call, to find its request in the traces.                    |
+| `meta`                              | JSON that your code passes to `recordAudit`. Brick never fills it.         |
+
+Brick copies no input, output or row data into the log. A log that held the values would be a second copy of your data, without its access rules. `trace_id` and `request_id` are stored as the caller sent them, so they are not proof of anything.
+
+## A CRUD write and its row commit together
+
+A CRUD write and a command insert their audit row inside the transaction of the write. The row exists exactly when the write committed.
+
+A plain action owns no transaction that Brick could join, because `execute` does its own writes. Brick inserts the row after the action succeeded, as a write of its own. If that insert fails, the change stays, the caller gets its result, and Brick logs the row as an error. For a row that must not go missing, write it yourself in your transaction with `recordAudit`:
+
+```ts
+import {
+  auditTable,
+  defineDatabase,
+  defineService,
+  middleware,
+  recordAudit,
+  runInTransaction,
+} from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { Context, Effect, Schema } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1" }),
+  identity: (a) => ({ id: a.id }),
+});
+const orders = pgTable("orders", {
+  id: text("id").primaryKey(),
+  status: text("status").notNull(),
+});
+const ordersService = defineService("orders", {
+  database: defineDatabase({
+    postgres: "postgres://localhost/app",
+    tables: { orders, auditLog: auditTable("postgres") },
+  }),
+  middleware: [Authenticated],
+});
+// ---cut---
+ordersService.action({
+  name: "cancel",
+  input: Schema.Struct({ orderId: Schema.String, reason: Schema.String }),
+  execute: ({ input, ctx }) =>
+    runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        yield* tx
+          .update(orders)
+          .set({ status: "cancelled" })
+          .where(eq(orders.id, input.orderId));
+        yield* recordAudit(
+          ctx,
+          {
+            resource: "order",
+            recordId: input.orderId,
+            meta: { reason: input.reason },
+          },
+          { tx },
+        ).pipe(Effect.orDie);
+      }),
+    ),
+});
+```
+
+Once `tx` commits, that row is the record of the call, and Brick adds no row of its own. Without `tx`, `recordAudit` inserts at once. Its error type is `unknown`, so end it in `Effect.orDie`. A failed insert then fails the call with 500 and rolls the write back.
+
+## Make the table append-only in the database
+
+Brick only inserts. Keeping other code from changing the log is the database's job. Add triggers that refuse `UPDATE` and `DELETE` to the migration that creates the table, and replace `brick_audit` with your table name if you renamed it.
+
+```sql title="SQLite"
+CREATE TRIGGER brick_audit_no_update BEFORE UPDATE ON brick_audit
+BEGIN
+  SELECT RAISE(ABORT, 'brick_audit is append-only');
+END;
+
+CREATE TRIGGER brick_audit_no_delete BEFORE DELETE ON brick_audit
+BEGIN
+  SELECT RAISE(ABORT, 'brick_audit is append-only');
+END;
+
+CREATE TRIGGER brick_audit_no_replace BEFORE INSERT ON brick_audit
+WHEN EXISTS (SELECT 1 FROM brick_audit WHERE seq = NEW.seq OR id = NEW.id)
+BEGIN
+  SELECT RAISE(ABORT, 'brick_audit is append-only');
+END;
+```
+
+```sql title="Postgres"
+CREATE FUNCTION brick_audit_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION '% is append-only', TG_TABLE_NAME;
+END;
+$$;
+
+CREATE TRIGGER brick_audit_no_change BEFORE UPDATE OR DELETE ON brick_audit
+  FOR EACH ROW EXECUTE FUNCTION brick_audit_append_only();
+
+CREATE TRIGGER brick_audit_no_truncate BEFORE TRUNCATE ON brick_audit
+  FOR EACH STATEMENT EXECUTE FUNCTION brick_audit_append_only();
+```
+
+A trigger stops statements, not the table's owner, who can drop it. On Postgres, run the app as a role that does not own the table. Grant it `INSERT` and `SELECT`, and `USAGE` on the sequence behind `seq`, or every insert fails:
+
+```sql title="Postgres grants"
+GRANT INSERT, SELECT ON brick_audit TO app_role;
+GRANT USAGE ON SEQUENCE brick_audit_seq_seq TO app_role;
+```
+
+## Read the log with a read-only resource
+
+The table is a Drizzle table, so you read it like any other. To show it in your app, give it a CRUD resource with every write turned off. `crud` refuses at startup a resource over the audit table that allows a write, because a write through the API could forge or delete rows:
+
+```ts
+import {
+  auditTable,
+  crud,
+  defineDatabase,
+  defineService,
+  Forbidden,
+  middleware,
+} from "@brickkit/core";
+import { Context, Effect } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string; role: string }>()(
+  "app/Actor",
+) {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1", role: "auditor" }),
+  identity: (a) => ({ id: a.id }),
+});
+const auditLog = auditTable("postgres");
+const ordersService = defineService("orders", {
+  database: defineDatabase({
+    postgres: "postgres://localhost/app",
+    tables: { auditLog },
+  }),
+  middleware: [Authenticated],
+});
+// ---cut---
+export const auditEntry = crud(ordersService, {
+  name: "auditEntry",
+  table: auditLog,
+  id: auditLog.seq,
+  operations: { create: false, update: false, delete: false },
+  access: {
+    guard: function* () {
+      if ((yield* Actor).role !== "auditor")
+        return yield* new Forbidden({ message: "Auditors only" });
+    },
+  },
+  fields: {
+    seq: { read: true, sort: true, filter: ["gt"] },
+    at: { read: true, sort: true, filter: ["gte", "lte"] },
+    action: { read: true, filter: ["eq", "startsWith"] },
+    resource: { read: true, filter: ["eq"] },
+    recordId: { read: true, filter: ["eq"] },
+    actorId: { read: true, filter: ["eq"] },
+    tenant: { read: true, filter: ["eq"] },
+    meta: { read: true },
+  },
+});
+```
+
+On Postgres, `seq` is taken when a row is inserted, not when its transaction commits. A row with a higher `seq` can become visible before a lower one, and a rollback leaves a gap. A reader that polls for `seq > last` can skip a row and never see it. Stop the read at rows newer than your longest transaction plus a margin.
+
+## The design has limits
+
+- A listener, a schedule, a workflow step or a socket handler that changes data records nothing, unless it does so through an action.
+- A refused call, a read, and the before and after values of fields are not recorded.
+- Brick does not chain or sign rows, prune old ones, or export them.
+- A command records a row even when its `decide` changed nothing.
+
+## Next
+
+- [Authentication](/docs/authentication) declares the `identity` the log records.
+- [Resources and CRUD](/docs/resources-and-crud) covers the writes the log records.
+- [Change history](/docs/guides/change-history) keeps the values of each change.

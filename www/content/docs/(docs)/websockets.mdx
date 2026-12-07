@@ -1,0 +1,185 @@
+---
+title: WebSockets
+description: How a typed socket carries schema-checked events both ways, sends to rooms, and reaches clients on other processes.
+snippets: checked
+---
+
+`service.socket()` declares a WebSocket route with typed events in both directions. The client sends the events in `input`, the server sends the events in `output`, and each payload is checked against its `effect/Schema`. The service's middleware decides who connects, and rooms decide who receives what.
+
+```ts
+import { middleware, Unauthorized } from "@brickkit/core";
+import { Context } from "effect";
+class Actor extends Context.Service<Actor, { readonly id: string }>()(
+  "app/Actor",
+) {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user");
+    return id
+      ? Effect.succeed({ id })
+      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+  },
+});
+// ---cut---
+import { brick, defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const chat = defineService("chat", { middleware: [Authenticated] });
+
+const Message = Schema.Struct({
+  room: Schema.String,
+  from: Schema.String,
+  text: Schema.String,
+});
+
+const live = chat.socket({
+  name: "live",
+  input: { ping: Schema.Null },
+  output: { message: Message, pong: Schema.Null },
+  rooms: function* () {
+    return [`user:${(yield* Actor).id}`];
+  },
+  // Check that the caller is a member of the room in a real app.
+  join: ({ room }) => Effect.succeed(room.startsWith("room:")),
+  handlers: {
+    ping: ({ socket }) => socket.send("pong", null),
+  },
+});
+
+chat.action({
+  name: "post",
+  input: Schema.Struct({ room: Schema.String, text: Schema.String }),
+  execute: function* ({ input }) {
+    const actor = yield* Actor;
+    yield* live.emit(`room:${input.room}`, "message", {
+      room: input.room,
+      from: actor.id,
+      text: input.text,
+    });
+  },
+});
+
+export default brick({ services: [chat] });
+```
+
+The socket is served at `GET /api/chat/live`. In the browser, `api.chat.live.connect()` from the [typed client](/docs/client/sockets) opens it, and `join("room:42")` asks to join a room.
+
+## Each event has a schema
+
+A frame on the wire is JSON: `{ "event": "message", "data": { ... } }`, over the `brick.v1` subprotocol. Brick decodes each client frame with the schema of its event before the handler runs, and encodes each server event with its schema before it sends it. A `Schema.Date` travels as an ISO string and arrives in the handler as a `Date`.
+
+A handler receives `input`, `ctx`, and `socket`. `socket.send(event, payload)` sends to this connection only. `open` and `close` callbacks run when the connection opens and closes. Every callback returns an Effect or is a generator function, and may read any service of the app's layer.
+
+A frame larger than 64 KiB closes the connection with code `1009`.
+
+## The middleware runs at the upgrade and before every message
+
+The service's middleware runs when the client asks to upgrade, and again before each message. When it fails with `Unauthorized`, the upgrade is refused. A handler, `guard`, `rooms`, and `join` can all read what the middleware provides, such as `yield* Actor`.
+
+`guard` refuses a connection that the middleware let through. To refuse, fail it with `Forbidden` or `Unauthorized`. A refused upgrade answers `403`, and a refused message closes the connection with code `1008`.
+
+`public: true` skips the middleware. The socket then opens with no actor, and its `guard` decides who may connect.
+
+By default, Brick accepts an upgrade only from the request's own origin. List other browser origins in `allowedOrigins`. Set `allowMissingOrigin: true` to accept clients that send no `Origin` header, such as servers and tests.
+
+## Rooms decide who receives an emit
+
+A room is a string such as `user:42` or `room:general`. A connection enters rooms in two ways:
+
+- `rooms` returns the rooms that the server puts the connection in when it opens.
+- `join` decides each room that the client asks to join. Without `join`, Brick refuses every client join.
+
+One connection can be in 100 rooms at once. Change the limit with `maxRooms`.
+
+`live.emit(rooms, event, payload)` sends an event to every connection in one room or a list of rooms. It returns an Effect, so it works from an action, a listener, a schedule, or another socket's handler. Brick checks the payload once and sends the same frame to every connection. Delivery is at most once and not acknowledged. A client that is offline misses the event.
+
+`live.kick(room)` removes every connection from a room. `live.kick(room, { also: "user:42" })` removes only the connections that are also in `user:42`, such as one user's tabs.
+
+## Send after the transaction commits
+
+An emit inside a transaction should not reach clients when the transaction rolls back. Pass the transaction to `emit`:
+
+```ts
+import {
+  defineDatabase,
+  defineService,
+  runInTransaction,
+} from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Schema } from "effect";
+const messages = sqliteTable("messages", {
+  id: text("id").primaryKey(),
+  room: text("room").notNull(),
+  text: text("text").notNull(),
+});
+const database = defineDatabase({ sqlite: ":memory:", tables: { messages } });
+const chat = defineService("chat", { database });
+const Row = Schema.Struct({
+  id: Schema.String,
+  room: Schema.String,
+  text: Schema.String,
+});
+const live = chat.socket({
+  name: "live",
+  input: {},
+  output: { message: Row },
+  handlers: {},
+});
+// ---cut---
+chat.action({
+  name: "post",
+  input: Row,
+  execute: ({ input, ctx }) =>
+    runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.insert(messages).values(input);
+        yield* live.emit(`room:${input.room}`, "message", input, {
+          after: tx,
+        });
+      }),
+    ),
+});
+```
+
+With `after`, Brick sends the emit once the transaction commits, and drops it when the transaction rolls back. Outside a transaction it sends at once.
+
+## A declared handler error keeps the connection open
+
+Declare the errors that a handler may fail with in `errors`, as an action does. A declared error, or a standard one such as `Forbidden`, reaches the client's `onHandlerError` with its `code` and `message`, and the connection stays open. Any other failure or defect is logged, and the connection closes with code `1011`.
+
+## Replay fills the gap after a reconnect
+
+With `replay: { keep, maxAgeMs }`, Brick keeps the last `keep` emits of each room for `maxAgeMs`. A client that reconnects receives the emits it missed in its rooms. When the history no longer covers the gap, the client's `onGap` runs, and the client should fetch the current state again.
+
+Replay positions are signed with a secret. By default the secret is random per process. Set `brick({ sockets: { secret } })` to the same value on every process, so a client can reconnect to another process or after a restart.
+
+## Several processes need a shared broker
+
+`emit` and `kick` go through a broker. The default, `localBroker()`, reaches only the connections of the current process. With more than one process, set `redisBroker()` so an emit on one process reaches clients connected to all of them:
+
+```ts
+import { brick, redisBroker } from "@brickkit/core";
+// ---cut---
+export default brick({
+  services: [],
+  sockets: {
+    broker: redisBroker({ url: process.env.REDIS_URL }),
+    secret: process.env.SOCKET_SECRET,
+  },
+});
+```
+
+`redisBroker` reads `REDIS_URL` when you pass no `url`, then falls back to `redis://localhost:6379`. While Redis is unreachable, it holds up to 1000 emits (`queue`) and reconnects with a growing delay. A broker that you write yourself implements the `SocketBroker` interface.
+
+## Sockets need a listening server
+
+`app.listen()`, `app.serve()`, and `brick start` serve sockets. `app.fetch` does not, so `TestApp`'s `fetch` cannot open one. Test a socket against `app.listen(0)`.
+
+The socket protocol, the route, the close codes, and the broker topics (`<service>.<socket>:<room>`) are the same as in Brick 0.16.
+
+## Next
+
+- [Build a chat room](/docs/guides/build-a-chat-room) puts sockets, rooms, and a database together.
+- [Sockets in the client](/docs/client/sockets) covers `connect`, `join`, and reconnects in the browser.
+- [Raw sockets](/docs/raw-sockets) serves WebSocket clients that do not speak `brick.v1`.

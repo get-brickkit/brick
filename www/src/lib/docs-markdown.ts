@@ -9,6 +9,7 @@ import type { Root } from "mdast";
 import { replaceSource } from "fumadocs-core/mdx-plugins/stringifier";
 import { visit } from "unist-util-visit";
 import { databaseFieldsSchema, databaseTableMarkdown } from "./database-schema";
+import { splitSetup } from "./snippets";
 
 function attribute(
   node: MdxJsxFlowElement | MdxJsxTextElement,
@@ -119,6 +120,15 @@ export function remarkDocsMarkdown() {
             exports.set(declaration.id.name, declaration.init);
         }
       }
+    });
+    // Hidden setup for the snippet check: the page and its Markdown twin
+    // show only what follows the cut marker.
+    visit(tree, "code", (node) => {
+      const { shown } = splitSetup(node.value);
+      if (shown === node.value) return;
+      node.value = shown;
+      const info = [node.lang, node.meta].filter(Boolean).join(" ");
+      replaceSource(file, node, `\`\`\`${info}\n${shown}\n\`\`\``);
     });
     visit(tree, (node) => {
       if (

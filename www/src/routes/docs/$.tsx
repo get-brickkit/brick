@@ -2,7 +2,7 @@ import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import browserCollections from "collections/browser";
 import { useFumadocsLoader } from "fumadocs-core/source/client";
-import { DocsLayout } from "@fumadocs/base-ui/layouts/spacious";
+import { DocsLayout } from "@fumadocs/base-ui/layouts/notebook";
 import {
   DocsBody,
   DocsDescription,
@@ -10,13 +10,11 @@ import {
   DocsTitle,
   MarkdownCopyButton,
   ViewOptionsPopover,
-} from "@fumadocs/base-ui/layouts/spacious/page";
+} from "@fumadocs/base-ui/layouts/notebook/page";
 import { Suspense, useState } from "react";
-import { StarIcon } from "lucide-react";
 
 import { AISearch, AISearchPanel } from "@/components/ai/search";
 import { EditOnGitHub } from "@/components/edit-on-github";
-import { InstallCommand } from "@/components/install-command";
 import { Wordmark } from "@/components/logo";
 import { useMDXComponents } from "@/components/mdx";
 import { baseOptions } from "@/lib/layout.shared";
@@ -83,7 +81,7 @@ function TocFooter({
 }) {
   return (
     <div className="mt-4 shrink-0 border-t border-border pt-4 text-xs text-muted-foreground">
-      {path.startsWith("api-reference/") ? (
+      {path.startsWith("reference/api/") ? (
         // Built from the JSDoc in the source; there is no file here to edit.
         <p>
           Generated from the JSDoc above each export. Edit the comment there.
@@ -131,22 +129,6 @@ const clientLoader = browserCollections.docs.createClientLoader({
         <DocsDescription className="docs-description">
           {frontmatter.description}
         </DocsDescription>
-        {markdownUrl === "/docs/quickstart.md" && (
-          <div className="mb-6 flex flex-wrap items-center gap-3">
-            <InstallCommand command="bun add @brickkit/core @brickkit/cli effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun" />
-            <a
-              href={repoUrl}
-              target="_blank"
-              rel="noreferrer"
-              data-umami-event="github-click"
-              data-umami-event-location="quickstart"
-              className="inline-flex h-11 items-center gap-2 rounded-lg border px-4 text-sm transition-colors hover:border-foreground/25"
-            >
-              <StarIcon aria-hidden="true" className="size-4" />
-              Star on GitHub
-            </a>
-          </div>
-        )}
         <div className="-mt-4 flex flex-row items-center gap-2 border-b pb-6">
           <MarkdownCopyButton
             markdownUrl={markdownUrl}
@@ -187,10 +169,13 @@ function Page() {
           sm: { "data-umami-event": "search-open" } as never,
           full: { "data-umami-event": "search-open" } as never,
         }}
+        tabMode="navbar"
+        links={[{ type: "main", text: "Blog", url: "/blog" }]}
         tree={pageTree}
         aiChat={{
           open: chatOpen,
           onOpenChange: setChatOpen,
+          trigger: true,
           panel: <AISearchPanel />,
         }}
       >

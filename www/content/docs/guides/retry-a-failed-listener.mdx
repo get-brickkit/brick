@@ -1,0 +1,184 @@
+---
+title: Retry a failed listener
+description: Retry a listener on temporary errors, mark the delivery dead at once on permanent ones, and replay the deliveries that gave up.
+snippets: checked
+---
+
+Write a listener that adds each new user to a CRM. When the CRM is down, Brick retries the delivery with a growing delay. When the CRM rejects the contact, Brick marks the delivery `dead` at once, and you replay it after you fix the cause.
+
+You need a Brick app that emits an event and has an `outboxTable()` in its database. [Send an email after signup](/docs/guides/send-email-after-signup) builds one.
+
+## Declare the errors and decide the retry
+
+A failed listener is retried 8 times by default. The wait before a retry starts at 1 second and doubles each time, up to 5 minutes. After the last attempt, Brick marks the delivery `dead`.
+
+Set `maxAttempts` on the listener to change the number of attempts. List the error classes `run` can fail with in `errors`. Then `retry` receives each failure and returns `"retry"` or `"dead"`. Give each error class an `httpApiStatus`, as an action's errors have. Without it, `retry` receives the error as an `UnknownFailure`.
+
+```ts title="src/app.ts"
+import {
+  brick,
+  defineDatabase,
+  defineListener,
+  defineService,
+  emitEvent,
+  outboxTable,
+  syncSchema,
+} from "@brickkit/core";
+import { Context, Effect, Layer, Schema } from "effect";
+
+const outbox = outboxTable("sqlite");
+const database = defineDatabase({ sqlite: "./app.db", tables: { outbox } });
+
+const accounts = defineService("accounts", {
+  database,
+  events: { signedUp: Schema.Struct({ email: Schema.String }) },
+});
+
+accounts.action({
+  name: "signUp",
+  public: true,
+  input: Schema.Struct({ email: Schema.String }),
+  execute: function* ({ input }) {
+    yield* emitEvent(accounts.events.signedUp, input);
+    return { ok: true };
+  },
+});
+
+class CrmUnavailable extends Schema.TaggedError<CrmUnavailable>()(
+  "CrmUnavailable",
+  { message: Schema.String },
+  { httpApiStatus: 503 },
+) {}
+class CrmRejected extends Schema.TaggedError<CrmRejected>()(
+  "CrmRejected",
+  { message: Schema.String },
+  { httpApiStatus: 422 },
+) {}
+
+class Crm extends Context.Service<
+  Crm,
+  {
+    readonly addContact: (
+      email: string,
+    ) => Effect.Effect<void, CrmUnavailable | CrmRejected>;
+  }
+>()("app/Crm") {}
+
+// A fake CRM. It rejects addresses at example.invalid, and is down for the
+// first two calls for any other address.
+const calls = new Map<string, number>();
+const fakeCrm = Layer.succeed(Crm)({
+  addContact: (email) =>
+    Effect.gen(function* () {
+      if (email.endsWith("@example.invalid"))
+        return yield* new CrmRejected({ message: `CRM rejected ${email}` });
+      const call = (calls.get(email) ?? 0) + 1;
+      calls.set(email, call);
+      if (call <= 2)
+        return yield* new CrmUnavailable({ message: "CRM answered 503" });
+      yield* Effect.log(`Added ${email} to the CRM`);
+    }),
+});
+
+const addToCrm = defineListener({
+  name: "add-to-crm",
+  on: accounts.events.signedUp,
+  maxAttempts: 5,
+  errors: [CrmUnavailable, CrmRejected],
+  retry: (error) => (error._tag === "CrmRejected" ? "dead" : "retry"),
+  run: function* ({ payload, attempt }) {
+    yield* Effect.log(`add-to-crm attempt ${attempt} for ${payload.email}`);
+    const crm = yield* Crm;
+    yield* crm.addContact(payload.email);
+  },
+});
+
+// Creates the tables at startup. Use migrations in production.
+const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({
+  services: [accounts],
+  layer: Layer.merge(migrated, fakeCrm),
+  events: { listeners: [addToCrm] },
+});
+```
+
+A failure that is not in `errors`, such as a defect, reaches `retry` as `{ _tag: "UnknownFailure", message, cause }`. `"retry"` cannot add attempts. Once `maxAttempts` runs out, the delivery is marked `dead`. Without `retry`, every failure retries.
+
+To change the defaults for every listener, set `maxAttempts` and `maxBackoffMs` in `brick({ events: { dispatch: { ... } } })`.
+
+## Watch the retries
+
+Start the app.
+
+```sh
+brick dev src/app.ts
+```
+
+In a second terminal, sign up one address the CRM accepts and one it rejects:
+
+```sh
+curl -X POST http://localhost:4000/api/accounts/sign-up \
+	-H "content-type: application/json" -d '{"email":"ada@example.com"}'
+curl -X POST http://localhost:4000/api/accounts/sign-up \
+	-H "content-type: application/json" -d '{"email":"bob@example.invalid"}'
+```
+
+The first terminal shows Ada's delivery retried after 1 second and again after 2 seconds, then delivered. Bob's delivery runs once:
+
+```txt
+[INFO] add-to-crm attempt 1 for ada@example.com
+[INFO] add-to-crm attempt 1 for bob@example.invalid
+[INFO] add-to-crm attempt 2 for ada@example.com
+[INFO] add-to-crm attempt 3 for ada@example.com
+[INFO] Added ada@example.com to the CRM
+```
+
+## Find the dead deliveries
+
+Each delivery is a row in the `brick_outbox` table. A dead delivery has the status `dead`, and `last_error` holds the message of its last failure.
+
+```sh
+sqlite3 app.db "select id, attempts, last_error from brick_outbox where status = 'dead'"
+```
+
+```txt
+evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm|1|CRM rejected bob@example.invalid
+```
+
+The `id` column is the delivery ID: the event ID, a colon, and the listener name. Delivered rows stay in the table for one day. Set `retainDeliveredMs` in `dispatch` to change that.
+
+## Replay a dead delivery
+
+Fix what made the listener fail. Then call `app.events.retryDead` with the delivery ID. It resets the delivery's attempts and makes it due again. Without an ID, it does the same for every dead delivery.
+
+```ts nocheck title="scripts/retry-dead.ts"
+import app from "../src/app";
+
+const deliveryId = process.argv[2];
+const count = (await app.events?.retryDead(deliveryId)) ?? 0;
+console.log(`Put ${count} dead deliveries back in line`);
+await app.stop();
+```
+
+Run it while the app runs:
+
+```sh
+bun scripts/retry-dead.ts evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm
+```
+
+```txt
+Put 1 dead deliveries back in line
+```
+
+The app picks up the delivery and logs `add-to-crm attempt 1 for bob@example.invalid`. The fake CRM still rejects Bob's address, so the delivery is marked `dead` again.
+
+The script only changes the row in the database. The running app looks for due deliveries every second, so it runs the replayed delivery, not the script.
+
+## Next
+
+- [Events and listeners](/docs/events-and-listeners) explains delivery, retries, and the outbox table.
+- [Send an email after signup](/docs/guides/send-email-after-signup) uses `deliveryId` to make a listener safe to repeat.
+- [Test an action](/docs/guides/test-an-action) drives deliveries in a test with `app.events.drain()`.

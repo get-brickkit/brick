@@ -1,0 +1,175 @@
+---
+title: Workflows
+description: How a durable workflow splits work into steps that survive a restart, with sleeps and waits that last days.
+snippets: checked
+---
+
+A workflow is an Effect whose progress Brick saves in your database. It splits its work into activities, and an activity that finished does not run again after a crash or a deploy. A workflow can sleep for days or wait for a signal without holding a process.
+
+```ts
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context } from "effect";
+const users = sqliteTable("users", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull(),
+});
+class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string, template: string) => Effect.Effect<void> }
+>()("app/Mailer") {}
+const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
+// ---cut---
+import {
+  Activity,
+  DurableClock,
+  brick,
+  defineDatabase,
+  defineListener,
+  defineService,
+  outboxTable,
+  workflowEngine,
+} from "@brickkit/core";
+import { Effect, Layer, Schema } from "effect";
+
+const database = defineDatabase({
+  sqlite: "./app.db",
+  tables: { users, outbox: outboxTable("sqlite") },
+});
+const accounts = defineService("accounts", {
+  database,
+  events: { signedUp: Schema.Struct({ email: Schema.String }) },
+});
+
+const sendEmail = (to: string, template: string) =>
+  Activity.make({
+    name: `send-${template}`,
+    execute: Effect.gen(function* () {
+      const mailer = yield* Mailer;
+      yield* mailer.send(to, template);
+    }),
+  });
+
+const onboarding = defineListener({
+  name: "onboarding",
+  on: accounts.events.signedUp,
+  workflow: true,
+  run: ({ payload }) =>
+    Effect.gen(function* () {
+      yield* sendEmail(payload.email, "welcome");
+      yield* DurableClock.sleep({ name: "wait-3-days", duration: "3 days" });
+      yield* sendEmail(payload.email, "tips");
+    }),
+});
+
+export default brick({
+  services: [accounts],
+  layer: Layer.mergeAll(MailerLive, workflowEngine(database)),
+  events: { listeners: [onboarding] },
+});
+```
+
+## The engine lives in your database
+
+Brick runs the `effect/workflow` engine. `workflowEngine(database)` is a layer that provides the `WorkflowEngine` service. Put it in `brick({ layer })`. It creates the `brick_workflow_state` table on first use and saves what a restart needs:
+
+- Each run with its payload, and its result once it ends.
+- The result of each activity attempt that finished.
+- Each durable deferred that completed.
+- The wake time of each durable clock.
+
+A run ends `done`, or `failed` when its handler fails or an activity's failure escapes. A sweep that runs every hour deletes finished runs. It deletes `done` runs after 7 days and `failed` runs after 30. Change this with `workflowEngine(database, { retention: { doneDays, failedDays, intervalMs } })`, or keep every run with `retention: false`.
+
+The engine is the only workflow runtime in Brick.
+
+## Activities run once
+
+`Activity.make({ name, execute, success, error })` wraps one step with a side effect: a charge, an email, a call to another API. The engine saves the activity's result under its `name`. When the run replays after a restart, a finished activity returns the saved result and its `execute` does not run again. Give `success` and `error` schemas when the activity returns a value or fails with one, so the engine can save and read them back.
+
+Code between activities runs again on every replay. Keep side effects inside activities, and keep the code around them deterministic. An activity that was running when the process died runs again. To make it idempotent, pass the run's id or the event's `deliveryId` to the provider as an idempotency key.
+
+## Sleeps and waits outlast the process
+
+`DurableClock.sleep({ name, duration })` pauses the run. A sleep of 60 seconds or less stays in memory. A longer one saves its wake time, and the run suspends without holding a fiber. After a restart, the run sleeps only for the time that was left.
+
+`DurableDeferred` waits for something outside the run, such as an approval. The run creates a token with `DurableDeferred.token(deferred)` and sends it somewhere. The run then suspends on `DurableDeferred.await(deferred)` until code elsewhere completes the deferred with that token:
+
+```ts
+import { defineService, DurableDeferred } from "@brickkit/core";
+import { Schema } from "effect";
+const refunds = defineService("refunds");
+// ---cut---
+const approval = DurableDeferred.make("approval", { success: Schema.Boolean });
+
+refunds.action({
+  name: "approve",
+  input: Schema.Struct({ token: DurableDeferred.Token }),
+  execute: ({ input }) =>
+    DurableDeferred.succeed(approval, { token: input.token, value: true }),
+});
+```
+
+Inside the run, `const approved = yield* DurableDeferred.await(approval)` returns `true` once the action runs.
+
+## Three ways to start a run
+
+**A listener with `workflow: true`.** Brick starts one run per delivery and names the run after the delivery id. A delivery that is tried again finds its run and starts no second one. The delivery counts as done once the run has started. From there, the workflow retries its own activities, and a failed run is logged and kept in the engine, not in the outbox. `run` receives the delivery without `attempt`.
+
+**A schedule with `workflow: true`.** Brick starts one run per due time, named after the `runKey`. The due time counts as done once the run has started. See [Schedules](/docs/schedules).
+
+**A workflow of your own.** `Workflow.make` declares a workflow with a payload schema and an idempotency key. Its `toLayer` registers the handler with the engine, and `execute` starts a run from any Effect that has the engine:
+
+```ts
+import {
+  Activity,
+  Workflow,
+  brick,
+  defineDatabase,
+  defineService,
+  workflowEngine,
+} from "@brickkit/core";
+import { Effect, Layer, Schema } from "effect";
+const database = defineDatabase({ sqlite: "./app.db", tables: {} });
+// ---cut---
+const Refund = Workflow.make("Refund", {
+  payload: { orderId: Schema.String },
+  idempotencyKey: ({ orderId }) => orderId,
+});
+
+const RefundLive = Refund.toLayer(({ orderId }) =>
+  Activity.make({
+    name: "return-funds",
+    execute: Effect.log(`Refunding ${orderId}`),
+  }),
+);
+
+const orders = defineService("orders", { database });
+orders.action({
+  name: "refund",
+  input: Schema.Struct({ orderId: Schema.String }),
+  execute: function* ({ input }) {
+    yield* Refund.execute(input, { discard: true });
+  },
+});
+
+const engine = workflowEngine(database);
+export default brick({
+  services: [orders],
+  layer: Layer.mergeAll(engine, Layer.provide(RefundLive, engine)),
+});
+```
+
+`discard: true` returns once the run has started, with its execution id. Without it, `execute` waits for the result. Two calls with the same idempotency key share one run.
+
+## One process runs a run at a time
+
+A process takes a run by writing its own owner and a lease on the run's row. It renews the lease every third of `leaseMs` (30 seconds by default) while the run lives. When a process stops, it releases its runs. When it dies, its leases run out. Either way, another process takes the runs over and replays them from the saved results.
+
+A process takes over only the runs of workflows it registers. In an `api` process, the engine renews and wakes the runs that process started, but takes no others and runs no sweep. A `worker` process takes over everything. See [Process roles](/docs/process-roles).
+
+The dashboard's Workflows view lists the runs and their status, and `app.workflowRuns()` returns the same data.
+
+## Next
+
+- [Onboarding with a durable sleep](/docs/guides/onboarding-with-a-durable-sleep) builds the example above step by step.
+- [Events and listeners](/docs/events-and-listeners) explains the deliveries that start listener workflows.
+- [Process roles](/docs/process-roles) decides which processes take over runs.

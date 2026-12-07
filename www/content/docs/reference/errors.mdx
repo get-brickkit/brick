@@ -1,143 +1,173 @@
 ---
-title: Error Catalog & Troubleshooting
-description: Catalog of error codes, HTTP statuses, response envelopes, and troubleshooting advice.
+title: Error catalog
+description: Every error Brick answers with, its code and status, and the JSON body of a failed call.
+snippets: checked
 ---
 
-This catalog documents the runtime errors, HTTP status codes, error envelopes, and common troubleshooting solutions in Brick-TS.
-
-## Error Envelopes
-
-Errors thrown from an action (including CRUD actions) are serialized by the HTTP runtime into one of three JSON shapes. `ActionExecutionError` and `ValidationError` are serialized with their `toJSON()` methods; the HTTP status is the error's `status` (falling back to `400`).
-
-### ActionExecutionError Envelope
+This page lists the error classes `@brickkit/core` exports, the codes Brick answers with on its own, and the JSON body every failed HTTP call returns. The tables are ordered by status.
 
 ```json
 {
   "name": "ActionExecutionError",
   "code": "NOT_FOUND",
-  "message": "User with ID 'usr_10' not found",
+  "message": "No such order",
   "status": 404,
-  "details": {
-    "entity": "user",
-    "id": "usr_10"
-  }
+  "details": { "id": "ord_1" },
+  "requestId": "req_0b6c1e1a-6f1d-4f7e-9a59-5f0c2f1f3c2e"
 }
 ```
 
-`details` is omitted from the JSON body when it is `undefined`.
+## The error body
 
-### ValidationError Envelope
+A failed action call answers with `Content-Type: application/json;charset=utf-8`, the HTTP status in `status`, and this body. The type is `ErrorEnvelope`.
+
+| Field       | Type                | Present                                | Value                                                                                                               |
+| ----------- | ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `name`      | `string`            | Always                                 | `"ValidationError"`, `"ActionExecutionError"`, or `"InternalServerError"`. See [the `name` field](#the-name-field). |
+| `code`      | `string`            | Always                                 | A SCREAMING_SNAKE_CASE code, such as `NOT_FOUND`.                                                                   |
+| `message`   | `string`            | Always                                 | The error's message.                                                                                                |
+| `status`    | `number`            | Always                                 | The HTTP status, 400 to 599, or 499.                                                                                |
+| `details`   | `unknown`           | When the error has details             | The error's `details` field, else its other fields. Never on a `ValidationError`.                                   |
+| `errors`    | `ValidationIssue[]` | On a `ValidationError` with status 400 | One entry per failed check.                                                                                         |
+| `requestId` | `string`            | Always                                 | The request's id, the same value as the `x-request-id` response header.                                             |
+
+A failed call also carries the `x-trace-id` and `x-request-id` headers. A 429 carries `Retry-After` in seconds. The [wire format](/docs/reference/wire-format) page lists every header.
+
+### The `name` field
+
+| `name`                 | When                                                                                                               |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `ValidationError`      | The input or the output did not match its schema.                                                                  |
+| `ActionExecutionError` | The call failed with a standard error class, a declared error class, or a `BrickError`.                            |
+| `InternalServerError`  | The call failed with an error it did not declare, or with a defect. The message is always `Internal Server Error`. |
+
+An action that fails with `new InternalServerError({ message: "db failed" })` answers 500 with `name: "ActionExecutionError"` and its own message, because the class is a standard one.
+
+### Validation issues
 
 ```json
 {
   "name": "ValidationError",
-  "message": "Validation failed for action 'createArticle' input",
+  "code": "VALIDATION_FAILED",
+  "message": "Validation failed for action 'upload' input",
   "status": 400,
-  "errors": [
-    {
-      "path": "/title",
-      "message": "Expected string length greater or equal to 3"
-    }
-  ]
+  "errors": [{ "path": "/file", "message": "Expected kind 'File'" }],
+  "requestId": "req_0"
 }
 ```
 
-Entries carry `path` and `message`, never the rejected value. `path` names the field, so a property name the client sent can appear in it. Input validation failures use status `400`; output validation failures use status `500` with the message `Validation failed for action '<name>' output`.
+| Field     | Type               | Value                                                                                                              |
+| --------- | ------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `path`    | `string`           | A JSON pointer to the field, such as `/n/extra`. `""` is the whole body.                                           |
+| `message` | `string`           | What the check expected, such as `Unexpected property` or `Expected string`. It never contains the rejected value. |
+| `type`    | `number`, optional | A numeric issue kind, on some issues.                                                                              |
 
-A request whose content type says JSON (`application/json`) but whose body is not valid JSON fails the same way, with status `400` and one entry, `{ "path": "", "message": "Body is not valid JSON" }`. It carries the `x-trace-id` and `x-request-id` headers like any other failure. An action that takes input, a webhook and a raw endpoint all answer it alike (a raw endpoint's message names the action `endpoint`). An empty body is no body, not bad JSON. An action with no `input` never reads its body in `@brickkit/effect`, so it answers 200; see the [migration guide](/docs/migrate-to-effect).
+An output that fails its schema answers status 500 with the message `Validation failed for action '<name>' output` and no `errors` field, since the issues describe server internals.
 
-### Unexpected Errors (500)
+## Standard error classes
 
-Any other thrown value from an action becomes a `500` response with this body:
+Every action may fail with these classes without listing them in `errors`. Import them from `@brickkit/core`. Each takes `{ message?: string, details?: unknown }`.
+
+| Class                 | `code`                  | Status     | Default `message`                             | When                                                                                                      |
+| --------------------- | ----------------------- | ---------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `BadRequest`          | `BAD_REQUEST`           | 400        | `Bad Request`                                 | The server cannot act on the request.                                                                     |
+| `ValidationError`     | `VALIDATION_FAILED`     | 400 or 500 | `Validation failed for action '<name>' input` | The input (400) or the output (500) did not match its schema. Brick raises it.                            |
+| `Unauthorized`        | `UNAUTHORIZED`          | 401        | `Unauthorized`                                | The caller is not signed in. A middleware's `resolve` fails with it to refuse.                            |
+| `Forbidden`           | `FORBIDDEN`             | 403        | `Forbidden`                                   | The caller may not do this. A `guard` fails with it to refuse.                                            |
+| `NotFound`            | `NOT_FOUND`             | 404        | `Not Found`                                   | The record does not exist, or the caller cannot see it.                                                   |
+| `Conflict`            | `CONFLICT`              | 409        | `Conflict`                                    | The call clashes with the current state.                                                                  |
+| `RateLimited`         | `RATE_LIMITED`          | 429        | `Too Many Requests`                           | A `rateLimit` refused the call. `details.retryAfterSeconds` says when to retry.                           |
+| `InternalServerError` | `INTERNAL_SERVER_ERROR` | 500        | `Internal Server Error`                       | Something broke on the server. Brick raises it for an undeclared failure or a defect, and logs the cause. |
+
+A CRUD action that its `access` refuses answers `FORBIDDEN` with the message `Access denied for action '<resource>.<operation>'`. A rate limit answers `RATE_LIMITED` with the message `Too many calls to '<name>'; retry in <n> s`.
+
+## Codes Brick answers with on its own
+
+These codes come from a `BrickError`, which carries a free `code`, `status`, `message`, and `details`. An action cannot declare `BrickError` and does not fail with it.
+
+| `code`                  | Status     | `message`                                           | When                                                                                                                                               |
+| ----------------------- | ---------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HTTP_ERROR`            | 400 to 499 | The thrown value's `message`, else `Endpoint error` | A raw endpoint failed with a value that has a numeric `status` from 400 to 499.                                                                    |
+| `PAYLOAD_TOO_LARGE`     | 413        | `Request body exceeds <limit> bytes`                | The request body is over its limit. Brick refuses it from `Content-Length` before it reads the body, or stops reading a chunked body at the limit. |
+| `CLIENT_CLOSED_REQUEST` | 499        | `Client Closed Request`                             | The work was interrupted and nothing failed, such as when the client disconnected. Brick does not log it as a server error.                        |
+| `SERVICE_UNAVAILABLE`   | 503        | `Webhook storage is unavailable; retry later`       | A webhook could not record its delivery because its storage is down. `details` holds the storage's message.                                        |
+
+Infrastructure errors need no declaring and answer 500 with `name: "InternalServerError"` and the generic message. Brick logs them. They are `SqlError`, the drizzle Effect driver errors (`EffectDrizzleError`, `EffectDrizzleQueryError`, `EffectTransactionRollbackError`, `MigratorInitError`), `StorageError`, and `StorageUnavailableError`. The `InfrastructureError` type is their union.
+
+## A route that does not exist
+
+A path or method that no route serves answers 404 with `Content-Type: application/problem+json` and a body of a different shape. It has no `x-request-id` header.
 
 ```json
 {
-  "name": "InternalServerError",
-  "message": "<the thrown error's message>",
-  "status": 500
+  "type": "not-found",
+  "code": "not-found",
+  "status": 404,
+  "title": "Not Found"
 }
 ```
 
-<Callout type="warn">
-  The original error's `message` is returned to the client verbatim (falling
-  back to `"An unexpected error occurred"` only when it is empty). Do not put
-  secrets or internal details in messages of errors that may escape `execute`.
-</Callout>
+## Declared error classes
 
-### Raw Endpoint Errors
+An action lists its own error classes in `errors`. Each class is a `Schema.TaggedError` with an `httpApiStatus` annotation from 400 to 599.
 
-Raw endpoints (`brick({ endpoints })`, `app.endpoint()`, plugin `routes.endpoint()`) serialize `ActionExecutionError` and `ValidationError` the same way. Any other error with a numeric `status` returns `{ "message", "status" }` with that status; everything else returns `{ "message", "status": 500 }` (no `name` field).
+```ts
+import { Schema } from "effect";
+// ---cut---
+class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
+  "AlreadyShipped",
+  { message: Schema.String, orderId: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+```
 
-<Callout type="info">
-  On [`@brickkit/effect`](/docs/migrate-to-effect#typed-errors) an error is a
-  class (`Schema.TaggedError` with an `httpApiStatus`), declared as `errors:
-  [Class]` and failed with `yield* new Class({message})`. There is no `error`
-  helper, and the type checker holds `execute` to the declared and standard
-  errors. The JSON an error answers with is the one described here.
-</Callout>
+A failure with this class answers:
 
-## Standard Error Codes Catalog
+```json
+{
+  "name": "ActionExecutionError",
+  "code": "ALREADY_SHIPPED",
+  "message": "Already shipped",
+  "status": 409,
+  "details": { "orderId": "ord_1" },
+  "requestId": "req_0"
+}
+```
 
-The standard error helpers injected into `execute({ error })` and CRUD hooks throw an `ActionExecutionError` with the following codes and HTTP status codes. Each helper accepts an optional message override (defaulting to the standard message, e.g. `"Not Found"`) and optional `details`. Custom codes declared in an action's `errors` map get helpers too; their status defaults to `400` when `status` is omitted.
+| Field     | Comes from                                                                                                                  |
+| --------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `code`    | The `brickCode` annotation, else the tag in SCREAMING_SNAKE_CASE: `AlreadyShipped` is `ALREADY_SHIPPED`.                    |
+| `status`  | The `httpApiStatus` annotation.                                                                                             |
+| `message` | The `message` field.                                                                                                        |
+| `details` | The `details` field when the class has one, else every other field except `_tag` and `message`. Absent when there are none. |
 
-| Code                    | HTTP Status             | Standard Meaning                                                                                   | Helper Method                                 |
-| :---------------------- | :---------------------- | :------------------------------------------------------------------------------------------------- | :-------------------------------------------- |
-| `BAD_REQUEST`           | `400 Bad Request`       | Client sent malformed payload or unprocessable query                                               | `error.BAD_REQUEST(msg?, details?)`           |
-| `UNAUTHORIZED`          | `401 Unauthorized`      | Missing authentication or invalid credentials                                                      | `error.UNAUTHORIZED(msg?, details?)`          |
-| `FORBIDDEN`             | `403 Forbidden`         | Authenticated caller lacks permissions or role                                                     | `error.FORBIDDEN(msg?, details?)`             |
-| `NOT_FOUND`             | `404 Not Found`         | Target record or entity does not exist                                                             | `error.NOT_FOUND(msg?, details?)`             |
-| `CONFLICT`              | `409 Conflict`          | Unique constraint violation or state collision                                                     | `error.CONFLICT(msg?, details?)`              |
-| `RATE_LIMITED`          | `429 Too Many Requests` | Over the action's [`rateLimit`](/docs/rate-limits); `details.retryAfterSeconds` sets `Retry-After` | `error.RATE_LIMITED(msg?, details?)`          |
-| `INTERNAL_SERVER_ERROR` | `500 Internal Error`    | Unexpected backend or database failure                                                             | `error.INTERNAL_SERVER_ERROR(msg?, details?)` |
+Brick checks the list at startup. These declarations throw:
 
-A [provider webhook](/docs/webhooks) also answers `PAYLOAD_TOO_LARGE` (413) for a body over `maxBodyBytes`, as does a [raw endpoint](/docs/routes#raw-endpoint-body-limit) that sets it, `UNAUTHORIZED` (401) with a fixed message for a delivery its verifier refuses, `CONFLICT` (409) while another delivery of the event is being handled, and `SERVICE_UNAVAILABLE` (503) when its storage cannot be reached.
+| Declaration                                                     | Error message                                                   |
+| --------------------------------------------------------------- | --------------------------------------------------------------- |
+| A class without `httpApiStatus`, or with one outside 400 to 599 | `<where>: error '<Tag>' needs an httpApiStatus from 400 to 599` |
+| Two classes with one tag                                        | `<where>: error '<Tag>' is declared twice`                      |
 
-A call whose Effect was only interrupted, because the client left or a run it shared with another request was cancelled, answers `CLIENT_CLOSED_REQUEST` (499). It is not logged as an unexpected error, `onError` does not see it, and the dashboard lists it as a client error. An interrupt that comes with a failure or a defect is still reported as `INTERNAL_SERVER_ERROR` (500).
+## Errors on other transports
 
-## Authorization Status Codes
+| Transport        | A failure becomes                                                                                                                                                                                                                                                                                         |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Socket handler   | A `$error` frame, `{ event, ...WireError }`, when the error is standard or declared. Any other failure closes the socket with 1011. See [wire format](/docs/reference/wire-format#control-frames).                                                                                                        |
+| MCP `tools/call` | A JSON-RPC result with `isError: true` and one `text` content item that holds the error's `message`.                                                                                                                                                                                                      |
+| Typed client     | A rejected call. The error is a `ValidationError` or an `ActionExecutionError` from `@brickkit/core/client` with the body's fields, a `BrickServerError` for a 5xx outside the contract, or a `BrickTransportError` when no usable answer arrived. See [calls and errors](/docs/client/calls-and-errors). |
 
-<Callout type="info">
-  On `@brickkit/effect`, the auth middleware answers `UNAUTHORIZED` (401), and a
-  `guard` answers the status of the error it fails with, `FORBIDDEN` (403) or
-  `UNAUTHORIZED` (401). A CRUD `access` object without `guard` answers
-  `FORBIDDEN` (403) whoever calls. See [Access
-  Control](/docs/access-control#status-and-error-codes).
-</Callout>
+## Errors thrown at startup
 
-An action's `authorize` and a CRUD resource's `access` deny a call the same way: `UNAUTHORIZED` (401) when the request has no user, `FORBIDDEN` (403) when it has one.
+These are not sent over the wire. They stop the app or the CLI before it serves a request.
 
-| Layer  | Trigger                              | No user            | With a user     | Source Reference                        |
-| :----- | :----------------------------------- | :----------------- | :-------------- | :-------------------------------------- |
-| Action | `authorize()` returns `false`        | `UNAUTHORIZED` 401 | `FORBIDDEN` 403 | `packages/core/src/compiler/runtime.ts` |
-| CRUD   | `access.authorize()` returns `false` | `UNAUTHORIZED` 401 | `FORBIDDEN` 403 | `packages/crud/src/perform.ts`          |
-| CRUD   | `access` object has no `authorize`   | `UNAUTHORIZED` 401 | `FORBIDDEN` 403 | `packages/crud/src/perform.ts`          |
-| CRUD   | `create` with a non-empty `scope`    | `FORBIDDEN` 403    | `FORBIDDEN` 403 | `packages/crud/src/perform.ts`          |
+| Class                | Package                | When                                                                                                                                              |
+| -------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DuplicateNameError` | `@brickkit/core`       | Two declarations claim one name or URL segment, such as two routes on `POST /api/orders/ship`, or a webhook route that another route also claims. |
+| `UnknownToolError`   | `@brickkit/core`       | An MCP registry is asked for a tool it does not hold. The message is `unknown tool: <name>`.                                                      |
+| `ConfigError`        | `@brickkit/cli/config` | `brick.config.ts` is missing, has an unknown key or a wrong type, or two flags conflict. The CLI prints the message alone and exits with 1.       |
 
-The message is `Access denied for action '<name>'`, where a CRUD operation's name is `<resource>.<operation>` (or `Row-scoped creation requires an explicit create policy` for scoped creates).
+## Next
 
-## Common Troubleshooting Scenarios
-
-### 1. `Validation failed for action '<name>' output` (Status 500)
-
-- **Cause**: An action returned data that violated its declared `output` schema. Brick responds with a `ValidationError` (status 500) instead of the invalid payload.
-- **Fix**: Check that your `execute` function returns all properties marked as required in `output: t.Object(...)`.
-
-### 2. `ActionExecutionError: FORBIDDEN: Access denied` (Status 403)
-
-- **Cause**: A CRUD resource's `access` object has no `authorize` function, or `access.authorize()` returned `false`. CRUD is deny-by-default (`access` is a required option).
-- **Fix**: Configure `access: "public"` for open resources, or implement `access: { authorize: ({ ctx }) => ... }`.
-
-### 3. `Error: CRUD requires a configured database`
-
-- **Cause**: A resource with `crud()` was invoked on a service that did not have a database handle attached. This is a plain `Error`, so the client receives a `500` `InternalServerError` body with this message.
-- **Fix**: Supply a database handle when declaring the service: `defineService("name", { database: defineDatabase(...) })`.
-
-### 4. `Error: Invalid port: <number>. Port must be an integer between 1 and 65535`
-
-- **Cause**: `--port` or `PORT` environment variable contained an out-of-range integer or non-numeric string.
-- **Fix**: Ensure `PORT` is set to a valid integer between 1 and 65535.
-
-### 5. `[Brick-TS] Error: Entry file not found: <path>`
-
-- **Cause**: `brick dev` or `brick start` was invoked with an explicit entry file argument that does not exist on disk. The CLI prints this message and exits with code 1. (`brick build` reports `Brick compiler: entry not found: <path>` instead.)
-- **Fix**: Verify file path spelling.
+- [Errors](/docs/errors) explains how errors flow through an action and how to declare one.
+- [Wire format](/docs/reference/wire-format) lists the headers, the socket frames, and the built-in routes.
+- [Calls and errors](/docs/client/calls-and-errors) shows how the typed client reads this body.

@@ -1,0 +1,248 @@
+---
+title: Add comments to a resource
+description: Give any resource comments with CRUD actions of their own, through a plugin that owns its table and deletes a record's comments with the record.
+snippets: checked
+---
+
+Build a comments plugin and install it on a `page` resource. One `use()` call gives pages a comment table and CRUD actions for comments. The plugin checks each comment's length and its target, and deletes a page's comments when the page is deleted.
+
+You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
+
+## Write the plugin and install it
+
+`definePlugin` takes typed `options`, a `tables` function for the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part creates the comment resource with `crud`, and registers `hooks` on the host's deletes.
+
+```ts title="src/app.ts"
+import {
+  brick,
+  crud,
+  defineDatabase,
+  definePlugin,
+  defineService,
+  NotFound,
+  syncSchema,
+  type Service,
+} from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Layer, Schema } from "effect";
+
+const comments = definePlugin({
+  name: "@acme/brick-comments",
+  options: Schema.Struct({
+    maxLength: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(
+      Schema.withDecodingDefault(Effect.succeed(2000)),
+    ),
+  }),
+  // Created in the host's database as <resource>_comments.
+  tables: ({ table, text, timestamp }) => ({
+    comments: table("comments", {
+      id: text("id")
+        .primaryKey()
+        .$defaultFn(() => crypto.randomUUID()),
+      targetId: text("target_id").notNull(),
+      body: text("body").notNull(),
+      createdAt: timestamp("created_at")
+        .notNull()
+        .$defaultFn(() => new Date()),
+    }),
+  }),
+  resource: ({ resource, service, tables, options, hooks }) => {
+    const table = tables.comments;
+
+    // A deleted record takes its comments along, in the same transaction.
+    hooks.afterDelete(({ id, tx }) =>
+      tx.delete(table).where(eq(table.targetId, String(id))),
+    );
+
+    // The plugin sees the host's context loosely typed. crud needs to know it has `db`.
+    const host = service as Service<string, { db: any }, never>;
+    const comment = crud(host, {
+      name: `${resource.name}Comment`,
+      table,
+      access: "public",
+      fields: {
+        id: { read: true },
+        targetId: { read: true, create: true, filter: ["eq"] },
+        body: {
+          read: true,
+          create: true,
+          update: true,
+          schema: Schema.Trim.check(
+            Schema.isNonEmpty(),
+            Schema.isMaxLength(options.maxLength),
+          ),
+        },
+        createdAt: { read: true, sort: true },
+      },
+      hooks: {
+        beforeCreate: function* ({ data, tx }) {
+          const [target] = yield* tx
+            .select({ id: resource.id })
+            .from(resource.table)
+            .where(eq(resource.id, data.targetId))
+            .limit(1);
+          if (!target)
+            return yield* new NotFound({ message: "Comment target not found" });
+        },
+      },
+    });
+    return { comments: comment };
+  },
+});
+
+const pages = sqliteTable("pages", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  title: text("title").notNull(),
+});
+
+const database = defineDatabase({ sqlite: "./app.db", tables: { pages } });
+const site = defineService("site", { database });
+
+site
+  .resource({ name: "page", table: pages, id: pages.id })
+  .use(comments({ maxLength: 500 }));
+
+crud(site, {
+  name: "page",
+  table: pages,
+  access: "public",
+  fields: {
+    id: { read: true },
+    title: { read: true, create: true },
+  },
+});
+
+// Creates the tables at startup, page_comments too. Use migrations in production.
+const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({ services: [site], layer: migrated });
+```
+
+On PostgreSQL, define `pages` with `drizzle-orm/pg-core`. The plugin's table builders follow the host database, so the plugin does not change.
+
+In the code above:
+
+- `comments({ maxLength: 500 })` decodes the options with the plugin's Schema. A value you leave out gets its default, and an invalid value throws when the app loads.
+- `.use(comments(...))` on the `page` resource adds the `page_comments` table to the database, where `syncSchema` and your migrations find it. Your app does not import the table.
+- `crud(host, { name: "pageComment", ... })` creates the comment resource on the same service. The `body` schema trims the text, then refuses an empty body or one longer than `maxLength`.
+- The comment resource's `beforeCreate` hook refuses a comment whose `targetId` names no page, with a 404.
+- `hooks.afterDelete` runs inside the transaction of each page delete, and deletes the page's comments through `tx`.
+
+To give a second resource comments, install the plugin on it too. On a `post` resource, the plugin creates `post_comments` and a `postComment` resource.
+
+### Schema
+
+export const commentsSchemaFields = [
+  {
+    name: "id",
+    type: "text",
+    description: "Row identifier.",
+    isPrimaryKey: true,
+    defaultValue: "crypto.randomUUID() (app)",
+  },
+  {
+    name: "target_id",
+    type: "text",
+    description: "The ID of the commented record, checked to exist on create.",
+  },
+  {
+    name: "body",
+    type: "text",
+    description: "Trimmed text, at most maxLength characters.",
+  },
+  {
+    name: "created_at",
+    type: "integer (SQLite) / timestamptz (PostgreSQL)",
+    description: "When the comment was written.",
+    defaultValue: "new Date() (app)",
+  },
+];
+
+<DatabaseTable name="page_comments" fields={commentsSchemaFields} />
+
+## Comment on a page
+
+Start the app:
+
+```sh
+brick dev src/app.ts
+```
+
+In a second terminal, create a page:
+
+```sh
+curl localhost:4000/api/site/page \
+	-H 'content-type: application/json' \
+	-d '{"title":"Pricing"}'
+```
+
+```json
+{ "id": "a948fc09-d0c2-4960-ae8f-6fc3392d7ba3", "title": "Pricing" }
+```
+
+Your page gets its own `id`. Put it in place of `a948fc09-...` in the commands below. Post a comment on the page. The plugin trims the body:
+
+```sh
+curl localhost:4000/api/site/page-comment \
+	-H 'content-type: application/json' \
+	-d '{"targetId":"a948fc09-d0c2-4960-ae8f-6fc3392d7ba3","body":"  Add a yearly plan.  "}'
+```
+
+```json
+{
+  "id": "1d23e0cf-21e6-45b5-9d61-d9cbc823e049",
+  "targetId": "a948fc09-d0c2-4960-ae8f-6fc3392d7ba3",
+  "body": "Add a yearly plan.",
+  "createdAt": "2026-12-07T17:39:02.661Z"
+}
+```
+
+A comment on a page that does not exist answers 404 with `"message":"Comment target not found"`. A blank body or one longer than 500 characters answers 400 with `VALIDATION_FAILED`.
+
+## List the comments of a page
+
+Post a second comment the same way, with the body `Show prices in EUR.`. Then filter the comment list on `targetId`, newest first:
+
+```sh
+curl localhost:4000/api/site/page-comment/query \
+	-H 'content-type: application/json' \
+	-d '{"where":{"field":"targetId","op":"eq","value":"a948fc09-d0c2-4960-ae8f-6fc3392d7ba3"},"orderBy":[{"field":"createdAt","direction":"desc"}]}'
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "9dacee5a-d503-4a22-bf20-7c6746a5e919",
+      "targetId": "a948fc09-d0c2-4960-ae8f-6fc3392d7ba3",
+      "body": "Show prices in EUR.",
+      "createdAt": "2026-12-07T17:39:02.713Z"
+    },
+    {
+      "id": "1d23e0cf-21e6-45b5-9d61-d9cbc823e049",
+      "targetId": "a948fc09-d0c2-4960-ae8f-6fc3392d7ba3",
+      "body": "Add a yearly plan.",
+      "createdAt": "2026-12-07T17:39:02.661Z"
+    }
+  ],
+  "limit": 20,
+  "offset": 0
+}
+```
+
+The comment resource has the other CRUD actions too, at `GET`, `PATCH`, and `DELETE /api/site/page-comment/:id`, and at `POST /count` and `/exists`. Delete the page with `DELETE /api/site/page/:id`, and the same query returns `"items":[]`.
+
+## Restrict who may edit a comment
+
+The plugin sets `access: "public"`, so anyone may edit or delete any comment. For comments that only their author may change, add an `authorId` column and give `crud` an `access` with a `guard` and a `scope` that match the actor. To let each app choose, add `access` to the plugin's options. [Guards](/docs/guards) explains both.
+
+## Next
+
+- [Build a plugin](/docs/plugins/build-plugin) covers routes, events, the app part, and dashboard pages.
+- [Resources and CRUD](/docs/resources-and-crud) lists the field policies, filters, and hooks that `crud` takes.
+- [Keep a change history](/docs/guides/change-history) builds a plugin that records each update.

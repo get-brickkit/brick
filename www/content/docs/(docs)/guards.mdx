@@ -1,0 +1,180 @@
+---
+title: Guards
+description: How a guard refuses a call, how public opens one, and how a CRUD scope limits the rows each caller sees.
+snippets: checked
+---
+
+A `guard` decides whether this caller may make this call. It runs after the [middleware](/docs/authentication) has resolved the caller and before `execute`. It fails to refuse the call, and succeeds with nothing to let it through.
+
+```ts
+import { defineService, Forbidden, middleware } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+class Actor extends Context.Service<
+  Actor,
+  { id: string; role: "reader" | "editor" }
+>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1", role: "editor" as const }),
+});
+const articles = defineService("articles", { middleware: [Authenticated] });
+// ---cut---
+export const publish = articles.action({
+  name: "publish",
+  input: Schema.Struct({ articleId: Schema.String }),
+  guard: function* () {
+    const actor = yield* Actor;
+    if (actor.role === "reader")
+      return yield* new Forbidden({ message: "Editors only" });
+  },
+  execute: ({ input }) => Effect.succeed({ published: input.articleId }),
+});
+```
+
+## A guard fails instead of returning a boolean
+
+Fail with `Forbidden` (403) when the caller is known but may not do this, or `Unauthorized` (401) when the caller must sign in. A guard may also fail with an error the action lists in `errors`. Any other error is a type error.
+
+A guard that returns a value, `false`, `true`, `null`, or `0`, is a bug. TypeScript cannot catch it, since an `Effect<boolean>` is assignable to an `Effect<void>`, so Brick catches it at run time. The call answers 500 and never goes through, wherever the guard runs: actions, tools, CRUD access, sockets, and raw sockets.
+
+0.16's `authorize`, and `context` or `identity` on `defineService`, are refused when you define them, with a message that names the replacement. An option that was silently ignored would leave open a call you meant to close.
+
+## Share a check as an Effect
+
+A check that needs the caller is a function that returns `Effect<void, Forbidden, Actor>`. It reads the actor itself, so it takes no actor argument:
+
+```ts
+import { Forbidden } from "@brickkit/core";
+import { Context, Effect } from "effect";
+
+class Actor extends Context.Service<
+  Actor,
+  { id: string; orgId: string; role: string }
+>()("app/Actor") {}
+// ---cut---
+export const editorOf = (orgId: string) =>
+  Effect.gen(function* () {
+    const actor = yield* Actor;
+    if (actor.orgId !== orgId || actor.role === "reader")
+      return yield* new Forbidden({ message: "Editors of this org only" });
+  });
+
+// In an action: guard: ({ input }) => editorOf(input.orgId),
+```
+
+## `public: true` skips the middleware
+
+A public action runs without the service's middleware. Anyone may call it, and `yield* Actor` inside it is a type error, since no actor exists. A `guard` can still refuse the call. An action of a service with no middleware is public too.
+
+```ts
+import { defineService, middleware } from "@brickkit/core";
+import { Context, Effect } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1" }),
+});
+const accounts = defineService("accounts", { middleware: [Authenticated] });
+// ---cut---
+export const health = accounts.action({
+  name: "health",
+  method: "GET",
+  public: true,
+  rateLimit: { per: "ip", max: 60, windowMs: 60_000 },
+  execute: () => Effect.succeed({ ok: true }),
+});
+```
+
+Use it for sign-in, sign-up, health checks, and public forms, and give each one a [rate limit](/docs/rate-limits). The `public-rate-limit` rule of [`brick lint`](/docs/cli/lint) warns on a public action without one. Sockets, raw sockets and a plugin's `routes.endpoint` take `public: true` as well.
+
+## CRUD access has a guard and a scope
+
+A [CRUD resource](/docs/resources-and-crud) denies by default, so `access` is required. `access: "public"` opens every CRUD action and skips the middleware. Otherwise `access` takes a `guard` that decides each call, and a `scope` that limits the rows:
+
+```ts
+import {
+  crud,
+  defineDatabase,
+  defineService,
+  Forbidden,
+  middleware,
+} from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Effect } from "effect";
+
+class Actor extends Context.Service<
+  Actor,
+  { id: string; role: "member" | "admin" }
+>()("app/Actor") {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1", role: "member" as const }),
+});
+const documents = sqliteTable("documents", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  title: text("title").notNull(),
+  ownerId: text("owner_id").notNull(),
+});
+const docs = defineService("docs", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { documents } }),
+  middleware: [Authenticated],
+});
+// ---cut---
+export const document = crud(docs, {
+  name: "document",
+  table: documents,
+  access: {
+    guard: function* ({ operation }) {
+      const actor = yield* Actor;
+      if (operation === "delete" && actor.role !== "admin")
+        return yield* new Forbidden({ message: "Admins only" });
+    },
+    scope: function* ({ operation }) {
+      const actor = yield* Actor;
+      if (actor.role === "admin" || operation === "create") return undefined;
+      return eq(documents.ownerId, actor.id);
+    },
+  },
+  fields: {
+    id: { read: true },
+    title: { read: true, create: true, update: true },
+    ownerId: { read: true },
+  },
+  hooks: {
+    beforeCreate: function* ({ data }) {
+      data.ownerId = (yield* Actor).id;
+    },
+  },
+});
+```
+
+- **`guard`** receives `{ operation, input, ctx }`. Checking `operation` narrows `input`, so after `operation === "update"` the compiler knows `input.id` and `input.data`. A bulk write calls it once per item. An access object without `guard` refuses every call with 403.
+- **`scope`** receives `{ operation, ctx }` and returns a Drizzle condition, or `undefined` for none. Brick joins it to the client's `where` and to the id match. A caller cannot read, update or delete another owner's row even with its id. The call answers 404, so it does not reveal that the row exists.
+- **A scope cannot constrain a create.** A condition returned for `create` refuses the call with 403. Set the owner in a `beforeCreate` hook, as above.
+
+Record actions and commands take `access: "public"` or `{ scope }`, and a `guard` and `public` of their own. Brick loads the row through `scope` and answers 404 before `execute` runs.
+
+## Every refusal has a status
+
+| Cause                                                   | Code           | Status |
+| ------------------------------------------------------- | -------------- | ------ |
+| The middleware fails with `Unauthorized`                | `UNAUTHORIZED` | 401    |
+| A guard fails with `Forbidden`                          | `FORBIDDEN`    | 403    |
+| A CRUD `access` without `guard`                         | `FORBIDDEN`    | 403    |
+| A CRUD `scope` returns a condition for `create`         | `FORBIDDEN`    | 403    |
+| A row is missing or outside the caller's `scope`        | `NOT_FOUND`    | 404    |
+| A `dashboard: true` action called outside the dashboard | `UNAUTHORIZED` | 401    |
+| Over the action's `rateLimit`                           | `RATE_LIMITED` | 429    |
+
+A refused call leaves no [audit](/docs/audit-log) row. A socket whose middleware or guard refuses answers the upgrade with 403, and closes an open connection with code `1008` before the next message runs. See [WebSockets](/docs/websockets).
+
+## Next
+
+- [Authentication](/docs/authentication) resolves the caller that guards read.
+- [Rate limits](/docs/rate-limits) caps how often a caller may try.
+- [Test an action](/docs/guides/test-an-action) provides an actor in a test.

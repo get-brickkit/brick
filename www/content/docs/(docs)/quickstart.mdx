@@ -1,0 +1,139 @@
+---
+title: Quickstart
+description: Go from an empty folder to a running Brick app, a curl call and the dashboard in five minutes.
+snippets: checked
+---
+
+You build an app with one action, call it with curl, and watch the call in the dashboard. You need [Bun](https://bun.sh) installed.
+
+```sh
+curl 'localhost:4000/api/greetings/hello?name=Ada'
+# {"message":"Hello, Ada!"}
+```
+
+## Create the project
+
+Make a folder and initialize a Bun project in it:
+
+```sh
+mkdir hello && cd hello
+bun init -y
+```
+
+Install Brick and its peers:
+
+```sh
+bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
+bun add -d @brickkit/cli
+```
+
+`bun init` writes an `index.ts` that this guide does not use. You can delete it.
+
+## Write the app
+
+Create `src/app.ts`:
+
+```ts title="src/app.ts"
+import { brick, defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const greetings = defineService("greetings");
+
+greetings.action({
+  name: "hello",
+  method: "GET",
+  input: Schema.Struct({ name: Schema.String }),
+  output: Schema.Struct({ message: Schema.String }),
+  execute: ({ input }) => Effect.succeed({ message: `Hello, ${input.name}!` }),
+});
+
+export default brick({ services: [greetings], telemetry: true });
+```
+
+`greetings` is a service, a named group of actions. `hello` is an action: its `input` schema checks the query string, and its `output` schema checks the result. `telemetry: true` records each request, so the dashboard can show it.
+
+## Start the dev server
+
+Run the app with the Brick CLI:
+
+```sh
+bunx brick dev src/app.ts
+```
+
+The terminal lists the routes and the addresses it opened:
+
+```text
+📊 Dev dashboard:       http://127.0.0.1:9400
+🤖 Agent MCP:           http://127.0.0.1:9400/mcp (claude mcp add --transport http brick <url>)
+
+🧱 Brick-TS Development Server
+   Registered Services: 1
+   • greetings (1 actions)
+     -> GET    /api/greetings/hello
+
+⚡ API Gateway running on: http://localhost:4000
+🩺 Health check:        http://localhost:4000/_health
+🗺️ Architecture graph:  http://localhost:4000/_brick/services
+```
+
+The route is `/api/<service>/<action>`, in kebab case. Leave the server running.
+
+## Call the action
+
+In a second terminal, call the action:
+
+```sh
+curl 'localhost:4000/api/greetings/hello?name=Ada'
+```
+
+The app answers with JSON:
+
+```json
+{ "message": "Hello, Ada!" }
+```
+
+Call it again without `name`:
+
+```sh
+curl 'localhost:4000/api/greetings/hello'
+```
+
+The input schema refuses the call with a `400`, and says which field is wrong:
+
+```json
+{
+  "name": "ValidationError",
+  "code": "VALIDATION_FAILED",
+  "message": "Validation failed for action 'hello' input",
+  "status": 400,
+  "errors": [
+    { "path": "/name", "message": "Expected required property" },
+    { "path": "/name", "message": "Expected string" }
+  ],
+  "requestId": "req_43a428d2-f807-42f5-912c-a98eb6ba2150"
+}
+```
+
+The dev server prints one line per request, such as `GET /api/greetings/hello → 400 (2ms)`.
+
+## Open the dashboard
+
+Open [http://127.0.0.1:9400](http://127.0.0.1:9400) in a browser. The **Requests** view lists both calls with their status and duration. Click a request to see its trace: the HTTP request, the action, and the time each part took.
+
+The app also publishes its API. Open [http://localhost:4000/docs](http://localhost:4000/docs) for an interactive API reference, or fetch the OpenAPI document at `http://localhost:4000/openapi.json`.
+
+## Change the code
+
+Edit the message in `src/app.ts`:
+
+```ts title="src/app.ts" nocheck
+execute: ({ input }) => Effect.succeed({ message: `Welcome, ${input.name}!` }),
+```
+
+Save the file and call the action again. The dev server reloads the app on save, so the answer is now `{"message":"Welcome, Ada!"}`.
+
+## Next
+
+- [Tutorial](/docs/tutorial) builds a notes API with a database, sign-in, events, a schedule, and tests.
+- [Services and actions](/docs/services-and-actions) explains the code you wrote.
+- [Dashboard](/docs/dashboard) shows what else the dashboard records.

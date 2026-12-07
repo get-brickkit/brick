@@ -1,7 +1,7 @@
 // Builds the API reference from the JSDoc in the packages' source.
 //
 // For every entry point in scripts/api-reference/entries.ts this writes
-//   content/docs/api-reference/<slug>.mdx   one page per entry point
+//   content/docs/reference/api/<slug>.mdx   one page per entry point
 // plus an index page and the section's meta.json. The output is generated at
 // build time and not committed (see .gitignore), like src/generated.
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
@@ -22,7 +22,7 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const wwwRoot = resolve(here, "..");
 const repoRoot = resolve(wwwRoot, "..");
-const outDir = join(wwwRoot, "content/docs/api-reference");
+const outDir = join(wwwRoot, "content/docs/reference/api");
 
 const projects = new Map<string, Project>();
 function projectFor(tsconfig: string): Project {

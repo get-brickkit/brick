@@ -1,3 +1,11 @@
 {
-  "pages": ["(brick)", "brick-cli", "plugins", "reference", "api-reference"]
+  "pages": [
+    "(docs)",
+    "cli",
+    "dashboard",
+    "client",
+    "plugins",
+    "guides",
+    "reference"
+  ]
 }

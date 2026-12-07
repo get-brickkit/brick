@@ -1,0 +1,207 @@
+---
+title: Relations
+description: How related tables link with foreign keys, and how a CRUD resource returns related data with include.
+snippets: checked
+---
+
+A relation in Brick is a foreign key in your Drizzle tables. Brick adds no relation layer of its own. A CRUD resource returns related data through a computed field, and a custom action joins with Drizzle.
+
+```ts title="src/blog.ts"
+import { defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const articles = sqliteTable("articles", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  title: text("title").notNull(),
+});
+
+export const comments = sqliteTable("comments", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  articleId: text("article_id")
+    .notNull()
+    .references(() => articles.id, { onDelete: "cascade" }),
+  body: text("body").notNull(),
+});
+
+const database = defineDatabase({
+  sqlite: "./data/blog.db",
+  tables: { articles, comments },
+});
+export const blog = defineService("blog", { database });
+```
+
+SQLite enforces the foreign key because `defineDatabase` turns on `PRAGMA foreign_keys` by default. Deleting an article deletes its comments in the database, with no code in the app.
+
+## Each table is its own resource
+
+Give each table its own `crud`. A client lists the comments of one article with a filter on the foreign key, which needs `filter: ["eq"]` on that field:
+
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+const comments = sqliteTable("comments", {
+  id: text("id").primaryKey(),
+  articleId: text("article_id").notNull(),
+  body: text("body").notNull(),
+});
+const blog = defineService("blog", {
+  database: defineDatabase({ sqlite: ":memory:", tables: { comments } }),
+});
+// ---cut---
+export const comment = crud(blog, {
+  name: "comment",
+  table: comments,
+  access: "public",
+  fields: {
+    id: { read: true },
+    articleId: { read: true, create: true, filter: ["eq"] },
+    body: { read: true, create: true },
+  },
+});
+```
+
+The client then calls `api.blog.comment.list({ where: { field: "articleId", op: "eq", value: id } })`. Each resource keeps its own `access`, so a caller who may read an article does not gain access to its comments by accident.
+
+## A computed field returns related data with `include`
+
+A field with `resolve` and no column is computed for the rows a call returns. `resolve` receives all those rows at once and returns one value per row, in the same order, so a list of 50 articles costs one extra query, not 50:
+
+```ts
+import { crud, defineDatabase, defineService } from "@brickkit/core";
+import { count, inArray } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Schema } from "effect";
+
+const articles = sqliteTable("articles", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+});
+const comments = sqliteTable("comments", {
+  id: text("id").primaryKey(),
+  articleId: text("article_id").notNull(),
+});
+const blog = defineService("blog", {
+  database: defineDatabase({
+    sqlite: ":memory:",
+    tables: { articles, comments },
+  }),
+});
+// ---cut---
+export const article = crud(blog, {
+  name: "article",
+  table: articles,
+  access: "public",
+  fields: {
+    id: { read: true },
+    title: { read: true, create: true },
+    commentCount: {
+      read: true,
+      schema: Schema.Number,
+      resolve: ({ rows, ctx }) =>
+        Effect.gen(function* () {
+          const ids = rows.map((row) => row.id as string);
+          const counts = yield* ctx.db
+            .select({ articleId: comments.articleId, n: count() })
+            .from(comments)
+            .where(inArray(comments.articleId, ids))
+            .groupBy(comments.articleId);
+          const byId = new Map(counts.map((c) => [c.articleId, c.n]));
+          return ids.map((id) => byId.get(id) ?? 0);
+        }),
+    },
+  },
+});
+```
+
+A computed field is read only when a call asks for it: `api.blog.article.get({ id, include: ["commentCount"] })`. It runs only for the rows the caller's `scope` allows, after the main query. It cannot be created, updated, filtered, or sorted on, and its `schema` is required, since there is no column to infer one from. `resolve` may read the actor, so it can apply the related table's own rules.
+
+## A custom action joins
+
+When one action must return a parent and its children in a shape of your own, write an action and query with Drizzle:
+
+```ts
+import { defineDatabase, defineService, NotFound } from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Schema } from "effect";
+
+const articles = sqliteTable("articles", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+});
+const comments = sqliteTable("comments", {
+  id: text("id").primaryKey(),
+  articleId: text("article_id").notNull(),
+  body: text("body").notNull(),
+});
+const blog = defineService("blog", {
+  database: defineDatabase({
+    sqlite: ":memory:",
+    tables: { articles, comments },
+  }),
+});
+// ---cut---
+export const articleWithComments = blog.action({
+  name: "articleWithComments",
+  method: "GET",
+  path: "/articles/:id",
+  input: Schema.Struct({ id: Schema.String }),
+  execute: function* ({ input, ctx }) {
+    const [found] = yield* ctx.db
+      .select()
+      .from(articles)
+      .where(eq(articles.id, input.id));
+    if (!found) return yield* new NotFound({ message: "No such article" });
+    const thread = yield* ctx.db
+      .select({ id: comments.id, body: comments.body })
+      .from(comments)
+      .where(eq(comments.articleId, input.id));
+    return { ...found, comments: thread };
+  },
+});
+```
+
+The action checks its own access. A CRUD `scope` on the comment resource does not apply to a query you write.
+
+## A many-to-many relation is a join table
+
+Model it as a third table with a composite primary key. Give the join table a single id column too if it needs its own CRUD resource, because `crud` addresses rows by one id column. See [Primary keys](/docs/primary-keys).
+
+```ts
+import { primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+const articles = sqliteTable("articles", { id: text("id").primaryKey() });
+// ---cut---
+export const tags = sqliteTable("tags", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull().unique(),
+});
+
+export const articleTags = sqliteTable(
+  "article_tags",
+  {
+    articleId: text("article_id")
+      .notNull()
+      .references(() => articles.id, { onDelete: "cascade" }),
+    tagId: text("tag_id")
+      .notNull()
+      .references(() => tags.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.articleId, t.tagId] })],
+);
+```
+
+## Rows that belong to one parent are children
+
+When rows only make sense under their parent, such as the lines of an order, declare them as `children` of the resource. A [command](/docs/resources-and-crud#a-command-keeps-the-rules-pure) loads them with the row and changes them in the same transaction, always under that parent.
+
+## Next
+
+- [Resources and CRUD](/docs/resources-and-crud) lists every field option.
+- [Primary keys](/docs/primary-keys) explains how a resource finds a row.
+- [Guards](/docs/guards) limits the rows each caller sees.

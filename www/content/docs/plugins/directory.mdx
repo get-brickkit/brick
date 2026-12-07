@@ -1,62 +1,82 @@
 ---
-title: Plugin Directory
-description: How published Brick plugins are found, and the manifest fields the directory reads.
+title: Plugin directory
+description: The plugins that work with Brick 0.17, and how a published plugin package is found.
+snippets: checked
 ---
 
-Brick plugins are npm packages. The directory lists every package published with the `brick-plugin` keyword, with the Brick versions it supports and its capabilities, read from its `definePlugin` manifest.
+Brick 0.17 has one plugin you install from a package, and two that you copy from a recipe. The list grows as plugins move to the Effect API.
 
-## Publishing a plugin
+| Plugin                | Where it comes from                                  | What it adds                                                                         |
+| --------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `@brickkit/core/crud` | `crud()` in `@brickkit/core`                         | CRUD actions and routes for a table. See [Built-in plugins](/docs/plugins/built-in). |
+| Change history        | [Keep a change history](/docs/guides/change-history) | A table of the values each CRUD update wrote.                                        |
+| Comments              | [Add comments to a resource](/docs/guides/comments)  | Comments on the records of any resource.                                             |
 
-1. Name the package with a scope, and use the same name in the manifest: `@acme/brick-comments`.
-2. Add `brick-plugin` to `keywords` in `package.json`, so the directory and `npm search keywords:brick-plugin` find it.
-3. Declare `@brickkit/core` as a peer dependency with the same range as the manifest's `brick`.
-4. Export the factory that `definePlugin` returns.
+The recipes are plugins that you copy into your app and change. They are not published to npm.
+
+## Packages from 0.16 do not work with 0.17
+
+These packages are on npm, but they are built for the 0.16 API. Do not install them in a 0.17 app.
+
+| Package                  | In 0.17                                                              |
+| ------------------------ | -------------------------------------------------------------------- |
+| `@brickkit/crud`         | Part of `@brickkit/core` as `crud()`.                                |
+| `@brickkit/effect`       | Part of `@brickkit/core`, which is now Effect only.                  |
+| `@brickkit/redis-world`  | No replacement. Workflows run on Effect, with no Workflow SDK world. |
+| `@brickkit/bullmq-world` | No replacement. Workflows run on Effect, with no Workflow SDK world. |
+
+[Upgrade from 0.16](/docs/upgrade-from-0-16) covers the move for each one.
+
+## A plugin package is found by its keyword
+
+A published plugin is an npm package that exports the factory from `definePlugin`. Its `package.json` lists `brick-plugin` in `keywords`, so `npm search keywords:brick-plugin` finds it. It declares `@brickkit/core` and `effect` as peer dependencies, with the same range as the manifest's `brick`:
 
 ```json title="package.json"
 {
-  "name": "@acme/brick-comments",
+  "name": "@acme/brick-notes",
   "version": "1.0.0",
   "type": "module",
   "keywords": ["brick-plugin"],
   "exports": { ".": "./dist/index.js" },
   "peerDependencies": {
-    "@brickkit/core": "^0.11.0",
-    "@brickkit/crud": "^0.11.0"
+    "@brickkit/core": "^0.17.0",
+    "effect": "^4.1.7"
   }
 }
 ```
 
-Lint the package with the `plugin` preset of [`brick lint`](/docs/brick-cli/lint) before publishing.
+The package name and the manifest's `name` are the same string. Before you publish, run [`brick lint`](/docs/cli/lint) with the `plugin` preset. It checks for a scoped name, a `brick` range, a description on each option, and a synchronous setup.
 
-## What the directory shows
+## The factory carries its manifest
 
-Every factory carries its manifest as `info`, so a directory, a script or a test can read it without installing the plugin:
+A directory, a script, or a test reads `info` from the factory without installing the plugin:
 
 ```ts
-import { comments } from "@acme/brick-comments";
+import { definePlugin } from "@brickkit/core";
 
-comments.info;
+const notes = definePlugin({
+  name: "@acme/brick-notes",
+  description: "Notes on any record.",
+  brick: "^0.17.0",
+  resource: () => ({}),
+});
+// ---cut---
+notes.info;
 // {
-//   name: "@acme/brick-comments",
-//   description: "Comments on any resource.",
-//   brick: "^0.11.0",
-//   requires: ["@brickkit/core/crud"],
-//   options: { type: "object", properties: { maxLength: { ... } } },
-//   secrets: ["ACME_MODERATION_KEY"],
-//   capabilities: ["tables", "events", "resource", "app", "dashboard"],
+//   name: "@acme/brick-notes",
+//   description: "Notes on any record.",
+//   brick: "^0.17.0",
+//   requires: [],
+//   options: undefined,
+//   secrets: [],
+//   capabilities: ["resource"],
 // }
 ```
 
-| Field          | From the manifest | Shown as                                                                                                      |
-| -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| `name`         | `name`            | The package, linked to npm.                                                                                   |
-| `description`  | `description`     | One line under the name.                                                                                      |
-| `brick`        | `brick`           | The supported Brick range. Brick refuses to install the plugin outside it.                                    |
-| `requires`     | `requires`        | Plugins to install first, on the same host.                                                                   |
-| `options`      | `options`         | Each option with its type, default and description.                                                           |
-| `secrets`      | `secrets`         | Environment variables the plugin reads.                                                                       |
-| `capabilities` | the parts given   | `tables`, `events`, `resource`, `service`, `app` and `dashboard`: what the plugin adds and where it installs. |
+`capabilities` lists the parts the manifest has, out of `tables`, `events`, `resource`, `service`, `app`, and `dashboard`. It tells a reader where the plugin installs and what it adds before they install it.
 
-## Installed plugins
+## Next
 
-In an app, `app.definition.plugins` lists each installation: the plugin's name and `brick` range, its scope (`app`, `service` or `resource`), the service and resource it is installed on, and its dashboard extension. `brick dev` shows the same in the dashboard, where the routes, tables and events a plugin added carry its name.
+- [Use a plugin](/docs/plugins/use-a-plugin) explains how to install one of these.
+- [Build a plugin](/docs/plugins/build-plugin) explains the manifest that `info` reads.
+- [Plugin best practices](/docs/plugins/best-practices) lists what a published plugin needs.

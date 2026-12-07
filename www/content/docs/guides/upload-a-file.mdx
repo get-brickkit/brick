@@ -1,0 +1,199 @@
+---
+title: Upload a file
+description: Take a file in a multipart form, store it on disk or in S3, and hand out a short-lived download link.
+snippets: checked
+---
+
+Add an action that takes a PDF or an image from a `multipart/form-data` request, stores it, and records it in a table. A second action returns a signed link that downloads the file. In development the files go to a local folder, and in production to S3 or an S3-compatible store.
+
+You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
+
+## Add the storage and the actions
+
+`UploadedFile` declares a file field in the input. `defineStorage` with the `s3()` driver returns a file storage handle. Provide the handle to your actions as a service, and pass it to `brick({ files })` so the app serves its local download links.
+
+```ts title="src/app.ts"
+import {
+  brick,
+  defineDatabase,
+  defineService,
+  defineStorage,
+  NotFound,
+  s3,
+  syncSchema,
+  UploadedFile,
+  type FileStorage,
+} from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Context, Layer, Schema } from "effect";
+
+const attachments = sqliteTable("attachments", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  size: integer("size").notNull(),
+  contentType: text("content_type").notNull(),
+});
+
+const database = defineDatabase({
+  sqlite: "./app.db",
+  tables: { attachments },
+});
+
+// Files are written under ./uploads. Remove `local` to use S3.
+const files = defineStorage({ driver: s3({ local: "./uploads" }) });
+class Files extends Context.Service<Files, FileStorage>()("app/Files") {}
+
+const documents = defineService("documents", { database });
+
+documents.action({
+  name: "upload",
+  public: true,
+  input: Schema.Struct({
+    file: UploadedFile({
+      maxSize: 5_000_000,
+      accept: ["image/*", "application/pdf"],
+    }),
+  }),
+  output: Schema.Struct({ id: Schema.String, size: Schema.Number }),
+  execute: function* ({ input, ctx }) {
+    const storage = yield* Files;
+    const stored = yield* storage.in("acme").put(input.file);
+    yield* ctx.db.insert(attachments).values({
+      id: stored.id,
+      name: input.file.name,
+      size: stored.size,
+      contentType: stored.contentType,
+    });
+    return { id: stored.id, size: stored.size };
+  },
+});
+
+documents.action({
+  name: "link",
+  public: true,
+  method: "GET",
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.Struct({ url: Schema.String }),
+  errors: [NotFound],
+  execute: function* ({ input, ctx }) {
+    const [row] = yield* ctx.db
+      .select()
+      .from(attachments)
+      .where(eq(attachments.id, input.id));
+    if (!row) return yield* new NotFound({ message: "No such file" });
+    const storage = yield* Files;
+    const url = yield* storage.in("acme").url(row.id, { download: row.name });
+    return { url };
+  },
+});
+
+// Creates the table at startup. Use migrations in production.
+const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+export default brick({
+  services: [documents],
+  layer: Layer.mergeAll(migrated, Layer.succeed(Files, files)),
+  files: [files],
+});
+```
+
+An action with an `UploadedFile` field reads its input as `multipart/form-data`. `input.file` is a `File`. Brick refuses a file larger than `maxSize` before it reads the whole body, and checks the type against `accept`. Bun takes the type from the extension of the file name.
+
+`files.in("acme")` names the tenant that owns the file. One tenant cannot see the files of another. In a real app, read the tenant from the actor, such as the account ID that your [auth middleware](/docs/authentication) provides. `put` generates the file ID. Keep it in your own table, together with what the storage does not keep, such as the original file name.
+
+The actions are `public: true` to keep the example short. In a real app, put them behind your auth middleware, and give a public upload a [rate limit](/docs/rate-limits).
+
+### Schema
+
+export const attachmentFields = [
+  {
+    name: "id",
+    type: "text",
+    description: "The file ID that put returned.",
+    isPrimaryKey: true,
+  },
+  { name: "name", type: "text", description: "The uploaded file name." },
+  { name: "size", type: "integer", description: "Size in bytes." },
+  { name: "content_type", type: "text", description: "MIME type of the file." },
+];
+
+<DatabaseTable name="attachments" fields={attachmentFields} />
+
+## Upload a file
+
+Start the app. In a second terminal, send a PDF with `curl -F`:
+
+```sh
+brick dev src/app.ts
+curl -s localhost:4000/api/documents/upload -F file=@invoice.pdf
+```
+
+```json
+{ "id": "34de4335-81b8-4d95-91b2-827fc83715e0", "size": 19 }
+```
+
+The file is now under `./uploads`, in a folder named after a hash of the tenant. A file of another type fails validation with a 400:
+
+```json
+{
+  "name": "ValidationError",
+  "code": "VALIDATION_FAILED",
+  "message": "Validation failed for action 'upload' input",
+  "status": 400,
+  "errors": [
+    {
+      "path": "/file",
+      "message": "Expected a file at most 5000000 bytes and of type image/*, application/pdf"
+    }
+  ]
+}
+```
+
+## Download it with a signed link
+
+Ask for a link with the ID that the upload returned:
+
+```sh
+curl -s "localhost:4000/api/documents/link?id=34de4335-81b8-4d95-91b2-827fc83715e0"
+```
+
+```json
+{ "url": "/_brick/files?token=eyJkaXJEaWdlc3QiOi...XA2cctSuD5pA" }
+```
+
+With a local folder, the link is a path on your app. Brick serves it at `/_brick/files` because the storage is in `brick({ files })`. Request it to download the file:
+
+```sh
+curl -i "localhost:4000/_brick/files?token=eyJkaXJEaWdlc3QiOi...XA2cctSuD5pA"
+```
+
+```txt
+HTTP/1.1 200 OK
+Cache-Control: private, no-store
+Content-Disposition: attachment; filename="invoice.pdf"; filename*=UTF-8''invoice.pdf
+Content-Type: application/pdf
+X-Content-Type-Options: nosniff
+```
+
+A link expires after 5 minutes. Pass `expiresInMs` to `url` to change that, up to 7 days. A local link is signed with a key that the process creates at startup, so it stops working when the app restarts.
+
+## Store the files in S3
+
+Remove `local` and name the bucket. The driver uses the S3 client built into Bun, and reads the credentials from the `S3_*` or `AWS_*` environment variables.
+
+```ts
+import { defineStorage, s3 } from "@brickkit/core";
+// ---cut---
+const files = defineStorage({ driver: s3({ bucket: "acme-uploads" }) });
+```
+
+For R2 or MinIO, also pass `endpoint`. Your actions stay the same. `url` now returns a presigned S3 URL that the browser downloads from directly, and `brick({ files })` serves nothing for this storage.
+
+## Next
+
+- [Files and storage](/docs/files-and-storage) explains tenants, links, and the other storage drivers.
+- [Input and output](/docs/input-and-output) lists the options of `UploadedFile` and `UploadedFiles`.
+- [Protect actions with API keys](/docs/guides/protect-actions-with-api-keys) puts the upload behind a key.
