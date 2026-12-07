@@ -1,5 +1,70 @@
 ---
-title: "Background tasks"
-description: "Run work outside the request."
-draft: true
+title: Background tasks
+description: How background() runs a poller or a consumer for the life of the app, with logging, tracing, and a clean stop.
+snippets: checked
 ---
+
+Some work belongs to the app, not to a request: a poller, a queue consumer, a cache warmer. `background(name, effect, { every })` turns that work into a layer. The work starts when the app starts and stops when the app stops.
+
+```ts
+import { Context } from "effect";
+class Inbox extends Context.Service<
+  Inbox,
+  { readonly fetchNew: Effect.Effect<number> }
+>()("app/Inbox") {}
+const InboxLive = Layer.succeed(Inbox)({ fetchNew: Effect.succeed(0) });
+// ---cut---
+import { background, brick, defineService } from "@brickkit/core";
+import { Effect, Layer } from "effect";
+
+const pollInbox = Effect.gen(function* () {
+  const inbox = yield* Inbox;
+  const count = yield* inbox.fetchNew;
+  yield* Effect.log(`Fetched ${count} messages`);
+});
+
+const InboxPoller = background("inbox.poll", pollInbox, {
+  every: "30 seconds",
+});
+
+export default brick({
+  services: [defineService("mail")],
+  layer: InboxPoller.pipe(Layer.provideMerge(InboxLive)),
+});
+```
+
+## The work is a layer
+
+Brick builds the app's layer when the app starts: on `app.start()`, `app.serve()`, `app.listen()`, and `brick start`. A `background` layer forks its work during that build, so the work starts with the app and can read every service the rest of the layer provides. When the app stops, Brick interrupts the work before it stops the plugins and the event dispatcher.
+
+Do not write your own `setInterval` loop or `Effect.forkScoped` fiber for this. A hand-written loop gets none of what this page describes: the stop with the app, the logged cause, the span per run, the timer that does not hold the process open, and the skip in an `api` process.
+
+## `every` makes a fixed-rate poller
+
+With `every`, Brick runs the effect at a fixed rate, anchored to the first run: at 0, 30, 60 seconds, and so on. The pauses do not add up to a drift. A run that takes longer than the interval makes Brick skip the beats it covered, and the next run starts on the following beat. Runs never overlap.
+
+`every` takes an Effect duration, such as `"30 seconds"`, `"5 minutes"`, or a number of milliseconds. `background` throws at startup when it is not a positive duration.
+
+Without `every`, Brick runs the effect once. Write the loop yourself when the work is a consumer that blocks on its source.
+
+## Failures are logged, not fatal
+
+Brick logs a failure or a defect of a run as the full `Cause`, with `Effect.logError`. With `every`, the poller goes on to the next beat. Without `every`, the work ends there.
+
+Each run is a root span named `background <name>`, so its SQL queries, `fetch` calls, and log lines show as one trace in the dashboard. The pauses between runs use an unref timer, so a poller alone does not keep the process alive.
+
+## A background task runs in every worker process
+
+`background` work runs in each process whose role is `worker` or `all`. An `api` process skips it. See [Process roles](/docs/process-roles).
+
+That makes `background` the wrong tool for work that must happen once per interval across all processes, such as a nightly report. With three worker processes, a `background` poller runs three times per beat. A [schedule](/docs/schedules) keeps its state in the database and runs each due time once, whatever the number of processes. Use `background` for work that is safe to run in every process, such as reading from a queue where each message goes to one consumer.
+
+## Tests move the clock
+
+`TestApp.layer` from `@brickkit/core/testing` runs the app on a `TestClock`. `TestClock.adjust("30 seconds")` runs the next beat of a poller without waiting. See [Testing](/docs/testing).
+
+## Next
+
+- [Schedules](/docs/schedules) runs work once per due time across processes.
+- [Process roles](/docs/process-roles) explains which processes run background work.
+- [Test with a fake clock](/docs/guides/test-with-a-fake-clock) drives a poller in a test.
