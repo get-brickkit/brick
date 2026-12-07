@@ -1,0 +1,20 @@
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect } from "effect";
+import { appOptions } from "../../../app";
+import { complete } from "../resources/todo/commands/complete.command";
+import { todoCrud } from "../resources/todo/todo.resource";
+import { getSummary } from "./get-summary.action";
+
+test("getSummary counts open and done todos", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const before = yield* getSummary.run({});
+      yield* todoCrud.create.run({ title: "Open" });
+      const finished = yield* todoCrud.create.run({ title: "Done" });
+      yield* complete.run({ id: finished.id });
+      const after = yield* getSummary.run({});
+      expect(after.open).toBe(before.open + 1);
+      expect(after.done).toBe(before.done + 1);
+    }).pipe(Effect.provide(TestApp.layer(appOptions))),
+  ));

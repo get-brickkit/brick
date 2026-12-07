@@ -35,10 +35,8 @@ npm install @brickkit/core
         new URL("../content/docs/(docs)/quickstart.mdx", import.meta.url),
       ).text(),
     );
-    expect(markdown).toContain(
-      "bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun",
-    );
-    expect(markdown).toContain("GET    /api/greetings/hello");
+    expect(markdown).toContain("bunx @brickkit/cli new hello");
+    expect(markdown).toContain("GET    /api/todos/get-summary");
   });
 
   test("keeps the tutorial's steps and links", async () => {

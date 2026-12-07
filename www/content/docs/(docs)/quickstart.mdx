@@ -1,64 +1,52 @@
 ---
 title: Quickstart
-description: Go from an empty folder to a running Brick app, a curl call and the dashboard in five minutes.
+description: Create a Brick app with one command, call it with curl, and watch the call in the dashboard.
 snippets: checked
 ---
 
-You build an app with one action, call it with curl, and watch the call in the dashboard. You need [Bun](https://bun.sh) installed.
+You create an app with one command, call it with curl, and watch the call in the dashboard. You need [Bun](https://bun.sh) installed.
 
 ```sh
-curl 'localhost:4000/api/greetings/hello?name=Ada'
-# {"message":"Hello, Ada!"}
+curl 'localhost:4000/api/todos/get-summary'
+# {"open":1,"done":0}
 ```
 
 ## Create the project
 
-Make a folder and initialize a Bun project in it:
+[`brick new`](/docs/cli/new) writes a working app into a new folder, installs its packages, and starts a git repository. Run it with `bunx`, so you install nothing first:
 
 ```sh
-mkdir hello && cd hello
-bun init -y
+bunx @brickkit/cli new hello
 ```
 
-Install Brick and its peers:
+It asks for a database, a template, and whether to set up a coding agent, install the packages and create a git repository. Press Enter at each question to take the default: SQLite, the `api` template, the agent files, the install and the repository. To skip the questions, pass `--yes`:
 
 ```sh
-bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
-bun add -d @brickkit/cli
+bunx @brickkit/cli new hello --yes
+cd hello
 ```
 
-`bun init` writes an `index.ts` that this guide does not use. You can delete it.
+The app is a small todos service. Each part has its own folder and file name, which `bun run lint` checks:
 
-## Write the app
-
-Create `src/app.ts`:
-
-```ts title="src/app.ts"
-import { brick, defineService } from "@brickkit/core";
-import { Effect, Schema } from "effect";
-
-const greetings = defineService("greetings");
-
-greetings.action({
-  name: "hello",
-  public: true,
-  method: "GET",
-  input: Schema.Struct({ name: Schema.String }),
-  output: Schema.Struct({ message: Schema.String }),
-  execute: ({ input }) => Effect.succeed({ message: `Hello, ${input.name}!` }),
-});
-
-export default brick({ services: [greetings] });
+```text
+hello/
+├── brick.config.ts                          # lint presets: recommended and layout
+├── src/
+│   ├── app.ts                               # the one brick() call
+│   ├── secrets.ts                           # the only place that reads the environment
+│   └── services/todos/
+│       ├── todos.service.ts                 # the service and its database
+│       ├── todos.events.ts                  # the event it emits
+│       ├── actions/get-summary.action.ts    # an action, with its test beside it
+│       ├── resources/todo/                  # a table, crud(), and a command
+│       └── listeners/log-completed.listener.ts
+└── drizzle/main/                            # the migration `brick new` wrote
 ```
-
-`greetings` is a service, a named group of actions. `hello` is an action: its `input` schema checks the query string, and its `output` schema checks the result. `public: true` says that anyone may call it. An action with no `public: true` and no `guard`, in a service with no `middleware`, is also open to anyone, and `brick lint` reports it, so say it out loud.
 
 ## Start the dev server
 
-Run the app with the Brick CLI:
-
 ```sh
-bunx brick dev src/app.ts
+bun dev
 ```
 
 The terminal lists the routes and the addresses it opened:
@@ -69,63 +57,132 @@ The terminal lists the routes and the addresses it opened:
 
 🧱 Brick-TS Development Server
    Registered Services: 1
-   • greetings (1 actions)
-     -> GET    /api/greetings/hello
+   • todos (10 actions)
+     -> DELETE /api/todos/todo/:id
+     -> GET    /api/todos/get-summary
+     -> GET    /api/todos/todo/:id
+     -> PATCH  /api/todos/todo/:id
+     -> POST   /api/todos/todo
+     -> POST   /api/todos/todo/:id/complete
+     -> POST   /api/todos/todo/count
+     -> POST   /api/todos/todo/exists
+     -> POST   /api/todos/todo/find-one
+     -> POST   /api/todos/todo/query
 
 ⚡ API Gateway running on: http://localhost:4000
 🩺 Health check:        http://localhost:4000/_health
 🗺️ Architecture graph:  http://localhost:4000/_brick/services
 ```
 
-The route is `/api/<service>/<action>`, in kebab case. Leave the server running.
+The route is `/api/<service>/<action>`, in kebab case. A resource adds its name: `/api/todos/todo`. Leave the server running.
 
-## Call the action
+## Call the app
 
-In a second terminal, call the action:
-
-```sh
-curl 'localhost:4000/api/greetings/hello?name=Ada'
-```
-
-The app answers with JSON:
-
-```json
-{ "message": "Hello, Ada!" }
-```
-
-Call it again without `name`:
+In a second terminal, create a todo. `crud` made this route from the `todos` table:
 
 ```sh
-curl 'localhost:4000/api/greetings/hello'
+curl localhost:4000/api/todos/todo \
+  -H 'content-type: application/json' \
+  -d '{"title":"Write docs"}'
 ```
-
-The input schema refuses the call with a `400`, and says which field is wrong:
 
 ```json
 {
-  "name": "ValidationError",
-  "code": "VALIDATION_FAILED",
-  "message": "Validation failed for action 'hello' input",
-  "status": 400,
-  "errors": [{ "path": "/name", "message": "Expected required property" }],
-  "requestId": "req_43a428d2-f807-42f5-912c-a98eb6ba2150"
+  "id": "f07e5fad-5c68-4554-8031-217b87ca9d89",
+  "title": "Write docs",
+  "done": false,
+  "createdAt": "2026-12-07T21:17:22.047Z"
 }
 ```
 
-The dev server prints one line per request, such as `GET /api/greetings/hello → 400 (2ms)`.
+Call the `getSummary` action, which counts the todos:
+
+```sh
+curl localhost:4000/api/todos/get-summary
+```
+
+```json
+{ "open": 1, "done": 0 }
+```
+
+Complete the todo with the command, using the `id` from the first answer. The command changes the row and records the `completed` event in one transaction:
+
+```sh
+curl -X POST localhost:4000/api/todos/todo/f07e5fad-5c68-4554-8031-217b87ca9d89/complete \
+  -H 'content-type: application/json' -d '{}'
+```
+
+```json
+{ "id": "f07e5fad-5c68-4554-8031-217b87ca9d89", "done": true }
+```
+
+The terminal running `bun dev` prints the line that the `log-completed` listener wrote after the commit:
+
+```text
+[INFO] Completed: Write docs
+```
+
+Complete the same todo again. The command refuses it, with the `409` its `AlreadyCompleted` error declares:
+
+```json
+{
+  "name": "ActionExecutionError",
+  "code": "ALREADY_COMPLETED",
+  "message": "Already completed",
+  "status": 409,
+  "requestId": "req_1c9ac71c-112c-4ee9-a167-255bbf661a01"
+}
+```
 
 ## Open the dashboard
 
-Open [http://127.0.0.1:9400](http://127.0.0.1:9400) in a browser. The **Requests** view lists both calls with their status and duration. Click a request to see its trace: the HTTP request, the action, and the time each part took.
+Open [http://127.0.0.1:9400](http://127.0.0.1:9400) in a browser. The **Requests** view lists every call with its status and duration. Click a request to see its trace: the HTTP request, the action, the SQL, and the time each part took.
 
 The app also publishes its API. Open [http://localhost:4000/docs](http://localhost:4000/docs) for an interactive API reference, or fetch the OpenAPI document at `http://localhost:4000/openapi.json`.
 
 ## Change the code
 
-Edit the message in `src/app.ts`:
+Add a `total` to the summary. Replace `src/services/todos/actions/get-summary.action.ts`:
 
-```ts title="src/app.ts" nocheck="a line of the action, not a file"
-execute: ({ input }) => Effect.succeed({ message: `Welcome, ${input.name}!` }),
+```ts title="src/services/todos/actions/get-summary.action.ts" nocheck="a file of the generated project, whose other files the page does not show"
+import { count } from "drizzle-orm";
+import { Schema } from "effect";
+import { todos } from "../resources/todo/todos.table";
+import { todosService } from "../todos.service";
+
+export const getSummary = todosService.action({
+  name: "getSummary",
+  method: "GET",
+  description: "How many todos are open, done, and in total.",
+  input: Schema.Struct({}),
+  rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }],
+  output: Schema.Struct({
+    open: Schema.Number,
+    done: Schema.Number,
+    total: Schema.Number,
+  }),
+  execute: function* ({ ctx }) {
+    const rows = yield* ctx.db
+      .select({ done: todos.done, total: count() })
+      .from(todos)
+      .groupBy(todos.done);
+    const open = rows.find((row) => !row.done)?.total ?? 0;
+    const done = rows.find((row) => row.done)?.total ?? 0;
+    return { open, done, total: open + done };
+  },
+});
 ```
 
-Save the file and call the action again. The dev server reloads the app on save, so the answer is now `{"message":"Welcome, Ada!"}`.
+Save the file and call the action again. The dev server reloads the app on save:
+
+```json
+{ "open": 0, "done": 1, "total": 1 }
+```
+
+Then run the checks. The test file beside the action still passes, because it checks `open` and `done` only:
+
+```sh
+bun run lint
+bun run typecheck
+bun test
+```

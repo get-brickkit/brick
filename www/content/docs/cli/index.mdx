@@ -8,8 +8,9 @@ snippets: checked
 `brick` is Brick's command line. It ships in `@brickkit/cli`, runs on Bun 1.2 or later, and works on one thing: the app that your entry file default-exports.
 
 ```sh
-bun add @brickkit/cli
-bunx brick dev src/app.ts
+bunx @brickkit/cli new my-app
+cd my-app
+bun dev
 ```
 
 The entry is a module whose default export is the value `brick()` returns. It does not call `listen()`, because each command decides how to run the app:
@@ -35,6 +36,7 @@ export default brick({ services: [greetings] });
 
 | Command                                  | What it does                                                                    |
 | :--------------------------------------- | :------------------------------------------------------------------------------ |
+| [`brick new`](/docs/cli/new)             | Creates a working app in a new folder: database, tests, lint and agent files.   |
 | [`brick dev`](/docs/cli/dev)             | Runs the app, restarts it when a file changes, and serves the local dashboard.  |
 | [`brick start`](/docs/cli/start)         | Runs the app in production, as an API process, a worker process, or both.       |
 | [`brick worker`](/docs/cli/worker)       | Delivers events and runs schedules, with no HTTP server.                        |

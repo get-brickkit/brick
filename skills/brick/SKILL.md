@@ -19,6 +19,10 @@ Fetch `https://www.brickkit.dev/llms.txt` and follow the relevant markdown links
 - `/docs/cli.md` covers each `brick` command, and `/docs/dashboard/mcp-for-agents.md` covers the dashboard's MCP.
 - `/docs/upgrade-from-0-16.md` shows before and after code for every area, for a project that still runs 0.16.
 
+## Start a project
+
+`bunx @brickkit/cli new my-app --yes` writes a working app in `my-app`: Bun, SQLite (`--db postgres` adds a `docker-compose.yml`), a sample todos service in the `layout` folders, tests, the `recommended` and `layout` lint presets, and `AGENTS.md`. It installs the packages and writes the first migration, unless `--no-install`; `--no-agent` and `--no-git` skip the agent files and `git init`. Without `--yes` it asks. It never writes into a folder that holds files. Read `/docs/cli/new.md` for what it writes.
+
 ## Write Effect code
 
 ```ts
