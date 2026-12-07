@@ -53,15 +53,16 @@ Brick checks each delivery in this order, and each check has its own answer:
 6. `rateLimit` refuses. Brick answers 429.
 7. `execute` runs.
 
-## Three verifiers cover most providers
+## Four verifiers cover most providers
 
 | Verifier                                                            | Checks                                                                                                                                      | Event id           |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
 | `hmacSignature({ secret, header, prefix?, algorithm?, encoding? })` | An HMAC of the raw body in one header, such as GitHub's `x-hub-signature-256` with `prefix: "sha256="`. No timestamp.                       | Give `eventId`     |
 | `standardWebhooks({ secret, toleranceMs? })`                        | The [Standard Webhooks](https://www.standardwebhooks.com) scheme, and Svix's `svix-*` headers. Rejects a timestamp more than 5 minutes off. | From the id header |
+| `stripeSignature({ secret, toleranceMs? })`                         | Stripe's `Stripe-Signature` header, `t=...,v1=...`, over the timestamp and the raw body. Rejects a timestamp more than 5 minutes off.       | Give `eventId`     |
 | `twilioSignature({ authToken, url })`                               | Twilio's `X-Twilio-Signature` over the URL and the form parameters, or the body's hash for JSON.                                            | Give `eventId`     |
 
-Every secret is a string, a `Redacted`, or a `defineSecret` reference read at each delivery. A list of secrets accepts any one of them, so you can rotate a secret without dropped deliveries. Twilio signs the public URL, which the server cannot know behind a proxy, so `url` says what it is. [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) writes a verifier for Stripe's scheme.
+Every secret is a string, a `Redacted`, or a `defineSecret` reference read at each delivery. A list of secrets accepts any one of them, so you can rotate a secret without dropped deliveries. Twilio signs the public URL, which the server cannot know behind a proxy, so `url` says what it is. [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) sets up `stripeSignature` end to end.
 
 A verifier of your own is a function of `{ rawBody, headers, url, method }` that returns an Effect, or a generator. It returns `true` to accept, `false` or a failure to refuse, or `{ eventId }` to accept and name the event.
 

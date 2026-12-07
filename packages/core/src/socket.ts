@@ -181,6 +181,8 @@ export function defineServiceSocket<
   const inputs = socketCodecs(input);
   const outputs = socketCodecs(output);
   const typed = (wire: SocketWire): BrickSocketSender<any> => ({
+    emit: handle.emit,
+    kick: handle.kick,
     send: (event, payload) =>
       Effect.flatMap(outputs.frame(event, payload), (frame) =>
         Effect.sync(() => wire.send(frame)),

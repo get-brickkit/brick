@@ -436,11 +436,33 @@ it("checks same-origin, configured origins, and missing origins separately", asy
     handlers: {},
   });
   const url = startOne(service) + "/v2/chat/live";
+  expect(await upgradeStatus(url, { origin: "https://attacker.test" })).toBe(
+    403,
+  );
+  // A sandboxed or privacy-redirected page sends the opaque origin "null".
+  expect(await upgradeStatus(url, { origin: "null" })).toBe(403);
+  const ws = await open(url, { origin: "https://frontend.test" });
+  expect(ws.readyState).toBe(1);
+  // A Bun or Node client sends no Origin; a browser always does, so this is no cross-site page.
+  const server = await open(url);
+  expect(server.readyState).toBe(1);
+});
+
+it("refuses a client without an Origin when the socket sets allowMissingOrigin: false", async () => {
+  const service = defineService("chat");
+  service.socket({
+    name: "live",
+    input: {},
+    output: {},
+    allowMissingOrigin: false,
+    handlers: {},
+  });
+  const url = startOne(service) + "/v2/chat/live";
   expect(await upgradeStatus(url)).toBe(403);
   expect(await upgradeStatus(url, { origin: "https://attacker.test" })).toBe(
     403,
   );
-  const ws = await open(url, { origin: "https://frontend.test" });
+  const ws = await open(url, { origin: new URL(url).origin });
   expect(ws.readyState).toBe(1);
 });
 
@@ -654,6 +676,24 @@ it("closes oversized native frames", async () => {
   const ended = closed(ws);
   ws.send(JSON.stringify({ event: "say", data: "a".repeat(65536) }));
   expect([1006, 1009]).toContain(await ended);
+});
+
+it("lets a handler emit to rooms through its socket", async () => {
+  const service = defineService("chat");
+  service.socket({
+    name: "live",
+    input: { say: Schema.String },
+    output: { message: Schema.String },
+    rooms: () => Effect.succeed(["room:1"]),
+    handlers: {
+      say: ({ input, socket }) => socket.emit("room:1", "message", input),
+    },
+  });
+  const url = startOne(service) + "/v2/chat/live";
+  const [sender, listener] = await Promise.all([open(url), open(url)]);
+  const heard = message(listener);
+  sender.send(JSON.stringify({ event: "say", data: "hi" }));
+  expect(await heard).toEqual({ event: "message", data: "hi" });
 });
 
 function roomsApp(maxRooms?: number) {

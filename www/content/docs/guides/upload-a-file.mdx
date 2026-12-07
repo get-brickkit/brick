@@ -203,7 +203,7 @@ Content-Type: application/pdf
 X-Content-Type-Options: nosniff
 ```
 
-A link expires after 5 minutes. Pass `expiresInMs` to `url` to change that, up to 7 days. A local link is signed with a key that the process creates at startup, so it stops working when the app restarts.
+A link expires after 5 minutes. Pass `expiresInMs` to `url` to change that, up to 7 days. A local link is signed with a key that Brick keeps in the local folder, in `.brick-link-key`, so it keeps working after the app restarts. The key is a secret, so add `uploads/` to `.gitignore`.
 
 ## Store the files in S3
 

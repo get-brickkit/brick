@@ -25,8 +25,15 @@ export type SocketEmitArgs<Events> = {
   ];
 }[keyof Events & string];
 
-/** What a handler sends through. Each call is an Effect that does nothing until it runs. */
-export interface BrickSocketSender<Events> {
+/**
+ * What a handler sends through: `send` to this connection, `emit` and `kick` to rooms, as the
+ * socket's handle does. Each call is an Effect that does nothing until it runs.
+ * A handler uses `socket.emit`: the handle it is declared in has no type yet inside its own declaration.
+ */
+export interface BrickSocketSender<Events> extends Pick<
+  BrickSocketHandle<Events>,
+  "emit" | "kick"
+> {
   /** Locally accepts a message. Does not acknowledge remote delivery. An invalid payload or a closed socket is a defect. */
   send(...args: SocketEventArgs<Events>): Effect.Effect<void>;
   close(): Effect.Effect<void>;
@@ -56,6 +63,11 @@ export interface SocketConfig<
   readonly output: O;
   /** Defaults to the upgrade request's origin. */
   readonly allowedOrigins?: readonly string[];
+  /**
+   * Accept an upgrade without an `Origin` header (default `true`). Browsers always send one, so such a
+   * client is not a cross-site page, but a non-browser client holding a user's cookie is accepted as that
+   * user. Set `false` when the socket authenticates by cookie and only browsers should connect.
+   */
   readonly allowMissingOrigin?: boolean;
   /** Skips the service's middleware: the socket opens with no actor, and its `guard` decides who may join. */
   readonly public?: boolean;

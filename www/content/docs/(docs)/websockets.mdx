@@ -69,7 +69,7 @@ The socket is served at `GET /api/chat/live`. In the browser, `api.chat.live.con
 
 A frame on the wire is JSON: `{ "event": "message", "data": { ... } }`, over the `brick.v1` subprotocol. Brick decodes each client frame with the schema of its event before the handler runs, and encodes each server event with its schema before it sends it. A `Schema.Date` travels as an ISO string and arrives in the handler as a `Date`.
 
-A handler receives `input`, `ctx`, and `socket`. `socket.send(event, payload)` sends to this connection only. `open` and `close` callbacks run when the connection opens and closes. Every callback returns an Effect or is a generator function, and may read any service of the app's layer.
+A handler receives `input`, `ctx`, and `socket`. `socket.send(event, payload)` sends to this connection only. `socket.emit` and `socket.kick` act on rooms, as `live.emit` and `live.kick` do. Inside the socket's own handlers, use `socket.emit`: TypeScript cannot type `live` inside its own declaration and reports TS7022. `open` and `close` callbacks run when the connection opens and closes. Every callback returns an Effect or is a generator function, and may read any service of the app's layer.
 
 A frame larger than 64 KiB closes the connection with code `1009`.
 
@@ -81,7 +81,7 @@ The service's middleware runs when the client asks to upgrade, and again before 
 
 `public: true` skips the middleware. The socket then opens with no actor, and its `guard` decides who may connect.
 
-By default, Brick accepts an upgrade only from the request's own origin. List other browser origins in `allowedOrigins`. Set `allowMissingOrigin: true` to accept clients that send no `Origin` header, such as servers and tests.
+By default, Brick accepts a browser's upgrade only from the request's own origin. List other browser origins in `allowedOrigins`. A client that sends no `Origin` header, such as a Bun or Node script, is accepted: a browser always sends one, so the request cannot come from another site's page. A client that is not a browser and holds a user's cookie is accepted as that user, as it would be by an action. If the socket authenticates by cookie and only browsers should connect, set `allowMissingOrigin: false` to refuse such clients.
 
 ## Rooms decide who receives an emit
 

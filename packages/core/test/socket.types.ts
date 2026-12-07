@@ -47,3 +47,19 @@ handle.kick("doc:1", { also: "user:1", reason: "removed" });
 handle.emit("doc:1", "message", { text: 42 });
 // @ts-expect-error Emit events are checked.
 handle.emit("doc:1", "say", "hi");
+
+// A handler emits to rooms through `socket`, with no annotation: `live.emit` inside `live`'s own declaration is circular (TS7022).
+const live = service.socket({
+  name: "rooms",
+  input: { say: Schema.String },
+  output: { message: Schema.String },
+  handlers: {
+    *say({ input, socket }) {
+      yield* socket.emit("room:1", "message", input);
+      yield* socket.kick("room:1", { also: "user:1" });
+      // @ts-expect-error Emit payloads are checked.
+      yield* socket.emit("room:1", "message", 42);
+    },
+  },
+});
+live.emit("room:1", "message", "hi");

@@ -23,6 +23,7 @@ import {
   overrideSecret,
   resetSecrets,
   standardWebhooks,
+  stripeSignature,
   twilioSignature,
   type AnyService,
   type KeyValueDriver,
@@ -327,6 +328,102 @@ describe("hmacSignature", () => {
   });
 });
 
+describe("stripeSignature", () => {
+  const STRIPE_SECRET = "whsec_stripe_test";
+  const T = 1798765432;
+  const BODY = '{"id":"evt_1","type":"checkout.session.completed"}';
+  const v1 = (body = BODY, t = T, secret = STRIPE_SECRET) =>
+    createHmac("sha256", secret).update(`${t}.${body}`).digest("hex");
+  function billing(options: { toleranceMs?: number; secret?: string[] } = {}) {
+    const calls: unknown[] = [];
+    const service = defineService("billing");
+    service.webhook({
+      name: "stripe",
+      verify: stripeSignature({
+        secret: options.secret ?? STRIPE_SECRET,
+        ...(options.toleranceMs !== undefined && {
+          toleranceMs: options.toleranceMs,
+        }),
+      }),
+      input: Schema.Struct({ id: Schema.String, type: Schema.String }),
+      eventId: ({ input }) => Effect.succeed(input.id),
+      execute: ({ input }) =>
+        Effect.sync(() => {
+          calls.push(input.id);
+        }),
+    });
+    return { app: serve(service), calls };
+  }
+  const deliver = (
+    app: ReturnType<typeof serve>,
+    signature: string,
+    body = BODY,
+  ) =>
+    post(app, body, { "stripe-signature": signature }, "/api/billing/stripe");
+
+  it("accepts a signed event and runs a replayed delivery once", async () => {
+    setSystemTime(new Date(T * 1000));
+    const { app, calls } = billing();
+    const header = `t=${T},v1=${v1()},v0=${"0".repeat(64)}`;
+    expect((await deliver(app, header)).status).toBe(200);
+    expect(await (await deliver(app, header)).json()).toEqual({
+      duplicate: true,
+    });
+    expect(calls).toEqual(["evt_1"]);
+  });
+
+  it("refuses a missing, wrong, altered or v0-only signature", async () => {
+    setSystemTime(new Date(T * 1000));
+    const { app, calls } = billing();
+    for (const header of [
+      "",
+      `t=${T}`,
+      `v1=${v1()}`,
+      `t=${T},v1=deadbeef`,
+      `t=${T},v1=${v1(BODY, T, "whsec_other")}`,
+      `t=${T + 1},v1=${v1()}`,
+      `t=${T},v0=${v1()}`,
+      `t=${T}.5,v1=${v1(BODY, `${T}.5` as never)}`,
+    ])
+      expect((await deliver(app, header)).status).toBe(401);
+    // The signature of another body.
+    expect(
+      (await deliver(app, `t=${T},v1=${v1()}`, '{"id":"evt_2","type":"x"}'))
+        .status,
+    ).toBe(401);
+    expect(calls).toEqual([]);
+  });
+
+  it("takes any one of several v1 signatures and secrets, as in a rotation", async () => {
+    setSystemTime(new Date(T * 1000));
+    const { app } = billing();
+    expect(
+      (await deliver(app, `t=${T},v1=${"a".repeat(64)},v1=${v1()}`)).status,
+    ).toBe(200);
+    const rotated = billing({ secret: ["whsec_new", STRIPE_SECRET] });
+    expect((await deliver(rotated.app, `t=${T},v1=${v1()}`)).status).toBe(200);
+  });
+
+  it("refuses an expired or future timestamp, with the tolerance from toleranceMs", async () => {
+    const header = `t=${T},v1=${v1()}`;
+    const { app } = billing();
+    setSystemTime(new Date((T + 301) * 1000));
+    expect((await deliver(app, header)).status).toBe(401);
+    setSystemTime(new Date((T - 301) * 1000));
+    expect((await deliver(app, header)).status).toBe(401);
+    const wide = billing({ toleranceMs: 600_000 });
+    setSystemTime(new Date((T + 301) * 1000));
+    expect((await deliver(wide.app, header)).status).toBe(200);
+  });
+
+  it("refuses a toleranceMs that would turn the timestamp check off", () => {
+    for (const toleranceMs of [NaN, Infinity, 0, -1])
+      expect(() => stripeSignature({ secret: "whsec_x", toleranceMs })).toThrow(
+        "toleranceMs must be a finite number above 0",
+      );
+  });
+});
+
 describe("standardWebhooks", () => {
   const DOCS_SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
   const ID = "msg_p5jXN8AQM9LWM0D4loKWxJek";
@@ -419,6 +516,13 @@ describe("standardWebhooks", () => {
     const wide = payments({ toleranceMs: 600_000 });
     setSystemTime(new Date((Number(TIMESTAMP) + 301) * 1000));
     expect((await deliver(wide.app)).status).toBe(200);
+  });
+
+  it("refuses a toleranceMs that would turn the timestamp check off", () => {
+    for (const toleranceMs of [NaN, Infinity, 0, -1])
+      expect(() =>
+        standardWebhooks({ secret: DOCS_SECRET, toleranceMs }),
+      ).toThrow("toleranceMs must be a finite number above 0");
   });
 
   it("refuses a secret that is no key", async () => {
