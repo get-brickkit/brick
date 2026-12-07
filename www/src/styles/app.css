@@ -471,9 +471,9 @@ html > body[data-scroll-locked] {
 }
 .home-section-heading {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 32px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
   padding: 50px 0 32px;
 }
 .home-section-heading h2 {
@@ -534,7 +534,7 @@ html > body[data-scroll-locked] {
 }
 /* One claim, the code that does it, and what it produces, side by side. */
 .home-section .section-description {
-  max-width: 460px;
+  max-width: 620px;
 }
 .section-description p + p {
   margin-top: 10px;

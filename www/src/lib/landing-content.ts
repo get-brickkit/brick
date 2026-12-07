@@ -361,14 +361,15 @@ export const platform = [
 
 export const agentPrompt = `Help me build a Brick app. Start by reading https://www.brickkit.dev/llms.txt, then https://www.brickkit.dev/docs/tutorial.md, and follow the tutorial's steps.
 
-Brick 0.17 is Effect only. Schemas come from effect/Schema. Callbacks are generator functions or return Effects. Errors are Schema.TaggedError classes listed in \`errors\`. Check the installed @brickkit/core version before you use an API, and never write Effect code from memory.
+Schemas come from effect/Schema. Callbacks are generator functions or return Effects. Errors are Schema.TaggedError classes listed in \`errors\`. Read the installed @brickkit/core types before you use an API, and never write Effect code from memory.
 
 1. Install the Brick skill: \`bunx skills add get-brickkit/brick --skill brick\`.
-2. Scaffold a Bun project: \`bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun\` and \`bun add -d @brickkit/cli\`.
-3. Write one action in src/app.ts, run \`bunx brick dev src/app.ts\`, and call it with curl.
-4. Connect the dashboard's MCP server: \`claude mcp add --transport http brick http://127.0.0.1:9400/mcp\`. When a call fails, read the error and the trace there before you read code.
+2. Scaffold a Bun project: \`bun add @brickkit/core @effect/sql-sqlite-bun\` and \`bun add -d @brickkit/cli\`. Bun installs effect and drizzle-orm with @brickkit/core.
+3. Turn on Brick's lint rules: \`bun add -d oxlint\`, then create brick.config.ts with \`export default defineConfig({ lint: { presets: ["recommended", "layout"] } })\` (\`defineConfig\` comes from "@brickkit/cli/config"). \`recommended\` catches bugs TypeScript misses, such as an Effect that never runs or a record action with no access check. \`layout\` keeps one definition per file in the folders described at https://www.brickkit.dev/docs/project-structure.md.
+4. Write one action, run \`bunx brick dev src/app.ts\`, and call it with curl.
+5. Connect the dashboard's MCP server: \`claude mcp add --transport http brick http://127.0.0.1:9400/mcp\`. When a call fails, read the error and the trace there before you read code.
 
-Then STOP and ASK ME what I want to build. Run \`bunx tsc --noEmit\` and \`bun test\` after each change.`;
+Then STOP and ASK ME what I want to build. After each change run \`bunx brick lint\`, \`bunx tsc --noEmit\` and \`bun test\`, and fix what they report before you move on.`;
 
 export const agentResult = `# The agent calls the dashboard's list_errors tool
 {
