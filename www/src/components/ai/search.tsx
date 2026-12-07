@@ -19,7 +19,7 @@ import {
   Send,
   X,
 } from "lucide-react";
-import { cn } from "../../lib/cn";
+import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { buttonVariants } from "../ui/button";
 import { useChat, type UseChatHelpers } from "@ai-sdk/react";

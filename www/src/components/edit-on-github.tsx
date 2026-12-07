@@ -1,6 +1,6 @@
 import { SquarePenIcon } from "lucide-react";
 import type { ComponentProps } from "react";
-import { cn } from "@/lib/cn";
+import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { gitConfig, repoUrl } from "@/lib/shared";
 

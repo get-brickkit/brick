@@ -1,6 +1,7 @@
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
 import * as React from "react";
 
+import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 
@@ -15,16 +16,15 @@ export function InstallCommand({
   command?: string;
   className?: string;
 }) {
-  const [copied, setCopied] = React.useState(false);
+  const text = React.useRef<HTMLSpanElement>(null);
+  const { status, copy } = useCopy(command, text);
   return (
     <button
       type="button"
       aria-label={`Copy "${command}"`}
       onClick={() =>
-        void navigator.clipboard.writeText(command).then(() => {
-          trackEvent("copy-install-command", { command });
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
+        void copy().then((ok) => {
+          if (ok) trackEvent("copy-install-command", { command });
         })
       }
       className={cn(
@@ -33,13 +33,25 @@ export function InstallCommand({
       )}
     >
       <span className="text-gopher-ink select-none">$</span>
-      <span className="min-w-0 truncate">{command}</span>
+      <span ref={text} className="min-w-0 truncate">
+        {command}
+      </span>
       <span className="ml-2 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground">
-        {copied ? (
+        {status === "copied" ? (
           <CheckIcon className="size-4" />
+        ) : status === "failed" ? (
+          <span className="flex items-center gap-1.5 text-xs">
+            <XIcon className="size-4" />
+            Copy manually
+          </span>
         ) : (
           <CopyIcon className="size-4" />
         )}
+      </span>
+      <span role="status" className="sr-only">
+        {status === "copied" && "Copied"}
+        {status === "failed" &&
+          "Copy failed. The command is selected, press Ctrl+C or Cmd+C to copy it."}
       </span>
     </button>
   );
