@@ -10,6 +10,7 @@ Rules for every page:
 - End with a `## Next` list of two or three links. Each link text says where it goes.
 - Write to "you" in the present tense. One instruction per sentence. Name each thing once and keep the name.
 - Never write "simply", "easy", "just", or "quickly" in a procedure. Cut filler, figures of speech, and em dashes before you commit.
+- Set `snippets: checked` in the frontmatter once the page's `ts` blocks compile against the real packages. See "Check the snippets" in `www/README.md`.
 - Set `draft: true` on a page with no content yet. A draft is hidden from the sidebar, search, the sitemap, and `llms.txt`. Remove it when the page is written.
 
 ## Explanation page

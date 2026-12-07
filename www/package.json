@@ -16,7 +16,7 @@
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "docs:check": "bun run api:generate && bun scripts/check-docs-markdown.ts && bun test test",
+    "docs:check": "bun run api:generate && bun scripts/check-docs-markdown.ts && bun scripts/check-doc-snippets.ts && bun test test",
     "docs:http-check": "bun scripts/check-docs-http.ts",
     "og:generate": "bun scripts/generate-og.tsx"
   },
