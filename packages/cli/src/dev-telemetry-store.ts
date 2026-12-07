@@ -347,10 +347,14 @@ export class DevTelemetryStore {
     span.events = record.events;
 
     const code = stringAttribute(record.attributes, ATTR.errorCode);
-    // The request span repeats the code of the action span that failed first.
+    // One failure per request, from the action span that failed first, else the
+    // request span. A span inside the action carries the same error, without
+    // the action, and the action and request spans repeat it.
     if (
       code !== undefined &&
-      !(entry.failureRecorded && record.spanId === entry.rootSpanId)
+      !entry.failureRecorded &&
+      (record.spanId === entry.rootSpanId ||
+        stringAttribute(span.attributes, ATTR.action) !== undefined)
     ) {
       const exception = findException(record.events);
       this.#pushFailure({
@@ -364,8 +368,8 @@ export class DevTelemetryStore {
         stack: stringAttribute(exception, ATTR.exceptionStack),
         traceId: entry.traceId,
         route: entry.route,
-        service: stringAttribute(record.attributes, ATTR.service),
-        action: stringAttribute(record.attributes, ATTR.action),
+        service: stringAttribute(span.attributes, ATTR.service),
+        action: stringAttribute(span.attributes, ATTR.action),
         generation: entry.generation,
       });
       entry.failureRecorded = true;
