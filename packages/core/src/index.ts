@@ -144,10 +144,12 @@ export { type Reveal, Sensitive, hasSensitive, redact } from "./sensitive";
 export {
   type HmacSignatureOptions,
   type StandardWebhooksOptions,
+  type StripeSignatureOptions,
   type TwilioSignatureOptions,
   type WebhookSecret,
   hmacSignature,
   standardWebhooks,
+  stripeSignature,
   twilioSignature,
 } from "./webhook-verifiers";
 export {

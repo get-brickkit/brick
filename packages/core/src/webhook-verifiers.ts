@@ -148,6 +148,55 @@ export function standardWebhooks(
   });
 }
 
+export interface StripeSignatureOptions {
+  /** The endpoint's `whsec_…` signing secret; a list accepts any of them, to rotate. */
+  secret: WebhookSecret;
+  /** How far the timestamp may be from now, either way. Default 5 minutes, as Stripe's libraries use. */
+  toleranceMs?: number;
+}
+
+/**
+ * Verifies Stripe's `Stripe-Signature` header, `t=<timestamp>,v1=<signature>`:
+ * a hex HMAC-SHA256 of `<timestamp>.<body>`, keyed with the signing secret.
+ * Any one `v1` entry may match, as Stripe sends one per active secret; `v0`
+ * and other entries are ignored. It supplies no event id: give the webhook
+ * `eventId: ({ input }) => Effect.succeed(input.id)`, the signed event id.
+ *
+ * @example
+ * verify: stripeSignature({ secret: stripeWebhookSecret })
+ */
+export function stripeSignature(
+  options: StripeSignatureOptions,
+): WebhookVerifier {
+  const toleranceMs = options.toleranceMs ?? 5 * 60_000;
+  const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
+    Effect.sync(() => {
+      if (!hasBody(method)) return false;
+      let timestamp: string | undefined;
+      const signatures: string[] = [];
+      for (const entry of headers.get("stripe-signature")?.split(",") ?? []) {
+        const at = entry.indexOf("=");
+        const key = entry.slice(0, at).trim();
+        const value = entry.slice(at + 1).trim();
+        if (key === "t") timestamp = value;
+        else if (key === "v1" && value) signatures.push(value.toLowerCase());
+      }
+      if (!timestamp || !/^\d{1,15}$/.test(timestamp) || !signatures.length)
+        return false;
+      if (Math.abs(Date.now() - Number(timestamp) * 1000) > toleranceMs)
+        return false;
+      const signed = Buffer.concat([Buffer.from(`${timestamp}.`), rawBody]);
+      const expected = valuesOf(options.secret).map((secret) =>
+        createHmac("sha256", secret).update(signed).digest("hex"),
+      );
+      let ok = false;
+      for (const signature of signatures)
+        ok = matchesAnyWithoutShortCircuit(signature, expected) || ok;
+      return ok;
+    });
+  return Object.assign(verify, { signsBody: true as const });
+}
+
 export interface TwilioSignatureOptions {
   /** The account's auth token; a list accepts any of them, to rotate. */
   authToken: WebhookSecret;

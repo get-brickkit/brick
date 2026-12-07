@@ -8,52 +8,22 @@ Add a webhook that receives Stripe events, refuses any delivery whose `Stripe-Si
 
 You need a Brick app and the signing secret of a Stripe webhook endpoint (it starts with `whsec_`). The [quickstart](/docs/quickstart) sets up an app.
 
-## Write a verifier for the Stripe signature
+## Add the webhook
 
-Stripe sends a header such as `Stripe-Signature: t=1798765432,v1=5257a8...`. The `v1` value is an HMAC-SHA256 of the timestamp, a period, and the raw body, keyed with your signing secret. Brick's `hmacSignature` signs the body alone, so it cannot check this scheme. A webhook's `verify` option also takes your own function. The function receives the raw body and the headers, and returns `true` to accept the delivery or `false` to refuse it.
+Stripe sends a header such as `Stripe-Signature: t=1798765432,v1=5257a8...`. The `v1` value is an HMAC-SHA256 of the timestamp, a period, and the raw body, keyed with your signing secret. Brick's `stripeSignature` checks it.
 
-Put the verifier and the webhook in `src/app.ts`:
+Put the webhook in `src/app.ts`:
 
 ```ts title="src/app.ts"
-import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   brick,
   defineSecret,
   defineService,
   defineStorage,
   memory,
-  type WebhookVerifier,
+  stripeSignature,
 } from "@brickkit/core";
 import { Effect, Schema } from "effect";
-
-const signingSecret = defineSecret("STRIPE_WEBHOOK_SECRET");
-const toleranceSeconds = 5 * 60;
-
-const stripeSignature: WebhookVerifier = ({ rawBody, headers }) =>
-  Effect.sync(() => {
-    const header = headers.get("stripe-signature");
-    if (!header) return false;
-    let timestamp = "";
-    const signatures: string[] = [];
-    for (const entry of header.split(",")) {
-      const [key, value] = entry.split("=", 2);
-      if (key === "t" && value) timestamp = value;
-      if (key === "v1" && value) signatures.push(value);
-    }
-    if (!/^\d+$/.test(timestamp) || signatures.length === 0) return false;
-    const age = Math.abs(Date.now() / 1000 - Number(timestamp));
-    if (age > toleranceSeconds) return false;
-    const expected = createHmac("sha256", signingSecret.require())
-      .update(`${timestamp}.`)
-      .update(rawBody)
-      .digest();
-    return signatures.some((signature) => {
-      const given = Buffer.from(signature, "hex");
-      return (
-        given.length === expected.length && timingSafeEqual(given, expected)
-      );
-    });
-  });
 
 const StripeEvent = Schema.Struct({
   id: Schema.String,
@@ -65,7 +35,7 @@ const billing = defineService("billing");
 
 billing.webhook({
   name: "stripe",
-  verify: stripeSignature,
+  verify: stripeSignature({ secret: defineSecret("STRIPE_WEBHOOK_SECRET") }),
   input: StripeEvent,
   eventId: ({ input }) => Effect.succeed(input.id),
   execute: function* ({ input }) {
@@ -80,20 +50,20 @@ export default brick({
 });
 ```
 
-The verifier follows Stripe's rules:
+`stripeSignature` follows Stripe's rules:
 
 - It reads only the `t` and `v1` entries and ignores the others, such as the `v0` test signature.
-- It accepts the delivery when any `v1` entry matches. Stripe sends one `v1` per active secret while you rotate the secret.
-- It compares in constant time with `timingSafeEqual`.
-- It refuses a timestamp more than 5 minutes from now, as Stripe's own libraries do.
+- It accepts the delivery when any `v1` entry matches. Stripe sends one `v1` per active secret while you rotate the secret. A list of secrets in `secret` also accepts any one of them.
+- It compares in constant time.
+- It refuses a timestamp more than 5 minutes from now, as Stripe's own libraries do. Change the limit with `toleranceMs`.
 
-The webhook serves `POST /api/billing/stripe`. Brick runs `verify` on the raw body before it parses anything, and answers 401 when the verifier returns `false`. Properties of the event that `StripeEvent` does not declare are dropped.
+The webhook serves `POST /api/billing/stripe`. Brick runs `verify` on the raw body before it parses anything, and answers 401 when the signature does not match. Properties of the event that `StripeEvent` does not declare are dropped.
 
 `eventId` reads the Stripe event ID from the signed body. Brick stores each handled ID for 7 days, so a second delivery of `evt_...` answers 200 without running `execute`. The IDs live in the app's `storage`. The `memory()` driver keeps them in one process. With more than one process, use `redis()` so every process sees the same IDs.
 
 ## Set the signing secret
 
-Add the secret to `.env`. Bun loads it into the environment, and `signingSecret.require()` reads it at each delivery.
+Add the secret to `.env`. Bun loads it into the environment, and `stripeSignature` reads it at each delivery.
 
 ```sh title=".env"
 STRIPE_WEBHOOK_SECRET=whsec_test_123
@@ -140,7 +110,7 @@ HTTP/1.1 200 OK
 {"duplicate":true}
 ```
 
-Change the signature to `v1=deadbeef` and send it once more. The verifier refuses it:
+Change the signature to `v1=deadbeef` and send it once more. Brick refuses it:
 
 ```txt
 HTTP/1.1 401 Unauthorized
