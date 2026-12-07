@@ -1,144 +1,109 @@
 ---
-title: "Tools and MCP"
-description: Expose your TypeScript backend actions to AI agents as MCP tools, served over JSON-RPC from the same app as your HTTP API.
+title: Tools and MCP
+description: How service.tool exposes actions to AI agents, and how an MCP endpoint serves them with the service's own auth.
+snippets: checked
 ---
 
-Brick-TS provides first-class support for AI agents through Model Context Protocol (MCP) tool declarations and JSON-RPC transports.
+A tool is an action that AI agents call through the [Model Context Protocol](https://modelcontextprotocol.io) (MCP). It takes the same schemas, `guard`, and `errors` as an action, and the service's middleware checks the caller. Brick does not serve a tool over HTTP unless you ask, so a tool and the app's API stay separate.
 
-## Minimal Example
-
-Define an AI tool on a service, assemble an MCP registry, and serve it over JSON-RPC 2.0:
-
-```ts title="src/services/documents.ts"
+```ts
+import { middleware, Unauthorized } from "@brickkit/core";
+import { Context } from "effect";
+class Actor extends Context.Service<Actor, { readonly id: string }>()(
+  "app/Actor",
+) {}
+const Authenticated = middleware({
+  provides: Actor,
+  resolve: ({ request }) =>
+    request.headers.get("authorization") === "Bearer secret"
+      ? Effect.succeed({ id: "agent" })
+      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+});
+// ---cut---
 import {
   brick,
   createMcpHandler,
   createMcpRegistry,
   defineService,
-  t,
+  defineServicePlugin,
 } from "@brickkit/core";
+import { Effect, Schema } from "effect";
 
-export const docsService = defineService("docs");
+const notes = defineService("notes", { middleware: [Authenticated] });
 
-// 1. Declare an AI tool with an object input schema and description
-export const searchDocs = docsService.tool({
-  name: "search_docs",
-  description: "Search knowledge base documents by query string",
-  input: t.Object({
-    query: t.String({ description: "Search terms or keywords" }),
-    limit: t.Optional(t.Number({ default: 5 })),
+notes.tool({
+  name: "searchNotes",
+  title: "Search notes",
+  description: "Find the caller's notes that contain a phrase.",
+  annotations: { readOnlyHint: true },
+  input: Schema.Struct({ phrase: Schema.String }),
+  output: Schema.Array(Schema.String),
+  execute: function* ({ input }) {
+    const actor = yield* Actor;
+    return [`${actor.id}: a note about ${input.phrase}`];
+  },
+});
+
+const handler = createMcpHandler({
+  registry: createMcpRegistry({ services: [notes] }),
+  serverInfo: { name: "notes", version: "1.0.0" },
+});
+
+notes.use(
+  defineServicePlugin({
+    name: "mcp",
+    setup: ({ routes }) =>
+      routes.endpoint({
+        name: "mcp",
+        method: "POST",
+        path: "/mcp",
+        scope: "app",
+        handler: ({ request }) => handler(request),
+      }),
   }),
-  output: t.Array(
-    t.Object({
-      id: t.String(),
-      title: t.String(),
-      snippet: t.String(),
-    }),
-  ),
-  execute: async ({ input, ctx }) => {
-    return [
-      {
-        id: "doc_1",
-        title: "Architecture",
-        snippet: "Brick-TS is built on Bun...",
-      },
-    ];
-  },
-});
+);
 
-// 2. Build MCP registry from registered tools
-const mcpRegistry = createMcpRegistry({
-  services: [docsService],
-});
-
-// 3. Create JSON-RPC 2.0 handler
-const mcpHandler = createMcpHandler({
-  registry: mcpRegistry,
-  serverInfo: { name: "docs-agent-server", version: "1.0.0" },
-});
-
-// 4. Mount on the Brick (Elysia) app; the handler only accepts POST
-const app = brick({ services: [docsService] });
-app.post("/mcp", ({ request }) => mcpHandler(request));
-app.listen(4000);
+export default brick({ services: [notes] });
 ```
 
-### Output schemas
+An MCP client that supports the HTTP transport connects to `POST /api/mcp` with the header `Authorization: Bearer secret`.
 
-`tools/list` gives each tool with an `output` schema an `outputSchema`, and `tools/call` returns the result as `structuredContent` as well as text. MCP requires an object schema, so a tool whose output is a string, array or union is described as `{ result: <schema> }` and returns `{ result: value }`.
+## A tool is an action that agents call
 
-A [provider webhook](/docs/webhooks) is not a tool and is not listed by MCP.
+`service.tool(config)` takes what `service.action` takes, plus three fields:
 
-## Tools (`defineTool` / `service.tool`)
+- `title` is the name a client shows to the user.
+- `annotations` are the MCP hints: `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint`.
+- `http: true` also serves the tool as an HTTP action, with a route and an entry in OpenAPI.
 
-Tools are specialized actions designed for invocation by Large Language Models:
+`input` must be an object schema, because MCP passes arguments by name. A tool cannot take file uploads, because MCP carries JSON only. Write the `description` for the agent: say what the tool does, what it returns, and when to use it.
 
-- **Object Schema Requirement**: The `input` schema, if present, must be a TypeBox object (`t.Object(...)`). Any other schema makes `defineTool()` / `service.tool()` throw `Tool '<name>' input must be an object schema` when the tool is defined.
-- **MCP-only by default**: Tools are not mounted as HTTP routes. Set `http: true` on the tool (or register it with `service.action(tool)`) to also expose it as an HTTP action and in OpenAPI.
-- **Agent Descriptions**: Provide clear `description` strings on the tool and each schema property; LLM agents use these descriptions to determine tool calling logic.
-- **Annotations**: Tools accept MCP annotations: `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint`. You can also set a top-level `title`:
+`defineTool(config)` makes a tool outside a service. Register it later with `service.tool(tool)`.
 
-```ts title="src/services/admin.ts"
-export const deleteUserTool = adminService.tool({
-  name: "delete_user",
-  description: "Permanently delete a user account and associated data",
-  annotations: {
-    destructiveHint: true,
-    readOnlyHint: false,
-  },
-  input: t.Object({
-    userId: t.String({
-      description: "The unique identifier of the user to remove",
-    }),
-  }),
-  output: t.Object({ success: t.Boolean() }),
-  execute: async ({ input, error }) => {
-    return { success: true };
-  },
-});
-```
+## The registry lists only tools
 
-## MCP Registry (`createMcpRegistry`)
+`createMcpRegistry({ services })` collects the tools of those services. It never lists a plain action, so adding MCP does not expose your API to agents. Pass `tools: [...]` to add tools from `defineTool` directly. Two tools with the same name fail when the registry is built.
 
-`createMcpRegistry` gathers only explicitly defined tools:
+`tools/list` describes each tool with the JSON Schema of its `input` and `output`. MCP requires an object for `outputSchema`, so Brick wraps any other output, such as the array above, as `{ result: <schema> }`. `tools/call` returns the result as text and as `structuredContent`.
 
-- Standard service actions and internal functions are **never exposed** to AI agents unless declared as tools via `service.tool` or `defineTool`.
-- You can pass `services` (their `service.tool()` tools are collected), standalone `tools` from `defineTool()`, or both.
-- Two different tools with the same name are rejected with `Duplicate MCP tool: <name>` when the registry is created.
+## The handler does no authentication of its own
 
-```ts title="src/mcp-setup.ts"
-import { createMcpRegistry } from "@brickkit/core";
-import { docsService } from "./services/documents";
-import { adminService } from "./services/admin";
+`createMcpHandler({ registry, serverInfo })` returns a function from a `Request` to an Effect of a `Response`. It answers `initialize`, `ping`, `tools/list`, and `tools/call` over JSON-RPC 2.0, on `POST` only. It is stateless: each request stands alone.
 
-export const registry = createMcpRegistry({
-  services: [docsService, adminService],
-});
+The handler does not check the caller. Each `tools/call` runs the tool's service middleware against the MCP request, as an HTTP call would. A middleware that fails refuses the call, and a `guard` refuses it after that. The tool can read what the middleware provides, such as `yield* Actor`.
 
-// Inspect available tools:
-const toolList = registry.listTools();
-console.log(toolList.map((t) => t.name)); // ["search_docs", "delete_user"]
-```
+A tool that fails with a declared or standard error returns an MCP result with `isError: true` and the error's message, so the agent can read it and try something else. An unknown tool name answers a JSON-RPC error.
 
-## JSON-RPC 2.0 Handler (`createMcpHandler`)
+## Mount the handler as a plugin endpoint
 
-`createMcpHandler({ registry, serverInfo, protocolVersions?, clientIp? })` returns a stateless `(request, ctx?) => Promise<Response>` handler for MCP JSON-RPC 2.0 over HTTP POST. Non-POST requests get `405`, and notifications (requests without an `id`) get `202` with no body. It handles:
+`defineServicePlugin` with `routes.endpoint` mounts the handler as a plain route. `scope: "app"` puts it under the app's prefix, so `path: "/mcp"` serves `/api/mcp`. The handler runs with the app's layer, so the tools can read every service it provides. See [Build a plugin](/docs/plugins/build-plugin).
 
-- `initialize`: Returns `{ capabilities: { tools: {} }, protocolVersion, serverInfo }`. The client's requested version is echoed if it is in `protocolVersions` (default `["2025-06-18"]`); otherwise the first listed version is returned.
-- `ping`: Returns `{}`.
-- `tools/list`: Returns each tool's `name`, `title` (if set), `description`, `inputSchema`, `outputSchema` (if it has an `output`), and `annotations`.
-- `tools/call`: Validates and executes the tool, returning `{ content: [{ type: "text", text }] }`, plus `structuredContent` when the tool has an `output`. Strings are returned as-is; other values are JSON-stringified. A thrown error becomes a result with `isError: true` and the error message as text. An unknown tool name returns JSON-RPC error `-32602`.
+## The dashboard has its own MCP server
 
-The handler performs no authentication. Wrap it with your own auth, and pass an optional `ctx` (for example `{ user }`) as the second argument; it is forwarded to the tool's execution context along with the `request`.
+`brick dev` serves a separate MCP server for the dashboard, which lets an agent read the app's logs, traces, and workflow runs. A tool with `dashboard: true` shows up there as well. See [MCP for agents](/docs/dashboard/mcp-for-agents).
 
-A tool's [`rateLimit`](/docs/rate-limits) counts by the client address of the `request`. Mounted on a Brick app, the handler gets it as the app's routes do, through the app's `clientIp`; served on its own, pass `clientIp: ({ request, peer }) => ...` (`peer` is then `undefined`), or `per: "ip"` is skipped.
+## Next
 
-### Connecting a Client
-
-Point an MCP client that supports HTTP transport at your endpoint, for example `http://localhost:4000/mcp`. The configuration format depends on the client.
-
-## Related
-
-- [For AI agents](/docs/for-ai-agents)
-- [Services and actions](/docs/services-and-actions)
-- [OpenAPI 3.1](/docs/openapi)
+- [Services and actions](/docs/services-and-actions) covers the fields a tool shares with an action.
+- [Guards](/docs/guards) explains how the middleware and `guard` refuse a call.
+- [MCP for agents](/docs/dashboard/mcp-for-agents) connects an agent to the dashboard.
