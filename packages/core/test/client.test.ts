@@ -380,4 +380,34 @@ describe("createBrickClient", () => {
       value: "a b:x",
     });
   });
+
+  it("calls an action whose input fields are all optional with no input", async () => {
+    const service = defineService("pages");
+    const input = Schema.Struct({ limit: Schema.optional(Schema.Number) });
+    for (const method of ["GET", "POST"] as const)
+      service.action({
+        name: method.toLowerCase(),
+        method,
+        input,
+        execute: ({ input }) => Effect.succeed(input),
+      });
+    const app = track(brick({ services: [service], requestLogging: false }));
+    const api = createBrickClient<{
+      pages: {
+        get: BrickClientAction<{ limit?: number }, { limit?: number }>;
+        post: BrickClientAction<{ limit?: number }, { limit?: number }>;
+      };
+    }>({
+      baseUrl: "http://localhost",
+      contract: {
+        pages: {
+          get: route("pages", "get", "GET", "/api/pages/get"),
+          post: route("pages", "post", "POST", "/api/pages/post"),
+        },
+      },
+      fetch: (input, init) => app.handle(new Request(input, init)),
+    });
+    expect(await api.pages.get()).toEqual({});
+    expect(await api.pages.post()).toEqual({});
+  });
 });

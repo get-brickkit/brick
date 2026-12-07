@@ -23,12 +23,15 @@ type ActionKey = readonly [
   },
   ...unknown[],
 ];
+// The input may be left out exactly where the plain caller lets it be.
+type InputOptional<A> =
+  [] extends Parameters<BrickActionCaller<A>> ? true : false;
 type InputOptions<A> =
-  undefined extends InferActionInput<A>
+  InputOptional<A> extends true
     ? { input?: InferActionInput<A>; request?: BrickCallOptions }
     : { input: InferActionInput<A>; request?: BrickCallOptions };
 type InputArgs<A> =
-  undefined extends InferActionInput<A>
+  InputOptional<A> extends true
     ? [options?: InputOptions<A>]
     : [options: InputOptions<A>];
 
