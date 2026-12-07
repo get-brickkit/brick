@@ -16,10 +16,10 @@ const Title = Schema.String.check(
 export const todoCrud = crud(todosService, {
   name: "todo",
   table: todos,
-  // Anyone can create, edit and delete todos, with no limit on how often.
-  // Put middleware on the service (sign-in) before you deploy.
-  // shortcut: public and unlimited writes, until you add auth and a rate limit.
+  // Anyone can create, edit and delete todos, 60 calls a minute per IP for each operation.
+  // shortcut: public writes, until you put sign-in middleware on the service before you deploy.
   access: "public",
+  rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }],
   fields: {
     id: { read: true },
     title: {

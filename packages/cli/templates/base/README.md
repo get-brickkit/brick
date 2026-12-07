@@ -47,10 +47,10 @@ Each definition has one folder and one file suffix. [Project structure](https://
 
 ## Before you deploy
 
-The todos resource is `access: "public"`, so anyone who can reach the API can create, edit and delete todos, with no limit on how often. Change it first:
+The todos resource is `access: "public"`, so anyone who can reach the API can create, edit and delete todos. Each operation allows 60 calls a minute per IP. Change it first:
 
 - Put sign-in on the `todos` service as middleware, and replace `access: "public"` in `todo.resource.ts` with a guard.
-- Limit writes. Actions take `rateLimit`. The `crud()` routes have no limit yet, so limit them in a proxy in front of the app.
+- Check the rate limits. The `crud()` resource, `complete` and `getSummary` each allow 60 calls a minute per IP, counted in `memory()`. With more than one process, use `redis()` storage so they share one count.
 - {{deployDatabase}}
 
 ## Next

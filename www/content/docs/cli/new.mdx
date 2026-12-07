@@ -79,7 +79,7 @@ The folders and file names follow the [project structure](/docs/project-structur
 | `GET /api/todos/get-summary`        | The action: how many todos are open and done.                         |
 | `POST /api/todos/todo/:id/complete` | The command: marks a todo done and records `todos.completed`.         |
 
-The `crud` is `access: "public"`: anyone who can reach the API can create, edit and delete todos, with no limit on how often. A title must be 1 to 200 characters. The README of the app has a "Before you deploy" section that lists what to add first: sign-in on the `todos` service, a rate limit, and the database setting.
+The `crud` is `access: "public"`: anyone who can reach the API can create, edit and delete todos, 60 calls a minute per IP for each operation. A title must be 1 to 200 characters. The README of the app has a "Before you deploy" section that lists what to add first: sign-in on the `todos` service, a rate limit, and the database setting.
 
 The tests run the app in process with `TestApp.layer`. `src/app.ts` exports its options as `appOptions` for them, so a test builds the same app the server runs.
 
