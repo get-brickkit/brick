@@ -1,6 +1,6 @@
 # @brickkit/core
 
-Brick on [Effect](https://effect.website): services, actions, CRUD, events, schedules, webhooks, sockets and tools, with `effect/Schema` for validation and Drizzle's Effect drivers for the database. There is no Elysia or TypeBox.
+Brick on [Effect](https://effect.website): services, actions, CRUD, events, schedules, webhooks, sockets and tools, with `effect/Schema` for validation and Drizzle's Effect drivers for the database.
 
 `@brickkit/core/client` is the typed browser client, and `@brickkit/core/tanstack-query` wraps it for TanStack Query. Both import nothing from the server.
 
