@@ -19,6 +19,6 @@ if (Exit.isFailure(exit)) {
     console.error(error.message);
     process.exit(1);
   }
-  console.error("Fatal error:", error);
+  console.error(`Fatal error: ${Cause.pretty(exit.cause)}`);
   process.exit(1);
 }

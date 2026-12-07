@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { runCli, tempProject } from "./helpers";
+import { freePort, runCli, tempProject } from "./helpers";
 
 const entry = join(import.meta.dir, "fixtures/client-app.ts");
 const pkg = await Bun.file(resolve(import.meta.dir, "../package.json")).json();
@@ -145,6 +145,27 @@ describe("brick CLI", () => {
         expect(result.stderr).toContain("openapi");
         expect(result.stderr).toContain("client");
       }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("prints the whole cause of an error that stops the app at start", async () => {
+    const root = await tempProject("cli-test");
+    try {
+      const result = await run(root, [
+        "start",
+        join(import.meta.dir, "fixtures/startup-query-fails.ts"),
+        "--port",
+        String(freePort()),
+      ]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        "Fatal error: EffectDrizzleQueryError: Failed query: select * from missing_table",
+      );
+      // The database's own reason, two causes down.
+      expect(result.stderr).toContain("no such table: missing_table");
+      expect(result.stderr).not.toContain("[Object");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

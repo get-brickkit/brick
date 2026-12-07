@@ -159,6 +159,6 @@ const program = Effect.gen(function* () {
 
 const exit = await Effect.runPromiseExit(Effect.scoped(program));
 if (exit._tag === "Failure" && !Cause.hasInterrupts(exit.cause)) {
-  console.error(Cause.squash(exit.cause));
+  console.error(Cause.pretty(exit.cause));
   process.exit(1);
 }
