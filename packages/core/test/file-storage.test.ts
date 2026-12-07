@@ -15,7 +15,6 @@ import { Context, Effect, Layer, Schema } from "effect";
 import {
   CurrentIdentity,
   LOCAL_FILES_ROUTE,
-  StorageError,
   brick,
   defineSecret,
   defineService,
@@ -39,7 +38,7 @@ const localFiles = () =>
 const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
-const failure = (effect: Effect.Effect<unknown, StorageError>) =>
+const failure = (effect: Effect.Effect<unknown, { message: string }>) =>
   Effect.runPromise(Effect.flip(effect)).then((error) => error.message);
 
 class Files extends Context.Service<Files, FileStorage>()(
@@ -84,15 +83,17 @@ function crm(name = "crm") {
     name: "link",
     input: Schema.Struct({ id: Schema.String }),
     output: Schema.Struct({ url: Schema.String }),
+    // Not `mine`: a NotFound must reach the client.
     execute: ({ input }) =>
-      mine((files) =>
-        Effect.map(
-          files.url(input.id, { download: "report é.pdf" }),
-          (url) => ({
-            url,
-          }),
-        ),
-      ),
+      Effect.gen(function* () {
+        const storage = yield* Files;
+        const identity = (yield* CurrentIdentity)!;
+        const url = yield* storage
+          .in(identity.tenant!)
+          .url(input.id, { download: "report é.pdf" })
+          .pipe(Effect.catchTag("StorageError", Effect.die));
+        return { url };
+      }),
   });
   service.action({
     name: "read",
@@ -141,7 +142,7 @@ const json = (
     }),
   );
 const open = (app: { handle(r: Request): Promise<Response> }, link: string) =>
-  app.handle(new Request(`http://localhost${link}`));
+  app.handle(new Request(new URL(link, "http://localhost")));
 
 describe("file storage", () => {
   it("puts, links, reads and deletes a file over HTTP, in local mode", async () => {
@@ -161,7 +162,8 @@ describe("file storage", () => {
     const link = (
       (await (await json(app, "/api/crm/link", { id })).json()) as any
     ).url as string;
-    expect(link.startsWith(`${LOCAL_FILES_ROUTE}?token=`)).toBe(true);
+    // Absolute, on the origin the request came to, so a frontend on another origin can use it.
+    expect(link).toStartWith(`http://localhost${LOCAL_FILES_ROUTE}?token=`);
     const served = await open(app, link);
     expect(served.status).toBe(200);
     expect(await served.text()).toBe("hello");
@@ -293,9 +295,39 @@ describe("file storage", () => {
     ]) {
       expect(await run(globex.get(bad))).toBeUndefined();
       await run(globex.delete(bad));
-      expect(await failure(globex.url(bad))).toContain("is not a file id");
+      const refused = await Effect.runPromise(Effect.flip(globex.url(bad)));
+      expect(refused._tag).toBe("NotFound");
     }
     expect(await run(acme.get(id))).toBeDefined();
+  });
+
+  it("answers 404 when url() gets an id that is not a UUID", async () => {
+    const app = serve(localFiles());
+    const response = await json(app, "/api/crm/link", { id: "not-a-uuid" });
+    expect(response.status).toBe(404);
+    expect(((await response.json()) as any).code).toBe("NOT_FOUND");
+  });
+
+  it("keeps local links working after a restart", async () => {
+    const dir = join(root, `store-${++dirs}`);
+    const script = `
+      import { defineStorage, s3 } from ${JSON.stringify(join(import.meta.dir, "../src"))};
+      import { Effect } from "effect";
+      const files = defineStorage({ driver: s3({ prefix: "files/", local: ${JSON.stringify(dir)} }) });
+      const acme = files.in("acme");
+      await Effect.runPromise(acme.put(new Blob(["before"])).pipe(Effect.flatMap(({ id }) => acme.url(id)), Effect.map(console.log)));
+    `;
+    const before = Bun.spawnSync(["bun", "-e", script], {
+      cwd: import.meta.dir,
+    });
+    expect(before.exitCode).toBe(0);
+    const link = before.stdout.toString().trim();
+    const files = defineStorage({
+      driver: s3({ prefix: "files/", local: dir }),
+    });
+    const served = await open(serve(files), link);
+    expect(served.status).toBe(200);
+    expect(await served.text()).toBe("before");
   });
 
   it("fails put without a Blob", async () => {
@@ -367,14 +399,14 @@ describe("the local files route", () => {
     const route = (token: string) =>
       open(served, `${LOCAL_FILES_ROUTE}?token=${token}`);
     const signed = (expiresAt: number) =>
-      signFileLink({
+      signFileLink(dir, {
         dirDigest: d,
         key,
         expiresAt,
         disposition: "attachment",
       });
-    expect((await route(signed(Date.now() + 60_000))).status).toBe(200);
-    expect((await route(signed(Date.now() - 1))).status).toBe(403);
+    expect((await route(await signed(Date.now() + 60_000))).status).toBe(200);
+    expect((await route(await signed(Date.now() - 1))).status).toBe(403);
 
     const token = tokenOf(await run(acme.url(id)));
     const [payload, mac] = token.split(".");
@@ -389,8 +421,13 @@ describe("the local files route", () => {
     expect((await route("")).status).toBe(403);
     for (const other of [root, dir, digest(root)])
       expect(
-        (await route(signFileLink({ ...claims, dirDigest: other }))).status,
+        (await route(await signFileLink(dir, { ...claims, dirDigest: other })))
+          .status,
       ).toBe(403);
+    // Each directory has its own key: another directory's key cannot sign for this one.
+    expect(
+      (await route(await signFileLink(join(root, "other-dir"), claims))).status,
+    ).toBe(403);
   });
 
   it("refuses a tampered MAC even when the real one already ends in the tamper's characters", async () => {
@@ -402,8 +439,11 @@ describe("the local files route", () => {
       disposition: "attachment" as const,
     };
     let expiresAt = Date.now() + 60_000;
-    while (!signFileLink({ ...mine, expiresAt }).endsWith("AA")) expiresAt++;
-    const [payload, mac] = signFileLink({ ...mine, expiresAt }).split(".");
+    while (!(await signFileLink(dir, { ...mine, expiresAt })).endsWith("AA"))
+      expiresAt++;
+    const [payload, mac] = (
+      await signFileLink(dir, { ...mine, expiresAt })
+    ).split(".");
     const response = await open(
       served,
       `${LOCAL_FILES_ROUTE}?token=${payload}.${tampered(mac!)}`,
@@ -412,13 +452,14 @@ describe("the local files route", () => {
   });
 
   it("answers a signed link for a directory it was told of, and 404 for a file that is not there", async () => {
-    const token = signFileLink({
-      dirDigest: digest("/some/dir"),
+    const dir = join(root, "some-dir");
+    const token = await signFileLink(dir, {
+      dirDigest: digest(dir),
       key: "files/x",
       expiresAt: Date.now() + 60_000,
       disposition: "attachment",
     });
-    const response = await localFilesRoute(new Set(["/some/dir"]))(
+    const response = await localFilesRoute(new Set([dir]))(
       new Request(`http://localhost${LOCAL_FILES_ROUTE}?token=${token}`),
     );
     expect(response.status).toBe(404);
@@ -441,7 +482,7 @@ describe("the local files route", () => {
       "acme/../../outside.txt",
       `${digest("acme")}/link`,
     ]) {
-      const token = signFileLink({
+      const token = await signFileLink(dir, {
         dirDigest: digest(dir),
         key,
         expiresAt: Date.now() + 60_000,

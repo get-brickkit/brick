@@ -47,18 +47,18 @@ Provide the handle in the app's layer with `Layer.succeed(Files, files)`, and pa
 
 Every file lives under a tenant, and every method goes through `in(tenant)`:
 
-| Method                                 | Does                                                                                               |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `put(blob, { contentType? })`          | Stores the file under a new UUID. Returns `{ id, size, contentType }`.                             |
-| `url(id, { expiresInMs?, download? })` | Returns a signed link that downloads the file as an attachment. Default 5 minutes, at most 7 days. |
-| `get(id)`                              | Returns the `Blob`, or `undefined` when this tenant has no such file.                              |
-| `delete(id)`                           | Removes the file. Does nothing when this tenant has no such file.                                  |
+| Method                                 | Does                                                                                                                                                      |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `put(blob, { contentType? })`          | Stores the file under a new UUID. Returns `{ id, size, contentType }`.                                                                                    |
+| `url(id, { expiresInMs?, download? })` | Returns a signed link that downloads the file as an attachment. Default 5 minutes, at most 7 days. Fails with `NotFound` (404) when the id is not a UUID. |
+| `get(id)`                              | Returns the `Blob`, or `undefined` when this tenant has no such file.                                                                                     |
+| `delete(id)`                           | Removes the file. Does nothing when this tenant has no such file.                                                                                         |
 
 No method takes a key, a path or a URL. Brick generates the id, checks that an id is a UUID, and builds the key under the current tenant. Another tenant's id, a pasted URL or a `../` resolves to a file that does not exist, so `get` returns `undefined`.
 
 The tenant usually comes from the caller. A middleware's `identity` can return a `tenant`, and `yield* CurrentIdentity` reads it, as above. A listener, a schedule or a webhook has no caller, so it names the tenant from its payload. Keep the file ids in your own tables, because the storage cannot list a tenant's files.
 
-Methods fail with `StorageError`. You do not declare it in the action's `errors`. It answers 500, as a database error does.
+Methods fail with `StorageError`. You do not declare it in the action's `errors`. It answers 500, as a database error does. `url` also fails with `NotFound` for an id that is not a UUID, so an action that passes a client's id to it answers 404. `url` does not check that a valid id is stored: the link of a missing file answers 404 when it is opened.
 
 ## Credentials come from Bun's S3 client
 
@@ -70,7 +70,7 @@ A signed link is a bearer credential until it expires, so do not log it. Brick's
 
 ## Local mode writes to a directory
 
-With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the storages in `brick({ files })`. The token is signed with a key made per process, so links stop working after a restart. Use local mode for development and tests. Brick warns at startup when it sees local mode with `NODE_ENV=production`.
+With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the storages in `brick({ files })`. Called during a request, `url` makes the link absolute on the origin the request came to, so a frontend on another origin can open it. Outside a request, such as in a schedule, the link is a path. The token is signed with a key that Brick keeps in the directory, in `.brick-link-key`, so links keep working after a restart. Use local mode for development and tests. Brick warns at startup when it sees local mode with `NODE_ENV=production`.
 
 ## Uploads are checked before `execute`
 

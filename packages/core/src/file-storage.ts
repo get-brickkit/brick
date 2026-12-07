@@ -4,9 +4,20 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import {
+  link,
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { HttpServerRequest } from "effect/http";
+import { publicOrigin } from "./cors";
+import { NotFound } from "./errors";
 import { SecretRef } from "./secrets";
 import { StorageError } from "./storage-errors";
 
@@ -24,11 +35,14 @@ export interface ScopedFiles {
     file: Blob,
     options?: { contentType?: string },
   ): Effect.Effect<StoredFile, StorageError>;
-  /** A short-lived signed link that downloads the file as an attachment. `expiresInMs` defaults to 5 minutes. */
+  /**
+   * A short-lived signed link that downloads the file as an attachment. `expiresInMs` defaults to 5 minutes.
+   * Fails with `NotFound` (404) for an id that is not a UUID; it does not check that a UUID is stored.
+   */
   url(
     id: string,
     options?: { expiresInMs?: number; download?: string },
-  ): Effect.Effect<string, StorageError>;
+  ): Effect.Effect<string, StorageError | NotFound>;
   /** The file, or `undefined` when this tenant has none with that id. */
   get(id: string): Effect.Effect<Blob | undefined, StorageError>;
   /** Removes the file; does nothing when this tenant has none with that id. */
@@ -126,6 +140,22 @@ function scoped(driver: FileDriver, tenant: string): ScopedFiles {
   const folder = () => `${driver.prefix}${tenantKey(tenant, !!driver.local)}/`;
   const keyOf = (id: string) =>
     typeof id === "string" && UUID.test(id) ? folder() + id : undefined;
+  const sign = (
+    key: string,
+    options: { expiresInMs?: number; download?: string },
+  ) =>
+    attempt(async () => {
+      const expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRY_MS;
+      if (!Number.isSafeInteger(expiresInMs) || expiresInMs <= 0)
+        throw new Error(
+          `File storage: expiresInMs must be a positive integer, got ${expiresInMs}`,
+        );
+      if (expiresInMs > MAX_EXPIRY_MS)
+        throw new Error(
+          `File storage: expiresInMs must be at most 7 days (${MAX_EXPIRY_MS}), got ${expiresInMs}`,
+        );
+      return driver.sign(key, expiresInMs, attachment(options.download));
+    });
   return Object.freeze({
     put: (file: Blob, options?: { contentType?: string }) =>
       attempt(async () => {
@@ -144,22 +174,20 @@ function scoped(driver: FileDriver, tenant: string): ScopedFiles {
       id: string,
       options: { expiresInMs?: number; download?: string } = {},
     ) =>
-      attempt(async () => {
+      Effect.gen(function* () {
         const key = keyOf(id);
         if (!key)
-          throw new Error(
-            `File storage: ${JSON.stringify(id)} is not a file id`,
-          );
-        const expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRY_MS;
-        if (!Number.isSafeInteger(expiresInMs) || expiresInMs <= 0)
-          throw new Error(
-            `File storage: expiresInMs must be a positive integer, got ${expiresInMs}`,
-          );
-        if (expiresInMs > MAX_EXPIRY_MS)
-          throw new Error(
-            `File storage: expiresInMs must be at most 7 days (${MAX_EXPIRY_MS}), got ${expiresInMs}`,
-          );
-        return driver.sign(key, expiresInMs, attachment(options.download));
+          return yield* new NotFound({
+            message: `${JSON.stringify(id)} is not a file id`,
+          });
+        const link = yield* sign(key, options);
+        // A local link is a path: during a request, make it absolute on the origin the caller used.
+        const source = Option.getOrUndefined(
+          yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest),
+        )?.source;
+        return link.startsWith("/") && source instanceof Request
+          ? publicOrigin(source) + link
+          : link;
       }),
     get: (id: string) =>
       attempt(async () => {
@@ -341,11 +369,32 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
   };
 }
 
-const perProcessLinkKey: Buffer = ((globalThis as any)[
-  Symbol.for("brickkit.core.storage.files.linkKey")
-] ??= randomBytes(32));
-const mac = (payload: string) =>
-  createHmac("sha256", perProcessLinkKey).update(payload).digest();
+const linkKeys = new Map<string, Promise<Buffer>>();
+/** The key that signs a directory's links. Kept in the directory, so links outlive a restart; who reads it can read the files already. */
+function linkKey(dir: string): Promise<Buffer> {
+  let key = linkKeys.get(dir);
+  if (!key) {
+    const path = join(dir, ".brick-link-key");
+    key = (async () => {
+      await mkdir(dir, { recursive: true });
+      // Written whole, then linked into place: a second process reads the first one's key, never half of it.
+      const draft = `${path}.${randomBytes(8).toString("hex")}`;
+      await writeFile(draft, randomBytes(32), { mode: 0o600 });
+      await link(draft, path).catch((error) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+      await rm(draft, { force: true });
+      return readFile(path);
+    })();
+    linkKeys.set(dir, key);
+    key.catch(() => linkKeys.delete(dir));
+  }
+  return key;
+}
+const mac = async (dir: string, payload: string) =>
+  createHmac("sha256", await linkKey(dir))
+    .update(payload)
+    .digest();
 
 interface LinkClaims {
   dirDigest: string;
@@ -354,27 +403,41 @@ interface LinkClaims {
   disposition: string;
 }
 
-export function signFileLink(claims: LinkClaims): string {
+/** Signs a link to a file under `dir`, whose digest is `claims.dirDigest`. */
+export async function signFileLink(
+  dir: string,
+  claims: LinkClaims,
+): Promise<string> {
   const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
-  return `${payload}.${mac(payload).toString("base64url")}`;
+  return `${payload}.${(await mac(dir, payload)).toString("base64url")}`;
 }
 
-function verifyFileLink(token: string | null): LinkClaims | undefined {
+async function verifyFileLink(
+  token: string | null,
+  byDigest: ReadonlyMap<string, string>,
+): Promise<{ claims: LinkClaims; dir: string } | undefined> {
   const dot = token?.indexOf(".") ?? -1;
   if (!token || dot < 0) return undefined;
   const payload = token.slice(0, dot);
-  const given = Buffer.from(token.slice(dot + 1), "base64url");
-  const expected = mac(payload);
-  if (given.length !== expected.length || !timingSafeEqual(given, expected))
-    return undefined;
+  let claims: LinkClaims;
   try {
-    const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
-    return typeof claims.expiresAt === "number" && claims.expiresAt > Date.now()
-      ? claims
-      : undefined;
+    claims = JSON.parse(Buffer.from(payload, "base64url").toString());
   } catch {
     return undefined;
   }
+  // Read before the MAC only to pick the directory whose key checks it.
+  const dir =
+    typeof claims?.dirDigest === "string"
+      ? byDigest.get(claims.dirDigest)
+      : undefined;
+  if (!dir) return undefined;
+  const given = Buffer.from(token.slice(dot + 1), "base64url");
+  const expected = await mac(dir, payload);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected))
+    return undefined;
+  return typeof claims.expiresAt === "number" && claims.expiresAt > Date.now()
+    ? { claims, dir }
+    : undefined;
 }
 
 async function localPath(
@@ -438,7 +501,7 @@ function localDriver(dir: string, prefix: string): FileDriver {
       await rm(`${path}.type`, { force: true });
     },
     sign: async (key, expiresInMs, contentDisposition) =>
-      `${LOCAL_FILES_ROUTE}?token=${signFileLink({ dirDigest: sha256(dir), key, expiresAt: Date.now() + expiresInMs, disposition: contentDisposition })}`,
+      `${LOCAL_FILES_ROUTE}?token=${await signFileLink(dir, { dirDigest: sha256(dir), key, expiresAt: Date.now() + expiresInMs, disposition: contentDisposition })}`,
   };
 }
 
@@ -446,12 +509,13 @@ function localDriver(dir: string, prefix: string): FileDriver {
 export function localFilesRoute(dirs: ReadonlySet<string>) {
   const byDigest = new Map([...dirs].map((dir) => [sha256(dir), dir]));
   return async (request: Request): Promise<Response> => {
-    const claims = verifyFileLink(
+    const verified = await verifyFileLink(
       new URL(request.url).searchParams.get("token"),
+      byDigest,
     );
-    const dir = claims && byDigest.get(claims.dirDigest);
-    if (!claims || !dir)
+    if (!verified)
       return new Response("Invalid or expired link", { status: 403 });
+    const { claims, dir } = verified;
     const file = await readLocal(dir, claims.key);
     if (!file) return new Response("Not found", { status: 404 });
     return new Response(file, {
