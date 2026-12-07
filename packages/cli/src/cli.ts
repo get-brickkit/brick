@@ -634,6 +634,7 @@ const runDb = Effect.fn(function* (
   const app = yield* attempt(() => loadProjectApp(entry, project));
   yield* attempt(() =>
     runDbCommand(name, app, {
+      entry,
       out:
         Option.getOrUndefined(flags.out ?? Option.none()) ??
         fromRoot(project, "drizzle")!,

@@ -3,8 +3,10 @@ import {
   defineDatabase,
   definePlugin,
   defineService,
+  migrateDatabase,
   outboxTable,
 } from "@brickkit/core";
+import { Layer } from "effect";
 import {
   pgTable,
   text as pgText,
@@ -17,7 +19,8 @@ import {
 // `brick db` fixture: Postgres when BRICK_DB_URL is set, else a SQLite file.
 // BRICK_DB_V2 adds a column, for a second migration. BRICK_DB_NAME names the
 // database (the folder of its migrations). BRICK_DB_BILLING adds a second
-// SQLite database at that path. The CLI loads the default export, built from
+// SQLite database at that path. BRICK_DB_MIGRATIONS makes the app apply that
+// folder with `migrateDatabase` when it starts. The CLI loads the default export, built from
 // the process env; the test builds the app from an env of its own in-process.
 export function dbApp(env: Record<string, string | undefined>) {
   const url = env.BRICK_DB_URL;
@@ -71,9 +74,15 @@ export function dbApp(env: Record<string, string | undefined>) {
       ]
     : [];
 
+  const migrations = env.BRICK_DB_MIGRATIONS;
   return brick({
     services: [service, ...billing],
     requestLogging: false,
+    ...(migrations && {
+      layer: Layer.effectDiscard(migrateDatabase(database, migrations)).pipe(
+        Layer.provide(database.layer),
+      ),
+    }),
   });
 }
 

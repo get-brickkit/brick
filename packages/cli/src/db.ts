@@ -1,7 +1,16 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
-import type { BrickApp } from "@brickkit/core";
+import type { AnyDatabaseHandle, BrickApp } from "@brickkit/core";
+import { Cause, Effect, Exit } from "effect";
 import type { Hint, MissingHint } from "drizzle-kit/api-postgres";
 
 /**
@@ -58,8 +67,10 @@ export interface AppDatabase {
   /** `defineDatabase({ name })`, else the first service that uses it. */
   name: string;
   engine: "sqlite" | "postgres";
-  /** What `migrate` and `push` connect with, as `defineDatabase` was given it. */
+  /** What `push` connects with, as `defineDatabase` was given it. */
   connection: DatabaseConnection;
+  /** The `defineDatabase` handle, which `migrate` applies the migrations through. */
+  handle: AnyDatabaseHandle;
   tables: Table[];
 }
 
@@ -168,11 +179,14 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
     name: entry.name,
     engine: entry.handle.engine,
     connection: entry.handle.connection,
+    handle: entry.handle as unknown as AnyDatabaseHandle,
     tables: [...entry.tables],
   }));
 }
 
 export interface DbCommandOptions {
+  /** The app's entry file: `migrate` loads `@brickkit/core` from its install. */
+  entry: string;
   /** Migrations folder; each database writes to its own `<out>/<name>` subfolder. */
   out: string;
   /** `generate`: the migration's name. */
@@ -190,11 +204,11 @@ export async function runDbCommand(
   const databases = appDatabases(app);
   if (!databases.length)
     throw new Error("Brick: the app has no database with tables.");
-  // All or nothing: a missing journal stops migrate before any database moves.
+  // All or nothing: a folder without migrations stops migrate before any database moves.
   if (command === "migrate")
     for (const entry of databases) {
       const folder = join(options.out, entry.name);
-      if (!existsSync(join(folder, "meta", "_journal.json")))
+      if (!hasMigrations(folder))
         throw new Error(
           `Brick: no migrations in ${folder}; run \`brick db generate\` first.`,
         );
@@ -204,14 +218,23 @@ export async function runDbCommand(
     const folder = join(options.out, entry.name);
     const label = `${entry.name} (${entry.engine})`;
     if (command === "generate") {
-      const file = await generate(entry, folder, options.name);
+      const file = await generate(entry, folder, options.name, label);
       console.log(
         file ? `${label}: wrote ${file}` : `${label}: no schema changes`,
       );
     } else if (command === "migrate") {
-      await withConnection(entry, (connection) =>
-        migrate(connection, entry.engine, folder),
+      // The app's own core, which it runs at startup, so the two never read a
+      // folder differently; a CLI installed apart from the app may hold another.
+      const { migrateDatabase } = (await import(
+        Bun.resolveSync("@brickkit/core", dirname(options.entry))
+      )) as typeof import("@brickkit/core");
+      const exit = await Effect.runPromiseExit(
+        migrateDatabase(entry.handle, folder).pipe(
+          Effect.provide(entry.handle.layer),
+        ),
       );
+      if (Exit.isFailure(exit))
+        throw new Error(`${label}: ${Cause.pretty(exit.cause)}`);
       console.log(`${label}: migrations in ${folder} applied`);
     } else {
       const applied = await withConnection(entry, (connection) =>
@@ -226,7 +249,7 @@ export async function runDbCommand(
   }
 }
 
-/** A connection that `migrate` and `push` run SQL through: Bun's own drivers, so the CLI needs no drizzle driver. */
+/** A connection that `push` runs SQL through: Bun's own drivers, so the CLI needs no drizzle driver. */
 interface Connection {
   /** The rows a query returns. */
   rows(query: string): Promise<Record<string, unknown>[]>;
@@ -290,62 +313,118 @@ async function open(connection: DatabaseConnection): Promise<Connection> {
 
 const BREAKPOINT = "--> statement-breakpoint";
 
+/** The migrations of a folder in drizzle-kit 1.0's layout: its `<YYYYMMDDHHMMSS>_<name>/` folders, in order. */
+const migrationFolders = (folder: string) => {
+  const names = existsSync(folder)
+    ? readdirSync(folder)
+        .filter((name) => existsSync(join(folder, name, "migration.sql")))
+        .sort()
+    : [];
+  const untimed = names.find((name) => !/^\d{14}_/.test(name));
+  if (untimed)
+    throw new Error(
+      `Brick: ${join(folder, untimed)} does not start with a time (YYYYMMDDHHMMSS_); drizzle orders migrations by it. Rename the folder.`,
+    );
+  return names;
+};
+
+const hasMigrations = (folder: string) =>
+  existsSync(join(folder, "meta", "_journal.json")) ||
+  migrationFolders(folder).length > 0;
+
+/** `YYYYMMDDHHMMSS` in UTC: drizzle-kit 1.0 names a migration's folder after the second it was made. */
+const stamp = (ms: number) =>
+  new Date(ms).toISOString().replace(/\D/g, "").slice(0, 14);
+
+/** The time a migration folder's name starts with, which `migrationFolders` checked. */
+const stampTime = (name: string) => {
+  const [, y, mo, d, h, mi, s] = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/
+    .exec(name)!
+    .map(Number);
+  return Date.UTC(y!, mo! - 1, d!, h!, mi!, s!);
+};
+
 /**
- * Apply the migrations of a Brick migrations folder that have not run yet, in
- * order, and record each in the database's `__drizzle_migrations` table, as
- * drizzle's own migrator does: a migration is new when its journal `when` is
- * later than the last one recorded.
+ * The entries of a Brick 0.16 `meta/_journal.json`, each with the folder name
+ * drizzle-kit 1.0's layout gives it. A copy of `journalEntries` in
+ * packages/core/src/db-schema.ts, which reads an unmoved folder under these
+ * names: keep the two the same. Entries made in one second keep their whole
+ * tag, so their names differ and sort in journal order. Throws on an entry
+ * older than the one before it, which drizzle 1.0 would run first.
  */
-async function migrate(
-  connection: Connection,
-  engine: "sqlite" | "postgres",
-  folder: string,
-): Promise<void> {
-  const journal: Journal = JSON.parse(
-    readFileSync(join(folder, "meta", "_journal.json"), "utf8"),
+const journalEntries = (folder: string) => {
+  const file = join(folder, "meta", "_journal.json");
+  const entries = (
+    JSON.parse(readFileSync(file, "utf8")) as { entries?: unknown }
+  )?.entries as { tag: string; when: number }[] | undefined;
+  if (!Array.isArray(entries))
+    throw new Error(`Brick: ${file} has no entries list; restore it from git.`);
+  const second = (when: number) => when - (when % 1000);
+  return entries.map(({ tag, when }, index) => {
+    if (typeof tag !== "string" || !Number.isInteger(when))
+      throw new Error(
+        `Brick: entry ${index} of ${file} needs a string tag and a number when.`,
+      );
+    const before = entries[index - 1];
+    if (before && second(when) < second(before.when))
+      throw new Error(
+        `Brick: in ${file}, ${tag} is older than ${before.tag} before it, so drizzle 1.0 would run it first. Set its \`when\` to at least one second after the \`when\` of ${before.tag}.`,
+      );
+    const tied = [before, entries[index + 1]].some(
+      (other) => other && second(other.when) === second(when),
+    );
+    return {
+      tag,
+      name: `${stamp(when)}_${tied ? tag : tag.slice(tag.indexOf("_") + 1)}`,
+    };
+  });
+};
+
+/**
+ * Move a folder Brick 0.16 wrote, with drizzle-kit 0.31's `meta/_journal.json`,
+ * into drizzle-kit 1.0's layout, as `drizzle-kit up` does: each migration goes
+ * to the folder `journalEntries` names, with its SQL and snapshot.
+ * `migrateDatabase` reads a journal under these names, so a database keeps its
+ * record. It never moves a file onto one that is there. The journal goes last,
+ * so a rerun after a crash finishes the move; `meta/` goes only when empty.
+ * Returns whether it moved anything.
+ */
+function upgradeFolder(folder: string, label: string): boolean {
+  const meta = join(folder, "meta");
+  const journal = join(meta, "_journal.json");
+  if (!existsSync(journal)) return false;
+  const moves = journalEntries(folder).flatMap(({ tag, name }) =>
+    (
+      [
+        [join(folder, `${tag}.sql`), "migration.sql"],
+        [
+          join(meta, `${tag.slice(0, tag.indexOf("_"))}_snapshot.json`),
+          "snapshot.json",
+        ],
+      ] as const
+    )
+      .filter(([from]) => existsSync(from))
+      .map(([from, to]) => [from, join(folder, name, to)] as const),
   );
-  const postgres = engine === "postgres";
-  const table = postgres
-    ? `"drizzle"."__drizzle_migrations"`
-    : `"__drizzle_migrations"`;
-  const setup = [
-    ...(postgres ? [`CREATE SCHEMA IF NOT EXISTS "drizzle"`] : []),
-    `CREATE TABLE IF NOT EXISTS ${table} (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at ${postgres ? "bigint" : "numeric"})`,
-  ];
-  await connection.transaction(setup);
-  const [last] = await connection.rows(
-    `SELECT created_at FROM ${table} ORDER BY created_at DESC LIMIT 1`,
-  );
-  const statements = journal.entries
-    .filter((entry) => !last || Number(last.created_at) < entry.when)
-    .flatMap((entry) => {
-      const sql = readFileSync(join(folder, `${entry.tag}.sql`), "utf8");
-      const hash = createHash("sha256").update(sql).digest("hex");
-      return [
-        ...sql.split(BREAKPOINT).filter((statement) => statement.trim()),
-        `INSERT INTO ${table} ("hash", "created_at") VALUES ('${hash}', ${entry.when})`,
-      ];
-    });
-  if (!statements.length) return;
-  // The app's `statementTimeout` does not apply to a migration.
-  await connection.transaction([
-    ...(postgres ? ["SET LOCAL statement_timeout = 0"] : []),
-    ...statements,
-  ]);
+  const taken = moves.find(([, to]) => existsSync(to));
+  if (taken)
+    throw new Error(
+      `Brick: moving ${taken[0]} would overwrite ${taken[1]}. Nothing was moved; move or remove one of them.`,
+    );
+  for (const [from, to] of moves) {
+    mkdirSync(dirname(to), { recursive: true });
+    renameSync(from, to);
+  }
+  unlinkSync(journal);
+  if (readdirSync(meta).length)
+    console.log(
+      `${label}: kept ${meta}, which holds files Brick did not write`,
+    );
+  else rmdirSync(meta);
+  return true;
 }
 
 type Snapshot = { id: string; version: string };
-type Journal = {
-  version: string;
-  dialect: string;
-  entries: {
-    idx: number;
-    version: string;
-    when: number;
-    tag: string;
-    breakpoints: boolean;
-  }[];
-};
 
 /**
  * The schema drizzle-kit reads: the tables, plus the Postgres schemas
@@ -374,33 +453,22 @@ function drizzleSchema(tables: readonly Table[]): Record<string, unknown> {
 
 /**
  * Diff the tables against the folder's last snapshot with drizzle-kit and write
- * the SQL, snapshot and journal in the layout of drizzle-kit 0.31, which Brick
- * 0.16 wrote, so an app keeps its folder. Returns the SQL file, if any.
+ * the SQL and snapshot in drizzle-kit 1.0's layout, which `migrateDatabase`
+ * reads: `<YYYYMMDDHHMMSS>_<name>/migration.sql` and `snapshot.json`. A folder
+ * Brick 0.16 wrote is moved into that layout first. Returns the SQL file, if any.
  */
 async function generate(
   entry: AppDatabase,
   folder: string,
   name = "migration",
+  label = entry.name,
 ): Promise<string | undefined> {
   const postgres = entry.engine === "postgres";
-  const meta = join(folder, "meta");
-  const journalFile = join(meta, "_journal.json");
-  const journal: Journal = existsSync(journalFile)
-    ? JSON.parse(readFileSync(journalFile, "utf8"))
-    : {
-        version: "7",
-        dialect: postgres ? "postgresql" : "sqlite",
-        entries: [],
-      };
-  const last = journal.entries.at(-1);
-  const idx = last ? last.idx + 1 : 0;
+  if (upgradeFolder(folder, label))
+    console.log(`${label}: moved ${folder} to drizzle-kit 1.0's layout`);
+  const last = migrationFolders(folder).at(-1);
   const prev: Snapshot | undefined = last
-    ? JSON.parse(
-        readFileSync(
-          join(meta, `${last.tag.slice(0, 4)}_snapshot.json`),
-          "utf8",
-        ),
-      )
+    ? JSON.parse(readFileSync(join(folder, last, "snapshot.json"), "utf8"))
     : undefined;
   const schema = drizzleSchema(entry.tables);
   // drizzle-kit's generateMigration upgrades a 0.31 snapshot itself on Postgres, not on SQLite.
@@ -416,23 +484,13 @@ async function generate(
     kit.generateMigration(from as never, cur as never, { hints }),
   );
   if (!statements.length) return undefined;
-  const prefix = String(idx).padStart(4, "0");
-  const tag = `${prefix}_${name}`;
-  mkdirSync(meta, { recursive: true });
-  const file = join(folder, `${tag}.sql`);
+  // A second after the last, as drizzle-kit does, so two made in one second keep their order.
+  const at = Math.max(Date.now(), last ? stampTime(last) + 1000 : 0);
+  const target = join(folder, `${stamp(at)}_${name}`);
+  mkdirSync(target, { recursive: true });
+  const file = join(target, "migration.sql");
   writeFileSync(file, statements.join(`\n${BREAKPOINT}\n`));
-  writeFileSync(
-    join(meta, `${prefix}_snapshot.json`),
-    JSON.stringify(cur, null, 2),
-  );
-  journal.entries.push({
-    idx,
-    version: cur.version,
-    when: Date.now(),
-    tag,
-    breakpoints: true,
-  });
-  writeFileSync(journalFile, JSON.stringify(journal, null, 2));
+  writeFileSync(join(target, "snapshot.json"), JSON.stringify(cur, null, 2));
   return file;
 }
 

@@ -32,10 +32,12 @@ You can apply migrations in two places:
 - **A deploy step.** Run `brick db migrate` before the new version starts. It opens its own connection from what `defineDatabase` was given, so set the same environment variables for it. Choose this by default. One process migrates, and the app starts only on a schema that is ready.
 - **The app's layer.** `migrateDatabase(database, folder)` applies the folder when the app builds its layer, before it serves a request.
 
-```ts nocheck
+```ts
 import { brick, defineDatabase, migrateDatabase } from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
 import { Layer } from "effect";
-import { users } from "./schema";
+
+const users = pgTable("users", { id: text("id").primaryKey() });
 
 const database = defineDatabase({
   postgres: process.env.DATABASE_URL!,
@@ -50,14 +52,7 @@ const Migrated = Layer.effectDiscard(
 export default brick({ services: [], layer: Migrated });
 ```
 
-<Callout type="warn">
-  The two tools read different folder layouts. `brick db generate` writes the
-  layout of Drizzle Kit 0.31, with `meta/_journal.json`, which `brick db
-  migrate` applies. `migrateDatabase` reads the Drizzle 1.0 layout, a folder per
-  migration with a `migration.sql`, and refuses a folder that has a journal. To
-  migrate from the app's layer, write the migrations with `drizzle-kit generate`
-  1.0, or convert the folder with `drizzle-kit up`.
-</Callout>
+Both read the folder that `brick db generate` writes, in the layout of Drizzle Kit 1.0: one `<timestamp>_<name>/migration.sql` per migration. `brick db migrate` runs `migrateDatabase`, so both keep the same record. A migration that one of them applied does not run again in the other.
 
 On Postgres, `migrateDatabase` also accepts a hand-written file that holds several statements without `--> statement-breakpoint` lines between them.
 

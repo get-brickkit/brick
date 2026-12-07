@@ -13,7 +13,7 @@ brick db push src/app.ts                   # or: sync a development database dir
 ```
 
 ```text
-uptime (sqlite): wrote /work/uptime/drizzle/uptime/0000_init.sql
+uptime (sqlite): wrote /work/uptime/drizzle/uptime/20261208093000_init/migration.sql
 uptime (sqlite): migrations in /work/uptime/drizzle/uptime applied
 uptime (sqlite): no schema changes
 ```
@@ -35,15 +35,15 @@ Migrations go under `drizzle/`, beside `brick.config.ts` or in the working folde
 ```text
 drizzle/
 	uptime/
-		0000_init.sql
-		0001_add_paused.sql
-		meta/
-			_journal.json
-			0000_snapshot.json
-			0001_snapshot.json
+		20261208093000_init/
+			migration.sql
+			snapshot.json
+		20261209141500_add_paused/
+			migration.sql
+			snapshot.json
 ```
 
-The layout is the same for one database or several, so adding a second database never moves the first one's migrations. `brick db` refuses two handles with the same name, and a handle without a name that several services share, because the folder would then depend on service order:
+This is the layout of drizzle-kit 1.0. Each migration is a folder named after the time it was made, in UTC, and its name. The layout is the same for one database or several, so adding a second database never moves the first one's migrations. `brick db` refuses two handles with the same name, and a handle without a name that several services share, because the folder would then depend on service order:
 
 ```text
 Brick: services share a database without a name, so its migrations folder would follow service order; give it `defineDatabase({ name })`.
@@ -51,9 +51,9 @@ Brick: services share a database without a name, so its migrations folder would 
 
 ## generate writes a migration
 
-`brick db generate` compares the app's tables with the last snapshot in the folder and writes the difference as SQL. It names the file `<number>_<name>.sql`, with `migration` as the default name. When nothing changed, it prints `no schema changes` and writes nothing.
+`brick db generate` compares the app's tables with the last snapshot in the folder and writes the difference as SQL. It writes `<timestamp>_<name>/migration.sql` and the new `snapshot.json` beside it, with `migration` as the default name. When nothing changed, it prints `no schema changes` and writes nothing.
 
-```sql title="drizzle/uptime/0000_init.sql"
+```sql title="drizzle/uptime/20261208093000_init/migration.sql"
 CREATE TABLE `monitors` (
 	`id` text PRIMARY KEY,
 	`name` text NOT NULL,
@@ -71,13 +71,15 @@ Read the SQL before you commit it. drizzle-kit cannot tell a renamed table or co
 
 ## migrate applies what has not run yet
 
-`brick db migrate` opens its own connection to each database and applies the migrations that the database has not recorded. It records each one in the `__drizzle_migrations` table, in the `drizzle` schema on Postgres, as drizzle's own migrator does. So you can run it on every deploy.
+`brick db migrate` opens its own connection to each database and applies the migrations that the database has not recorded. It records each one by name in the `__drizzle_migrations` table, in the `drizzle` schema on Postgres, as drizzle's own migrator does. So you can run it on every deploy.
 
-- It checks every database's folder before it changes any database. A missing `meta/_journal.json` stops the command with `run brick db generate first`.
+- It checks every database's folder before it changes any database. A folder with no migrations stops the command with `run brick db generate first`.
 - It applies one database's pending migrations in one transaction, so a failed statement leaves that database as it was.
 - On Postgres it sets `statement_timeout` to `0` for that transaction, so the app's `statementTimeout` does not cut a long migration short.
 
-The connection comes from what `defineDatabase` was given: the SQLite file with its `foreignKeys` and `wal` settings, or the Postgres URL with `ssl`, `max`, and `prepare`. It runs through Bun's built-in `bun:sqlite` and `Bun.SQL`, so the CLI needs no database driver. An entry that reads `DATABASE_URL` reads it again when the CLI loads it, so set the variable for the command too.
+It applies the folder with `migrateDatabase` from the app's own `@brickkit/core`, which an app can also run at startup. Both read a folder the same way and keep the same record. See [Migrations](/docs/migrations).
+
+The connection comes from what `defineDatabase` was given: the SQLite file with its `foreignKeys` and `wal` settings, or the Postgres URL with `ssl`, `max`, and `prepare`. It uses the database driver the app runs with. An entry that reads `DATABASE_URL` reads it again when the CLI loads it, so set the variable for the command too.
 
 ## push syncs a development database
 
@@ -98,16 +100,19 @@ uptime (sqlite): applied 1 change
 
 ## Folders from Brick 0.16 keep working
 
-Brick 0.16 wrote its migrations with drizzle-kit 0.31. `brick db generate` writes the same layout, with `meta/_journal.json` and numbered snapshots, so it adds the next migration to a folder that 0.16 made. It reads the older snapshots: drizzle-kit upgrades a Postgres snapshot itself, and `brick db` upgrades a version 6 SQLite snapshot before it compares.
+Brick 0.16 wrote its migrations with drizzle-kit 0.31, as numbered SQL files listed in `meta/_journal.json`. `brick db migrate` and `migrateDatabase` apply such a folder as it is. A database that 0.16 migrated keeps its record, and no migration runs again.
+
+The next `brick db generate` moves the folder into the drizzle-kit 1.0 layout first, as `drizzle-kit up` does, and prints `moved <folder> to drizzle-kit 1.0's layout`. Each migration goes to a folder named after its `when` in the journal, so the record still matches it. Two entries made in the same second keep their whole tag, as in `20261207161251_0001_migration`, so both keep their SQL and run in journal order. `generate` never moves a file onto one that is there. It deletes `meta/` only when nothing else is in it, and otherwise prints `kept <folder>/meta`. Commit the moved files with the new migration. `generate` reads the older snapshots: drizzle-kit upgrades a Postgres snapshot itself, and `brick db` upgrades a version 6 SQLite snapshot before it compares.
 
 Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no change after the upgrade:
 
 - A `.unique()` column's Postgres constraint is named `<table>_<column>_unique`, not drizzle-kit 1.0's `<table>_<column>_key`.
 - A `.unique()` column on SQLite stays a unique index, not a table constraint. A move to a constraint would rebuild the table.
 
-`brick db migrate` reads the journal the way drizzle's migrator did, so it does not run a migration that 0.16 applied again.
+`brick db` and `migrateDatabase` refuse these folders and name what to fix:
 
-`migrateDatabase(database, folder)` from `@brickkit/core` reads drizzle-kit 1.0's own layout, a folder per migration, and refuses a folder with `meta/_journal.json`. To migrate a `brick db` folder, run `brick db migrate`. See [Migrations](/docs/migrations) for applying migrations from the app at startup.
+- A journal entry whose `when` is older than the entry before it. drizzle 1.0 would run it first. Set its `when` to at least one second after the entry before it.
+- A folder with both `meta/_journal.json` and migration folders. Run `brick db generate` to move the rest of the journal into folders.
 
 ## Flags
 
@@ -142,10 +147,10 @@ Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no
 
 ## Exit codes
 
-| Code | When                                                                                                                                                       |
-| :--- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | The command wrote, applied, or pushed the changes, or found none.                                                                                          |
-| `1`  | The app has no database with tables, two databases share a name, a folder has no journal, a statement failed, or `push` would lose data without `--force`. |
+| Code | When                                                                                                                                                          |
+| :--- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`  | The command wrote, applied, or pushed the changes, or found none.                                                                                             |
+| `1`  | The app has no database with tables, two databases share a name, a folder has no migrations, a statement failed, or `push` would lose data without `--force`. |
 
 ## Next
 

@@ -42,7 +42,7 @@ Everything else is your own configuration. Read it with `defineSecret("DATABASE_
 Brick does not create or change tables at startup. Run your migrations in one of two ways:
 
 - Run `brick db migrate` as a release step before the new version starts.
-- Put `migrateDatabase(database, "./drizzle")` in the app's `layer`. The layer is built before the server answers requests, and a failed migration fails the start. Copy the migrations folder next to the bundle, because the migrations are read at run time.
+- Put `migrateDatabase(database, "./drizzle/accounts")` in the app's `layer`, with the database's own folder under `drizzle/`. The layer is built before the server answers requests, and a failed migration fails the start. Copy the migrations folder next to the bundle, because the migrations are read at run time.
 
 The outbox, schedule, and audit tables are Drizzle tables in your schema, so your migrations create them. The workflow engine creates `brick_workflow_state` itself.
 
