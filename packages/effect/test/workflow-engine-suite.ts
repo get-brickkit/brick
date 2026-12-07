@@ -435,13 +435,16 @@ export function workflowEngineSuite(
         }),
       );
       await waitFor(async () => (await runRows(order))[0]?.status === "done");
-      expect(
-        await a.runPromise(
-          Effect.map(order.poll(executionId), (polled) =>
-            Option.map(polled, (result) => result._tag),
+      // The row says done a moment before the run leaves process a, and until
+      // then a's poll reads the run's fiber, which has not ended yet.
+      const polled = () =>
+        a.runPromise(
+          Effect.map(order.poll(executionId), (found) =>
+            Option.map(found, (result) => result._tag),
           ),
-        ),
-      ).toEqual(Option.some("Complete"));
+        );
+      await waitFor(async () => Option.isSome(await polled()));
+      expect(await polled()).toEqual(Option.some("Complete"));
       await a.dispose();
       await b.dispose();
     });
