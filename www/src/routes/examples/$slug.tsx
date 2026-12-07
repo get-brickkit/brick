@@ -8,7 +8,7 @@ import {
   exampleCloneCommand,
   exampleGitHubUrl,
   exampleLicenseUrl,
-  exampleStats,
+  exampleSummary,
   getExample,
   getExamples,
   tagDocsHref,
@@ -68,14 +68,12 @@ function Meta({
 function ExampleDetail() {
   const example = Route.useLoaderData();
   const { services } = example.architecture;
-  const stats = exampleStats(example);
   const others = getExamples().filter(({ slug }) => slug !== example.slug);
   const graph = (
     <div>
       <ServiceGraph services={services} />
       <p className="mt-3 text-xs text-muted-foreground">
-        Service graph: {stats.services} services, {stats.actions} actions,{" "}
-        {stats.tables} tables
+        Service graph: {exampleSummary(example)}
       </p>
     </div>
   );

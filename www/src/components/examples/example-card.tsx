@@ -1,10 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRightIcon } from "lucide-react";
 import { trackEvent } from "@/lib/analytics";
-import { type Example, exampleStats } from "@/lib/examples";
+import { type Example, exampleSummary } from "@/lib/examples";
 
 export function ExampleCard({ example }: { readonly example: Example }) {
-  const stats = exampleStats(example);
   return (
     <Link
       to="/examples/$slug"
@@ -34,10 +33,7 @@ export function ExampleCard({ example }: { readonly example: Example }) {
         ))}
       </ul>
       <p className="mt-5 flex items-center justify-between gap-3 border-t pt-4 text-xs text-muted-foreground">
-        <span>
-          {stats.services} services, {stats.actions} actions, {stats.tables}{" "}
-          tables
-        </span>
+        <span>{exampleSummary(example)}</span>
         {example.demo && <span className="text-gopher-ink">Live demo</span>}
       </p>
     </Link>

@@ -110,3 +110,10 @@ export function exampleStats(example: Example) {
     tables: services.reduce((sum, s) => sum + s.tables.length, 0),
   };
 }
+
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+export function exampleSummary(example: Example) {
+  const { services, actions, tables } = exampleStats(example);
+  return `${count(services, "service")}, ${count(actions, "action")}, ${count(tables, "table")}`;
+}
