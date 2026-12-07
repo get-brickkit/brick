@@ -23,7 +23,10 @@ afterEach(resetSecrets);
 
 const pages = sqliteTable("dpp_pages", { id: text("id").primaryKey() });
 function host() {
-  const database = defineDatabase({ tables: { pages }, sqlite: ":memory:" });
+  const database = defineDatabase({
+    tables: { pages, outbox: outboxTable("sqlite") },
+    sqlite: ":memory:",
+  });
   const service = defineService("pages", { database });
   const page = service.resource({ name: "page", table: pages, id: pages.id });
   return { database, service, page };
@@ -53,7 +56,13 @@ describe("plugin events", () => {
       payload: { type: "object" },
     });
 
-    const app = track(brick({ services: [service], docs: false }));
+    const app = track(
+      brick({
+        services: [service],
+        docs: false,
+        events: { dispatch: { timer: false } },
+      }),
+    );
     const architecture = await (await get(app, "/_brick/services")).json();
     expect(architecture.services[0].events).toEqual([
       {
@@ -100,6 +109,28 @@ describe("plugin events", () => {
     } finally {
       await runtime.dispose();
     }
+  });
+
+  it("need an outbox on the host, refused at use()", () => {
+    const service = defineService("pages_no_outbox", {
+      database: defineDatabase({ tables: { pages }, sqlite: ":memory:" }),
+    });
+    const page = service.resource({ name: "page", table: pages, id: pages.id });
+    expect(() => page.use(notes())).toThrow(
+      '@acme/brick-notes emits events, so service "pages_no_outbox" needs outboxTable() in its database\'s tables',
+    );
+    expect(() => defineService("pages_no_db").use(notes())).toThrow(
+      /service "pages_no_db" needs outboxTable\(\)/,
+    );
+    expect(Object.keys(service.events)).toEqual([]);
+  });
+
+  it("need the app's events, refused by brick()", () => {
+    const { service, page } = host();
+    page.use(notes());
+    expect(() => brick({ services: [service], docs: false })).toThrow(
+      '@acme/brick-notes emits events on service "pages", so the app needs events: brick({ events: { ... } })',
+    );
   });
 
   it("are shared by the same plugin on two resources of a service", () => {

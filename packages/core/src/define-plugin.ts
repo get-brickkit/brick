@@ -7,6 +7,7 @@ import type { AnySchema } from "./action";
 import type { BaseContext } from "./context";
 import { handler, type AnyHandled } from "./handler";
 import type { EventRef, EventRefs } from "./events/catalog";
+import { isOutboxTable } from "./events/outbox";
 import type { EventListener } from "./events/types";
 import { INTERNALS, type Internals } from "./plugin-app";
 import {
@@ -358,6 +359,14 @@ export function definePlugin<
           throw new Error(
             `${name} requires ${required}, installed on ${where} before it`,
           );
+      // Emitting needs an outbox to record in; say so now, not with a 500 on the first emit.
+      if (
+        Object.keys(manifest.events ?? {}).length &&
+        !Object.values(service.database?.tables ?? {}).some(isOutboxTable)
+      )
+        throw new Error(
+          `${name} emits events, so service "${service.name}" needs outboxTable() in its database's tables`,
+        );
 
       // Tables: built for the host's engine now, added to its database once installed.
       let tables = {} as T;

@@ -808,6 +808,14 @@ export function brick<
         listeners: [...(options.events?.listeners ?? []), ...plugins.listeners],
       }
     : options.events;
+  if (!eventsOptions)
+    for (const service of services) {
+      const ref = Object.values(service.events).find((event) => event.plugin);
+      if (ref)
+        throw new Error(
+          `${ref.plugin} emits events on service "${service.name}", so the app needs events: brick({ events: { ... } })`,
+        );
+    }
   const events =
     eventsOptions && createEvents(eventsOptions, services, telemetry, role);
   const definition = Object.freeze({
