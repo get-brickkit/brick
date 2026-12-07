@@ -1,0 +1,771 @@
+---
+title: "Resources and CRUD"
+description: Turn a Drizzle table into typed CRUD routes with field-level access, filters and row scoping, without writing the handlers.
+---
+
+Resources link Drizzle database tables to services, while the `@brickkit/crud` plugin provides type-safe, field-level data operations.
+
+## Minimal Example
+
+Attach a declarative CRUD resource to a table with field policies and public access:
+
+```ts title="src/services/pages.ts"
+import {
+  defineDatabase,
+  defineService,
+  sqliteTable,
+  text,
+} from "@brickkit/core";
+import { crud } from "@brickkit/crud";
+
+export const pages = sqliteTable("pages", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  title: text("title").notNull(),
+  content: text("content"),
+  internalNotes: text("internal_notes"),
+});
+
+const database = defineDatabase({ tables: { pages } });
+export const pagesService = defineService("pages", { database });
+
+// Register resource and attach the crud() plugin
+export const page = pagesService
+  .resource({ name: "page", table: pages, id: pages.id })
+  .use(
+    crud({
+      access: "public",
+      fields: {
+        id: { read: true, filter: ["eq", "in"] },
+        title: {
+          read: true,
+          create: true,
+          update: true,
+          filter: ["eq", "contains"],
+          sort: true,
+        },
+        content: { read: true, create: true, update: true },
+        // internalNotes is omitted: hidden from reads, writes, and filters
+      },
+    }),
+  );
+```
+
+### Schema
+
+Brick does not generate owner or timestamp columns. Declare them in your table and populate them with Drizzle defaults or CRUD hooks when needed.
+
+These columns match the Drizzle tables in the example. Defaults marked as application defaults run in Drizzle, rather than in SQL.
+
+export const pagesSchemaFields = [
+  {
+    name: "id",
+    type: "text",
+    description: "Row identifier.",
+    isPrimaryKey: true,
+    defaultValue: "crypto.randomUUID() (application)",
+  },
+  {
+    name: "title",
+    type: "text",
+    description: "Display title.",
+  },
+  {
+    name: "content",
+    type: "text",
+    description: "Page content.",
+    isOptional: true,
+  },
+  {
+    name: "internal_notes",
+    type: "text",
+    description: "Internal notes, hidden by the CRUD field policy.",
+    isOptional: true,
+  },
+];
+
+<DatabaseTable name="pages" fields={pagesSchemaFields} />
+
+<Callout type="warn">
+  **CRUD is Deny-by-Default**: `access` is a required option. `access: "public"` allows every call. `access: { authorize, scope }` calls your `authorize` on every operation and adds your `scope` condition to queries. An access object without `authorize` rejects every call with `FORBIDDEN` (HTTP 403).
+</Callout>
+
+<Callout type="info">
+  On `@brickkit/effect`, CRUD `access` is `{ guard, scope }`. `guard` fails
+  with `Forbidden` to refuse, and every callback may read the caller with
+  `yield* Actor`. A record action or command runs the service's middleware and
+  its own `guard` in place of `authorize`. See [CRUD
+  access](/docs/guards#crud-access).
+</Callout>
+
+## Public Action Names
+
+When `crud()` installs onto `pagesService.resource({ name: "page", ... })`, actions are registered on the service under dot-separated names prefixed by the resource name. Routes are mounted under `${prefix}/${service}/${resource}`, in kebab-case (see [URL Scheme](/docs/routes-and-http)):
+
+| Action         | Route                           | Input                                                                    |
+| :------------- | :------------------------------ | :----------------------------------------------------------------------- |
+| `page.list`    | `POST /api/pages/page/query`    | `{ select?, where?, orderBy?, limit?, offset?, cursor?, includeTotal? }` |
+| `page.get`     | `GET /api/pages/page/:id`       | `{ id, select? }`                                                        |
+| `page.findOne` | `POST /api/pages/page/find-one` | Same as `list` without `cursor`; returns the first row or `null`         |
+| `page.create`  | `POST /api/pages/page`          | Fields with `create: true`                                               |
+| `page.update`  | `PATCH /api/pages/page/:id`     | `{ id, data }` with fields that have `update: true`                      |
+| `page.delete`  | `DELETE /api/pages/page/:id`    | `{ id }`; returns `{ success: true }`                                    |
+| `page.count`   | `POST /api/pages/page/count`    | `{ where? }`; returns `{ count }`                                        |
+| `page.exists`  | `POST /api/pages/page/exists`   | `{ where? }`; returns `{ exists }`                                       |
+
+The bulk operations are off until you enable them (see [Bulk Operations](#bulk-operations)):
+
+| Action            | Route                              | Input                                  |
+| :---------------- | :--------------------------------- | :------------------------------------- |
+| `page.bulkCreate` | `POST /api/pages/page/bulk-create` | `{ items }`, each item as for `create` |
+| `page.bulkUpdate` | `POST /api/pages/page/bulk-update` | `{ items }`, each item `{ id, data }`  |
+| `page.bulkDelete` | `POST /api/pages/page/bulk-delete` | `{ ids }`; returns `{ count }`         |
+
+The action names appear in architecture introspection and client contracts; OpenAPI summaries use `service.action` (for example, `pages.page.list`), and every route is tagged `pages · page`. The typed client nests them under the service: `api.pages.page.list()`. `.use(crud(...))` also returns the resource with these actions attached, so you can call `page.list({ input: {} })` in-process. Use the `routes` option to change a route's `path` (relative to `/api/pages/page`) or `scope`, or set a route to `false` to keep the action but not mount it over HTTP.
+
+## Field Policies
+
+Each column requires explicit permission toggles in the `fields` object:
+
+```ts title="src/services/users.ts"
+crud({
+  access: "public",
+  fields: {
+    id: { read: true, filter: ["eq", "in"] },
+    email: {
+      read: true,
+      create: true,
+      filter: ["eq"],
+      scrub: ({ value, ctx }) => {
+        // Redact email for unauthorized callers
+        return ctx.user?.role === "admin" ? value : "[REDACTED]";
+      },
+    },
+    passwordHash: {
+      create: true, // Write-only column
+      read: false,
+    },
+  },
+});
+```
+
+### Field Policy Configuration Table
+
+| Option   | Type                          | Description                                                                                                                                                                                                                                   |
+| :------- | :---------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`   | `boolean`                     | Allows column to be returned in `list`, `findOne`, `get`, `create`, and `update` responses, and selected via `select`.                                                                                                                        |
+| `create` | `boolean`                     | Accepts column in `create` input payload.                                                                                                                                                                                                     |
+| `update` | `boolean`                     | Accepts column in `update` input payload.                                                                                                                                                                                                     |
+| `filter` | `FilterOperator[]`            | Enables filtering on this column. Allowed operators: `eq`, `ne`, `in`, `notIn`, `gt`, `gte`, `lt`, `lte`, `between`, `contains`, `startsWith`, `endsWith`, `isNull`, `isNotNull`. `contains`/`startsWith`/`endsWith` require a string column. |
+| `sort`   | `boolean`                     | Enables ascending/descending ordering on this column.                                                                                                                                                                                         |
+| `schema` | `TSchema`                     | Custom TypeBox schema to override automatic Drizzle column schema inference.                                                                                                                                                                  |
+| `scrub`  | `({ value, ctx }) => unknown` | Transforms a readable field's value before it's returned. Scrubbed fields are typed `unknown` in the output schema.                                                                                                                           |
+
+A field whose `schema` is `t.Sensitive(...)` cannot have `read: true`, `filter` or `sort`, so it stays out of reads and event payloads and cannot be guessed through a filter; see [Sensitive Fields](/docs/sensitive-fields#crud-resources).
+
+Every key in `fields` must be a column of the table, or `crud()` throws at setup. The primary key can't have `update: true`.
+
+## Operations Selection and Limits
+
+You can turn off individual operations (or all of them with `operations: false`) and set pagination limits. `defaultLimit` defaults to `20` and `maxLimit` to `100`; a `limit` above `maxLimit` fails validation:
+
+```ts title="src/services/readonly.ts"
+crud({
+  access: "public",
+  operations: {
+    delete: false, // Disables page.delete endpoint entirely
+    update: false, // Disables page.update endpoint entirely
+  },
+  defaultLimit: 25, // Default page size for list queries
+  maxLimit: 100, // Maximum allowed limit
+  fields: {
+    id: { read: true },
+    title: { read: true },
+  },
+});
+```
+
+## Pagination
+
+`list` pages with `limit` and `offset` by default and returns `{ items, limit, offset }`, plus `total` when you pass `includeTotal: true`.
+
+For long or changing lists, use cursor (keyset) pagination instead. Pass `cursor: null` for the first page, then the `nextCursor` of the previous page. `nextCursor` is `null` on the last page:
+
+```ts title="src/web/feed.ts"
+const first = await api.pages.page.list({
+  orderBy: [{ field: "publishedAt", direction: "desc" }],
+  limit: 20,
+  cursor: null,
+});
+// { items: [...20 rows], limit: 20, offset: 0, nextCursor: "WyJwdWJsaXNoZWRBd..." }
+
+const second = await api.pages.page.list({
+  orderBy: [{ field: "publishedAt", direction: "desc" }],
+  limit: 20,
+  cursor: first.nextCursor,
+});
+```
+
+A cursor page starts after the last row of the previous one (`WHERE (publishedAt, id) < (...)`), so it stays fast deep into the list and does not skip or repeat rows when rows are added or removed in between. Rows are ordered by the `orderBy` fields and then by the ID, which breaks ties.
+
+- Send the same `orderBy` with every page. A cursor made for another `orderBy`, or one that was edited, fails with `BAD_REQUEST`.
+- `cursor` and `offset` cannot be combined, and the sort fields must be `NOT NULL` columns.
+- A cursor holds the last row's sort values and ID, so cursor pages need sort fields and an ID with `read: true` and no `scrub`. Sort on a hidden field with `offset` pages instead.
+- `where`, `select` and `includeTotal` work as usual; `total` counts every match, not just the rows after the cursor.
+- Cursors hold the last row's sort values as JSON, so `Date` values keep millisecond precision. On Postgres, cursor pages order `timestamp` columns with more precision (the default is microseconds) by their millisecond, then by the other sort fields and the ID. Declare `timestamp({ precision: 3 })` to let the sort use an index on the column.
+
+With [TanStack Query](/docs/client/tanstack-query), the cursor is the page parameter of an infinite query:
+
+```ts title="src/hooks/use-feed.ts"
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { api } from "../lib/api";
+
+export const useFeed = () =>
+  useInfiniteQuery({
+    queryKey: ["pages", "feed"],
+    queryFn: ({ pageParam }) =>
+      api.pages.page.list({ limit: 20, cursor: pageParam }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+  });
+```
+
+## Bulk Operations
+
+`bulkCreate`, `bulkUpdate` and `bulkDelete` write many rows in one call. They are off by default; turn each on with `true`:
+
+```ts title="src/services/contacts.ts"
+crud({
+  access: { authorize, scope },
+  operations: { bulkCreate: true, bulkUpdate: true, bulkDelete: true },
+  maxBatchSize: 200, // Default 100
+  fields: {
+    id: { read: true },
+    name: { read: true, create: true, update: true },
+  },
+});
+
+await contact.bulkCreate.run({ items: [{ name: "Ada" }, { name: "Lin" }] });
+// { items: [{ id: 1, name: "Ada" }, { id: 2, name: "Lin" }] }
+await contact.bulkUpdate.run({ items: [{ id: 1, data: { name: "Ada L." } }] });
+await contact.bulkDelete.run({ ids: [1, 2] }); // { count: 2 }
+```
+
+Each item goes through the same path as its single-row operation:
+
+- It is validated with the same schema, so the `create` and `update` field allow-lists apply per item. A validation error names the item in its path, such as `/items/2/name`.
+- `authorize` is called once per item with the single-row operation and input (`operation: "update"`, `input: { id, data }`), so a policy written for `update` also covers `bulkUpdate`. `scope` is applied to every row. A row outside the scope fails as a missing row would, with `NOT_FOUND`, and does not reveal that it exists.
+- [Lifecycle hooks](/docs/resources-and-crud) and [events](/docs/events-and-listeners) fire once per row, as for single writes, and so does the [audit log](/docs/audit-log): one row per record.
+
+The whole batch runs in one transaction. If any item fails, nothing is kept and the error names the failing item: its `code` and `status` are the item's, its message starts with `Item <index>:`, and `details` is `{ index, code, message }`. The result lists the written rows in input order, limited to readable fields as for `create` and `update`. A batch must hold between 1 and `maxBatchSize` items, and `bulkDelete` rejects repeated IDs.
+
+## Performance & Prepared Statement Caching
+
+When the database client supports `prepare()` (Bun SQLite), CRUD reuses prepared statements:
+
+- Statements are cached per query shape (operation, filter structure, selected fields, ordering), up to 128 per database, with filter values bound as placeholders.
+- Caching is skipped when a call has a non-empty `scope` condition, and for any table with a column that uses `$defaultFn` or `$onUpdateFn` (such as the `$defaultFn` UUID in the example above).
+- For resources with no `scope` function and no such columns, `brick()` prepares the default `list` and `get` statements when it builds the app.
+
+## Resource Actions
+
+CRUD covers reads and writes of whole rows. For anything else on a resource, such as an import or a state change, declare a resource action with `resource.action()`. It takes everything a [service action](/docs/services-and-actions) takes (`name`, `description`, `input`, `output`, `errors`, `authorize`, `method`, `path`, `tags`, `emits`) plus `record` and `access`.
+
+A collection-level action works on the resource as a whole:
+
+```ts title="src/services/orders.ts"
+// POST /api/orders/order/import-csv
+order.action({
+  name: "importCsv",
+  input: t.Object({ csv: t.String() }),
+  output: t.Object({ imported: t.Integer() }),
+  execute: async ({ input, ctx }) => {
+    // …
+  },
+});
+```
+
+A record-level action works on one row. Set `record: true`:
+
+```ts title="src/services/orders.ts"
+// POST /api/orders/order/:id/archive
+order.action({
+  name: "archive",
+  record: true, // adds :id and loads the row
+  access: { scope: ({ ctx }) => eq(orders.owner, ctx.user.id) },
+  input: t.Object({ reason: t.String() }),
+  output: OrderRow,
+  execute: async ({ row, input, ctx }) => {
+    // row is already loaded
+  },
+});
+```
+
+The action is registered as `<resource>.<name>` (here `order.importCsv` and `order.archive`), like CRUD's `order.list`. The typed client, OpenAPI and MCP show it under its resource: `api.orders.order.archive({ id, reason })`. The method defaults to `POST`; `method: "GET"` is allowed. An explicit `path` is relative to `/api/<service>/<resource>`, and a record action's path must contain `/:id`.
+
+With `record: true`, Brick:
+
+1. Adds `id` to the input, typed from the resource's id column and read from the path. `input` must be a `t.Object` (or omitted).
+2. Runs the action's `authorize`.
+3. Loads the full table row, hidden columns included, through the action's `access`.
+4. Answers `404 NOT_FOUND` when the row is missing or the caller can't see it.
+5. Calls `execute({ input, row, ctx, error })`.
+
+A record action must declare `access`, or startup fails: `{ scope }` returns a condition that limits which rows it can load, and `"public"` loads any row by id. `access` is only for record actions.
+
+On a resource with `crud()`, a resource action can't be named after a CRUD route segment (`query`, `count`, `exists`, `find-one`, `bulk-create`, `bulk-update`, `bulk-delete`, reserved even when the operation is off, compared in kebab-case, so `findOne` is refused too) or after a CRUD action on that resource, such as `list`, whichever is declared first. Startup fails with `Brick: duplicate name "<name>" in service "<service>"`.
+
+For a state change with rules and events, such as shipping an order, declare a [command](/docs/resources-and-crud) instead: a record action whose body is a pure `decide` function, run in one transaction with the events it emits.
+
+Plugins that need the same row loading can call `loadRecord(resource, { id, ctx, db?, access })` from `@brickkit/core`.
+
+## Related
+
+- [Access control and row scoping](/docs/guards)
+- [Lifecycle hooks](/docs/resources-and-crud)
+- [Tutorial: build a REST API](/docs/tutorial)
+- [Relations and joins](/docs/relations)
+
+## Commands
+
+A command changes one record when its rules allow it, and records the events the change causes in the same transaction. It is a [record action](/docs/resources-and-crud#resource-actions) whose body is `decide`, a pure function of the row and the input.
+
+### Minimal Example
+
+```ts title="src/services/orders/resources/order/commands/ship.command.ts"
+import { t } from "@brickkit/core";
+import { order } from "../order.resource";
+
+// POST /api/orders/order/:id/ship  ·  api.orders.order.ship({ id, trackingId })
+export default order.command("ship", {
+  access: "public", // any row by id; { scope } limits which rows it loads
+  input: t.Object({ trackingId: t.String() }),
+  errors: { NOT_PAID: { status: 409, message: "Only paid orders can ship" } },
+  decide: (row, input, { error }) =>
+    row.status !== "paid"
+      ? error.NOT_PAID()
+      : {
+          set: { status: "shipped" },
+          emit: { shipped: { id: row.id, trackingId: input.trackingId } },
+        },
+});
+```
+
+`shipped` is an event of the service's [event catalog](/docs/events-and-listeners#event-catalog). The `emit` keys and payloads are type-checked against it.
+
+<Callout type="info">
+  On `@brickkit/effect`, a command runs the service's middleware and its own
+  `guard` in place of `authorize`, and `public: true` skips the middleware.
+  `access.scope` may read the caller with `yield* Actor`. See [Access
+  Control](/docs/guards#crud-access).
+</Callout>
+
+### What Brick does
+
+For each call, inside one database transaction:
+
+1. Checks the input (`id` from the path joins it) and runs `authorize`.
+2. Loads the row through the command's `access`, as a record action does: `{ scope }` limits which rows it can load, `"public"` loads any row by id. A missing or hidden row answers `404 NOT_FOUND`.
+3. Loads the child rows that `load.children` asks for.
+4. Runs `decide(row, input, { error })`.
+5. On a rejection, rolls back and answers with the error. Nothing is written and no event is recorded.
+6. Checks every emitted event against the catalog. An undeclared event or a payload that doesn't match fails the call before any write.
+7. Updates the row with `set`, then applies the child changes, then records the events in the outbox.
+8. When the service has an [audit table](/docs/audit-log), inserts the audit row, with the resource and the record's `id`. `audit: false` on the command leaves it out.
+9. Commits. Listeners get the events after the commit.
+
+The write and its events commit together or not at all, so an event can't be lost between the write and the emit, and an event is never sent for a write that rolled back. A command records only the events it emits: it does not also record the CRUD `<resource>.update` event.
+
+A command that emits needs the app's `events` and an outbox table in the service's database, as `emitEvent` does.
+
+### `decide`
+
+`decide(row, input, { error })` returns either a rejection or the changes:
+
+| Field      | Meaning                                                                      |
+| ---------- | ---------------------------------------------------------------------------- |
+| `set`      | Columns of the row to update. Omit it, or leave it empty, to change nothing. |
+| `children` | Per child table: `insert`, `update` and `delete` lists. See below.           |
+| `emit`     | Events to record, by catalog name: `{ shipped: payload }`.                   |
+
+`error.CODE(message?, details?)` returns the rejection; it doesn't throw. `CODE` is one of the command's `errors` or a standard one (`BAD_REQUEST`, `NOT_FOUND`, `CONFLICT`, and so on). The call answers with that code and status.
+
+`decide` must not read the database, the clock or anything else outside its arguments. Put such values in the input.
+
+### Testing without a database
+
+The command has `decide` on it, with the error helpers already supplied:
+
+```ts title="ship.test.ts"
+import ship from "./ship.command";
+
+test("only paid orders ship", () => {
+  expect(
+    ship.decide({ ...order, status: "placed" }, { id: "o1", trackingId: "t" }),
+  ).toMatchObject({ code: "NOT_PAID", status: 409 });
+  expect(
+    ship.decide({ ...order, status: "paid" }, { id: "o1", trackingId: "t" }),
+  ).toEqual({
+    set: { status: "shipped" },
+    emit: { shipped: { id: "o1", trackingId: "t" } },
+  });
+});
+```
+
+### Reply
+
+Without `output`, a command answers `{ id }`. With `output`, it answers the updated row, read again in the transaction, with the loaded children, cut down to the schema's properties:
+
+```ts
+order.command("ship", {
+  output: t.Object({ id: t.String(), status: t.String() }),
+  // …
+});
+```
+
+The loaded row has every column, including ones you don't expose to clients, so the reply only carries what `output` names.
+
+### Child tables
+
+Declare a resource's child tables on the resource: the child table and its column that holds the parent's id.
+
+```ts title="invoice.resource.ts"
+export const invoice = billing.resource({
+  name: "invoice",
+  table: invoices,
+  children: { items: { table: invoiceItems, parent: invoiceItems.invoiceId } },
+});
+```
+
+The child's own id is its single primary key, or the column you give as `id`.
+
+A command names the children it reads in `load.children`. `decide` receives them on the row as arrays, typed from the child table:
+
+```ts
+invoice.command("addItem", {
+  access: "public",
+  input: InvoiceItemInput,
+  errors: { NOT_DRAFT: { status: 409, message: "Only a draft takes items" } },
+  load: { children: ["items"] },
+  decide: (invoice, input, { error }) =>
+    invoice.status !== "draft"
+      ? error.NOT_DRAFT()
+      : {
+          set: { total: invoice.total + input.qty * input.rate },
+          children: { items: { insert: [input] } },
+          emit: { itemAdded: { id: invoice.id, item: input.itemCode } },
+        },
+});
+```
+
+Child changes, for each child table:
+
+| List     | Entries                        | Applied as                                                 |
+| -------- | ------------------------------ | ---------------------------------------------------------- |
+| `insert` | New rows                       | Inserted with the parent column set to the parent's id.    |
+| `update` | Partial rows with the child id | Each updates its row, only when it belongs to this parent. |
+| `delete` | Child ids                      | Deleted, only rows that belong to this parent.             |
+
+Brick applies the parent `set` first, then each child table's inserts, updates and deletes, all in the command's transaction. A change can't reach another parent's children, and the aggregate's rules always see and keep a consistent invoice.
+
+### Names and routes
+
+A command is registered as `<resource>.<name>` (`order.ship`), mounted at `POST /api/<service>/<resource>/:id/<kebab name>`, and called as `api.<service>.<resource>.<name>({ id, ...input })` from the [typed client](/docs/client). A command and an action can't share a name; startup fails with the duplicate-name error. Commands appear in OpenAPI under their resource, like other resource actions.
+
+Commands take `description`, `tags`, `input`, `output`, `errors`, `authorize`, `access`, `load` and `decide`.
+
+## Lifecycle Hooks
+
+Lifecycle hooks allow you to intercept CRUD operations before and after database mutations to normalize payloads, validate business logic, or trigger side effects.
+
+### Minimal Example
+
+Configure hooks on a CRUD resource to normalize input before saving and log after saving. `slug` has no `create` permission, so clients can't send it; the hook always derives it:
+
+```ts title="src/services/articles.ts"
+import {
+  defineDatabase,
+  defineService,
+  sqliteTable,
+  text,
+} from "@brickkit/core";
+import { crud } from "@brickkit/crud";
+
+export const articles = sqliteTable("articles", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  title: text("title").notNull(),
+  slug: text("slug").notNull(),
+});
+
+const database = defineDatabase({ tables: { articles } });
+export const articlesService = defineService("articles", { database });
+
+export const article = articlesService
+  .resource({ name: "article", table: articles, id: articles.id })
+  .use(
+    crud({
+      access: "public",
+      fields: {
+        id: { read: true },
+        title: { read: true, create: true, update: true },
+        slug: { read: true },
+      },
+      hooks: {
+        beforeCreate: async ({ data, error }) => {
+          // Normalize input data in place
+          const title = String(data.title ?? "").trim();
+          if (!title) {
+            return error.BAD_REQUEST("Article title cannot be blank");
+          }
+          data.title = title;
+
+          // Hooks may set columns clients can't write
+          data.slug = title.toLowerCase().replace(/\s+/g, "-");
+        },
+        afterCreate: async ({ row, ctx }) => {
+          ctx.logger.info(`Article created: ${row.id} (${row.title})`);
+        },
+      },
+    }),
+  );
+```
+
+#### Schema
+
+These columns match the Drizzle tables in the example. Defaults marked as application defaults run in Drizzle, rather than in SQL.
+
+export const articlesSchemaFields = [
+  {
+    name: "id",
+    type: "text",
+    description: "Row identifier.",
+    isPrimaryKey: true,
+    defaultValue: "crypto.randomUUID() (application)",
+  },
+  {
+    name: "title",
+    type: "text",
+    description: "Display title.",
+  },
+  {
+    name: "slug",
+    type: "text",
+    description: "URL slug.",
+  },
+];
+
+<DatabaseTable name="articles" fields={articlesSchemaFields} />
+
+### Available CRUD Hooks
+
+All hooks are declared inside the `hooks` configuration of `crud()`:
+
+Hooks run after input validation, `authorize`, and `scope`. Every hook except `afterCommit` runs inside the write's transaction and receives it as `tx`.
+
+<Callout type="info">
+  On `@brickkit/effect`, hooks run after the middleware, `guard` and `scope`,
+  and read the caller with `yield* Actor` in place of `ctx.user`. See [CRUD
+  access](/docs/guards#crud-access).
+</Callout>
+
+| Hook           | Arguments                      | Timing                              | Common Use Cases                                       |
+| :------------- | :----------------------------- | :---------------------------------- | :----------------------------------------------------- |
+| `beforeCreate` | `{ data, ctx, error, tx }`     | Before `INSERT`, in the transaction | Normalizing input, naming, permission validation       |
+| `afterCreate`  | `{ row, ctx, error, tx }`      | After `INSERT`, in the transaction  | Child rows, audit rows, counters in other tables       |
+| `beforeUpdate` | `{ id, data, ctx, error, tx }` | Before `UPDATE`, in the transaction | Field mutation validation, updated timestamp stamping  |
+| `afterUpdate`  | `{ id, row, ctx, error, tx }`  | After `UPDATE`, in the transaction  | Keeping related tables in step, audit rows             |
+| `beforeDelete` | `{ id, ctx, error, tx }`       | Before `DELETE`, in the transaction | Cascade checks, deleting child rows                    |
+| `afterDelete`  | `{ id, ctx, error, tx }`       | After `DELETE`, in the transaction  | Cleaning up related rows                               |
+| `afterCommit`  | `{ operation, id, row?, ctx }` | After the transaction commits       | Cache clears, realtime publishes, search index updates |
+
+A hook may return an [Effect](/docs/services-and-actions) as well as a Promise. The Effect runs inside the write's transaction, so keep it to that work:
+
+```ts
+import { Effect } from "effect";
+
+hooks: {
+  beforeCreate: ({ data, error }) =>
+    Effect.sync(() => {
+      const title = String(data.title ?? "").trim();
+      if (!title) return error.BAD_REQUEST("Article title cannot be blank");
+      data.title = title;
+    }),
+},
+```
+
+Bulk operations (`bulkCreate`, `bulkUpdate`, `bulkDelete`) fire the same hooks once per row, in item order, all inside the batch's one transaction. Each row's `afterCommit` runs after the whole batch commits.
+
+`row` in `afterCreate` and `afterUpdate` is the full database row, including columns without `read` permission. The response is still limited to readable fields.
+
+### Mutating Input in `before*` Hooks
+
+This is the supported place to adjust or normalize input before it is written. Before hooks receive `data`, a copy of the validated write payload (the `create` input, or `update`'s `data` object). You can mutate fields or add values for columns clients can't write. Every key must be a column of the table, or the call fails with a 500. An update whose `data` is empty after `beforeUpdate` is rejected with `BAD_REQUEST`.
+
+```ts title="src/services/profiles.ts"
+hooks: {
+  beforeCreate: async ({ data, ctx }) => {
+    // Inject tenant and author from authenticated context
+    data.tenantId = ctx.tenantId;
+    data.createdBy = ctx.user?.id;
+  },
+  beforeUpdate: async ({ data }) => {
+    if (typeof data.displayName === "string") {
+      data.displayName = data.displayName.trim();
+    }
+  },
+}
+```
+
+### Aborting Writes with Error Helpers
+
+Hooks receive the standard `error` builder (`BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `INTERNAL_SERVER_ERROR`). Calling a helper throws an `ActionExecutionError` with that code and status.
+
+A hook runs inside the write's transaction, so throwing in any `before*` or `after*` hook rolls back the whole operation: the row, anything the hook wrote through `tx`, and, for a bulk operation, every other item in the batch. Error helpers return their code and status to the client. Any other error is a 500.
+
+```ts title="src/services/comments.ts"
+hooks: {
+  beforeCreate: async ({ data, ctx, error }) => {
+    if (!ctx.user) {
+      return error.UNAUTHORIZED("Sign in to comment");
+    }
+
+    const trimmed = String(data.body ?? "").trim();
+    if (trimmed.length < 3) {
+      error.BAD_REQUEST("Comment must be at least 3 characters long");
+    }
+  },
+}
+```
+
+### Writing Other Tables in the Same Transaction
+
+Write through `tx` to make changes that commit or roll back with the row. To call another CRUD resource, pass `tx` as its `db` so the call joins the transaction:
+
+```ts title="src/services/invoices.ts"
+hooks: {
+  afterCreate: async ({ row, tx, ctx }) => {
+    await tx.insert(ledger).values({ invoiceId: row.id, amount: row.total });
+    await auditLog.create.run({ note: `invoice ${row.id}` }, { ...ctx, db: tx });
+  },
+}
+```
+
+The [audit log](/docs/audit-log) is built this way: a service whose database holds an audit table gets a hook of its own that inserts the row through `tx`, so you do not write one.
+
+A write made through `ctx.db` instead of `tx` is not part of the transaction on Postgres. On SQLite it joins anyway, because the database has one connection.
+
+### Naming and Generated IDs
+
+Set the ID or name in `beforeCreate`. Because the hook runs in the transaction, it can take the next number from a counter table without racing another insert:
+
+```ts title="src/services/leads.ts"
+hooks: {
+  beforeCreate: async ({ data, tx }) => {
+    const [series] = await tx
+      .update(namingSeries)
+      .set({ current: sql`${namingSeries.current} + 1` })
+      .where(eq(namingSeries.prefix, "LEAD"))
+      .returning();
+    data.name = `LEAD-${String(series.current).padStart(5, "0")}`;
+  },
+}
+```
+
+For other strategies you don't need a hook. Leave an autoincrement or `$defaultFn()` key to the database or Drizzle. For a hash, set `data.id` in `beforeCreate`. To let callers choose the ID, give the key `create: true` (see [Primary Keys](/docs/primary-keys)).
+
+### Child Rows
+
+CRUD has no input field for child rows yet. To write a parent and its child rows in one transaction, use an action that runs both resources' operations on the same `tx`:
+
+```ts title="src/services/quotes.ts"
+import { runInTransaction, t } from "@brickkit/core";
+
+export const createQuote = quotesService.action({
+  name: "createQuote",
+  input: t.Object({
+    title: t.String(),
+    items: t.Array(t.Object({ sku: t.String(), qty: t.Integer() })),
+  }),
+  execute: ({ input, ctx }) =>
+    runInTransaction(ctx.db, async (tx) => {
+      const joined = { ...ctx, db: tx };
+      const parent = await quote.create.run({ title: input.title }, joined);
+      await quoteItem.bulkCreate.run(
+        {
+          items: input.items.map((item, idx) => ({
+            ...item,
+            parent: parent.id,
+            idx,
+          })),
+        },
+        joined,
+      );
+      return parent;
+    }),
+});
+```
+
+Both resources' hooks run in that transaction, and each `afterCommit` waits for it to commit. To delete child rows with their parent, delete them through `tx` in `beforeDelete`.
+
+### Reacting After the Commit
+
+`afterCommit` runs once the transaction has committed, and never for a write that rolled back. Use it for side effects outside the database, such as clearing a cache or publishing a realtime update:
+
+```ts
+hooks: {
+  afterCommit: async ({ operation, id, row }) => {
+    cache.delete(`lead:${id}`);
+    realtime.publish("lead", { operation, id, row });
+  },
+}
+```
+
+`row` is the full written row for `create` and `update`, and absent for `delete`. The write is already committed, so an error thrown in `afterCommit` is logged with `ctx.logger` and the client still gets its result. When the write runs inside an outer transaction, such as a hook of another resource or a bulk operation, `afterCommit` waits for that outer transaction to commit.
+
+`afterCommit` runs in the request, so a slow hook slows the response. For work that must not be lost, such as sending an email, listen for the [events](/docs/events-and-listeners) that generated writes emit: they are recorded in the same transaction as the row and delivered with retries.
+
+## Resource Lifecycle
+
+Resource identity, field policies, prepared statement optimizations, and CRUD mutation hooks.
+
+#### Schema
+
+Brick does not generate owner or timestamp columns. Declare them in your table and populate them with Drizzle defaults or CRUD hooks when needed.
+
+These columns match the Drizzle tables in the example. Defaults marked as application defaults run in Drizzle, rather than in SQL.
+
+export const lifecycleSchemaFields = [
+  {
+    name: "id",
+    type: "text",
+    description: "Row identifier.",
+    isPrimaryKey: true,
+    defaultValue: "crypto.randomUUID() (application)",
+  },
+  {
+    name: "title",
+    type: "text",
+    description: "Display title.",
+  },
+  {
+    name: "content",
+    type: "text",
+    description: "Page content.",
+    isOptional: true,
+  },
+  {
+    name: "internal_notes",
+    type: "text",
+    description: "Internal notes, hidden by the CRUD field policy.",
+    isOptional: true,
+  },
+];
+
+<DatabaseTable name="pages" fields={lifecycleSchemaFields} />
+
+<Callout type="warn">
+  **CRUD is Deny-by-Default**: `access` is a required option. `access: "public"` allows every call. `access: { authorize, scope }` calls your `authorize` on every operation and adds your `scope` condition to queries. An access object without `authorize` rejects every call with `FORBIDDEN` (HTTP 403).
+</Callout>

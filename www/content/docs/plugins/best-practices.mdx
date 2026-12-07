@@ -1,9 +1,9 @@
 ---
-title: Plugin Best Practices
+title: "Best practices"
 description: Guidelines for plugins that install safely, behave the same on every host and say what they need.
 ---
 
-Most of these are checked by the `plugin` preset of [`brick lint`](/docs/brick-cli/lint): a scoped name, a `brick` range, declared options with descriptions, synchronous setup, no connections outside `on("start")`, explicit access and a description on every route.
+Most of these are checked by the `plugin` preset of [`brick lint`](/docs/cli/lint): a scoped name, a `brick` range, declared options with descriptions, synchronous setup, no connections outside `on("start")`, explicit access and a description on every route.
 
 ## 1. Declare the manifest
 

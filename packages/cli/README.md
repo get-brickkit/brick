@@ -46,7 +46,7 @@ const app = brick({ services: [pagesService, billingService] });
 ```
 
 The typed HTTP client is available from `@brickkit/core/client`, which works against an Effect app. See the
-[typed client guide](https://brickkit.dev/docs/typed-client) for routing and
+[typed client guide](https://brickkit.dev/docs/client) for routing and
 error handling.
 
 The `brick` binary ships in this package for local dev and inspection.

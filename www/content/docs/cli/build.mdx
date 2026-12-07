@@ -1,0 +1,87 @@
+---
+title: "build"
+description: Bundle default-exported Brick applications into standalone Bun servers.
+---
+
+The `brick build` command bundles a default-exported `BrickApp` of [`@brickkit/effect`](/docs/upgrade-from-0-16) into a standalone Bun server.
+
+## Minimal Example
+
+Create an application entry that default-exports a `brick()` server instance without calling `.listen()`:
+
+```ts title="src/server.ts"
+import { Effect, Schema } from "effect";
+import { brick, defineService } from "@brickkit/effect";
+
+export const healthService = defineService("health");
+
+healthService.action({
+  name: "ping",
+  method: "GET",
+  output: Schema.Struct({ ok: Schema.Boolean }),
+  execute: () => Effect.succeed({ ok: true }),
+});
+
+export const app = brick({
+  services: [healthService],
+  title: "Health API",
+});
+
+// Default export is required for brick build:
+export default app;
+```
+
+Bundle the application:
+
+```bash
+brick build src/server.ts --outdir dist/brick
+```
+
+Output (paths printed are absolute, resolved from `--outdir`):
+
+```text
+Compiled 1 services / 1 routes
+IR: /Users/project/dist/brick/brick-ir.json
+Run: bun /Users/project/dist/brick/server.js
+```
+
+Run the built server with Bun:
+
+```bash
+PORT=8080 bun dist/brick/server.js
+```
+
+## Options Table
+
+| Flag       | Argument       | Default        | Description                                                                     |
+| :--------- | :------------- | :------------- | :------------------------------------------------------------------------------ |
+| `<entry>`  | File path      | _(Required)_   | Application entry file. Must default-export a `BrickApp` instance.              |
+| `--outdir` | Directory path | `"dist/brick"` | Target output directory for the bundle and the IR.                              |
+| `--port`   | Number         | `4000`         | Default listening port baked into the server launcher (overridable via `PORT`). |
+
+<Callout type="warn">
+  **Application Configuration vs Build Flags**: The flags `--prefix` and `--no-request-logging` are rejected. Passing either makes `brick build` throw; configure `prefix` and `requestLogging` directly in your `brick({ prefix, requestLogging })` definition instead of CLI flags.
+</Callout>
+
+## Output Bundle Structure
+
+The build writes three files to the output directory:
+
+```text
+dist/brick/
+├── server.js          # Standalone Bun server entry with graceful shutdown
+├── server.js.map      # Source map for debugging
+└── brick-ir.json      # The app's services and routes, with `"target": "bun-effect"`
+```
+
+`brick build` exits once these are written, even when loading the app started timers or opened connections.
+
+The bundle holds the app and its dependencies. Of the optional database drivers, `@effect/sql-pg` and `@effect/sql-sqlite-bun`, it holds the ones the app has installed; the others stay imports that run only if the app opens that engine, so a Postgres app needs no SQLite driver to build.
+
+### Production Readiness
+
+The generated `server.js` includes:
+
+- Production `PORT` environment variable resolution with numeric validation (1-65535).
+- Graceful shutdown listeners for `SIGINT` and `SIGTERM` signals.
+- The [monitoring dashboard](/docs/cli/dev#monitoring-dashboard) when the app sets `dashboard`, as `brick start` serves it, with the extension built into `dashboard/` beside it. It is loaded from `@brickkit/cli` at run time, so only then does the server need the package installed.

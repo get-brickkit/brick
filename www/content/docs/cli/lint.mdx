@@ -1,0 +1,160 @@
+---
+title: "lint"
+description: Check a Brick app against the project structure and its bug and security rules with brick lint, ESLint or oxlint.
+---
+
+Brick's lint rules make every Brick app follow the same [project structure](/docs/project-structure) and avoid the common bugs. They ship in `@brickkit/cli`: the `brick lint` command, plus an ESLint flat-config plugin (`@brickkit/cli/lint/eslint`) and the same plugin for oxlint's JS plugin support (`@brickkit/cli/lint/oxlint`).
+
+```bash
+bun add -d oxlint
+brick lint
+```
+
+Rules come in two kinds:
+
+- **File rules** need one file. They run in the editor through ESLint or oxlint, and in `brick lint`.
+- **App rules** need the whole app: which service owns which table, whether every emitted event is declared, whether a test exists. Only `brick lint` runs them. It loads the app the same way `brick gen client` does and checks the real service graph, instead of guessing from imports.
+
+The app rules `single-app-entry`, `test-colocated`, `no-cross-service-tables` and `declared-events` read the `@brickkit/effect` app: `no-cross-service-tables` knows the tables of each service's `database` and of its resources, and `declared-events` checks the names an action lists in `emits`, and the string names in `emitEvent("name", ...)` calls, against the service's `events` catalog (a service without one allows any name). An event passed as a reference (`emitEvent(orderEvents.shipped, ...)`) cannot be undeclared, so it is not scanned.
+
+Three file rules follow the Effect API:
+
+- `no-floating-calls` reports an `emitEvent` or service call that is never `yield*`ed, since the Effect never runs. Its fix adds `yield*` inside a generator.
+- `explicit-access` does not ask a plain action for `access`, since an Effect action has no such option. Record actions and commands still need `access`.
+- `public-rate-limit` counts an action as public when it sets `public: true`, or when it has no `guard`, is not `dashboard: true`, and its service has no `middleware`. It reads the service's definition from the same file or from a relative import. An action whose service it cannot find is not reported.
+
+## `brick lint`
+
+```bash
+brick lint [entry] [--config <path>]
+```
+
+`brick lint` reads presets, rules and ignores from [`brick.config.ts`](/docs/cli/config), runs the file rules through oxlint, then loads the app and runs the app rules. It prints one line per problem and exits with 1 when any is an error:
+
+```text
+src/services/billing/actions/charge.action.ts:3:1  error  Service "billing" imports orders.table.ts from orders/; call that service's actions or listen to its events instead.  brick/no-cross-service-tables
+src/services/billing/actions/charge.action.ts:6:9  error  This Effect never runs: yield* it, or return it.  brick/no-floating-calls
+
+✖ 2 problems (2 errors, 0 warnings)
+```
+
+It needs `oxlint` in the project, and Node.js 22.18 or later on the `PATH` (oxlint runs JS plugins in Node).
+
+## Presets
+
+| Preset        | Holds                                                                      |
+| :------------ | :------------------------------------------------------------------------- |
+| `recommended` | The bug and security rules. On by default.                                 |
+| `layout`      | The file-structure rules.                                                  |
+| `strict`      | `recommended`, plus style, docs and test rules.                            |
+| `plugin`      | Rules for plugin packages: the manifest, explicit access and descriptions. |
+
+```ts title="brick.config.ts"
+export default defineConfig({
+  lint: {
+    presets: ["recommended", "layout"],
+    rules: { "brick/test-colocated": "warn", "brick/naming": "off" },
+    ignore: ["src/legacy/**"],
+  },
+});
+```
+
+`lint.rules` sets a rule to `"error"`, `"warn"` or `"off"`, whether or not a preset turns it on. `brick/no-cross-service-tables` is always an error: setting it to anything else fails.
+
+## Rules
+
+### Layout
+
+| Rule                  | Enforces                                                                                                                                                                                                       | Preset | Kind |
+| :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----- | :--- |
+| `one-action-per-file` | A `*.action.ts` file defines exactly one action, and actions are defined nowhere else.                                                                                                                         | layout | file |
+| `file-suffixes`       | Each kind of definition goes in a file with its suffix: `.service`, `.action`, `.command`, `.tool`, `.webhook`, `.socket`, `.listener`, `.schedule`, `.resource`, `.table`.                                    | layout | file |
+| `kind-folders`        | Files sit in their kind's folder: `actions/`, `tools/`, `sockets/`, `listeners/`, `workflows/`, `tables/` at service level; the resource and its table, `actions/` and `commands/` inside `resources/<name>/`. | layout | file |
+| `resource-folder`     | Each `.resource.ts` is alone in `resources/<name>/`, named after the resource. Resource actions and commands attach to their folder's resource; commands exist only in a resource folder.                      | layout | file |
+| `file-name-matches`   | The file name is the kebab-case of the definition's name, without its owner: `get-summary.action.ts` defines `getSummary`.                                                                                     | layout | file |
+| `service-folder`      | One `defineService` per `*.service.ts`, inside `services/<name>/`, named after the service.                                                                                                                    | layout | file |
+| `colocate-in-service` | Everything under `services/<name>/` attaches to that service or one of its resources.                                                                                                                          | layout | file |
+| `single-app-entry`    | Exactly one `brick()` call, in the configured entry file.                                                                                                                                                      | layout | app  |
+
+### Boundaries
+
+| Rule                      | Enforces                                                                                                          | Preset      | Kind |
+| :------------------------ | :---------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
+| `no-cross-service-tables` | No service imports another service's tables, even when services share one database. Always an error.              | recommended | app  |
+| `unique-names`            | Action, socket and resource names don't share a URL segment within a service; service names are unique.           | recommended | app  |
+| `no-server-in-client`     | Browser code (`web/`) imports only `@brickkit/core/client` and the generated contract.                            | recommended | file |
+| `no-global-context`       | No module-level mutable singletons set from a function (the `setOrdersContext` pattern); provide them as a Layer. | strict      | file |
+| `no-env-outside-secrets`  | `process.env`, `Bun.env` and `import.meta.env` are read only in `secrets.ts` and config files.                    | strict      | file |
+
+### Correctness
+
+| Rule                   | Enforces                                                                                                  | Preset      | Kind |
+| :--------------------- | :-------------------------------------------------------------------------------------------------------- | :---------- | :--- |
+| `action-schemas`       | Every action, command and tool declares `input` and `output`.                                             | recommended | file |
+| `path-params-in-input` | Each `:param` in `path` is a field of `input`.                                                            | recommended | file |
+| `get-is-read-only`     | GET actions don't insert, update, delete or emit.                                                         | recommended | file |
+| `declared-events`      | Emitted event names exist in the service's event catalog.                                                 | recommended | app  |
+| `idempotent-listener`  | Listener writes use `deliveryId` or `onConflictDoNothing`, since delivery is at least once. Warning.      | recommended | file |
+| `socket-schemas`       | Socket schemas have no format or transforms, and event names don't start with `$`.                        | recommended | file |
+| `no-floating-calls`    | Effects from service calls (`useService`) and `emitEvent` are `yield*`ed or returned. Fix: adds `yield*`. | recommended | file |
+
+### Security
+
+| Rule                  | Enforces                                                                                                                                                        | Preset      | Kind |
+| :-------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------- | :--- |
+| `explicit-access`     | Every record action and command sets `access`, and every `crud()` sets `access`.                                                                                | recommended | file |
+| `public-rate-limit`   | Warns on an action, command or tool anyone may call that has no [`rateLimit`](/docs/rate-limits). A [webhook](/docs/webhooks) is verified, so it is not public. | recommended | file |
+| `socket-guard`        | Sockets declare `guard` and `join`.                                                                                                                             | recommended | file |
+| `no-wildcard-origins` | No `"*"` in `allowedOrigins` or `trustedOrigins`.                                                                                                               | recommended | file |
+
+### Docs and style
+
+| Rule                   | Enforces                                                                                                              | Preset | Kind |
+| :--------------------- | :-------------------------------------------------------------------------------------------------------------------- | :----- | :--- |
+| `description-required` | Actions, commands, tools, sockets and catalog events have a description.                                              | strict | file |
+| `naming`               | Actions are camelCase verbs (`getUser`), events are `resource.pastTense` (`order.shipped`), rooms are `prefix:value`. | strict | file |
+| `no-console`           | Handlers log through `Effect.log`, so lines carry the request and trace ids.                                          | strict | file |
+| `test-colocated`       | Every `*.action.ts` and `*.command.ts` has a sibling `*.test.ts`.                                                     | strict | app  |
+
+### Plugins
+
+| Rule              | Enforces                                                                                                                                                                                                                          | Preset | Kind |
+| :---------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----- | :--- |
+| `plugin-manifest` | `definePlugin` has a scoped name, a `brick` version range and declared `options` with a `description` on each; its `resource`, `service`, `app` and `tables` parts are synchronous and open no connections outside `on("start")`. | plugin | file |
+
+## Editor setup
+
+The editor configs read `brick.config.ts` through `fromProject()`, so presets, rules, ignores and paths stay in one place.
+
+### ESLint
+
+```bash
+bun add -d eslint typescript-eslint
+```
+
+ESLint needs a TypeScript parser, such as `typescript-eslint`:
+
+```js title="eslint.config.js"
+import tseslint from "typescript-eslint";
+import brick from "@brickkit/cli/lint/eslint";
+
+export default [
+  ...tseslint.configs.recommended,
+  ...(await brick.configs.fromProject()),
+];
+```
+
+Without a config file, use a preset directly: `brick.configs.recommended`, `brick.configs.layout`, `brick.configs.strict` or `brick.configs.plugin`.
+
+### oxlint
+
+oxlint loads the same plugin through `jsPlugins` (alpha in oxlint; tested with oxlint 1.88). `fromProject()` from `@brickkit/cli/lint/oxlint` returns the `jsPlugins`, `settings`, `rules` and `ignorePatterns` fields; the plugin specifier is `@brickkit/cli/lint/oxlint`. The TypeScript config file runs in Node 22.18 or later:
+
+```ts title="oxlint.config.ts"
+import { defineConfig } from "oxlint";
+import { fromProject } from "@brickkit/cli/lint/oxlint";
+
+export default defineConfig(await fromProject());
+```
+
+oxlint applies `lint.ignore` to all its rules, not only Brick's.

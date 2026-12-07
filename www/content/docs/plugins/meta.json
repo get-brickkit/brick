@@ -1,17 +1,14 @@
 {
   "title": "Plugins",
-  "description": "Extend services and resources with modular plugins",
+  "description": "Extend services and resources",
   "icon": "Plug",
   "root": true,
   "pages": [
     "index",
-    "---Built-in & Recipes---",
+    "use-a-plugin",
     "built-in",
-    "audit",
-    "comments",
-    "---Authoring---",
+    "directory",
     "build-plugin",
-    "best-practices",
-    "directory"
+    "best-practices"
   ]
 }

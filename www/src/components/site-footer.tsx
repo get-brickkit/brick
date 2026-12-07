@@ -31,13 +31,13 @@ export function SiteFooter() {
       <div className="home-footer-main">
         <nav aria-label="Platform links">
           <h2>Platform</h2>
-          <Link to="/docs/$" params={{ _splat: "resources" }}>
+          <Link to="/docs/$" params={{ _splat: "resources-and-crud" }}>
             Resources
           </Link>
-          <Link to="/docs/$" params={{ _splat: "access-control" }}>
+          <Link to="/docs/$" params={{ _splat: "guards" }}>
             Access control
           </Link>
-          <Link to="/docs/$" params={{ _splat: "migrations" }}>
+          <Link to="/docs/$" params={{ _splat: "database" }}>
             Databases
           </Link>
           <Link to="/docs/$" params={{ _splat: "plugins" }}>

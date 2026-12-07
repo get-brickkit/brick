@@ -313,7 +313,7 @@ describe("links between types", () => {
           name,
           home.slug === current
             ? `#${home.anchor}`
-            : `/docs/api-reference/${home.slug}#${home.anchor}`,
+            : `/docs/reference/api/${home.slug}#${home.anchor}`,
         );
     }
     return { hrefs: new Map(), types };
@@ -333,7 +333,7 @@ describe("links between types", () => {
 
   it("links to the page that has the type when it is on another", () => {
     expect(linkTypes("Options | Service<1, 2>", links("b"))).toBe(
-      "[`Options`](#options) \\| [`Service`](/docs/api-reference/a#service)`<1, 2>`",
+      "[`Options`](#options) \\| [`Service`](/docs/reference/api/a#service)`<1, 2>`",
     );
   });
 
@@ -503,10 +503,9 @@ describe("renderIndex and renderMeta", () => {
 
   it("links every entry point, and groups them by package in the sidebar", () => {
     const index = renderIndex(entries);
-    expect(index).toContain("[`@x/a/sub`](/docs/api-reference/a-sub)");
+    expect(index).toContain("[`@x/a/sub`](/docs/reference/api/a-sub)");
     expect(JSON.parse(renderMeta(entries))).toMatchObject({
       title: "API Reference",
-      root: true,
       pages: ["index", "---@x/a---", "a", "a-sub", "---@x/b---", "b"],
     });
   });

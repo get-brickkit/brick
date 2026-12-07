@@ -1,0 +1,7 @@
+{
+  "title": "Guides",
+  "description": "Recipes for common tasks",
+  "icon": "Compass",
+  "root": true,
+  "pages": ["index", "---Data---", "change-history", "comments"]
+}

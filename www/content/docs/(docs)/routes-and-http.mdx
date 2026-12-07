@@ -1,0 +1,111 @@
+---
+title: "Routes and HTTP"
+description: How Brick builds the HTTP route of every action, resource, socket and plugin, and how to migrate from v0.10 paths.
+---
+
+Every route follows the owner tree: the prefix, then the service, then the resource, then the name. URL segments are the kebab-case form of the declared names. Service `orderBilling` becomes `order-billing`, action `getSummary` becomes `get-summary`, resource `orderItem` becomes `order-item`. Client namespaces and in-process names keep the declared names.
+
+## Route Table
+
+For one service `orders` with the default prefix `/api`:
+
+| Owner and name                        | Route                                                                                                  | Client                                     |
+| :------------------------------------ | :----------------------------------------------------------------------------------------------------- | :----------------------------------------- |
+| service `orders`, action `getSummary` | `POST /api/orders/get-summary`                                                                         | `api.orders.getSummary()`                  |
+| resource `order`, `list`              | `POST /api/orders/order/query`                                                                         | `api.orders.order.list()`                  |
+| `get`                                 | `GET /api/orders/order/:id`                                                                            | `api.orders.order.get({ id })`             |
+| `create`                              | `POST /api/orders/order`                                                                               | `api.orders.order.create(data)`            |
+| `update`                              | `PATCH /api/orders/order/:id`                                                                          | `api.orders.order.update({ id, data })`    |
+| `delete`                              | `DELETE /api/orders/order/:id`                                                                         | `api.orders.order.delete({ id })`          |
+| `findOne`, `count`, `exists`, bulk    | `POST /api/orders/order/find-one`, `/count`, `/exists`, `/bulk-create`, `/bulk-update`, `/bulk-delete` | `api.orders.order.count()`                 |
+| resource action `importCsv`           | `POST /api/orders/order/import-csv`                                                                    | `api.orders.order.importCsv(input)`        |
+| record action `archive`               | `POST /api/orders/order/:id/archive`                                                                   | `api.orders.order.archive({ id, reason })` |
+| child resource `orderItem`            | `POST /api/orders/order-item/query`                                                                    | `api.orders.orderItem.list()`              |
+| socket `live`                         | `GET /api/orders/live` (upgrade)                                                                       | `api.orders.live.connect()`                |
+
+CRUD routes come from [`@brickkit/crud`](/docs/resources-and-crud). Resource and record actions are covered in [Resource Actions](/docs/resources-and-crud#resource-actions), sockets in [Typed WebSockets](/docs/websockets).
+
+## Explicit Paths
+
+A `path` on an action, a resource action or a socket is relative to its owner. It doesn't repeat the prefix:
+
+```ts title="src/services/orders.ts"
+ordersService.action({
+  name: "getOrderSummary",
+  method: "GET",
+  path: "/:id/summary", // GET /api/orders/:id/summary
+  input: t.Object({ id: t.Integer() }),
+  execute: async ({ input }) => {
+    // input.id is a number
+  },
+});
+```
+
+On a resource action the path is relative to `/api/<service>/<resource>`. Path parameters merge into `input`; when the schema says a parameter is a number, Brick coerces it.
+
+Only raw routes take absolute paths: `endpoints`, `app.endpoint()` and webhooks.
+
+## Raw endpoint body limit
+
+A raw endpoint reads and parses its body before its handler runs, with no cap. Set `maxBodyBytes` on a public endpoint that takes a body:
+
+```ts
+app.endpoint({
+  method: "POST",
+  path: "/sms/inbound",
+  maxBodyBytes: 64 * 1024,
+  handler: ({ body }) => ...,
+});
+```
+
+A request over it answers `413 PAYLOAD_TOO_LARGE` ("Request body exceeds 65536 bytes") with the trace headers, and the handler does not run. Brick refuses a request whose `Content-Length` is over the limit without reading its body. A chunked body declares no length, so Brick counts the bytes as they arrive and stops reading at the limit. A body of exactly `maxBodyBytes` bytes is served. The value must be a positive integer, or the endpoint is refused at startup. Without `maxBodyBytes` the body is not capped, and plugin endpoints take no limit.
+
+## Plugin Route Scopes
+
+A plugin route's `scope` picks its owner:
+
+| Scope      | Mounts under                       |
+| :--------- | :--------------------------------- |
+| `app`      | `${prefix}`                        |
+| `service`  | `${prefix}/${service}`             |
+| `resource` | `${prefix}/${service}/${resource}` |
+
+The typed client nests a resource plugin's API under the service: `api.<service>.<resource>.<...>`.
+
+## Reserved Names
+
+Names that would share a URL segment fail at startup:
+
+- A service action, a resource and a socket can't share a segment within a service.
+- On a resource with `crud()`, a resource action can't be named after a CRUD route segment (`query`, `count`, `exists`, `find-one`, `bulk-create`, `bulk-update`, `bulk-delete`, reserved even when the operation is off) or after a CRUD action, such as `list`. Names are compared in kebab-case, so `findOne` is refused too. A resource plugin reserves its segments with `routes.claim(segment)`.
+
+The error reads `Brick: duplicate name "<name>" in service "<service>"…`.
+
+## OpenAPI and the Client
+
+[OpenAPI](/docs/openapi) tags every route with its service. Resource routes (CRUD, resource actions, resource plugins) are tagged `service · resource`, for example `orders · order`. An action's own `tags` are added after that tag.
+
+The [typed client](/docs/client) contract describes these paths. Without a generated contract, the client calls `POST ${prefix}/<kebab service>/<kebab action>`, so resource and plugin routes need the contract.
+
+`getActionRoute(action, prefix)` and `kebabCase(name)` from `@brickkit/core` return the route Brick uses for an action and the segment it uses for a name.
+
+## Migrating From v0.10
+
+In v0.10, CRUD mounted at `${prefix}/${resource}` with no service segment (`POST /api/page/query`, `api.page.list()`), service actions used the declared names (`/api/users/getUser`), and an explicit `path` was a full URL including the prefix.
+
+To migrate:
+
+- Web apps: regenerate the client contract (Vite plugin or `brick gen client`) and update calls such as `api.page.list()` to `api.pages.page.list()`.
+- Explicit paths: rewrite them relative to the owner, so `path: "/api/orders/:id/summary"` on service `orders` becomes `path: "/:id/summary"`.
+- Other HTTP callers: switch to the new URLs.
+
+## Migrating to v0.12
+
+v0.12 removes what v0.11 kept for compatibility, and options the runtime never acted on.
+
+To migrate:
+
+- `legacyRoutes`: remove it from `brick()`. The v0.10 paths are no longer served, so clients must call the current URLs (see [Migrating From v0.10](#migrating-from-v010)).
+- `@brickkit/cli` runtime imports: import `brick`, `BrickApp`, `CreateServerOptions`, the endpoint, docs and request-logging helpers, and the compiler runtime (`compileBrickApplication`, `bindCompiledApplication`, `loadCompiledBrickApp` and their types) from `@brickkit/core`. `@brickkit/cli/compiler` now exports only `emitCompiledApplication` and `emitHandlerFactory`.
+- `defineService` options `auth`, `rateLimit`, `cache`, `resilience`, `telemetry` and `lifecycle`: delete them. They never had an effect. Use `authorize` on actions and `access` on resources for access control, and [`brick({ telemetry })`](/docs/reference/configuration) for tracing.
+- Hand-written CORS middleware: replace it with [`brick({ cors })`](/docs/reference/configuration#cors).

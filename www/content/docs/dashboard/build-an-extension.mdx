@@ -1,0 +1,434 @@
+---
+title: "Build an extension"
+description: Add pages, sidebar links, slot contents, a root and a theme to the Brick dashboard with Effect UI components.
+---
+
+The dashboard that `brick dev` serves (and `brick start` serves in production) is a prebuilt [Effect UI](https://ui.effect.website) app. One module of your own can extend it at run time: pages, sidebar links, contents for a fixed set of slots, a root around the whole app, and a theme. The dashboard isn't rebuilt with your code. Brick bundles only your module.
+
+Every piece you add is an Effect UI component, written with `Html.component` from `@effect/ui/html`. There is no React bridge: an extension written for the React dashboard has to be rewritten. See [Migrate a dashboard extension to Effect UI](/docs/upgrade-from-0-16).
+
+## An extension
+
+```ts title="src/dashboard/index.ts"
+import {
+  DashboardProvider,
+  Metric,
+  PageProps,
+  defineDashboard,
+  SlotContext,
+  Panel,
+  PanelTitle,
+} from "@brickkit/cli/dashboard";
+import { Html } from "@effect/ui/html";
+import { Schema } from "effect";
+import { Boxes, LineChart } from "lucide";
+
+// A page is a component. It reads the dashboard's live state from the provider
+// the dashboard wraps every page in.
+const QueuesPage = Html.component({
+  name: "QueuesPage",
+  props: PageProps,
+  model: Schema.Struct({}),
+  message: Schema.Never,
+  reads: { dashboard: DashboardProvider },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    Panel(h).children(
+      PanelTitle(h, "Queues"),
+      Metric(h, {
+        label: "Requests held live",
+        value: h.reads.dashboard.traces.length,
+      }),
+    ),
+});
+
+const EnvBadge = Html.component({
+  name: "EnvBadge",
+  props: SlotContext,
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    h.span
+      .class("text-xs text-muted-foreground")
+      .children(h.props.production ? "prod" : "dev"),
+});
+
+export default defineDashboard({
+  slots: { "topbar.end": EnvBadge },
+  pages: [
+    {
+      id: "queues",
+      label: "Queues",
+      icon: Boxes,
+      after: "overview",
+      component: QueuesPage,
+    },
+  ],
+  sidebar: [
+    {
+      label: "Metrics",
+      icon: LineChart,
+      href: "https://grafana.internal/d/brick",
+    },
+  ],
+});
+```
+
+Point the dashboard at it. In `brick.config.ts`:
+
+```ts title="brick.config.ts"
+dashboard: {
+  extension: "src/dashboard/index.ts",
+  theme: {
+    light: { primary: "oklch(0.55 0.2 260)" },
+    dark: { primary: "oklch(0.7 0.15 260)" },
+    radius: "0.5rem",
+  },
+},
+```
+
+Or pass the module on the command line:
+
+```bash
+brick dev src/server.ts --dashboard-extension src/dashboard/index.ts
+brick build src/server.ts --dashboard-extension src/dashboard/index.ts
+```
+
+The Vite plugin takes the same options: `brickClient({ entry, dashboard: { extension, theme } })`, with `extension` relative to the Vite root.
+
+## Set up the project
+
+Effect UI isn't on npm yet; it is installed from a snapshot. Install the one the dashboard is built with, so the types you write against match what runs:
+
+```bash
+bun add -d effect@4.1.7 lucide \
+  @effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c \
+  @effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@6679263b0b1ee6560c71656d39a2ae559b06a27c
+```
+
+To use [UI SDK](https://ui-sdk.dev)'s web components directly (see [UI kit](#ui-kit)), add its two packages at the version the dashboard is built with. They are for your types and editor; the dashboard serves the copy it runs:
+
+```bash
+bun add -d @ui-sdk/web@0.1.0-beta.20 @ui-sdk/core@0.1.0-beta.20
+```
+
+Your tsconfig needs `strict` and `exactOptionalPropertyTypes` (Effect UI's types need both) and `"moduleResolution": "bundler"`. The Effect UI guide ships in the package as `node_modules/@effect/ui/AGENTS.md`; point your coding agent at it.
+
+## How it loads
+
+The dashboard page publishes `effect`, `@effect/ui`, `@effect/ui-kit`, `@ui-sdk/web` and `@ui-sdk/core` (every public module of each) and its own UI kit through an import map. Brick bundles your module with those left as imports (Bun's bundler, or Vite's under Node), so there is one copy of Effect, Effect UI and UI SDK on the page: your components and the dashboard's share services, the router, the live state, and the web components (an element can only be defined once, so a bundled second copy would throw). Anything else your module imports, such as `lucide` icons or your own libraries, is bundled into it.
+
+`brick dev` watches the module's folder. When the bundle changes, it rebuilds and reloads the dashboard over its event stream. A build error shows at the top of the dashboard, and the dashboard keeps working without the extension.
+
+## Pages
+
+A page has an `id`, a `label`, an optional `icon`, and a `component`: an Effect UI component whose props are `PageProps` (the context below plus `path`). It lives at `#/x/<id>`, so it never clashes with a built-in page. Anything after the id reaches the component as `path`: `#/x/queues/high` gives `["high"]`. `icon` is data from [lucide](https://lucide.dev) (`import { Boxes } from "lucide"`).
+
+| Option       | Meaning                                                                                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `after`      | Place it after a page: a built-in one (`overview`, `requests`, `logs`, `apis`, `docs`, `workflows`, `errors`, `reloads`) or another extension page's id. |
+| `section`    | Place it under this heading, below the built-in pages. `after` wins when both are set.                                                                   |
+| `production` | Show it in the production dashboard too. See [Production](#production).                                                                                  |
+
+Without either, a page goes at the end of the sidebar. Ids are letters, digits and dashes. An id used twice, an id of a built-in page, or an `after` that names no page stops the extension from loading. The dashboard shows why and runs without it.
+
+### Pages in a frame
+
+A page with a `url` instead of a `component` is shown in a frame: `{ id: "admin", label: "Admin", url: "/app/admin" }`. A framed page can't fill slots, use the root, or follow the theme. Use it when you already have the page elsewhere.
+
+## Sidebar links
+
+`sidebar` adds links: `{ label, icon?, href }`, placed with `after` and `section` like pages. A link to another site opens in a new tab.
+
+## Slots
+
+Slots are a fixed list, so the API stays the same when the dashboard's layout changes. Each slot's component is an Effect UI component whose props are the context: `route` (the parsed address), `theme` (`"light"` or `"dark"`, as shown), `production`, and `selectedRequestId` when a request is open. Declare them with the Schemas `SlotContext`, `SidebarSlotContext` and `DrawerTabContext`.
+
+| Slot                  | Where                                        | Props                                         |
+| --------------------- | -------------------------------------------- | --------------------------------------------- |
+| `topbar.start`        | After the page title in the top bar          | `SlotContext`                                 |
+| `topbar.end`          | Before the status and buttons in the top bar | `SlotContext`                                 |
+| `sidebar.header`      | Below the logo in the sidebar                | `SidebarSlotContext`: adds `expanded`         |
+| `sidebar.footer`      | At the bottom of the sidebar                 | `SidebarSlotContext`: adds `expanded`         |
+| `overview.top`        | Below the Overview heading                   | `SlotContext`                                 |
+| `request.drawer.tabs` | Tabs beside Details in the request drawer    | `DrawerTabContext`: adds `request`, its spans |
+
+`request.drawer.tabs` takes a list of tabs, not a component:
+
+```ts
+slots: {
+  "request.drawer.tabs": [{ id: "billing", label: "Billing", component: BillingTab }],
+},
+```
+
+## Root
+
+`root` wraps the whole dashboard. Use it for services, analytics or feature flags. It is a component with one slot, `children`, where the dashboard goes:
+
+```ts
+const Root = Html.component({
+  name: "Root",
+  props: Schema.Struct({}),
+  slots: ["children"],
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) => h.div.class("contents").children(h.slots.children),
+});
+```
+
+A component can provide Layers for everything below it with `Component.provide`, so a root is the place for a service your pages share.
+
+## Errors stay in place
+
+Every page, slot, drawer tab and the root sits behind its own failure fallback. A component that fails shows its error where it would have been, and the rest of the dashboard keeps working.
+
+## Reading the dashboard
+
+The dashboard's live state is owned by `DashboardProvider`, a component every extension component sits below. Read it with `reads`:
+
+```ts
+Html.component({
+  name: "Failures",
+  props: PageProps,
+  model: Schema.Struct({}),
+  message: Schema.Never,
+  reads: { dashboard: DashboardProvider },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) => h.p(`${h.reads.dashboard.failures.length} failures`),
+});
+```
+
+`h.reads.dashboard` (and `$.reads.dashboard` in `update`) is the `DashboardState`: `traces` (the requests held live, newest first), `failures`, `reloads`, `architecture` (your app's services, actions and routes, or `null` before it starts), `mode`, `connected`, and more. Every reader re-renders when the state changes, so read it in a few components.
+
+## Calling the app
+
+The dashboard server passes `/app/*` to your app, as it passes `/api/workflows` and `/api/schedules` to the app's inspector. `/app/api/admin/queues` reaches `/api/admin/queues`, from the dashboard's own origin, so there are no cross-origin problems. Only the dashboard's own page may use it, and it refuses any path under `/_brick/`, Brick's own routes. The dashboard's cookies, and in production the credential you signed in to the dashboard with, aren't passed on: send your app's own `authorization` header in `headers` when it needs one.
+
+All the page's I/O goes through the `DashboardApi` service, and a call is an Effect. Fetch data with an Effect UI `Query`, which caches it per arguments and refetches on request, and change data with a `Command`:
+
+| Export                                       | Is                                                                                                                                                            |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appFetch(path, init?)`                      | An Effect of the app's response. It fails with `ApiError` for a status outside 2xx. `init` takes `method`, `headers` and a text `body`. Needs `DashboardApi`. |
+| `appJson(path, schema, init?)`               | `appFetch`, with the JSON body decoded by an Effect Schema.                                                                                                   |
+| `DashboardApi`                               | The service they use. Capture it in a `Query.Service` or `Command.Service` layer.                                                                             |
+| `ApiError`                                   | The error of a failed call: `url`, `status`, `message`.                                                                                                       |
+| `createAppClient<AppContract>({ contract })` | Your app's typed client, calling it through `/app`. Other options as for `createBrickClient`, without `baseUrl`. Its calls are promises.                      |
+
+```ts
+import { ApiError, DashboardApi, appJson } from "@brickkit/cli/dashboard";
+import { Component, Query } from "@effect/ui";
+import { Effect, Schema } from "effect";
+
+const Queues = Schema.Struct({ waiting: Schema.Number });
+
+class GetQueues extends Query.Service<GetQueues>()("queues/GetQueues", {
+  success: Queues,
+  error: ApiError,
+  staleTime: "3 seconds",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* DashboardApi;
+      return () =>
+        appJson("/api/admin/queues", Queues).pipe(
+          Effect.provideService(DashboardApi, api),
+        );
+    }),
+  );
+}
+
+// In a component: queries: { queues: { query: GetQueues, args: () => ({}) } }, read with
+// h.queries.queues, and provide the layer with Component.provide(GetQueues.layer).
+```
+
+### The typed client
+
+Pages can call your app with the same typed client as your frontend. `createAppClient` points it at `/app`; run a call in an Effect with `Effect.tryPromise`:
+
+```ts
+import { createAppClient } from "@brickkit/cli/dashboard";
+import { Effect } from "effect";
+import { contract, type AppContract } from "../../_brick/contract";
+
+const api = createAppClient<AppContract>({ contract });
+
+const listOrders = Effect.tryPromise(() =>
+  api.orders.order.list({ limit: 20 }),
+);
+```
+
+Inputs and results are typed from the contract `brick dev` generates (pass its `contract` value too: CRUD and other plugin routes need it), so a renamed action breaks the extension's build. Writes are plain calls: `await api.orders.order.ship({ id, trackingId })`.
+
+### Who is calling
+
+What the dashboard does pass on is who it let in. Every request through `/app` carries an `x-brick-dashboard` header the dashboard signs with a key only it and the app hold; any copy a page or client sent is dropped first. The app reads it through Brick, never by parsing the header:
+
+```ts
+import { dashboardUser } from "@brickkit/core";
+
+// An action only the dashboard's pages may call: anything else gets 401.
+const updateRecord = defineAction({
+  name: "updateRecord",
+  dashboard: true,
+  input: t.Object({ id: t.String(), title: t.String() }),
+  execute: ({ ctx, input }) =>
+    saveRecord(input, { editedBy: ctx.dashboard?.user?.id }),
+});
+
+// In an endpoint
+const user = dashboardUser(request); // { id, name } or undefined
+```
+
+- `ctx.dashboard` is set when the request came through `/app` with a valid signature, and undefined otherwise (sent straight to the app, or a missing, forged or stale header).
+- `ctx.dashboard.user` is the user `dashboard.auth.authorize` returned (see [Monitoring Dashboard](/docs/cli/dev#monitoring-dashboard)). It is missing when the dashboard let the request in without one: by token, with `authorize` returning `true`, or with no `auth`, as in `brick dev`.
+- `dashboard: true` refuses with 401 any call without a valid `ctx.dashboard`, so an admin-only action can't be reached from the app's public port. Called in process (`action.run(input, ctx)`), it needs a `ctx.dashboard` from its caller.
+
+<Callout type="info">
+  On `@brickkit/effect`, read the same value with `yield* DashboardIdentity` in
+  any callback of a dashboard call, public actions included. A `dashboard: true`
+  action still runs behind its service's [auth
+  middleware](/docs/guards#the-dashboard), so one that must not need your app's
+  sign-in is `public: true` as well.
+</Callout>
+
+The key is random per process. The production dashboard runs in the app's process, and `brick dev` hands it to the app process it starts, so there is nothing to configure.
+
+## MCP tools
+
+A coding agent connected to the dashboard's `/mcp` (see [Coding agents (MCP)](/docs/cli/dev#coding-agents-mcp)) gets your own tools beside the dashboard's. Mark a [tool](/docs/tools-and-mcp) with `dashboard: true`, as you would an action:
+
+```ts
+import { defineService, t } from "@brickkit/core";
+
+const billing = defineService("billing", { database });
+
+// A read tool: anyone the dashboard lets in may call it.
+billing.tool({
+  name: "find_order",
+  description: "Look an order up by id: its total, status and refunds.",
+  dashboard: true,
+  annotations: { readOnlyHint: true },
+  input: t.Object({ id: t.String() }),
+  output: t.Object({
+    id: t.String(),
+    totalCents: t.Number(),
+    status: t.String(),
+  }),
+  execute: ({ input }) => findOrder(input.id),
+});
+
+// A write tool: only a signed-in user may call it.
+billing.tool({
+  name: "create_refund",
+  description: "Refund an order, in full or in part.",
+  dashboard: true,
+  input: t.Object({
+    orderId: t.String(),
+    amountCents: t.Optional(t.Integer({ minimum: 1 })),
+  }),
+  output: t.Object({ refundId: t.String() }),
+  execute: ({ input, ctx }) =>
+    refund(input, { requestedBy: ctx.dashboard?.user?.id ?? "dev" }),
+});
+```
+
+How it works:
+
+- **Which tools.** Those marked `dashboard: true`, including the tools a [plugin](#plugins) installs on a service. A tool without the mark never appears on `/mcp`, so a tool you serve to agents from your own endpoint stays there. In production they come with `dashboard.mcp: true`, with no other switch. Their names may not be `summary`, `list_requests`, `get_trace`, `list_errors` or `app_overview`: `brick()` throws at startup when one is.
+- **Read or write.** A tool with `annotations.readOnlyHint: true` is a read tool, and anything else is a write tool. So mark your read tools.
+- **Who may call.** A read tool: anyone the dashboard lets in, with a token or with `authorize`. A write tool, in production: only a signed-in user (so it needs no `authorize` to keep a token out; add one to narrow it further, and know that `brick dev` sets no `user`), one that `dashboard.auth.authorize` returned as `{ user }`, for example after it checked an API key you gave the agent. To a token, or an `authorize` that returns `true`, a write tool is not listed, and calling it by name is a tool error that says why. Under `brick dev` the dashboard listens only on your machine, so write tools work there; `ctx.dashboard` is set, with no `user`, as for an extension page.
+- **Agents ask first.** Every write tool is listed with `destructiveHint: true`, unless you set the hint yourself, so agents ask the person before they call it.
+- **The app enforces it.** The dashboard signs each call with a claim of its own, which says whether the caller may write. Only `/mcp` makes it: a signature made for `/app` is not accepted there, and `/app` will not forward to it. The app lists and runs a write tool only when the claim allows.
+- **The same identity as `/app`.** The dashboard calls your app with its signed identity, so the tool sees `ctx.dashboard.user` as an extension page's call would. Its own `authorize`, `rateLimit`, sensitive-field removal and [audit](/docs/audit-log) apply unchanged, so the audit log records who made the change. A `per: "ip"` rate limit sees the dashboard's address, not the agent's, so count by user.
+- **Seen by the model.** What a tool returns goes to the agent's model provider. Return no more than the agent needs.
+
+<Callout type="info">
+  On `@brickkit/effect`, a tool's own check is a `guard`, which fails with
+  `Forbidden` to refuse, in place of `authorize`. A dashboard tool behind an
+  [auth middleware](/docs/guards#the-dashboard) needs `public: true` unless the
+  dashboard's calls carry your app's sign-in.
+</Callout>
+
+A write tool is reachable by an agent that has read a log line with an injected instruction in it. `destructiveHint` makes agents ask, but only a person's approval stops a bad call, so keep write tools narrow and let `authorize` check the user.
+
+## UI kit
+
+`@brickkit/cli/dashboard` also exports the dashboard's view helpers, so pages match it. Each takes the `h` of your view and returns a builder you chain `.class(...)`, `.on(...)` and `.children(...)` on:
+
+- `Panel(h)` with `PanelTitle(h, title)`, `Metric(h, { label, value, note?, spark?, icon? })`, `SparkBars(h, values)`, `PageHeader(h, { title, description?, actions? })`, `Empty(h, title, hint?)`
+- `Badge(h, variant?)`, `Card(h)` with its parts, `Kbd(h)`, `Separator(h)`
+- `Table(h)`, `TableHeader`, `TableBody`, `TableRow`, `TableHead`, `TableCell`
+- `icon(h, node, className?)`, to draw a lucide icon
+
+The interactive ones are built on [UI SDK](https://ui-sdk.dev)'s web components (`@ui-sdk/web`), which bring the focus handling, keyboard use, ARIA and positioning, and are styled with the dashboard's tokens:
+
+- `Button(h, { variant?, size? })` (`buttonClass(variant, size)` for a link that looks like one), `Input(h)`, `Textarea(h)`. What you chain lands on the native `button`, `input` or `textarea` inside the `ui-*` wrapper.
+- `Select(h, { label, value, items, onChange, placeholder?, size? })`, for a list of options. For groups, search or icons, compose `UiSelect` and the `ui-select-*` parts as UI SDK documents.
+- `Tabs(h)`, `TabsList(h)`, `TabsTab(h)` (a wrapper of a native button; style the button with `TABS_TAB_BUTTON`), `TabsPanel(h)`.
+- `Popover(h)`, `PopoverTrigger`, `PopoverContent`, `PopoverTitle`, `PopoverDescription`, `PopoverClose`; `Tooltip(h, label, trigger, { side? })`; `Dialog(h)` with `DialogTrigger`, `DialogBackdrop`, `DialogContent`, `DialogTitle`, `DialogDescription`, `DialogClose`; `Drawer(h)` with the same parts (`side="start" | "end" | "top" | "bottom"`); `Menu(h)` with `MenuTrigger`, `MenuContent`, `MenuItem`, `MenuGroup`, `MenuGroupLabel`, `MenuSeparator`, `MenuShortcut`.
+- `Switch(h)`, `Checkbox(h, check)`, `Toggle(h, value?)` in a `ToggleGroup(h)`, `SegmentedControl(h)` with `SegmentedControlItem(h)`, `ScrollArea(h, { class?, horizontal? })`.
+- `toast("Saved")`, `toast.error(...)`, and the rest of UI SDK's `toast`: the dashboard's shell has the `ToastRegion` they appear in.
+
+Every `Ui*` element is also exported bound for Effect UI (`UiSwitch`, `UiSelectContent`, ...: a tag, its properties and its events, made with `Html.customElement`), so a part the helpers do not cover is bound the same way: `UiSwitch(h).prop("checked", on).on("checkedchange", ({ value }) => ...)`. A popup is controlled with its `open` property and `openchange` event; a value with `value` and `valuechange`. UI SDK's docs list each element's attributes, events and `data-*` state hooks, which Tailwind styles as `data-checked:`, `data-open:` or `aria-selected:` (UI SDK puts a part's state on the element it binds: a tab's on its native button).
+
+```ts
+import { Button, Popover, PopoverContent, PopoverTrigger } from "@brickkit/cli/dashboard";
+
+view: (h, model) =>
+  Popover(h)
+    .prop("open", model.open)
+    .on("openchange", ({ value }) => Message.ChangedOpen({ open: value }))
+    .children(
+      PopoverTrigger(h).children(Button(h, { variant: "outline" }).children("Filters")),
+      PopoverContent(h).children("..."),
+    ),
+```
+
+Import more elements straight from `@ui-sdk/web/<component>` (for example `import "@ui-sdk/web/slider"` to define a slider); the page's import map serves the dashboard's copy, and the dashboard already defines the elements above. Only elements the page has imported are defined, so import any other one before you use it. The headless components of `@effect/ui-kit` are still shared, if you prefer them.
+
+For your own classes, Brick compiles your module's Tailwind classes against the dashboard's tokens, so `bg-primary`, `text-muted-foreground` and the rest match. Write class strings as literals in your `.ts` files. This needs `tailwindcss` (v4) installed in your project. Without it, the helpers are still styled, and Brick says once that your own classes are not compiled.
+
+## Theme
+
+`dashboard.theme` needs no extension code. It sets token values for light and dark mode, the corner radius, and the fonts:
+
+```ts
+theme: {
+  light: { primary: "oklch(0.55 0.2 260)", "chart-1": "oklch(0.8 0.1 260)" },
+  dark: { primary: "oklch(0.7 0.15 260)" },
+  radius: "0.5rem",
+  fonts: { sans: "Inter, sans-serif", mono: "JetBrains Mono, monospace" },
+},
+```
+
+`light` and `dark` take these tokens:
+
+- `background`, `foreground`, `card`, `card-foreground`, `popover`, `popover-foreground`
+- `primary`, `primary-foreground`, `secondary`, `secondary-foreground`, `muted`, `muted-foreground`, `accent`, `accent-foreground`
+- `destructive`, `destructive-foreground`, `positive`, `border`, `input`, `ring`
+- `chart-1` to `chart-5`
+- `span-request`, `span-action`, `span-rpc`, `span-sql`, `span-fetch`, `span-event`, `span-other` (the waterfall's span colours)
+
+Any other name is an error when the dashboard starts or `brick build` runs. Fonts must be ones the browser can load.
+
+## Production
+
+`brick build` builds the extension into `<outdir>/dashboard` (`extension.js` and `extension.css`). The production dashboard of `brick start` takes either that folder or the source module as its extension, and needs no bundler for the folder.
+
+When the app's plugins ship extensions (see [Plugins](#plugins)), `brick build` builds each one apart into the same folder, as `brick dev` does: `extension-0.js` is the app's own, then one file per plugin, `extension.css` holds all their styles, and `extension.js` loads and merges them. With only plugin extensions, the folder holds just theirs. A plugin's extension that fails to build fails `brick build`, naming the plugin. Started from the source module, or with no extension of its own, the production dashboard builds the plugins' extensions when it starts.
+
+In production, only pages and links marked `production: true` appear, plugins' pages included. Slots and the root still apply. Extension pages stay behind the dashboard's `auth`, and so does `/app`. The production dashboard serves `/app` only when it has an extension, the app's or a plugin's.
+
+## Plugins
+
+A plugin ships its own extension with `definePlugin({ dashboard: "./dashboard.ts" })` (see [Build a plugin](/docs/plugins/build-plugin#dashboard-extension)). The dashboard builds each one apart from the app's and merges them, in `brick dev` and in production: the app's comes first and keeps its slots, a page whose id is taken is skipped, and a plugin's pages without a place go under a section named after the plugin. One that fails to load is reported and the others still show.

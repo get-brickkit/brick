@@ -69,17 +69,17 @@ const features = [
   {
     title: "Resources",
     text: "A Drizzle table becomes CRUD routes with field policies and filters.",
-    link: "resources",
+    link: "resources-and-crud",
   },
   {
     title: "Commands",
     text: "Business rules that write a row and emit events in one transaction.",
-    link: "commands",
+    link: "resources-and-crud",
   },
   {
     title: "Events",
     text: "Events recorded with the write, delivered to listeners after commit.",
-    link: "events",
+    link: "events-and-listeners",
   },
   {
     title: "Realtime",
@@ -89,7 +89,7 @@ const features = [
   {
     title: "Typed client",
     text: "A generated browser contract, with TanStack Query options.",
-    link: "typed-client",
+    link: "client",
   },
   {
     title: "MCP tools",
@@ -99,7 +99,7 @@ const features = [
   {
     title: "Access control",
     text: "Authorization guards on actions and row scoping on resources.",
-    link: "access-control",
+    link: "guards",
   },
   {
     title: "OpenAPI",
@@ -109,7 +109,7 @@ const features = [
   {
     title: "Migrations",
     text: "Create tables in development and run migrations in production.",
-    link: "migrations",
+    link: "database",
   },
   {
     title: "Plugins",
@@ -119,7 +119,7 @@ const features = [
   {
     title: "Dev dashboard",
     text: "brick dev serves a dashboard of requests, spans, and failures.",
-    link: "brick-cli/dev-and-start",
+    link: "cli/dev",
   },
 ];
 

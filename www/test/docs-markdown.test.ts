@@ -28,7 +28,7 @@ npm install @brickkit/core
   test("renders the rewritten quickstart's package manager tabs", async () => {
     const markdown = renderDocsMarkdown(
       await Bun.file(
-        new URL("../content/docs/(brick)/quickstart.mdx", import.meta.url),
+        new URL("../content/docs/(docs)/quickstart.mdx", import.meta.url),
       ).text(),
     );
     expect(markdown).toContain("**bun**");
@@ -43,7 +43,7 @@ npm install @brickkit/core
   test("keeps tutorial steps and card links from the rewritten docs", async () => {
     const markdown = renderDocsMarkdown(
       await Bun.file(
-        new URL("../content/docs/(brick)/tutorial.mdx", import.meta.url),
+        new URL("../content/docs/(docs)/tutorial.mdx", import.meta.url),
       ).text(),
     );
     expect(markdown).toContain("### Step 1: Project Setup and Dependencies");

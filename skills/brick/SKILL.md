@@ -7,15 +7,15 @@ description: Build and modify TypeScript backends with Brick on Bun and Effect, 
 
 Read the project's package scripts and existing service definitions before changing code. Use the installed Brick version as the API reference: check `node_modules/@brickkit/*/dist/*.d.ts`. Effect 4 differs from Effect 3 (`Context.Service`, `effect/Schema`, `effect/http`), so check Effect's own d.ts too, never write its API from memory.
 
-From 0.17 `@brickkit/core` is the Effect package, and the 0.16 `@brickkit/effect` package is gone. A project that imports `@brickkit/effect` changes only the import path. The 0.16 API (`t` from TypeBox, Elysia, Promise callbacks, `@brickkit/crud`, the Workflow SDK worlds) is removed: if a project still uses it, read `/docs/migrate-to-effect.md` before touching it.
+From 0.17 `@brickkit/core` is the Effect package, and the 0.16 `@brickkit/effect` package is gone. A project that imports `@brickkit/effect` changes only the import path. The 0.16 API (`t` from TypeBox, Elysia, Promise callbacks, `@brickkit/crud`, the Workflow SDK worlds) is removed: if a project still uses it, read `/docs/upgrade-from-0-16.md` before touching it.
 
 ## Find documentation
 
 Fetch `https://www.brickkit.dev/llms.txt` and follow the relevant markdown links. Each docs page has a `.md` URL.
 
-- `/docs/migrate-to-effect.md` is the Effect API reference: before and after code for every area below, and the list of what is not at parity yet. Read the relevant section first. It was written for the move from 0.16, so its package names are out of date: read `@brickkit/effect` as `@brickkit/core`.
-- `/docs/access-control.md` and `/docs/context.md` show the Effect API: the auth middleware, `Actor`, `guard`, `public` and system actors.
-- The topic pages (`/docs/resources.md`, `/docs/events.md`, `/docs/schedules.md`, `/docs/webhooks.md`, `/docs/websockets.md`, `/docs/storage.md`, `/docs/typed-client.md`, `/docs/tools-and-mcp.md`, `/docs/testing.md`, `/docs/routes.md`) still show the 0.16 syntax (`t.*`, `async`). Their names, routes, options and rules hold: translate the code with the rules below.
+- `/docs/upgrade-from-0-16.md` is the Effect API reference: before and after code for every area below, and the list of what is not at parity yet. Read the relevant section first. It was written for the move from 0.16, so its package names are out of date: read `@brickkit/effect` as `@brickkit/core`.
+- `/docs/guards.md` and `/docs/layers-and-dependencies.md` show the Effect API: the auth middleware, `Actor`, `guard`, `public` and system actors.
+- The topic pages (`/docs/resources-and-crud.md`, `/docs/events-and-listeners.md`, `/docs/schedules.md`, `/docs/webhooks.md`, `/docs/websockets.md`, `/docs/files-and-storage.md`, `/docs/client.md`, `/docs/tools-and-mcp.md`, `/docs/testing.md`, `/docs/routes-and-http.md`) still show the 0.16 syntax (`t.*`, `async`). Their names, routes, options and rules hold: translate the code with the rules below.
 
 ## Write Effect code
 

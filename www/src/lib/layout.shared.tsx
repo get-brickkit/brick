@@ -23,7 +23,17 @@ export const links: LinkItemType[] = [
   {
     active: "url",
     text: "CLI",
-    url: "/docs/brick-cli",
+    url: "/docs/cli",
+  },
+  {
+    active: "url",
+    text: "Dashboard",
+    url: "/docs/dashboard/build-an-extension",
+  },
+  {
+    active: "url",
+    text: "Client",
+    url: "/docs/client",
   },
   {
     active: "url",
@@ -32,7 +42,12 @@ export const links: LinkItemType[] = [
   },
   {
     active: "url",
+    text: "Guides",
+    url: "/docs/guides",
+  },
+  {
+    active: "url",
     text: "Reference",
-    url: "/docs/reference/cheatsheet",
+    url: "/docs/reference",
   },
 ];

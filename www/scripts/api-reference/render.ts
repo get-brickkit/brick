@@ -215,7 +215,7 @@ function linksFor(index: SymbolIndex, current: string): Links {
     const href =
       home.slug === current
         ? `#${home.anchor}`
-        : `/docs/api-reference/${home.slug}#${home.anchor}`;
+        : `/docs/reference/api/${home.slug}#${home.anchor}`;
     hrefs.set(name, href);
     if (
       locations.some((l) =>
@@ -525,7 +525,7 @@ export function renderEntry(
 /** The page that lists the entry points. */
 export function renderIndex(entries: EntryPage[]): string {
   const rows = entries.map((entry) => [
-    `[\`${entry.specifier}\`](/docs/api-reference/${entry.slug})`,
+    `[\`${entry.specifier}\`](/docs/reference/api/${entry.slug})`,
     cell(escapeProse(entry.description)),
     String(entry.symbols.length),
   ]);
@@ -565,7 +565,6 @@ export function renderMeta(entries: EntryPage[]): string {
       description:
         "Every exported function, class, and type, from the source's JSDoc",
       icon: "Braces",
-      root: true,
       pages,
     },
     null,

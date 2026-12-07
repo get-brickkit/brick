@@ -1,0 +1,495 @@
+---
+title: "Events and listeners"
+description: Write an event to an outbox table in the same transaction as your data, then run listeners after the commit, with retries.
+---
+
+Events let code react to a write without the write waiting for it. Every generated CRUD `create`, `update` and `delete` records an event in the same database transaction as the row it changes. After the commit, Brick delivers the event to your listeners and retries one that fails.
+
+Nothing changes for an app that does not set `events`.
+
+## Minimal Example
+
+Three steps: give the database an outbox table, define a listener, and pass it to `brick()`.
+
+```ts title="src/services/users.ts"
+import {
+  defineDatabase,
+  defineService,
+  outboxTable,
+  sqliteTable,
+  text,
+} from "@brickkit/core";
+import { crud } from "@brickkit/crud";
+
+export const users = sqliteTable("users", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  email: text("email").notNull(),
+});
+
+export const outbox = outboxTable("sqlite");
+
+const database = defineDatabase({ tables: { users, outbox } });
+export const usersService = defineService("users", { database });
+
+export const user = usersService
+  .resource({ name: "user", table: users, id: users.id })
+  .use(
+    crud({
+      access: "public",
+      fields: {
+        id: { read: true },
+        email: { read: true, create: true },
+      },
+    }),
+  );
+```
+
+<Tabs items={["Effect", "Plain TypeScript"]}>
+  <Tab value="Effect">
+
+```ts title="src/app.ts"
+import { brick, defineListener } from "@brickkit/core";
+import { Context, Effect, Layer } from "effect";
+import { usersService } from "./services/users";
+
+class Mailer extends Context.Service<
+  Mailer,
+  {
+    readonly sendWelcome: (
+      to: string,
+      options: { idempotencyKey: string },
+    ) => Effect.Effect<void>;
+  }
+>()("Mailer") {}
+
+declare module "@brickkit/core" {
+  interface Register {
+    services: Mailer;
+  }
+}
+
+const welcome = defineListener({
+  name: "welcome-email",
+  on: "user.create",
+  run: function* ({ payload, deliveryId }) {
+    const mailer = yield* Mailer;
+    yield* mailer.sendWelcome(payload.row.email, {
+      idempotencyKey: deliveryId,
+    });
+  },
+});
+
+const MailerLive = Layer.succeed(Mailer, {
+  sendWelcome: (to, { idempotencyKey }) =>
+    Effect.log(`welcome ${to} (${idempotencyKey})`),
+});
+
+export default brick({
+  services: [usersService],
+  layer: MailerLive,
+  events: { listeners: [welcome] },
+});
+```
+
+  </Tab>
+  <Tab value="Plain TypeScript">
+
+```ts title="src/app.ts"
+import { brick, defineListener } from "@brickkit/core";
+import { usersService } from "./services/users";
+
+const welcome = defineListener({
+  name: "welcome-email",
+  on: "user.create",
+  run: async ({ payload, deliveryId }) => {
+    await mailer.sendWelcome(payload.row.email, { idempotencyKey: deliveryId });
+  },
+});
+
+export default brick({
+  services: [usersService],
+  events: { listeners: [welcome] },
+});
+```
+
+  </Tab>
+</Tabs>
+
+Creating a user now inserts the row and an event row together. `brick dev` and `brick start` deliver it to `welcome-email` a moment later.
+
+A listener's `run` may return an [Effect](/docs/services-and-actions). It can need the services your app's `layer` provides, and a failed Effect is retried like a thrown error.
+
+## The outbox table
+
+An event waits in a table until it is delivered. Brick does not create tables, so add the outbox to the schema of the database whose writes should emit events, and create it the way you create your other tables:
+
+- **PostgreSQL:** put `outboxTable("postgres")` in your Drizzle schema and generate a migration with Drizzle Kit.
+- **SQLite in development and tests:** `syncSchema` creates it, like your other tables.
+
+```ts title="src/schema.ts"
+import { outboxTable } from "@brickkit/core";
+
+export const outbox = outboxTable("postgres");
+```
+
+A service records events only when its database holds an outbox table. `outboxTable(engine, { name })` can name the table something other than `brick_outbox`.
+
+## Events from CRUD
+
+A generated write emits one event, named after the resource and the operation:
+
+| Event         | Payload                 |
+| ------------- | ----------------------- |
+| `user.create` | `{ id, row }`           |
+| `user.update` | `{ id, before, after }` |
+| `user.delete` | `{ id, row }`           |
+
+Reads emit nothing.
+
+`row`, `before` and `after` carry the fields the resource lets clients read. A column with no `read` permission is never put in an event, so a password hash or a token does not end up in the outbox. Values are plain JSON: dates are ISO strings.
+
+`before` is read in the same transaction as the update (and locked on PostgreSQL), so each update's `before` is the state the previous update left.
+
+A write that fails records no event, and an event whose write was rolled back is never delivered. A resource can opt out with `crud({ events: false })`.
+
+## Event catalog
+
+A service declares the events it emits, with a payload schema for each:
+
+```ts title="src/services/orders/orders.service.ts"
+import { defineService, t } from "@brickkit/core";
+
+export const orders = defineService("orders", {
+  database,
+  events: {
+    placed: t.Object({ id: t.String(), customer: t.String() }),
+    shipped: t.Object({ id: t.String(), trackingId: t.String() }),
+  },
+});
+```
+
+Each entry becomes a handle, `orders.events.shipped`. Its name on the wire is `<service>.<event>`, here `orders.shipped`: CRUD events are named after the resource (`order.update`), catalog events after the service, because the catalog belongs to the service. Catalog names are plain identifiers such as `shipped` or `itemAdded`, without a dot.
+
+A listener that takes a handle gets a typed payload, with no cast:
+
+```ts
+defineListener({
+  name: "send-tracking",
+  on: orders.events.shipped,
+  run: ({ payload }) => mailer.tracking(payload.id, payload.trackingId),
+});
+```
+
+`on` also takes a list of handles, and handles and names mixed. String names keep working, for CRUD events and prefixes such as `order.*`.
+
+Once a service has a catalog, it only records the events in it, plus the CRUD events of its own resources. Recording an undeclared name, or a payload that does not match its schema, throws before anything is written. A service without a catalog records any name, as before.
+
+The catalog appears in the OpenAPI document under `x-brick-events` (each event with its service and payload schema), in the architecture that `brick info` and the dev dashboard read (`services[].events`), and as the Events table on the dashboard Overview, with the listeners of each event.
+
+[Commands](/docs/resources-and-crud) emit catalog events from their `emit` result, recorded in the same transaction as their write.
+
+## Events from your own code
+
+`emitEvent` records an event of your own from an action, a tool or a hook. Listeners get it as they get a CRUD event, with the payload you give. Pass a catalog handle to have the payload typed and checked:
+
+```ts
+import { emitEvent } from "@brickkit/core";
+
+orders.action({
+  name: "refund",
+  input: t.Object({ id: t.String() }),
+  execute: async ({ ctx, input }) => {
+    await ctx.db
+      .update(ordersTable)
+      .set({ status: "refunded" })
+      .where(eq(ordersTable.id, input.id));
+    await emitEvent(ctx, orders.events.refunded, { id: input.id });
+    return { ok: true };
+  },
+});
+```
+
+A name works too (`emitEvent(ctx, "orders.refunded", payload)`), checked against the catalog at runtime.
+
+By default the event is committed in a transaction of its own, after your writes. To commit it with them, pass the `tx` of a transaction you have open: `emitEvent(ctx, name, payload, { tx })`. It is then delivered at the dispatcher's next poll, because Brick does not see your commit. `source` says what emitted it, and listeners see it.
+
+With [`@brickkit/effect`](/docs/upgrade-from-0-16#events-listeners-and-the-outbox) there is no `tx` option: inside `runInTransaction`, or drizzle's own `db.transaction`, `emitEvent` joins the open transaction, and the dispatcher is woken after the outermost commit, so delivery does not wait for the poll. Either way an event is never delivered before the commit, or when the transaction rolls back.
+
+`ctx.db` must be the service's own database, not a transaction, and the app needs `events`. Otherwise `emitEvent` throws. It records nothing when no listener wants the event.
+
+## Listeners
+
+`defineListener` takes a unique `name`, the events it listens for in `on` (catalog handles or names), and either `run`, a handler, or `workflow`, a [workflow](#workflows). A trailing `*` matches a prefix, so `user.*` listens for every user event and `*` for everything.
+
+Each listener gets its own delivery of an event. If two listeners listen for `user.create` and one of them fails, only that one is retried.
+
+A delivery has the event (`id`, `name`, `payload`, `occurredAt`, `traceId`, `source`), plus:
+
+- `listener`: the name of the listener it is for.
+- `deliveryId`: `<event id>:<listener>`. It is the same on every retry.
+- `attempt`: 1 on the first try.
+
+Delivery is at least once, so a handler can run twice for the same event, for example when a process dies after the work but before the delivery is marked done. Use `deliveryId` as an idempotency key when the work must not be repeated, or run a [workflow](#workflows), which starts once per delivery.
+
+## Retries
+
+A listener that throws is retried after a delay that starts at one second and doubles, up to `maxBackoffMs`. When its attempts run out, the delivery is parked as `dead`. It stays in the outbox, with the last error, until you retry it.
+
+```ts
+const events = app.events!;
+
+await events.counts();
+await events.retryDead();
+await events.retryDead("evt_01J...:welcome-email");
+```
+
+Set `maxAttempts` on a listener to override the dispatcher's default.
+
+### Typed errors and retry
+
+A listener can declare `errors`, as an action does (`defineError(...)` results or `errorsOf(action)`), and raise them from `run` with `error.CODE()`. Add `retry` to choose, per failure, between `"retry"` (the usual backoff) and `"dead"` (park it now):
+
+```ts
+const charge = defineListener({
+  name: "charge-card",
+  on: orders.events.placed,
+  errors: { ...errorsOf(chargeInvoice) },
+  retry: (error) => (error.code === "CARD_DECLINED" ? "dead" : "retry"),
+  run: async ({ payload }, { error }) => {
+    // error.CARD_DECLINED(undefined, { reason }) is checked like in an action
+  },
+});
+```
+
+`error` is a union with one member per declared code (`code`, `message`, typed `details`), plus `{ code: "UNKNOWN", message, cause }` for anything else the handler threw. Without `retry`, every failure retries until `maxAttempts`, as before. `"retry"` cannot extend `maxAttempts`, and a `retry` that throws counts as `"retry"`. Workflow steps raise typed errors too: see [Typed errors in steps](#typed-errors-in-steps).
+
+## Delivery settings
+
+`events.dispatch` tunes delivery. All values are optional.
+
+| Option              | Default    | Meaning                                                                                                                |
+| ------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `timer`             | `true`     | Look for due deliveries on a timer and right after a commit. `false` delivers only when you call `app.events.drain()`. |
+| `intervalMs`        | `1000`     | How often to look for due deliveries.                                                                                  |
+| `batchSize`         | `50`       | Most deliveries running at once.                                                                                       |
+| `maxAttempts`       | `8`        | Attempts before a delivery is parked as `dead`.                                                                        |
+| `claimTimeoutMs`    | `60000`    | How long a running delivery may take before another process takes it over.                                             |
+| `maxBackoffMs`      | `300000`   | Longest wait before a retry.                                                                                           |
+| `retainDeliveredMs` | `86400000` | How long delivered rows are kept. `0` keeps none.                                                                      |
+
+`dispatch: false` only records events. Use it for a process that serves requests while another process delivers.
+
+## Several processes
+
+Several processes can deliver from one outbox table. On PostgreSQL they claim rows with `FOR UPDATE SKIP LOCKED`, so each delivery runs in one process at a time. A process that dies mid-delivery loses its claim after `claimTimeoutMs`, and another takes the row.
+
+A process that restarts delivers what was waiting when it stopped.
+
+<Callout type="warn">
+  SQLite has one connection, so run one process per database file. Writes that
+  record events take turns on that connection, and a write made at the same time
+  outside Brick would join their transaction. Use PostgreSQL where several
+  processes write.
+</Callout>
+
+### Serving and delivering apart
+
+Run the API with `events: { dispatch: false }`, so it records events and delivers none, and deliver them from `brick worker`:
+
+```sh
+brick start src/app.ts      # serves HTTP, records events
+brick worker src/app.ts     # delivers events, serves nothing
+```
+
+With `@brickkit/effect`, `role: "api"` (or `BRICK_ROLE=api`, or `brick start --role api`) does the same without touching `events`, and `--role worker` serves nothing and delivers: see [Background work and process roles](/docs/upgrade-from-0-16#background-work-and-process-roles).
+
+`brick worker` loads the same app file and delivers from this process only. It runs the app's [schedules](/docs/schedules) too. Workflow listeners run in it too: the world starts, and the steps and replays of every run in the world execute here. It stops delivering on `SIGINT` and `SIGTERM`, after the deliveries that are running finish. It fails to start for an app without `events`, or one with `dispatch: false`.
+
+## Workflows
+
+A listener can start a durable workflow instead of running a handler. The workflow is written for the [Workflow SDK](https://useworkflow.dev): a function marked `"use workflow"` that calls steps marked `"use step"`. The SDK retries a failing step, keeps the run's state in Redis, and resumes a run after a restart or a crash.
+
+Install the SDK, a Redis world, and the SDK's builders:
+
+```sh
+bun add workflow @brickkit/redis-world
+bun add -d @workflow/builders
+```
+
+If you already run BullMQ, use `@brickkit/bullmq-world` instead: it has the same `createWorld()` and the same behavior here, so only the import changes.
+
+Write the workflow, hand it to `defineListener` as `workflow`, and give `events` a world:
+
+```ts title="src/workflows/fulfil-order.ts"
+import { useDeps, type WorkflowEvent } from "@brickkit/core";
+import { sleep } from "workflow";
+import { ordersService } from "../services/orders";
+
+export async function fulfilOrder(event: WorkflowEvent<OrderUpdated>) {
+  "use workflow";
+  const trackingId = await bookCarrier(event.payload.after.id);
+  await sleep("1s");
+  await notifyCustomer(event.deliveryId, trackingId);
+}
+
+async function bookCarrier(orderId: string) {
+  "use step";
+  // A step cannot close over its service; useDeps(service) returns that service's deps.
+  return useDeps(ordersService).carrier.book(orderId);
+}
+```
+
+```ts title="src/app.ts"
+import { createWorld } from "@brickkit/redis-world";
+
+export default brick({
+  services: [ordersService],
+  events: {
+    world: createWorld({ redis: process.env.REDIS_URL }),
+    listeners: [
+      defineListener({
+        name: "fulfilment",
+        on: "order.update",
+        workflow: fulfilOrder,
+      }),
+    ],
+  },
+});
+```
+
+The world needs a queue key: every delivery it sends to the app's workflow route carries it, and the Workflow SDK refuses a request without it, so nobody outside the app can start, fail or replay a run through that route. Set `WORKFLOW_QUEUE_AUTH_KEY` to the same value on every process of the app, the app's own and each worker's, or pass it as `createWorld({ queueAuthKey })`. The world refuses to start without one. Generate one with:
+
+```sh
+node -e "console.log(crypto.randomBytes(32).toString('base64url'))"
+```
+
+Keep it secret, like a database password. Listeners and steps read what they need, such as the carrier, with `useDeps(service)`; the service holds it in `defineService({ deps })`. See [Dependencies](/docs/layers-and-dependencies).
+
+`brick dev` and `brick start` do the rest. Before the app loads they make the `"use workflow"` and `"use step"` files load as workflows and steps, and before events start they build the workflow bundle into `.well-known/workflow/v1` (add it to `.gitignore`). On a reload of `brick dev` the bundle is kept when nothing it was built from has changed (the workflow and step files, what they import, `package.json`, the lockfile, `tsconfig.json`), so editing a route costs nothing; adding or removing a source file, or giving one a `"use workflow"` or `"use step"` directive, rebuilds it. `brick start` and `brick build` always build. The world starts with the app's events and closes when they stop.
+
+The workflow receives the event: `id`, `name`, `payload`, `occurredAt`, `traceId`, `source`, `listener` and `deliveryId`. It has no `attempt`.
+
+A delivery counts as done once its run has started. After that the workflow owns the retries, so a failing step does not retry the delivery, and a run that fails stays visible in the world rather than in the outbox. A delivery that is tried again, because a process died after starting the run or because you retried it, finds its run and does not start another: the run is named after the delivery id and its clock starts at the time of the event. The world must support this, so Brick refuses one without it. Both worlds from Brick do.
+
+Your steps run in your app, as the same module instances the rest of the app uses. A step can use the database client, config and other state your modules set up, exactly as a handler can.
+
+A process that only records events (`dispatch: false`) does not start the world. A process that delivers does, and it also runs the steps and replays of every run in the world, including runs another process started.
+
+A [plugin](/docs/plugins/build-plugin#lifecycle-middleware-and-listeners) can add a workflow listener too. `useDeps()` in that workflow's steps returns the plugin's deps, not the services'. One workflow can't be run by both an app listener and a plugin listener, or by two installs of a plugin with different deps: its steps could see only one set, so the world refuses to start.
+
+### Typed errors in steps
+
+A step raises the errors it declares with `stepErrors`, and the workflow reads them with `stepFailure`. Both come from `@brickkit/core/workflow`, with `defineError` and `t`. Workflow code runs in the Workflow SDK's sandbox, where Node modules are not available, so import from that path whatever the workflow function itself uses; `@brickkit/core` would pull in the server. Imports only steps use, such as `useDeps`, are fine:
+
+```ts title="src/workflows/fulfil-order.ts"
+import { useDeps, type WorkflowEvent } from "@brickkit/core";
+import {
+  defineError,
+  stepErrors,
+  stepFailure,
+  t,
+} from "@brickkit/core/workflow";
+import { ordersService } from "../services/orders";
+
+export const carrierErrors = {
+  ...defineError("CARRIER_REJECTED", {
+    status: 422,
+    message: "The carrier refused the parcel",
+    details: t.Object({ reason: t.String() }),
+  }),
+};
+const error = stepErrors(carrierErrors);
+
+export async function fulfilOrder(event: WorkflowEvent<Shipped>) {
+  "use workflow";
+  try {
+    await bookCarrier(event.payload.id);
+  } catch (caught) {
+    const failure = stepFailure(caught, carrierErrors);
+    if (failure.code !== "CARRIER_REJECTED") throw caught;
+    await tellSupport(event.payload.id, failure.details.reason);
+  }
+}
+
+async function bookCarrier(orderId: string) {
+  "use step";
+  const booking = await useDeps(ordersService).carrier.book(orderId);
+  if (!booking.ok)
+    error.CARRIER_REJECTED(undefined, { reason: booking.reason });
+}
+```
+
+`error.CODE(message?, details?, { cause }?)` checks `details` against the declared schema in types, as in an action. A declared error is an outcome, not a glitch, so the Workflow SDK does not retry the step: the workflow's `await` rejects at once. Throw a plain error (or the SDK's `RetryableError`) for failures worth retrying.
+
+`stepFailure(caught, errors)` returns the same union a listener's `retry` receives: one member per declared code (`code`, `message`, typed `details`), plus `{ code: "UNKNOWN", message, cause }` for anything else, including a step that ran out of retries. It reads the error after the SDK has serialized it, which keeps only an error's name, message, stack and `cause`, so check failures with `stepFailure` rather than `instanceof`.
+
+### In tests and scripts
+
+Outside `brick dev` and `brick start`, prepare the project yourself, before importing the files that hold workflows:
+
+```ts
+import {
+  buildWorkflows,
+  registerWorkflowTransform,
+} from "@brickkit/cli/workflows";
+
+await registerWorkflowTransform(projectRoot);
+await buildWorkflows({ root: projectRoot });
+const { app } = await import("./app");
+```
+
+### Webhooks
+
+A workflow can wait for an HTTP request with `createWebhook`:
+
+```ts
+import { createWebhook } from "workflow";
+
+export async function approveOrder(event: WorkflowEvent<OrderCreated>) {
+  "use workflow";
+  const webhook = createWebhook();
+  await sendApprovalLink(event.payload.id, webhook.url);
+  const request = await webhook; // resumes when someone calls the URL
+  const { approved } = await request.json();
+  // ...
+}
+```
+
+Brick serves the route behind `webhook.url`, `/.well-known/workflow/v1/webhook/<token>`, on its own server, for any app with a workflow listener. A process that only records events (`dispatch: false`) serves it too; it needs the world but does not consume the queue. It accepts `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and `OPTIONS`, and answers `405` to any other method. The call resumes the run, wherever it runs, and answers `202`.
+
+The SDK builds the URL from the port the process listens on, which it finds with `@workflow/utils`. Add it to the app (`bun add -d @workflow/utils`): with a strict install the SDK cannot see it otherwise, and the URL points to `localhost:3000`. Behind a proxy or on another host, build the public URL yourself from `webhook.token`.
+
+These are the Workflow SDK's webhooks. To receive a callback from a payment, telephony or other provider, with the signature checked and each event handled once, see [Provider Webhooks](/docs/webhooks).
+
+### Inspecting runs in the dev dashboard
+
+The Workflows tab of the `brick dev` dashboard shows the runs of an [`@brickkit/effect`](/docs/upgrade-from-0-16#workflows) app's workflow engine.
+
+The tab only reads. The production dashboard of `brick start` shows it in a process that dispatches events, unless `dashboard.inspector` is `false`. A process with `dispatch: false` shows it only with `dashboard.inspector: true`: see [Schedules and Workflows in production](/docs/cli/dev#schedules-and-workflows-in-production).
+
+### With `brick build`
+
+`brick build` transforms the workflows, builds the bundle, and ships it in the output folder as `<outdir>/.well-known/workflow/v1`. The compiled server reads it from beside `server.js`, from any working directory, and starts its events and stops them on `SIGINT` and `SIGTERM`. `brick start dist/brick/server.js` uses that bundle too and builds nothing. The server loads the Workflow SDK from `node_modules` (the working directory's, else the one above `server.js`), so deploy it with the server.
+
+Whether to ship workflows depends on the project, not on the env the build runs in: `brick build` ships them whenever a file the app imports holds a `"use workflow"` function, so an app that creates its world and declares its workflow listeners only when, say, a Redis URL is set at run time still gets its bundle.
+
+### Limits
+
+- `brick dev` and `brick start` with a source entry write the bundle to `<root>/.well-known/workflow/v1`, and `brick build` to `<outdir>/.well-known/workflow/v1`; neither location can be changed.
+- Stopping the events closes the world for good.
+- `stopAllEvents()` from `@brickkit/core` stops every events hub started in the process, even one made by another copy of the package, and waits for the deliveries that are running. `brick dev` calls it when you press Ctrl-C or the app reloads; call it yourself if you host an app in a process of your own and need the deliveries to finish before it exits.
+- If you delete finished runs from Redis (a retention policy), delivering the same event again starts the workflow again.
+
+## What is not promised
+
+- **Order.** Events are not ordered across listeners, or between two deliveries of one listener when one is retried.
+- **Exactly once.** Delivery is at least once.
+- **Exactly-once handlers.** A `run` handler can still run twice for one event. A workflow starts one run per delivery.
+
+## Related
+
+- [Commands](/docs/resources-and-crud)
+- [Schedules and cron jobs](/docs/schedules)
+- [Durable workflows with events](/blog/durable-workflows-with-brick-events)

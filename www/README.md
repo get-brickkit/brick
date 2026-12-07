@@ -20,7 +20,7 @@ Content lives in `content/docs` (fumadocs-mdx).
 
 ## API reference
 
-`content/docs/api-reference/` is generated, not committed. `bun run api:generate`
+`content/docs/reference/api/` is generated, not committed. `bun run api:generate`
 reads every export of each package entry point in `scripts/api-reference/entries.ts`
 with ts-morph and writes one page per entry point, using the JSDoc above each
 export: the first paragraph is the summary, `@param name - text`, `@returns`,

@@ -44,7 +44,7 @@ Errors thrown from an action (including CRUD actions) are serialized by the HTTP
 
 Entries carry `path` and `message`, never the rejected value. `path` names the field, so a property name the client sent can appear in it. Input validation failures use status `400`; output validation failures use status `500` with the message `Validation failed for action '<name>' output`.
 
-A request whose content type says JSON (`application/json`) but whose body is not valid JSON fails the same way, with status `400` and one entry, `{ "path": "", "message": "Body is not valid JSON" }`. It carries the `x-trace-id` and `x-request-id` headers like any other failure. An action that takes input, a webhook and a raw endpoint all answer it alike (a raw endpoint's message names the action `endpoint`). An empty body is no body, not bad JSON. An action with no `input` never reads its body in `@brickkit/effect`, so it answers 200; see the [migration guide](/docs/migrate-to-effect).
+A request whose content type says JSON (`application/json`) but whose body is not valid JSON fails the same way, with status `400` and one entry, `{ "path": "", "message": "Body is not valid JSON" }`. It carries the `x-trace-id` and `x-request-id` headers like any other failure. An action that takes input, a webhook and a raw endpoint all answer it alike (a raw endpoint's message names the action `endpoint`). An empty body is no body, not bad JSON. An action with no `input` never reads its body in `@brickkit/effect`, so it answers 200; see the [migration guide](/docs/upgrade-from-0-16).
 
 ### Unexpected Errors (500)
 
@@ -69,7 +69,7 @@ Any other thrown value from an action becomes a `500` response with this body:
 Raw endpoints (`brick({ endpoints })`, `app.endpoint()`, plugin `routes.endpoint()`) serialize `ActionExecutionError` and `ValidationError` the same way. Any other error with a numeric `status` returns `{ "message", "status" }` with that status; everything else returns `{ "message", "status": 500 }` (no `name` field).
 
 <Callout type="info">
-  On [`@brickkit/effect`](/docs/migrate-to-effect#typed-errors) an error is a
+  On [`@brickkit/effect`](/docs/upgrade-from-0-16#typed-errors) an error is a
   class (`Schema.TaggedError` with an `httpApiStatus`), declared as `errors:
   [Class]` and failed with `yield* new Class({message})`. There is no `error`
   helper, and the type checker holds `execute` to the declared and standard
@@ -90,7 +90,7 @@ The standard error helpers injected into `execute({ error })` and CRUD hooks thr
 | `RATE_LIMITED`          | `429 Too Many Requests` | Over the action's [`rateLimit`](/docs/rate-limits); `details.retryAfterSeconds` sets `Retry-After` | `error.RATE_LIMITED(msg?, details?)`          |
 | `INTERNAL_SERVER_ERROR` | `500 Internal Error`    | Unexpected backend or database failure                                                             | `error.INTERNAL_SERVER_ERROR(msg?, details?)` |
 
-A [provider webhook](/docs/webhooks) also answers `PAYLOAD_TOO_LARGE` (413) for a body over `maxBodyBytes`, as does a [raw endpoint](/docs/routes#raw-endpoint-body-limit) that sets it, `UNAUTHORIZED` (401) with a fixed message for a delivery its verifier refuses, `CONFLICT` (409) while another delivery of the event is being handled, and `SERVICE_UNAVAILABLE` (503) when its storage cannot be reached.
+A [provider webhook](/docs/webhooks) also answers `PAYLOAD_TOO_LARGE` (413) for a body over `maxBodyBytes`, as does a [raw endpoint](/docs/routes-and-http#raw-endpoint-body-limit) that sets it, `UNAUTHORIZED` (401) with a fixed message for a delivery its verifier refuses, `CONFLICT` (409) while another delivery of the event is being handled, and `SERVICE_UNAVAILABLE` (503) when its storage cannot be reached.
 
 A call whose Effect was only interrupted, because the client left or a run it shared with another request was cancelled, answers `CLIENT_CLOSED_REQUEST` (499). It is not logged as an unexpected error, `onError` does not see it, and the dashboard lists it as a client error. An interrupt that comes with a failure or a defect is still reported as `INTERNAL_SERVER_ERROR` (500).
 
@@ -101,7 +101,7 @@ A call whose Effect was only interrupted, because the client left or a run it sh
   `guard` answers the status of the error it fails with, `FORBIDDEN` (403) or
   `UNAUTHORIZED` (401). A CRUD `access` object without `guard` answers
   `FORBIDDEN` (403) whoever calls. See [Access
-  Control](/docs/access-control#status-and-error-codes).
+  Control](/docs/guards#status-and-error-codes).
 </Callout>
 
 An action's `authorize` and a CRUD resource's `access` deny a call the same way: `UNAUTHORIZED` (401) when the request has no user, `FORBIDDEN` (403) when it has one.

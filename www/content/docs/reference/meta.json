@@ -1,7 +1,14 @@
 {
   "title": "Reference",
-  "description": "API cheatsheet, error catalog, context API, and configuration",
+  "description": "Cheatsheet, errors, configuration and the API",
   "icon": "BookOpen",
   "root": true,
-  "pages": ["cheatsheet", "errors", "context-api", "configuration"]
+  "pages": [
+    "index",
+    "cheatsheet",
+    "errors",
+    "context-api",
+    "configuration",
+    "api"
+  ]
 }

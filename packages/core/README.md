@@ -78,4 +78,4 @@ admin.action({
 });
 ```
 
-See [Access Control](https://brickkit.dev/docs/access-control).
+See [Access Control](https://brickkit.dev/docs/guards).

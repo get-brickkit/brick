@@ -1,0 +1,502 @@
+---
+title: "WebSockets"
+description: Declare WebSocket events with TypeBox and connect through Brick's generated browser client.
+---
+
+Use `service.socket()` for bidirectional JSON messages between Brick's own clients. For a third party's WebSocket client, use a [raw socket](#raw-sockets). Brick infers each event's payload, validates messages, resolves service context, and checks authorization. This release serves sockets through Brick's Bun/Elysia server.
+
+<Callout type="info">
+  On `@brickkit/effect`, a socket's `guard` replaces `authorize`, and the
+  service's [auth middleware](/docs/guards#sockets) provides the caller. It runs
+  at the upgrade and before every message. A refusal answers 403 at the upgrade
+  and closes with `1008` afterwards, for any error the middleware declared with
+  a 401 or 403 too. A raw socket's `guard` answers 403. A guard that succeeds
+  with a value, such as `false`, answers 500 and never opens the socket.
+  `public: true` on a socket or a raw socket skips the middleware, so a raw
+  socket with `preAuth` can authenticate in-band.
+</Callout>
+
+## Declare a socket
+
+```ts title="src/api/chat.ts"
+import { defineService, t } from "@brickkit/core";
+
+export const chat = defineService("chat", {
+  context: async ({ request }) => ({
+    user: await readSessionUser(request),
+  }),
+});
+
+chat.socket({
+  name: "live",
+  input: {
+    say: t.Object({ text: t.String({ minLength: 1, maxLength: 2000 }) }),
+  },
+  output: {
+    message: t.Object({ text: t.String() }),
+  },
+  authorize: ({ ctx }) => ctx.user != null,
+  handlers: {
+    say: ({ input, socket }) => {
+      socket.send("message", { text: input.text });
+    },
+  },
+});
+```
+
+`readSessionUser` belongs to your application. It reads the session from the upgrade request. Mount the service as usual:
+
+```ts title="src/api/app.ts"
+import { brick } from "@brickkit/core";
+import { chat } from "./chat";
+
+export default brick({ services: [chat] });
+```
+
+The default route is `/api/chat/live`: the prefix, the service, then the socket name in kebab-case. `brick({ prefix: "/v2" })` changes the prefix. A static `path` on the socket declaration is relative to the service, so `path: "/stream"` mounts at `/api/chat/stream`. A socket can't share a URL segment with an action or resource of the same service (see [URL Scheme](/docs/routes-and-http)). Declare sockets before `brick()` builds the service. Duplicate socket routes and conflicting GET routes fail at startup.
+
+`input` lists events the client sends. Every input event requires a handler. `output` lists events the server sends. Handlers receive their inferred `input`, the owning service's `ctx`, and a typed `socket`. `socket.send()` checks the event name and payload in TypeScript and validates the payload at runtime. Event names starting with `$` are reserved for Brick's control messages.
+
+`service.socket()` returns a socket handle with `name`, `emit()` and `kick()`. (Before v0.11 it returned the service, so chaining after it no longer works.)
+
+## Rooms
+
+A socket can put each connection in rooms when it opens, and decide which rooms a client may ask to join:
+
+```ts
+export const live = desk.socket({
+  name: "live",
+  input: {},
+  output: { updated: DocChange, notify: Notice },
+  authorize: ({ ctx }) => ctx.user != null,
+  rooms: ({ ctx }) => [
+    `user:${ctx.user.id}`,
+    ...ctx.user.teams.map((team) => `team:${team}`),
+  ],
+  join: ({ ctx, room }) =>
+    room.startsWith("doc:") && canRead(ctx.user, room.slice(4)),
+  handlers: {},
+});
+```
+
+`rooms` runs once with the handshake context. `join` runs for every room a client requests, with freshly resolved context, after `authorize`. Without `join`, every client request is refused. Room names have the form `prefix:value` and are at most 200 bytes. A connection can be in at most 100 rooms; set `maxRooms` to change that. Rooms are scoped to their socket, so two sockets never share a room.
+
+```ts
+const socket = api.desk.live.connect();
+await socket.join("doc:Sales Invoice/SINV-0042"); // throws BrickSocketError kind "refused"
+socket.leave("doc:Sales Invoice/SINV-0042");
+socket.onLeave((room, reason) => closeEditor(room, reason));
+```
+
+A client can leave only the rooms it joined; rooms from `rooms` stay until the connection closes or a kick removes them. On the wire, `join` and `leave` are the control messages `$join` and `$leave`, which the server acknowledges with the same event.
+
+## Emit from anywhere
+
+The handle emits to rooms from an action, a listener, a hook or a workflow step:
+
+```ts
+live.emit("doc:Sales Invoice/SINV-0042", "updated", { name, modified });
+live.emit(["user:42", "team:7"], "notify", { text: "Invoice submitted" });
+```
+
+The payload is checked against the output schema and serialized once, however many connections receive it. An invalid payload, an invalid room name, or a frame over 64 KiB throws at the call site. A connection in several of the rooms receives the message once per room. Delivery is at most once and unacknowledged: clients that need every change refetch after reconnecting.
+
+Pass `{ after: tx }` to send only once a transaction commits:
+
+```ts
+await runInTransaction(db, async (tx) => {
+  await tx
+    .update(invoices)
+    .set({ status: "submitted" })
+    .where(eq(invoices.id, id));
+  live.emit(`doc:Sales Invoice/${id}`, "updated", change, { after: tx }); // dropped on rollback
+});
+```
+
+`tx` must come from `runInTransaction` (generated CRUD writes and recorded events use it too); a nested savepoint that rolls back drops its emits. Any other value throws, because Brick cannot see when a plain Drizzle transaction commits.
+
+`kick` removes connections from a room, in every process:
+
+```ts
+live.kick("doc:Sales Invoice/SINV-0042"); // everyone in the room
+live.kick("doc:Sales Invoice/SINV-0042", { also: "user:42" }); // only user 42's connections
+live.kick("team:7", { also: "user:42", reason: "removed from team" });
+```
+
+`also` selects connections that are also in that room. The client receives `$left { room, reason }` and `onLeave(room, reason)` runs.
+
+## Fan-out across processes
+
+A broker carries emits and kicks between processes. The default broker delivers within the process. When you run more than one API process, use the Redis broker:
+
+```ts title="src/api/app.ts"
+import { brick, redisBroker } from "@brickkit/core";
+
+export default brick({
+  services,
+  sockets: { broker: redisBroker({ url: process.env.REDIS_URL }) },
+});
+```
+
+It is built on Bun's built-in Redis client, so it needs no extra package. Each room topic (`<service>.<socket>:<room>`) has its own Redis channel. A process subscribes when its first local connection enters a room and unsubscribes when the last one leaves, so it only receives traffic for rooms it holds. A join is acknowledged once the subscription is in place.
+
+An emit is a single `PUBLISH`. The emitting process does not deliver locally: it receives its own message back from Redis like every other process and delivers it once. Each process uses two Redis connections, one to publish and one to subscribe, reconnects after a drop, and then resubscribes to every room it holds. While Redis is unreachable, the newest emits wait in a bounded queue (`queue`, default 1000) and older ones are dropped. Use one broker per app; the app closes it on stop. A custom broker implements `SocketBroker`: `publish`, `subscribe`, and optionally `ready`, `close`, and `head` with `history` for replay.
+
+## Connect from the browser
+
+Generate the [browser contract](/docs/client) with the Vite plugin or the CLI:
+
+```sh
+brick gen client src/api/app.ts
+```
+
+```ts title="src/live.ts"
+import { createBrickClient } from "@brickkit/core/client";
+import { contract } from "../_brick/contract";
+
+const api = createBrickClient({ baseUrl: location.origin, contract });
+const live = api.chat.live.connect({ timeoutMs: 5000 });
+
+const unsubscribe = live.on("message", ({ text }) => {
+  console.log(text);
+});
+live.onError((error) => console.error(error.kind, error.message));
+live.onClose(({ code, reason }) => console.log(code, reason));
+
+await live.ready;
+live.send("say", { text: "Hello" });
+
+// When the view unmounts:
+unsubscribe();
+live.close();
+```
+
+Register listeners before awaiting `ready` so you receive messages sent by the server's `open` hook. `ready` resolves on the first open and rejects only if the client closes for good before that. Event and lifecycle listeners return unsubscribe functions. `close()` removes the listeners and timers.
+
+Socket connections require the runtime `contract` option. A type-only contract cannot supply socket routes or runtime validation schemas. HTTP action calls continue to use the same client.
+
+Unknown events, incorrect payloads, and reversed message directions fail TypeScript checking. Incoming server messages are also validated before listeners receive them.
+
+## Typed errors
+
+A socket declares `errors` as an action does, and its handlers raise them with `error.CODE()`. The standard codes (`BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `INTERNAL_SERVER_ERROR`) are always there:
+
+```ts
+const TooLong = defineError("TOO_LONG", {
+  status: 422,
+  message: "Message too long",
+  details: t.Object({ max: t.Number() }),
+});
+
+chat.socket({
+  name: "live",
+  input: { say: t.Object({ text: t.String() }) },
+  output: { message: t.Object({ text: t.String() }) },
+  errors: { ...TooLong },
+  handlers: {
+    say: ({ input, socket, error }) => {
+      if (input.text.length > 280) error.TOO_LONG(undefined, { max: 280 });
+      socket.send("message", input);
+    },
+  },
+});
+```
+
+The client receives the error in `onHandlerError`, and the connection stays open:
+
+```ts
+live.onHandlerError((error) => {
+  // error.event is "say"; error.code is "TOO_LONG" or a standard code.
+  if (error.code === "TOO_LONG") showLimit(error.details);
+});
+```
+
+The error is an `ActionExecutionError` with `code`, `message`, `status`, `details` and the input `event` it answers. The generated contract carries the socket's codes, so `error.code` is typed. Only an `ActionExecutionError` whose code the socket declares, or a standard code, reaches the client. Anything else a handler throws, including an action error with another code (from a nested action, say), closes the connection with `1011` and stays in the server logs. So does an error while Brick decides a room join or leave; the client's pending `join()` calls then reject.
+
+## Authorization and origins
+
+Brick resolves context and runs `authorize` before upgrading, then repeats both before every message handler. A resolver that checks the current session store can reject a revoked session on the next message. The request headers remain those of the original handshake; a reconnect sends fresh ones.
+
+Browsers send applicable cookies during the handshake. The HTTP client's `headers` and `fetch` options do not attach authorization headers to a browser WebSocket. A failed browser handshake reports a connection error without exposing the HTTP response body or status.
+
+Brick accepts same-origin browser connections by default. Behind a reverse proxy that terminates TLS, Brick compares against `X-Forwarded-Proto` and `X-Forwarded-Host` when the proxy sets them. For a separate frontend origin, configure an explicit list on the declaration:
+
+```ts
+allowedOrigins: ["http://localhost:5178", "https://app.example.com"],
+```
+
+Clients that omit `Origin`, including Bun clients, require `allowMissingOrigin: true`, except on token handshakes. Origin checks and authorization are separate. Set `authorize` for private sockets even when an origin is allowed.
+
+## Mobile and token auth
+
+React Native and other non-browser clients have no session cookie. Pass a `token` function instead. It runs on every connect and reconnect, so a refreshed token is used:
+
+```ts
+const live = api.chat.live.connect({ token: () => session.accessToken });
+// sends: Sec-WebSocket-Protocol: brick.v1, brick.token.<token>
+```
+
+The server picks `brick.v1` and echoes it, as browsers require. Before calling the context resolver, Brick moves the token into an `Authorization: Bearer <token>` header and removes it from the protocol list, so bearer-based resolvers, including Better Auth's bearer plugin, work unchanged:
+
+```ts
+context: async ({ request }) => ({
+  user: await auth.api.getSession({ headers: request.headers }),
+}),
+```
+
+The token must use RFC 6455 token characters. JWTs and base64url work; padded base64 (`=`) does not, and the client throws a protocol error for it. Cross-site WebSocket hijacking relies on cookies the browser attaches by itself, so a token handshake without `Origin` is accepted unless `allowMissingOrigin: false`; cookie handshakes keep the strict default. A token handshake that sends `Origin` still passes the origin check. Proxies may log the `Sec-WebSocket-Protocol` header, so use short-lived tokens.
+
+## Reconnect
+
+The client reconnects by default. It retries with exponential backoff and jitter, asks `token` for a fresh token, rejoins the rooms it joined, and keeps its listeners:
+
+```ts
+const live = api.desk.live.connect({
+  token: () => auth.getToken(),
+  reconnect: { minDelayMs: 500, maxDelayMs: 30_000, jitter: 0.2 }, // the defaults
+});
+live.status; // "connecting" | "open" | "reconnecting" | "closed"
+live.onStatus((status) => badge.set(status));
+live.onReconnect(() => refetchOpenDocs()); // messages sent while offline are not replayed
+```
+
+| Retries after                                | Stops after                                            |
+| -------------------------------------------- | ------------------------------------------------------ |
+| Network loss and abnormal close (`1006`)     | Normal close by either side (`1000`)                   |
+| Server error or restart (`1011`, `1012`)     | Policy refusal (`1008`), auth refusal (`4401`, `4403`) |
+| Try again later (`1013`)                     | Protocol errors (`1003`, `1007`, `1009`, `4000`)       |
+| Handshake failure (timeout, refused upgrade) | `close()` or an aborted `signal`                       |
+
+Browsers do not expose why a handshake failed, so a refused upgrade (such as an expired token) is retried with backoff and a fresh token. Backoff resets once a connection has stayed open for 10 seconds. While `navigator.onLine` is false the client waits, and it retries at once on the `online` event or when the page becomes visible. A room the server kicked the client from is not rejoined; if a rejoin is refused, `onLeave(room, "join refused")` runs.
+
+`onClose` runs on every close, including the ones that are retried; check `status === "closed"` for the final one. `send` while reconnecting throws: there is no hidden buffer that could resend an action twice. Pass `reconnect: false` to end the client at the first close, as in v0.10.
+
+## Missed-message replay
+
+With `replay`, a reconnecting client gets what it missed in each room it joined instead of refetching everything:
+
+```ts
+const live = desk.socket({
+  // …
+  replay: { keep: 200, maxAgeMs: 5 * 60_000 },
+});
+
+socket.onGap((room) => refetch(room)); // history no longer covers what was missed
+```
+
+Every emit then gets a per-room sequence number, carried in the frame next to `event` and `data` as `room` and `seq`. The client remembers the last sequence it saw in each room and rejoins with `$join { room, since }`. The server replays the newer emits in order, then continues live; a replayed emit that also arrives live is delivered once. If `since` is older than the kept history, the server sends `$gap { room }` instead and `onGap(room)` runs.
+
+The in-process broker keeps the last `keep` emits per room for up to `maxAgeMs`. The Redis broker writes each emit to a stream per room with `XADD … MAXLEN ~ keep`, uses the stream entry id as the sequence, expires the stream after `maxAgeMs` without emits, and replays with one `XRANGE`. `~` trims approximately, so Redis may keep more than `keep`.
+
+The server signs each sequence for its room. A `since` that wasn't sent to the client in that room, or that was changed, gets `$gap` and no history, so a client can't read what a room held before it was let in by sending an early `since`. A client that leaves a room and is let in again later can still resume from the last sequence it saw. With several processes, give them all the same secret so a client can resume on any of them:
+
+```ts
+brick({
+  services,
+  sockets: { broker: redisBroker({ url }), secret: process.env.SOCKET_SECRET },
+});
+```
+
+Without `secret`, each process signs with a random key, and a client that reconnects to another process gets `$gap`.
+
+Replay covers rooms the client joined with `join()`. Rooms from the socket's `rooms` come back with the new connection; for those the client calls `onGap` after a reconnect. Replay is opt-in per socket, since kept emits cost memory or Redis storage, and it needs a broker with `head` and `history`. Without it, reconnect behaves as described above.
+
+## Lifecycle and cancellation
+
+Use optional `open({ ctx, socket })` and `close({ ctx, socket, code, reason })` hooks for setup and cleanup. The close hook receives the connection's initial context and runs once. Cleanup starts when the connection closes, without waiting for a blocked message handler. Release application subscriptions or cancel application work in this hook. Messages queued after closure do not execute, and sends after closure fail.
+
+Pass `connect({ signal })` to cancel opening or close an established connection. An abort before opening rejects `ready` with the signal's reason. `timeoutMs` limits each opening attempt. These options inherit the client's defaults, and connection options override them.
+
+`BrickSocketError` is exported from `@brickkit/core/client`. Its `kind` is `connection`, `protocol`, `backpressure`, or `refused` (a refused `join`). Expected connection failures reach `onError`. A remote close reaches `onClose` with its code and reason. Each `close()` call is safe to repeat.
+
+## Message limits and delivery
+
+Brick processes message handlers in arrival order within each connection. Separate connections run independently. The initial limits are:
+
+- 64 KiB per frame.
+- 32 pending handlers per connection.
+- 1 MiB of pending message data per connection and a bounded native outgoing buffer.
+
+Only JSON-compatible TypeBox schemas are supported. Transforms, custom formats, non-JSON types such as `Date`, and unresolved schema references fail during declaration or generation. Use strings for dates and encode application values before sending them. For a field that holds any JSON value, use `t.Json()`; it works in actions too. A rejected schema's error names the kind and where it is, such as `got kind "Unsafe" at output.update.properties.data`. Self-contained recursive schemas retain their validation metadata in generated contracts.
+
+Unknown input events and invalid payloads close with `1008`. Malformed JSON closes with `1007`, binary frames with `1003`, and overloaded queues with `1013`. Oversized messages close with `1009` when Brick detects them; frames rejected by the native transport can appear as an abnormal `1006` close. Unexpected handler errors and invalid server output close with `1011`; detailed errors stay in server logs. Declared handler errors do not close the connection: they reach [`onHandlerError`](#typed-errors). The browser client closes invalid server messages with the application code `4000` and reports a protocol error.
+
+`send()` means the local connection accepted the message. It does not acknowledge remote processing. Sending before `ready`, while reconnecting, or after closure throws. Brick does not buffer messages sent while disconnected.
+
+## Raw sockets
+
+`service.socket()` speaks Brick's own `brick.v1` protocol, so only Brick's client can use it. A third party's WebSocket client, such as a telephony provider streaming call audio, sends its own frames and offers no subprotocol. For that, declare a raw socket with `service.rawSocket()`. It answers a plain upgrade and hands your callbacks each frame exactly as the client sent it: no envelope, no rooms, no replay, no broker.
+
+This example takes a [Twilio Media Stream](https://www.twilio.com/docs/voice/media-streams). Twilio cannot send an `Authorization` header on the upgrade, so the call's token travels in the first `start` message, in a parameter you set in the TwiML.
+
+```ts title="src/api/calls.ts"
+import { defineService, t } from "@brickkit/core";
+
+export const calls = defineService("calls");
+
+export const media = calls.rawSocket({
+  name: "media",
+  path: "/twilio",
+  maxConnections: 200,
+  schema: t.Object({
+    event: t.String(),
+    start: t.Optional(
+      t.Object({
+        streamSid: t.String(),
+        customParameters: t.Object({ token: t.String() }),
+      }),
+    ),
+    media: t.Optional(t.Object({ payload: t.String() })),
+  }),
+  state: () => ({ streamSid: "", frames: 0 }),
+  preAuth: {
+    // No valid `start` within 5 seconds closes the socket with 1008.
+    timeoutMs: 5_000,
+    async message({ data, socket }) {
+      if (data.event === "connected") return;
+      const { start } = data;
+      if (
+        data.event !== "start" ||
+        !start ||
+        !(await isValidCallToken(start.customParameters.token))
+      )
+        return socket.close(1008, "Unauthorized");
+      socket.authenticate({ streamSid: start.streamSid });
+    },
+  },
+  message({ data, socket }) {
+    if (data.event !== "media") return;
+    socket.state.frames++;
+    // Send audio back in Twilio's own shape.
+    socket.send(
+      JSON.stringify({
+        event: "media",
+        streamSid: socket.state.streamSid,
+        media: { payload: data.media!.payload },
+      }),
+    );
+  },
+  close({ socket, ctx }) {
+    ctx.logger.info(`call ended after ${socket.state.frames} frames`);
+  },
+});
+```
+
+`isValidCallToken` belongs to your application. The route is `/api/calls/twilio`: the prefix, the service, then the path (or the kebab-case name when there is no `path`). It shares the socket namespace with `service.socket()`, so a raw and a Brick socket of one service cannot share a name or a route.
+
+### Frames
+
+Each frame reaches your callback as the client sent it, text as a `string` and binary as a `Uint8Array`, byte for byte. Nothing is parsed unless you ask:
+
+- `schema` checks JSON text against a schema and gives you the typed value. Invalid JSON or a value that fails the schema closes `1007`, and a binary frame closes `1003`.
+- `parse(raw)` decodes a frame your own way, and a throw closes `1007`. Use it for HMAC checks over the exact bytes, or a frame that is not JSON.
+- With neither, `data` is the raw `string | Uint8Array`. Give only one of `schema` and `parse`.
+
+A frame over `maxPayloadBytes` (default 64 KiB) closes `1009`. Callbacks run one at a time in arrival order within a connection. A connection holds at most 1,024 waiting frames, and 1 MiB of waiting data or `maxPayloadBytes`, whichever is larger; beyond that it closes `1013`.
+
+### Context, authorization and origins
+
+`ctx` is resolved once, when the upgrade request arrives, and every callback of that connection gets the same one. It is not resolved again for each frame as a Brick socket's is, which would cost too much at 50 frames per second. So `ctx` never changes when the connection authenticates: keep the caller's identity in `socket.state`, and set it with `socket.authenticate({ ... })`.
+
+`authorize` runs after the context resolves and before the upgrade. `false` answers 403. `state` gives the first value of `socket.state` (default `{}`), which you can change freely.
+
+A request that carries an `Origin` header is a browser, so by default it is refused with 403. Providers such as Twilio do not send one, and are accepted. List the browser origins you trust in `allowedOrigins` to let them in. An `Origin` check keeps a logged-in browser from being driven by another site; it does not replace `authorize` or `preAuth` for a private route.
+
+With `preAuth`, the connection starts unauthenticated. Until `socket.authenticate()` runs, every frame goes to `preAuth.message` and none reaches `message`. If it has not authenticated within `timeoutMs`, the socket closes `1008`. Frames the client sent right behind the authenticating one go to `message` once it has run.
+
+### Callbacks, errors and limits
+
+| Callback  | When                                                         |
+| --------- | ------------------------------------------------------------ |
+| `open`    | After the upgrade.                                           |
+| `message` | For each frame, once authenticated.                          |
+| `close`   | After the socket closes, with the close `code` and `reason`. |
+| `error`   | When another callback throws.                                |
+
+A callback that throws is logged with `ctx.logger` and closes the socket `1011`. Declare `error({ error, phase, socket })` to decide instead: return `"continue"` to keep the socket open. `phase` is `"open"`, `"message"`, `"close"` or `"preAuth"`. An error in `close` never closes anything, since the socket is already closed.
+
+`socket.send(data)` returns `false` when the frame was dropped under backpressure or the socket is closed. `socket.close(code, reason)` closes it, `socket.id` names it, and `socket.request` is the upgrade request.
+
+`maxConnections` caps a route. An upgrade over the cap answers 503 with `Retry-After: 1`. A connection counts from the start of its upgrade, not only once it is open.
+
+| Close code | Meaning                                                 |
+| ---------- | ------------------------------------------------------- |
+| `1001`     | The server drained and the deadline passed.             |
+| `1003`     | Binary frame on a route with `schema`.                  |
+| `1007`     | Frame failed `schema` or `parse`.                       |
+| `1008`     | Not authenticated in time, or closed by your `preAuth`. |
+| `1009`     | Frame over `maxPayloadBytes`.                           |
+| `1011`     | A callback threw.                                       |
+| `1013`     | The connection's queue is full.                         |
+
+### Tracing
+
+With `telemetry` on, each connection is one span, `socket <service>.<name>`, from the upgrade to the close. It continues the caller's trace when the upgrade request has a `traceparent` header, and shows in the dashboard's request list with `brick.socket.name`, `brick.socket.id`, and at the close `brick.socket.messages`, `brick.socket.bytes` and `brick.socket.close_code`. Every callback runs inside it, so `ctx.logger` and `console` lines become its log events. A span keeps its first 100 log events, so a route that logs every frame fills it quickly and the rest are counted in `brick.logs.dropped`. There is no span per frame.
+
+Call `socket.link(traceparent)` when the trace id only arrives in a frame. A span that has started cannot change its parent, so this adds a link to that trace instead.
+
+### What a raw socket is not
+
+A raw route is not part of your API description. It does not appear in `app.definition.sockets`, `/_brick/services`, OpenAPI, the generated client contract, or the dashboard's service graph, and the typed client never generates code for it. `service.rawSocket()` returns a handle with `live` and `max`, and `app.rawSockets()` lists every route with its live count.
+
+## Draining
+
+A deploy that restarts the server would cut every open call. Raw sockets drain instead: the server stops taking new raw upgrades, lets the open ones finish, and only then stops.
+
+```ts title="src/api/app.ts"
+import { brick } from "@brickkit/core";
+import { calls } from "./calls";
+
+const app = brick({
+  services: [calls],
+  // Wait up to 10 minutes for open calls before closing them.
+  drainTimeoutMs: 600_000,
+});
+
+// Your own health route, which load balancers can read.
+app.endpoint({
+  method: "GET",
+  path: "/health",
+  handler() {
+    const { draining, live } = app.rawSockets();
+    return Response.json(
+      { status: draining ? "draining" : "ok", calls: live },
+      { status: draining ? 503 : 200 },
+    );
+  },
+});
+
+export default app;
+```
+
+`app.drain(timeoutMs?)` starts it, and `app.stop()` and `app.shutdown()` call it first. `brick start` calls `app.shutdown()` on `SIGTERM` and `SIGINT`, so a deploy signal drains; a second signal exits at once. While it drains:
+
+- A new raw upgrade answers 503 with `Retry-After: 1`. An upgrade still being set up when the drain starts is waited for, then refused with 503.
+- Open raw sockets keep working. Every other route, including `/_health`, keeps serving.
+- When the last raw socket closes, or `timeoutMs` passes (default 30,000, set with `drainTimeoutMs`), the drain ends. Sockets still open at the deadline close `1001`, and their `close` callbacks get one second to finish. Then `stop()` goes on to stop the server, the plugins and the events, as before.
+
+`stop(true)` and `shutdown(true)` skip the drain and close every connection at once. The drain is shared: calling it again returns the first call's promise, so the first call's `timeoutMs` wins. An app with no raw sockets, and `brick worker`, which has no server, resolve at once.
+
+`/_health` always answers 200 and does not say whether the app is draining. Read `app.rawSockets()` in a route of your own, as above. It returns `{ draining, live, max?, routes }`, where `routes` lists each route's `service`, `name`, `path`, `live` and `max?`.
+
+Draining covers raw sockets only. `brick.v1` sockets from `service.socket()` are not drained: they close when the server stops.
+
+## Development and deployment
+
+`brick dev`, `brick start`, and compiled builds mount socket declarations. CLI and Vite contract generation include socket metadata. The dev dashboard's Overview shows socket routes, event directions, and whether authorization runs. Its service graph renders each socket between clients and its owning service. Select a socket to see its full route and input and output event names. Socket nodes show declarations; they do not report live connection counts or message traffic, and [raw sockets](#raw-sockets) do not appear there at all. Read their live counts with `app.rawSockets()`.
+
+For a Vite frontend, run a separate Bun backend and configure Vite's WebSocket proxy. Contract generation alone does not install an upgrade handler into Vite, a Fetch mount, or a serverless platform. Production reverse proxies must forward WebSocket upgrades to the Bun server. Node adapters are not supported by this release.
+
+The [WebSocket example](https://github.com/get-brickkit/brick/tree/main/examples/websocket) includes a dark chat interface, SQLite storage, anonymous Better Auth guests, contract generation, and a Vite proxy. Open it in two browser sessions, click **Join conversation** in each, then send a message. Both receive it, and the connection count updates when someone joins or leaves. Refresh and join again to restore the conversation.
+
+The example stores Better Auth users, sessions, and messages in `.brick/chat.sqlite` relative to the example directory. Better Auth's anonymous plugin signs each browser in as a guest, and the socket resolves that session from the handshake cookie. Every connection is in one room, `chat:lobby`. The application commits each message, then emits it to that room, and sends the latest 50 stored messages on join in bounded chunks. Its history is application code; the transport itself does not persist messages. Run it from a repository checkout:
+
+```sh
+bun install
+bun run build
+bun run --cwd examples/websocket dev
+```
+
+Set `BRICK_CHAT_DB` to choose another SQLite file. The example is a shared public room; replace the demo identity endpoint with your own authentication for a private application.
+
+WebSocket messages are transient. Brick's [durable events](/docs/events-and-listeners) use database transactions and delivery workers. Connecting a socket does not subscribe it to durable events or provide their delivery guarantees.

@@ -10,7 +10,7 @@ This reference documents the TypeScript interfaces, fields, and lifecycle guaran
   `caller` and `dashboard`. It has no `logger`, `services`, `metadata` or
   `tenantId`, and no fields of a `context` resolver. A middleware provides the
   caller as an Effect service, and `NarrowAuthorizedContext` does not exist. See
-  [Context and middleware](/docs/context).
+  [Context and middleware](/docs/layers-and-dependencies).
 </Callout>
 
 ## `BaseContext` Interface
@@ -34,16 +34,16 @@ export interface BaseContext<TDb = any> {
 
 ### Properties Breakdown
 
-| Property    | Type                      | Description                                                                                                                                                                                                                                            |
-| :---------- | :------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `request`   | `Request`                 | Standard web `Request` for the active HTTP call. In-process calls without a request receive a placeholder `Request("http://localhost")`.                                                                                                               |
-| `db`        | `TDb`                     | The database client from the service's database handle (`service.getDb()`). Undefined when the service has no database.                                                                                                                                |
-| `logger`    | `Logger`                  | Logger with `.info()`, `.warn()`, `.error()`, and `.debug()` methods. The default logger prefixes output with the level (e.g. `[INFO]`).                                                                                                               |
-| `traceId`   | `string`                  | Correlation id. Over HTTP it is taken from the `x-trace-id` request header or minted (e.g. `tr_1`), and echoed back as an `x-trace-id` response header.                                                                                                |
-| `requestId` | `string \| undefined`     | Request id. Over HTTP it is taken from the `x-request-id` header or minted (e.g. `req_1`), and echoed back as an `x-request-id` response header. The HTTP runtime always sets it.                                                                      |
-| `services`  | `Record<string, any>`     | Reserved. The HTTP runtime and default context set it to an empty object.                                                                                                                                                                              |
-| `metadata`  | `Record<string, unknown>` | Free-form metadata. The HTTP action runtime sets it to `{ headers }` (the request headers).                                                                                                                                                            |
-| `dashboard` | `{ user? } \| undefined`  | Over HTTP, set only when the request came through the dashboard's `/app` proxy, signed by it; an in-process caller may pass its own; `user` is who `dashboard.auth.authorize` let in. See [Who is calling](/docs/dashboard-extensions#who-is-calling). |
+| Property    | Type                      | Description                                                                                                                                                                                                                                                    |
+| :---------- | :------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `request`   | `Request`                 | Standard web `Request` for the active HTTP call. In-process calls without a request receive a placeholder `Request("http://localhost")`.                                                                                                                       |
+| `db`        | `TDb`                     | The database client from the service's database handle (`service.getDb()`). Undefined when the service has no database.                                                                                                                                        |
+| `logger`    | `Logger`                  | Logger with `.info()`, `.warn()`, `.error()`, and `.debug()` methods. The default logger prefixes output with the level (e.g. `[INFO]`).                                                                                                                       |
+| `traceId`   | `string`                  | Correlation id. Over HTTP it is taken from the `x-trace-id` request header or minted (e.g. `tr_1`), and echoed back as an `x-trace-id` response header.                                                                                                        |
+| `requestId` | `string \| undefined`     | Request id. Over HTTP it is taken from the `x-request-id` header or minted (e.g. `req_1`), and echoed back as an `x-request-id` response header. The HTTP runtime always sets it.                                                                              |
+| `services`  | `Record<string, any>`     | Reserved. The HTTP runtime and default context set it to an empty object.                                                                                                                                                                                      |
+| `metadata`  | `Record<string, unknown>` | Free-form metadata. The HTTP action runtime sets it to `{ headers }` (the request headers).                                                                                                                                                                    |
+| `dashboard` | `{ user? } \| undefined`  | Over HTTP, set only when the request came through the dashboard's `/app` proxy, signed by it; an in-process caller may pass its own; `user` is who `dashboard.auth.authorize` let in. See [Who is calling](/docs/dashboard/build-an-extension#who-is-calling). |
 
 ## Logger Interface
 
@@ -58,7 +58,7 @@ export interface Logger {
 }
 ```
 
-Arguments are formatted as `console.log` would format them. While a dashboard is on (`brick dev`, or `brick start` with the [`dashboard` option](/docs/brick-cli/dev-and-start#monitoring-dashboard)), a line logged while a traced request is running goes to the dashboard (the Logs tab, and the request's own details) instead of the terminal, and so does a plain `console.log`, `info`, `warn`, `error`, or `debug`; see [Logs in the dashboard](/docs/brick-cli/dev-and-start#logs). With no dashboard, nothing is captured: both print to the console as before, as do lines logged outside a request.
+Arguments are formatted as `console.log` would format them. While a dashboard is on (`brick dev`, or `brick start` with the [`dashboard` option](/docs/cli/dev#monitoring-dashboard)), a line logged while a traced request is running goes to the dashboard (the Logs tab, and the request's own details) instead of the terminal, and so does a plain `console.log`, `info`, `warn`, `error`, or `debug`; see [Logs in the dashboard](/docs/cli/dev#logs). With no dashboard, nothing is captured: both print to the console as before, as do lines logged outside a request.
 
 ## `ActionContext`
 

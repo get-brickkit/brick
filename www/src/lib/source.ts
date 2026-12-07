@@ -5,8 +5,13 @@ import { docsRoute } from "./shared";
 import { site } from "./site";
 import type { Node } from "fumadocs-core/page-tree";
 
+const { files } = docs.toFumadocsSource();
+
 export const source = loader({
-  source: docs.toFumadocsSource(),
+  // Drafts are not pages yet: no route, sidebar entry, search hit or sitemap URL.
+  source: {
+    files: files.filter((file) => file.type !== "page" || !file.data.draft),
+  },
   baseUrl: docsRoute,
   plugins: [lucideIconsPlugin()],
 });
@@ -51,12 +56,18 @@ export function getDocsSections() {
   const seen = new Set<string>();
   const sections: { title: string; pages: (typeof source)["$inferPage"][] }[] =
     [];
-  function visit(nodes: Node[], title: string) {
+  function visit(nodes: Node[], tab: string) {
+    // A sidebar group heading (`---Data---`) starts a section inside its tab.
+    let title = tab;
     for (const node of nodes) {
-      if (node.type === "folder") {
+      if (node.type === "separator") {
+        title = `${tab}: ${String(node.name)}`;
+      } else if (node.type === "folder") {
         visit(
           node.index ? [node.index, ...node.children] : node.children,
-          String(node.name),
+          tab === "Documentation"
+            ? String(node.name)
+            : `${tab}: ${String(node.name)}`,
         );
       } else if (node.type === "page" && !seen.has(node.url)) {
         const page = pages.get(node.url);

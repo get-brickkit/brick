@@ -1,5 +1,5 @@
 ---
-title: Authoring Plugins
+title: "Build a plugin"
 description: Build plugins with definePlugin, a checked manifest and owned tables, lifecycle and host hooks.
 ---
 
@@ -180,7 +180,7 @@ orders.use(notify({}, { deps: { mailer: createMailer() } }));
 - **Names.** Each table is prefixed with the host and the plugin: `table("comments")` on resource `page` becomes `page_comments`; a table with another name becomes `page_comments_<name>`. The installer can choose the prefix instead: `comments({}, { prefix: "blog_" })` gives `blog_comments`. A name the service already has is refused.
 - **Database.** The tables are added to the host service's database (`database.tables`), so they belong to that service.
 - **Schema sync.** `syncSchema(service)` and `syncSchema(database.tables, db)` create them with the app's own tables.
-- **Migrations.** [`brick db generate`](/docs/brick-cli/db) loads the app, so the plugin tables are in its migrations with the app's own tables; `brick db push` creates them on a development database. No schema file is needed.
+- **Migrations.** [`brick db generate`](/docs/cli/db) loads the app, so the plugin tables are in its migrations with the app's own tables; `brick db push` creates them on a development database. No schema file is needed.
 
 ## Host hooks
 
@@ -192,11 +192,11 @@ The `app` part receives `on`, `middleware` and `listeners`:
 
 - `on("start", fn)` runs when the app starts, in install order; `on("stop", fn)` when it stops, in reverse order. Both may be async. `brick dev`, `brick start`, `brick worker` and a built server start the app before serving; `app.listen()` starts it too, and `app.stop()` stops it. In a test, `await app.start()` and `await app.stop()`. A start that throws stops the plugins already started and fails the start: `app.serve()` rejects, and `app.listen()` logs the error and stops the server.
 - `middleware(fn)` runs before every request is routed. Return a `Response` to answer it; return nothing to let it through. Headers it sets in `set.headers` are on the response either way (the response's own win). To change the headers of every response, or to report failures, use [`onResponse` and `onError`](/docs/reference/configuration#response-headers-and-errors) on `brick()`.
-- `listeners(...)` adds event listeners to the app's `events`: `run` listeners and [workflow listeners](/docs/events#workflows). The app needs an `events.world` for a workflow listener, as for its own.
+- `listeners(...)` adds event listeners to the app's `events`: `run` listeners and [workflow listeners](/docs/events-and-listeners#workflows). The app needs an `events.world` for a workflow listener, as for its own.
 
 Setup stays synchronous. Open connections in `on("start")`, never while the plugin installs.
 
-The handlers of `on`, the hooks, `middleware` and a route `handler` may return an [Effect](/docs/effect). It can need the services your app's `layer` provides.
+The handlers of `on`, the hooks, `middleware` and a route `handler` may return an [Effect](/docs/services-and-actions). It can need the services your app's `layer` provides.
 
 ## Events
 
@@ -204,9 +204,9 @@ The handlers of `on`, the hooks, `middleware` and a route `handler` may return a
 
 ## Dashboard extension
 
-`dashboard: "./dashboard.js"` points at a module whose default export is `defineDashboard({ ... })` (see [Dashboard extensions](/docs/dashboard-extensions)). The path is relative to the file that calls `definePlugin`. `brick dev` builds each plugin's extension apart from the app's and merges them: the app's comes first and keeps its slots, a page whose id is taken is skipped, and a plugin's pages without a place go under a section named after the plugin. One that fails to build or load is reported and the others still show.
+`dashboard: "./dashboard.js"` points at a module whose default export is `defineDashboard({ ... })` (see [Dashboard extensions](/docs/dashboard/build-an-extension)). The path is relative to the file that calls `definePlugin`. `brick dev` builds each plugin's extension apart from the app's and merges them: the app's comes first and keeps its slots, a page whose id is taken is skipped, and a plugin's pages without a place go under a section named after the plugin. One that fails to build or load is reported and the others still show.
 
-The production dashboard does the same. `brick build` writes each extension into `<outdir>/dashboard`, and a plugin's extension that fails to build fails the build, naming the plugin. As with the app's own pages, only a plugin's pages and links marked `production: true` show in production. See [Production](/docs/dashboard-extensions#production).
+The production dashboard does the same. `brick build` writes each extension into `<outdir>/dashboard`, and a plugin's extension that fails to build fails the build, naming the plugin. As with the app's own pages, only a plugin's pages and links marked `production: true` show in production. See [Production](/docs/dashboard/build-an-extension#production).
 
 ## What users see
 
@@ -214,7 +214,7 @@ Every route, table and event a plugin contributes is labelled with its name: `x-
 
 ## Local plugins
 
-A plugin that is not published lives in `src/plugins/<name>/` with the same layout as a package. Lint it with the `plugin` preset of [`brick lint`](/docs/brick-cli/lint). To publish one, see the [plugin directory](/docs/plugins/directory).
+A plugin that is not published lives in `src/plugins/<name>/` with the same layout as a package. Lint it with the `plugin` preset of [`brick lint`](/docs/cli/lint). To publish one, see the [plugin directory](/docs/plugins/directory).
 
 ## The older `defineServicePlugin` and `defineResourcePlugin`
 
@@ -242,4 +242,4 @@ export const greeting = (salutation = "Hello") =>
 export const api = greeterService.use(greeting("Welcome"));
 ```
 
-`routes` is the same registrar `definePlugin` parts get. Route paths are relative to the route's `scope`: service routes default to `service` (`${prefix}/${service}`), resource routes to `resource` (`${prefix}/${service}/${resource}`), and `app` mounts under `${prefix}`. See [URL Scheme](/docs/routes#plugin-route-scopes). `routes.endpoint()` registers a raw HTTP endpoint outside the JSON action mesh.
+`routes` is the same registrar `definePlugin` parts get. Route paths are relative to the route's `scope`: service routes default to `service` (`${prefix}/${service}`), resource routes to `resource` (`${prefix}/${service}/${resource}`), and `app` mounts under `${prefix}`. See [URL Scheme](/docs/routes-and-http#plugin-route-scopes). `routes.endpoint()` registers a raw HTTP endpoint outside the JSON action mesh.
