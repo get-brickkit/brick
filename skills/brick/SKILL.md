@@ -100,7 +100,7 @@ Every route follows the owner tree, with URL segments in kebab-case of the decla
 
 An explicit `path` on an action, resource action or socket is relative to its owner (`path: "/:id/summary"` on `orders` is `/api/orders/:id/summary`). Never repeat the prefix. Names that share a URL segment in one service, or a resource action named after a CRUD segment (`query`, `count`, `findOne`, `list`, ...), fail at startup.
 
-For browsers, use `createBrickClient` from `@brickkit/core/client` with the generated contract: `brick gen client src/app.ts` (default `_brick/contract.ts`) or the Vite plugin `brickClient` from `@brickkit/cli/vite`. Both entry points are safe to bundle for the browser. Keep server modules out of browser imports.
+For browsers, use `createBrickClient` from `@brickkit/core/client` with the generated contract: `brick gen client src/app.ts` (default `_brick/contract.ts`) or the Vite plugin `brickClient` from `@brickkit/cli/vite`. A failed call rejects with `ActionExecutionError` (a declared or standard `code`), `ValidationError`, `BrickServerError` or `BrickTransportError`, all exported from `@brickkit/core/client` for `instanceof`. The client's `ValidationError` is not the server's one from `@brickkit/core`. Both entry points are safe to bundle for the browser. Keep server modules out of browser imports.
 
 ## Test, run, inspect
 
