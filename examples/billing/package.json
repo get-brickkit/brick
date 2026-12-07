@@ -1,0 +1,26 @@
+{
+  "name": "brick-billing-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gen": "brick gen manifest",
+    "test": "brick gen manifest && bun test test",
+    "dev": "brick dev",
+    "start": "brick start",
+    "typecheck": "brick gen manifest && tsc --noEmit -p .",
+    "lint": "oxlint . && brick lint",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "dependencies": {
+    "@brickkit/cli": "workspace:*",
+    "@brickkit/core": "workspace:*",
+    "@effect/sql-sqlite-bun": "4.1.7",
+    "drizzle-orm": "1.0.0-rc.6",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "oxfmt": "^0.78.0",
+    "oxlint": "^1.93.0"
+  }
+}
