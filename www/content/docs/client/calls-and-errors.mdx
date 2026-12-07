@@ -133,13 +133,19 @@ When the call's signal aborts, the native `AbortError` rejects unchanged, so `er
 
 ## Narrow on `name` and `code`
 
-`@brickkit/core/client` exports `BrickTransportError` and `BrickServerError` as classes, with the type guards `isBrickTransportError` and `isBrickServerError`. It does not export the classes for `ActionExecutionError` and `ValidationError`, so check `error.name` for those. `InferActionFailure` gives the type of an action's failure, with its declared codes and the standard codes:
+`@brickkit/core/client` exports all four classes, so narrow with `instanceof`. It also exports the type guards `isBrickTransportError` and `isBrickServerError`.
+
+The main `@brickkit/core` entry has its own `ValidationError`, the server's error class. A file that imports both renames one, as in `import { ValidationError as ClientValidationError } from "@brickkit/core/client"`.
+
+`InferActionFailure` gives the type of an action's failure, with its declared codes and the standard codes:
 
 ```ts
 import {
+  ActionExecutionError,
   createBrickClient,
   isBrickServerError,
   isBrickTransportError,
+  ValidationError,
   type BrickClientAction,
   type InferActionFailure,
 } from "@brickkit/core/client";
@@ -156,12 +162,12 @@ const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
 try {
   await api.orders.create({ item: "mug", quantity: 0 });
 } catch (error) {
-  if (error instanceof Error && error.name === "ActionExecutionError") {
+  if (error instanceof ActionExecutionError) {
     const failure = error as InferActionFailure<CreateOrder>;
     // "OUT_OF_STOCK" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | ...
     console.log(failure.code, failure.status, failure.details);
-  } else if (error instanceof Error && error.name === "ValidationError") {
-    console.log("Invalid input", error.message);
+  } else if (error instanceof ValidationError) {
+    console.log("Invalid input", error.errors);
   } else if (isBrickServerError(error)) {
     console.log("Server failed", error.status);
   } else if (isBrickTransportError(error)) {

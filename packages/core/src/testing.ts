@@ -30,7 +30,9 @@ export class TestApp extends Context.Service<
    * middleware would provide. The app starts when the layer is built (so its
    * `background` work runs) and stops when the layer's scope closes, which
    * releases the layer and the databases. Request logging is off. A layer that
-   * fails to build fails the layer with its own error.
+   * fails to build fails the layer with its own error. Secrets are not checked
+   * at start (`secrets: { validate: true }` turns the check on), so a test
+   * needs no production keys; a `require()` it reaches still names a missing one.
    *
    * Everything runs on a `TestClock`, the app's own fibers and the test's:
    * `background` loops, schedules, the outbox's retries, and any sleep, such as
@@ -85,6 +87,8 @@ export class TestApp extends Context.Service<
         const app = brick({
           requestLogging: false,
           ...given,
+          // A test replaces what reads the secrets with doubles; one it reaches still fails on `require()`.
+          secrets: { validate: false, ...given.secrets },
           layer: Layer.provideMerge(given.layer ?? Layer.empty, clockAtNow()),
         });
         yield* Effect.addFinalizer(() => Effect.promise(() => app.stop()));
