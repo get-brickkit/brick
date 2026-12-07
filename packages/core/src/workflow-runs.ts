@@ -109,11 +109,18 @@ const failure = (cause: Cause.Cause<unknown>): RunError => {
   };
 };
 
-/** The outcome of a finished execution, activity or deferred: its value, or its error. */
+/**
+ * The outcome of a finished execution, activity or deferred: its value, or its
+ * error. A value saved as `null` is left out: without a `success` schema the
+ * engine saves `void` that way, whatever the step returned.
+ */
 const outcome = (text: string) =>
   Effect.map(decodeResult(text), (result) =>
     result._tag === "Complete" && Exit.isSuccess(result.exit)
-      ? ({ status: "completed", result: result.exit.value } as const)
+      ? ({
+          status: "completed",
+          ...(result.exit.value !== null && { result: result.exit.value }),
+        } as const)
       : ({
           status: "failed",
           error: failure(
