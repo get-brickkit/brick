@@ -50,11 +50,11 @@ A contract with the same content is not rewritten, so the frontend's compiler se
 
 If your frontend runs inside Vite, use the [`brickClient` Vite plugin](/docs/cli/vite) instead.
 
-## The dashboard shows what the app does
+## The dashboard runs on its own port
 
-The dashboard listens on `127.0.0.1:9400`. It lists requests, traces, logs, errors, schedules, and workflow runs, and keeps finished requests in `.brick/` for 90 days. It also serves `/mcp`, so a coding agent can read the same data. The app records requests only when it passes `telemetry: true` to `brick()`, and `brick dev` prints a reminder when it does not.
+`brick dev` serves the [dashboard](/docs/dashboard) on `127.0.0.1:9400` and an MCP endpoint at `/mcp`. The app records requests only when it passes `telemetry: true` to `brick()`, and `brick dev` prints a reminder when it does not.
 
-The dashboard port must differ from the API port. If the port is taken, `brick dev` stops with `Brick: dashboard port 9400 is unavailable. Use --dashboard-port <number> or --no-dashboard.` See [the dashboard](/docs/dashboard) for what each tab shows.
+The dashboard port must differ from the API port. If the port is taken, `brick dev` stops with `Brick: dashboard port 9400 is unavailable. Use --dashboard-port <number> or --no-dashboard.` To serve a dashboard from `brick start`, read [Production dashboard](/docs/dashboard/production-dashboard).
 
 ## Flags
 
@@ -80,6 +80,6 @@ The dashboard port must differ from the API port. If the port is taken, `brick d
 
 ## Next
 
-- [The dashboard](/docs/dashboard) explains requests, traces, and the other tabs.
+- [The dashboard](/docs/dashboard) explains requests, traces, and the other views.
 - [MCP for agents](/docs/dashboard/mcp-for-agents) connects a coding agent to `/mcp`.
 - [`brick start`](/docs/cli/start) runs the same app in production.

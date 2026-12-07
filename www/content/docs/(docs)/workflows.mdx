@@ -79,7 +79,7 @@ export default brick({
 
 A run ends `done`, or `failed` when its handler fails or an activity's failure escapes. Finished runs are deleted by a sweep that runs every hour: `done` runs after 7 days and `failed` runs after 30. Change this with `workflowEngine(database, { retention: { doneDays, failedDays, intervalMs } })`, or keep every run with `retention: false`.
 
-The engine is the only workflow runtime in Brick 0.17. The Workflow SDK, its worlds, and the `"use workflow"` and `"use step"` directives are gone.
+The engine is the only workflow runtime in Brick.
 
 ## Activities run once
 
