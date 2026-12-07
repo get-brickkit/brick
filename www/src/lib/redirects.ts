@@ -75,7 +75,6 @@ export const redirects: Record<string, string> = {
   "/docs/hooks": "/docs/resources-and-crud",
   "/docs/migrate-dashboard-extension": "/docs/upgrade-from-0-16",
   "/docs/migrate-to-effect": "/docs/upgrade-from-0-16",
-  "/docs/migrations": "/docs/database",
   "/docs/plugins/audit": "/docs/guides/change-history",
   "/docs/plugins/comments": "/docs/guides/comments",
   "/docs/resource-lifecycle": "/docs/resources-and-crud",
