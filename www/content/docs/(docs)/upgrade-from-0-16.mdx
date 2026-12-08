@@ -284,6 +284,46 @@ export const cancel = ordersService.action({
 
 `guard` replaces `authorize` on actions, tools, resource actions, commands, sockets, and raw sockets, and in CRUD `access`.
 
+### An optional actor
+
+A middleware may resolve `undefined`, for an app where a signed-out caller still reaches the action. Type the service as `Session | undefined`, return `undefined` when there is no session, and let `identity` return `undefined` too. The action decides what a missing actor means.
+
+```ts
+import { defineMiddleware, defineService } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+interface Session {
+  userId: string;
+}
+declare const readSession: (request: Request) => Promise<Session | null>;
+
+export class Actor extends Context.Service<Actor, Session | undefined>()(
+  "app/Actor",
+) {}
+
+export const OptionalActor = defineMiddleware({
+  provides: Actor,
+  resolve: function* ({ request }) {
+    const session = yield* Effect.promise(() => readSession(request));
+    return session ?? undefined;
+  },
+  identity: (session) => session && { id: session.userId },
+});
+
+const catalog = defineService("catalog", { middleware: [OptionalActor] });
+
+export const whoami = catalog.action({
+  name: "whoami",
+  output: Schema.String,
+  execute: function* () {
+    const actor = yield* Actor;
+    return actor ? actor.userId : "guest";
+  },
+});
+```
+
+A caller with no identity counts by IP in a `per: "actor"` [rate limit](#a-per-function-cannot-read-the-actor).
+
 ### Layers replace deps
 
 Each dependency is a `Context.Service`. You build it in a layer, pass the layer to `brick({ layer })`, and read it with `yield*` in any callback. A test replaces it with another layer.
@@ -433,6 +473,40 @@ An action lists its errors as classes, and the type checker holds `execute` to t
 - **The caller sees the error type.** Match a failure with `Effect.catchTag` where 0.16 used `try`, `catch` and `instanceof`: `ship.run({ id }).pipe(Effect.catchTag("AlreadyShipped", () => Effect.succeed(null)))`.
 
 The lint rules `declared-errors` and `return-error` are gone, because the type checker enforces both.
+
+### An error with a status is not a failure
+
+0.16 answered a thrown error that carried a `status` with that status. 0.17 recognises two kinds of failure: an instance of `BrickError`, and an instance of a `Schema.TaggedError` class with an `httpApiStatus`. Brick treats any other thrown value as a defect. It answers 500 `INTERNAL_SERVER_ERROR` and logs the cause, whatever `status` and `code` the value carries. The type checker cannot warn you, because a thrown error has no type.
+
+Declare the error as a class when your action produces it, as in [Actions](#actions). When an error is thrown from code that is not an action, extend `BrickError`:
+
+<Tabs items={["0.16", "0.17"]}>
+<Tab value="0.16">
+
+```ts nocheck="0.16 code, whose error handling 0.17 removed"
+export class PaymentDeclined extends Error {
+  status = 402;
+  code = "PAYMENT_DECLINED";
+}
+```
+
+</Tab>
+<Tab value="0.17">
+
+```ts
+import { BrickError } from "@brickkit/core";
+
+export class PaymentDeclined extends BrickError {
+  constructor(message: string) {
+    super({ code: "PAYMENT_DECLINED", status: 402, message });
+  }
+}
+```
+
+</Tab>
+</Tabs>
+
+`throw new PaymentDeclined("Card declined")` now answers 402 with the code `PAYMENT_DECLINED`. A `BrickError` is not part of an action's `errors`, so OpenAPI and the typed client do not list it.
 
 ### Calling another service
 
@@ -685,6 +759,32 @@ export const github = integrations.webhook({
 
 Storage methods (`get`, `put`, `putIfAbsent`, `increment`, `delete`) return Effects. A file storage from `defineStorage({ driver: s3(...) })` has only `in(tenant)`, so every call names the tenant: `yield* files.in(tenantId).put(blob)`. Provide the handle as a layer service, and pass it to `brick({ files: [files] })` so the app serves the signed links of `s3({ local })` at `/_brick/files`.
 
+### A `per` function cannot read the actor
+
+A `per` function counts before the middleware runs, and it is a plain function that returns a string. It gets `{ input, ctx }`, and `ctx` has no actor. A limit that keys by the caller uses `per: "actor"`, which counts after the middleware and keys by the `id` of the middleware's `identity`.
+
+```ts
+import { defineMiddleware, defineService } from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = defineMiddleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1" }),
+  identity: (actor) => ({ id: actor.id }),
+});
+const orders = defineService("orders", { middleware: [Authenticated] });
+// ---cut---
+export const place = orders.action({
+  name: "place",
+  input: Schema.Struct({ sku: Schema.String }),
+  rateLimit: { per: "actor", max: 30, windowMs: 60_000 },
+  execute: () => Effect.void,
+});
+```
+
+Only `per: "actor"` uses the identity. A caller whose identity is `undefined` counts by IP. A service with a `per: "actor"` limit and no middleware `identity` fails at startup.
+
 ### Sensitive fields and audit
 
 `t.Sensitive(x)` becomes `Sensitive(x)` from `@brickkit/core`, and `reveal` is the same. The audit log keeps its table, the `audit: { resource, record }` option and `recordAudit`, which is an Effect now. A service with an `auditTable()` needs a middleware that declares an `identity`. A job's writes carry the system actor the job provided.
@@ -903,6 +1003,23 @@ export default brick({
 
 `onResponse` runs on every response and is the place for security headers. `onError` runs for a 5xx and may succeed with a `Response` to replace it. An endpoint handler has no `logger`. A file field is `UploadedFile({ maxSize, accept })` in place of `t.File`. It must be a top-level field of a `Schema.Struct`, and a tool cannot take a file.
 
+### The typed client
+
+`createBrickClient` lets you call an action whose input fields are all optional with no argument, as `client.orders.list()`. The parameter is then optional, so `Parameters<typeof client.orders.list>[0]` is `Input | undefined` and an index into it does not compile. Wrap it in `NonNullable`:
+
+```ts
+declare const client: {
+  orders: {
+    list: (input?: { status?: string; limit?: number }) => Promise<unknown[]>;
+  };
+};
+// ---cut---
+type ListInput = NonNullable<Parameters<typeof client.orders.list>[0]>;
+type Status = ListInput["status"];
+```
+
+The wire does not change. This applies to the types only.
+
 ### Testing
 
 `createTestApp` and its `client` are gone. `TestApp.layer` from `@brickkit/core/testing` takes the options of `brick` and provides the app as a layer. A test is an Effect that calls actions with `yield*`. Pass a test layer to replace a dependency.
@@ -950,6 +1067,41 @@ For an action behind a middleware, merge a double of what it provides, such as `
 
 The app and the test share one `TestClock`. `TestClock.adjust` from `effect/testing` moves `background` loops, schedules, outbox retries, and every sleep. `TestApp.layer` does not start the events, so run what is due with `app.events.schedules.drain()` and `app.events.drain()`.
 
+`action.run` fails with the error itself, not with the JSON an HTTP caller gets. The standard classes such as `NotFound` keep their status in a class annotation, so the instance has no `status` property. Pass the error to `toWireError` from `@brickkit/core` to read `status`, `code` and `details` as the wire sends them:
+
+```ts
+import { defineService, NotFound, toWireError } from "@brickkit/core";
+import { Schema } from "effect";
+const orders = defineService("orders");
+const get = orders.action({
+  name: "get",
+  public: true,
+  input: Schema.Struct({ id: Schema.String }),
+  execute: function* () {
+    return yield* new NotFound({ message: "No such order" });
+  },
+});
+// ---cut---
+import { expect, test } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect } from "effect";
+
+test("answers 404 for a missing order", async () => {
+  const wire = await Effect.runPromise(
+    get
+      .run({ id: "nope" })
+      .pipe(
+        Effect.flip,
+        Effect.map(toWireError),
+        Effect.provide(TestApp.layer({ services: [orders] })),
+      ),
+  );
+  expect(wire).toMatchObject({ status: 404, code: "NOT_FOUND" });
+});
+```
+
+A thrown value that is not a declared failure reaches the test as `InternalServerError`, as an HTTP caller gets a 500.
+
 ## What 0.17 removes
 
 None of these has a shim or an alias.
@@ -970,6 +1122,17 @@ None of these has a shim or an alias.
 | Workflow SDK, `@brickkit/redis-world`, `@brickkit/bullmq-world` | `workflowEngine`, `effect/workflow`                 |
 | `app.workflowWorld()`                                           | `app.workflowRuns()`                                |
 | Lint rules `declared-errors` and `return-error`                 | The type checker                                    |
+
+## New in 0.17
+
+These additions are not in 0.16. None of them is needed to finish the upgrade.
+
+- **`definePatch`** declares a named data change, such as a backfill, that `runPatches` runs once per database after the migrations and records in `brick_patches`. `patchTable` moves that table into your own migrations. See [Patches](/docs/patches).
+- **`background()` and process roles** run a poller or consumer for the life of the app, and split HTTP and background work between processes. See [Background tasks](/docs/background-tasks) and [Process roles](/docs/process-roles).
+- **`stripeSignature`** verifies a Stripe webhook against its signature header. See [Webhooks](/docs/webhooks) and [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks).
+- **`brick new`** creates a working app in a new folder. See [new](/docs/cli/new).
+- **`brick add`** writes a service, action, resource, listener, schedule, workflow, socket, tool, webhook or command in its folder. See [add](/docs/cli/add).
+- **`brick events`** lists the dead event deliveries and puts them back in line with `--retry`. See [events](/docs/cli/events).
 
 ## Behavior that differs from 0.16
 
