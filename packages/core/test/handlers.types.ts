@@ -216,8 +216,6 @@ service.action({
   execute: () => 1,
 });
 
-// A wrapper types its config as the first parameter of `service.tool<…>` or `service.action<…>`. That reads the last
-// overload, so `public` stays optional there, and accepts `true`.
 const Input = Schema.Struct({ id: Schema.String });
 type ToolConfig = Parameters<
   typeof service.tool<
@@ -253,7 +251,6 @@ const publicTool: ToolConfig = {
   execute: ({ input }) => Effect.succeed(input),
 };
 void [withoutPublic, actionWithoutPublic, publicTool];
-// A public tool still cannot need what the middleware provides.
 service.tool({
   name: "public-needs-actor",
   public: true,

@@ -213,7 +213,7 @@ export interface Service<
       GG
     > &
       ActionFeatures<TInput, TOutput, TCtx> & {
-        // Optional so `Parameters<typeof service.action>[0]`, which reads the last overload, does not demand it. A config without `public` always resolves to the overload above.
+        // Optional so `Parameters<typeof service.action<…>>[0]`, which reads the last overload, does not demand it.
         readonly public?: true;
       } & NoneOf<R | RG | Effect.Services<G | GG>, Provided<TMiddleware>>,
   ): Action<
@@ -362,7 +362,7 @@ export interface Service<
       RG,
       GG
     > &
-      // Optional so `Parameters<typeof service.tool>[0]`, which reads the last generic overload, does not demand it. A config without `public` always resolves to the overload above.
+      // Optional so `Parameters<typeof service.tool<…>>[0]`, which reads the last generic overload, does not demand it.
       ToolOptions & { readonly public?: true } & NoneOf<
         R | RG | Effect.Services<G | GG>,
         Provided<TMiddleware>
