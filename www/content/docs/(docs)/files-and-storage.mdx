@@ -66,7 +66,7 @@ Every file lives under a tenant, and every method goes through `in(tenant)`:
 | Method                                               | Does                                                                                                                                                                                            |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `put(blob, { contentType?, id? })`                   | Stores the file under a new UUID, or under `id`. Returns `{ id, size, contentType }`.                                                                                                           |
-| `putStream(stream, { contentType?, id? })`           | Stores a stream of bytes without holding them all. Returns the same. See [Large files](#large-files-stream-to-storage).                                                                         |
+| `putStream(stream, { maxBytes, contentType?, id? })` | Stores a stream of bytes without holding them all. `maxBytes` is required. Returns the same. See [Large files](#large-files-stream-to-storage).                                                 |
 | `url(id, { expiresInMs?, download?, disposition? })` | Returns a signed link. Default 5 minutes, at most 7 days. It downloads as an attachment; `disposition: "inline"` shows it in the browser. Fails with `NotFound` (404) when the id is not valid. |
 | `get(id)`                                            | Returns the `Blob`, or `undefined` when this tenant has no such file.                                                                                                                           |
 | `delete(id)`                                         | Removes the file. Does nothing when this tenant has no such file.                                                                                                                               |
@@ -94,7 +94,19 @@ export const previewLink = (files: FileStorage, tenant: string, id: string) =>
 
 `download` is escaped for the header, so a name with quotes, a line break, or non-ASCII characters is safe. The same call works on the S3 driver and in local mode: with S3, `url` presigns a GET with that expiry and disposition (S3 refuses a link valid for more than 7 days), and in local mode it signs a link to the app's `/_brick/files` route.
 
-A local link is served from the app's own origin, so a file that the browser would run there is always sent as an attachment, even with `disposition: "inline"`: HTML, XHTML, XML, SVG and JavaScript. Over S3 the link is on the bucket's origin, and the stored content type decides what the browser does. Store user uploads with a content type you chose, not the one the client sent.
+Inline is an allowlist, the same on both drivers. Brick shows a file inline only when its stored content type is one of these:
+
+- an image of type `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `image/avif`;
+- `application/pdf`;
+- `text/plain`;
+- any `audio/*` or `video/*`.
+
+Anything else is an attachment, even when you ask for `inline`: HTML, XHTML, XML, SVG, JavaScript, CSS, and every type that is not on the list, because a browser would run it on the link's origin. A type is read after trimming, lowercasing and cutting its parameters (`Image/PNG; foo=1` is `image/png`). A value that is not one `type/subtype`, such as `x/y, text/html`, which a browser reads as its last type, is never inline. `put` and `putStream` store such a value as `application/octet-stream`, and trim the spaces of the rest.
+
+- **Local links** read the stored type when the link is opened, and always send `X-Content-Type-Options: nosniff`.
+- **S3 links** cost one `HEAD` request when you ask for `inline`: `url` reads the stored type, and presigns an inline link that sets `response-content-type` to the checked type, or an attachment link when the type is not on the list or the object is not there. S3 sends no `nosniff` header, and a presigned link cannot add one, which is why the type is named in the link. A link for an attachment, the default, makes no request.
+
+Over HTTP, a client's file gets the type of its file name's extension, so a client that uploads `x.html` stores `text/html` and its link is an attachment. Store user uploads with a content type you chose, not the one the client sent.
 
 ## Existing keys and ids you choose
 
@@ -121,15 +133,17 @@ Brick refuses an id, so it can never leave the tenant's folder, when it:
 - holds a backslash or a control character (U+0000 to U+001F, U+007F to U+009F, which includes a line break and a tab);
 - is not well-formed Unicode (a lone surrogate);
 - makes a key over 1024 bytes, S3's limit;
-- ends in `.type` or `.part`, in local mode only, where Brick keeps a file's content type and a draft beside it.
+- has a segment that ends in `.type` or `.part` in any case (`x.TYPE`, `y.type/z`), a dot or a space, or is over 200 bytes, in local mode only, where Brick keeps a file's content type and a draft beside it, and the file system takes no such names.
 
 A refused id fails `put` and `putStream` with `StorageError`, fails `url` with `NotFound`, and `get` returns `undefined` and `delete` does nothing, as for an id that is not a UUID. Another tenant's keys are never reachable, because each call builds the key under its own tenant's folder.
+
+Local mode keeps a key as a path: it cannot hold `x` and `x/child` together, and on macOS names that differ only in case (`Case` and `case`) or in Unicode form (`é` as one character or two) are the same file. S3 keeps them apart. Give names that differ by more than that.
 
 `put` with an `id` replaces the file that is there. Without `ids: "key"`, an `id` option must still be a UUID. Percent signs are not decoded: the id `%2e%2e/x` is a file in a folder named `%2e%2e`. Decode what a client sends before you pass it, or you pass it as it is.
 
 ## Large files stream to storage
 
-`put` takes a `Blob`, which holds the whole file in memory. For a large body, give `putStream` an Effect `Stream` of `Uint8Array`:
+`put` takes a `Blob`, which holds the whole file in memory. For a large body, give `putStream` an Effect `Stream` of `Uint8Array` and the most bytes you accept:
 
 ```ts title="src/upload.ts"
 import type { FileStorage } from "@brickkit/core";
@@ -138,6 +152,8 @@ import { Data, Stream } from "effect";
 class UploadAborted extends Data.TaggedError("UploadAborted")<{
   readonly cause: unknown;
 }> {}
+
+const MAX_UPLOAD = 2 * 1024 ** 3; // 2 GiB
 
 export const saveUpload = (
   files: FileStorage,
@@ -149,19 +165,37 @@ export const saveUpload = (
       evaluate: () => request.body!,
       onError: (cause) => new UploadAborted({ cause }),
     }),
-    { contentType: "video/mp4" },
+    { maxBytes: MAX_UPLOAD, contentType: "video/mp4" },
   );
 ```
 
-Memory stays bounded however large the body is. With S3, Brick uploads in parts of 8 MiB, at most three at a time, so it holds about 32 MiB at once; S3 allows 10,000 parts, which makes the largest body about 80 GB. In local mode the bytes go to a draft file next to the target, which is renamed into place when the last byte has arrived, so a reader never sees half a file.
+Memory stays bounded however large the body is. With S3, Brick hands the stream to Bun's S3 client, which uploads in parts of 8 MiB, three at a time, and reads the stream only as fast as parts leave, so it holds about 24 MiB; S3 allows 10,000 parts, which makes the largest body about 80 GB. In local mode the bytes go to a draft file next to the target, which is renamed into place when the last byte has arrived, so a reader never sees half a file.
 
-A stream that fails, a failed upload, and an interrupted effect (a client that disconnected, a timeout) leave no partial file. After an interruption the cleanup finishes just after the fiber stops:
+`maxBytes` is required, because any default would be a guess and an upload with no cap fills a disk or a bucket. A stream that holds more fails with `StorageError` and stores nothing. The count is of the bytes Brick reads, so a chunked body with no `Content-Length` is capped too. An endpoint's `maxBodyBytes` reads the whole body before your code runs, so leave it unset on an endpoint that streams, and let `maxBytes` be the cap.
 
-- The effect fails with the stream's own error, or with `StorageError` when the storage fails.
-- In local mode the draft is deleted, and a file that was there is untouched.
-- With S3, a part that fails after its retries aborts the multipart upload. A stream that fails, or an interruption, makes Brick delete the file at that id, because the S3 client completes an upload it is ending. If you replace a file by id, a failed replacement therefore deletes the old one; write to a new id and switch when it succeeds.
+A stream that fails, a failed upload, and an interrupted effect (a client that disconnected, a timeout) leave no partial file, and a file that was at that id stays as it was:
 
-Brick does not limit the size of a stream: check the `Content-Length` before you start, and stop a body that grows past what you allow. A crashed process can leave a draft with the suffix `.part` in the local directory, or an unfinished upload in S3; give the bucket a lifecycle rule that aborts incomplete multipart uploads.
+- The effect fails with the stream's own error, or with `StorageError` when the storage fails or the stream is over `maxBytes`.
+- In local mode the draft is deleted.
+- With S3, the multipart upload is aborted and never completed, so the old object is untouched. Brick never deletes the object at the id.
+- An interrupted effect ends once the upload has been given up, so a retry on the same id never runs beside the attempt it replaces.
+
+Bun refuses a request body over 128 MiB (413) before your code sees it, and `app.listen` keeps that default. To take larger bodies, serve the app with your own `Bun.serve` and raise `maxRequestBodySize`; this mounts the app as a plain `fetch` handler, so it does not start what `listen` starts (sockets, event delivery, schedules):
+
+```ts title="src/server.ts"
+import { brick } from "@brickkit/core";
+
+const app = brick({ services: [] }); // your services, files and the rest
+
+await app.start();
+Bun.serve({
+  port: 3000,
+  maxRequestBodySize: 4 * 1024 ** 3, // 4 GiB; keep it at or over your maxBytes
+  fetch: (request) => app.fetch(request),
+});
+```
+
+You can also stream from a source that is not a request, such as `Bun.file(path).stream()` or the body of a `fetch`, which the cap does not touch. A crashed process can leave a draft with the suffix `.part` in the local directory, or an unfinished upload in S3; give the bucket a lifecycle rule that aborts incomplete multipart uploads.
 
 ## Credentials come from Bun's S3 client
 
