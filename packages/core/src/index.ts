@@ -100,7 +100,10 @@ export type {
 export {
   type EndpointContext,
   type EndpointDefinition,
+  type EndpointLimitContext,
+  type EndpointLimitInput,
   type EndpointMethod,
+  type RateLimitedContext,
 } from "./endpoints";
 export {
   type ApiDocument,

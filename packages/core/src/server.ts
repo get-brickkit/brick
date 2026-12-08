@@ -68,6 +68,7 @@ import {
   BrickError,
   DuplicateNameError,
   Forbidden,
+  RateLimited,
   asFailure,
   causeOf,
   isTagged,
@@ -94,7 +95,11 @@ import {
   traceRequest,
 } from "./telemetry";
 import { AppStorage, type KeyValueStorage } from "./storage";
-import { markAddressSource, type ClientIp } from "./rate-limit";
+import {
+  endpointRateLimit,
+  markAddressSource,
+  type ClientIp,
+} from "./rate-limit";
 import {
   getPluginEndpoints,
   installedPlugins,
@@ -701,6 +706,7 @@ export function brick<
   const mountedEndpoints: EndpointDefinition[] = [];
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
+    endpointRateLimit(def, undefined);
     const mounted = claim(def.method, def.path, plugin);
     endpointDefs.push(def);
     if (mounted) served.add(def);
@@ -1003,6 +1009,13 @@ export function brick<
     const run = handler(`endpoint ${def.method} ${def.path}`, def.handler);
     const database =
       def.database ?? resolveEndpointDatabase(def.service, services);
+    const limit = endpointRateLimit(
+      def,
+      (typeof def.service === "string"
+        ? services.find((item) => item.name === def.service)
+        : def.service
+      )?.storage,
+    );
     return HttpRouter.route(
       def.method,
       def.path as `/${string}`,
@@ -1011,12 +1024,36 @@ export function brick<
           Effect.gen(function* () {
             const set: EndpointContext["set"] = { headers: {} };
             const params = yield* pathParams;
+            const query = Object.fromEntries(new URL(web.url).searchParams);
+            if (limit) {
+              const retryAfterSeconds = yield* limit({
+                input: { params, query },
+                ctx: { request: web },
+              }).pipe(Effect.provideContext(yield* runtime.contextEffect));
+              if (retryAfterSeconds !== undefined) {
+                if (def.onRateLimited)
+                  return HttpServerResponse.fromWeb(
+                    def.onRateLimited({
+                      params,
+                      query,
+                      request: web,
+                      retryAfterSeconds,
+                      traceId,
+                      requestId,
+                    }),
+                  );
+                return yield* new RateLimited({
+                  message: `Too many requests to '${def.method} ${def.path}'; retry in ${retryAfterSeconds} s`,
+                  details: { retryAfterSeconds },
+                });
+              }
+            }
             const body = yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
               return yield* run({
                 params,
-                query: Object.fromEntries(new URL(web.url).searchParams),
+                query,
                 body,
                 headers: Object.fromEntries(web.headers),
                 request: web,

@@ -1,6 +1,7 @@
 import type { Handled, Yielded } from "./handler";
 import type { HttpMethod } from "./action";
 import type { AnyDatabaseHandle } from "./db";
+import type { RateLimit, RateLimits } from "./rate-limit";
 import { pathParamNames, toOpenApiPath } from "./routes";
 import type { AnyService } from "./service";
 
@@ -18,6 +19,26 @@ export interface EndpointContext {
   set: { status?: number; headers: Record<string, string> };
   /** The database of `service` (or of the first service that has one); `undefined` when there is none. */
   db: any;
+  traceId: string;
+  requestId: string;
+}
+
+/** What a `rateLimit` `per` function of an endpoint gets as `input`: the path parameters and the query string. The body is not read yet. */
+export interface EndpointLimitInput {
+  params: Record<string, string>;
+  query: Record<string, string | undefined>;
+}
+
+/** What it gets as `ctx`: the request, for its headers or `clientAddress(ctx)`. */
+export interface EndpointLimitContext {
+  request: Request;
+}
+
+/** What `onRateLimited` receives. */
+export interface RateLimitedContext extends EndpointLimitInput {
+  request: Request;
+  /** Seconds until the window that refused the request ends. */
+  retryAfterSeconds: number;
   traceId: string;
   requestId: string;
 }
@@ -53,6 +74,23 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * the limit. Without it the body is not capped.
    */
   maxBodyBytes?: number;
+  /**
+   * At most `max` requests per `windowMs`, per key, counted in the service's or
+   * the app's key-value storage, the way an action's `rateLimit` is. It counts
+   * before the body is read and before the handler runs. `per` is `"ip"` or a
+   * function of `{ input: { params, query }, ctx: { request } }`; `"actor"` is
+   * refused, since an endpoint runs no middleware and has no actor. A request
+   * over it answers `RATE_LIMITED` (429) with `Retry-After`, or what
+   * `onRateLimited` returns.
+   */
+  rateLimit?: RateLimits<EndpointLimitInput, EndpointLimitContext>;
+  /**
+   * The response for a request `rateLimit` refuses, instead of the 429 error
+   * JSON: a legacy error body, a redirect, a 1x1 gif. It sets its own status
+   * and headers, `Retry-After` included. A storage that is down and a limit with
+   * `whenStorageDown: "reject"` still answer `SERVICE_UNAVAILABLE` (503).
+   */
+  onRateLimited?: (ctx: RateLimitedContext) => Response;
 }
 
 /** The database of the service an endpoint names, or of the first that has one. */
@@ -88,7 +126,27 @@ export function endpointPaths(
       ...(def.tags && { tags: def.tags }),
       ...(def.plugin && { "x-brick-plugin": def.plugin }),
       ...(params.length > 0 && { parameters: params }),
-      responses: { 200: { description: "Successful response" } },
+      responses: {
+        200: { description: "Successful response" },
+        ...(def.rateLimit && {
+          429: {
+            description: "Too many requests; retry after Retry-After seconds",
+            headers: {
+              "Retry-After": {
+                description: "Seconds until the window resets",
+                schema: { type: "integer", minimum: 1 },
+              },
+            },
+          },
+        }),
+        ...(([def.rateLimit].flat() as (RateLimit | undefined)[]).some(
+          (limit) => limit?.whenStorageDown === "reject",
+        ) && {
+          503: {
+            description: "Rate limit storage is unavailable; retry later",
+          },
+        }),
+      },
     };
   }
   return paths;

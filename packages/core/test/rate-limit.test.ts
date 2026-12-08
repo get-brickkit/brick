@@ -20,7 +20,7 @@ import {
 } from "../src";
 import { markAddressSource } from "../src/rate-limit";
 import { TestApp } from "../src/testing";
-import { postJson, track } from "./helpers";
+import { get, postJson, track } from "./helpers";
 
 const Login = Schema.Struct({ email: Schema.String });
 
@@ -547,6 +547,114 @@ describe("rate limits while the storage is down", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("refuses an action with 503 when its limit says whenStorageDown: reject", async () => {
+    const { state, storage } = flaky();
+    const { service } = limited({
+      per: () => "k",
+      max: 2,
+      windowMs: 60_000,
+      whenStorageDown: "reject",
+    });
+    const app = serve(service, { storage });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await login(app)).status).toBe(200);
+      state.down = true;
+      for (let i = 0; i < 3; i++) {
+        const refused = await login(app);
+        expect(refused.status).toBe(503);
+        expect(await refused.json()).toMatchObject({
+          code: "SERVICE_UNAVAILABLE",
+          status: 503,
+          message: "Rate limit storage is unavailable; retry later",
+        });
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("decides per limit: one that counts keeps serving beside one that rejects", async () => {
+    const { state, storage } = flaky();
+    const { service } = limited([
+      { per: () => "a", max: 5, windowMs: 60_000 },
+      { per: () => "b", max: 5, windowMs: 60_000, whenStorageDown: "reject" },
+    ]);
+    const lenient = limited({ per: () => "a", max: 5, windowMs: 60_000 });
+    const app = serve(service, { storage });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      state.down = true;
+      expect((await login(app)).status).toBe(503);
+      const open = serve(lenient.service, { storage });
+      expect((await login(open)).status).toBe(200);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("serves an endpoint on in-memory counts by default, and refuses it with 503 on request", async () => {
+    const { state, storage } = flaky();
+    const endpoint = (path: string, whenStorageDown?: "count" | "reject") => ({
+      method: "GET" as const,
+      path,
+      rateLimit: {
+        per: () => "k",
+        max: 1,
+        windowMs: 60_000,
+        ...(whenStorageDown && { whenStorageDown }),
+      },
+      onRateLimited: () => new Response("limited", { status: 202 }),
+      handler: () => Effect.succeed("ok"),
+    });
+    const app = track(
+      brick({
+        services: [],
+        endpoints: [endpoint("/open"), endpoint("/strict", "reject")],
+        storage,
+        requestLogging: false,
+      }),
+    );
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      state.down = true;
+      expect((await get(app, "/open")).status).toBe(200);
+      // Counted in memory: over its max, it gets the custom answer.
+      expect((await get(app, "/open")).status).toBe(202);
+      // A rejected request is not a limited one: the 503 error, not onRateLimited.
+      const refused = await get(app, "/strict");
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({
+        code: "SERVICE_UNAVAILABLE",
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("is described in OpenAPI with a 503 when a limit rejects", () => {
+    const { service } = limited({
+      per: "ip",
+      max: 1,
+      windowMs: 1000,
+      whenStorageDown: "reject",
+    });
+    const spec = generateOpenApiSpec({ services: [service] });
+    expect(spec.paths["/api/auth/login"].post.responses["503"]).toBeDefined();
+  });
+
+  it("refuses a whenStorageDown that is neither count nor reject", () => {
+    expect(
+      () =>
+        limited({
+          per: "ip",
+          max: 1,
+          windowMs: 1000,
+          whenStorageDown: "ignore" as never,
+        }).service,
+    ).toThrow("whenStorageDown");
   });
 });
 

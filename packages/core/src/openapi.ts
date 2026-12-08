@@ -8,6 +8,7 @@ import {
   pathParamNames,
   toOpenApiPath,
 } from "./routes";
+import type { RateLimit } from "./rate-limit";
 import type { AnyService } from "./service";
 
 /** The OpenAPI document's defaults, shared by `brick()` and `generateOpenApiSpec`. */
@@ -209,6 +210,16 @@ export function generateOpenApiSpec({
           schema: { type: "integer", minimum: 1 },
         },
       };
+      if (
+        ([action.config.rateLimit].flat() as RateLimit[]).some(
+          ({ whenStorageDown }) => whenStorageDown === "reject",
+        )
+      )
+        addError(
+          "SERVICE_UNAVAILABLE",
+          503,
+          "Rate limit storage is unavailable; retry later",
+        );
     }
     if (action.config.dashboard === true)
       addError("UNAUTHORIZED", 401, "Only for the dashboard");
