@@ -1,6 +1,6 @@
 {
   "name": "@brickkit/core",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "Brick: a typed backend framework on Effect. Services, actions, CRUD, events, schedules, sockets and MCP, over effect/Schema and Drizzle",
   "homepage": "https://brickkit.dev",
   "keywords": [
