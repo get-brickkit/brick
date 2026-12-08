@@ -8,7 +8,7 @@ import {
   pathParamNames,
   toOpenApiPath,
 } from "./routes";
-import type { RateLimit } from "./rate-limit";
+import { retryAfterHeader, type RateLimit } from "./rate-limit";
 import type { AnyService } from "./service";
 
 /** The OpenAPI document's defaults, shared by `brick()` and `generateOpenApiSpec`. */
@@ -214,12 +214,14 @@ export function generateOpenApiSpec({
         ([action.config.rateLimit].flat() as RateLimit[]).some(
           ({ whenStorageDown }) => whenStorageDown === "reject",
         )
-      )
-        addError(
-          "SERVICE_UNAVAILABLE",
-          503,
-          "Rate limit storage is unavailable; retry later",
-        );
+      ) {
+        const unavailable = "Rate limit storage is unavailable; retry later";
+        addError("SERVICE_UNAVAILABLE", 503, unavailable);
+        // A replay webhook declared the same 503 first; keep both texts.
+        if (!responses["503"].description.includes(unavailable))
+          responses["503"].description += `; ${unavailable}`;
+        responses["503"].headers = { "Retry-After": retryAfterHeader };
+      }
     }
     if (action.config.dashboard === true)
       addError("UNAUTHORIZED", 401, "Only for the dashboard");

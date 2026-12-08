@@ -680,6 +680,26 @@ describe("twilioSignature", () => {
   });
 });
 
+describe("a webhook with a rate limit that rejects", () => {
+  it("keeps both 503 texts in OpenAPI", () => {
+    const { service } = integrations({
+      rateLimit: {
+        per: "ip",
+        max: 1,
+        windowMs: 1000,
+        whenStorageDown: "reject",
+      },
+    });
+    const { responses } = generateOpenApiSpec({ services: [service] }).paths[
+      "/api/integrations/github"
+    ].post;
+    expect(responses["503"].description).toBe(
+      "Webhook storage is unavailable; retry later; Rate limit storage is unavailable; retry later",
+    );
+    expect(responses["503"].headers["Retry-After"]).toBeDefined();
+  });
+});
+
 describe("a GET webhook", () => {
   it("cannot take a verifier that signs the body, and says why", () => {
     expect(() =>

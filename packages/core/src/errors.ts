@@ -365,6 +365,20 @@ const built = new WeakSet<object>();
 /** The 5xx failures already logged, so they are logged once. */
 const logged = new WeakSet<object>();
 
+/** The failures that stand for an outage the app was warned of once: answered, but neither logged nor handed to `onError`. */
+const quiet = new WeakSet<object>();
+
+/** Marks `failure` as one the app was already told of: it is answered, but not logged and not given to `onError`. */
+export function quietFailure<F extends Failure>(failure: F): F {
+  quiet.add(failure);
+  logged.add(failure);
+  return failure;
+}
+
+/** Whether `error` is a failure marked with `quietFailure`. */
+export const isQuiet = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && quiet.has(error);
+
 /**
  * A copy of `failure` with other `message` and `details`, which is the same
  * failure as far as its name and its logging go. The copy leaves out the
@@ -405,6 +419,7 @@ export function redactedCopy<F extends Failure>(
   }
   if (built.has(failure)) built.add(copy);
   if (logged.has(failure)) logged.add(copy);
+  if (quiet.has(failure)) quiet.add(copy);
   return copy as F;
 }
 
@@ -418,6 +433,7 @@ export function prefixedFailure<F extends Failure>(
   prefixed: F,
 ): F {
   if (logged.has(failure) && !built.has(failure)) logged.add(prefixed);
+  if (quiet.has(failure)) quiet.add(prefixed);
   return prefixed;
 }
 

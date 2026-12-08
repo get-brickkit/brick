@@ -1,7 +1,7 @@
 import type { Handled, Yielded } from "./handler";
 import type { HttpMethod } from "./action";
 import type { AnyDatabaseHandle } from "./db";
-import type { RateLimit, RateLimits } from "./rate-limit";
+import { retryAfterHeader, type RateLimit } from "./rate-limit";
 import { pathParamNames, toOpenApiPath } from "./routes";
 import type { AnyService } from "./service";
 
@@ -43,6 +43,17 @@ export interface RateLimitedContext extends EndpointLimitInput {
   requestId: string;
 }
 
+/** An endpoint's limit: as an action's, but never `per: "actor"`, since an endpoint runs no middleware and has no actor. */
+export type EndpointRateLimit = Omit<
+  RateLimit<EndpointLimitInput, EndpointLimitContext>,
+  "per"
+> & {
+  readonly per: Exclude<
+    RateLimit<EndpointLimitInput, EndpointLimitContext>["per"],
+    "actor"
+  >;
+};
+
 /**
  * A plain route beside the actions: a page, a redirect, a webhook receiver for
  * a provider Brick has no verifier for. Mount it with `brick({ endpoints })` or
@@ -78,17 +89,22 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * At most `max` requests per `windowMs`, per key, counted in the service's or
    * the app's key-value storage, the way an action's `rateLimit` is. It counts
    * before the body is read and before the handler runs. `per` is `"ip"` or a
-   * function of `{ input: { params, query }, ctx: { request } }`; `"actor"` is
-   * refused, since an endpoint runs no middleware and has no actor. A request
-   * over it answers `RATE_LIMITED` (429) with `Retry-After`, or what
+   * function of `{ input: { params, query }, ctx: { request } }`; there is no
+   * `"actor"`, since an endpoint runs no middleware. A `per` function gets the
+   * path parameters decoded and as written, so `/px/ABC` and `/px/abc` are two
+   * keys: normalize the value in `per` the way the handler does. A request over
+   * the limit answers `RATE_LIMITED` (429) with `Retry-After`, or what
    * `onRateLimited` returns.
    */
-  rateLimit?: RateLimits<EndpointLimitInput, EndpointLimitContext>;
+  rateLimit?: EndpointRateLimit | readonly EndpointRateLimit[];
   /**
    * The response for a request `rateLimit` refuses, instead of the 429 error
-   * JSON: a legacy error body, a redirect, a 1x1 gif. It sets its own status
-   * and headers, `Retry-After` included. A storage that is down and a limit with
-   * `whenStorageDown: "reject"` still answer `SERVICE_UNAVAILABLE` (503).
+   * JSON: a legacy error body, a redirect, a 1x1 gif. It must return a
+   * `Response` at once, not a promise, and sets its own status and headers,
+   * `Retry-After` included. Any other return, or a throw, is logged once and
+   * the request gets the 429 error JSON. A storage that is down and a limit
+   * with `whenStorageDown: "reject"` still answer `SERVICE_UNAVAILABLE` (503).
+   * Needs `rateLimit`.
    */
   onRateLimited?: (ctx: RateLimitedContext) => Response;
 }
@@ -106,6 +122,20 @@ export function resolveEndpointDatabase(
     )?.database;
   return services.find((item) => item.database)?.database;
 }
+
+const errorContent = (code: string, status: number) => ({
+  "application/json": {
+    schema: {
+      allOf: [
+        { $ref: "#/components/schemas/ErrorEnvelope" },
+        {
+          type: "object",
+          properties: { code: { const: code }, status: { const: status } },
+        },
+      ],
+    },
+  },
+});
 
 /** The OpenAPI `paths` of the endpoints. */
 export function endpointPaths(
@@ -128,22 +158,22 @@ export function endpointPaths(
       ...(params.length > 0 && { parameters: params }),
       responses: {
         200: { description: "Successful response" },
-        ...(def.rateLimit && {
-          429: {
-            description: "Too many requests; retry after Retry-After seconds",
-            headers: {
-              "Retry-After": {
-                description: "Seconds until the window resets",
-                schema: { type: "integer", minimum: 1 },
-              },
+        // With onRateLimited the answer is the endpoint's own, which OpenAPI cannot describe.
+        ...(def.rateLimit &&
+          !def.onRateLimited && {
+            429: {
+              description: "Too many requests; retry after Retry-After seconds",
+              headers: { "Retry-After": retryAfterHeader },
+              content: errorContent("RATE_LIMITED", 429),
             },
-          },
-        }),
+          }),
         ...(([def.rateLimit].flat() as (RateLimit | undefined)[]).some(
           (limit) => limit?.whenStorageDown === "reject",
         ) && {
           503: {
             description: "Rate limit storage is unavailable; retry later",
+            headers: { "Retry-After": retryAfterHeader },
+            content: errorContent("SERVICE_UNAVAILABLE", 503),
           },
         }),
       },

@@ -103,6 +103,7 @@ export {
   type EndpointLimitContext,
   type EndpointLimitInput,
   type EndpointMethod,
+  type EndpointRateLimit,
   type RateLimitedContext,
 } from "./endpoints";
 export {

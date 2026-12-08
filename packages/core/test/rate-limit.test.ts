@@ -576,6 +576,111 @@ describe("rate limits while the storage is down", () => {
     }
   });
 
+  it("lets a reject limit use the storage again once the probe is due, without a quiet period or another request", async () => {
+    const { state, storage } = flaky();
+    const { service, action } = limited({
+      per: () => "k",
+      max: 100,
+      windowMs: 600_000,
+      whenStorageDown: "reject",
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.gen(function* () {
+          const run = Effect.map(
+            Effect.exit(action.run({ email: "a" })),
+            (exit) => exit._tag === "Success",
+          );
+          const first = yield* run;
+          state.down = true;
+          const down = yield* run;
+          // The storage is back, but the probe is not due yet: still refused, cheaply.
+          state.down = false;
+          yield* TestClock.adjust("500 millis");
+          const early = yield* run;
+          // Due: the call tries the storage itself and is served.
+          yield* TestClock.adjust("600 millis");
+          const recovered = yield* run;
+          // And the next one needs no wait.
+          const next = yield* run;
+          // Down again: a due probe that fails refuses, and the next one waits for the next probe.
+          state.down = true;
+          yield* TestClock.adjust("5 seconds");
+          const failed = yield* run;
+          state.down = false;
+          const waiting = yield* run;
+          yield* TestClock.adjust("1 second");
+          const back = yield* run;
+          return { first, down, early, recovered, next, failed, waiting, back };
+        }).pipe(
+          Effect.provide(TestApp.layer({ services: [service], storage })),
+        ),
+      );
+      expect(outcome).toEqual({
+        first: true,
+        down: false,
+        early: false,
+        recovered: true,
+        next: true,
+        failed: false,
+        waiting: false,
+        back: true,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("answers a rejected call with Retry-After, and neither logs it nor gives it to onError, while a real 5xx still is", async () => {
+    const { state, storage } = flaky();
+    const { service } = limited({
+      per: () => "k",
+      max: 5,
+      windowMs: 60_000,
+      whenStorageDown: "reject",
+    });
+    service.action({
+      name: "broken",
+      input: Login,
+      execute: () => Effect.die(new Error("boom")),
+    });
+    const reported: unknown[] = [];
+    const app = serve(service, {
+      storage,
+      onError: ({ error }: { error: unknown }) =>
+        Effect.sync(() => void reported.push(error)),
+    } as never);
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      state.down = true;
+      for (let i = 0; i < 5; i++) {
+        const refused = await login(app);
+        expect(refused.status).toBe(503);
+        expect(refused.headers.get("retry-after")).toBe("1");
+        expect(await refused.json()).toMatchObject({
+          details: { retryAfterSeconds: 1 },
+        });
+      }
+      expect(reported).toHaveLength(0);
+      expect(error).not.toHaveBeenCalled();
+      expect(
+        warn.mock.calls.filter(([line]) =>
+          String(line).includes("storage is unavailable"),
+        ),
+      ).toHaveLength(1);
+      expect(
+        (await postJson(app, "/api/auth/broken", { email: "a" })).status,
+      ).toBe(500);
+      expect(reported).toHaveLength(1);
+      expect(error).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it("decides per limit: one that counts keeps serving beside one that rejects", async () => {
     const { state, storage } = flaky();
     const { service } = limited([

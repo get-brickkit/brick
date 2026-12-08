@@ -80,7 +80,14 @@ A limit that cannot reach its storage has two ways to answer. Each limit picks o
 | `"count"` (default) | Runs, counted in the memory of this process. Each process enforces the limit alone, so the total across processes can pass `max`. | Availability |
 | `"reject"`          | Fails with `SERVICE_UNAVAILABLE` (503), and the handler does not run.                                                             | Strictness   |
 
-Both modes probe the storage once a second. Counting and rejecting each stop after the storage has answered for ten seconds. In `"count"` mode a Redis outage never refuses a call, and it logs one warning. Use `"reject"` where a count that is too high does more harm than a refused call, such as a sign-in that guards against password guessing:
+While the storage is down, Brick logs one warning and probes it once a second. The two modes come back differently:
+
+- `"count"` goes back to the storage after it has answered for ten seconds. The wait keeps a counter from flapping between memory and the storage.
+- `"reject"` keeps no counter in memory, so it needs no wait. Once the probe is due, the next call that arrives tries the storage itself. If the storage answers, the call runs and later calls use the storage. If it does not, the call answers 503, and the next try is a second later. Recovery does not depend on how much traffic arrives.
+
+A call refused with 503 carries `Retry-After: 1`. It is not logged and it does not reach `onError`, since one error per request would flood both during an outage. The warning at the start of the outage is the signal. A real 5xx, such as a handler that throws, is still logged and still reaches `onError`.
+
+In `"count"` mode a Redis outage never refuses a call. Use `"reject"` where a count that is too high does more harm than a refused call, such as a sign-in that guards against password guessing:
 
 ```ts
 import { defineService } from "@brickkit/core";
@@ -145,7 +152,11 @@ export default brick({
 
 `onRateLimited` receives `{ retryAfterSeconds, params, query, request, traceId, requestId }` and sets its own status and headers. It answers only a request that is over its limit. A request refused because the storage is down answers 503 `SERVICE_UNAVAILABLE`, whatever `onRateLimited` says.
 
-A raw endpoint has no middleware, so it has no actor: `per: "actor"` throws when the app starts. Use `"ip"`, or a function. An endpoint's `per` function receives `{ input: { params, query }, ctx: { request } }`, since the body is not read yet.
+`onRateLimited` must return a `Response` at once. An `async` function is a type error. If it returns anything else, or throws, Brick logs one error for the endpoint and answers the standard 429 for that request, so a bug in the hook does not tell a limited client that the call succeeded. `onRateLimited` without `rateLimit` throws when the app starts. In OpenAPI, an endpoint with `onRateLimited` documents no 429, since its answer is yours.
+
+A raw endpoint has no middleware, so it has no actor: `per: "actor"` is a type error and throws when the app starts. Use `"ip"`, or a function. An endpoint's `per` function receives `{ input: { params, query }, ctx: { request } }`, since the body is not read yet. The path parameters are decoded and keep their case, so `/t/Spring` and `/t/spring` are two keys. If the handler treats them as one resource, lowercase and trim the value in `per` the same way.
+
+`per: "ip"` counts nothing for a request with no address, such as one handed to `app.handle` without `clientIp`. An endpoint logs one warning for that, so an app mounted in-process does not run unlimited without a sign. See [Behind a proxy, say where the address is](#behind-a-proxy-say-where-the-address-is).
 
 ## `per` picks whose calls count together
 

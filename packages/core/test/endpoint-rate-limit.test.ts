@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { Effect } from "effect";
 import {
   brick,
@@ -6,9 +6,11 @@ import {
   defineService,
   defineStorage,
   memory,
+  StorageUnavailableError,
   type EndpointDefinition,
 } from "../src";
 import { endpointPaths } from "../src/endpoints";
+import { generateOpenApiSpec } from "../src";
 import { get, track } from "./helpers";
 
 const storage = () => defineStorage({ driver: memory() });
@@ -186,12 +188,13 @@ describe("rateLimit on endpoints", () => {
   });
 
   it("refuses per actor, since an endpoint runs no middleware", () => {
-    const actor = {
+    const actor: EndpointDefinition = {
       method: "GET",
       path: "/me",
+      // @ts-expect-error an endpoint has no actor, so the type refuses "actor" too
       rateLimit: { per: "actor", max: 1, windowMs: 1000 },
       handler: () => Effect.succeed("ok"),
-    } satisfies EndpointDefinition;
+    };
     expect(() => brick({ services: [], endpoints: [actor] })).toThrow(
       `Endpoint 'GET /me' limits per "actor", but an endpoint runs no middleware`,
     );
@@ -237,11 +240,215 @@ describe("rateLimit on endpoints", () => {
     expect(response.status).toBe(500);
   });
 
-  it("is described in OpenAPI as a 429 with Retry-After", () => {
+  it("is described in OpenAPI as a 429 with Retry-After and the error schema", () => {
     const { app } = pixel();
     const [endpoint] = app.listEndpoints();
     const operation = endpointPaths([endpoint!])["/px/{id}"].get;
     expect(operation.responses["429"].headers["Retry-After"]).toBeDefined();
+    expect(JSON.stringify(operation.responses["429"].content)).toContain(
+      "ErrorEnvelope",
+    );
+    expect(operation.responses["503"]).toBeUndefined();
     expect(JSON.stringify(operation)).not.toContain("windowMs");
+  });
+
+  it("describes the 503 of a limit that rejects, and no 429 where onRateLimited answers in its own format", () => {
+    const { app } = pixel({
+      rateLimit: {
+        per: "ip",
+        max: 1,
+        windowMs: 1000,
+        whenStorageDown: "reject",
+      },
+      onRateLimited: () => new Response("no"),
+    });
+    const document = generateOpenApiSpec({ services: [] });
+    const [endpoint] = app.listEndpoints();
+    const { responses } = endpointPaths([endpoint!])["/px/{id}"].get;
+    expect(document.components.schemas.ErrorEnvelope).toBeDefined();
+    expect(responses["429"]).toBeUndefined();
+    expect(responses["503"].headers["Retry-After"]).toBeDefined();
+    expect(JSON.stringify(responses["503"].content)).toContain(
+      "SERVICE_UNAVAILABLE",
+    );
+  });
+});
+
+describe("onRateLimited", () => {
+  const over = async (onRateLimited: unknown) => {
+    const { app, calls } = pixel({
+      rateLimit: { per: "ip", max: 1, windowMs: 60_000 },
+      onRateLimited: onRateLimited as never,
+    });
+    await hit(app);
+    const responses = [await hit(app), await hit(app)];
+    return { responses, calls };
+  };
+
+  it("answers the 429 error, and logs once, when it returns anything but a Response", async () => {
+    for (const hook of [
+      async () => new Response("late"),
+      () => "string",
+      () => undefined,
+      () => {
+        throw new Error("hook bug");
+      },
+    ]) {
+      const error = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { responses, calls } = await over(hook);
+        for (const response of responses) {
+          expect(response.status).toBe(429);
+          expect(response.headers.get("retry-after")).toBe("60");
+          expect(await response.json()).toMatchObject({ code: "RATE_LIMITED" });
+        }
+        expect(calls).toHaveLength(1);
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(error.mock.calls[0]?.join(" ")).toContain("onRateLimited");
+      } finally {
+        error.mockRestore();
+      }
+    }
+  });
+
+  it("is a type error to give it an async function", () => {
+    // @ts-expect-error a promise is not a Response
+    const hook: EndpointDefinition["onRateLimited"] = async () =>
+      new Response("late");
+    expect(hook).toBeDefined();
+  });
+
+  it("is refused at mount without a rateLimit", () => {
+    const orphan = {
+      method: "GET",
+      path: "/x",
+      onRateLimited: () => new Response("no"),
+      handler: () => Effect.succeed("ok"),
+    } satisfies EndpointDefinition;
+    expect(() => brick({ services: [], endpoints: [orphan] })).toThrow(
+      "Endpoint 'GET /x' sets onRateLimited but no rateLimit",
+    );
+    const app = track(brick({ services: [], requestLogging: false }));
+    expect(() => app.endpoint(orphan)).toThrow(
+      "onRateLimited but no rateLimit",
+    );
+  });
+
+  it("keeps the trace headers of the server on a custom answer, over its own", async () => {
+    const { app } = pixel({
+      rateLimit: { per: "ip", max: 1, windowMs: 60_000 },
+      onRateLimited: () =>
+        new Response("no", {
+          status: 200,
+          headers: { "x-trace-id": "mine", "x-request-id": "mine" },
+        }),
+    });
+    await hit(app);
+    const limited = await get(app, "/px/a", {
+      "x-ip": "1.1.1.1",
+      "x-request-id": "req-7",
+    });
+    expect(limited.headers.get("x-request-id")).toBe("req-7");
+    expect(limited.headers.get("x-trace-id")).not.toBe("mine");
+    expect(limited.headers.get("x-trace-id")).toMatch(/.+/);
+  });
+});
+
+describe("rateLimit on endpoints, edge cases", () => {
+  it("does not let HEAD reach the handler or count", async () => {
+    const { app, calls } = pixel();
+    const head = await app.handle(
+      new Request("http://localhost/px/a", {
+        method: "HEAD",
+        headers: { "x-ip": "1.1.1.1" },
+      }),
+    );
+    expect(head.status).toBe(404);
+    expect(calls).toHaveLength(0);
+    expect((await hit(app)).status).toBe(200);
+    expect((await hit(app)).status).toBe(200);
+  });
+
+  it("warns once when a per ip limit finds no address, and does not limit", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const calls: string[] = [];
+      const app = track(
+        brick({
+          services: [],
+          endpoints: [
+            {
+              method: "GET",
+              path: "/noaddr",
+              rateLimit: { per: "ip", max: 1, windowMs: 60_000 },
+              handler: () => Effect.sync(() => void calls.push("x")),
+            },
+          ],
+          storage: storage(),
+          requestLogging: false,
+        }),
+      );
+      for (let i = 0; i < 3; i++)
+        expect((await get(app, "/noaddr")).status).toBe(200);
+      expect(calls).toHaveLength(3);
+      const lines = warn.mock.calls.filter(([line]) =>
+        String(line).includes("no client address"),
+      );
+      expect(lines).toHaveLength(1);
+      expect(String(lines[0]?.[0])).toContain("endpoint 'GET /noaddr'");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("serves a count limit from memory and refuses a reject limit that follows it, while the storage is down", async () => {
+    const inner = memory();
+    let down = false;
+    const flaky = defineStorage({
+      driver: {
+        ...inner,
+        increment: (key, ttlMs) =>
+          down
+            ? Promise.reject(new StorageUnavailableError({ message: "down" }))
+            : inner.increment(key, ttlMs),
+      },
+    });
+    const mixed = track(
+      brick({
+        services: [],
+        endpoints: [
+          {
+            method: "GET",
+            path: "/mixed",
+            rateLimit: [
+              { per: () => "a", max: 1, windowMs: 60_000 },
+              {
+                per: () => "b",
+                max: 5,
+                windowMs: 60_000,
+                whenStorageDown: "reject",
+              },
+            ],
+            handler: () => Effect.succeed("ok"),
+          },
+        ],
+        storage: flaky,
+        requestLogging: false,
+      }),
+    );
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await get(mixed, "/mixed")).status).toBe(200);
+      down = true;
+      // The count limit is served from memory, the reject limit behind it refuses.
+      const refused = await get(mixed, "/mixed");
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("retry-after")).toBe("1");
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
   });
 });
