@@ -66,6 +66,41 @@ it("ships an order", () =>
 
 `action.run(input)` runs the whole call as HTTP would. It decodes the input, runs the rate limit and `guard`, runs `execute`, and checks the output. A failure arrives in the Effect's error channel with its tag, so `Effect.flip` turns a refused call into a value you can assert on.
 
+## Read a failure's status with `toWireError`
+
+`run` fails with the error itself, where an HTTP caller gets its JSON. The standard classes such as `NotFound` keep their status in a class annotation, so the instance has no `status` property. Pass the error to `toWireError` from `@brickkit/core` to read `status`, `code` and `details` as the wire sends them:
+
+```ts
+import { defineService, NotFound, toWireError } from "@brickkit/core";
+import { Schema } from "effect";
+const orders = defineService("orders");
+const get = orders.action({
+  name: "get",
+  public: true,
+  input: Schema.Struct({ id: Schema.String }),
+  execute: function* () {
+    return yield* new NotFound({ message: "No such order" });
+  },
+});
+// ---cut---
+import { expect, it } from "bun:test";
+import { TestApp } from "@brickkit/core/testing";
+import { Effect } from "effect";
+
+it("answers 404 for a missing order", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const error = yield* get.run({ id: "nope" }).pipe(Effect.flip);
+      expect(toWireError(error)).toMatchObject({
+        status: 404,
+        code: "NOT_FOUND",
+      });
+    }).pipe(Effect.provide(TestApp.layer({ services: [orders] }))),
+  ));
+```
+
+A thrown value that is not a declared failure reaches the test as `InternalServerError`, which answers 500 over HTTP. To assert the JSON itself, send a request through `fetch`, as in the next section.
+
 ## Provide a double for what the middleware provides
 
 `run` has no request, so the service's middleware has nothing to read. Merge a `Layer.succeed(Actor)({ ... })` into the test's layer for each service that the middleware provides. `run` requires that service in its type, so the compiler tells you when it is missing.
