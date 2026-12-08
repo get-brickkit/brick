@@ -1,6 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
-import { Context, Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
+import {
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Scope,
+} from "effect";
 import {
   defineDatabase,
   defineListener,
@@ -30,6 +38,8 @@ interface ListenerConfig {
   on: string | string[];
   run: (delivery: EventDelivery) => Effect.Effect<void, unknown, any>;
   maxAttempts?: number;
+  concurrency?: number;
+  claimTimeout?: Duration.Input;
 }
 
 /** An app's events over a Postgres database of their own, built the way `brick` builds them. */
@@ -236,6 +246,70 @@ suite("events on Postgres", () => {
       delivered: 200,
       dead: 0,
     });
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  });
+
+  it("holds a listener to its concurrency, and leaves the others alone", async () => {
+    let active = 0;
+    let peak = 0;
+    let free = 0;
+    const ctx = await setup([
+      {
+        name: "capped",
+        on: "item.create",
+        concurrency: 2,
+        run: () =>
+          Effect.gen(function* () {
+            peak = Math.max(peak, ++active);
+            yield* Effect.sleep(20);
+            active--;
+          }),
+      },
+      { name: "free", on: "item.create", run: () => sync(() => free++) },
+    ]);
+    for (let i = 0; i < 7; i++) await ctx.record();
+    expect(await ctx.hub.drain()).toBe(14);
+    expect(peak).toBe(2);
+    expect(free).toBe(7);
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 14, claimed: 0 });
+  });
+
+  it("takes a slow delivery over by the dispatcher's claim timeout, unless its listener asks for longer", async () => {
+    const calls = { short: 0, long: 0 };
+    // Only the first run is slow: a takeover finishes at once.
+    const slow = (name: "short" | "long") => ({
+      ...(name === "long" ? { claimTimeoutMs: 10_000 } : {}),
+      run: () =>
+        Effect.gen(function* () {
+          if (++calls[name] === 1) yield* Effect.sleep(300);
+        }),
+    });
+    const deliverables = { short: slow("short"), long: slow("long") };
+    const ctx = await setup([
+      { name: "short", on: "item.create", run: () => Effect.void },
+      { name: "long", on: "item.create", run: () => Effect.void },
+    ]);
+    await ctx.record();
+    const other = defineDatabase({ postgres: url!, tables: {}, max: 5 });
+    const otherRuntime = disposeAfter(ManagedRuntime.make(other.layer));
+    const otherDb = await otherRuntime.runPromise(other.Database);
+    const scope = Effect.runSync(Scope.make());
+    const dispatcher = (db: any) =>
+      makeDispatcher({
+        db,
+        table: ctx.outbox,
+        listener: (name) => deliverables[name as "short" | "long"],
+        names: () => ["short", "long"],
+        options: { timer: false, claimTimeoutMs: 50 },
+        context: Context.empty(),
+        scope,
+      });
+    const running = ctx.run(dispatcher(ctx.db).drain);
+    await waitFor(() => calls.short === 1 && calls.long === 1);
+    await Bun.sleep(80);
+    await otherRuntime.runPromise(dispatcher(otherDb).drain);
+    await running;
+    expect(calls).toEqual({ short: 2, long: 1 });
     await Effect.runPromise(Scope.close(scope, Exit.void));
   });
 

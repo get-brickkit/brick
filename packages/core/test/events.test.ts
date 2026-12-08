@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   Clock,
   Context,
+  Duration,
   Effect,
   Layer,
   ManagedRuntime,
@@ -66,6 +67,8 @@ interface ListenerConfig {
   on: string | string[];
   run: (delivery: EventDelivery) => Effect.Effect<void, unknown, any>;
   maxAttempts?: number;
+  concurrency?: number;
+  claimTimeout?: Duration.Input;
   errors?: ErrorClasses;
   retry?: (error: any) => "retry" | "dead";
 }
@@ -134,6 +137,21 @@ describe("defineListener", () => {
     expect(() =>
       defineListener({ name: "a", on: "a", run, maxAttempts: 0 }),
     ).toThrow("maxAttempts");
+  });
+
+  it("refuses a bad concurrency and a bad claim timeout", () => {
+    const base = { name: "a", on: "a", run: noop };
+    for (const concurrency of [0, -1, 1.5, Number.NaN])
+      expect(() => defineListener({ ...base, concurrency })).toThrow(
+        "concurrency must be a positive integer",
+      );
+    for (const claimTimeout of [0, -1, "Infinity", "nonsense" as any])
+      expect(() => defineListener({ ...base, claimTimeout })).toThrow(
+        "claimTimeout must be a positive, finite duration",
+      );
+    expect(
+      defineListener({ ...base, concurrency: 2, claimTimeout: "5 minutes" }),
+    ).toMatchObject({ concurrency: 2, claimTimeout: "5 minutes" });
   });
 
   it("accepts one name or a list", () => {
@@ -628,6 +646,113 @@ describe("delivering events", () => {
     );
     await ctx.hub.drain();
     expect(calls).toEqual([]);
+  });
+
+  it("holds a listener to its concurrency, and leaves the others alone", async () => {
+    let active = 0;
+    let peak = 0;
+    const done: string[] = [];
+    const ctx = await setup([
+      {
+        name: "capped",
+        on: "item.create",
+        concurrency: 2,
+        run: () =>
+          Effect.gen(function* () {
+            peak = Math.max(peak, ++active);
+            yield* Effect.sleep(20);
+            active--;
+            done.push("capped");
+          }),
+      },
+      {
+        name: "free",
+        on: "item.create",
+        run: () => sync(() => done.push("free")),
+      },
+    ]);
+    for (let i = 0; i < 7; i++) await ctx.record();
+    // The first claim takes two of the capped and all of the free deliveries.
+    expect(await ctx.hub.drain()).toBe(14);
+    expect(peak).toBe(2);
+    expect(done.filter((name) => name === "capped")).toHaveLength(7);
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 14, claimed: 0 });
+  });
+
+  it("claims nothing for a listener at its cap, so a waiting row keeps no claim", async () => {
+    const gate = Promise.withResolvers<void>();
+    const ctx = await setup([
+      {
+        name: "capped",
+        on: "item.create",
+        concurrency: 1,
+        run: () => Effect.promise(() => gate.promise),
+      },
+    ]);
+    await ctx.record();
+    await ctx.record();
+    const first = ctx.hub.drain();
+    await waitFor(async () => (await ctx.hub.counts()).claimed === 1);
+    await ctx.run(Effect.void);
+    // Another sweep finds the listener full and leaves the second row pending.
+    expect(await ctx.hub.counts()).toMatchObject({ pending: 1, claimed: 1 });
+    gate.resolve();
+    await first;
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 2, pending: 0 });
+  });
+
+  it("starts the next capped delivery when a slot frees, not on the next interval", async () => {
+    let active = 0;
+    let peak = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "capped",
+          on: "item.create",
+          concurrency: 1,
+          run: () =>
+            Effect.gen(function* () {
+              peak = Math.max(peak, ++active);
+              yield* Effect.sleep(5);
+              active--;
+            }),
+        },
+      ],
+      { timer: true, intervalMs: 60_000 },
+    );
+    await ctx.hub.start();
+    for (let i = 0; i < 5; i++) await ctx.record();
+    await waitFor(async () => (await ctx.hub.counts()).delivered === 5);
+    expect(peak).toBe(1);
+  });
+
+  it("takes a slow delivery over by the dispatcher's claim timeout, unless its listener asks for longer", async () => {
+    const file = join(dir, `claim-${++serial}.sqlite`);
+    const calls = { short: 0, long: 0 };
+    // Only the first run is slow: a takeover finishes at once.
+    const slow = (name: "short" | "long") => () =>
+      Effect.gen(function* () {
+        if (++calls[name] === 1) yield* Effect.sleep(300);
+      });
+    const listeners: ListenerConfig[] = [
+      { name: "short", on: "item.create", run: slow("short") },
+      {
+        name: "long",
+        on: "item.create",
+        claimTimeout: "10 seconds",
+        run: slow("long"),
+      },
+    ];
+    const first = await setup(listeners, { claimTimeoutMs: 50 }, file);
+    const second = await setup(listeners, { claimTimeoutMs: 50 }, file);
+    await first.record();
+    const running = first.hub.drain();
+    await waitFor(() => calls.short === 1 && calls.long === 1);
+    await Bun.sleep(80);
+    // The default claim is stale and taken again; the one with its own timeout is not.
+    await second.hub.drain();
+    await running;
+    expect(calls).toEqual({ short: 2, long: 1 });
   });
 
   it("keeps no delivered rows when retention is zero", async () => {

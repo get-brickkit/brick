@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type { Duration, Effect } from "effect";
 import type { ErrorClasses } from "../errors";
 import type { Schedule } from "../schedules/schedule";
 
@@ -94,6 +94,18 @@ export interface EventListener<TPayload = any> {
   readonly retry?: (error: ListenerFailure<any>) => RetryDecision;
   /** Attempts before the delivery is parked as dead. Defaults to the dispatcher's. */
   readonly maxAttempts?: number;
+  /**
+   * Most deliveries of this listener that run at once in one process. Without
+   * it only `dispatch.batchSize` limits them. The cap is per process, not
+   * across processes: each process that delivers events runs up to this many.
+   */
+  readonly concurrency?: number;
+  /**
+   * How long a delivery of this listener may run before another dispatcher can
+   * claim it again, as a Duration (`"5 minutes"`). Defaults to the dispatcher's
+   * `claimTimeoutMs`. A delivery still running past it runs a second time.
+   */
+  readonly claimTimeout?: Duration.Input;
 }
 
 /** How the dispatcher delivers recorded events. */
@@ -110,7 +122,7 @@ export interface DispatchOptions {
   batchSize?: number;
   /** Attempts before a delivery is parked as dead. Default 8. */
   maxAttempts?: number;
-  /** How long a claimed delivery may run before another dispatcher takes it, in milliseconds. Default 60000. */
+  /** How long a claimed delivery may run before another dispatcher takes it, in milliseconds. Default 60000. A listener's own `claimTimeout` replaces it. */
   claimTimeoutMs?: number;
   /** Longest wait before a retry, in milliseconds. Default 300000. */
   maxBackoffMs?: number;

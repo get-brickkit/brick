@@ -188,6 +188,27 @@ The dispatcher polls the outbox, claims due rows, and runs their listeners. It a
 
 Several processes can share one outbox. Each one claims rows before it runs them, so a delivery runs in one process at a time. A process that dies mid-delivery leaves a claimed row, and another process takes it over after `claimTimeoutMs`.
 
+## Cap a listener's concurrency and claim time
+
+Two options on `defineListener` change how one listener is delivered. Both are off by default, and a listener that sets neither behaves as the `dispatch` options describe.
+
+```ts
+import { defineListener } from "@brickkit/core";
+import { Effect } from "effect";
+// ---cut---
+const importContacts = defineListener({
+  name: "import-contacts",
+  on: "import.requested",
+  concurrency: 2,
+  claimTimeout: "10 minutes",
+  run: () => Effect.sleep("5 minutes"),
+});
+```
+
+`concurrency` is the most deliveries of this listener that run at once in one process, a positive integer. Without it, only `batchSize` limits the listener, and that limit is shared by every listener. The cap counts per process, not across the app: two worker processes with `concurrency: 2` run up to four deliveries at once. A listener at its cap is not claimed at all, so a delivery that waits for a free slot stays `pending` with no claim running out. A finished delivery starts the next one without waiting for `intervalMs`. The cap cannot exceed `batchSize`.
+
+`claimTimeout` is a [Duration](https://effect.website/docs/data-types/duration/) (`"10 minutes"`, `{ minutes: 10 }`, or milliseconds) that replaces `claimTimeoutMs` for this listener, and must be finite and positive. A claim is how Brick knows a process is still working on a delivery: once it is older than the timeout, another dispatcher can claim the row and run it again. A delivery that runs longer than its timeout therefore runs twice, and a late result from the first run is ignored. If a listener takes a minute or more, set `claimTimeout` above its longest run, with room for a slow database or a busy process. A long timeout also delays the takeover after a crash by as much, so do not set it far above what the listener needs. Brick reads both options from the listener at claim time, so they add no column to the outbox.
+
 ## Listeners can be durable workflows
 
 With `workflow: true`, a listener's `run` is a durable workflow. It can split its work into activities that do not repeat after a restart, and it can sleep for days. See [Workflows](/docs/workflows).

@@ -1,4 +1,15 @@
-import { and, asc, desc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  lt,
+  lte,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import {
   Cause,
   type Context,
@@ -41,6 +52,10 @@ export interface DeadDelivery {
 /** What the dispatcher runs for a delivery: the listener, with the app's services already provided. */
 export interface Deliverable {
   readonly maxAttempts?: number;
+  /** Most deliveries of this listener that run at once in this process. */
+  readonly concurrency?: number;
+  /** Replaces the dispatcher's claim timeout for this listener, in milliseconds. */
+  readonly claimTimeoutMs?: number;
   readonly errors?: EventListener["errors"];
   readonly retry?: EventListener["retry"];
   readonly run: (delivery: EventDelivery) => Effect.Effect<void, unknown>;
@@ -145,6 +160,8 @@ export function makeDispatcher(config: {
   db: any;
   table: OutboxTable;
   listener: (name: string) => Deliverable | undefined;
+  /** The names of the app's listeners, to find the ones with their own `concurrency` or claim timeout. */
+  names?: () => Iterable<string>;
   options: DispatchOptions;
   context: Context.Context<never>;
   scope: Scope.Scope;
@@ -160,25 +177,69 @@ export function makeDispatcher(config: {
   let worker: Fiber.Fiber<number> | undefined;
   let lastPurge = 0;
 
+  // What the listeners ask for, read from their definitions: nothing is stored on a row.
+  const caps = new Map<string, number>();
+  const timeouts = new Map<string, number>();
+  for (const name of config.names?.() ?? []) {
+    const found = listenerOf(name);
+    if (found?.concurrency !== undefined) caps.set(name, found.concurrency);
+    if (found?.claimTimeoutMs !== undefined)
+      timeouts.set(name, found.claimTimeoutMs);
+  }
+  /** Deliveries running now, for the listeners with a cap. */
+  const running = new Map<string, number>();
+
   const claim = (limit: number) =>
     Effect.flatMap(nowDate, (now) => claimAt(limit, now));
 
   const claimAt = (limit: number, now: Date) => {
-    const stale = new Date(now.getTime() - options.claimTimeoutMs);
+    const staleBy = (ms: number) =>
+      lt(table.claimedAt, new Date(now.getTime() - ms));
+    const stale = timeouts.size
+      ? or(
+          and(
+            notInArray(table.listener, [...timeouts.keys()]),
+            staleBy(options.claimTimeoutMs),
+          ),
+          ...[...timeouts].map(([name, ms]) =>
+            and(eq(table.listener, name), staleBy(ms)),
+          ),
+        )
+      : staleBy(options.claimTimeoutMs);
     const due = or(
       and(eq(table.status, "pending"), lte(table.availableAt, now)),
-      and(eq(table.status, "claimed"), lt(table.claimedAt, stale)),
+      and(eq(table.status, "claimed"), stale),
     );
+    // A listener at its cap is not claimed at all: a claim that waits for a
+    // free slot would run out its timeout, and another worker would take it.
+    const groups = [
+      {
+        where: caps.size
+          ? and(due, notInArray(table.listener, [...caps.keys()]))
+          : due,
+        limit,
+      },
+      ...[...caps].flatMap(([name, cap]) => {
+        const room = Math.min(limit, cap - (running.get(name) ?? 0));
+        return room > 0
+          ? [{ where: and(due, eq(table.listener, name)), limit: room }]
+          : [];
+      }),
+    ];
     return runInTransaction(db, (tx) =>
       Effect.gen(function* () {
-        let select = tx
-          .select()
-          .from(table)
-          .where(due)
-          .orderBy(asc(table.seq))
-          .limit(limit);
-        if (postgres) select = select.for("update", { skipLocked: true });
-        const picked = yield* query<OutboxRow[]>(select);
+        const found: OutboxRow[] = [];
+        for (const group of groups) {
+          let select = tx
+            .select()
+            .from(table)
+            .where(group.where)
+            .orderBy(asc(table.seq))
+            .limit(group.limit);
+          if (postgres) select = select.for("update", { skipLocked: true });
+          found.push(...(yield* query<OutboxRow[]>(select)));
+        }
+        const picked = found.sort((a, b) => a.seq - b.seq).slice(0, limit);
         if (!picked.length) return [] as OutboxRow[];
         yield* query(
           tx
@@ -308,7 +369,21 @@ export function makeDispatcher(config: {
     if (room <= 0) return 0;
     const rows = yield* claim(room);
     for (const row of rows) {
-      const fiber = yield* fork(Effect.interruptible(deliver(row)));
+      const capped = caps.has(row.listener);
+      if (capped)
+        running.set(row.listener, (running.get(row.listener) ?? 0) + 1);
+      const fiber = yield* fork(
+        Effect.interruptible(deliver(row)).pipe(
+          Effect.ensuring(
+            Effect.suspend(() => {
+              if (!capped) return Effect.void;
+              running.set(row.listener, running.get(row.listener)! - 1);
+              // A slot is free: take the next waiting delivery now, not on the next interval.
+              return worker ? Effect.asVoid(fork(backgroundTick)) : Effect.void;
+            }),
+          ),
+        ),
+      );
       inFlight.add(fiber);
       fiber.addObserver(() => inFlight.delete(fiber));
     }

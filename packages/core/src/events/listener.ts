@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
 import { handler, type AnyHandled } from "../handler";
 import type { ErrorClasses } from "../errors";
 import { decodePayload, isEventRef, type EventRef } from "./catalog";
@@ -26,6 +26,10 @@ type ListenerConfig<
   name: string;
   on: TOn;
   maxAttempts?: number;
+  /** Most deliveries of this listener that run at once in one process. Default: only `dispatch.batchSize` limits them. */
+  concurrency?: number;
+  /** How long a delivery may run before another dispatcher claims it again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
+  claimTimeout?: Duration.Input;
   /** The error classes `run` may fail with, so `retry` can tell them apart. */
   errors?: TErrors;
   /** Decides what a failure does next. Without it every failure retries until `maxAttempts`. */
@@ -67,10 +71,14 @@ type ListenerConfig<
  * @param config - `name` (unique; it is part of each delivery's id), `on` (a
  * declared event such as `orders.shipped`, which types the payload, or an event
  * name; or a list of either; a trailing `*` matches a prefix, as in `user.*`),
- * `run` (an Effect, or a generator that yields them), and optionally `maxAttempts`, `errors` and `retry`.
+ * `run` (an Effect, or a generator that yields them), and optionally `maxAttempts`,
+ * `concurrency` (most deliveries running at once in one process), `claimTimeout`
+ * (how long a delivery may run before another dispatcher claims it again; a
+ * Duration, default 60 seconds), `errors` and `retry`.
  * @returns The listener.
  * @throws When the name is empty or contains `:`, `on` is empty, or
- * `maxAttempts` is not a positive integer.
+ * `maxAttempts` or `concurrency` is not a positive integer, or `claimTimeout`
+ * is not a positive finite duration.
  * @example
  * const welcome = defineListener({
  *   name: "welcome-email",
@@ -128,6 +136,12 @@ export function defineListener(
     ...(config.maxAttempts !== undefined
       ? { maxAttempts: config.maxAttempts }
       : {}),
+    ...(config.concurrency !== undefined
+      ? { concurrency: config.concurrency }
+      : {}),
+    ...(config.claimTimeout !== undefined
+      ? { claimTimeout: config.claimTimeout }
+      : {}),
   });
 }
 
@@ -136,7 +150,8 @@ export function defineListener(
  * is not a positive integer, or `run` is not a function.
  */
 export function validateListener(listener: EventListener): void {
-  const { name, on, maxAttempts, run, workflow } = listener;
+  const { name, on, maxAttempts, concurrency, claimTimeout, run, workflow } =
+    listener;
   if (typeof name !== "string" || !name)
     throw new Error("An event listener needs a name");
   // A listener's name ends its delivery ids: see `deliveryId`.
@@ -155,8 +170,31 @@ export function validateListener(listener: EventListener): void {
     throw new Error(
       `Event listener '${name}': maxAttempts must be a positive integer`,
     );
+  if (
+    concurrency !== undefined &&
+    (!Number.isInteger(concurrency) || concurrency < 1)
+  )
+    throw new Error(
+      `Event listener '${name}': concurrency must be a positive integer`,
+    );
+  if (claimTimeout !== undefined && !(claimTimeoutMs(claimTimeout) > 0))
+    throw new Error(
+      `Event listener '${name}': claimTimeout must be a positive, finite duration`,
+    );
   if (typeof run !== "function")
     throw new Error(`Event listener '${name}': run must be a function`);
   if (workflow !== undefined && typeof workflow !== "boolean")
     throw new Error(`Event listener '${name}': workflow must be true or false`);
+}
+
+/** A listener's `claimTimeout` in milliseconds, or `NaN` when it is not a finite duration. */
+export function claimTimeoutMs(input: Duration.Input): number {
+  try {
+    const duration = Duration.fromInputUnsafe(input);
+    return Duration.isFinite(duration)
+      ? Math.ceil(Duration.toMillis(duration))
+      : NaN;
+  } catch {
+    return NaN;
+  }
 }

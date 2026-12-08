@@ -23,7 +23,7 @@ import {
   scheduleWorkflow,
   type WorkflowStarter,
 } from "./workflow";
-import { validateListener } from "./listener";
+import { claimTimeoutMs, validateListener } from "./listener";
 import type { Schedule } from "../schedules/schedule";
 import {
   isOutboxTable,
@@ -336,8 +336,12 @@ export function createEvents(
         if (!listener) return undefined;
         let found = deliverables.get(name);
         if (!found) {
-          const { run, errors, retry, maxAttempts } = listener;
+          const { run, errors, retry, maxAttempts, concurrency } = listener;
           found = {
+            ...(concurrency !== undefined ? { concurrency } : {}),
+            ...(listener.claimTimeout !== undefined
+              ? { claimTimeoutMs: claimTimeoutMs(listener.claimTimeout) }
+              : {}),
             ...(errors ? { errors } : {}),
             ...(retry ? { retry } : {}),
             ...(maxAttempts !== undefined ? { maxAttempts } : {}),
@@ -386,6 +390,7 @@ export function createEvents(
             db,
             table,
             listener: deliverable,
+            names: () => byName.keys(),
             options: dispatch || {},
             context,
             scope,
