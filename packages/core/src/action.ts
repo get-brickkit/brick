@@ -210,6 +210,8 @@ export interface Action<
   readonly webhook?: {
     readonly maxBodyBytes: number;
     readonly replay: false | { readonly ttlMs: number };
+    /** Where it is served, when it is not under the service's route. */
+    readonly absolutePath?: string;
   };
   /** Set on a webhook: answers a delivery, given the request. The result may be a `Response`. */
   readonly deliver?: (
@@ -241,6 +243,8 @@ export interface Call {
   readonly wire?: Wire | undefined;
   /** The id of the delivery, in a webhook that remembers the events it has handled. */
   readonly eventId?: string | undefined;
+  /** The body of a webhook delivery, exactly as it arrived. */
+  readonly rawBody?: Uint8Array | undefined;
 }
 
 /** Continues a call with the next stage. */

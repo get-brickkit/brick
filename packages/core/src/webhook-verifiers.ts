@@ -1,15 +1,35 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Clock, Effect, Redacted } from "effect";
+import { handler, type Handled, type Yielded } from "./handler";
 import type { SecretRef } from "./secrets";
 import type { WebhookRequest, WebhookVerifier } from "./webhook";
 
 type SecretInput = string | Redacted.Redacted<string> | SecretRef<string>;
-/** One secret, or several so a secret can be rotated: any one that verifies accepts. A `Redacted` keeps it out of logs; a `SecretRef` (from `defineSecret`) is read at each delivery. */
-export type WebhookSecret = SecretInput | readonly SecretInput[];
+/** What a secret lookup finds: one secret, several, or `undefined` for none (the delivery is refused). */
+type Found = SecretInput | readonly SecretInput[] | undefined;
+/**
+ * A secret looked up for each delivery, such as a tenant's from the database.
+ * It receives the delivery as the verifier does, may `yield*` the app's
+ * services, and returns the secret (or several), `undefined` when there is
+ * none. Return a `Redacted` so the value stays out of logs. A lookup that
+ * fails, throws or finds nothing refuses the delivery with the same 401 a bad
+ * signature gets. It runs before the signature is checked, on a body not yet
+ * trusted: keep it one cheap keyed read.
+ */
+export type WebhookSecretLookup<R = never, Y extends Yielded = never> = (
+  request: WebhookRequest,
+) => Handled<Found, unknown, R, Y>;
+/** One secret, or several so a secret can be rotated: any one that verifies accepts. A `Redacted` keeps it out of logs; a `SecretRef` (from `defineSecret`) is read at each delivery. A function looks it up per delivery. */
+export type WebhookSecret<R = never, Y extends Yielded = never> =
+  | SecretInput
+  | readonly SecretInput[]
+  | WebhookSecretLookup<R, Y>;
 
-function valuesOf(secret: WebhookSecret): string[] {
-  const list = Array.isArray(secret) ? secret : [secret];
-  const values = list.map((item: SecretInput) =>
+function valuesOf(secret: SecretInput | readonly SecretInput[]): string[] {
+  const list: readonly SecretInput[] = Array.isArray(secret)
+    ? secret
+    : [secret as SecretInput];
+  const values = list.map((item) =>
     typeof item === "string"
       ? item
       : Redacted.isRedacted(item)
@@ -19,6 +39,26 @@ function valuesOf(secret: WebhookSecret): string[] {
   if (!values.length || values.some((value) => !value.trim()))
     throw new Error("A webhook secret is empty");
   return values;
+}
+
+/**
+ * How a verifier gets its secrets for a delivery: `undefined` when a lookup
+ * found none. A fixed secret is read at each delivery, as before.
+ */
+function secretsOf<R, Y extends Yielded>(
+  secret: WebhookSecret<R, Y>,
+): (
+  request: WebhookRequest,
+) => Effect.Effect<string[] | undefined, unknown, R | Effect.Services<Y>> {
+  if (typeof secret !== "function")
+    return () => Effect.sync(() => valuesOf(secret));
+  const lookup = handler("webhook.secret", secret) as (
+    request: WebhookRequest,
+  ) => Effect.Effect<Found, unknown, R | Effect.Services<Y>>;
+  return (request) =>
+    Effect.map(lookup(request), (found) =>
+      found === undefined ? undefined : valuesOf(found),
+    );
 }
 
 function same(a: string, b: string): boolean {
@@ -38,9 +78,9 @@ function matchesAnyWithoutShortCircuit(
   return found;
 }
 
-export interface HmacSignatureOptions {
-  /** The secret the provider signs with; a list accepts any of them, to rotate. */
-  secret: WebhookSecret;
+export interface HmacSignatureOptions<R = never, Y extends Yielded = never> {
+  /** The secret the provider signs with; a list accepts any of them, to rotate; a function looks it up per delivery. */
+  secret: WebhookSecret<R, Y>;
   /** The header that carries the signature, such as `x-hub-signature-256`. */
   header: string;
   /** What the header puts before the signature, such as `sha256=`. A header without it is refused. */
@@ -59,20 +99,26 @@ export interface HmacSignatureOptions {
  * @example
  * verify: hmacSignature({ secret: hookSecret, header: "x-hub-signature-256", prefix: "sha256=" })
  */
-export function hmacSignature(options: HmacSignatureOptions): WebhookVerifier {
+export function hmacSignature<R = never, Y extends Yielded = never>(
+  options: HmacSignatureOptions<R, Y>,
+): WebhookVerifier<R | Effect.Services<Y>> {
   const {
     header,
     prefix = "",
     algorithm = "sha256",
     encoding = "hex",
   } = options;
-  const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
-    Effect.sync(() => {
+  const secrets = secretsOf(options.secret);
+  const verify: WebhookVerifier<R | Effect.Services<Y>> = (request) =>
+    Effect.gen(function* () {
+      const { rawBody, headers, method } = request;
       if (!hasBody(method)) return false;
       const value = headers.get(header);
       if (value === null || !value.startsWith(prefix)) return false;
       const given = value.slice(prefix.length);
-      const expected = valuesOf(options.secret).map((secret) =>
+      const found = yield* secrets(request);
+      if (!found) return false;
+      const expected = found.map((secret) =>
         createHmac(algorithm, secret).update(rawBody).digest(encoding),
       );
       return matchesAnyWithoutShortCircuit(
@@ -102,9 +148,9 @@ function toleranceOf(toleranceMs = 5 * 60_000): number {
   return toleranceMs;
 }
 
-export interface StandardWebhooksOptions {
-  /** The `whsec_…` secret; a list accepts any of them, to rotate. */
-  secret: WebhookSecret;
+export interface StandardWebhooksOptions<R = never, Y extends Yielded = never> {
+  /** The `whsec_…` secret; a list accepts any of them, to rotate; a function looks it up per delivery. */
+  secret: WebhookSecret<R, Y>;
   /** How far the timestamp may be from now on the Effect `Clock`, either way. Default 5 minutes. */
   toleranceMs?: number;
 }
@@ -119,12 +165,15 @@ export interface StandardWebhooksOptions {
  * @example
  * verify: standardWebhooks({ secret: billingSecret })
  */
-export function standardWebhooks(
-  options: StandardWebhooksOptions,
-): WebhookVerifier {
+export function standardWebhooks<R = never, Y extends Yielded = never>(
+  options: StandardWebhooksOptions<R, Y>,
+): WebhookVerifier<R | Effect.Services<Y>> {
   const toleranceMs = toleranceOf(options.toleranceMs);
-  const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
-    Effect.map(Clock.currentTimeMillis, (now) => {
+  const secrets = secretsOf(options.secret);
+  const verify: WebhookVerifier<R | Effect.Services<Y>> = (request) =>
+    Effect.gen(function* () {
+      const { rawBody, headers, method } = request;
+      const now = yield* Clock.currentTimeMillis;
       if (!hasBody(method)) return false;
       const header = (name: string) =>
         headers.get(`webhook-${name}`) ?? headers.get(`svix-${name}`);
@@ -138,7 +187,9 @@ export function standardWebhooks(
         Buffer.from(`${id}.${timestamp}.`),
         rawBody,
       ]);
-      const expected = valuesOf(options.secret).map((secret) =>
+      const found = yield* secrets(request);
+      if (!found) return false;
+      const expected = found.map((secret) =>
         createHmac("sha256", keyOf(secret)).update(signed).digest("base64"),
       );
       let ok = false;
@@ -156,9 +207,9 @@ export function standardWebhooks(
   });
 }
 
-export interface StripeSignatureOptions {
-  /** The endpoint's `whsec_…` signing secret; a list accepts any of them, to rotate. */
-  secret: WebhookSecret;
+export interface StripeSignatureOptions<R = never, Y extends Yielded = never> {
+  /** The endpoint's `whsec_…` signing secret; a list accepts any of them, to rotate; a function looks it up per delivery. */
+  secret: WebhookSecret<R, Y>;
   /** How far the timestamp may be from now on the Effect `Clock`, either way. Default 5 minutes, as Stripe's libraries use. */
   toleranceMs?: number;
 }
@@ -173,12 +224,15 @@ export interface StripeSignatureOptions {
  * @example
  * verify: stripeSignature({ secret: stripeWebhookSecret })
  */
-export function stripeSignature(
-  options: StripeSignatureOptions,
-): WebhookVerifier {
+export function stripeSignature<R = never, Y extends Yielded = never>(
+  options: StripeSignatureOptions<R, Y>,
+): WebhookVerifier<R | Effect.Services<Y>> {
   const toleranceMs = toleranceOf(options.toleranceMs);
-  const verify: WebhookVerifier = ({ rawBody, headers, method }) =>
-    Effect.map(Clock.currentTimeMillis, (now) => {
+  const secrets = secretsOf(options.secret);
+  const verify: WebhookVerifier<R | Effect.Services<Y>> = (request) =>
+    Effect.gen(function* () {
+      const { rawBody, headers, method } = request;
+      const now = yield* Clock.currentTimeMillis;
       if (!hasBody(method)) return false;
       let timestamp: string | undefined;
       const signatures: string[] = [];
@@ -193,7 +247,9 @@ export function stripeSignature(
         return false;
       if (Math.abs(now - Number(timestamp) * 1000) > toleranceMs) return false;
       const signed = Buffer.concat([Buffer.from(`${timestamp}.`), rawBody]);
-      const expected = valuesOf(options.secret).map((secret) =>
+      const found = yield* secrets(request);
+      if (!found) return false;
+      const expected = found.map((secret) =>
         createHmac("sha256", secret).update(signed).digest("hex"),
       );
       let ok = false;
@@ -204,9 +260,9 @@ export function stripeSignature(
   return Object.assign(verify, { signsBody: true as const });
 }
 
-export interface TwilioSignatureOptions {
-  /** The account's auth token; a list accepts any of them, to rotate. */
-  authToken: WebhookSecret;
+export interface TwilioSignatureOptions<R = never, Y extends Yielded = never> {
+  /** The account's auth token; a list accepts any of them, to rotate; a function looks it up per delivery. */
+  authToken: WebhookSecret<R, Y>;
   /**
    * The URL Twilio called, exactly as Twilio signed it (the scheme, host,
    * path and query). The server cannot know it behind a proxy, so the app says.
@@ -227,9 +283,10 @@ export interface TwilioSignatureOptions {
  * @example
  * verify: twilioSignature({ authToken, url: "https://api.example.com/api/telephony/voice-status" })
  */
-export function twilioSignature(
-  options: TwilioSignatureOptions,
-): WebhookVerifier {
+export function twilioSignature<R = never, Y extends Yielded = never>(
+  options: TwilioSignatureOptions<R, Y>,
+): WebhookVerifier<R | Effect.Services<Y>> {
+  const tokens = secretsOf(options.authToken);
   return (request) =>
     Effect.gen(function* () {
       const given = request.headers.get("x-twilio-signature");
@@ -238,12 +295,14 @@ export function twilioSignature(
         typeof options.url === "string"
           ? options.url
           : yield* options.url(request);
+      if (
+        request.method !== "POST" &&
+        new URL(url).search !== new URL(request.url).search
+      )
+        return false;
+      const found = yield* tokens(request);
+      if (!found) return false;
       return yield* Effect.sync(() => {
-        if (
-          request.method !== "POST" &&
-          new URL(url).search !== new URL(request.url).search
-        )
-          return false;
         let signed = url;
         const claimed = new URL(url).searchParams.get("bodySHA256");
         // A signed bodySHA256 binds the body whatever content-type the delivery claims.
@@ -266,7 +325,7 @@ export function twilioSignature(
         }
         return matchesAnyWithoutShortCircuit(
           given,
-          valuesOf(options.authToken).map((token) =>
+          found.map((token) =>
             createHmac("sha1", token).update(signed).digest("base64"),
           ),
         );

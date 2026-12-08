@@ -127,7 +127,8 @@ export function describeRoutes(
       }
       if (
         action.config.path === undefined &&
-        !actionMeta(action).resourceAction
+        !actionMeta(action).resourceAction &&
+        !action.webhook?.absolutePath
       ) {
         const segment = kebabCase(action.name);
         if (segments.has(segment))
@@ -190,6 +191,8 @@ const ownRoute = (
   prefix: string,
 ): ActionRoute => {
   const { path, method = "POST" } = action.config;
+  if (action.webhook?.absolutePath)
+    return { method, path: action.webhook.absolutePath };
   const base = `${prefix.replace(/\/$/, "")}/${kebabCase(service)}`;
   const owned = actionMeta(action).resourceAction;
   if (owned) {

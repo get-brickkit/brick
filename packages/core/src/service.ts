@@ -248,15 +248,16 @@ export interface Service<
     E = never,
     R = never,
     G extends Yielded = never,
+    V = never,
   >(
-    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G> &
-      NoneOf<R | Effect.Services<G>, Provided<TMiddleware>>,
+    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G, V> &
+      NoneOf<R | V | Effect.Services<G>, Provided<TMiddleware>>,
   ): Action<
     TInput,
     undefined,
     TErrors,
     A,
-    R | Effect.Services<G> | TRequirement
+    R | V | Effect.Services<G> | TRequirement
   >;
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
