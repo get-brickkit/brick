@@ -215,3 +215,50 @@ service.action({
   // @ts-expect-error a plain value is not an Effect
   execute: () => 1,
 });
+
+// A wrapper types its config as the first parameter of `service.tool<…>` or `service.action<…>`. That reads the last
+// overload, so `public` stays optional there, and accepts `true`.
+const Input = Schema.Struct({ id: Schema.String });
+type ToolConfig = Parameters<
+  typeof service.tool<
+    typeof Input,
+    typeof Input,
+    readonly [],
+    never,
+    never,
+    never
+  >
+>[0];
+type ActionConfig = Parameters<
+  typeof service.action<
+    typeof Input,
+    typeof Input,
+    readonly [],
+    never,
+    never,
+    never
+  >
+>[0];
+const withoutPublic: ToolConfig = {
+  name: "w",
+  execute: ({ input }) => Effect.succeed(input),
+};
+const actionWithoutPublic: ActionConfig = {
+  name: "a",
+  execute: ({ input }) => Effect.succeed(input),
+};
+const publicTool: ToolConfig = {
+  name: "p",
+  public: true,
+  execute: ({ input }) => Effect.succeed(input),
+};
+void [withoutPublic, actionWithoutPublic, publicTool];
+// A public tool still cannot need what the middleware provides.
+service.tool({
+  name: "public-needs-actor",
+  public: true,
+  // @ts-expect-error a public tool skips the middleware, so `Actor` is missing
+  execute: function* () {
+    return (yield* Actor).id;
+  },
+});
