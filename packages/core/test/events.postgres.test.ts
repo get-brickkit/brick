@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
 import {
   Context,
@@ -97,6 +97,19 @@ async function setup(listeners: ListenerConfig[], dispatch: object = {}) {
     outbox,
   };
 }
+
+/** Hubs a test started with a short timer: stopped after it, so none ticks on past its tables. */
+const started: { stop(): Promise<void> }[] = [];
+const startHub = async (hub: {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}) => {
+  started.push(hub);
+  await hub.start();
+};
+afterEach(async () => {
+  await Promise.all(started.splice(0).map((hub) => hub.stop().catch(() => {})));
+});
 
 suite("events on Postgres", () => {
   it("commits the events with the write, and undoes both together", async () => {
@@ -334,7 +347,7 @@ suite("events on Postgres", () => {
       ],
       { timer: true, intervalMs: 5 },
     );
-    await ctx.hub.start();
+    await startHub(ctx.hub);
     await ctx.record();
     await ctx.record();
     await waitFor(async () => (await ctx.hub.counts()).claimed === 1);
@@ -367,7 +380,7 @@ suite("events on Postgres", () => {
       ],
       { timer: true, intervalMs: 10, claimTimeoutMs: 100 },
     );
-    await ctx.hub.start();
+    await startHub(ctx.hub);
     for (let i = 0; i < 3; i++) await ctx.record();
     await waitFor(async () => (await ctx.hub.counts()).delivered === 3);
     expect(interrupted).toBe(1);
