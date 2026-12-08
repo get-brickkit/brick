@@ -318,6 +318,7 @@ describe("hmacSignature", () => {
         "x-signature": createHmac("sha256", SECRET).update("").digest("hex"),
       }),
       url: "http://x",
+      params: {},
     };
     expect(
       await Effect.runPromise(verify({ ...request, method: "POST" })),
@@ -670,6 +671,7 @@ describe("twilioSignature", () => {
           }),
           url,
           method: "POST",
+          params: {},
         }),
       );
     expect(await check("application/json", json)).toBe(true);

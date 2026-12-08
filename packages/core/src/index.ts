@@ -147,6 +147,7 @@ export {
   type StripeSignatureOptions,
   type TwilioSignatureOptions,
   type WebhookSecret,
+  type WebhookSecretLookup,
   hmacSignature,
   standardWebhooks,
   stripeSignature,

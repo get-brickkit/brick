@@ -39,6 +39,38 @@ export default brick({
 
 The route is `POST /api/billing/payment-events`, the same scheme as an action. The provider gets `{ "ok": true }` unless `execute` returns something else, which may be a `Response`.
 
+## A provider that registers a fixed URL
+
+`path` moves the route within the service: `path: "/stripe"` serves `POST /api/billing/stripe`. It cannot leave `/api/billing`. `absolutePath` serves the webhook at exactly the path you give, under neither the app prefix nor the service:
+
+```ts
+import { defineService, stripeSignature, defineSecret } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const billing = defineService("billing");
+// ---cut---
+billing.webhook({
+  name: "stripeEvents",
+  absolutePath: "/webhooks/stripe",
+  verify: stripeSignature({ secret: defineSecret("STRIPE_WEBHOOK_SECRET") }),
+  input: Schema.Struct({ id: Schema.String, type: Schema.String }),
+  eventId: ({ input }) => Effect.succeed(input.id),
+  execute: ({ input }) => Effect.log(input.type),
+});
+```
+
+The webhook answers `POST /webhooks/stripe`. The default route and `/api/billing/...` no longer serve it, and OpenAPI lists the new path. `path` and `absolutePath` do not combine.
+
+The path starts with `/`, and each segment is a name of letters, digits and `. _ ~ -`, or a parameter such as `:tenant`. It has no empty segment (`//`), no trailing `/`, no bare `:`, no `.` or `..` segment, no query and no wildcard. A segment such as `/webhooks/stripe/:tenant` matches any value, and `verify` and a secret lookup read it, decoded, as `request.params.tenant`.
+
+These throw at startup:
+
+- A path that breaks those rules, or is `/_brick` or under it.
+- A path that is, or is under, a route Brick serves itself: `/_health`, the OpenAPI path (`/openapi.json`), `/docs`, `/swagger` and the reference page, under whatever path you configured, for a webhook of any method.
+- A route another action, webhook or endpoint already holds, and for a `GET` webhook, a socket's path. When an action or another webhook holds it, the message names both owners; for an endpoint or a built-in route, it names the webhook and the other route.
+
+An app that a host mounts under a prefix, or that a proxy reaches by path prefix, serves an `absolutePath` only if that host or proxy forwards it. Forward the path, or the provider gets a 404.
+
 ## Verified means the provider sent it
 
 A webhook route is public. It skips the service's middleware, and Brick refuses a `guard` on one at startup. The signature is the only check. Brick runs it on the body exactly as it arrived, after only the size check, and nothing else runs until it accepts. A delivery that fails it answers 401.
@@ -46,7 +78,7 @@ A webhook route is public. It skips the service's middleware, and Brick refuses 
 Brick checks each delivery in this order, and each check has its own answer:
 
 1. The body is larger than `maxBodyBytes` (default 1 MiB). Brick answers 413.
-2. `verify` refuses. Brick answers 401.
+2. `verify` refuses. Brick answers 401. A secret lookup that fails answers 503 instead, so the provider retries.
 3. The payload does not match `input`, or has no event id. Brick answers 400. JSON and form bodies both work, and Brick drops undeclared properties.
 4. The event id was handled before. Brick answers 200 with `{ "duplicate": true }`, and `execute` does not run.
 5. Another delivery of the same event is running. Brick answers 409, so the provider retries later.
@@ -62,9 +94,70 @@ Brick checks each delivery in this order, and each check has its own answer:
 | `stripeSignature({ secret, toleranceMs? })`                         | Stripe's `Stripe-Signature` header, `t=...,v1=...`, over the timestamp and the raw body. Rejects a timestamp more than 5 minutes off the Effect `Clock`.       | Give `eventId`     |
 | `twilioSignature({ authToken, url })`                               | Twilio's `X-Twilio-Signature` over the URL and the form parameters, or the body's hash for JSON.                                                               | Give `eventId`     |
 
-Every secret is a string, a `Redacted`, or a `defineSecret` reference read at each delivery. A list of secrets accepts any one of them, so you can rotate a secret without dropped deliveries. Twilio signs the public URL, which the server cannot know behind a proxy, so `url` says what it is. [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) sets up `stripeSignature` end to end.
+Every secret is a string, a `Redacted`, a `defineSecret` reference read at each delivery, or a function that looks it up (see [A secret per tenant](#a-secret-per-tenant)). A list of secrets accepts any one of them, so you can rotate a secret without dropped deliveries. Twilio signs the public URL, which the server cannot know behind a proxy, so `url` says what it is. [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) sets up `stripeSignature` end to end.
 
-A verifier of your own is a function of `{ rawBody, headers, url, method }` that returns an Effect, or a generator. It returns `true` to accept, `false` or a failure to refuse, or `{ eventId }` to accept and name the event.
+A verifier of your own is a function of `{ rawBody, headers, url, method, params }` that returns an Effect, or a generator, and either may use the app's services, which the app's `layer` must provide. It returns `true` to accept, `false` or a failure to refuse, or `{ eventId }` to accept and name the event.
+
+## A secret per tenant
+
+When each tenant has its own secret, pass a function as `secret` (or `authToken` for Twilio). It receives `{ rawBody, headers, url, method, params }` for each delivery, where `params` holds the path's parameters, and returns the secret, a list of secrets, or `undefined` when there is none. It may be a generator that uses the app's services, such as the database:
+
+```ts
+import { Context, Effect, Redacted, Schema } from "effect";
+import { defineService, stripeSignature } from "@brickkit/core";
+
+class Tenants extends Context.Service<
+  Tenants,
+  { secretOf(tenant: string): Effect.Effect<string | undefined> }
+>()("app/Tenants") {}
+
+const crm = defineService("crm");
+// ---cut---
+crm.webhook({
+  name: "stripe",
+  absolutePath: "/webhooks/stripe/:tenant",
+  verify: stripeSignature({
+    secret: function* ({ params }) {
+      const secret = yield* (yield* Tenants).secretOf(params.tenant ?? "");
+      return secret === undefined ? undefined : Redacted.make(secret);
+    },
+  }),
+  input: Schema.Struct({ id: Schema.String }),
+  eventId: ({ input }) => Effect.succeed(input.id),
+  execute: ({ input }) => Effect.log(input.id),
+});
+```
+
+The app's `layer` must provide `Tenants`, as it must for the services `execute` uses.
+
+A lookup that finds no secret, returning `undefined` (or `null`) for an unknown tenant, refuses the delivery with the same 401 as a wrong signature, and Brick still computes one HMAC so the timing matches. A lookup that fails, throws or dies answers 503 with the standard error body, so the provider retries: a database outage must not drop real deliveries, and some providers disable an endpoint that answers 4xx too often. The 503 applies only to a lookup function; a fixed secret never produces it. The log line, the `webhook.secret` span and the delivery's `brick.webhook.outcome` attribute (`lookup_failed`, against `refused` for a bad signature or an unknown tenant) name only the error's class, never its message, stack or cause, so an error that holds a secret does not reach a log or a trace. Return a `Redacted` so the value stays out of logs.
+
+The lookup runs before the signature is checked, on a request nobody has authenticated, and the webhook's `rateLimit` runs after it, so `rateLimit` does not protect the lookup. A flood of forged requests costs a read each. Make the lookup one cheap read by a key, bind the tenant as a parameter of the SQL query, never as text in it, and limit by address at your proxy, or cache misses (unknown tenants) in the lookup.
+
+## The handler can read the raw body
+
+`execute` receives `rawBody`, a `Uint8Array` of the body exactly as it arrived, the bytes `verify` checked. Use it to forward or archive a delivery as the provider sent it:
+
+```ts
+import { defineSecret, defineService, hmacSignature } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const repos = defineService("repos");
+// ---cut---
+repos.webhook({
+  name: "archive",
+  verify: hmacSignature({
+    secret: defineSecret("REPOS_WEBHOOK_SECRET"),
+    header: "x-signature",
+  }),
+  replay: false,
+  input: Schema.Struct({ id: Schema.String }),
+  execute: ({ rawBody }) =>
+    Effect.log(
+      `${rawBody.byteLength} bytes: ${new TextDecoder().decode(rawBody)}`,
+    ),
+});
+```
 
 ## A signed test delivery shows the verifier works
 

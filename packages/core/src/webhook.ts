@@ -26,6 +26,7 @@ import {
 } from "./errors";
 import { requireStorage, storageKey } from "./storage";
 import { recordWebhook } from "./telemetry";
+import { SecretLookupFailed } from "./webhook-verifiers";
 import type { AuditOptions } from "./audit";
 import { isObjectSchema } from "./routes";
 import type { RateLimits } from "./rate-limit";
@@ -37,6 +38,8 @@ export interface WebhookRequest {
   readonly headers: Headers;
   readonly url: string;
   readonly method: string;
+  /** The path parameters of an `absolutePath` such as `/hooks/:tenant`, decoded: `{ tenant: "acme" }`. Empty for a path without any. */
+  readonly params: Readonly<Record<string, string>>;
 }
 
 /**
@@ -45,24 +48,20 @@ export interface WebhookRequest {
  * Set `suppliesEventId` on a verifier that always returns one, so a webhook
  * needs no `eventId` option.
  */
-export type WebhookVerifier = ((
+export type WebhookVerifier<R = never> = ((
   request: WebhookRequest,
-) => Effect.Effect<boolean | { eventId: string | number }, unknown>) & {
+) => Effect.Effect<boolean | { eventId: string | number }, unknown, R>) & {
   suppliesEventId?: true;
   /** Set on a verifier that signs the body (a GET has none, so it cannot serve one). */
   signsBody?: true;
 };
 
 /** What `verify` takes: a `WebhookVerifier`, or a generator function with the same result. */
-export type WebhookVerifierInput =
-  | WebhookVerifier
+export type WebhookVerifierInput<R = never, Y extends Yielded = never> =
+  | WebhookVerifier<R>
   | (((
       request: WebhookRequest,
-    ) => Generator<
-      Effect.Effect<any, unknown>,
-      boolean | { eventId: string | number },
-      never
-    >) &
+    ) => Generator<Y, boolean | { eventId: string | number }, never>) &
       Pick<WebhookVerifier, "suppliesEventId" | "signsBody">);
 
 type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
@@ -76,16 +75,31 @@ export interface WebhookConfig<
   E,
   R,
   G extends Yielded = never,
+  V = never,
+  VG extends Yielded = never,
 > extends Pick<
   ActionConfigBase<TInput, undefined, TErrors>,
   "description" | "path" | "tags" | "errors"
 > {
-  /** Its route is `<method> /api/<service>/<name>` (POST by default), as for an action. */
+  /**
+   * Its route is `<method> /api/<service>/<name>` (POST by default), as for an action,
+   * or `/api/<service><path>` with a `path`, or `absolutePath` exactly.
+   */
   readonly name: string;
+  /**
+   * Serve the webhook at exactly this path, under neither the app's prefix nor the
+   * service's route, for a provider that registers a fixed URL: `"/webhooks/stripe"`.
+   * It starts with `/`, with no empty segment, trailing slash, query or wildcard. The default route, and `path`, no longer serve it.
+   * Brick's own routes (`/_brick`, `/_health`, the docs and OpenAPI paths) and any route another
+   * action, webhook, socket or endpoint holds throw at startup.
+   * A segment `:tenant` matches any value: `verify` and a secret lookup get it, decoded, as
+   * `request.params.tenant`. It cannot be combined with `path`.
+   */
+  readonly absolutePath?: string;
   /** Default `"POST"`. With `"GET"` the input is the query string. */
   readonly method?: "POST" | "GET";
   /** Runs first, on the raw body. Nothing else runs until it accepts. */
-  readonly verify: WebhookVerifierInput;
+  readonly verify: WebhookVerifierInput<V, VG>;
   /** The payload: JSON, or a form (`application/x-www-form-urlencoded`). Properties it does not declare are dropped. */
   readonly input: TInput;
   /**
@@ -112,6 +126,8 @@ export interface WebhookConfig<
     params: ActionParams<TInput, TCtx> & {
       /** `undefined` when `replay` is `false` and the delivery has no id. */
       readonly eventId: string | undefined;
+      /** The body exactly as it arrived, the bytes `verify` checked. */
+      readonly rawBody: Uint8Array;
     },
   ) => Handled<A, E, R, G> & ErrorCheck<E | Effect.Error<G>, TErrors>;
 }
@@ -194,6 +210,34 @@ function check(service: string, config: any, hasReplay: boolean): void {
       `${where}: method "GET" has no body, and this verifier signs the body, so it would accept one signature for every query. Use twilioSignature (it signs the URL) or a verifier of your own, or method "POST".`,
     );
   rejectRemoved(where, config, ["authorize"]);
+  if (config.absolutePath !== undefined) {
+    const at = config.absolutePath;
+    // Each segment is a plain name or `:param`: no empty one (`//`, a trailing `/`, `/:`), no `.` or `..`.
+    const shaped =
+      typeof at === "string" &&
+      at.startsWith("/") &&
+      at
+        .slice(1)
+        .split("/")
+        .every(
+          (segment) =>
+            /^(:[A-Za-z0-9_]+|[A-Za-z0-9._~-]+)$/.test(segment) &&
+            segment !== "." &&
+            segment !== "..",
+        );
+    if (!shaped)
+      throw new Error(
+        `${where}: absolutePath must be a path that starts with "/", such as "/webhooks/stripe" or "/hooks/:tenant". Each segment is a name of letters, digits and . _ ~ - , or :name; none is empty, so there is no "//", no trailing "/" and no bare ":". It has no query, fragment, wildcard or space.`,
+      );
+    if (at === "/_brick" || at.startsWith("/_brick/"))
+      throw new Error(
+        `${where}: absolutePath "${at}" is under /_brick, which Brick keeps for its own routes.`,
+      );
+    if (config.path !== undefined)
+      throw new Error(
+        `${where}: path and absolutePath cannot both be set. path is relative to the service's route; absolutePath is the whole path.`,
+      );
+  }
   for (const option of ["guard", "output"])
     if (config[option] !== undefined)
       throw new Error(
@@ -223,7 +267,8 @@ export function createWebhook(
   config: {
     name: string;
     method?: "POST" | "GET";
-    verify: WebhookVerifierInput;
+    absolutePath?: string;
+    verify: WebhookVerifierInput<any, any>;
     eventId?: WebhookConfig<any, any, any, any, any, any>["eventId"];
     replay?: false | { ttlMs?: number };
     maxBodyBytes?: number;
@@ -235,6 +280,7 @@ export function createWebhook(
   check(host.name, config, hasReplay);
   const {
     verify: verifyConfig,
+    absolutePath,
     eventId: eventIdConfig,
     replay,
     maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
@@ -260,23 +306,42 @@ export function createWebhook(
   const eventIdOf =
     eventIdConfig && handler(`${host.name}.${name}.eventId`, eventIdConfig);
 
-  const verified = (request: WebhookRequest) =>
+  const verified = (request: WebhookRequest, delivery: Delivery) =>
     verify(request).pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.succeed(false as const)
-          : Effect.as(
-              Effect.logWarning(
-                "A webhook verifier threw, so its delivery was refused",
-                {
-                  service: host.name,
-                  webhook: name,
-                  error: Cause.squash(cause)?.constructor?.name ?? "unknown",
-                },
-              ),
-              false as const,
-            ),
-      ),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.succeed(false);
+        const error = Cause.squash(cause);
+        // A lookup that failed is not a bad signature: 503, so the provider retries.
+        const lookup = error instanceof SecretLookupFailed;
+        return Effect.logWarning(
+          lookup
+            ? "A webhook's secret lookup failed, so its delivery was answered 503"
+            : "A webhook verifier threw, so its delivery was refused",
+          {
+            service: host.name,
+            webhook: name,
+            error: lookup
+              ? error.kind
+              : (error?.constructor?.name ?? "unknown"),
+          },
+        ).pipe(
+          Effect.andThen(
+            lookup
+              ? Effect.suspend(() => {
+                  delivery.outcome = "lookup_failed";
+                  return Effect.fail(
+                    new BrickError({
+                      code: "SERVICE_UNAVAILABLE",
+                      message:
+                        "Webhook verification is unavailable; retry later",
+                      status: 503,
+                    }),
+                  );
+                })
+              : Effect.succeed(false as const),
+          ),
+        );
+      }),
     );
 
   const claim = (
@@ -374,7 +439,11 @@ export function createWebhook(
       }),
   });
 
-  const deliver = (request: Request, callContext: CallContext) => {
+  const deliver = (
+    request: Request,
+    callContext: CallContext,
+    params: Readonly<Record<string, string>> = {},
+  ) => {
     const delivery: Delivery = { outcome: "failed", eventId: undefined };
     return Effect.gen(function* () {
       const rawBody = yield* Effect.promise(() =>
@@ -384,12 +453,16 @@ export function createWebhook(
         delivery.outcome = "too_large";
         return yield* payloadTooLarge(maxBodyBytes);
       }
-      const verdict = yield* verified({
-        rawBody,
-        headers: request.headers,
-        url: request.url,
-        method: request.method,
-      });
+      const verdict = yield* verified(
+        {
+          rawBody,
+          headers: request.headers,
+          url: request.url,
+          method: request.method,
+          params,
+        },
+        delivery,
+      );
       const given = eventIdFrom(
         typeof verdict === "object" ? verdict.eventId : undefined,
       );
@@ -420,6 +493,7 @@ export function createWebhook(
             input === undefined && isObjectSchema(config.input) ? {} : input,
           ctx: undefined,
           wire,
+          rawBody,
         },
       );
       if (delivery.outcome === "failed")
@@ -447,6 +521,7 @@ export function createWebhook(
     webhook: {
       maxBodyBytes,
       replay: ttlMs === undefined ? false : { ttlMs },
+      ...(absolutePath !== undefined && { absolutePath }),
     },
     deliver,
   } as AnyAction;
