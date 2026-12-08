@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Fiber, Layer, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import {
   CurrentIdentity,
@@ -27,7 +27,11 @@ import {
   s3,
   type FileStorage,
 } from "../src";
-import { localFilesRoute, signFileLink } from "../src/file-storage";
+import {
+  S3_PART_SIZE,
+  localFilesRoute,
+  signFileLink,
+} from "../src/file-storage";
 import { TestApp } from "../src/testing";
 import { get, track } from "./helpers";
 
@@ -705,15 +709,76 @@ describe("the local files route", () => {
   });
 });
 
-function fakeS3(status?: number) {
+/**
+ * A stand-in for S3. It also does multipart: `uploads` says what happened to each, `failPart` makes one part answer 500,
+ * and `partDelayMs` makes each part slow. Paths stay as they came on the wire, percent-encoded.
+ */
+function fakeS3(status?: number, failPart?: number, partDelayMs = 0) {
   const objects = new Map<string, { body: ArrayBuffer; type: string }>();
   const requests: { method: string; path: string }[] = [];
+  /** Objects removed by a DELETE, not the aborts of uploads. */
+  const deleted: string[] = [];
+  const uploads = {
+    started: 0,
+    parts: [] as number[],
+    completed: 0,
+    aborted: 0,
+    open: new Set<string>(),
+    inFlight: 0,
+    maxInFlight: 0,
+  };
+  const pending = new Map<string, Map<number, ArrayBuffer>>();
+  const types = new Map<string, string>();
   const server = Bun.serve({
     port: 0,
     fetch: async (request) => {
-      const path = decodeURIComponent(new URL(request.url).pathname);
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const uploadId = url.searchParams.get("uploadId");
       requests.push({ method: request.method, path });
       if (status) return new Response("<Error/>", { status });
+      if (request.method === "POST" && url.searchParams.has("uploads")) {
+        const id = `upload-${++uploads.started}`;
+        uploads.open.add(id);
+        pending.set(id, new Map());
+        types.set(id, request.headers.get("content-type") ?? "");
+        return new Response(
+          `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
+        );
+      }
+      if (request.method === "PUT" && uploadId) {
+        const number = Number(url.searchParams.get("partNumber"));
+        uploads.maxInFlight = Math.max(uploads.maxInFlight, ++uploads.inFlight);
+        const body = await request.arrayBuffer();
+        if (partDelayMs) await Bun.sleep(partDelayMs);
+        uploads.inFlight--;
+        if (number === failPart)
+          return new Response("<Error><Code>InternalError</Code></Error>", {
+            status: 500,
+          });
+        uploads.parts.push(body.byteLength);
+        pending.get(uploadId)!.set(number, body);
+        return new Response(null, { headers: { etag: `"part-${number}"` } });
+      }
+      if (request.method === "POST" && uploadId) {
+        const parts = [...pending.get(uploadId)!.entries()]
+          .sort(([a], [b]) => a - b)
+          .map(([, part]) => part);
+        objects.set(path, {
+          body: await new Blob(parts).arrayBuffer(),
+          type: types.get(uploadId) ?? "",
+        });
+        uploads.open.delete(uploadId);
+        uploads.completed++;
+        return new Response(
+          `<CompleteMultipartUploadResult><ETag>"x"</ETag></CompleteMultipartUploadResult>`,
+        );
+      }
+      if (request.method === "DELETE" && uploadId) {
+        uploads.open.delete(uploadId);
+        uploads.aborted++;
+        return new Response(null, { status: 204 });
+      }
       if (request.method === "PUT") {
         objects.set(path, {
           body: await request.arrayBuffer(),
@@ -722,6 +787,7 @@ function fakeS3(status?: number) {
         return new Response(null, { status: 200 });
       }
       if (request.method === "DELETE") {
+        deleted.push(path);
         objects.delete(path);
         return new Response(null, { status: 204 });
       }
@@ -735,7 +801,14 @@ function fakeS3(status?: number) {
           });
     },
   });
-  return { server, requests, endpoint: `http://localhost:${server.port}` };
+  return {
+    server,
+    requests,
+    deleted,
+    uploads,
+    objects,
+    endpoint: `http://localhost:${server.port}`,
+  };
 }
 
 describe("the s3 driver, against a local stand-in", () => {
@@ -787,7 +860,8 @@ describe("the s3 driver, against a local stand-in", () => {
       const stored = await run(
         acme.put(new File(["%PDF"], "a.pdf", { type: "application/pdf" })),
       );
-      const key = `/crm-uploads/files/acme%20corp/${stored.id}`;
+      // Bun encodes the key, so the tenant's own `%20` is `%2520` on the wire.
+      const key = `/crm-uploads/files/acme%2520corp/${stored.id}`;
       expect(fake.requests).toEqual([{ method: "PUT", path: key }]);
       const blob = await run(acme.get(stored.id));
       expect(await blob?.text()).toBe("%PDF");
@@ -798,7 +872,7 @@ describe("the s3 driver, against a local stand-in", () => {
         await run(acme.url(stored.id, { download: "Q3.pdf" })),
       );
       expect(url.origin).toBe(fake.endpoint);
-      expect(decodeURIComponent(url.pathname)).toBe(key);
+      expect(url.pathname).toBe(key);
       expect(url.searchParams.get("X-Amz-Expires")).toBe("300");
       expect(url.searchParams.get("X-Amz-Credential")?.startsWith("AK/")).toBe(
         true,
@@ -912,5 +986,889 @@ describe("the s3 driver, against a local stand-in", () => {
   it("refuses a prefix that leaves the bucket's folder", () => {
     for (const prefix of ["/files/", "../", "a/./b/", "a/../"])
       expect(() => s3({ prefix })).toThrow("prefix must not");
+  });
+});
+
+const MiB = 1024 * 1024;
+/** A cap no test body reaches. */
+const BIG = 100 * 1024 * MiB;
+/** `total` bytes in chunks of `chunk`, made as the stream is read; `hash` sees every byte. */
+function body(total: number, chunk = MiB) {
+  const hash = createHash("sha256");
+  const chunks = {
+    *[Symbol.iterator]() {
+      for (let at = 0, n = 0; at < total; at += chunk, n++) {
+        const part = new Uint8Array(Math.min(chunk, total - at)).fill(n % 251);
+        hash.update(part);
+        yield part;
+      }
+    },
+  };
+  return { stream: Stream.fromIterable(chunks), hash };
+}
+const until = async (done: () => boolean) => {
+  for (let i = 0; i < 400 && !done(); i++) await Bun.sleep(10);
+  expect(done()).toBe(true);
+};
+const s3Files = (fake: { endpoint: string }, options = {}) =>
+  defineStorage({
+    driver: s3({
+      bucket: "crm-uploads",
+      prefix: "files/",
+      endpoint: fake.endpoint,
+      region: "us-east-1",
+      accessKeyId: "AK",
+      secretAccessKey: "SK",
+      ...options,
+    }),
+  });
+
+describe("inline links", () => {
+  it("presigns an S3 link with the expiry and disposition asked, attachment by default", async () => {
+    const fake = fakeS3();
+    try {
+      const acme = s3Files(fake).in("acme");
+      const id = crypto.randomUUID();
+      await run(
+        acme.put(new Blob(["%PDF"]), { id, contentType: "application/pdf" }),
+      );
+      const query = async (options: object) =>
+        new URL(await run(acme.url(id, options))).searchParams;
+      expect((await query({})).get("response-content-disposition")).toBe(
+        "attachment",
+      );
+      const inline = await query({
+        disposition: "inline",
+        expiresInMs: 90_000,
+        download: "Q3 é.pdf",
+      });
+      expect(inline.get("X-Amz-Expires")).toBe("90");
+      expect(inline.get("response-content-disposition")).toBe(
+        `inline; filename="Q3 _.pdf"; filename*=UTF-8''Q3%20%C3%A9.pdf`,
+      );
+      expect(
+        (await query({ disposition: "inline" })).get(
+          "response-content-disposition",
+        ),
+      ).toBe("inline");
+      expect(
+        await failure(acme.url(id, { disposition: "download" as any })),
+      ).toContain("disposition must be");
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("serves a local link inline for a PDF, and as an attachment for a page that would run on the app's origin", async () => {
+    const files = localFiles();
+    const app = serve(files);
+    const acme = files.in("acme");
+    const header = async (type: string, options: object) => {
+      const { id } = await run(
+        acme.put(new Blob(["x"]), { contentType: type }),
+      );
+      const link = await run(acme.url(id, options));
+      return (await open(app, link)).headers.get("content-disposition");
+    };
+    const inline = { disposition: "inline", download: "a b.pdf" } as const;
+    expect(await header("application/pdf", inline)).toBe(
+      `inline; filename="a b.pdf"; filename*=UTF-8''a%20b.pdf`,
+    );
+    expect(await header("image/png", { disposition: "inline" })).toBe("inline");
+    for (const type of [
+      "text/html",
+      "TEXT/HTML; charset=utf-8",
+      "image/svg+xml",
+      "application/xhtml+xml",
+      "application/xml",
+      "text/javascript",
+    ])
+      expect(await header(type, inline)).toStartWith("attachment; filename=");
+    expect(await header("application/pdf", {})).toBe("attachment");
+  });
+});
+
+describe("inline allowlist", () => {
+  const inline = { disposition: "inline", download: "a.bin" } as const;
+  const safe = [
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "text/plain; charset=utf-8",
+    "audio/mpeg",
+    "video/mp4",
+    "IMAGE/PNG",
+    " image/png ",
+  ];
+  const active = [
+    "text/html",
+    "TEXT/HTML; charset=utf-8",
+    " text/html",
+    "text/html ",
+    "\ttext/html",
+    "text/xsl",
+    "text/xml",
+    "text/css",
+    "text/javascript",
+    "x/y, text/html",
+    "image/png, text/html",
+    "image/png;a=b, text/html",
+    "text/plain, text/html",
+    "multipart/x-mixed-replace",
+    "image/svg+xml",
+    "image/svg+xml; charset=utf-8",
+    "application/xhtml+xml",
+    "application/xml",
+    "application/javascript",
+    "application/json",
+    "application/octet-stream",
+    "image/bmp",
+    "video/x-foo+xml",
+    "text",
+    "",
+  ];
+
+  it("serves a local link inline for the allowed types only, whatever the stored type looks like, and never lets a browser sniff", async () => {
+    const files = localFiles();
+    const dir = join(root, `store-${dirs}`);
+    const app = serve(files);
+    const acme = files.in("acme");
+    const folder = join(dir, "files", digest("acme"));
+    const answer = async (type: string, written?: string) => {
+      const { id } = await run(
+        acme.put(new Blob(["x"]), { contentType: type }),
+      );
+      // A file an older version stored keeps whatever type it had.
+      if (written !== undefined)
+        writeFileSync(join(folder, `${id}.type`), written);
+      const response = await open(app, await run(acme.url(id, inline)));
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      return response.headers.get("content-disposition")!.split(";")[0];
+    };
+    for (const type of safe) {
+      expect(await answer(type)).toBe("inline");
+      expect(await answer("text/html", type)).toBe("inline");
+    }
+    for (const type of active) {
+      expect(await answer(type)).toBe("attachment");
+      expect(await answer("image/png", type)).toBe("attachment");
+    }
+    // `put` trims, lowercases, and turns a value that is not one type into octet-stream.
+    const stored = (contentType: string) =>
+      run(acme.put(new Blob(["x"]), { contentType })).then(
+        (f) => f.contentType,
+      );
+    expect(await stored(" Text/HTML ")).toStartWith("text/html");
+    expect(await stored("x/y, text/html")).toBe("application/octet-stream");
+    expect(await stored("image/png;a=b, text/html")).toBe(
+      "application/octet-stream",
+    );
+    expect(await stored("nonsense")).toBe("application/octet-stream");
+  });
+
+  it("presigns an S3 inline link by the stored type, naming that type, and downgrades the rest to attachment", async () => {
+    const fake = fakeS3();
+    try {
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      const put = (name: string, type: string) =>
+        fake.objects.set(`/crm-uploads/files/acme/${name}`, {
+          body: new ArrayBuffer(1),
+          type,
+        });
+      const query = async (id: string, options: object = inline) =>
+        new URL(await run(acme.url(id, options))).searchParams;
+      let n = 0;
+      for (const type of safe) {
+        put(`s${++n}`, type);
+        const link = await query(`s${n}`);
+        expect(link.get("response-content-disposition")).toStartWith("inline;");
+        expect(link.get("response-content-type")).toBe(
+          type.split(";")[0]!.trim().toLowerCase(),
+        );
+      }
+      for (const type of active) {
+        put(`a${++n}`, type);
+        const link = await query(`a${n}`);
+        expect(link.get("response-content-disposition")).toStartWith(
+          "attachment;",
+        );
+        expect(link.get("response-content-type")).toBeNull();
+      }
+      // No such object, or no inline asked: nothing to show inline, and no HEAD for an attachment.
+      expect(
+        (await query("missing")).get("response-content-disposition"),
+      ).toStartWith("attachment;");
+      const before = fake.requests.length;
+      expect((await query("s1", {})).get("response-content-disposition")).toBe(
+        "attachment",
+      );
+      expect(fake.requests).toHaveLength(before);
+      expect(
+        fake.requests.filter((r) => r.method === "HEAD").length,
+      ).toBeGreaterThan(0);
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+});
+
+describe("keys on the wire and on disk", () => {
+  it("keeps a key encoded on the wire, so it cannot add a parameter, cut itself short, or meet another tenant's", async () => {
+    const fake = fakeS3();
+    try {
+      const files = s3Files(fake);
+      const id = crypto.randomUUID();
+      await run(files.in("a/b").put(new Blob(["x"]), { id }));
+      await run(
+        files.in("a", { ids: "key" }).put(new Blob(["y"]), { id: `b/${id}` }),
+      );
+      await run(
+        files
+          .in("acme", { ids: "key" })
+          .put(new Blob(["z"]), { id: "q?x=1#y%2e+w/ü" }),
+      );
+      expect(fake.requests.map((r) => r.path)).toEqual([
+        `/crm-uploads/files/a%252Fb/${id}`,
+        `/crm-uploads/files/a/b/${id}`,
+        "/crm-uploads/files/acme/q%3Fx%3D1%23y%252e%2Bw/%C3%BC",
+      ]);
+      expect([...fake.objects.keys()]).toHaveLength(3);
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("refuses a name that would collide with the driver's own files, in any case, and a name too long for a file", async () => {
+    const files = localFiles();
+    const acme = files.in("acme", { ids: "key" });
+    await run(
+      acme.put(new Blob(["<b>x</b>"]), { id: "x", contentType: "text/html" }),
+    );
+    await run(acme.put(new Blob(["y"]), { id: "y" }));
+    for (const id of [
+      "x.TYPE",
+      "x.Type",
+      "y.type/z",
+      "y.TYPE/z",
+      "a/b.part",
+      "a/b.PART/c",
+      "trailing.",
+      "trailing ",
+      "a. /b",
+      "a".repeat(201),
+      "a".repeat(300),
+      "é".repeat(101),
+    ]) {
+      expect(await failure(acme.put(new Blob(["other"]), { id }))).toContain(
+        "not a valid file id",
+      );
+      expect(await run(acme.get(id))).toBeUndefined();
+      await run(acme.delete(id));
+      expect((await Effect.runPromise(Effect.flip(acme.url(id))))._tag).toBe(
+        "NotFound",
+      );
+    }
+    // x kept its own type, and y can still be replaced.
+    expect((await run(acme.get("x")))?.type).toStartWith("text/html");
+    await run(acme.put(new Blob(["y2"]), { id: "y" }));
+    expect(await (await run(acme.get("y")))?.text()).toBe("y2");
+    const longest = `${"a".repeat(100)}/${"é".repeat(100)}`;
+    await run(acme.put(new Blob(["long"]), { id: longest }));
+    await run(
+      acme.putStream(Stream.make(new Uint8Array(1)), {
+        id: longest,
+        maxBytes: 10,
+      }),
+    );
+    expect((await run(acme.get(longest)))?.size).toBe(1);
+  });
+
+  it("keeps the old file and its type when a local putStream cannot write the type", async () => {
+    const files = localFiles();
+    const folder = join(root, `store-${dirs}`, "files", digest("acme"));
+    const acme = files.in("acme", { ids: "key" });
+    await run(
+      acme.put(new Blob(["old"]), { id: "k", contentType: "text/plain" }),
+    );
+    const write = Bun.write;
+    const full = spyOn(Bun, "write").mockImplementation(((
+      path: any,
+      ...rest: any[]
+    ) =>
+      /\.type\.[0-9a-f]+\.part$/.test(String(path))
+        ? Promise.reject(new Error("ENOSPC"))
+        : (write as any)(path, ...rest)) as any);
+    try {
+      expect(
+        await failure(
+          acme.putStream(Stream.make(new Uint8Array([1, 2])), {
+            id: "k",
+            maxBytes: 10,
+            contentType: "image/png",
+          }),
+        ),
+      ).toContain("ENOSPC");
+    } finally {
+      full.mockRestore();
+    }
+    const kept = await run(acme.get("k"));
+    expect(await kept?.text()).toBe("old");
+    expect(kept?.type).toStartWith("text/plain");
+    expect(readdirSync(folder).sort()).toEqual(["k", "k.type"]);
+  });
+});
+
+describe("existing keys and chosen ids", () => {
+  const bad = [
+    "",
+    "/a",
+    "a/",
+    "a//b",
+    ".",
+    "..",
+    "../a",
+    "a/..",
+    "a/../b",
+    "a/./b",
+    "a\\b",
+    "..\\a",
+    "a\u0000b",
+    "a\nb",
+    "a\tb",
+    "a\u007fb",
+    "a\u0085b",
+    "a\ud800b",
+    "a".repeat(1100),
+  ];
+  const good = [
+    "invoices/2024/a.pdf",
+    "a b/ü.pdf",
+    "%2e%2e/x",
+    "..a",
+    ".hidden",
+    "x.type.pdf",
+  ];
+
+  it("refuses each traversal form, and never reaches another tenant's key", async () => {
+    const fake = fakeS3();
+    try {
+      for (const driver of [localFiles(), s3Files(fake)]) {
+        const acme = driver.in("acme", { ids: "key" });
+        const globex = driver.in("globex", { ids: "key" });
+        await run(acme.put(new Blob(["acme's"]), { id: "k/a" }));
+        for (const id of [...bad, "../acme/k/a", `../${digest("acme")}/k/a`]) {
+          expect(await failure(globex.put(new Blob(["x"]), { id }))).toContain(
+            "not a valid file id",
+          );
+          expect(await run(globex.get(id))).toBeUndefined();
+          await run(globex.delete(id));
+          expect(
+            (await Effect.runPromise(Effect.flip(globex.url(id))))._tag,
+          ).toBe("NotFound");
+        }
+        expect(await run(globex.get("k/a"))).toBeUndefined();
+        expect(await (await run(acme.get("k/a")))?.text()).toBe("acme's");
+      }
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("refuses the names the local driver keeps beside a file", async () => {
+    const files = localFiles().in("acme", { ids: "key" });
+    for (const id of ["a.type", "dir/a.part"])
+      expect(await failure(files.put(new Blob(["x"]), { id }))).toContain(
+        "not a valid file id",
+      );
+  });
+
+  it("stores, reads, links and deletes a chosen key on disk, under the tenant's folder", async () => {
+    const files = localFiles();
+    const dir = join(root, `store-${dirs}`);
+    const acme = files.in("acme", { ids: "key" });
+    for (const id of good) {
+      const stored = await run(
+        acme.put(new Blob([id]), { id, contentType: "text/plain" }),
+      );
+      expect(stored.id).toBe(id);
+      expect(existsSync(join(dir, "files", digest("acme"), id))).toBe(true);
+      expect(await (await run(acme.get(id)))?.text()).toBe(id);
+      await run(acme.url(id));
+      await run(acme.delete(id));
+      expect(await run(acme.get(id))).toBeUndefined();
+    }
+    // A UUID is a key too, and a put without an id still makes one.
+    const { id } = await run(acme.put(new Blob(["x"])));
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    // Replaces the file that is there.
+    await run(acme.put(new Blob(["one"]), { id: "k" }));
+    await run(acme.put(new Blob(["two"]), { id: "k" }));
+    expect(await (await run(acme.get("k")))?.text()).toBe("two");
+  });
+
+  it("changes nothing by default: only UUIDs, and a chosen id must be one", async () => {
+    const acme = localFiles().in("acme");
+    expect(
+      await failure(acme.put(new Blob(["x"]), { id: "invoices/a.pdf" })),
+    ).toContain("not a valid file id");
+    const id = crypto.randomUUID();
+    expect((await run(acme.put(new Blob(["x"]), { id }))).id).toBe(id);
+    expect(await run(acme.get("invoices/a.pdf"))).toBeUndefined();
+    expect(
+      () => acme && localFiles().in("acme", { ids: "any" as any }),
+    ).toThrow('ids must be "uuid" or "key"');
+  });
+
+  it("adopts an object already in the bucket, at the tenant's folder", async () => {
+    const fake = fakeS3();
+    try {
+      fake.objects.set("/crm-uploads/files/acme/legacy/Report%201.pdf", {
+        body: new TextEncoder().encode("%PDF-old").buffer as ArrayBuffer,
+        type: "application/pdf",
+      });
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      const blob = await run(acme.get("legacy/Report 1.pdf"));
+      expect(await blob?.text()).toBe("%PDF-old");
+      expect(blob?.type).toBe("application/pdf");
+      expect(
+        await run(
+          s3Files(fake).in("globex", { ids: "key" }).get("legacy/Report 1.pdf"),
+        ),
+      ).toBeUndefined();
+      const url = new URL(
+        await run(acme.url("legacy/Report 1.pdf", { disposition: "inline" })),
+      );
+      expect(url.pathname).toBe(
+        "/crm-uploads/files/acme/legacy/Report%201.pdf",
+      );
+      await run(acme.put(new Blob(["new"]), { id: "legacy/b.pdf" }));
+      expect(fake.requests.at(-1)).toEqual({
+        method: "PUT",
+        path: "/crm-uploads/files/acme/legacy/b.pdf",
+      });
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+});
+
+describe("streaming writes", () => {
+  it("uploads a body larger than a part in parts, and reads it back whole", async () => {
+    const fake = fakeS3();
+    try {
+      const acme = s3Files(fake).in("acme");
+      const total = 2 * S3_PART_SIZE + 3 * MiB;
+      const { stream, hash } = body(total);
+      const stored = await run(
+        acme.putStream(stream, {
+          maxBytes: BIG,
+          contentType: "application/zip",
+        }),
+      );
+      expect(stored).toMatchObject({
+        size: total,
+        contentType: "application/zip",
+      });
+      // 19 chunks of 1 MiB became 3 parts: the body was never held whole.
+      expect(fake.uploads).toMatchObject({
+        started: 1,
+        completed: 1,
+        aborted: 0,
+      });
+      expect([...fake.uploads.parts].sort((a, b) => b - a)).toEqual([
+        S3_PART_SIZE,
+        S3_PART_SIZE,
+        3 * MiB,
+      ]);
+      expect(fake.uploads.open.size).toBe(0);
+      const blob = await run(acme.get(stored.id));
+      expect(blob?.type).toBe("application/zip");
+      expect(blob?.size).toBe(total);
+      expect(
+        createHash("sha256")
+          .update(new Uint8Array(await blob!.arrayBuffer()))
+          .digest("hex"),
+      ).toBe(hash.digest("hex"));
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("sends a body smaller than a part, or none, in one request", async () => {
+    const fake = fakeS3();
+    try {
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      const small = await run(
+        acme.putStream(
+          Stream.fromIterable([new Uint8Array([1, 2]), new Uint8Array([3])]),
+          { maxBytes: BIG, id: "small" },
+        ),
+      );
+      expect(small).toEqual({
+        id: "small",
+        size: 3,
+        contentType: "application/octet-stream",
+      });
+      expect(
+        new Uint8Array(await (await run(acme.get("small")))!.arrayBuffer()),
+      ).toEqual(new Uint8Array([1, 2, 3]));
+      const empty = await run(
+        acme.putStream(Stream.empty, { maxBytes: BIG, id: "empty" }),
+      );
+      expect(empty.size).toBe(0);
+      expect((await run(acme.get("empty")))?.size).toBe(0);
+      expect(fake.uploads.aborted).toBe(0);
+      expect(fake.uploads.open.size).toBe(0);
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("aborts the upload when a part fails, and leaves no file", async () => {
+    const fake = fakeS3(undefined, 2);
+    try {
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      const { stream } = body(3 * S3_PART_SIZE);
+      expect(
+        await failure(acme.putStream(stream, { maxBytes: BIG, id: "big" })),
+      ).toContain("S3 failed writing a file");
+      await until(() => fake.uploads.open.size === 0);
+      expect(fake.uploads).toMatchObject({ completed: 0, aborted: 1 });
+      expect(await run(acme.get("big"))).toBeUndefined();
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("fails with the stream's own error, and leaves no file and no open upload", async () => {
+    class Boom {
+      readonly _tag = "Boom";
+    }
+    const fake = fakeS3();
+    try {
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      const { stream } = body(S3_PART_SIZE + 2 * MiB);
+      const failing = Stream.concat(stream, Stream.fail(new Boom()));
+      const error = await Effect.runPromise(
+        Effect.flip(acme.putStream(failing, { maxBytes: BIG, id: "cut" })),
+      );
+      expect(error).toBeInstanceOf(Boom);
+      expect(fake.uploads.open.size).toBe(0);
+      expect(await run(acme.get("cut"))).toBeUndefined();
+      // The failure came before the first part went out: nothing was left.
+      const early = await Effect.runPromise(
+        Effect.flip(
+          acme.putStream(Stream.fail(new Boom()), {
+            maxBytes: BIG,
+            id: "early",
+          }),
+        ),
+      );
+      expect(early).toBeInstanceOf(Boom);
+      expect(await run(acme.get("early"))).toBeUndefined();
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("aborts the upload when the effect is interrupted, even while the stream waits, and leaves the old file", async () => {
+    const fake = fakeS3();
+    try {
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      await run(acme.put(new Blob(["old"]), { id: "stuck" }));
+      const { stream } = body(S3_PART_SIZE + MiB);
+      const fiber = Effect.runFork(
+        acme.putStream(Stream.concat(stream, Stream.never), {
+          maxBytes: BIG,
+          id: "stuck",
+        }),
+      );
+      await until(() => fake.uploads.parts.length >= 1);
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      // The S3 client sends the abort as it gives up: nothing is left open, and nothing was completed.
+      await until(() => fake.uploads.open.size === 0);
+      expect(fake.uploads).toMatchObject({ completed: 0, aborted: 1 });
+      expect(await (await run(acme.get("stuck")))?.text()).toBe("old");
+      expect(fake.deleted).toEqual([]);
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("keeps the old file when a replacement stream fails", async () => {
+    const fake = fakeS3();
+    try {
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      await run(acme.put(new Blob(["old"]), { id: "k" }));
+      const { stream } = body(S3_PART_SIZE + 2 * MiB);
+      expect(
+        await Effect.runPromise(
+          Effect.flip(
+            acme.putStream(
+              Stream.concat(stream, Stream.fail("boom" as const)),
+              {
+                maxBytes: BIG,
+                id: "k",
+              },
+            ),
+          ),
+        ),
+      ).toBe("boom");
+      await until(() => fake.uploads.aborted === 1);
+      expect(fake.uploads).toMatchObject({
+        started: 1,
+        completed: 0,
+        open: new Set(),
+      });
+      expect(await (await run(acme.get("k")))?.text()).toBe("old");
+      expect(fake.deleted).toEqual([]);
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("does not let an interrupted attempt touch a retry on the same id", async () => {
+    const fake = fakeS3(undefined, undefined, 150);
+    try {
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      const { stream } = body(2 * S3_PART_SIZE);
+      const first = Effect.runFork(
+        acme.putStream(Stream.concat(stream, Stream.never), {
+          maxBytes: BIG,
+          id: "same",
+        }),
+      );
+      await until(() => fake.uploads.inFlight > 0);
+      // Effect.timeout and Effect.retry on a chosen id: the retry starts as soon as the first is interrupted.
+      await Effect.runPromise(Fiber.interrupt(first));
+      const retried = await run(
+        acme.putStream(Stream.make(new Uint8Array(100)), {
+          maxBytes: BIG,
+          id: "same",
+        }),
+      );
+      expect(retried.size).toBe(100);
+      // The first attempt's abort comes after the retry has stored its file, and leaves it alone.
+      await until(() => fake.uploads.open.size === 0);
+      await Bun.sleep(300);
+      expect((await run(acme.get("same")))?.size).toBe(100);
+      expect(fake.uploads.completed).toBe(0);
+      expect(fake.deleted).toEqual([]);
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("keeps three parts in flight at once", async () => {
+    const fake = fakeS3(undefined, undefined, 200);
+    try {
+      const acme = s3Files(fake).in("acme");
+      const { stream } = body(6 * S3_PART_SIZE);
+      await run(acme.putStream(stream, { maxBytes: BIG }));
+      expect(fake.uploads.maxInFlight).toBe(3);
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("stops a stream that is longer than maxBytes, and stores nothing", async () => {
+    const fake = fakeS3();
+    try {
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      await run(acme.put(new Blob(["old"]), { id: "k" }));
+      const over = await Effect.runPromise(
+        Effect.flip(
+          acme.putStream(body(3 * S3_PART_SIZE).stream, {
+            maxBytes: 2 * S3_PART_SIZE,
+            id: "k",
+          }),
+        ),
+      );
+      expect(over).toMatchObject({
+        _tag: "StorageError",
+        message: expect.stringContaining("longer than maxBytes"),
+      });
+      await until(() => fake.uploads.aborted === 1);
+      expect(fake.uploads.completed).toBe(0);
+      expect(await (await run(acme.get("k")))?.text()).toBe("old");
+      // A body of exactly maxBytes is stored.
+      const exact = await run(
+        acme.putStream(body(S3_PART_SIZE).stream, {
+          maxBytes: S3_PART_SIZE,
+          id: "exact",
+        }),
+      );
+      expect(exact.size).toBe(S3_PART_SIZE);
+      for (const maxBytes of [undefined, 0, -1, 1.5, Number.NaN, Infinity])
+        expect(
+          await failure(
+            acme.putStream(Stream.empty, { maxBytes: maxBytes as any }),
+          ),
+        ).toContain("needs maxBytes");
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("runs the stream in the caller's context, so TestClock moves it", async () => {
+    const acme = localFiles().in("acme");
+    const stored = await run(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          acme.putStream(
+            Stream.fromEffect(
+              Effect.sleep("1 hour").pipe(Effect.as(new Uint8Array(4))),
+            ),
+            { maxBytes: BIG },
+          ),
+        );
+        yield* Effect.yieldNow;
+        yield* Effect.promise(() => Bun.sleep(50));
+        yield* TestClock.adjust("1 hour");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(stored.size).toBe(4);
+  });
+
+  it("refuses an id that is not valid, before it reads the stream", async () => {
+    let read = false;
+    const acme = localFiles().in("acme");
+    const stream = Stream.fromIterable({
+      *[Symbol.iterator]() {
+        read = true;
+        yield new Uint8Array(1);
+      },
+    });
+    expect(
+      await failure(acme.putStream(stream, { maxBytes: BIG, id: "../x" })),
+    ).toContain("not a valid file id");
+    expect(read).toBe(false);
+  });
+
+  it("streams to disk in local mode, replacing a file only when the whole body arrived", async () => {
+    const files = localFiles();
+    const dir = join(root, `store-${dirs}`);
+    const acme = files.in("acme", { ids: "key" });
+    const folder = join(dir, "files", digest("acme"));
+    const total = 3 * S3_PART_SIZE + 5;
+    const { stream, hash } = body(total, 3 * MiB);
+    const stored = await run(
+      acme.putStream(stream, {
+        maxBytes: BIG,
+        id: "docs/big.bin",
+        contentType: "image/png",
+      }),
+    );
+    expect(stored).toEqual({
+      id: "docs/big.bin",
+      size: total,
+      contentType: "image/png",
+    });
+    const blob = await run(acme.get("docs/big.bin"));
+    expect(blob?.type).toBe("image/png");
+    expect(
+      createHash("sha256")
+        .update(new Uint8Array(await blob!.arrayBuffer()))
+        .digest("hex"),
+    ).toBe(hash.digest("hex"));
+    expect(readdirSync(join(folder, "docs")).sort()).toEqual([
+      "big.bin",
+      "big.bin.type",
+    ]);
+
+    // A failed replacement leaves the old file, and no draft.
+    await run(acme.put(new Blob(["old"]), { id: "k" }));
+    const failing = Stream.concat(
+      Stream.make(new Uint8Array([1])),
+      Stream.fail("cut" as const),
+    );
+    expect(
+      await Effect.runPromise(
+        Effect.flip(acme.putStream(failing, { maxBytes: BIG, id: "k" })),
+      ),
+    ).toBe("cut");
+    expect(await (await run(acme.get("k")))?.text()).toBe("old");
+    expect(readdirSync(folder).sort()).toEqual(["docs", "k", "k.type"]);
+
+    // A failed first write leaves nothing.
+    await Effect.runPromise(
+      Effect.flip(acme.putStream(failing, { maxBytes: BIG, id: "new/k" })),
+    );
+    expect(readdirSync(join(folder, "new"))).toEqual([]);
+    expect(await run(acme.get("new/k"))).toBeUndefined();
+
+    const empty = await run(
+      acme.putStream(Stream.empty, { maxBytes: BIG, id: "empty" }),
+    );
+    expect(empty.size).toBe(0);
+    expect((await run(acme.get("empty")))?.size).toBe(0);
+  });
+
+  it("leaves no draft on disk when the effect is interrupted", async () => {
+    const files = localFiles();
+    const folder = join(root, `store-${dirs}`, "files", digest("acme"));
+    const acme = files.in("acme", { ids: "key" });
+    const fiber = Effect.runFork(
+      acme.putStream(
+        Stream.concat(Stream.make(new Uint8Array(1024)), Stream.never),
+        { maxBytes: BIG, id: "stuck" },
+      ),
+    );
+    await until(() => existsSync(folder) && readdirSync(folder).length > 0);
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    await until(() => readdirSync(folder).length === 0);
+    expect(await run(acme.get("stuck"))).toBeUndefined();
+  });
+
+  it("lets go of each chunk once it is written, on both drivers", async () => {
+    const fake = fakeS3();
+    try {
+      for (const driver of [localFiles(), s3Files(fake)]) {
+        const total = 160;
+        const refs: WeakRef<Uint8Array>[] = [];
+        let alive = -1;
+        async function* chunks() {
+          for (let i = 0; i < total; i++) {
+            const chunk = new Uint8Array(MiB).fill(i % 251);
+            refs.push(new WeakRef(chunk));
+            yield chunk;
+            // Halfway through, count the chunks from before the last 80: a part holds at most a few dozen.
+            if (i === total / 2 + 80 - 1) {
+              await Bun.sleep(20);
+              Bun.gc(true);
+              alive = refs
+                .slice(0, total / 2 - 1)
+                .filter((r) => r.deref()).length;
+            }
+          }
+        }
+        await run(
+          driver
+            .in("acme")
+            .putStream(Stream.fromAsyncIterable(chunks(), String), {
+              maxBytes: BIG,
+            }),
+        );
+        expect(alive).toBe(0);
+      }
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("fails putStream on a driver that cannot stream", async () => {
+    const driver = { ...s3({ local: join(root, "nostream") }) } as any;
+    delete driver.writeStream;
+    expect(
+      await failure(
+        (defineStorage({ driver }) as FileStorage)
+          .in("acme")
+          .putStream(Stream.empty, { maxBytes: BIG }),
+      ),
+    ).toContain("cannot stream");
   });
 });

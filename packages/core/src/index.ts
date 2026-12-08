@@ -457,6 +457,7 @@ export {
 } from "./storage";
 export {
   type FileDriver,
+  type FileIdOptions,
   type FileStorage,
   type S3StorageOptions,
   type ScopedFiles,
