@@ -26,10 +26,6 @@ type ListenerConfig<
   name: string;
   on: TOn;
   maxAttempts?: number;
-  /** Most deliveries of this listener that run at once in one process. Default: only `dispatch.batchSize` limits them. */
-  concurrency?: number;
-  /** How long a delivery may run before another dispatcher claims it again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
-  claimTimeout?: Duration.Input;
   /** The error classes `run` may fail with, so `retry` can tell them apart. */
   errors?: TErrors;
   /** Decides what a failure does next. Without it every failure retries until `maxAttempts`. */
@@ -38,11 +34,17 @@ type ListenerConfig<
   | {
       run: (delivery: EventDelivery<TPayload>) => AnyHandled<void>;
       workflow?: false;
+      /** Most deliveries of this listener that run at once in this process, across all its outboxes. A delivery past its claim timeout is interrupted to free its slot. Default: only `dispatch.batchSize` limits them. */
+      concurrency?: number;
+      /** How long a delivery may run before another dispatcher claims it again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
+      claimTimeout?: Duration.Input;
     }
   | {
-      /** `run` is a durable workflow: see `EventListener.workflow`. */
+      /** `run` is a durable workflow: see `EventListener.workflow`. It takes neither `concurrency` nor `claimTimeout`: its delivery ends once the run has started. */
       workflow: true;
       run: (event: WorkflowEvent<TPayload>) => AnyHandled<void>;
+      concurrency?: never;
+      claimTimeout?: never;
     }
 );
 
@@ -72,13 +74,16 @@ type ListenerConfig<
  * declared event such as `orders.shipped`, which types the payload, or an event
  * name; or a list of either; a trailing `*` matches a prefix, as in `user.*`),
  * `run` (an Effect, or a generator that yields them), and optionally `maxAttempts`,
- * `concurrency` (most deliveries running at once in one process), `claimTimeout`
- * (how long a delivery may run before another dispatcher claims it again; a
- * Duration, default 60 seconds), `errors` and `retry`.
+ * `concurrency` (most deliveries running at once in this process; a delivery
+ * past its claim timeout is interrupted), `claimTimeout` (how long a delivery
+ * may run before another dispatcher claims it again; a Duration, default 60
+ * seconds), `errors` and `retry`. A `workflow: true` listener takes neither
+ * `concurrency` nor `claimTimeout`.
  * @returns The listener.
  * @throws When the name is empty or contains `:`, `on` is empty, or
- * `maxAttempts` or `concurrency` is not a positive integer, or `claimTimeout`
- * is not a positive finite duration.
+ * `maxAttempts` or `concurrency` is not a positive integer, `claimTimeout`
+ * is not a positive finite duration, or `workflow` is true with `concurrency`
+ * or `claimTimeout`.
  * @example
  * const welcome = defineListener({
  *   name: "welcome-email",
@@ -147,7 +152,9 @@ export function defineListener(
 
 /**
  * @throws When the name is empty or contains `:`, `on` is empty, `maxAttempts`
- * is not a positive integer, or `run` is not a function.
+ * or `concurrency` is not a positive integer, `claimTimeout` is not a positive
+ * finite duration, `run` is not a function, or `workflow` is true with
+ * `concurrency` or `claimTimeout`.
  */
 export function validateListener(listener: EventListener): void {
   const { name, on, maxAttempts, concurrency, claimTimeout, run, workflow } =
@@ -185,6 +192,15 @@ export function validateListener(listener: EventListener): void {
     throw new Error(`Event listener '${name}': run must be a function`);
   if (workflow !== undefined && typeof workflow !== "boolean")
     throw new Error(`Event listener '${name}': workflow must be true or false`);
+  // A workflow listener's delivery ends once its run has started: nothing to cap or to time.
+  for (const [option, value] of [
+    ["concurrency", concurrency],
+    ["claimTimeout", claimTimeout],
+  ] as const)
+    if (workflow && value !== undefined)
+      throw new Error(
+        `Event listener '${name}': ${option} does not apply to a workflow listener`,
+      );
 }
 
 /** A listener's `claimTimeout` in milliseconds, or `NaN` when it is not a finite duration. */

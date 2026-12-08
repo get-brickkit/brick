@@ -10,6 +10,7 @@ import { isScheduleTable, type ScheduleTable } from "../schedules/table";
 import type { AnyService } from "../service";
 import {
   makeDispatcher,
+  makeSlots,
   type Deliverable,
   type Dispatcher,
   type DeadDelivery,
@@ -373,6 +374,8 @@ export function createEvents(
         return found;
       };
 
+      // A listener's `concurrency` counts every outbox of the process.
+      const slots = makeSlots();
       const recorders = new Map<
         unknown,
         {
@@ -391,6 +394,7 @@ export function createEvents(
             table,
             listener: deliverable,
             names: () => byName.keys(),
+            slots,
             options: dispatch || {},
             context,
             scope,

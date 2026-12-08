@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it, setSystemTime, spyOn } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import {
   Duration,
   Effect,
   Layer,
+  Logger,
   ManagedRuntime,
   References,
   Schema,
@@ -78,6 +80,7 @@ async function setup(
   listeners: ListenerConfig[],
   dispatch: object | false = {},
   sqlite: string = ":memory:",
+  extra: Layer.Layer<never> = Layer.empty,
 ) {
   const database = defineDatabase({ tables: { items, outbox }, sqlite });
   const service = defineService(`events_test_${++serial}`, { database });
@@ -89,7 +92,9 @@ async function setup(
   const runtime = disposeAfter(
     ManagedRuntime.make(
       events.layer.pipe(
-        Layer.provideMerge(Layer.merge(database.layer, migrate(database))),
+        Layer.provideMerge(
+          Layer.mergeAll(database.layer, migrate(database), extra),
+        ),
       ),
     ),
   );
@@ -119,6 +124,37 @@ const settle = (
   hub: { drain(): Promise<number> },
   done: () => boolean | Promise<boolean>,
 ) => waitFor(async () => (await hub.drain(), done()));
+
+/** The SQL statements bun:sqlite runs while `body` does. */
+async function sqlDuring(body: () => Promise<unknown>): Promise<string[]> {
+  const seen: string[] = [];
+  const query = Database.prototype.query;
+  const spy = spyOn(Database.prototype, "query").mockImplementation(function (
+    this: Database,
+    text: string,
+    ...rest: any[]
+  ) {
+    seen.push(text);
+    return (query as any).call(this, text, ...rest);
+  } as any);
+  try {
+    await body();
+  } finally {
+    spy.mockRestore();
+  }
+  return seen;
+}
+
+const claimSelects = (statements: string[]) =>
+  statements.filter(
+    (text) => text.startsWith("select") && text.includes('from "brick_outbox"'),
+  );
+const claims = (statements: string[]) =>
+  statements.filter((text) => text === "BEGIN IMMEDIATE").length;
+
+/** The claim select of 0.17.0, before listeners had options. */
+const CLAIM_0_17_0 =
+  'select "seq", "id", "event_id", "listener", "name", "payload", "trace_id", "source", "occurred_at", "status", "attempts", "last_error", "available_at", "claimed_at", "delivered_at" from "brick_outbox" where (((("brick_outbox"."status" = ?) and ("brick_outbox"."available_at" <= ?))) or ((("brick_outbox"."status" = ?) and ("brick_outbox"."claimed_at" < ?)))) order by "brick_outbox"."seq" asc limit ?';
 
 const noop = () => Effect.void;
 
@@ -152,6 +188,19 @@ describe("defineListener", () => {
     expect(
       defineListener({ ...base, concurrency: 2, claimTimeout: "5 minutes" }),
     ).toMatchObject({ concurrency: 2, claimTimeout: "5 minutes" });
+  });
+
+  it("refuses concurrency and claimTimeout on a workflow listener", () => {
+    const base = { name: "a", on: "a", workflow: true as const, run: noop };
+    expect(() => defineListener({ ...base, concurrency: 2 } as any)).toThrow(
+      "Event listener 'a': concurrency does not apply to a workflow listener",
+    );
+    expect(() =>
+      defineListener({ ...base, claimTimeout: "1 minute" } as any),
+    ).toThrow(
+      "Event listener 'a': claimTimeout does not apply to a workflow listener",
+    );
+    expect(defineListener(base).workflow).toBe(true);
   });
 
   it("accepts one name or a list", () => {
@@ -679,26 +728,228 @@ describe("delivering events", () => {
     expect(await ctx.hub.counts()).toMatchObject({ delivered: 14, claimed: 0 });
   });
 
-  it("claims nothing for a listener at its cap, so a waiting row keeps no claim", async () => {
+  it("leaves a waiting row pending, unclaimed, while the timer ticks at the cap", async () => {
     const gate = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "capped",
+          on: "item.create",
+          concurrency: 1,
+          run: () =>
+            Effect.gen(function* () {
+              peak = Math.max(peak, ++active);
+              yield* Effect.promise(() => gate.promise);
+              active--;
+            }),
+        },
+      ],
+      { timer: true, intervalMs: 5 },
+    );
+    await ctx.hub.start();
+    await ctx.record();
+    await ctx.record();
+    await waitFor(async () => (await ctx.hub.counts()).claimed === 1);
+    // Many ticks find the listener full: a claim of the second row would show here.
+    await Bun.sleep(60);
+    expect(await ctx.hub.counts()).toMatchObject({ pending: 1, claimed: 1 });
+    expect(peak).toBe(1);
+    gate.resolve();
+    await waitFor(async () => (await ctx.hub.counts()).delivered === 2);
+    expect(peak).toBe(1);
+  });
+
+  it("frees a capped listener's slot when a run fails or dies", async () => {
+    let calls = 0;
+    let active = 0;
+    let peak = 0;
     const ctx = await setup([
       {
         name: "capped",
         on: "item.create",
         concurrency: 1,
-        run: () => Effect.promise(() => gate.promise),
+        run: () =>
+          Effect.suspend(() => {
+            peak = Math.max(peak, ++active);
+            const attempt = ++calls;
+            return (
+              attempt === 1
+                ? Effect.die(new Error("died"))
+                : attempt === 2
+                  ? Effect.fail(new Error("failed"))
+                  : Effect.void
+            ).pipe(Effect.ensuring(sync(() => active--)));
+          }),
+      },
+    ]);
+    for (let i = 0; i < 3; i++) await ctx.record();
+    await settle(ctx.hub, async () => (await ctx.hub.counts()).delivered === 3);
+    expect(calls).toBe(5);
+    expect(peak).toBe(1);
+  });
+
+  it("interrupts a capped delivery that runs past its claim, so one that never returns does not stop the listener", async () => {
+    const lines: string[] = [];
+    let calls = 0;
+    let interrupted = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "capped",
+          on: "item.create",
+          concurrency: 1,
+          run: () =>
+            Effect.suspend(() =>
+              ++calls === 1
+                ? Effect.never.pipe(
+                    Effect.onInterrupt(() => sync(() => interrupted++)),
+                  )
+                : Effect.void,
+            ),
+        },
+      ],
+      { timer: true, intervalMs: 10, claimTimeoutMs: 50 },
+      ":memory:",
+      Logger.layer([
+        Logger.make(({ message }) => void lines.push(String(message))),
+      ]),
+    );
+    await ctx.hub.start();
+    for (let i = 0; i < 3; i++) await ctx.record();
+    await waitFor(async () => (await ctx.hub.counts()).delivered === 3);
+    // The hung row ran again, as any stale claim does; the other two were delivered.
+    expect(calls).toBe(4);
+    expect(interrupted).toBe(1);
+    const [first] = (await ctx.rows()).sort((a, b) => a.seq - b.seq);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("Listener 'capped'");
+    expect(lines[0]).toContain(`event ${first.eventId}`);
+    expect(lines[0]).toMatch(/\(\d+ ms since claimed\)/);
+  });
+
+  it("does not interrupt a delivery of a listener without a cap, whatever its claim timeout", async () => {
+    const lines: string[] = [];
+    let interrupted = 0;
+    let finished = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "plain",
+          on: "item.create",
+          run: () =>
+            Effect.sleep(120).pipe(
+              Effect.onInterrupt(() => sync(() => interrupted++)),
+              Effect.andThen(sync(() => finished++)),
+            ),
+        },
+      ],
+      { claimTimeoutMs: 30 },
+      ":memory:",
+      Logger.layer([
+        Logger.make(({ message }) => void lines.push(String(message))),
+      ]),
+    );
+    await ctx.record();
+    await ctx.hub.drain();
+    expect({ interrupted, finished, lines }).toEqual({
+      interrupted: 0,
+      finished: 1,
+      lines: [],
+    });
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 1 });
+  });
+
+  it("takes over the stale claim of a capped listener, by that listener's own timeout", async () => {
+    const calls: string[] = [];
+    const ctx = await setup([
+      {
+        name: "capped",
+        on: "item.create",
+        concurrency: 1,
+        claimTimeout: "10 minutes",
+        run: () => sync(() => calls.push("capped")),
       },
     ]);
     await ctx.record();
-    await ctx.record();
-    const first = ctx.hub.drain();
-    await waitFor(async () => (await ctx.hub.counts()).claimed === 1);
-    await ctx.run(Effect.void);
-    // Another sweep finds the listener full and leaves the second row pending.
-    expect(await ctx.hub.counts()).toMatchObject({ pending: 1, claimed: 1 });
-    gate.resolve();
-    await first;
-    expect(await ctx.hub.counts()).toMatchObject({ delivered: 2, pending: 0 });
+    const claimedAgo = (minutes: number) =>
+      ctx.run(
+        ctx.db.update(outbox).set({
+          status: "claimed",
+          claimedAt: new Date(Date.now() - minutes * 60_000),
+        }),
+      );
+    // Older than the dispatcher's 60 seconds, newer than the listener's 10 minutes.
+    await claimedAgo(5);
+    await ctx.hub.drain();
+    expect(calls).toEqual([]);
+    await claimedAgo(11);
+    await ctx.hub.drain();
+    expect(calls).toEqual(["capped"]);
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 1, claimed: 0 });
+  });
+
+  it("counts a listener's cap across the outboxes of one process", async () => {
+    let active = 0;
+    let peak = 0;
+    const databases = [1, 2].map(() =>
+      defineDatabase({ tables: { items, outbox }, sqlite: ":memory:" }),
+    );
+    const services = databases.map((database) =>
+      defineService(`events_test_${++serial}`, { database }),
+    );
+    const events = createEvents(
+      {
+        listeners: [
+          defineListener({
+            name: "capped",
+            on: "item.create",
+            concurrency: 1,
+            run: () =>
+              Effect.gen(function* () {
+                peak = Math.max(peak, ++active);
+                yield* Effect.sleep(15);
+                active--;
+              }),
+          }),
+        ],
+        dispatch: { timer: true, intervalMs: 5 },
+      },
+      services,
+    );
+    const [first, second] = databases;
+    const runtime = disposeAfter(
+      ManagedRuntime.make(
+        events.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              first.layer,
+              second.layer,
+              migrate(first),
+              migrate(second),
+            ),
+          ),
+        ),
+      ),
+    );
+    const dbs = [
+      await runtime.runPromise(first.Database),
+      await runtime.runPromise(second.Database),
+    ];
+    const hub = events.bind(runtime);
+    await hub.start();
+    for (let i = 0; i < 4; i++)
+      for (const db of dbs)
+        await runtime.runPromise(
+          Events.use((events) =>
+            events.transaction(db, {}, (_tx, record) =>
+              record("item.create", { id: 1 }),
+            ),
+          ) as Effect.Effect<void, never, never>,
+        );
+    await waitFor(async () => (await hub.counts()).delivered === 8);
+    expect(peak).toBe(1);
   });
 
   it("starts the next capped delivery when a slot frees, not on the next interval", async () => {
@@ -753,6 +1004,96 @@ describe("delivering events", () => {
     await second.hub.drain();
     await running;
     expect(calls).toEqual({ short: 2, long: 1 });
+  });
+
+  it("claims with the select of 0.17.0 when no listener sets an option, or none is at its cap", async () => {
+    for (const options of [{}, { concurrency: 2 }]) {
+      const ctx = await setup([
+        { name: "mail", on: "item.create", ...options, run: noop },
+      ]);
+      await ctx.record();
+      const statements = await sqlDuring(() => ctx.hub.drain());
+      const selects = claimSelects(statements);
+      expect(selects.length).toBeGreaterThan(0);
+      for (const text of selects) expect(text).toBe(CLAIM_0_17_0);
+    }
+  });
+
+  it("runs one select per tick however many capped listeners there are", async () => {
+    const ctx = await setup(
+      Array.from({ length: 20 }, (_, index) => ({
+        name: `capped-${index}`,
+        on: "item.create",
+        concurrency: 2,
+        claimTimeout: index % 2 ? "1 minute" : "2 minutes",
+        run: noop,
+      })),
+    );
+    const statements = await sqlDuring(() => ctx.hub.drain());
+    expect(claimSelects(statements)).toHaveLength(1);
+  });
+
+  it("fills the batch past a capped listener's backlog with at most one more select", async () => {
+    const done: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "capped",
+          on: "item.create",
+          concurrency: 2,
+          run: () =>
+            Effect.gen(function* () {
+              peak = Math.max(peak, ++active);
+              yield* Effect.sleep(2);
+              active--;
+              done.push("capped");
+            }),
+        },
+        {
+          name: "free",
+          on: "item.create",
+          run: () => sync(() => done.push("free")),
+        },
+      ],
+      { batchSize: 10 },
+    );
+    for (let i = 0; i < 20; i++) await ctx.record();
+    const statements = await sqlDuring(async () => {
+      expect(await ctx.hub.drain()).toBe(40);
+    });
+    expect(peak).toBe(2);
+    expect(done.filter((name) => name === "free")).toHaveLength(20);
+    expect(claimSelects(statements).length).toBeLessThanOrEqual(
+      2 * claims(statements),
+    );
+  });
+
+  it("takes one tick, not one per delivery, when capped deliveries finish together", async () => {
+    const gate = Promise.withResolvers<void>();
+    let started = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "capped",
+          on: "item.create",
+          concurrency: 10,
+          run: () =>
+            started++ < 10 ? Effect.promise(() => gate.promise) : Effect.void,
+        },
+      ],
+      { timer: true, intervalMs: 60_000 },
+    );
+    await ctx.hub.start();
+    for (let i = 0; i < 20; i++) await ctx.record();
+    await waitFor(() => started === 10);
+    const statements = await sqlDuring(async () => {
+      gate.resolve();
+      await waitFor(async () => (await ctx.hub.counts()).delivered === 20);
+    });
+    // Ten finishes wake the dispatcher; the claims are the next ten rows, plus a few that find none.
+    expect(claims(statements)).toBeLessThanOrEqual(4);
   });
 
   it("keeps no delivered rows when retention is zero", async () => {

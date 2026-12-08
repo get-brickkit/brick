@@ -95,15 +95,26 @@ export interface EventListener<TPayload = any> {
   /** Attempts before the delivery is parked as dead. Defaults to the dispatcher's. */
   readonly maxAttempts?: number;
   /**
-   * Most deliveries of this listener that run at once in one process. Without
-   * it only `dispatch.batchSize` limits them. The cap is per process, not
-   * across processes: each process that delivers events runs up to this many.
+   * Most deliveries of this listener that run at once in this process, across
+   * every outbox it delivers from. Without it only `dispatch.batchSize` limits
+   * them. The cap is per process, not across processes: each process that
+   * delivers events runs up to this many. A cap above `batchSize` has no effect.
+   *
+   * With a cap, a delivery that runs past its claim timeout is interrupted: its
+   * slot is free, a warning is logged, and the row is claimed again like any
+   * stale claim. Without one, a slow delivery is not interrupted.
+   *
+   * Not for `workflow: true` listeners.
    */
   readonly concurrency?: number;
   /**
    * How long a delivery of this listener may run before another dispatcher can
    * claim it again, as a Duration (`"5 minutes"`). Defaults to the dispatcher's
-   * `claimTimeoutMs`. A delivery still running past it runs a second time.
+   * `claimTimeoutMs`. A delivery still running past it runs a second time (with
+   * `concurrency`, the first run is also interrupted). Every process that
+   * delivers from the outbox must have the same value, or the one with the
+   * shorter timeout takes the delivery over early. Not for `workflow: true`
+   * listeners.
    */
   readonly claimTimeout?: Duration.Input;
 }

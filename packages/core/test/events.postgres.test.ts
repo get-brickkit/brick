@@ -224,6 +224,7 @@ suite("events on Postgres", () => {
         db,
         table: ctx.outbox,
         listener: () => listener,
+        names: () => ["mail"],
         options: { timer: false, batchSize: 20 },
         context: Context.empty(),
         scope,
@@ -311,6 +312,95 @@ suite("events on Postgres", () => {
     await running;
     expect(calls).toEqual({ short: 2, long: 1 });
     await Effect.runPromise(Scope.close(scope, Exit.void));
+  });
+
+  it("leaves a waiting row pending, unclaimed, while the timer ticks at the cap", async () => {
+    const gate = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "capped",
+          on: "item.create",
+          concurrency: 1,
+          run: () =>
+            Effect.gen(function* () {
+              peak = Math.max(peak, ++active);
+              yield* Effect.promise(() => gate.promise);
+              active--;
+            }),
+        },
+      ],
+      { timer: true, intervalMs: 5 },
+    );
+    await ctx.hub.start();
+    await ctx.record();
+    await ctx.record();
+    await waitFor(async () => (await ctx.hub.counts()).claimed === 1);
+    await Bun.sleep(60);
+    expect(await ctx.hub.counts()).toMatchObject({ pending: 1, claimed: 1 });
+    expect(peak).toBe(1);
+    gate.resolve();
+    await waitFor(async () => (await ctx.hub.counts()).delivered === 2);
+    expect(peak).toBe(1);
+  });
+
+  it("interrupts a capped delivery that never returns, and delivers the other rows", async () => {
+    let calls = 0;
+    let interrupted = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "capped",
+          on: "item.create",
+          concurrency: 1,
+          run: () =>
+            Effect.suspend(() =>
+              ++calls === 1
+                ? Effect.never.pipe(
+                    Effect.onInterrupt(() => sync(() => interrupted++)),
+                  )
+                : Effect.void,
+            ),
+        },
+      ],
+      { timer: true, intervalMs: 10, claimTimeoutMs: 100 },
+    );
+    await ctx.hub.start();
+    for (let i = 0; i < 3; i++) await ctx.record();
+    await waitFor(async () => (await ctx.hub.counts()).delivered === 3);
+    expect(interrupted).toBe(1);
+    expect(calls).toBe(4);
+  });
+
+  it("takes over the stale claim of a capped listener, by that listener's own timeout", async () => {
+    const calls: string[] = [];
+    const ctx = await setup([
+      {
+        name: "capped",
+        on: "item.create",
+        concurrency: 1,
+        claimTimeout: "10 minutes",
+        run: () => sync(() => calls.push("capped")),
+      },
+    ]);
+    await ctx.record();
+    const claimedAgo = (minutes: number) =>
+      ctx.run(
+        ctx.db.update(ctx.outbox).set({
+          status: "claimed",
+          claimedAt: new Date(Date.now() - minutes * 60_000),
+        }),
+      );
+    // Older than the dispatcher's 60 seconds, newer than the listener's 10 minutes.
+    await claimedAgo(5);
+    await ctx.hub.drain();
+    expect(calls).toEqual([]);
+    await claimedAgo(11);
+    await ctx.hub.drain();
+    expect(calls).toEqual(["capped"]);
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 1, claimed: 0 });
   });
 
   it("retries a failing listener, then parks the delivery", async () => {
