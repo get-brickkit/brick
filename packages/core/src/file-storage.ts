@@ -11,11 +11,12 @@ import {
   open,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Stream } from "effect";
 import { NotFound } from "./errors";
 import { SecretRef } from "./secrets";
 import { StorageError } from "./storage-errors";
@@ -27,20 +28,53 @@ export interface StoredFile {
   contentType: string;
 }
 
-/** The files of one tenant. Ids are the ones `put` returned; nothing takes a key, a path or a URL. */
+/** How a tenant's files are named: `"uuid"` (the default) takes only the ids `put` made; `"key"` takes any safe relative key. */
+export interface FileIdOptions {
+  /**
+   * `"key"` lets an id be a key the caller chose, or one already in the bucket, relative to the tenant's folder:
+   * `invoices/2024/a.pdf`. Brick refuses a key that is empty, starts or ends with `/`, has an empty, `.` or `..`
+   * segment, a backslash or a control character, is not well-formed Unicode, or makes a full key over 1024 bytes.
+   * The key stays under the tenant's folder, so another tenant's file is never reached.
+   */
+  ids?: "uuid" | "key";
+}
+
+/** The files of one tenant. Ids are the ones `put` returned, or, with `ids: "key"`, safe relative keys; nothing takes a path or a URL. */
 export interface ScopedFiles {
-  /** Stores the file under a new id Brick generates. `contentType` defaults to the file's own type. */
+  /**
+   * Stores the file under a new id Brick generates, or under `id`: a UUID, or with `in(tenant, { ids: "key" })` a safe
+   * key. An existing file with that id is replaced. `contentType` defaults to the file's own type.
+   */
   put(
     file: Blob,
-    options?: { contentType?: string },
+    options?: { contentType?: string; id?: string },
   ): Effect.Effect<StoredFile, StorageError>;
   /**
-   * A short-lived signed link that downloads the file as an attachment. `expiresInMs` defaults to 5 minutes.
-   * Fails with `NotFound` (404) for an id that is not a UUID; it does not check that a UUID is stored.
+   * Stores the bytes of a stream without holding them all: the S3 driver uploads in parts of 8 MiB, at most four
+   * at a time, and the local driver writes to disk as the bytes arrive. Memory stays bounded for a body of any size.
+   * `contentType` defaults to `application/octet-stream`. Takes `id` as `put` does.
+   * Interrupting the effect, or a failure of the stream or of the storage, leaves no partial file: the local driver
+   * removes its draft, and a failed S3 upload is aborted. A stream failure fails the effect with that failure.
+   * With the S3 driver, a stream that fails or an interruption also removes any file at that id, as the S3 client
+   * completes an upload it ends.
+   */
+  putStream<E>(
+    stream: Stream.Stream<Uint8Array, E>,
+    options?: { contentType?: string; id?: string },
+  ): Effect.Effect<StoredFile, StorageError | E>;
+  /**
+   * A short-lived signed link to the file. `expiresInMs` defaults to 5 minutes. It downloads the file as an
+   * attachment; `disposition: "inline"` lets the browser show it, as a PDF or an image. `download` names the file.
+   * Local links serve HTML, SVG, XML and JavaScript as attachments even when inline, as they would run on the app's origin.
+   * Fails with `NotFound` (404) for an id that is not valid; it does not check that the file is stored.
    */
   url(
     id: string,
-    options?: { expiresInMs?: number; download?: string },
+    options?: {
+      expiresInMs?: number;
+      download?: string;
+      disposition?: "attachment" | "inline";
+    },
   ): Effect.Effect<string, StorageError | NotFound>;
   /** The file, or `undefined` when this tenant has none with that id. */
   get(id: string): Effect.Effect<Blob | undefined, StorageError>;
@@ -56,7 +90,7 @@ export interface ScopedFiles {
 export interface FileStorage {
   readonly kind: "file";
   /** The files of one tenant. */
-  in(tenant: string): ScopedFiles;
+  in(tenant: string, options?: FileIdOptions): ScopedFiles;
 }
 
 /** A driver for file storage, such as `s3()`. It sees full keys; the handle builds them. */
@@ -69,6 +103,17 @@ export interface FileDriver {
   /** Throws when the driver cannot work as configured; `brick()` calls it at startup. */
   check?(): void;
   write(key: string, file: Blob, contentType: string): Promise<void>;
+  /**
+   * Writes the chunks without holding them all, and returns their byte count. Takes the chunks as they come, so
+   * memory stays bounded. Stops, and leaves no partial file, when `signal` aborts or `chunks` throws (it rethrows
+   * what `chunks` threw). Optional: a driver without it cannot stream.
+   */
+  writeStream?(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    contentType: string,
+    signal?: AbortSignal,
+  ): Promise<number>;
   read(key: string): Promise<Blob | undefined>;
   remove(key: string): Promise<void>;
   /** A signed GET for the key, served with `contentDisposition`. `now` is the Effect `Clock` in milliseconds, which a local driver dates the link from. */
@@ -106,6 +151,12 @@ const DEFAULT_EXPIRY_MS = 5 * 60_000;
 /** The longest a link may last: S3 refuses a presigned URL valid for longer. */
 const MAX_EXPIRY_MS = 7 * 24 * 60 * 60_000;
 const S3_READ_IDLE_TIMEOUT_MS = 30_000;
+/** A streamed S3 upload sends parts of this size, at most `S3_QUEUE_SIZE` at a time, so it holds about their product: S3 allows 10,000 parts, so a body up to 80 GB. */
+export const S3_PART_SIZE = 8 * 1024 * 1024;
+const S3_QUEUE_SIZE = 3;
+const S3_PART_RETRIES = 3;
+/** Most S3 accepts for a key. */
+const MAX_KEY_BYTES = 1024;
 export const LOCAL_FILES_ROUTE = "/_brick/files";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -126,11 +177,64 @@ function tenantKey(tenant: unknown, local = false): string {
   return local ? sha256(tenant) : encodeURIComponent(tenant);
 }
 
-function attachment(download: string | undefined): string {
-  if (!download) return "attachment";
+function contentDisposition(
+  kind: unknown,
+  download: string | undefined,
+): string {
+  if (kind !== "attachment" && kind !== "inline")
+    throw new Error(
+      `File storage: disposition must be "attachment" or "inline", got ${JSON.stringify(kind)}`,
+    );
+  if (!download) return kind;
   const ascii = download.replace(/[^\x20-\x7e]|["\\]/g, "_");
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(download)}`;
+  return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(download)}`;
 }
+
+/** A key a caller chose, relative to a tenant's folder: it cannot leave the folder, or reach a driver's own files. */
+function relativeKey(id: unknown, local: boolean): string | undefined {
+  if (typeof id !== "string" || !id.isWellFormed()) return undefined;
+  if (/[\\\p{Cc}]/u.test(id)) return undefined;
+  if (id.split("/").some((part) => !part || part === "." || part === ".."))
+    return undefined;
+  // The local driver keeps a file's type, and a draft, in neighbours of its path.
+  if (local && /\.(type|part)$/.test(id)) return undefined;
+  return id;
+}
+
+/** Stops iterating `source` when `signal` aborts, even while it waits for the next chunk. */
+async function* abortable(
+  source: AsyncIterable<Uint8Array>,
+  signal: AbortSignal | undefined,
+): AsyncGenerator<Uint8Array> {
+  const iterator = source[Symbol.asyncIterator]();
+  const aborted = new Promise<never>((_, reject) => {
+    if (!signal) return;
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    for (;;) {
+      const next = await Promise.race([iterator.next(), aborted]);
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally {
+    // Not awaited: a source stuck on its next chunk would hold this up.
+    void Promise.resolve(iterator.return?.()).catch(() => {});
+  }
+}
+
+/** The error of a stream the caller gave, kept apart from the storage's own. */
+class SourceFailure {
+  constructor(readonly cause: unknown) {}
+}
+
+/** Normalised as a Blob does (it adds a charset only to a lowercase type), so `put` returns what `get` gives back. */
+const normalType = (given: string) =>
+  new Blob([], { type: given.toLowerCase() }).type ||
+  "application/octet-stream";
 
 const attempt = <T>(run: () => Promise<T>) =>
   Effect.tryPromise({
@@ -141,13 +245,33 @@ const attempt = <T>(run: () => Promise<T>) =>
       }),
   });
 
-function scoped(driver: FileDriver, tenant: string): ScopedFiles {
+function scoped(
+  driver: FileDriver,
+  tenant: string,
+  ids: "uuid" | "key",
+): ScopedFiles {
   const folder = () => `${driver.prefix}${tenantKey(tenant, !!driver.local)}/`;
-  const keyOf = (id: string) =>
-    typeof id === "string" && UUID.test(id) ? folder() + id : undefined;
+  const keyOf = (id: unknown) => {
+    const name =
+      ids === "key"
+        ? relativeKey(id, !!driver.local)
+        : typeof id === "string" && UUID.test(id)
+          ? id
+          : undefined;
+    const key = name && folder() + name;
+    return key && Buffer.byteLength(key) <= MAX_KEY_BYTES ? key : undefined;
+  };
+  const invalid = (id: unknown) =>
+    new StorageError({
+      message: `File storage: ${JSON.stringify(id)} is not a valid file id`,
+    });
   const sign = (
     key: string,
-    options: { expiresInMs?: number; download?: string },
+    options: {
+      expiresInMs?: number;
+      download?: string;
+      disposition?: "attachment" | "inline";
+    },
   ) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
       attempt(async () => {
@@ -160,26 +284,68 @@ function scoped(driver: FileDriver, tenant: string): ScopedFiles {
           throw new Error(
             `File storage: expiresInMs must be at most 7 days (${MAX_EXPIRY_MS}), got ${expiresInMs}`,
           );
-        return driver.sign(key, expiresInMs, attachment(options.download), now);
+        return driver.sign(
+          key,
+          expiresInMs,
+          contentDisposition(
+            options.disposition ?? "attachment",
+            options.download,
+          ),
+          now,
+        );
       }),
     );
   return Object.freeze({
-    put: (file: Blob, options?: { contentType?: string }) =>
+    put: (file: Blob, options?: { contentType?: string; id?: string }) =>
       attempt(async () => {
         if (!(file instanceof Blob))
           throw new TypeError("File storage: put needs a Blob or a File");
-        const at = folder();
-        const id = crypto.randomUUID();
-        // Normalised as a Blob does (it adds a charset only to a lowercase type), so `put` returns what `get` gives back.
-        const given = (options?.contentType || file.type).toLowerCase();
-        const contentType =
-          new Blob([], { type: given }).type || "application/octet-stream";
-        await driver.write(at + id, file, contentType);
+        const id = options?.id ?? crypto.randomUUID();
+        const key = keyOf(id);
+        if (!key) throw invalid(id);
+        const contentType = normalType(options?.contentType || file.type);
+        await driver.write(key, file, contentType);
         return { id, size: file.size, contentType };
+      }),
+    putStream: <E>(
+      stream: Stream.Stream<Uint8Array, E>,
+      options?: { contentType?: string; id?: string },
+    ) =>
+      Effect.tryPromise({
+        try: async (signal) => {
+          if (!driver.writeStream)
+            throw new Error("File storage: this driver cannot stream a write");
+          const id = options?.id ?? crypto.randomUUID();
+          const key = keyOf(id);
+          if (!key) throw invalid(id);
+          const contentType = normalType(options?.contentType ?? "");
+          const size = await driver.writeStream(
+            key,
+            Stream.toAsyncIterable(
+              Stream.mapError(stream, (cause) => new SourceFailure(cause)),
+            ),
+            contentType,
+            signal,
+          );
+          return { id, size, contentType };
+        },
+        catch: (error): StorageError | E =>
+          error instanceof SourceFailure
+            ? (error.cause as E)
+            : error instanceof StorageError
+              ? error
+              : new StorageError({
+                  message:
+                    error instanceof Error ? error.message : String(error),
+                }),
       }),
     url: (
       id: string,
-      options: { expiresInMs?: number; download?: string } = {},
+      options: {
+        expiresInMs?: number;
+        download?: string;
+        disposition?: "attachment" | "inline";
+      } = {},
     ) => {
       const key = keyOf(id);
       return key
@@ -209,9 +375,14 @@ const drivers: WeakMap<object, FileDriver> = ((globalThis as any)[
 export function fileStorage(driver: FileDriver): FileStorage {
   const handle: FileStorage = Object.freeze({
     kind: "file",
-    in: (tenant: string) => {
+    in: (tenant: string, options?: FileIdOptions) => {
       tenantKey(tenant);
-      return scoped(driver, tenant);
+      const ids = options?.ids ?? "uuid";
+      if (ids !== "uuid" && ids !== "key")
+        throw new Error(
+          `File storage: ids must be "uuid" or "key", got ${JSON.stringify(ids)}`,
+        );
+      return scoped(driver, tenant, ids);
     },
   });
   drivers.set(handle, driver);
@@ -330,6 +501,44 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
       await rethrowWithoutUrl("writing", () =>
         client.write(key, file, { type: contentType }),
       );
+    },
+    writeStream: async (key, chunks, contentType, signal) => {
+      const client = open();
+      // Bun sends a part once it holds `partSize` bytes, and aborts the upload by itself when a part fails for good.
+      const writer = client.file(key).writer({
+        type: contentType,
+        partSize: S3_PART_SIZE,
+        queueSize: S3_QUEUE_SIZE,
+        retry: S3_PART_RETRIES,
+      });
+      let size = 0;
+      let uploadFailed = false;
+      const upload = async <T>(run: () => T | Promise<T>) => {
+        try {
+          return await run();
+        } catch (error) {
+          uploadFailed = true;
+          throw error;
+        }
+      };
+      try {
+        for await (const chunk of abortable(chunks, signal)) {
+          size += chunk.byteLength;
+          await upload(() => writer.write(chunk));
+          // Waits until a part has room: this is what keeps memory bounded.
+          await upload(() => writer.flush());
+        }
+        await upload(() => writer.end());
+        return size;
+      } catch (error) {
+        if (!uploadFailed) {
+          // The source failed or the caller gave up. `end(error)` still completes the upload, so remove what it made.
+          await Promise.resolve(writer.end(error as Error)).catch(() => {});
+          await client.delete(key).catch(() => {});
+          throw error;
+        }
+        return rethrowWithoutUrl("writing", () => Promise.reject(error));
+      }
     },
     read: async (key) => {
       const url = presign(key, 60_000);
@@ -547,6 +756,37 @@ function localDriver(dir: string, prefix: string, origin: string): FileDriver {
       await Bun.write(`${path}.type`, contentType);
       await Bun.write(path, file);
     },
+    writeStream: async (key, chunks, contentType, signal) => {
+      await mkdir(dirname(join(dir, key)), { recursive: true });
+      const path = await localPath(dir, key);
+      if (!path) throw outsideDir();
+      // Written beside the file and renamed into place, so a failure leaves the old file, or none, and no half of a new one.
+      const draft = `${path}.${randomBytes(6).toString("hex")}.part`;
+      let size = 0;
+      let renamed = false;
+      try {
+        await Bun.write(draft, "");
+        const sink = Bun.file(draft).writer();
+        try {
+          for await (const chunk of abortable(chunks, signal)) {
+            size += chunk.byteLength;
+            sink.write(chunk);
+            // Waits for the disk: this is what keeps memory bounded.
+            await sink.flush();
+          }
+        } finally {
+          await sink.end();
+        }
+        await rename(draft, path);
+        renamed = true;
+        await Bun.write(`${path}.type`, contentType);
+        return size;
+      } catch (error) {
+        await rm(draft, { force: true });
+        if (renamed) await rm(path, { force: true });
+        throw error;
+      }
+    },
     read: (key) => readLocal(dir, key),
     remove: async (key) => {
       const path = await localPath(dir, key);
@@ -558,6 +798,10 @@ function localDriver(dir: string, prefix: string, origin: string): FileDriver {
       `${origin}${LOCAL_FILES_ROUTE}?token=${await signFileLink(dir, { dirDigest: sha256(dir), key, expiresAt: now + expiresInMs, disposition: contentDisposition })}`,
   };
 }
+
+/** Types a browser renders as a page or runs as a script. */
+const ACTIVE_TYPE =
+  /^(text\/(html|xml|javascript)|image\/svg\+xml|application\/(javascript|xml|[\w.+-]*\+xml))\b/i;
 
 /** Answers `/_brick/files?token=…`: a signed link the local driver made, until it expires. */
 export function localFilesRoute(dirs: ReadonlySet<string>) {
@@ -577,10 +821,14 @@ export function localFilesRoute(dirs: ReadonlySet<string>) {
     const { claims, dir } = verified;
     const file = await readLocal(dir, claims.key);
     if (!file) return new Response("Not found", { status: 404 });
+    // A page served inline would run on the app's origin.
+    const disposition = ACTIVE_TYPE.test(file.type)
+      ? claims.disposition.replace(/^inline/, "attachment")
+      : claims.disposition;
     return new Response(file, {
       headers: {
         "content-type": file.type,
-        "content-disposition": claims.disposition,
+        "content-disposition": disposition,
         "x-content-type-options": "nosniff",
         "cache-control": "private, no-store",
       },

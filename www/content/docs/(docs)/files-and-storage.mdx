@@ -63,18 +63,105 @@ Provide the handle in the app's layer with `Layer.succeed(Files, files)`, and pa
 
 Every file lives under a tenant, and every method goes through `in(tenant)`:
 
-| Method                                 | Does                                                                                                                                                      |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `put(blob, { contentType? })`          | Stores the file under a new UUID. Returns `{ id, size, contentType }`.                                                                                    |
-| `url(id, { expiresInMs?, download? })` | Returns a signed link that downloads the file as an attachment. Default 5 minutes, at most 7 days. Fails with `NotFound` (404) when the id is not a UUID. |
-| `get(id)`                              | Returns the `Blob`, or `undefined` when this tenant has no such file.                                                                                     |
-| `delete(id)`                           | Removes the file. Does nothing when this tenant has no such file.                                                                                         |
+| Method                                               | Does                                                                                                                                                                                            |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `put(blob, { contentType?, id? })`                   | Stores the file under a new UUID, or under `id`. Returns `{ id, size, contentType }`.                                                                                                           |
+| `putStream(stream, { contentType?, id? })`           | Stores a stream of bytes without holding them all. Returns the same. See [Large files](#large-files-stream-to-storage).                                                                         |
+| `url(id, { expiresInMs?, download?, disposition? })` | Returns a signed link. Default 5 minutes, at most 7 days. It downloads as an attachment; `disposition: "inline"` shows it in the browser. Fails with `NotFound` (404) when the id is not valid. |
+| `get(id)`                                            | Returns the `Blob`, or `undefined` when this tenant has no such file.                                                                                                                           |
+| `delete(id)`                                         | Removes the file. Does nothing when this tenant has no such file.                                                                                                                               |
 
-No method takes a key, a path or a URL. Brick generates the id, checks that an id is a UUID, and builds the key under the current tenant. Another tenant's id, a pasted URL or a `../` resolves to a file that does not exist, so `get` returns `undefined`.
+No method takes a path or a URL. Brick generates the id, checks that an id is a UUID, and builds the key under the current tenant. To use ids you chose, or objects already in the bucket, see [Existing keys](#existing-keys-and-ids-you-choose). Another tenant's id, a pasted URL or a `../` resolves to a file that does not exist, so `get` returns `undefined`.
 
 The tenant usually comes from the caller. A middleware provides the caller, as `Actor` above, and its `identity` can return a `tenant` that `yield* CurrentIdentity` reads. An action that stores files is not `public`: a public action has no caller, so it has no tenant to store under. A listener, a schedule or a webhook has no caller, so it names the tenant from its payload. Keep the file ids in your own tables, because the storage cannot list a tenant's files.
 
-Methods fail with `StorageError`. You do not declare it in the action's `errors`. It answers 500, as a database error does. `url` also fails with `NotFound` for an id that is not a UUID, so an action that passes a client's id to it answers 404. `url` does not check that a valid id is stored: the link of a missing file answers 404 when it is opened.
+Methods fail with `StorageError`. You do not declare it in the action's `errors`. It answers 500, as a database error does. `url` also fails with `NotFound` for an id that is not valid (not a UUID, unless you use [keys](#existing-keys-and-ids-you-choose)), so an action that passes a client's id to it answers 404. `url` does not check that a valid id is stored: the link of a missing file answers 404 when it is opened.
+
+## Show a file in the browser
+
+A link downloads the file by default: it is served with `Content-Disposition: attachment`. To let the browser show a PDF or an image, ask for `inline`:
+
+```ts title="src/previews.ts"
+import type { FileStorage } from "@brickkit/core";
+
+export const previewLink = (files: FileStorage, tenant: string, id: string) =>
+  files.in(tenant).url(id, {
+    disposition: "inline",
+    download: "Q3 report.pdf", // the name the browser offers if the user saves it
+    expiresInMs: 60_000,
+  });
+```
+
+`download` is escaped for the header, so a name with quotes, a line break, or non-ASCII characters is safe. The same call works on the S3 driver and in local mode: with S3, `url` presigns a GET with that expiry and disposition (S3 refuses a link valid for more than 7 days), and in local mode it signs a link to the app's `/_brick/files` route.
+
+A local link is served from the app's own origin, so a file that the browser would run there is always sent as an attachment, even with `disposition: "inline"`: HTML, XHTML, XML, SVG and JavaScript. Over S3 the link is on the bucket's origin, and the stored content type decides what the browser does. Store user uploads with a content type you chose, not the one the client sent.
+
+## Existing keys and ids you choose
+
+By default an id is a UUID that `put` made. To keep ids of your own, or to read objects that are already in the bucket, name the tenant with `ids: "key"`:
+
+```ts title="src/adopt.ts"
+import type { FileStorage } from "@brickkit/core";
+import { Effect } from "effect";
+
+export const adopt = (files: FileStorage, tenant: string, blob: Blob) =>
+  Effect.gen(function* () {
+    const mine = files.in(tenant, { ids: "key" });
+    yield* mine.put(blob, { id: "invoices/2024/0042.pdf" });
+    return yield* mine.get("legacy/Report 1.pdf"); // an object that was there before
+  });
+```
+
+The id is then a key relative to the tenant's folder. The full key is the prefix, the tenant, `/`, and the id: with `prefix: "files/"` and the tenant `acme`, the id `invoices/a.pdf` is the object `files/acme/invoices/a.pdf`. To adopt a bucket, the existing objects must sit there. The tenant is URL-encoded in the key (`acme corp` is `acme%20corp`). In local mode the tenant is a SHA-256 digest, so local files are never at the same place as S3 ones.
+
+Brick refuses an id, so it can never leave the tenant's folder, when it:
+
+- is empty, or begins or ends with `/`;
+- has an empty, `.` or `..` segment (`a//b`, `a/../b`);
+- holds a backslash or a control character (U+0000 to U+001F, U+007F to U+009F, which includes a line break and a tab);
+- is not well-formed Unicode (a lone surrogate);
+- makes a key over 1024 bytes, S3's limit;
+- ends in `.type` or `.part`, in local mode only, where Brick keeps a file's content type and a draft beside it.
+
+A refused id fails `put` and `putStream` with `StorageError`, fails `url` with `NotFound`, and `get` returns `undefined` and `delete` does nothing, as for an id that is not a UUID. Another tenant's keys are never reachable, because each call builds the key under its own tenant's folder.
+
+`put` with an `id` replaces the file that is there. Without `ids: "key"`, an `id` option must still be a UUID. Percent signs are not decoded: the id `%2e%2e/x` is a file in a folder named `%2e%2e`. Decode what a client sends before you pass it, or you pass it as it is.
+
+## Large files stream to storage
+
+`put` takes a `Blob`, which holds the whole file in memory. For a large body, give `putStream` an Effect `Stream` of `Uint8Array`:
+
+```ts title="src/upload.ts"
+import type { FileStorage } from "@brickkit/core";
+import { Data, Stream } from "effect";
+
+class UploadAborted extends Data.TaggedError("UploadAborted")<{
+  readonly cause: unknown;
+}> {}
+
+export const saveUpload = (
+  files: FileStorage,
+  tenant: string,
+  request: Request,
+) =>
+  files.in(tenant).putStream(
+    Stream.fromReadableStream({
+      evaluate: () => request.body!,
+      onError: (cause) => new UploadAborted({ cause }),
+    }),
+    { contentType: "video/mp4" },
+  );
+```
+
+Memory stays bounded however large the body is. With S3, Brick uploads in parts of 8 MiB, at most three at a time, so it holds about 32 MiB at once; S3 allows 10,000 parts, which makes the largest body about 80 GB. In local mode the bytes go to a draft file next to the target, which is renamed into place when the last byte has arrived, so a reader never sees half a file.
+
+A stream that fails, a failed upload, and an interrupted effect (a client that disconnected, a timeout) leave no partial file. After an interruption the cleanup finishes just after the fiber stops:
+
+- The effect fails with the stream's own error, or with `StorageError` when the storage fails.
+- In local mode the draft is deleted, and a file that was there is untouched.
+- With S3, a part that fails after its retries aborts the multipart upload. A stream that fails, or an interruption, makes Brick delete the file at that id, because the S3 client completes an upload it is ending. If you replace a file by id, a failed replacement therefore deletes the old one; write to a new id and switch when it succeeds.
+
+Brick does not limit the size of a stream: check the `Content-Length` before you start, and stop a body that grows past what you allow. A crashed process can leave a draft with the suffix `.part` in the local directory, or an unfinished upload in S3; give the bucket a lifecycle rule that aborts incomplete multipart uploads.
 
 ## Credentials come from Bun's S3 client
 
@@ -96,7 +183,7 @@ Use local mode for development and tests. Brick warns at startup when it sees lo
 
 `UploadedFile({ maxSize, accept })` and `UploadedFiles({ maxSize, maxItems, accept })` are schemas for top-level input fields of a `multipart/form-data` call. A file over `maxSize`, or of a type `accept` does not list, fails with `VALIDATION_FAILED` (400) before `execute` runs. `maxSize` also caps the request body before Bun reads it.
 
-Over HTTP, Bun takes a file's type from the extension of its file name, not from the part's `Content-Type`. A client must send a name whose extension matches: `form.append("file", blob, "photo.png")`. The name and the bytes both come from the client, so this is not content inspection. Links download as attachments, so a mislabeled file is never rendered inline. [Upload a file](/docs/guides/upload-a-file) builds the form and the action end to end.
+Over HTTP, Bun takes a file's type from the extension of its file name, not from the part's `Content-Type`. A client must send a name whose extension matches: `form.append("file", blob, "photo.png")`. The name and the bytes both come from the client, so this is not content inspection. Links download as attachments unless you ask for `inline`, so a mislabeled file is not rendered in the browser by default. [Upload a file](/docs/guides/upload-a-file) builds the form and the action end to end.
 
 ## Key-value storage holds counters and markers
 
