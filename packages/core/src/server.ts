@@ -464,6 +464,15 @@ const answer = (
         },
       );
 
+/** The path parameters of the matched route, decoded. */
+const pathParams = Effect.map(
+  HttpRouter.params,
+  (params) =>
+    Object.fromEntries(
+      Object.entries(params).filter(([, value]) => value !== undefined),
+    ) as Record<string, string>,
+);
+
 /** A multipart form as an object: a field sent twice is a list. */
 const formObject = (form: FormData | URLSearchParams) =>
   Object.fromEntries(
@@ -485,11 +494,7 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
     if (bodyLimit !== undefined && declaresOver(web, bodyLimit))
       return yield* payloadTooLarge(bodyLimit);
     if (!input) return { input: undefined, wire: "json" as Wire };
-    const params = Object.fromEntries(
-      Object.entries(yield* HttpRouter.params).filter(
-        ([, value]) => value !== undefined,
-      ),
-    );
+    const params = yield* pathParams;
     if (route.inputSource === "query")
       return {
         input: { ...(yield* HttpServerRequest.ParsedSearchParams), ...params },
@@ -709,6 +714,25 @@ export function brick<
     }
   for (const def of options.endpoints ?? [])
     if (mountEndpoint(def)) mountedEndpoints.push(def);
+
+  // A webhook at an absolutePath may not sit on, or under, a route Brick serves itself, whatever the method.
+  const reserved = [
+    "/_health",
+    "/_brick",
+    openApiPath,
+    docsPath,
+    swaggerPath,
+    ...(referencePath === undefined ? [] : [referencePath]),
+  ];
+  for (const [index, route] of described.routes.entries()) {
+    const own = reserved.find(
+      (path) => route.path === path || route.path.startsWith(`${path}/`),
+    );
+    if (described.bindings[index]!.action.webhook?.absolutePath && own)
+      throw new DuplicateNameError(
+        `Brick: webhook '${route.service}.${route.action}' has absolutePath '${route.path}', which is Brick's own route '${own}' or under it. Choose another path.`,
+      );
+  }
 
   const routes: RouteIR[] = [];
   const bindings: typeof described.bindings = [];
@@ -958,7 +982,7 @@ export function brick<
           Effect.gen(function* () {
             const call = { request: web, traceId, requestId };
             const run = action.deliver
-              ? action.deliver(web, call)
+              ? action.deliver(web, call, yield* pathParams)
               : action.execute({
                   ...(yield* readInput(route, action, web)),
                   ctx: call,
@@ -986,11 +1010,7 @@ export function brick<
         ({ traceId, requestId }, web) =>
           Effect.gen(function* () {
             const set: EndpointContext["set"] = { headers: {} };
-            const params = Object.fromEntries(
-              Object.entries(yield* HttpRouter.params).filter(
-                ([, value]) => value !== undefined,
-              ),
-            ) as Record<string, string>;
+            const params = yield* pathParams;
             const body = yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);

@@ -132,6 +132,8 @@ export function generateOpenApiSpec({
     const authorize = action.guarded;
     const method = route.method.toLowerCase();
     const pathParams = pathParamNames(route.path);
+    // A webhook's path parameters go to `verify`, not into its input, so an input field of the same name stays.
+    const merged = action.webhook ? [] : pathParams;
     const successStatus = action.config.status ?? 200;
     const responses: Json = {
       [String(successStatus)]: {
@@ -255,11 +257,13 @@ export function generateOpenApiSpec({
       name,
       in: "path",
       required: true,
-      schema: properties[name] ?? { type: "string" },
+      schema: (merged.includes(name) && properties[name]) || {
+        type: "string",
+      },
     }));
     if (root && route.inputSource === "query") {
       for (const [name, schema] of Object.entries(properties))
-        if (!pathParams.includes(name))
+        if (!merged.includes(name))
           parameters.push({
             name,
             in: "query",
@@ -269,17 +273,15 @@ export function generateOpenApiSpec({
     } else if (root) {
       const strict = action.config.strict ?? true;
       const closed = closeObjects(
-        pathParams.length
+        merged.length
           ? {
               ...(root.$ref
                 ? schemas[String(root.$ref).split("/").pop()!]
                 : root),
               properties: Object.fromEntries(
-                Object.entries(properties).filter(
-                  ([n]) => !pathParams.includes(n),
-                ),
+                Object.entries(properties).filter(([n]) => !merged.includes(n)),
               ),
-              required: required.filter((n) => !pathParams.includes(n)),
+              required: required.filter((n) => !merged.includes(n)),
             }
           : root,
         strict,

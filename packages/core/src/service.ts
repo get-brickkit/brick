@@ -249,15 +249,19 @@ export interface Service<
     R = never,
     G extends Yielded = never,
     V = never,
+    VG extends Yielded = never,
   >(
-    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G, V> &
-      NoneOf<R | V | Effect.Services<G>, Provided<TMiddleware>>,
+    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G, V, VG> &
+      NoneOf<
+        R | V | Effect.Services<G> | Effect.Services<VG>,
+        Provided<TMiddleware>
+      >,
   ): Action<
     TInput,
     undefined,
     TErrors,
     A,
-    R | V | Effect.Services<G> | TRequirement
+    R | V | Effect.Services<G> | Effect.Services<VG> | TRequirement
   >;
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];

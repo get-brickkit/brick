@@ -217,6 +217,8 @@ export interface Action<
   readonly deliver?: (
     request: Request,
     ctx: CallContext,
+    /** The route's path parameters, decoded. */
+    params?: Readonly<Record<string, string>>,
   ) => Effect.Effect<unknown, BrickError | StandardError, Clean<R>>;
 }
 

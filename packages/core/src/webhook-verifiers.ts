@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { Clock, Effect, Redacted } from "effect";
-import { handler, type Handled, type Yielded } from "./handler";
+import { Cause, Clock, Effect, Redacted } from "effect";
+import type { Handled, Yielded } from "./handler";
 import type { SecretRef } from "./secrets";
 import type { WebhookRequest, WebhookVerifier } from "./webhook";
 
@@ -12,9 +12,11 @@ type Found = SecretInput | readonly SecretInput[] | undefined;
  * It receives the delivery as the verifier does, may `yield*` the app's
  * services, and returns the secret (or several), `undefined` when there is
  * none. Return a `Redacted` so the value stays out of logs. A lookup that
- * fails, throws or finds nothing refuses the delivery with the same 401 a bad
- * signature gets. It runs before the signature is checked, on a body not yet
- * trusted: keep it one cheap keyed read.
+ * finds none (`undefined`, or `null`) refuses the delivery with the same 401 a
+ * bad signature gets. A lookup that fails, throws or dies answers 503, so the
+ * provider retries; the log and the `webhook.secret` span name only the error's
+ * class. `request.params` holds the path's parameters. It runs before the
+ * signature is checked, on a body not yet trusted: keep it one cheap keyed read.
  */
 export type WebhookSecretLookup<R = never, Y extends Yielded = never> = (
   request: WebhookRequest,
@@ -41,9 +43,25 @@ function valuesOf(secret: SecretInput | readonly SecretInput[]): string[] {
   return values;
 }
 
+/** A secret lookup failed (an Effect failure, a throw or a defect): the webhook answers 503. Carries the error's class or tag, never its message. */
+export class SecretLookupFailed extends Error {
+  override readonly name = "SecretLookupFailed";
+  constructor(readonly kind: string) {
+    super(`The secret lookup failed (${kind})`);
+  }
+}
+
+const kindOf = (error: unknown): string =>
+  (error as { _tag?: unknown } | null)?._tag?.toString() ??
+  (error as object | null | undefined)?.constructor?.name ??
+  typeof error;
+
 /**
  * How a verifier gets its secrets for a delivery: `undefined` when a lookup
- * found none. A fixed secret is read at each delivery, as before.
+ * found none. A fixed secret is read at each delivery, as before. The lookup
+ * runs in a `webhook.secret` span, and what fails inside it is replaced by a
+ * `SecretLookupFailed` before the span ends, so no trace holds the lookup's
+ * message, stack or cause.
  */
 function secretsOf<R, Y extends Yielded>(
   secret: WebhookSecret<R, Y>,
@@ -52,13 +70,27 @@ function secretsOf<R, Y extends Yielded>(
 ) => Effect.Effect<string[] | undefined, unknown, R | Effect.Services<Y>> {
   if (typeof secret !== "function")
     return () => Effect.sync(() => valuesOf(secret));
-  const lookup = handler("webhook.secret", secret) as (
+  const lookup = secret as (request: WebhookRequest) => unknown;
+  const traced = Effect.fn("webhook.secret")(function* (
     request: WebhookRequest,
-  ) => Effect.Effect<Found, unknown, R | Effect.Services<Y>>;
-  return (request) =>
-    Effect.map(lookup(request), (found) =>
-      found === undefined ? undefined : valuesOf(found),
+  ) {
+    const result = lookup(request);
+    // A generator body runs here, under the span, as `Effect.fn` runs any iterator.
+    const effect = (
+      Effect.isEffect(result) ? result : Effect.gen(() => result as never)
+    ) as Effect.Effect<Found, unknown, R | Effect.Services<Y>>;
+    // Replaced inside the span, so the span records the class and nothing else.
+    return yield* Effect.map(effect, (found) =>
+      found == null ? undefined : valuesOf(found),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause)
+          : Effect.fail(new SecretLookupFailed(kindOf(Cause.squash(cause)))),
+      ),
     );
+  });
+  return traced;
 }
 
 function same(a: string, b: string): boolean {
@@ -68,6 +100,15 @@ function same(a: string, b: string): boolean {
 }
 
 const hasBody = (method: string) => method === "POST";
+
+/** A lookup that finds no secret still pays one HMAC over the signed bytes, so timing does not tell an unknown tenant from a wrong signature. */
+function refuseUnknown(
+  data: Uint8Array | string,
+  algorithm: string = "sha256",
+): false {
+  createHmac(algorithm, "brick-no-such-secret").update(data).digest();
+  return false;
+}
 
 function matchesAnyWithoutShortCircuit(
   given: string,
@@ -117,7 +158,7 @@ export function hmacSignature<R = never, Y extends Yielded = never>(
       if (value === null || !value.startsWith(prefix)) return false;
       const given = value.slice(prefix.length);
       const found = yield* secrets(request);
-      if (!found) return false;
+      if (!found) return refuseUnknown(rawBody, algorithm);
       const expected = found.map((secret) =>
         createHmac(algorithm, secret).update(rawBody).digest(encoding),
       );
@@ -188,7 +229,7 @@ export function standardWebhooks<R = never, Y extends Yielded = never>(
         rawBody,
       ]);
       const found = yield* secrets(request);
-      if (!found) return false;
+      if (!found) return refuseUnknown(signed);
       const expected = found.map((secret) =>
         createHmac("sha256", keyOf(secret)).update(signed).digest("base64"),
       );
@@ -248,7 +289,7 @@ export function stripeSignature<R = never, Y extends Yielded = never>(
       if (Math.abs(now - Number(timestamp) * 1000) > toleranceMs) return false;
       const signed = Buffer.concat([Buffer.from(`${timestamp}.`), rawBody]);
       const found = yield* secrets(request);
-      if (!found) return false;
+      if (!found) return refuseUnknown(signed);
       const expected = found.map((secret) =>
         createHmac("sha256", secret).update(signed).digest("hex"),
       );
@@ -301,7 +342,7 @@ export function twilioSignature<R = never, Y extends Yielded = never>(
       )
         return false;
       const found = yield* tokens(request);
-      if (!found) return false;
+      if (!found) return refuseUnknown(url, "sha1");
       return yield* Effect.sync(() => {
         let signed = url;
         const claimed = new URL(url).searchParams.get("bodySHA256");

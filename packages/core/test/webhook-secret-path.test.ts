@@ -1,4 +1,4 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import {
@@ -6,10 +6,14 @@ import {
   brick,
   defineService,
   hmacSignature,
+  spanStore,
+  standardWebhooks,
   stripeSignature,
-  type WebhookRequest,
+  twilioSignature,
 } from "../src";
 import { track } from "./helpers";
+
+beforeEach(() => spanStore.clear());
 
 class Tenants extends Context.Service<
   Tenants,
@@ -31,19 +35,35 @@ const Payload = Schema.Struct({ id: Schema.String });
 const body = JSON.stringify({ id: "evt_1" });
 const sign = (secret: string, text = body) =>
   `sha256=${createHmac("sha256", secret).update(text).digest("hex")}`;
-const tenantOf = (request: WebhookRequest) =>
-  new URL(request.url).pathname.split("/").pop()!;
+
+/** Stops the console, so a test can read what the app logged. */
+function quiet() {
+  const spies = [
+    spyOn(console, "log"),
+    spyOn(console, "info"),
+    spyOn(console, "warn"),
+    spyOn(console, "error"),
+    spyOn(console, "debug"),
+  ].map((spy) => spy.mockImplementation(() => {}));
+  return {
+    printed: () => JSON.stringify(spies.flatMap((spy) => spy.mock.calls)),
+    restore: () => spies.forEach((spy) => spy.mockRestore()),
+  };
+}
 
 /** A webhook at `/hooks/:tenant` whose secret is the tenant's, read from a service. */
-function tenantApp(extra: Record<string, unknown> = {}) {
-  const seen: { rawBody: string | undefined }[] = [];
+function tenantApp(
+  options: { telemetry?: boolean; lookups?: string[]; prefix?: string } = {},
+) {
+  const seen: { rawBody: string }[] = [];
   const hooks = defineService("hooks");
   hooks.webhook({
     name: "push",
     absolutePath: "/hooks/:tenant",
     verify: hmacSignature({
-      secret: function* (request) {
-        const found = yield* (yield* Tenants).secretOf(tenantOf(request));
+      secret: function* ({ params }) {
+        options.lookups?.push(params.tenant!);
+        const found = yield* (yield* Tenants).secretOf(params.tenant!);
         return found === undefined ? undefined : Redacted.make(found);
       },
       header: "x-signature",
@@ -51,32 +71,42 @@ function tenantApp(extra: Record<string, unknown> = {}) {
     }),
     replay: false,
     input: Payload,
-    execute: ({ rawBody }: { rawBody: Uint8Array }) =>
+    execute: ({ rawBody }) =>
       Effect.sync(() => {
         seen.push({ rawBody: new TextDecoder().decode(rawBody) });
         return { ok: true as const };
       }),
-    ...extra,
-  } as never);
+  });
   const app = track(
     brick({
       services: [hooks],
       layer: tenants,
       requestLogging: false,
-    } as never),
+      ...(options.telemetry && { telemetry: true }),
+      ...(options.prefix && { prefix: options.prefix }),
+    }),
   );
-  const call = (tenant: string, signature: string, text = body) =>
+  const call = (tenant: string, signature: string | undefined, text = body) =>
     app.handle(
       new Request(`http://localhost/hooks/${tenant}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "x-signature": signature,
+          ...(signature && { "x-signature": signature }),
         },
         body: text,
       }),
     );
   return { app, call, seen };
+}
+
+/** A response as the client sees it, without what differs per request. */
+async function shaped(response: Response) {
+  const json = (await response.json()) as Record<string, unknown>;
+  return {
+    status: response.status,
+    json: { ...json, requestId: undefined, traceId: undefined },
+  };
 }
 
 describe("a secret looked up for each delivery", () => {
@@ -90,36 +120,53 @@ describe("a secret looked up for each delivery", () => {
     expect(seen).toHaveLength(2);
   });
 
-  it("answers a missing tenant, a failed lookup and a defect with the 401 a bad signature gets, and leaks no secret", async () => {
-    const quiet = [
-      spyOn(console, "log"),
-      spyOn(console, "info"),
-      spyOn(console, "warn"),
-      spyOn(console, "error"),
-      spyOn(console, "debug"),
-    ].map((spy) => spy.mockImplementation(() => {}));
+  it("gets the path parameters decoded, as `params`", async () => {
+    const { call, seen } = tenantApp();
+    // %61cme is "acme"
+    expect((await call("%61cme", sign(SECRETS.acme!))).status).toBe(200);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("answers an unknown tenant, and a null, with the 401 a bad signature gets", async () => {
+    const { call } = tenantApp();
+    const bad = await shaped(await call("acme", sign("not-the-secret")));
+    expect(bad.status).toBe(401);
+    expect(await shaped(await call("nobody", sign(SECRETS.acme!)))).toEqual(
+      bad,
+    );
+    const hooks = defineService("nullable");
+    hooks.webhook({
+      name: "push",
+      verify: hmacSignature({
+        // A nullable column gives null although the type says undefined.
+        secret: () => Effect.succeed(null as unknown as undefined),
+        header: "x-signature",
+      }),
+      replay: false,
+      input: Payload,
+      execute: () => Effect.void,
+    });
+    const app = track(brick({ services: [hooks], requestLogging: false }));
+    const response = await app.handle(
+      new Request("http://localhost/api/nullable/push", {
+        method: "POST",
+        headers: { "x-signature": "x" },
+        body,
+      }),
+    );
+    expect(await shaped(response)).toEqual(bad);
+  });
+
+  it("answers a failed lookup and a defect 503, so the provider retries, and leaks no secret", async () => {
+    const logs = quiet();
     try {
       const { call } = tenantApp();
-      const bad = await call("acme", sign("not-the-secret"));
-      const refusals = [
-        bad,
-        await call("nobody", sign(SECRETS.acme!)),
-        await call("broken", sign(SECRETS.acme!)),
-      ];
-      const texts: string[] = [];
-      const shape = async (response: Response) => {
-        const text = await response.text();
-        texts.push(text);
-        const json = JSON.parse(text) as Record<string, unknown>;
-        return {
-          status: response.status,
-          json: { ...json, requestId: undefined, traceId: undefined },
-        };
-      };
-      const expected = await shape(bad);
-      expect(expected.status).toBe(401);
-      for (const response of refusals.slice(1))
-        expect(await shape(response)).toEqual(expected);
+      const failed = await shaped(await call("broken", sign(SECRETS.acme!)));
+      expect(failed.status).toBe(503);
+      expect(failed.json).toMatchObject({
+        code: "SERVICE_UNAVAILABLE",
+        status: 503,
+      });
 
       const throws = defineService("throws");
       throws.webhook({
@@ -134,9 +181,7 @@ describe("a secret looked up for each delivery", () => {
         input: Payload,
         execute: () => Effect.void,
       });
-      const other = track(
-        brick({ services: [throws], requestLogging: false } as never),
-      );
+      const other = track(brick({ services: [throws], requestLogging: false }));
       const died = await other.handle(
         new Request("http://localhost/hooks/throws", {
           method: "POST",
@@ -144,18 +189,93 @@ describe("a secret looked up for each delivery", () => {
           body,
         }),
       );
-      expect(died.status).toBe(401);
-      expect(await shape(died)).toEqual(expected);
+      expect(await shaped(died)).toEqual(failed);
 
-      const everything = JSON.stringify([
-        ...quiet.flatMap((spy) => spy.mock.calls),
-        ...texts,
-      ]);
+      const printed = logs.printed();
+      // The log names the error's class, so a failure is found, and nothing else.
+      expect(printed).toContain("secret lookup failed");
+      expect(printed).toContain('"error":"Error"');
       for (const secret of Object.values(SECRETS))
-        expect(everything).not.toContain(secret);
+        expect(printed).not.toContain(secret);
+      expect(printed).not.toContain("db down");
+      expect(JSON.stringify(failed)).not.toContain("db down");
     } finally {
-      for (const spy of quiet) spy.mockRestore();
+      logs.restore();
     }
+  });
+
+  it("records only the error's class in the trace, and a distinct outcome for each refusal", async () => {
+    const logs = quiet();
+    try {
+      const { call } = tenantApp({ telemetry: true });
+      const outcomeOf = (name: string) =>
+        spanStore
+          .spans()
+          .find(
+            (span) => span.attributes["brick.webhook.outcome"] !== undefined,
+          )?.attributes["brick.webhook.outcome"] ?? name;
+      expect((await call("broken", sign(SECRETS.acme!))).status).toBe(503);
+      expect(outcomeOf("none")).toBe("lookup_failed");
+      const spans = spanStore.spans();
+      const lookup = spans.find((span) => span.name === "webhook.secret");
+      expect(lookup).toBeDefined();
+      expect(lookup!.status).toBe("error");
+      const recorded = JSON.stringify(spans);
+      expect(recorded).toContain("SecretLookupFailed");
+      expect(recorded).not.toContain("db down");
+      for (const secret of Object.values(SECRETS))
+        expect(recorded).not.toContain(secret);
+
+      spanStore.clear();
+      expect((await call("nobody", sign(SECRETS.acme!))).status).toBe(401);
+      expect(outcomeOf("none")).toBe("refused");
+      spanStore.clear();
+      expect((await call("acme", sign("wrong"))).status).toBe(401);
+      expect(outcomeOf("none")).toBe("refused");
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it("does not look up a secret for a delivery the cheap checks refuse", async () => {
+    const lookups: string[] = [];
+    const { call } = tenantApp({ lookups });
+    // No signature header, and one without its prefix.
+    expect((await call("acme", undefined)).status).toBe(401);
+    expect((await call("acme", "deadbeef")).status).toBe(401);
+    expect(lookups).toEqual([]);
+    expect((await call("acme", sign(SECRETS.acme!))).status).toBe(200);
+    expect(lookups).toEqual(["acme"]);
+
+    const stripeLookups: string[] = [];
+    const hooks = defineService("cheap");
+    hooks.webhook({
+      name: "stripe",
+      verify: stripeSignature({
+        secret: () =>
+          Effect.sync(() => {
+            stripeLookups.push("stripe");
+            return "whsec_x";
+          }),
+      }),
+      eventId: ({ input }) => Effect.succeed(input.id),
+      replay: false,
+      input: Payload,
+      execute: () => Effect.void,
+    });
+    const app = track(brick({ services: [hooks], requestLogging: false }));
+    const send = (t: number, header: string | undefined = `t=${t},v1=ab`) =>
+      app.handle(
+        new Request("http://localhost/api/cheap/stripe", {
+          method: "POST",
+          headers: header ? { "stripe-signature": header } : {},
+          body,
+        }),
+      );
+    const stale = Math.floor(Date.now() / 1000) - 3600;
+    expect((await send(stale)).status).toBe(401);
+    expect((await send(0, "")).status).toBe(401);
+    expect(stripeLookups).toEqual([]);
   });
 
   it("takes an Effect, a list, a Redacted and a string back", async () => {
@@ -176,9 +296,7 @@ describe("a secret looked up for each delivery", () => {
         input: Payload,
         execute: () => Effect.void,
       });
-      const app = track(
-        brick({ services: [hooks], requestLogging: false } as never),
-      );
+      const app = track(brick({ services: [hooks], requestLogging: false }));
       const send = (secret: string) =>
         app.handle(
           new Request("http://localhost/api/lookups/push", {
@@ -192,69 +310,185 @@ describe("a secret looked up for each delivery", () => {
     }
   });
 
-  it("works for the other verifiers", async () => {
-    const hooks = defineService("stripelookup");
+  it("works for stripeSignature, standardWebhooks and twilioSignature", async () => {
+    const hooks = defineService("others");
+    const lookup = (secret: string) => () => Effect.succeed(secret);
     hooks.webhook({
-      name: "push",
-      verify: stripeSignature({ secret: () => Effect.succeed("whsec_x") }),
-      eventId: ({ input }: { input: { id: string } }) =>
-        Effect.succeed(input.id),
-      replay: false,
-      input: Payload,
-      execute: () => Effect.void,
-    } as never);
-    const app = track(
-      brick({ services: [hooks], requestLogging: false } as never),
-    );
-    const timestamp = Math.floor(Date.now() / 1000);
-    const send = (secret: string) =>
-      app.handle(
-        new Request("http://localhost/api/stripelookup/push", {
-          method: "POST",
-          headers: {
-            "stripe-signature": `t=${timestamp},v1=${createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex")}`,
-          },
-          body,
-        }),
-      );
-    expect((await send("whsec_x")).status).toBe(200);
-    expect((await send("whsec_y")).status).toBe(401);
-  });
-});
-
-describe("the services a lookup uses", () => {
-  it("are required by the app's layer, as an execute's are", () => {
-    const hooks = defineService("typed");
-    const push = hooks.webhook({
-      name: "push",
-      verify: hmacSignature({
-        secret: function* (request) {
-          const found = yield* (yield* Tenants).secretOf(tenantOf(request));
-          return found === undefined ? undefined : Redacted.make(found);
-        },
-        header: "x-signature",
-      }),
+      name: "stripe",
+      verify: stripeSignature({ secret: lookup("whsec_x") }),
+      eventId: ({ input }) => Effect.succeed(input.id),
       replay: false,
       input: Payload,
       execute: () => Effect.void,
     });
-    expect(() =>
-      brick({
-        services: [hooks],
-        actions: [push],
-        layer: tenants,
-        requestLogging: false,
-      }),
-    ).not.toThrow();
-    expect(() =>
-      brick({
-        services: [hooks],
-        actions: [push],
-        // @ts-expect-error the layer does not provide Tenants
-        layer: Layer.empty,
-        requestLogging: false,
-      }),
-    ).not.toThrow();
+    const key = Buffer.from("standard-key").toString("base64");
+    hooks.webhook({
+      name: "standard",
+      verify: standardWebhooks({ secret: lookup(`whsec_${key}`) }),
+      replay: false,
+      input: Payload,
+      execute: () => Effect.void,
+    });
+    const url = "https://example.com/api/others/twilio";
+    hooks.webhook({
+      name: "twilio",
+      verify: twilioSignature({ authToken: lookup("twilio-token"), url }),
+      eventId: ({ input }) => Effect.succeed(input.id),
+      replay: false,
+      input: Payload,
+      execute: () => Effect.void,
+    });
+    const app = track(brick({ services: [hooks], requestLogging: false }));
+    const post = (
+      name: string,
+      headers: Record<string, string>,
+      form?: string,
+    ) =>
+      app.handle(
+        new Request(`http://localhost/api/others/${name}`, {
+          method: "POST",
+          headers: {
+            "content-type": form
+              ? "application/x-www-form-urlencoded"
+              : "application/json",
+            ...headers,
+          },
+          body: form ?? body,
+        }),
+      );
+
+    const t = Math.floor(Date.now() / 1000);
+    const stripe = (secret: string) => ({
+      "stripe-signature": `t=${t},v1=${createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`,
+    });
+    expect((await post("stripe", stripe("whsec_x"))).status).toBe(200);
+    expect((await post("stripe", stripe("whsec_y"))).status).toBe(401);
+
+    const standard = (secret: string) => ({
+      "webhook-id": "msg_1",
+      "webhook-timestamp": String(t),
+      "webhook-signature": `v1,${createHmac("sha256", Buffer.from(secret)).update(`msg_1.${t}.${body}`).digest("base64")}`,
+    });
+    expect((await post("standard", standard("standard-key"))).status).toBe(200);
+    expect((await post("standard", standard("other-key"))).status).toBe(401);
+
+    // Twilio signs the URL and the form's fields, sorted, as name then value.
+    const twilio = (token: string) => ({
+      "x-twilio-signature": createHmac("sha1", token)
+        .update(`${url}idevt_1`)
+        .digest("base64"),
+    });
+    const form = "id=evt_1";
+    expect((await post("twilio", twilio("twilio-token"), form)).status).toBe(
+      200,
+    );
+    expect((await post("twilio", twilio("wrong-token"), form)).status).toBe(
+      401,
+    );
+  });
+
+  it("hashes once for an unknown tenant, as it does for a known one", async () => {
+    const hashes: string[] = [];
+    const crypto = await import("node:crypto");
+    const original = crypto.createHmac;
+    const spy = spyOn(crypto, "createHmac").mockImplementation(((
+      ...args: Parameters<typeof original>
+    ) => {
+      hashes.push(String(args[1]));
+      return original(...args);
+    }) as typeof original);
+    try {
+      const { call } = tenantApp();
+      await call("acme", sign(SECRETS.acme!));
+      const known = hashes.length;
+      hashes.length = 0;
+      await call("nobody", sign(SECRETS.acme!));
+      expect(hashes.length).toBe(known);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("the services a lookup or a verifier uses", () => {
+  const lookupApp = (verify: "lookup" | "verifier") => {
+    const hooks = defineService("typed");
+    const push =
+      verify === "lookup"
+        ? hooks.webhook({
+            name: "push",
+            verify: hmacSignature({
+              secret: function* ({ params }) {
+                const found = yield* (yield* Tenants).secretOf(params.t!);
+                return found === undefined ? undefined : Redacted.make(found);
+              },
+              header: "x-signature",
+            }),
+            replay: false,
+            input: Payload,
+            execute: () => Effect.void,
+          })
+        : hooks.webhook({
+            name: "push",
+            // A generator verifier of your own: its services reach the app's layer too.
+            verify: function* ({ params }) {
+              const found = yield* (yield* Tenants).secretOf(params.t!);
+              return found !== undefined;
+            },
+            replay: false,
+            input: Payload,
+            execute: () => Effect.void,
+          });
+    return { hooks, push };
+  };
+
+  for (const kind of ["lookup", "verifier"] as const)
+    it(`are required by the app's layer, as an execute's are: a ${kind}`, () => {
+      const { hooks, push } = lookupApp(kind);
+      expect(() =>
+        brick({
+          services: [hooks],
+          actions: [push],
+          layer: tenants,
+          requestLogging: false,
+        }),
+      ).not.toThrow();
+      expect(() =>
+        brick({
+          services: [hooks],
+          actions: [push],
+          // @ts-expect-error the layer does not provide Tenants
+          layer: Layer.empty,
+          requestLogging: false,
+        }),
+      ).not.toThrow();
+    });
+
+  it("run for a generator verifier, which gets the path parameters", async () => {
+    const hooks = defineService("verifying");
+    hooks.webhook({
+      name: "push",
+      absolutePath: "/verify/:t",
+      verify: function* ({ params }) {
+        const found = yield* (yield* Tenants).secretOf(params.t!);
+        return found !== undefined;
+      },
+      replay: false,
+      input: Payload,
+      execute: () => Effect.void,
+    });
+    const app = track(
+      brick({ services: [hooks], layer: tenants, requestLogging: false }),
+    );
+    const send = (tenant: string) =>
+      app.handle(
+        new Request(`http://localhost/verify/${tenant}`, {
+          method: "POST",
+          body,
+        }),
+      );
+    expect((await send("acme")).status).toBe(200);
+    expect((await send("nobody")).status).toBe(401);
   });
 });
 
@@ -376,25 +610,142 @@ describe("absolutePath", () => {
         ],
       }),
     ).toThrow("a webhook cannot share its route");
-    const health = defineService("health");
-    hook(health, {
-      absolutePath: "/_health",
+  });
+
+  it("throws at startup for Brick's own routes and what is under them, for any method", () => {
+    const at = (absolutePath: string, options = {}, method = "POST") => {
+      const hooks = defineService("billing");
+      hook(hooks, {
+        absolutePath,
+        method,
+        ...(method === "GET" && { verify: () => Effect.succeed(true) }),
+      });
+      return () =>
+        brick({
+          services: [hooks],
+          requestLogging: false,
+          ...options,
+        } as never);
+    };
+    for (const path of [
+      "/_health",
+      "/_health/x",
+      "/openapi.json",
+      "/docs",
+      "/docs/x",
+      "/swagger",
+    ])
+      for (const method of ["POST", "GET"])
+        expect(at(path, {}, method)).toThrow("Brick's own route");
+    expect(at("/custom-docs", { docsPath: "/custom-docs" })).toThrow(
+      "Brick's own route",
+    );
+    expect(at("/spec.json", { openApiPath: "/spec.json" })).toThrow(
+      "Brick's own route",
+    );
+    expect(at("/reference", { reference: true })).toThrow("Brick's own route");
+    // A route the app does not serve is free, and a name that only starts alike is not under one.
+    expect(at("/openapi.json", { openApiPath: "/spec.json" })).not.toThrow();
+    expect(at("/docs-hooks")).not.toThrow();
+    expect(at("/hooks/docs")).not.toThrow();
+  });
+
+  it("throws for a GET webhook on a socket's path", () => {
+    const chat = defineService("chat");
+    chat.socket({ name: "live", input: {}, output: {}, handlers: {} });
+    hook(chat, {
+      absolutePath: "/api/chat/live",
       method: "GET",
       verify: () => Effect.succeed(true),
     });
     expect(() =>
-      brick({ services: [health], requestLogging: false } as never),
-    ).toThrow("a webhook cannot share its route");
+      brick({ services: [chat], requestLogging: false } as never),
+    ).toThrow("conflicts with a socket");
   });
 
   it("refuses a path that is not a path, and one given with path", () => {
     const hooks = defineService("billing");
-    for (const absolutePath of ["webhooks", "/a?b=1", "/a#b", "/a b", "/a/*"])
-      expect(() => hook(hooks, { absolutePath })).toThrow(
-        "absolutePath must be",
-      );
+    for (const absolutePath of [
+      "webhooks",
+      "",
+      "/",
+      "/a?b=1",
+      "/a#b",
+      "/a b",
+      "/a/*",
+      "//a",
+      "/a//b",
+      "/a/",
+      "/:",
+      "/a/:/b",
+      "/a/:x-y",
+      "/a/../b",
+      "/a/./b",
+      "/a/%2e%2e/b",
+      "/_brick",
+      "/_brick/services",
+      "/_brick/x/:tenant",
+    ])
+      expect(() => hook(hooks, { absolutePath })).toThrow("absolutePath");
     expect(() => hook(hooks, { absolutePath: "/a", path: "/b" })).toThrow(
       "cannot both be set",
     );
+    for (const absolutePath of [
+      "/a",
+      "/hooks/:tenant",
+      "/a.b/c_d/e~f/:id_2",
+      "/_bricks",
+    ])
+      expect(() =>
+        hook(defineService(`ok${absolutePath.length}`), { absolutePath }),
+      ).not.toThrow();
+  });
+
+  it("keeps the app's prefix off an absolutePath and on a default route", async () => {
+    const hooks = defineService("billing");
+    hook(hooks, { absolutePath: "/webhooks/stripe" });
+    hook(hooks, { name: "plain" });
+    const app = track(
+      brick({
+        services: [hooks],
+        prefix: "/v2",
+        requestLogging: false,
+      } as never),
+    );
+    expect((await app.handle(request("/webhooks/stripe"))).status).toBe(200);
+    expect((await app.handle(request("/v2/webhooks/stripe"))).status).toBe(404);
+    expect((await app.handle(request("/v2/billing/plain"))).status).toBe(200);
+    expect((await app.handle(request("/api/billing/plain"))).status).toBe(404);
+  });
+
+  it("describes a path parameter in OpenAPI", async () => {
+    const { app } = tenantApp();
+    const spec = (await (
+      await app.handle(new Request("http://localhost/openapi.json"))
+    ).json()) as {
+      paths: Record<
+        string,
+        { post: { parameters: { name: string; in: string }[] } }
+      >;
+    };
+    expect(spec.paths["/hooks/{tenant}"]?.post.parameters).toContainEqual(
+      expect.objectContaining({ name: "tenant", in: "path" }),
+    );
+    expect(Object.keys(spec.paths)).not.toContain("/hooks/:tenant");
+  });
+
+  it("keeps an input field in the body when it is named like a path parameter", async () => {
+    const hooks = defineService("named");
+    hook(hooks, { absolutePath: "/hooks/:id", input: Payload });
+    const app = track(brick({ services: [hooks], requestLogging: false }));
+    const spec = JSON.stringify(
+      await (
+        await app.handle(new Request("http://localhost/openapi.json"))
+      ).json(),
+    );
+    expect(spec).toContain('"/hooks/{id}"');
+    // The path parameter, and the body field of the same name.
+    expect(spec).toContain('"in":"path"');
+    expect(spec).toMatch(/"properties":\{"id":/);
   });
 });

@@ -26,6 +26,7 @@ import {
 } from "./errors";
 import { requireStorage, storageKey } from "./storage";
 import { recordWebhook } from "./telemetry";
+import { SecretLookupFailed } from "./webhook-verifiers";
 import type { AuditOptions } from "./audit";
 import { isObjectSchema } from "./routes";
 import type { RateLimits } from "./rate-limit";
@@ -37,6 +38,8 @@ export interface WebhookRequest {
   readonly headers: Headers;
   readonly url: string;
   readonly method: string;
+  /** The path parameters of an `absolutePath` such as `/hooks/:tenant`, decoded: `{ tenant: "acme" }`. Empty for a path without any. */
+  readonly params: Readonly<Record<string, string>>;
 }
 
 /**
@@ -54,15 +57,11 @@ export type WebhookVerifier<R = never> = ((
 };
 
 /** What `verify` takes: a `WebhookVerifier`, or a generator function with the same result. */
-export type WebhookVerifierInput<R = never> =
+export type WebhookVerifierInput<R = never, Y extends Yielded = never> =
   | WebhookVerifier<R>
   | (((
       request: WebhookRequest,
-    ) => Generator<
-      Effect.Effect<any, unknown>,
-      boolean | { eventId: string | number },
-      never
-    >) &
+    ) => Generator<Y, boolean | { eventId: string | number }, never>) &
       Pick<WebhookVerifier, "suppliesEventId" | "signsBody">);
 
 type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
@@ -77,6 +76,7 @@ export interface WebhookConfig<
   R,
   G extends Yielded = never,
   V = never,
+  VG extends Yielded = never,
 > extends Pick<
   ActionConfigBase<TInput, undefined, TErrors>,
   "description" | "path" | "tags" | "errors"
@@ -89,16 +89,17 @@ export interface WebhookConfig<
   /**
    * Serve the webhook at exactly this path, under neither the app's prefix nor the
    * service's route, for a provider that registers a fixed URL: `"/webhooks/stripe"`.
-   * It starts with `/` and has no query. The default route, and `path`, no longer serve it.
-   * A route another route, a socket or an endpoint already holds throws at startup.
-   * A segment `:tenant` matches any value: read it from the verifier's `request.url`.
-   * It cannot be combined with `path`.
+   * It starts with `/`, with no empty segment, trailing slash, query or wildcard. The default route, and `path`, no longer serve it.
+   * Brick's own routes (`/_brick`, `/_health`, the docs and OpenAPI paths) and any route another
+   * action, webhook, socket or endpoint holds throw at startup.
+   * A segment `:tenant` matches any value: `verify` and a secret lookup get it, decoded, as
+   * `request.params.tenant`. It cannot be combined with `path`.
    */
   readonly absolutePath?: string;
   /** Default `"POST"`. With `"GET"` the input is the query string. */
   readonly method?: "POST" | "GET";
   /** Runs first, on the raw body. Nothing else runs until it accepts. */
-  readonly verify: WebhookVerifierInput<V>;
+  readonly verify: WebhookVerifierInput<V, VG>;
   /** The payload: JSON, or a form (`application/x-www-form-urlencoded`). Properties it does not declare are dropped. */
   readonly input: TInput;
   /**
@@ -211,9 +212,26 @@ function check(service: string, config: any, hasReplay: boolean): void {
   rejectRemoved(where, config, ["authorize"]);
   if (config.absolutePath !== undefined) {
     const at = config.absolutePath;
-    if (typeof at !== "string" || !at.startsWith("/") || /[?#*\s]/.test(at))
+    // Each segment is a plain name or `:param`: no empty one (`//`, a trailing `/`, `/:`), no `.` or `..`.
+    const shaped =
+      typeof at === "string" &&
+      at.startsWith("/") &&
+      at
+        .slice(1)
+        .split("/")
+        .every(
+          (segment) =>
+            /^(:[A-Za-z0-9_]+|[A-Za-z0-9._~-]+)$/.test(segment) &&
+            segment !== "." &&
+            segment !== "..",
+        );
+    if (!shaped)
       throw new Error(
-        `${where}: absolutePath must be a path that starts with "/", such as "/webhooks/stripe", with no query, fragment, wildcard or space.`,
+        `${where}: absolutePath must be a path that starts with "/", such as "/webhooks/stripe" or "/hooks/:tenant". Each segment is a name of letters, digits and . _ ~ - , or :name; none is empty, so there is no "//", no trailing "/" and no bare ":". It has no query, fragment, wildcard or space.`,
+      );
+    if (at === "/_brick" || at.startsWith("/_brick/"))
+      throw new Error(
+        `${where}: absolutePath "${at}" is under /_brick, which Brick keeps for its own routes.`,
       );
     if (config.path !== undefined)
       throw new Error(
@@ -250,7 +268,7 @@ export function createWebhook(
     name: string;
     method?: "POST" | "GET";
     absolutePath?: string;
-    verify: WebhookVerifierInput<any>;
+    verify: WebhookVerifierInput<any, any>;
     eventId?: WebhookConfig<any, any, any, any, any, any>["eventId"];
     replay?: false | { ttlMs?: number };
     maxBodyBytes?: number;
@@ -288,23 +306,42 @@ export function createWebhook(
   const eventIdOf =
     eventIdConfig && handler(`${host.name}.${name}.eventId`, eventIdConfig);
 
-  const verified = (request: WebhookRequest) =>
+  const verified = (request: WebhookRequest, delivery: Delivery) =>
     verify(request).pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.succeed(false as const)
-          : Effect.as(
-              Effect.logWarning(
-                "A webhook verifier threw, so its delivery was refused",
-                {
-                  service: host.name,
-                  webhook: name,
-                  error: Cause.squash(cause)?.constructor?.name ?? "unknown",
-                },
-              ),
-              false as const,
-            ),
-      ),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.succeed(false);
+        const error = Cause.squash(cause);
+        // A lookup that failed is not a bad signature: 503, so the provider retries.
+        const lookup = error instanceof SecretLookupFailed;
+        return Effect.logWarning(
+          lookup
+            ? "A webhook's secret lookup failed, so its delivery was answered 503"
+            : "A webhook verifier threw, so its delivery was refused",
+          {
+            service: host.name,
+            webhook: name,
+            error: lookup
+              ? error.kind
+              : (error?.constructor?.name ?? "unknown"),
+          },
+        ).pipe(
+          Effect.andThen(
+            lookup
+              ? Effect.suspend(() => {
+                  delivery.outcome = "lookup_failed";
+                  return Effect.fail(
+                    new BrickError({
+                      code: "SERVICE_UNAVAILABLE",
+                      message:
+                        "Webhook verification is unavailable; retry later",
+                      status: 503,
+                    }),
+                  );
+                })
+              : Effect.succeed(false as const),
+          ),
+        );
+      }),
     );
 
   const claim = (
@@ -402,7 +439,11 @@ export function createWebhook(
       }),
   });
 
-  const deliver = (request: Request, callContext: CallContext) => {
+  const deliver = (
+    request: Request,
+    callContext: CallContext,
+    params: Readonly<Record<string, string>> = {},
+  ) => {
     const delivery: Delivery = { outcome: "failed", eventId: undefined };
     return Effect.gen(function* () {
       const rawBody = yield* Effect.promise(() =>
@@ -412,12 +453,16 @@ export function createWebhook(
         delivery.outcome = "too_large";
         return yield* payloadTooLarge(maxBodyBytes);
       }
-      const verdict = yield* verified({
-        rawBody,
-        headers: request.headers,
-        url: request.url,
-        method: request.method,
-      });
+      const verdict = yield* verified(
+        {
+          rawBody,
+          headers: request.headers,
+          url: request.url,
+          method: request.method,
+          params,
+        },
+        delivery,
+      );
       const given = eventIdFrom(
         typeof verdict === "object" ? verdict.eventId : undefined,
       );
