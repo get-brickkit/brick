@@ -85,7 +85,7 @@ export default brick({
 });
 ```
 
-A raw endpoint has no schemas and no middleware. It does not appear in the typed client. Set `maxBodyBytes` on one that reads a body, since an endpoint's body has no limit by default.
+A raw endpoint has no schemas and no middleware. It does not appear in the typed client. Set `maxBodyBytes` on one that reads a body, since an endpoint's body has no limit by default. Set `rateLimit` on a public one, and `onRateLimited` when it must answer in its own format. See [Rate limits](/docs/rate-limits#a-raw-endpoint-takes-ratelimit-too).
 
 ## HTTP options apply to every response
 

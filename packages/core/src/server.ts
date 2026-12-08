@@ -68,8 +68,10 @@ import {
   BrickError,
   DuplicateNameError,
   Forbidden,
+  RateLimited,
   asFailure,
   causeOf,
+  isQuiet,
   isTagged,
   toErrorResponse,
 } from "./errors";
@@ -94,7 +96,11 @@ import {
   traceRequest,
 } from "./telemetry";
 import { AppStorage, type KeyValueStorage } from "./storage";
-import { markAddressSource, type ClientIp } from "./rate-limit";
+import {
+  endpointRateLimit,
+  markAddressSource,
+  type ClientIp,
+} from "./rate-limit";
 import {
   getPluginEndpoints,
   installedPlugins,
@@ -701,6 +707,11 @@ export function brick<
   const mountedEndpoints: EndpointDefinition[] = [];
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
+    endpointRateLimit(def, undefined);
+    if (def.onRateLimited && !def.rateLimit)
+      throw new Error(
+        `Endpoint '${def.method} ${def.path}' sets onRateLimited but no rateLimit, so nothing would ever call it. Add rateLimit, or remove onRateLimited.`,
+      );
     const mounted = claim(def.method, def.path, plugin);
     endpointDefs.push(def);
     if (mounted) served.add(def);
@@ -885,6 +896,7 @@ export function brick<
   ) => {
     if (envelope.status < 500) return;
     const error = Cause.squash(cause);
+    if (isQuiet(error)) return;
     // A failure keeps the error it stands for as `cause`.
     failures.set(
       request,
@@ -937,7 +949,7 @@ export function brick<
                   )?.retryAfterSeconds;
                   return HttpServerResponse.jsonUnsafe(envelope, {
                     status: envelope.status,
-                    ...(envelope.status === 429 &&
+                    ...((envelope.status === 429 || envelope.status === 503) &&
                       Number.isFinite(retry) && {
                         headers: {
                           "retry-after": String(
@@ -998,11 +1010,47 @@ export function brick<
     );
   });
 
+  const brokenLimitHooks = new Set<EndpointDefinition>();
+  /** What `onRateLimited` answers, or `undefined`, after one log line per endpoint, when it does not return a `Response` at once: the request then gets the 429 error. */
+  const answerLimited = (
+    def: EndpointDefinition,
+    context: Parameters<NonNullable<EndpointDefinition["onRateLimited"]>>[0],
+  ): Response | undefined => {
+    let result: unknown;
+    let problem: unknown;
+    try {
+      result = def.onRateLimited!(context);
+    } catch (error) {
+      problem = error;
+    }
+    if (result instanceof Response) return result;
+    // A promise that rejects later must not become an unhandled rejection.
+    if (typeof (result as { then?: unknown } | null)?.then === "function")
+      Promise.resolve(result).catch(() => {});
+    if (!brokenLimitHooks.has(def)) {
+      brokenLimitHooks.add(def);
+      logger.error(
+        `Endpoint '${def.method} ${def.path}': onRateLimited must return a Response at once, not a promise or anything else, and must not throw; answering the 429 error instead. This is logged once.`,
+        { requestId: context.requestId },
+        problem ??
+          `it returned ${result === undefined ? "undefined" : typeof result}`,
+      );
+    }
+    return undefined;
+  };
+
   const endpointRoute = (def: EndpointDefinition) => {
     // A generator handler runs as `Effect.fn("endpoint <METHOD> <path>")`.
     const run = handler(`endpoint ${def.method} ${def.path}`, def.handler);
     const database =
       def.database ?? resolveEndpointDatabase(def.service, services);
+    const limit = endpointRateLimit(
+      def,
+      (typeof def.service === "string"
+        ? services.find((item) => item.name === def.service)
+        : def.service
+      )?.storage,
+    );
     return HttpRouter.route(
       def.method,
       def.path as `/${string}`,
@@ -1011,12 +1059,36 @@ export function brick<
           Effect.gen(function* () {
             const set: EndpointContext["set"] = { headers: {} };
             const params = yield* pathParams;
+            const query = Object.fromEntries(new URL(web.url).searchParams);
+            if (limit) {
+              const retryAfterSeconds = yield* limit({
+                input: { params, query },
+                ctx: { request: web },
+              }).pipe(Effect.provideContext(yield* runtime.contextEffect));
+              if (retryAfterSeconds !== undefined) {
+                const custom =
+                  def.onRateLimited &&
+                  answerLimited(def, {
+                    params,
+                    query,
+                    request: web,
+                    retryAfterSeconds,
+                    traceId,
+                    requestId,
+                  });
+                if (custom) return HttpServerResponse.fromWeb(custom);
+                return yield* new RateLimited({
+                  message: `Too many requests to '${def.method} ${def.path}'; retry in ${retryAfterSeconds} s`,
+                  details: { retryAfterSeconds },
+                });
+              }
+            }
             const body = yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
               return yield* run({
                 params,
-                query: Object.fromEntries(new URL(web.url).searchParams),
+                query,
                 body,
                 headers: Object.fromEntries(web.headers),
                 request: web,

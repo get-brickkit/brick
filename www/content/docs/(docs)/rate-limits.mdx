@@ -1,6 +1,6 @@
 ---
 title: Rate limits
-description: How rateLimit refuses calls over a limit per IP address, per caller or per any key, counted in a shared storage.
+description: How rateLimit refuses calls over a limit per IP address, per caller or per any key, on actions, raw endpoints and CRUD, counted in a shared storage.
 snippets: checked
 ---
 
@@ -71,7 +71,92 @@ Each limit is a fixed window. Brick counts it in a key-value storage, the servic
 
 A `memory()` window follows the Effect `Clock`, so in a test `TestClock.adjust` ends it. A `redis()` window follows the Redis server's clock, which `TestClock` does not move.
 
-When Redis cannot be reached, Brick counts in the process's memory, probes Redis once a second, and goes back once it answers. A Redis outage lets more calls through across processes, but never refuses every call.
+## When the storage is down, choose availability or strictness
+
+A limit that cannot reach its storage has two ways to answer. Each limit picks one with `whenStorageDown`:
+
+| `whenStorageDown`   | A call while the storage is unreachable                                                                                           | Favors       |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| `"count"` (default) | Runs, counted in the memory of this process. Each process enforces the limit alone, so the total across processes can pass `max`. | Availability |
+| `"reject"`          | Fails with `SERVICE_UNAVAILABLE` (503), and the handler does not run.                                                             | Strictness   |
+
+While the storage is down, Brick logs one warning and probes it once a second. The two modes come back differently:
+
+- `"count"` goes back to the storage after it has answered for ten seconds. The wait keeps a counter from flapping between memory and the storage.
+- `"reject"` keeps no counter in memory, so it needs no wait. Once the probe is due, the next call that arrives tries the storage itself. If the storage answers, the call runs and later calls use the storage. If it does not, the call answers 503, and the next try is a second later. Recovery does not depend on how much traffic arrives.
+
+A call refused with 503 carries `Retry-After: 1`. It is not logged and it does not reach `onError`, since one error per request would flood both during an outage. The warning at the start of the outage is the signal. A real 5xx, such as a handler that throws, is still logged and still reaches `onError`.
+
+In `"count"` mode a Redis outage never refuses a call. Use `"reject"` where a count that is too high does more harm than a refused call, such as a sign-in that guards against password guessing:
+
+```ts
+import { defineService } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const accounts = defineService("accounts");
+// ---cut---
+export const signIn = accounts.action({
+  name: "signIn",
+  public: true,
+  input: Schema.Struct({ email: Schema.String }),
+  rateLimit: {
+    per: "ip",
+    max: 5,
+    windowMs: 60_000,
+    whenStorageDown: "reject",
+  },
+  execute: () => Effect.succeed({ ok: true }),
+});
+```
+
+The option sits on the limit, not on the app, because one app mixes both needs: a sign-in should fail closed, and a tracking pixel should keep answering. In a list, each limit decides for itself. A call is refused when any limit that applies to it has `"reject"` and the storage is down.
+
+## A raw endpoint takes `rateLimit` too
+
+A [raw endpoint](/docs/routes-and-http#raw-endpoints-answer-what-an-action-cannot) takes the same `rateLimit`. It counts before the body is read and before the handler runs, in the storage of the endpoint's `service` or else the app's. Without `onRateLimited` it answers the same 429 error JSON and `Retry-After` header as an action.
+
+A tracking pixel or a redirect often has to answer in its own format, even when it is limited. `onRateLimited` returns the `Response` to send in place of the 429:
+
+```ts
+import { brick, defineStorage, memory } from "@brickkit/core";
+import { Effect } from "effect";
+// ---cut---
+const GIF = Uint8Array.from(
+  atob("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"),
+  (c) => c.charCodeAt(0),
+);
+
+export default brick({
+  services: [],
+  storage: defineStorage({ driver: memory() }),
+  endpoints: [
+    {
+      method: "GET",
+      path: "/t/:campaign",
+      rateLimit: { per: "ip", max: 120, windowMs: 60_000 },
+      onRateLimited: ({ retryAfterSeconds }) =>
+        new Response(GIF, {
+          headers: {
+            "content-type": "image/gif",
+            "retry-after": String(retryAfterSeconds),
+          },
+        }),
+      handler: () =>
+        Effect.succeed(
+          new Response(GIF, { headers: { "content-type": "image/gif" } }),
+        ),
+    },
+  ],
+});
+```
+
+`onRateLimited` receives `{ retryAfterSeconds, params, query, request, traceId, requestId }` and sets its own status and headers. It answers only a request that is over its limit. A request refused because the storage is down answers 503 `SERVICE_UNAVAILABLE`, whatever `onRateLimited` says.
+
+`onRateLimited` must return a `Response` at once. An `async` function is a type error. If it returns anything else, or throws, Brick logs one error for the endpoint and answers the standard 429 for that request, so a bug in the hook does not tell a limited client that the call succeeded. `onRateLimited` without `rateLimit` throws when the app starts. In OpenAPI, an endpoint with `onRateLimited` documents no 429, since its answer is yours.
+
+A raw endpoint has no middleware, so it has no actor: `per: "actor"` is a type error and throws when the app starts. Use `"ip"`, or a function. An endpoint's `per` function receives `{ input: { params, query }, ctx: { request } }`, since the body is not read yet. The path parameters are decoded and keep their case, so `/t/Spring` and `/t/spring` are two keys. If the handler treats them as one resource, lowercase and trim the value in `per` the same way.
+
+`per: "ip"` counts nothing for a request with no address, such as one handed to `app.handle` without `clientIp`. An endpoint logs one warning for that, so an app mounted in-process does not run unlimited without a sign. See [Behind a proxy, say where the address is](#behind-a-proxy-say-where-the-address-is).
 
 ## `per` picks whose calls count together
 

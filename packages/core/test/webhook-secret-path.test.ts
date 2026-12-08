@@ -5,7 +5,10 @@ import {
   type AnyService,
   brick,
   defineService,
+  defineStorage,
   hmacSignature,
+  memory,
+  StorageUnavailableError,
   spanStore,
   standardWebhooks,
   stripeSignature,
@@ -747,5 +750,82 @@ describe("absolutePath", () => {
     // The path parameter, and the body field of the same name.
     expect(spec).toContain('"in":"path"');
     expect(spec).toMatch(/"properties":\{"id":/);
+  });
+});
+
+describe("a failed lookup and a rate limit that rejects, both answering 503", () => {
+  it("logs and reports the lookup's 503, and keeps the limit's 503 quiet", async () => {
+    const inner = memory();
+    const down = defineStorage({
+      driver: {
+        ...inner,
+        increment: () =>
+          Promise.reject(new StorageUnavailableError({ message: "down" })),
+      },
+    });
+    const hooks = defineService("hooks");
+    hooks.webhook({
+      name: "push",
+      absolutePath: "/hooks/:tenant",
+      verify: hmacSignature({
+        secret: function* ({ params }) {
+          const found = yield* (yield* Tenants).secretOf(params.tenant!);
+          return found === undefined ? undefined : Redacted.make(found);
+        },
+        header: "x-signature",
+        prefix: "sha256=",
+      }),
+      replay: false,
+      rateLimit: {
+        per: () => "k",
+        max: 5,
+        windowMs: 60_000,
+        whenStorageDown: "reject",
+      },
+      input: Payload,
+      execute: () => Effect.succeed({ ok: true as const }),
+    });
+    const reported: unknown[] = [];
+    const app = track(
+      brick({
+        services: [hooks],
+        layer: tenants,
+        storage: down,
+        requestLogging: false,
+        onError: ({ error }) => Effect.sync(() => void reported.push(error)),
+      }),
+    );
+    const send = (tenant: string) =>
+      app.handle(
+        new Request(`http://localhost/hooks/${tenant}`, {
+          method: "POST",
+          headers: { "x-signature": sign(SECRETS.acme!) },
+          body,
+        }),
+      );
+    const logs = quiet();
+    try {
+      // The lookup fails before the limit runs: a real failure, logged and reported.
+      const lookup = await send("broken");
+      expect(lookup.status).toBe(503);
+      expect(lookup.headers.get("retry-after")).toBeNull();
+      expect(logs.printed()).toContain("secret lookup failed");
+      expect(logs.printed().match(/Server action error/g)).toHaveLength(1);
+      expect(reported).toHaveLength(1);
+
+      // The lookup passes, the limit's storage is down and rejects: quiet.
+      const limited = await send("acme");
+      expect(limited.status).toBe(503);
+      expect(limited.headers.get("retry-after")).toBe("1");
+      expect(await limited.json()).toMatchObject({
+        code: "SERVICE_UNAVAILABLE",
+      });
+      // Only the once-per-outage notice is new: no second error line, nothing for onError.
+      expect(reported).toHaveLength(1);
+      expect(logs.printed().match(/Server action error/g)).toHaveLength(1);
+      expect(logs.printed()).toContain("Rate limits: storage is unavailable");
+    } finally {
+      logs.restore();
+    }
   });
 });

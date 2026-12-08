@@ -2,7 +2,8 @@ import { isIPv4, isIPv6 } from "node:net";
 import { Clock, Effect } from "effect";
 import type { Stage } from "./action";
 import { CurrentIdentity, type Identity } from "./actor";
-import { RateLimited } from "./errors";
+import type { EndpointLimitContext, EndpointLimitInput } from "./endpoints";
+import { BrickError, RateLimited, quietFailure } from "./errors";
 import {
   requireStorage,
   storageKey,
@@ -36,12 +37,32 @@ export interface RateLimit<TInput = any, TCtx = any> {
   readonly max: number;
   /** The window's length in milliseconds. */
   readonly windowMs: number;
+  /**
+   * What a call does while the storage cannot be reached. `"count"` (the
+   * default) keeps serving: it counts in this process's memory, so the limit
+   * holds per instance instead of across them. `"reject"` refuses the call with
+   * `SERVICE_UNAVAILABLE` (503) with `Retry-After: 1` until the storage
+   * answers again: strict, at the cost of availability. Choose per limit:
+   * `"reject"` for a login, `"count"` for a tracking pixel.
+   *
+   * Once a second the next call probes the storage. A `"count"` limit goes back
+   * to it after it has answered for ten seconds. A `"reject"` limit goes back as
+   * soon as a call finds it answering. A 503 is neither logged per call nor
+   * given to `onError`; one warning marks the start of the outage.
+   */
+  readonly whenStorageDown?: "count" | "reject";
 }
 
 /** One limit, or several that all apply. */
 export type RateLimits<TInput = any, TCtx = any> =
   | RateLimit<TInput, TCtx>
   | readonly RateLimit<TInput, TCtx>[];
+
+/** The OpenAPI `Retry-After` header of the 503 a rate limit answers, and of an endpoint's 429. */
+export const retryAfterHeader = {
+  description: "Seconds to wait before retrying",
+  schema: { type: "integer", minimum: 1 },
+};
 
 /** Where an app finds the client address, given the request and the socket peer: a non-empty string, or `undefined` for none. It must not be async. */
 export type ClientIp = (args: {
@@ -133,11 +154,14 @@ function addressKey(address: string): string {
     .join(":")}::/64`;
 }
 
-/** The limits of an action's `rateLimit`, checked. */
+/** The limits of an action's or endpoint's `rateLimit`, checked. */
 export function rateLimitsOf(config: {
   name: string;
+  /** What owns the limit, for the error messages. Default `"Action"`. */
+  kind?: string;
   rateLimit?: RateLimits | undefined;
 }): readonly RateLimit[] | undefined {
+  const kind = config.kind ?? "Action";
   const { rateLimit } = config;
   if (rateLimit === undefined) return undefined;
   const limits: readonly RateLimit[] = Array.isArray(rateLimit)
@@ -145,18 +169,23 @@ export function rateLimitsOf(config: {
     : [rateLimit as RateLimit];
   if (!limits.length)
     throw new Error(
-      `Action '${config.name}': rateLimit is an empty list, which limits nothing. Give it at least one limit, or remove it.`,
+      `${kind} '${config.name}': rateLimit is an empty list, which limits nothing. Give it at least one limit, or remove it.`,
     );
-  for (const { per, max, windowMs } of limits)
+  for (const { per, max, windowMs, whenStorageDown } of limits)
     if (
       !(per === "actor" || per === "ip" || typeof per === "function") ||
+      !(
+        whenStorageDown === undefined ||
+        whenStorageDown === "count" ||
+        whenStorageDown === "reject"
+      ) ||
       !Number.isSafeInteger(max) ||
       max < 1 ||
       !Number.isSafeInteger(windowMs) ||
       windowMs < 1
     )
       throw new Error(
-        `Action '${config.name}': each rateLimit needs per ("actor", "ip" or a function) and max and windowMs as positive integers`,
+        `${kind} '${config.name}': each rateLimit needs per ("actor", "ip" or a function), max and windowMs as positive integers, and whenStorageDown, if given, "count" or "reject"`,
       );
   return limits;
 }
@@ -199,63 +228,104 @@ function countInMemory(
   };
 }
 
+/** The storage answered: note it, and leave memory counting once it has answered for `QUIET_MS`. */
+function markHealthy(fallback: Fallback, now: number): void {
+  fallback.healthySince ??= now;
+  if (fallback.active && now - fallback.healthySince >= QUIET_MS) {
+    fallback.active = false;
+    console.warn(
+      "[Brick-TS] Rate limits: storage is back; counting there again.",
+    );
+  }
+}
+
 function probe(
   storage: FrameworkStorage,
   fallback: Fallback,
   key: string,
   windowMs: number,
 ): void {
-  const answered = () => {
-    const now = Date.now();
-    fallback.healthySince ??= now;
-    if (
-      fallback.active &&
-      fallback.healthySince !== undefined &&
-      now - fallback.healthySince >= QUIET_MS
-    ) {
-      fallback.active = false;
-      console.warn(
-        "[Brick-TS] Rate limits: storage is back; counting there again.",
-      );
-    }
-  };
+  const answered = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+    Effect.sync(() => markHealthy(fallback, now)),
+  );
   Effect.runFork(
     storage.increment(key, windowMs).pipe(
-      Effect.map(answered),
+      Effect.flatMap(() => answered),
       Effect.catchTag("StorageUnavailableError", () =>
         Effect.sync(() => {
           fallback.healthySince = undefined;
         }),
       ),
-      Effect.catchCause(() => Effect.sync(answered)),
+      Effect.catchCause(() => answered),
     ),
   );
 }
 
-/** Counts one hit. While the storage is unavailable it counts in this process's memory, probes it once a second, and goes back after it has answered for a while. */
+/** What a retrying client waits: the probe interval, in seconds. */
+const UNAVAILABLE_RETRY_S = PROBE_MS / 1000;
+
+/**
+ * The 503 of a `reject` limit. It is answered without a log line and without
+ * `onError`: the warning when the outage began says it once, and a refusal per
+ * request on a busy route would flood both.
+ */
+const unavailable = (cause?: unknown) =>
+  quietFailure(
+    new BrickError({
+      code: "SERVICE_UNAVAILABLE",
+      message: "Rate limit storage is unavailable; retry later",
+      status: 503,
+      details: { retryAfterSeconds: UNAVAILABLE_RETRY_S },
+      cause,
+    }),
+  );
+
+/**
+ * Counts one hit. While the storage is unavailable it counts in this process's
+ * memory, probes it once a second, and goes back after it has answered for a
+ * while. A `reject` call has no memory counter to keep apart, so it needs no
+ * such wait: it fails with 503 until the probe is due, then tries the storage
+ * itself and goes on using it as soon as it answers, whatever the traffic.
+ */
 function increment(
   storage: FrameworkStorage,
   key: string,
   windowMs: number,
-): Effect.Effect<Counter, StorageError> {
+  reject: boolean,
+): Effect.Effect<Counter, StorageError | BrickError> {
   return Effect.flatMap(Clock.currentTimeMillis, (now) => {
     const fallback = fallbacks.get(storage);
+    // A `reject` call that tries the storage itself while the fallback is on.
+    let trying = false;
     if (fallback) {
       if (fallback.active) {
-        if (now >= fallback.probeAt) {
-          fallback.probeAt = now + PROBE_MS;
-          probe(storage, fallback, key, windowMs);
+        const due = now >= fallback.probeAt;
+        if (reject) {
+          if (fallback.healthySince === undefined) {
+            if (!due) return Effect.fail(unavailable());
+            fallback.probeAt = now + PROBE_MS;
+          }
+          trying = true;
+        } else {
+          if (due) {
+            fallback.probeAt = now + PROBE_MS;
+            probe(storage, fallback, key, windowMs);
+          }
+          return Effect.succeed(countInMemory(fallback, key, windowMs, now));
         }
-        return Effect.succeed(countInMemory(fallback, key, windowMs, now));
-      }
-      if (now >= fallback.sweepAt) {
+      } else if (now >= fallback.sweepAt) {
         sweep(fallback, now);
         if (!fallback.counters.size) fallbacks.delete(storage);
       }
     }
     return storage.increment(key, windowMs).pipe(
+      Effect.tap(() =>
+        trying && fallback
+          ? Effect.sync(() => markHealthy(fallback, now))
+          : Effect.void,
+      ),
       Effect.catchTag("StorageUnavailableError", (error) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
           let current = fallbacks.get(storage);
           if (!current)
             fallbacks.set(
@@ -274,14 +344,31 @@ function increment(
               healthySince: undefined,
             });
             console.warn(
-              `[Brick-TS] Rate limits: storage is unavailable (${error.message}); counting in this process's memory until it is back.`,
+              `[Brick-TS] Rate limits: storage is unavailable (${error.message}); counting in this process's memory until it is back. A limit with whenStorageDown: "reject" refuses calls instead.`,
             );
-          }
-          return countInMemory(current, key, windowMs, now);
+          } else if (trying)
+            Object.assign(current, {
+              probeAt: now + PROBE_MS,
+              healthySince: undefined,
+            });
+          return reject
+            ? Effect.fail(unavailable(error))
+            : Effect.succeed(countInMemory(current, key, windowMs, now));
         }),
       ),
     );
   });
+}
+
+const warnedWithoutAddress = new Set<string>();
+
+/** Says once per owner that a `per: "ip"` limit does not count a request without an address. */
+function warnWithoutAddress(owner: string): void {
+  if (warnedWithoutAddress.has(owner)) return;
+  warnedWithoutAddress.add(owner);
+  console.warn(
+    `[Brick-TS] Rate limits: ${owner} limits per "ip", but this request has no client address, so it is not limited. Serve it with Bun or Node's server, or give brick({ clientIp }) to read the address from a header.`,
+  );
 }
 
 function keyOf(
@@ -305,6 +392,44 @@ function keyOf(
   }
   const ip = clientAddress(ctx);
   return ip === undefined ? undefined : ["ip", ip];
+}
+
+/**
+ * Counts one call in each of `limits` that `mine` picks, and answers the seconds
+ * until the window of the first one it is over, or `undefined` when it is within all.
+ */
+function countLimits(args: {
+  limits: readonly RateLimit[];
+  mine: (limit: RateLimit) => boolean;
+  storage: FrameworkStorage;
+  /** What the keys start with: whose limits these are. */
+  scope: unknown[];
+  input: unknown;
+  ctx: any;
+  identity: Identity | null;
+  /** Names the owner in a one-time warning when a `per: "ip"` limit finds no address. Without it the limit is skipped silently. */
+  warnWithoutAddress?: string;
+}): Effect.Effect<number | undefined, StorageError | BrickError> {
+  const { limits, mine, storage, scope, input, ctx, identity } = args;
+  return Effect.gen(function* () {
+    for (const [index, limit] of limits.entries()) {
+      if (!mine(limit)) continue;
+      const key = yield* Effect.sync(() => keyOf(limit, input, ctx, identity));
+      if (!key) {
+        if (limit.per === "ip" && args.warnWithoutAddress)
+          warnWithoutAddress(args.warnWithoutAddress);
+        continue;
+      }
+      const { count, expiresInMs } = yield* increment(
+        storage,
+        storageKey("rate-limit", [...scope, index, ...key]),
+        limit.windowMs,
+        limit.whenStorageDown === "reject",
+      );
+      if (count > limit.max) return Math.max(1, Math.ceil(expiresInMs / 1000));
+    }
+    return undefined;
+  });
 }
 
 /**
@@ -353,36 +478,71 @@ export function rateLimitStages(
         service,
         `Action '${config.name}' of service "${service.name}", which declares rateLimit,`,
       );
-      const identity = yield* CurrentIdentity;
-      for (const [index, limit] of limits.entries()) {
-        if (!mine(limit)) continue;
-        const key = yield* Effect.sync(() =>
-          keyOf(limit, call.input, call.ctx, identity),
-        );
-        if (!key) continue;
-        const { count, expiresInMs } = yield* increment(
-          storage,
-          storageKey("rate-limit", [
-            service.name,
-            "action",
-            config.name,
-            index,
-            ...key,
-          ]),
-          limit.windowMs,
-        );
-        if (count > limit.max) {
-          const retryAfterSeconds = Math.max(1, Math.ceil(expiresInMs / 1000));
-          return yield* new RateLimited({
-            message: `Too many calls to '${config.name}'; retry in ${retryAfterSeconds} s`,
-            details: { retryAfterSeconds },
-          });
-        }
-      }
+      const retryAfterSeconds = yield* countLimits({
+        limits,
+        mine,
+        storage,
+        scope: [service.name, "action", config.name],
+        input: call.input,
+        ctx: call.ctx,
+        identity: yield* CurrentIdentity,
+      });
+      if (retryAfterSeconds !== undefined)
+        return yield* new RateLimited({
+          message: `Too many calls to '${config.name}'; retry in ${retryAfterSeconds} s`,
+          details: { retryAfterSeconds },
+        });
       return yield* next(call);
     });
   return {
     before: stage("rateLimit", ({ per }) => per !== "actor"),
     after: stage("rateLimitActor", ({ per }) => per === "actor"),
   };
+}
+
+/**
+ * The check of an endpoint with `rateLimit`: it counts the request in each
+ * limit's window, before the body is read, and answers the seconds to retry
+ * when it is over one. The server turns that into `onRateLimited`'s response, or
+ * the same `RATE_LIMITED` (429) and `Retry-After` an action answers.
+ *
+ * @throws When a limit is not valid, or is `per: "actor"`: an endpoint runs no middleware, so it has no identity.
+ */
+export function endpointRateLimit(
+  def: { method: string; path: string; rateLimit?: RateLimits | undefined },
+  storage: KeyValueStorage | undefined,
+):
+  | ((call: {
+      input: EndpointLimitInput;
+      ctx: EndpointLimitContext;
+    }) => Effect.Effect<number | undefined, StorageError | BrickError>)
+  | undefined {
+  const name = `${def.method} ${def.path}`;
+  const limits = rateLimitsOf({
+    name,
+    kind: "Endpoint",
+    rateLimit: def.rateLimit,
+  });
+  if (!limits) return undefined;
+  if (limits.some(({ per }) => per === "actor"))
+    throw new Error(
+      `Endpoint '${name}' limits per "actor", but an endpoint runs no middleware, so it has no actor. Limit per "ip", or give per a function that reads the request.`,
+    );
+  return (call) =>
+    Effect.flatMap(
+      requireStorage(
+        { storage },
+        `Endpoint '${name}', which declares rateLimit,`,
+      ),
+      (frameworkStorage) =>
+        countLimits({
+          limits,
+          mine: () => true,
+          storage: frameworkStorage,
+          scope: ["endpoint", name],
+          warnWithoutAddress: `endpoint '${name}'`,
+          ...call,
+          identity: null,
+        }),
+    );
 }
