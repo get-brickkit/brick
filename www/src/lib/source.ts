@@ -106,20 +106,23 @@ export function getDocsSections() {
   return sections.filter((section) => section.pages.length > 0);
 }
 
-export function markdownResponse(
-  markdown: string,
-  negotiated = false,
-  canonicalPath?: string,
-) {
+export type MarkdownKind =
+  | { negotiated: true; canonicalPath?: string }
+  | { copyOf: string };
+
+export function markdownResponse(markdown: string, kind?: MarkdownKind) {
+  const copy = kind && "copyOf" in kind;
+  const canonicalPath = copy ? kind.copyOf : kind?.canonicalPath;
   return new Response(markdown, {
     headers: {
       "Content-Type": "text/markdown; charset=utf-8",
-      ...(negotiated ? { Vary: "Accept" } : {}),
+      ...(kind && !copy ? { Vary: "Accept" } : {}),
       ...(canonicalPath
         ? {
             Link: `<${new URL(canonicalPath, site.url).href}>; rel="canonical"`,
           }
         : {}),
+      ...(copy ? { "X-Robots-Tag": "noindex" } : {}),
     },
   });
 }

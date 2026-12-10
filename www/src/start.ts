@@ -25,7 +25,7 @@ const llmMiddleware = createMiddleware().server(async ({ next, request }) => {
     url.pathname === "/" &&
     isMarkdownPreferred(request, { markdownMediaTypes: ["text/markdown"] })
   ) {
-    return markdownResponse(homepageMarkdown, true);
+    return markdownResponse(homepageMarkdown, { negotiated: true });
   }
   if (
     (url.pathname === docsRoute || url.pathname.startsWith(`${docsRoute}/`)) &&
@@ -40,7 +40,10 @@ const llmMiddleware = createMiddleware().server(async ({ next, request }) => {
     ) {
       const page = source.getPage(slugs);
       if (!page) return markdownNotFound();
-      return markdownResponse(await getLLMText(page), true, page.url);
+      return markdownResponse(await getLLMText(page), {
+        negotiated: true,
+        canonicalPath: page.url,
+      });
     }
     const result = await next();
     const vary = result.response.headers.get("Vary");

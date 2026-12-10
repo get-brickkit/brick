@@ -22,7 +22,7 @@ export const Route = createFileRoute("/docs/{$}.md")({
         const page = source.getPage(slugs);
         if (!page) throw notFound();
 
-        return markdownResponse(await getLLMText(page), false, page.url);
+        return markdownResponse(await getLLMText(page), { copyOf: page.url });
       },
     },
   },
