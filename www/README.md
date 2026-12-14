@@ -107,12 +107,11 @@ generated API reference, to static HTML (`scripts/docs-pages.ts` lists them from
 reference). A page that fails to render fails the build. The `/docs/<slug>.md`
 routes stay with the server.
 
-Vercel serves static files before any middleware runs, so `Accept: text/markdown`
-would get the HTML. `vite.config.ts` adds two routes ahead of the static files:
-one sets `Vary: Accept` on `/docs/**`, the other sends requests whose `Accept`
-names `text/markdown` to the server function. `vite preview` and `vite dev` do not
-apply Vercel routes, so check negotiation against a deployment with
-`bun run docs:http-check https://<deployment>`.
+On Cloudflare, `wrangler.json` runs the worker before static assets on `/`, `/docs`
+and `/docs/*`, and `server/negotiate.ts` serves the prerendered HTML unless
+`Accept` names `text/markdown`. Both answers carry `Vary: Accept`. `vite preview`
+and `vite dev` skip this step, so check negotiation with `bunx wrangler dev` or
+against a deployment with `bun run docs:http-check https://<deployment>`.
 
 `bun run docs:check` renders every docs page and runs markdown renderer tests.
 The production build runs this check too. Dynamic MDX expressions and components
@@ -252,21 +251,19 @@ is the legacy endpoint).
 
 ## Deploy targets
 
-The default build targets Vercel (`bun run --cwd www build`). `DEPLOY_TARGET=cloudflare` builds a Cloudflare Worker with static assets instead (Nitro `cloudflare_module`, config in `wrangler.json`):
+The site deploys as a Cloudflare Worker with static assets (Nitro `cloudflare_module`, config in `wrangler.json`):
 
 ```sh
-bun run --cwd www build:cloudflare
-bun run --cwd www deploy:cloudflare   # wrangler deploy
+bun run --cwd www build
+bun run --cwd www deploy   # build, then wrangler deploy
 ```
 
-Workers Builds settings: root directory `www`, build command `bun run build:cloudflare`, deploy command `bunx wrangler deploy`, build variable `DEPLOY_TARGET=cloudflare` (set it too when the build command is a different script), `BUN_VERSION` of the repo's Bun.
+Workers Builds settings: root directory `www`, build command `bun run build`, deploy command `bunx wrangler deploy`, `BUN_VERSION` of the repo's Bun.
 
 The AI chat (`/api/chat`) reads these secrets from the Worker environment. Set them with `wrangler secret put <NAME>` (run in `www`), or in `.dev.vars` for `wrangler dev`:
 
 - `OPENAI_API_KEY`
 - `OPENAI_BASE_URL`
 - `OPENAI_MODEL`
-
-On Cloudflare, `run_worker_first` sends `/`, `/docs` and `/docs/*` through `server/negotiate.ts`: `Accept: text/markdown` reaches the server, every other request gets the prerendered HTML. Both answers carry `Vary: Accept`.
 
 `wrangler.json` has no comments on purpose: Nitro merges it into `.output/server/wrangler.json`, and its parser rejects the trailing commas the formatter adds to `.jsonc`.
