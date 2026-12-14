@@ -77,11 +77,6 @@ export const openapi = {
         "getFullDocumentation",
         "Read the complete Brick documentation as Markdown.",
       ],
-      [
-        "/",
-        "getProductOverview",
-        "Read the Brick framework overview. Request text/markdown for agent consumption.",
-      ],
     ].map(([path, operationId, description]) => [
       path,
       {

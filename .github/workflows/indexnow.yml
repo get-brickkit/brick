@@ -16,6 +16,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # shortcut: Vercel posts no deploy status for this repo, so wait out a typical build; switch to on: deployment_status if Vercel starts posting one.
+      # shortcut: wait out a typical Workers build instead of watching its check run; poll the deploy status if builds outgrow 5 minutes.
       - run: sleep 300
       - run: node www/scripts/indexnow.mjs

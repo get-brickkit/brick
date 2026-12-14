@@ -96,8 +96,8 @@ say something shorter. The four tab index pages do: `title: CLI overview` and
 ## Markdown for agents
 
 `/llms.txt` links to every page. `/llms-full.txt` concatenates pages in sidebar
-order. `/docs/<slug>.md` and `Accept: text/markdown` on `/docs/<slug>` return the
-same content. Both negotiated representations vary on `Accept`.
+order. `/docs/<slug>.md` returns one page as Markdown. The page URL itself always
+returns HTML, because Cloudflare serves the prerendered file before the worker.
 
 ## Prerendering
 
@@ -107,11 +107,7 @@ generated API reference, to static HTML (`scripts/docs-pages.ts` lists them from
 reference). A page that fails to render fails the build. The `/docs/<slug>.md`
 routes stay with the server.
 
-Vercel serves static files before any middleware runs, so `Accept: text/markdown`
-would get the HTML. `vite.config.ts` adds two routes ahead of the static files:
-one sets `Vary: Accept` on `/docs/**`, the other sends requests whose `Accept`
-names `text/markdown` to the server function. `vite preview` and `vite dev` do not
-apply Vercel routes, so check negotiation against a deployment with
+Check the Markdown URLs against a deployment with
 `bun run docs:http-check https://<deployment>`.
 
 `bun run docs:check` renders every docs page and runs markdown renderer tests.
@@ -120,7 +116,7 @@ without renderable content fail the check instead of disappearing from exports.
 Code tabs flatten to labeled code blocks, callouts become blockquotes, and cards
 become links. `DatabaseTable` exports render the same schema fields as the HTML component.
 
-With the site running, verify every exported URL and content negotiation:
+With the site running, verify every exported URL:
 
 ```bash
 bun run docs:http-check http://localhost:3000
@@ -249,3 +245,22 @@ Optional ad-blocker proxy: serve `src` from the first-party `/stats` base
 domain. Proxy `/stats/script.js` → the Umami instance's `/script.js` and
 forward `/stats/api/send` → the Umami instance's `/api/send` (`/api/collect`
 is the legacy endpoint).
+
+## Deploy targets
+
+The site deploys as a Cloudflare Worker with static assets (Nitro `cloudflare_module`, config in `wrangler.json`):
+
+```sh
+bun run --cwd www build
+bun run --cwd www deploy   # build, then wrangler deploy
+```
+
+Workers Builds settings: root directory `www`, build command `bun run build`, deploy command `bunx wrangler deploy`, `BUN_VERSION` of the repo's Bun.
+
+The AI chat (`/api/chat`) reads these secrets from the Worker environment. Set them with `wrangler secret put <NAME>` (run in `www`), or in `.dev.vars` for `wrangler dev`:
+
+- `OPENAI_API_KEY`
+- `OPENAI_BASE_URL`
+- `OPENAI_MODEL`
+
+`wrangler.json` has no comments on purpose: Nitro merges it into `.output/server/wrangler.json`, and its parser rejects the trailing commas the formatter adds to `.jsonc`.

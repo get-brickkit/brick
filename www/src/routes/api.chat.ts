@@ -58,10 +58,12 @@ async function chunkedAll<O>(promises: Promise<O>[]): Promise<O[]> {
   return out;
 }
 
-const openai = createOpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-  baseURL: process.env.OPENAI_BASE_URL,
-});
+// Built per request: Workers fill process.env with their secrets per request.
+const createModel = () =>
+  createOpenAI({
+    apiKey: process.env.OPENAI_API_KEY,
+    baseURL: process.env.OPENAI_BASE_URL,
+  }).chat(process.env.OPENAI_MODEL!);
 
 /** System prompt, you can update it to provide more specific information */
 const systemPrompt = [
@@ -79,7 +81,7 @@ export const Route = createFileRoute("/api/chat")({
         const reqJson = await req.json();
 
         const result = streamText({
-          model: openai.chat(process.env.OPENAI_MODEL!),
+          model: createModel(),
           instructions: systemPrompt,
           stopWhen: stepCountIs(5),
           tools: {

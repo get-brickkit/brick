@@ -18,10 +18,10 @@ Every page of these docs has a Markdown version for agents:
 
 - [`/llms.txt`](/llms.txt) lists every page with a one-line description, grouped by section.
 - [`/llms-full.txt`](/llms-full.txt) holds every page in sidebar order, in one file.
-- `/docs/<page>.md` is one page, such as [`/docs/quickstart.md`](/docs/quickstart.md). A request to the page URL with `Accept: text/markdown` gets the same Markdown.
+- `/docs/<page>.md` is one page, such as [`/docs/quickstart.md`](/docs/quickstart.md).
 
 ```sh
-curl -H 'Accept: text/markdown' https://www.brickkit.dev/docs/quickstart
+curl https://www.brickkit.dev/docs/quickstart.md
 ```
 
 `llms.txt` is the better start. The agent reads the index, then fetches only the pages a task needs. `llms-full.txt` is large, so give it to an agent only when it cannot fetch URLs.
