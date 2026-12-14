@@ -66,3 +66,7 @@ dashboard-dist/
 
 .hallmark/
 www/.doc-snippets/
+
+# Cloudflare
+.wrangler/
+.dev.vars

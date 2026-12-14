@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
 import { docsPagePaths } from "./scripts/docs-pages.ts";
 import { redirects } from "./src/lib/redirects.ts";
 
+// `DEPLOY_TARGET=cloudflare` builds a Workers bundle; anything else builds for Vercel.
+const cloudflare = process.env.DEPLOY_TARGET === "cloudflare";
+
 // Every docs page is prerendered.
 const docsPages = docsPagePaths(
   fileURLToPath(new URL("./content/docs", import.meta.url)),
@@ -119,7 +122,7 @@ export default defineConfig({
     }),
     react(),
     nitro({
-      preset: "vercel",
+      preset: cloudflare ? "cloudflare_module" : "vercel",
       // @ts-expect-error nitro runtime trace configuration
       externals: {
         inline: ["tslib"],
@@ -132,6 +135,19 @@ export default defineConfig({
             new URL("./server/redirects.ts", import.meta.url),
           ),
         },
+        // Workers run the worker before assets on docs paths (wrangler.jsonc),
+        // so this serves the prerendered HTML unless markdown was asked for.
+        ...(cloudflare
+          ? [
+              {
+                route: "/**",
+                middleware: true,
+                handler: fileURLToPath(
+                  new URL("./server/negotiate.ts", import.meta.url),
+                ),
+              },
+            ]
+          : []),
       ],
       hooks: {
         "build:before"(nitro) {
@@ -149,7 +165,9 @@ export default defineConfig({
           }
         },
       },
-      vercel: { config: { version: 3, routes: docsRoutes } },
+      ...(cloudflare
+        ? {}
+        : { vercel: { config: { version: 3, routes: docsRoutes } } }),
     }),
     {
       name: "html-clean-url-overrides",
@@ -161,6 +179,8 @@ export default defineConfig({
         // URL map has to be applied once those HTML files exist.
         order: "post",
         async handler() {
+          // Cloudflare's html_handling serves clean URLs; there is no config.json.
+          if (cloudflare) return;
           const outputDir = fileURLToPath(
             new URL("./.vercel/output", import.meta.url),
           );

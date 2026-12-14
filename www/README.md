@@ -249,3 +249,24 @@ Optional ad-blocker proxy: serve `src` from the first-party `/stats` base
 domain. Proxy `/stats/script.js` → the Umami instance's `/script.js` and
 forward `/stats/api/send` → the Umami instance's `/api/send` (`/api/collect`
 is the legacy endpoint).
+
+## Deploy targets
+
+The default build targets Vercel (`bun run --cwd www build`). `DEPLOY_TARGET=cloudflare` builds a Cloudflare Worker with static assets instead (Nitro `cloudflare_module`, config in `wrangler.json`):
+
+```sh
+bun run --cwd www build:cloudflare
+bun run --cwd www deploy:cloudflare   # wrangler deploy
+```
+
+Workers Builds settings: root directory `www`, build command `bun run build:cloudflare`, deploy command `bunx wrangler deploy`, build variable `DEPLOY_TARGET=cloudflare` (set it too when the build command is a different script), `BUN_VERSION` of the repo's Bun.
+
+The AI chat (`/api/chat`) reads these secrets from the Worker environment. Set them with `wrangler secret put <NAME>` (run in `www`), or in `.dev.vars` for `wrangler dev`:
+
+- `OPENAI_API_KEY`
+- `OPENAI_BASE_URL`
+- `OPENAI_MODEL`
+
+On Cloudflare, `run_worker_first` sends `/`, `/docs` and `/docs/*` through `server/negotiate.ts`: `Accept: text/markdown` reaches the server, every other request gets the prerendered HTML. Both answers carry `Vary: Accept`.
+
+`wrangler.json` has no comments on purpose: Nitro merges it into `.output/server/wrangler.json`, and its parser rejects the trailing commas the formatter adds to `.jsonc`.
