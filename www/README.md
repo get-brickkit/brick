@@ -96,8 +96,8 @@ say something shorter. The four tab index pages do: `title: CLI overview` and
 ## Markdown for agents
 
 `/llms.txt` links to every page. `/llms-full.txt` concatenates pages in sidebar
-order. `/docs/<slug>.md` and `Accept: text/markdown` on `/docs/<slug>` return the
-same content. Both negotiated representations vary on `Accept`.
+order. `/docs/<slug>.md` returns one page as Markdown. The page URL itself always
+returns HTML, because Cloudflare serves the prerendered file before the worker.
 
 ## Prerendering
 
@@ -107,11 +107,8 @@ generated API reference, to static HTML (`scripts/docs-pages.ts` lists them from
 reference). A page that fails to render fails the build. The `/docs/<slug>.md`
 routes stay with the server.
 
-On Cloudflare, `wrangler.json` runs the worker before static assets on `/`, `/docs`
-and `/docs/*`, and `server/negotiate.ts` serves the prerendered HTML unless
-`Accept` names `text/markdown`. Both answers carry `Vary: Accept`. `vite preview`
-and `vite dev` skip this step, so check negotiation with `bunx wrangler dev` or
-against a deployment with `bun run docs:http-check https://<deployment>`.
+Check the Markdown URLs against a deployment with
+`bun run docs:http-check https://<deployment>`.
 
 `bun run docs:check` renders every docs page and runs markdown renderer tests.
 The production build runs this check too. Dynamic MDX expressions and components
@@ -119,7 +116,7 @@ without renderable content fail the check instead of disappearing from exports.
 Code tabs flatten to labeled code blocks, callouts become blockquotes, and cards
 become links. `DatabaseTable` exports render the same schema fields as the HTML component.
 
-With the site running, verify every exported URL and content negotiation:
+With the site running, verify every exported URL:
 
 ```bash
 bun run docs:http-check http://localhost:3000

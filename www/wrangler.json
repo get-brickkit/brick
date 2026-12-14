@@ -5,8 +5,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "assets": {
     "html_handling": "drop-trailing-slash",
-    "not_found_handling": "none",
-    "run_worker_first": ["/", "/docs", "/docs/*"]
+    "not_found_handling": "none"
   },
   "observability": { "enabled": true }
 }

@@ -34,15 +34,6 @@ for (const [, title, url] of links) {
   const path = new URL(url).pathname;
   const page = await get(path);
   checkMarkdown(page.response, page.text);
-  const docsPath = path === "/docs/index.md" ? "/docs" : path.slice(0, -3);
-  const negotiated = await get(docsPath, "text/markdown");
-  checkMarkdown(negotiated.response, negotiated.text);
-  assert.equal(
-    negotiated.text,
-    page.text,
-    `${path}: markdown representations differ`,
-  );
-  assert.match(negotiated.response.headers.get("Vary") ?? "", /Accept/i);
   const position = full.text.indexOf(`# ${title}\n`, lastPosition + 1);
   assert.ok(
     position > lastPosition,
@@ -50,19 +41,10 @@ for (const [, title, url] of links) {
   );
   lastPosition = position;
 }
-for (const accept of [
-  "text/html",
-  "*/*",
-  "text/html;q=1, text/markdown;q=0.5",
-]) {
-  const html = await get("/docs/quickstart", accept);
-  assert.match(html.response.headers.get("Content-Type") ?? "", /^text\/html/);
-  assert.match(html.response.headers.get("Vary") ?? "", /Accept/i);
-}
 const missing = await fetch(new URL("/docs/missing-page", base), {
   headers: { Accept: "text/markdown" },
 });
 assert.equal(missing.status, 404);
 console.log(
-  `Verified ${links.length} markdown pages, full-doc order, negotiation, and 404s.`,
+  `Verified ${links.length} markdown pages, full-doc order, and 404s.`,
 );

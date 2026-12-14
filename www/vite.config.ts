@@ -75,15 +75,6 @@ export default defineConfig({
             new URL("./server/redirects.ts", import.meta.url),
           ),
         },
-        // Workers run the worker before assets on docs paths (wrangler.json),
-        // so this serves the prerendered HTML unless markdown was asked for.
-        {
-          route: "/**",
-          middleware: true,
-          handler: fileURLToPath(
-            new URL("./server/negotiate.ts", import.meta.url),
-          ),
-        },
       ],
       hooks: {
         "build:before"(nitro) {
