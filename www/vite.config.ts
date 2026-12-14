@@ -63,6 +63,10 @@ export default defineConfig({
     react(),
     nitro({
       preset: "cloudflare_module",
+      // Prerendering starts this server and stops it with SIGTERM. Through the
+      // preset's `npx wrangler`, the signal stops npx but not wrangler on Linux,
+      // so wrangler keeps the build output open and Cloudflare's build never ends.
+      commands: { preview: "node_modules/.bin/wrangler --cwd ./ dev" },
       // @ts-expect-error nitro runtime trace configuration
       externals: {
         inline: ["tslib"],
