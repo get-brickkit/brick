@@ -1,6 +1,13 @@
 import { SendIcon } from "lucide-react";
 import * as React from "react";
 import { SourceCode } from "@/components/source-code";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { Route } from "@/tutorial/protocol";
 import type { Response } from "@/tutorial/runtime";
 
@@ -140,43 +147,52 @@ export function RequestPane({
         onSubmit={submit}
         className="flex flex-wrap items-center gap-2 border-b p-2"
       >
-        <label className="sr-only" htmlFor="route-picker">
-          Route
-        </label>
-        <select
-          id="route-picker"
-          className={`${field} w-full min-w-0 @md:w-52`}
-          value={current ? routeKey(current) : ""}
-          onChange={(event) => {
+        <Select
+          value={current ? routeKey(current) : null}
+          onValueChange={(value) => {
             const route = routes.find(
-              (candidate) => routeKey(candidate) === event.target.value,
+              (candidate) => routeKey(candidate) === value,
             );
             if (route) choose(route);
           }}
         >
-          {current ? null : <option value="">Custom request</option>}
-          {routes.map((route) => (
-            <option key={routeKey(route)} value={routeKey(route)}>
-              {routeKey(route)}
-            </option>
-          ))}
-        </select>
-        <label className="sr-only" htmlFor="request-method">
-          Method
-        </label>
-        <select
-          id="request-method"
-          className={field}
+          <SelectTrigger
+            aria-label="Route"
+            className={`${field} w-full min-w-0 @md:w-52`}
+          >
+            <SelectValue placeholder="Custom request" />
+          </SelectTrigger>
+          <SelectContent>
+            {routes.map((route) => (
+              <SelectItem
+                key={routeKey(route)}
+                value={routeKey(route)}
+                className="font-mono text-xs"
+              >
+                {routeKey(route)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
           value={method}
-          onChange={(event) => {
+          onValueChange={(value) => {
+            if (value === null) return;
             picked.current = true;
-            setMethod(event.target.value);
+            setMethod(value);
           }}
         >
-          {methods.map((name) => (
-            <option key={name}>{name}</option>
-          ))}
-        </select>
+          <SelectTrigger aria-label="Method" className={`${field} w-24`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {methods.map((name) => (
+              <SelectItem key={name} value={name} className="font-mono text-xs">
+                {name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <label className="sr-only" htmlFor="request-path">
           Path
         </label>
