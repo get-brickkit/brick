@@ -22,3 +22,5 @@ src/generated
 content/docs/reference/api
 content/docs/reference/cli.mdx
 /public/examples/
+
+/public/tutorial-runtime/
