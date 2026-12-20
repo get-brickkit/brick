@@ -14,8 +14,8 @@ const docsPages = docsPagePaths(
   fileURLToPath(new URL("./content/docs", import.meta.url)),
 );
 
-// Every lesson is prerendered. `/tutorial` itself redirects to the first lesson
-// or the one the learner left off at, so the server answers it.
+// Every lesson is prerendered. `/tutorial` itself moves on to the lesson the
+// learner left off at, which only the browser knows, so the server answers it.
 const tutorialPages = tutorialPagePaths(
   fileURLToPath(new URL("./content/tutorial", import.meta.url)),
 );

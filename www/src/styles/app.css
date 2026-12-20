@@ -1612,3 +1612,9 @@ html > body[data-scroll-locked] {
 .lesson-code .home-code pre {
   font-size: 12.5px;
 }
+.lesson-code code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+}

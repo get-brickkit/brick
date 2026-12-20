@@ -69,6 +69,12 @@ export function LessonNav({
               </li>
             ))}
           </ol>
+          <a
+            href="/docs/tutorial"
+            className="mt-1 block border-t px-2 pt-2 pb-1 text-xs text-muted-foreground hover:text-foreground"
+          >
+            Prefer your own machine? Follow the written tutorial.
+          </a>
         </PopoverContent>
       </Popover>
       <span className="label hidden sm:block">

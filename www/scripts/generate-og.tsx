@@ -55,6 +55,22 @@ for (const collection of ["blog", "docs"]) {
     });
   }
 }
+for (const folder of await readdir(new URL("content/tutorial/", root))) {
+  if (!/^\d+-/.test(folder)) continue;
+  const data = postSchema.parse(
+    matter(
+      await readFile(
+        new URL(`content/tutorial/${folder}/lesson.md`, root),
+        "utf8",
+      ),
+    ).data,
+  );
+  pages.push({
+    path: `/tutorial/${folder.replace(/^\d+-/, "")}`,
+    title: `${data.title}: Brick tutorial`,
+    description: data.description,
+  });
+}
 for (const file of await readdir(new URL("src/generated/examples/", root))) {
   if (!file.endsWith(".json")) continue;
   const data = postSchema

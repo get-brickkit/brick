@@ -72,7 +72,9 @@ function transpile(path: string, source: string): string {
     // Sucrase ends its syntax errors with "(line:column)".
     const line = /\((\d+):\d+\)\s*$/.exec(messageOf(error))?.[1];
     throw new LearnerError(
-      messageOf(error).replace(/\s*\(\d+:\d+\)\s*$/, ""),
+      messageOf(error)
+        .replace(/^Error transforming [^:]*: /, "")
+        .replace(/\s*\(\d+:\d+\)\s*$/, ""),
       "transpile",
       path as LearnerPath,
       line ? Number(line) : undefined,

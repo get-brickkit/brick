@@ -71,5 +71,11 @@ export function routesFromOpenApi(openapi: unknown): Route[] {
       });
     }
   }
-  return [...routes, ...builtIn];
+  // Routes that need no id in the path first: the picker's first route is one a learner can send as it is.
+  const needsId = (route: Route) => route.path.includes("{");
+  return [
+    ...routes.filter((route) => !needsId(route)),
+    ...routes.filter(needsId),
+    ...builtIn,
+  ];
 }

@@ -39,8 +39,10 @@ export function Workspace({
     new Set(),
   );
 
+  // Read after the first render, so the server and the browser render the same page.
   React.useEffect(() => {
     const { lessons: stored } = readStored();
+    // oxlint-disable-next-line react/set-state-in-effect
     setPassedSlugs(
       new Set(Object.keys(stored).filter((slug) => stored[slug]?.passed)),
     );
@@ -61,6 +63,7 @@ export function Workspace({
 
   // A run that fails shows the error where the learner looks first.
   React.useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect
     if (session.status === "failed") setBottom("console");
   }, [session.status]);
 

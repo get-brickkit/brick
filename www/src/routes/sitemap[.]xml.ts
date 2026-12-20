@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { blogSource } from "@/lib/blog";
 import { getExamples } from "@/lib/examples";
+import { getLessons } from "@/lib/tutorial";
 import { site } from "@/lib/site";
 import { redirectFor } from "@/lib/redirects";
 import { marketingPages } from "@/lib/social";
@@ -35,6 +36,7 @@ export const Route = createFileRoute("/sitemap.xml")({
             lastmod(page.data.lastModified) ?? lastmod(page.data.date),
           );
         for (const example of getExamples()) add(`/examples/${example.slug}`);
+        for (const lesson of getLessons()) add(`/tutorial/${lesson.slug}`);
         const urls = [...entries]
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([path, modified]) => {

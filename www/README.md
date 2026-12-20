@@ -125,6 +125,25 @@ bun run docs:http-check http://localhost:3000
 The installable Brick agent skill lives in `../skills/brick/SKILL.md`. The
 `for-ai-agents` docs page includes project instructions and MCP setup.
 
+## Interactive tutorial
+
+`/tutorial` is a lesson-by-lesson tutorial that runs the learner's Brick app in their browser. A Web Worker loads the repo's `@brickkit/core` with `effect`, Drizzle and `wa-sqlite` (an in-memory SQLite), transpiles the learner's files with sucrase, and answers requests with `app.fetch`. Each lesson's assignment is checked by code that sends requests to that app.
+
+A lesson is a folder in `content/tutorial/NN-slug/`. The `NN` prefix orders it, and the URL is `/tutorial/slug`:
+
+```text
+lesson.md           frontmatter (title, description), the text, then "## Assignment"
+start/src/*.ts      the files the editor opens with; src/app.ts must export default brick(...)
+solution/src/*.ts   the answer, with the same paths (it may add files)
+checks.ts           export default checks([check(title, async (api) => { ... })])
+```
+
+A lesson that builds on the last one copies the last one's `solution/` into its `start/`. Databases are always `sqlite: ":memory:"`. `src/tutorial/checks.ts` documents the check API. A failing check explains in plain words what to change.
+
+`bun run tutorial:build` bundles the worker into `public/tutorial-runtime/` (not committed). `dev`, `build` and `types:check` run it. `test/tutorial.test.ts` builds it, loads it in a Bun `Worker` without `process` or `Buffer`, and checks for every lesson that the solution passes every check, that the start files fail at least one, and that both load. Run it after a framework change: a lesson that no longer works fails the test. The solution files are typechecked with the rest of `www`. Start files are not, since they are unfinished.
+
+A node builtin that `@brickkit/core` newly imports needs a browser shim in `tutorial-runtime/shims/`, or the build fails and names it.
+
 ## Examples catalog
 
 `/examples` lists every `examples/<slug>/` folder that has a

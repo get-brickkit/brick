@@ -92,8 +92,12 @@ export function useSession(lesson: Lesson) {
     );
     return () => {
       stop();
+      // The latest timer and worker are the ones to stop.
+      // oxlint-disable-next-line react-hooks/exhaustive-deps
       clearTimeout(timer.current);
+      // oxlint-disable-next-line react-hooks/exhaustive-deps
       generation.current++;
+      // oxlint-disable-next-line react-hooks/exhaustive-deps
       runtime.current?.dispose();
       runtime.current = undefined;
     };
