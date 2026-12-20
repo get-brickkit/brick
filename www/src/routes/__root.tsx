@@ -84,6 +84,7 @@ function RootComponent() {
     select: (state) => isNotFoundPage(state.matches),
   });
   const isDocs = pathname.startsWith("/docs");
+  const isTutorial = pathname.startsWith("/tutorial");
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
@@ -99,6 +100,12 @@ function RootComponent() {
         <RootProvider>
           {isDocs ? (
             <div className="brick-site brick-docs-site flex min-h-svh flex-col">
+              <Outlet />
+            </div>
+          ) : isTutorial ? (
+            // The workspace fills the window under the header, with no footer.
+            <div className="brick-site flex h-svh flex-col">
+              <SiteHeader />
               <Outlet />
             </div>
           ) : (

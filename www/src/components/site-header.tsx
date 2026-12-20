@@ -35,6 +35,13 @@ export function SiteHeader() {
           Docs
         </Link>
         <Link
+          to="/tutorial"
+          className={navLink}
+          data-current={pathname.startsWith("/tutorial") || undefined}
+        >
+          Tutorial
+        </Link>
+        <Link
           to="/examples"
           className={navLink}
           data-current={pathname.startsWith("/examples") || undefined}

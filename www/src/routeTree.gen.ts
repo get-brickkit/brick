@@ -24,6 +24,8 @@ import { Route as DocsSplatRouteImport } from './routes/docs/$'
 import { Route as DocsChar123Char125DotmdRouteImport } from './routes/docs/{$}[.]md'
 import { Route as ExamplesIndexRouteImport } from './routes/examples/index'
 import { Route as ExamplesSlugRouteImport } from './routes/examples/$slug'
+import { Route as TutorialIndexRouteImport } from './routes/tutorial/index'
+import { Route as TutorialSlugRouteImport } from './routes/tutorial/$slug'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -101,6 +103,16 @@ const ExamplesSlugRoute = ExamplesSlugRouteImport.update({
   path: '/examples/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TutorialIndexRoute = TutorialIndexRouteImport.update({
+  id: '/tutorial/',
+  path: '/tutorial/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TutorialSlugRoute = TutorialSlugRouteImport.update({
+  id: '/tutorial/$slug',
+  path: '/tutorial/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -116,8 +128,10 @@ export interface FileRoutesByFullPath {
   '/docs/$': typeof DocsSplatRoute
   '/docs/{$}.md': typeof DocsChar123Char125DotmdRoute
   '/examples/$slug': typeof ExamplesSlugRoute
+  '/tutorial/$slug': typeof TutorialSlugRoute
   '/blog/': typeof BlogIndexRoute
   '/examples/': typeof ExamplesIndexRoute
+  '/tutorial/': typeof TutorialIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -133,8 +147,10 @@ export interface FileRoutesByTo {
   '/docs/$': typeof DocsSplatRoute
   '/docs/{$}.md': typeof DocsChar123Char125DotmdRoute
   '/examples/$slug': typeof ExamplesSlugRoute
+  '/tutorial/$slug': typeof TutorialSlugRoute
   '/blog': typeof BlogIndexRoute
   '/examples': typeof ExamplesIndexRoute
+  '/tutorial': typeof TutorialIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -151,8 +167,10 @@ export interface FileRoutesById {
   '/docs/$': typeof DocsSplatRoute
   '/docs/{$}.md': typeof DocsChar123Char125DotmdRoute
   '/examples/$slug': typeof ExamplesSlugRoute
+  '/tutorial/$slug': typeof TutorialSlugRoute
   '/blog/': typeof BlogIndexRoute
   '/examples/': typeof ExamplesIndexRoute
+  '/tutorial/': typeof TutorialIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -170,8 +188,10 @@ export interface FileRouteTypes {
     | '/docs/$'
     | '/docs/{$}.md'
     | '/examples/$slug'
+    | '/tutorial/$slug'
     | '/blog/'
     | '/examples/'
+    | '/tutorial/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -187,8 +207,10 @@ export interface FileRouteTypes {
     | '/docs/$'
     | '/docs/{$}.md'
     | '/examples/$slug'
+    | '/tutorial/$slug'
     | '/blog'
     | '/examples'
+    | '/tutorial'
   id:
     | '__root__'
     | '/'
@@ -204,8 +226,10 @@ export interface FileRouteTypes {
     | '/docs/$'
     | '/docs/{$}.md'
     | '/examples/$slug'
+    | '/tutorial/$slug'
     | '/blog/'
     | '/examples/'
+    | '/tutorial/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -222,8 +246,10 @@ export interface RootRouteChildren {
   DocsSplatRoute: typeof DocsSplatRoute
   DocsChar123Char125DotmdRoute: typeof DocsChar123Char125DotmdRoute
   ExamplesSlugRoute: typeof ExamplesSlugRoute
+  TutorialSlugRoute: typeof TutorialSlugRoute
   BlogIndexRoute: typeof BlogIndexRoute
   ExamplesIndexRoute: typeof ExamplesIndexRoute
+  TutorialIndexRoute: typeof TutorialIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -333,6 +359,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ExamplesSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/tutorial/': {
+      id: '/tutorial/'
+      path: '/tutorial'
+      fullPath: '/tutorial/'
+      preLoaderRoute: typeof TutorialIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/tutorial/$slug': {
+      id: '/tutorial/$slug'
+      path: '/tutorial/$slug'
+      fullPath: '/tutorial/$slug'
+      preLoaderRoute: typeof TutorialSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -350,8 +390,10 @@ const rootRouteChildren: RootRouteChildren = {
   DocsSplatRoute: DocsSplatRoute,
   DocsChar123Char125DotmdRoute: DocsChar123Char125DotmdRoute,
   ExamplesSlugRoute: ExamplesSlugRoute,
+  TutorialSlugRoute: TutorialSlugRoute,
   BlogIndexRoute: BlogIndexRoute,
   ExamplesIndexRoute: ExamplesIndexRoute,
+  TutorialIndexRoute: TutorialIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

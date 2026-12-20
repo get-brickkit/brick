@@ -36,6 +36,7 @@ type Reply<T extends FromWorker["type"]> = Extract<FromWorker, { type: T }>;
 async function run(files: Files, checks: string) {
   const worker = new Worker(pathToFileURL(join(outdir, "worker.js")).href, {
     type: "module",
+    preload: join(import.meta.dir, "fixtures/no-node-globals.ts"),
   });
   const waiting = new Map<number, (message: FromWorker) => void>();
   const ready = Promise.withResolvers<void>();

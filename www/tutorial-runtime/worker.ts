@@ -110,6 +110,7 @@ function resolveRelative(from: string, id: string): string {
 }
 
 let current: RunningApp | undefined;
+let quiet = false;
 
 async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
   await current?.stop();
@@ -170,8 +171,13 @@ async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
     );
   }
   current = app;
-  const openapi = await send("GET", "/openapi.json");
-  return routesFromOpenApi(openapi.body);
+  // The page's own request for the route list is not the learner's to read in the console.
+  quiet = true;
+  try {
+    return routesFromOpenApi((await send("GET", "/openapi.json")).body);
+  } finally {
+    quiet = false;
+  }
 }
 
 interface Sent {
@@ -257,6 +263,7 @@ async function check(source: string) {
 for (const level of ["log", "info", "warn", "error"] as const) {
   const original = console[level].bind(console);
   console[level] = (...args: unknown[]) => {
+    if (quiet) return;
     original(...args);
     post({
       type: "log",

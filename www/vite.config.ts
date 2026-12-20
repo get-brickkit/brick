@@ -6,11 +6,18 @@ import mdx from "fumadocs-mdx/vite";
 import { nitro } from "nitro/vite";
 import { fileURLToPath } from "node:url";
 import { docsPagePaths } from "./scripts/docs-pages.ts";
+import { tutorialPagePaths } from "./scripts/tutorial-pages.ts";
 import { redirects } from "./src/lib/redirects.ts";
 
 // Every docs page is prerendered.
 const docsPages = docsPagePaths(
   fileURLToPath(new URL("./content/docs", import.meta.url)),
+);
+
+// Every lesson is prerendered. `/tutorial` itself redirects to the first lesson
+// or the one the learner left off at, so the server answers it.
+const tutorialPages = tutorialPagePaths(
+  fileURLToPath(new URL("./content/tutorial", import.meta.url)),
 );
 
 export default defineConfig({
@@ -35,7 +42,7 @@ export default defineConfig({
     mdx(),
     tailwindcss(),
     tanstackStart({
-      pages: docsPages.map((path) => ({ path })),
+      pages: [...docsPages, ...tutorialPages].map((path) => ({ path })),
       prerender: {
         enabled: true,
         failOnError: true,
@@ -49,6 +56,7 @@ export default defineConfig({
           const path = page.path.split(/[?#]/)[0] ?? "";
           if (path.endsWith(".md")) return false;
           if (path.length > 1 && path.endsWith("/")) return false;
+          if (path === "/tutorial") return false;
           return !Object.hasOwn(redirects, path);
         },
         onSuccess: ({ page, html }) => {
