@@ -27,7 +27,7 @@ function example(schema: Json | undefined, root: Json, depth = 0): unknown {
     case "array":
       return [];
     case "string":
-      return "";
+      return "text";
     case "integer":
     case "number":
       return 0;

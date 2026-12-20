@@ -1,0 +1,41 @@
+---
+title: A database
+description: Declare a SQLite database, give it to the service, and store each note in it.
+---
+
+A service reads and writes one database. `defineDatabase` declares it from Drizzle tables. Nothing connects yet: the connection opens when the app starts.
+
+```ts
+export const database = defineDatabase({
+  sqlite: ":memory:",
+  tables: { notes },
+});
+```
+
+`:memory:` keeps the data in memory, so it is gone when you reload the tutorial. On your own machine you pass a file path such as `notes.sqlite`.
+
+Pass the handle to the service, and every action of the service reads the database as `ctx.db`. `ctx.db` is a Drizzle database whose queries are Effects. `yield*` runs one and gives back its rows.
+
+The table must exist before the first request. `syncSchema(database)` creates every table that is missing. Wrap it in a layer and give the layer to `brick()`, and it runs when the app starts:
+
+```ts
+export const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+```
+
+`src/schema.ts` holds the `notes` table. `src/notes.ts` already has a `list` action that reads every note. It answers `500` until the service has a database.
+
+## Assignment
+
+1. In `src/notes.ts`, declare `database` with `defineDatabase`: `sqlite: ":memory:"` and `tables: { notes }`.
+2. Declare `Migrated` as shown above, and give it to `brick()` in `src/app.ts` as `layer`.
+3. Give `database` to the service: `defineService("notes", { database })`.
+4. Change `create` to store the note. Make `execute` a generator, `yield*` an insert and return the first row:
+
+   ```ts
+   const [note] = yield * ctx.db.insert(notes).values(input).returning();
+   return note!;
+   ```
+
+5. Send `POST /api/notes/create` twice. Then send `GET /api/notes/list` and find both notes.
