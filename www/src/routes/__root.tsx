@@ -103,9 +103,8 @@ function RootComponent() {
               <Outlet />
             </div>
           ) : isTutorial ? (
-            // The workspace fills the window under the header, with no footer.
+            // The workspace fills the window, with no site header or footer.
             <div className="brick-site flex h-svh flex-col">
-              <SiteHeader />
               <Outlet />
             </div>
           ) : (
