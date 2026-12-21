@@ -10,6 +10,7 @@ import {
   stripeSignature,
 } from "../src";
 import { TestApp } from "../src/testing";
+import { waitFor } from "./events-helpers";
 
 const SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
 const BODY = '{"id":"evt_1"}';
@@ -77,4 +78,56 @@ it("checks a webhook's timestamp on the Effect clock, so TestClock expires it", 
     ),
   );
   expect(statuses).toEqual({ fresh: [200, 200], stale: [401, 401] });
+});
+
+it("renews a delivery's marker only while it holds it, so a handled event stays handled", async () => {
+  const driver = memory();
+  const keys: string[] = [];
+  const storage = defineStorage({
+    driver: {
+      ...driver,
+      putIfAbsent: (key, ...rest) => {
+        keys.push(key);
+        return driver.putIfAbsent(key, ...rest);
+      },
+    },
+  });
+  const service = defineService("billing");
+  let runs = 0;
+  service.webhook({
+    name: "slow",
+    verify: () => Effect.succeed(true),
+    input: Schema.Struct({ id: Schema.String }),
+    eventId: ({ input }) => Effect.succeed(input.id),
+    execute: () =>
+      Effect.suspend(() => (++runs === 1 ? Effect.never : Effect.void)),
+  });
+  const answers = await Effect.runPromise(
+    Effect.gen(function* () {
+      const { fetch } = yield* TestApp;
+      const send = Effect.promise(async () => {
+        const response = await fetch("/api/billing/slow", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: BODY,
+        });
+        return [response.status, await response.json()];
+      });
+      yield* Effect.forkScoped(send);
+      yield* Effect.promise(() => waitFor(() => runs === 1));
+      // The storage was down for longer than the marker lives, so it is gone, and the provider's retry runs.
+      yield* Effect.promise(() => driver.delete(keys[0]!));
+      const retried = yield* send;
+      yield* TestClock.adjust("2 minutes");
+      return [retried, yield* send];
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(TestApp.layer({ services: [service], storage })),
+    ),
+  );
+  expect(answers).toEqual([
+    [200, { ok: true }],
+    [200, { duplicate: true }],
+  ]);
+  expect(runs).toBe(2);
 });
