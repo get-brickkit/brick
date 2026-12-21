@@ -29,7 +29,10 @@ function parseHeaders(text: string): Record<string, string> {
   for (const line of text.split("\n")) {
     const colon = line.indexOf(":");
     if (colon > 0)
-      headers[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+      // Lowercase, so a typed Content-Type replaces the default instead of joining it.
+      headers[line.slice(0, colon).trim().toLowerCase()] = line
+        .slice(colon + 1)
+        .trim();
   }
   return headers;
 }

@@ -4,6 +4,7 @@ import { readdirSync } from "node:fs";
 export function tutorialPagePaths(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && /^\d+-/.test(entry.name))
-    .map((entry) => `/tutorial/${entry.name.replace(/^\d+-/, "")}`)
-    .sort();
+    .map((entry) => entry.name)
+    .sort()
+    .map((name) => `/tutorial/${name.replace(/^\d+-/, "")}`);
 }

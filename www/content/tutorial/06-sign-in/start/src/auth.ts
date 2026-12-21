@@ -6,10 +6,10 @@ export class Actor extends Context.Service<Actor, { readonly id: string }>()(
 ) {}
 
 // Demo tokens. A real app checks a session or a signed token.
-export const users: Record<string, string> = {
-  "alice-token": "alice",
-  "bob-token": "bob",
-};
+export const users = new Map([
+  ["alice-token", "alice"],
+  ["bob-token", "bob"],
+]);
 
 export const Authenticated = defineMiddleware({
   provides: Actor,

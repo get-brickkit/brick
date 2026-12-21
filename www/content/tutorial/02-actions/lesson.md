@@ -11,11 +11,12 @@ The `input` is a schema from `effect/Schema`. Brick decodes each call with it be
 {
   "name": "ValidationError",
   "code": "VALIDATION_FAILED",
+  "message": "Validation failed for action 'create' input",
   "status": 400,
   "errors": [
     {
       "path": "/title",
-      "message": "Expected a string at least 1 character long"
+      "message": "Expected string length greater or equal to 1"
     }
   ]
 }

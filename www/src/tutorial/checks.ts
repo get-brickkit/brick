@@ -70,8 +70,28 @@ const matches = (actual: unknown, expected: unknown): boolean => {
   );
 };
 
-const equal = (a: unknown, b: unknown): boolean =>
-  show(a) === show(b) && matches(a, b) && matches(b, a);
+const equal = (a: unknown, b: unknown): boolean => {
+  if (
+    typeof a !== "object" ||
+    a === null ||
+    typeof b !== "object" ||
+    b === null
+  )
+    return Object.is(a, b);
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(b, key) &&
+        equal(
+          (a as Record<string, unknown>)[key],
+          (b as Record<string, unknown>)[key],
+        ),
+    )
+  );
+};
 
 export interface Expectation {
   toBe(expected: unknown, hint?: string): void;

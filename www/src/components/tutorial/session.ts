@@ -139,8 +139,8 @@ export function useSession(lesson: Lesson) {
   const checkNow = async () => {
     setChecking(true);
     try {
-      if (!loaded.current || !sameFiles(loaded.current, latestFiles.current))
-        if (!(await reload(latestFiles.current))) return;
+      // A fresh app every time, so requests from the request pane or an earlier run cannot change the outcome.
+      if (!(await reload(latestFiles.current))) return;
       const outcome = await getRuntime().check(lesson.checks);
       setResults(outcome);
       if (outcome.length > 0 && outcome.every((result) => result.ok)) {
