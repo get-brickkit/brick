@@ -1,6 +1,6 @@
 import { isRefusal, type ErrorClasses } from "./errors";
 import { runGuard } from "./guard";
-import { Data, Effect } from "effect";
+import { Context, Data, Effect, Option } from "effect";
 import { handler } from "./handler";
 import { kebabCase } from "./routes";
 import { onTransactionCommit } from "./events/transaction";
@@ -26,6 +26,16 @@ import type {
 
 /** A socket refused the call: the upgrade, a message, or a join with a bad room. The connection is closed with 1008. */
 export class SocketDenied extends Data.TaggedError("SocketDenied") {}
+
+/**
+ * The broker of the running app, which `emit` and `kick` publish to: another app
+ * in the process that serves the same service keeps its connections to itself.
+ *
+ * @internal
+ */
+export class AppBroker extends Context.Service<AppBroker, SocketBroker>()(
+  "@brickkit/core/AppBroker",
+) {}
 
 /** Delivers within this process. The default broker of every app. */
 export function localBroker(): SocketBroker {
@@ -216,9 +226,10 @@ export function defineServiceSocket<
     return topicPrefix + room;
   };
   const brokers = new Set<SocketBroker>();
+  /** Sends to the running app's connections. Code that runs in no app reaches every app that mounted the socket. */
   const publish = (messages: SocketBrokerMessage[]) =>
-    Effect.sync(() => {
-      for (const broker of brokers)
+    Effect.map(Effect.serviceOption(AppBroker), (own) => {
+      for (const broker of Option.isSome(own) ? [own.value] : brokers)
         for (const message of messages) broker.publish(message, replay);
     });
   const handle: BrickSocketHandle<any> = {

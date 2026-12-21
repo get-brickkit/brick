@@ -5,7 +5,7 @@ import { publicOrigin } from "./cors";
 import { failureOfCause, isDeclaredOrStandard, toWireError } from "./errors";
 import type { AnyService } from "./service";
 import type { RawSocketMount } from "./raw-socket";
-import { SocketDenied, localBroker, socketPath } from "./socket";
+import { SocketDenied, socketPath } from "./socket";
 import {
   SOCKET_BUFFER_BYTES,
   SOCKET_BUFFER_MESSAGES,
@@ -138,11 +138,13 @@ export function mountSockets(options: {
   prefix: string;
   routes: readonly { method: string; path: string }[];
   run: SocketRunner;
+  /** The broker of the app: that of `sockets`, or its own local one. */
+  broker: SocketBroker;
   sockets?: SocketsOptions | undefined;
   raw?: RawSocketMount | undefined;
 }): SocketMount | undefined {
-  const { services, prefix, routes, run } = options;
-  const { broker = localBroker(), secret } = options.sockets ?? {};
+  const { services, prefix, routes, run, broker } = options;
+  const { secret } = options.sockets ?? {};
   if (secret === "") throw new Error("Brick: sockets.secret can't be empty");
   const sockets = services.flatMap((service) =>
     service.listSockets().map((definition) => ({

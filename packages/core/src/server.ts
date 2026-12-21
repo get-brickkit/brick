@@ -136,7 +136,7 @@ import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
 import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
 import { WorkflowState } from "./workflows";
-import { socketPath } from "./socket";
+import { AppBroker, localBroker, socketPath } from "./socket";
 
 export type { RequestLoggingOptions };
 
@@ -826,11 +826,13 @@ export function brick<
     ),
   ]);
   const backgroundScope = Scope.makeUnsafe();
+  const broker = options.sockets?.broker ?? localBroker();
   // A logger the app's own layer provides replaces this one.
   const loggerLayer = Logger.layer([brickLogger]);
   const infrastructure = [
     Layer.succeed(ProcessRole)(role),
     Layer.succeed(BackgroundScope)(backgroundScope),
+    Layer.succeed(AppBroker)(broker),
     ...databases,
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
@@ -1442,6 +1444,7 @@ export function brick<
     prefix,
     routes: [...routes, ...endpointDefs],
     sockets: options.sockets,
+    broker,
     raw,
     run,
   });
