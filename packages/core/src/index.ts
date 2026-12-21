@@ -206,6 +206,7 @@ export {
   type ListeningServer,
   brick,
 } from "./server";
+export { type LayerOptions, RunningApp, layer } from "./layer";
 export {
   type CrudEventOperation,
   type EventRef,

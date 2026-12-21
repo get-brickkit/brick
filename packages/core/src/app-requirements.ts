@@ -69,15 +69,31 @@ export type LayerCheck<A extends readonly AnyAction[], L> = [
       };
     };
 
-/** The services the services' `uses` name that neither the layer nor Brick provides. A service without `uses` names none. */
+/** The services the services' `uses` name, and what their middleware needs. A service without `uses` names none. */
+type UsesOf<S extends readonly AnyService[]> = S[number] extends infer X
+  ? X extends { readonly "~uses"?: infer U }
+    ? NeededBy<Exclude<U, undefined>>
+    : never
+  : never;
+
+/** The services the services' `uses` name that neither the layer nor Brick provides. */
 export type MissingUses<S extends readonly AnyService[], L> = Exclude<
-  S[number] extends infer X
-    ? X extends { readonly "~uses"?: infer U }
-      ? NeededBy<Exclude<U, undefined>>
-      : never
-    : never,
+  UsesOf<S>,
   LayerOut<L> | Infrastructure
 >;
+
+/** The Postgres clients that the services' databases without a URL need. */
+type ClientsOf<S extends readonly AnyService[]> = S[number] extends infer X
+  ? X extends { readonly "~client"?: infer C }
+    ? NeededBy<Exclude<C, undefined>>
+    : never
+  : never;
+
+/** What a host must provide to an app of these services, checked against these actions: what Brick does not. */
+export type NeededFromHost<
+  S extends readonly AnyService[],
+  A extends readonly AnyAction[],
+> = Exclude<UsesOf<S> | RequirementsOf<A>, Infrastructure> | ClientsOf<S>;
 
 /** `LayerCheck` for the services' `uses`. */
 export type UsesLayerCheck<S extends readonly AnyService[], L> = [
