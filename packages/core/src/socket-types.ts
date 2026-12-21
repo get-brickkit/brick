@@ -167,15 +167,30 @@ export interface SocketBroker {
     | SocketBrokerMessage[]
     | undefined
     | Promise<SocketBrokerMessage[] | undefined>;
-  /** Called once per local holder of a topic; returns its unsubscribe. */
+  /**
+   * Called once per local holder of a topic; returns its unsubscribe. With
+   * `replay`, a broker that lost messages, such as over a dropped connection,
+   * delivers them late but in order, or a `gap` when it no longer has them:
+   * `seq` is the room's position after it, and the clients fetch their state again.
+   */
   subscribe(
     topic: string,
-    deliver: (message: SocketBrokerMessage) => void,
+    deliver: (
+      message:
+        | SocketBrokerMessage
+        | { type: "gap"; topic: string; seq: string },
+    ) => void,
+    replay?: SocketReplay,
   ): () => void;
   /** Resolves once messages for a topic just subscribed reach this process. */
   ready?(topic: string): Promise<void>;
   close?(): void | Promise<void>;
 }
+
+/** What a broker hands to its subscribers. */
+export type SocketDelivered = Parameters<
+  Parameters<SocketBroker["subscribe"]>[1]
+>[0];
 
 /** What the server knows of one connection's wire. */
 export interface SocketWire {

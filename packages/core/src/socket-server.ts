@@ -28,6 +28,7 @@ import type {
   RegisteredSocket,
   SocketBroker,
   SocketBrokerMessage,
+  SocketDelivered,
   SocketSession,
   SocketWire,
 } from "./socket-types";
@@ -60,7 +61,7 @@ interface Connection {
   /** The topics the client joined, which it may leave. */
   requested: Set<string>;
   /** Emits that arrive for a replay room while its history is read; sent after it. */
-  joining: Map<string, (SocketBrokerMessage & { type: "emit" })[]>;
+  joining: Map<string, Exclude<SocketDelivered, { type: "kick" }>[]>;
 }
 
 /** What Bun keeps with a connection. `mounted` is the route that owns it, a Brick socket or a raw one. */
@@ -296,7 +297,7 @@ function mountSocket(
     if (!holder) {
       holder = { connections: new Set(), unsubscribe: () => {} };
       holders.set(topic, holder);
-      holder.unsubscribe = broker.subscribe(topic, deliver);
+      holder.unsubscribe = broker.subscribe(topic, deliver, definition.replay);
     }
     holder.connections.add(connection);
     await broker.ready?.(topic).catch(() => {});
@@ -319,11 +320,24 @@ function mountSocket(
           roomOf(message.topic),
           sign(message.topic, message.seq),
         );
-  const deliver = (message: SocketBrokerMessage) => {
+  const tellGap = (connection: Connection, topic: string, seq: string) =>
+    control(connection.ws, SOCKET_CONTROL.gap, {
+      room: roomOf(topic),
+      seq: sign(topic, seq),
+    });
+  const deliver = (message: SocketDelivered) => {
     if (message.type === "emit") {
       getServer()?.publish(message.topic, frameOf(message));
       for (const connection of holders.get(message.topic)?.connections ?? [])
         connection.joining.get(message.topic)?.push(message);
+      return;
+    }
+    if (message.type === "gap") {
+      for (const connection of holders.get(message.topic)?.connections ?? []) {
+        const joining = connection.joining.get(message.topic);
+        if (joining) joining.push(message);
+        else tellGap(connection, message.topic, message.seq);
+      }
       return;
     }
     for (const connection of holders.get(message.topic)?.connections ?? []) {
@@ -409,11 +423,7 @@ function mountSocket(
             if (since === undefined) seq = sign(topic, start!);
             for (const message of missed ?? [])
               if (message.type === "emit") connection.ws.send(frameOf(message));
-            if (restart !== undefined)
-              control(connection.ws, SOCKET_CONTROL.gap, {
-                room: name,
-                seq: sign(topic, restart),
-              });
+            if (restart !== undefined) tellGap(connection, topic, restart);
             // Emits published after the history was read, which the subscription would have missed.
             const last =
               restart ??
@@ -422,8 +432,11 @@ function mountSocket(
                 .at(-1) ??
               start!;
             for (const message of connection.joining.get(topic) ?? [])
-              if (seqAfter(message.seq!, last))
-                connection.ws.send(frameOf(message));
+              if (seqAfter(message.seq!, last)) {
+                if (message.type === "gap")
+                  tellGap(connection, topic, message.seq);
+                else connection.ws.send(frameOf(message));
+              }
           }
         }
       } finally {

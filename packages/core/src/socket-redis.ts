@@ -1,5 +1,10 @@
 import { splitSeq } from "./socket-protocol";
-import type { SocketBroker, SocketBrokerMessage } from "./socket-types";
+import type {
+  SocketBroker,
+  SocketBrokerMessage,
+  SocketDelivered,
+  SocketReplay,
+} from "./socket-types";
 
 /** Orders two sequences, signed or not. */
 function compareSocketSeq(a: string, b: string): number {
@@ -18,6 +23,26 @@ export interface RedisBrokerOptions {
   /** Emits held while Redis is unreachable; older ones are dropped. Default 1000. */
   queue?: number;
 }
+
+/** A topic that this process holds. */
+interface Room {
+  readonly topic: string;
+  readonly replay: SocketReplay | undefined;
+  readonly listeners: Set<(message: SocketDelivered) => void>;
+  /** With replay, the last sequence that reached this process, or where the room was when it was subscribed. */
+  last?: string;
+  /** What arrives while the emits missed over a dropped connection are read, for after them. */
+  waiting?: SocketBrokerMessage[] | undefined;
+}
+
+/**
+ * Keeps an emit and publishes it with its sequence, in one step. In two, another
+ * process could publish a later one first, and a client drops what comes after
+ * a sequence it has seen.
+ */
+const KEEP_AND_PUBLISH = `local seq = redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[1], '*', 'm', ARGV[2])
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
+return redis.call('PUBLISH', ARGV[4], string.sub(ARGV[5], 1, -2) .. ',"seq":"' .. seq .. '"}')`;
 
 /** Exponential backoff from 500 ms to 30 s, with jitter so processes don't reconnect in step. */
 export function reconnectDelay(failures: number): number {
@@ -117,18 +142,17 @@ export function connection(
 /**
  * Fans socket emits and kicks out across processes through Redis pub/sub, one
  * channel per room topic. An emit is a PUBLISH only: every process, the emitting
- * one included, delivers it once to its own connections. Uses Bun's built-in
- * Redis client and two connections, one to publish and one to subscribe.
+ * one included, delivers it once to its own connections. With `replay` it is kept
+ * in a stream too, and a process whose connection dropped delivers what it missed
+ * from there. Uses Bun's built-in Redis client and two connections, one to
+ * publish and one to subscribe.
  */
 export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
   const limit = options.queue ?? 1000;
   if (!Number.isInteger(limit) || limit < 0)
     throw new Error("redisBroker queue must be a nonnegative integer");
   const channel = (topic: string) => `brick:socket:${topic}`;
-  const listeners = new Map<
-    string,
-    Set<(message: SocketBrokerMessage) => void>
-  >();
+  const rooms = new Map<string, Room>();
   const pending = new Map<string, Promise<unknown>>();
   const stream = (topic: string) => `brick:socket:stream:${topic}`;
   // Failures stay non-fatal (an emit is best effort) but leave a trace, once per kind.
@@ -148,6 +172,15 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
     queue.push(work);
     if (queue.length > limit) queue.shift();
   };
+  const deliver = (room: Room, message: SocketDelivered) => {
+    if (
+      message.type !== "kick" &&
+      message.seq !== undefined &&
+      (room.last === undefined || compareSocketSeq(message.seq, room.last) > 0)
+    )
+      room.last = message.seq;
+    for (const listener of room.listeners) listener(message);
+  };
   const receive = (payload: string, name: string) => {
     let message: SocketBrokerMessage;
     try {
@@ -155,13 +188,46 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
     } catch {
       return;
     }
-    for (const deliver of listeners.get(name) ?? []) deliver(message);
+    const room = rooms.get(name);
+    if (room?.waiting) room.waiting.push(message);
+    else if (room) deliver(room, message);
+  };
+  /** After a SUBSCRIBE: notes where a replay room is, or, when it was subscribed before, delivers what was emitted while it was not. */
+  const catchUp = async (room: Room, replay: SocketReplay) => {
+    const { waiting } = room;
+    if (!waiting) {
+      const at = await head();
+      room.last ??= at;
+      return;
+    }
+    const missed = await history(room.topic, room.last!, replay);
+    const restart = missed ? undefined : await head();
+    // The connection dropped again meanwhile: the next SUBSCRIBE catches up.
+    if (room.waiting !== waiting) return;
+    room.waiting = undefined;
+    if (restart !== undefined)
+      deliver(room, { type: "gap", topic: room.topic, seq: restart });
+    for (const message of missed ?? []) deliver(room, message);
+    const { last } = room;
+    for (const message of waiting)
+      if (
+        message.type === "kick" ||
+        message.seq === undefined ||
+        compareSocketSeq(message.seq, last!) > 0
+      )
+        deliver(room, message);
   };
   let subscribeFailures = 0;
-  const subscribe = (redis: RedisClient, name: string) => {
+  const subscribe = (redis: RedisClient, name: string, room: Room) => {
+    // It was subscribed before: hold what arrives until what it missed is delivered.
+    if (room.replay && room.last !== undefined)
+      room.waiting = [...(room.waiting ?? [])];
     const done = redis
       .subscribe(name, receive)
-      .then(() => void (subscribeFailures = 0))
+      .then(() => {
+        subscribeFailures = 0;
+        if (room.replay) void catchUp(room, room.replay);
+      })
       .catch((error) => {
         warn("SUBSCRIBE")(error);
         // The connection stays up, so nothing else would subscribe the channel again; a fresh one does.
@@ -176,8 +242,48 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
     for (const work of queue.splice(0)) work(redis);
   });
   const subscriber = connection(options.url, (redis) => {
-    for (const name of listeners.keys()) subscribe(redis, name);
+    for (const [name, room] of rooms) subscribe(redis, name, room);
   });
+  const head = async (): Promise<string> => {
+    try {
+      await publisher.opened(REDIS_WAIT_MS);
+      const [seconds, micros] = (await publisher.get()!.send("TIME", [])) as [
+        string,
+        string,
+      ];
+      return `${Number(seconds) * 1000 + Math.floor(Number(micros) / 1000) - 1}-0`;
+    } catch {
+      return `${Date.now() - 1}-0`;
+    }
+  };
+  const history = async (
+    topic: string,
+    since: string,
+    replay: SocketReplay,
+  ): Promise<SocketBrokerMessage[] | undefined> => {
+    let raw: [string, string[]][];
+    try {
+      await publisher.opened(REDIS_WAIT_MS);
+      raw = await publisher.get()!.send("XRANGE", [stream(topic), "-", "+"]);
+    } catch {
+      return undefined;
+    }
+    const ms = (seq: string) => Number(seq.split("-")[0]);
+    const after = raw.filter(([id]) => compareSocketSeq(id, since) > 0);
+    // Nothing kept at or before `since`: entries after it may have been trimmed or expired.
+    if (
+      after.length === raw.length &&
+      (raw.length >= replay.keep ||
+        (raw[0] ? ms(raw[0][0]) : Date.now()) - ms(since) >= replay.maxAgeMs)
+    )
+      return undefined;
+    return after.map(([seq, fields]) => ({
+      type: "emit" as const,
+      topic,
+      frame: fields[fields.indexOf("m") + 1]!,
+      seq,
+    }));
+  };
   return {
     publish(message, replay) {
       const name = channel(message.topic);
@@ -188,78 +294,39 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
               .publish(name, JSON.stringify(message))
               .catch(warn("PUBLISH")),
         );
-      const key = stream(message.topic);
-      send((redis) => {
-        // Replies come back in order, so each PUBLISH follows its XADD in emit order.
-        void redis
-          .send("XADD", [
-            key,
-            "MAXLEN",
-            "~",
-            String(replay.keep),
-            "*",
-            "m",
-            message.frame,
-          ])
-          .then((seq: string) => {
-            void redis
-              .send("PEXPIRE", [key, String(replay.maxAgeMs)])
-              .catch(warn("PEXPIRE"));
-            return redis.publish(name, JSON.stringify({ ...message, seq }));
-          })
-          .catch(warn("XADD/PUBLISH"));
-      });
+      send(
+        (redis) =>
+          void redis
+            .send("EVAL", [
+              KEEP_AND_PUBLISH,
+              "1",
+              stream(message.topic),
+              String(replay.keep),
+              message.frame,
+              String(replay.maxAgeMs),
+              name,
+              JSON.stringify(message),
+            ])
+            .catch(warn("EVAL")),
+      );
     },
-    async head() {
-      try {
-        await publisher.opened(REDIS_WAIT_MS);
-        const [seconds, micros] = (await publisher.get()!.send("TIME", [])) as [
-          string,
-          string,
-        ];
-        return `${Number(seconds) * 1000 + Math.floor(Number(micros) / 1000) - 1}-0`;
-      } catch {
-        return `${Date.now() - 1}-0`;
-      }
-    },
-    async history(topic, since, replay) {
-      let raw: [string, string[]][];
-      try {
-        await publisher.opened(REDIS_WAIT_MS);
-        raw = await publisher.get()!.send("XRANGE", [stream(topic), "-", "+"]);
-      } catch {
-        return undefined;
-      }
-      const ms = (seq: string) => Number(seq.split("-")[0]);
-      const after = raw.filter(([id]) => compareSocketSeq(id, since) > 0);
-      // Nothing kept at or before `since`: entries after it may have been trimmed or expired.
-      if (
-        after.length === raw.length &&
-        (raw.length >= replay.keep ||
-          (raw[0] ? ms(raw[0][0]) : Date.now()) - ms(since) >= replay.maxAgeMs)
-      )
-        return undefined;
-      return after.map(([seq, fields]) => ({
-        type: "emit" as const,
-        topic,
-        frame: fields[fields.indexOf("m") + 1]!,
-        seq,
-      }));
-    },
-    subscribe(topic, deliver) {
+    head,
+    history,
+    subscribe(topic, listener, replay) {
       const name = channel(topic);
-      let local = listeners.get(name);
-      if (!local) {
-        local = new Set();
-        listeners.set(name, local);
+      let room = rooms.get(name);
+      if (!room) {
+        room = { topic, replay, listeners: new Set() };
+        rooms.set(name, room);
         const redis = subscriber.get();
-        if (redis) subscribe(redis, name);
+        if (redis) subscribe(redis, name, room);
       }
-      local.add(deliver);
+      const held = room;
+      held.listeners.add(listener);
       return () => {
-        local.delete(deliver);
-        if (local.size || listeners.get(name) !== local) return;
-        listeners.delete(name);
+        held.listeners.delete(listener);
+        if (held.listeners.size || rooms.get(name) !== held) return;
+        rooms.delete(name);
         pending.delete(name);
         void subscriber.get()?.unsubscribe(name).catch(warn("UNSUBSCRIBE"));
       };
