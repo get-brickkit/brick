@@ -1612,6 +1612,36 @@ html > body[data-scroll-locked] {
 .lesson-code .home-code pre {
   font-size: 12.5px;
 }
+/* The answer to a lesson: each changed line spans the block, with a + or - before it. */
+.lesson-diff {
+  padding-inline: 0;
+}
+.lesson-diff .line {
+  display: inline-block;
+  min-width: 100%;
+  padding-inline: 16px;
+}
+.lesson-diff .line::before {
+  display: inline-block;
+  width: 1.5ch;
+  margin-left: -1ch;
+  content: " ";
+  color: var(--muted-foreground);
+}
+.lesson-diff .line.added {
+  background: color-mix(in oklab, var(--better) 14%, transparent);
+}
+.lesson-diff .line.added::before {
+  content: "+";
+  color: var(--better);
+}
+.lesson-diff .line.removed {
+  background: color-mix(in oklab, var(--worse) 14%, transparent);
+}
+.lesson-diff .line.removed::before {
+  content: "-";
+  color: var(--worse);
+}
 .lesson-code code {
   padding: 0;
   border: 0;

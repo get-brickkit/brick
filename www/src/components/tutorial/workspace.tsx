@@ -3,6 +3,7 @@ import { ArrowRightIcon, PlayIcon, RotateCcwIcon } from "lucide-react";
 import * as React from "react";
 import type { Lesson } from "@/lib/tutorial";
 import { readStored } from "@/tutorial/storage";
+import { Answer } from "./answer";
 import { ChecksPanel } from "./checks-panel";
 import { ConsolePanel } from "./console-panel";
 import { Editor } from "./editor";
@@ -111,6 +112,11 @@ export function Workspace({
             <div className="prose mt-5 max-w-none text-[15px]">
               <LessonText body={lesson.body} />
             </div>
+            <Answer
+              lesson={lesson}
+              onUse={session.showSolution}
+              used={session.solutionShown}
+            />
           </div>
           <ChecksPanel
             results={session.results}

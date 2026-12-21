@@ -7,10 +7,14 @@ import { codeThemes } from "@/lib/code-theme";
 export function SourceCode({
   code,
   lang = "ts",
+  lineClasses,
 }: {
   code: string;
   lang?: string;
+  /** A class for each line, by index, such as the added and removed lines of a diff. */
+  lineClasses?: readonly (string | undefined)[];
 }) {
+  const classes = lineClasses?.join(" ");
   const [html, setHtml] = React.useState("");
   React.useEffect(() => {
     let active = true;
@@ -19,6 +23,16 @@ export function SourceCode({
       lang,
       themes: codeThemes,
       defaultColor: false,
+      transformers: lineClasses
+        ? [
+            {
+              line(node, line) {
+                const name = lineClasses[line - 1];
+                if (name) this.addClassToHast(node, name);
+              },
+            },
+          ]
+        : [],
     })
       .then((result) => {
         if (active) setHtml(result);
@@ -28,7 +42,9 @@ export function SourceCode({
     return () => {
       active = false;
     };
-  }, [code, lang]);
+    // `classes` stands for `lineClasses`, which callers may build on every render.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, lang, classes]);
   return html ? (
     <div
       className="home-code not-fumadocs-codeblock"
