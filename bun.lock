@@ -17,9 +17,9 @@
       "dependencies": {
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
-        "@effect/sql-sqlite-bun": "4.1.7",
+        "@effect/sql-sqlite-bun": "4.2.1",
         "drizzle-orm": "1.0.0-rc.6",
-        "effect": "4.1.7",
+        "effect": "4.2.1",
       },
       "devDependencies": {
         "oxfmt": "^0.78.0",
@@ -31,9 +31,9 @@
       "dependencies": {
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
-        "@effect/sql-sqlite-bun": "4.1.7",
+        "@effect/sql-sqlite-bun": "4.2.1",
         "drizzle-orm": "1.0.0-rc.6",
-        "effect": "4.1.7",
+        "effect": "4.2.1",
       },
       "devDependencies": {
         "@types/bun": "^1.4.4",
@@ -47,9 +47,9 @@
       "dependencies": {
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
-        "@effect/sql-sqlite-bun": "4.1.7",
+        "@effect/sql-sqlite-bun": "4.2.1",
         "drizzle-orm": "1.0.0-rc.6",
-        "effect": "4.1.7",
+        "effect": "4.2.1",
       },
       "devDependencies": {
         "@types/bun": "^1.4.4",
@@ -64,13 +64,13 @@
         "brick": "dist/bin.js",
       },
       "dependencies": {
-        "@effect/platform-node-shared": "4.1.7",
+        "@effect/platform-node-shared": "4.2.1",
         "@opentelemetry/api": "^1.10.0",
         "@opentelemetry/context-async-hooks": "^3.1.1",
         "@opentelemetry/core": "^3.1.1",
         "@opentelemetry/sdk-trace": "^3.1.1",
         "drizzle-kit": "1.0.0-rc.6",
-        "effect": "^4.1.7",
+        "effect": "^4.2.1",
       },
       "devDependencies": {
         "@brickkit/core": "workspace:*",
@@ -122,23 +122,23 @@
       "name": "@brickkit/core",
       "version": "0.17.1",
       "devDependencies": {
-        "@effect/sql-pg": "4.1.7",
-        "@effect/sql-sqlite-bun": "4.1.7",
+        "@effect/sql-pg": "4.2.1",
+        "@effect/sql-sqlite-bun": "4.2.1",
         "@tanstack/query-core": "5.107.1",
         "@tanstack/vue-query": "5.107.1",
         "@types/bun": "^1.4.4",
         "drizzle-orm": "1.0.0-rc.6",
-        "effect": "4.1.7",
+        "effect": "4.2.1",
         "tsdown": "^0.23.7",
         "typescript": "^7.0.2",
         "vue": "^3.5.45",
       },
       "peerDependencies": {
-        "@effect/sql-pg": "^4.1.7",
-        "@effect/sql-sqlite-bun": "^4.1.7",
+        "@effect/sql-pg": "^4.2.1",
+        "@effect/sql-sqlite-bun": "^4.2.1",
         "@tanstack/query-core": "^5.0.0",
         "drizzle-orm": "1.0.0-rc.6",
-        "effect": "^4.1.7",
+        "effect": "^4.2.1",
       },
       "optionalPeers": [
         "@effect/sql-pg",
@@ -192,8 +192,8 @@
       "devDependencies": {
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
-        "@effect/sql-sqlite-bun": "4.1.7",
-        "@effect/sql-sqlite-wasm": "4.1.7",
+        "@effect/sql-sqlite-bun": "4.2.1",
+        "@effect/sql-sqlite-wasm": "4.2.1",
         "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c",
         "@fontsource/geist": "^5.3.0",
         "@resvg/resvg-js": "^2.6.2",
@@ -210,7 +210,7 @@
         "better-auth": "^1.7.30",
         "buffer": "6.0.3",
         "drizzle-orm": "1.0.0-rc.6",
-        "effect": "4.1.7",
+        "effect": "4.2.1",
         "gray-matter": "^4.0.3",
         "lucide": "^1.84.0",
         "mermaid": "^12.3.0",
@@ -361,13 +361,13 @@
 
     "@cspotcode/source-map-support": ["@cspotcode/source-map-support@0.8.1", "", { "dependencies": { "@jridgewell/trace-mapping": "0.3.9" } }, "sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.1.7", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.0" }, "peerDependencies": { "effect": "^4.1.7" } }, "sha512-EDnlB5zL6EW0ahVAeQAUtpuMHc/0yruMLKBsX3nC4Zn3PuG4McWv2A6Rvdk2OUSFM/OFTCclt3sKWNCvk3pEUw=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.1", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ=="],
 
-    "@effect/sql-pg": ["@effect/sql-pg@4.1.7", "", { "peerDependencies": { "effect": "^4.1.7" } }, "sha512-rVt9TItjhfxC7IURYpSD7J9tq4Ylvd2WgJO5zqMecnps4TgFjsUIAg+/T87dwLjV0nLlhKexlfpRAxrOEt4jhg=="],
+    "@effect/sql-pg": ["@effect/sql-pg@4.2.1", "", { "peerDependencies": { "effect": "^4.2.1" } }, "sha512-C4WzGmF60i0oss4KAxw4XRgquLIx/dciz3DVFAxNluho0to5DXzfHLYXbvO00YNz/pngc3K89bTO8kmAFweV2w=="],
 
-    "@effect/sql-sqlite-bun": ["@effect/sql-sqlite-bun@4.1.7", "", { "peerDependencies": { "effect": "^4.1.7" } }, "sha512-bnJAUku+uZy/CWdIwoI9ua89dSPl1sFh0HkZ8qGa6rcEtrSwM1Vw1gi7qJ7DhNsHpiuaqYHo8/IA9nu1qnJIgg=="],
+    "@effect/sql-sqlite-bun": ["@effect/sql-sqlite-bun@4.2.1", "", { "peerDependencies": { "effect": "^4.2.1" } }, "sha512-4IKmlWFNkes1Hz4yX3Rs2pPyH20hztyQWN/0jN2WOPScqEHmrWrbohxOC6EH33bckJ2utQQIiI60nwRF9yJElQ=="],
 
-    "@effect/sql-sqlite-wasm": ["@effect/sql-sqlite-wasm@4.1.7", "", { "peerDependencies": { "@effect/wa-sqlite": ">=0.1.2 <0.2.0", "effect": "^4.1.7" } }, "sha512-vO0NJxpVODBLKtfcD4s//m/Op2jvTRJVpP2IZmpKKMXerwLfi4C/moWOnzVBAhjA8iquIBPMjqGvVP07Mahzrg=="],
+    "@effect/sql-sqlite-wasm": ["@effect/sql-sqlite-wasm@4.2.1", "", { "peerDependencies": { "@effect/wa-sqlite": ">=0.1.2 <0.2.0", "effect": "^4.2.1" } }, "sha512-sxTnpZGYHOi5Ivb7AmIjpR3B3mEdyGZEVQNJC1fEh5sUds9FKdmzDNKWyl4WGrUbAmdtEfLJvo+e7qWsaTtY5A=="],
 
     "@effect/ui": ["@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-6me3Hc4i3BleHBD3UOKr3fdH2nZegOQ0RvxquNiNM//os0NCO3nyMDiToBWOkhgFYPpx01L5VXGqEdSbp91MaQ=="],
 
@@ -1323,7 +1323,7 @@
 
     "eastasianwidth": ["eastasianwidth@0.2.0", "", {}, "sha512-I88TYZWc9XiYHRQ4/3c5rjjfgkjhLyW2luGIheGERbNQ6OY7yTybanSpDXZa8y7VUP9YmDcYa+eyq4ca7iLqWA=="],
 
-    "effect": ["effect@4.1.7", "", {}, "sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing=="],
+    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
     "electron-to-chromium": ["electron-to-chromium@1.5.486", "", {}, "sha512-rpybw4Ac4ak/An6G1Me2+61xzwobowDGyuJe71QHHOVpkZv4fPVobsLl7WH6zHSKusAMpaHxGKTpOvpy7+r3dQ=="],
 

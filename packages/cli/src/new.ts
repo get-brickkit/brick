@@ -47,10 +47,10 @@ const TEMPLATES_DIR = fileURLToPath(new URL("../templates/", import.meta.url));
  * checks that these satisfy them.
  */
 export const PEERS = {
-  effect: "^4.1.7",
+  effect: "^4.2.1",
   "drizzle-orm": "1.0.0-rc.6",
-  "@effect/sql-sqlite-bun": "^4.1.7",
-  "@effect/sql-pg": "^4.1.7",
+  "@effect/sql-sqlite-bun": "^4.2.1",
+  "@effect/sql-pg": "^4.2.1",
 } as const;
 
 const TOOLS = {
