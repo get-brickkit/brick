@@ -16,6 +16,7 @@
       "@brickkit/core/tanstack-query": [
         "./packages/core/src/client/tanstack-query.ts"
       ],
+      "@brickkit/core/host": ["./packages/core/src/host.ts"],
       "@brickkit/core/testing": ["./packages/core/src/testing.ts"],
       "@brickkit/cli": ["./packages/cli/src"],
       "@brickkit/cli/config": ["./packages/cli/src/config.ts"]
