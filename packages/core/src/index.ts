@@ -23,6 +23,8 @@ export {
   type DatabaseConnection,
   type DatabaseHandle,
   type DatabaseService,
+  type HostedDatabase,
+  type PostgresClient,
   type PostgresDatabaseConfig,
   type PostgresOptions,
   type SQLiteDatabaseConfig,

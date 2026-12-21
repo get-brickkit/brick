@@ -16,7 +16,7 @@ import {
   text as sqliteText,
 } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import type { AnyDatabaseHandle } from "./db";
+import type { DatabaseHandle } from "./db";
 
 /** The table the database-backed workflow engine keeps its state in. It creates it when missing. */
 export const WORKFLOW_TABLE = "brick_workflow_state";
@@ -72,7 +72,7 @@ const legacyStatus = (value: ExecutionValue): RunStatus => {
  * process that runs it, and until when), and `finished_at`. Every row of a run
  * carries its `run_id`, so retention removes the run in one statement.
  */
-export function makeStore(database: AnyDatabaseHandle, db: any) {
+export function makeStore(database: DatabaseHandle<any, any, any>, db: any) {
   const postgres = database.engine !== "sqlite";
   const table: any = postgres
     ? pgTable(WORKFLOW_TABLE, {

@@ -19,7 +19,7 @@ import {
 import { SQLiteDialect, SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { MigrationMeta } from "drizzle-orm/migrator";
 import type { SqlError } from "effect/sql/SqlError";
-import type { AnyDatabaseHandle, DatabaseHandle, DatabaseService } from "./db";
+import type { DatabaseHandle, DatabaseService } from "./db";
 import { isDatabaseHandle } from "./db";
 
 const warn = (message: string) =>
@@ -260,7 +260,7 @@ const readMigrations = (
  * yield* migrateDatabase(database, "./drizzle/pages");
  */
 export const migrateDatabase = <TDb>(
-  database: DatabaseHandle<TDb, any>,
+  database: DatabaseHandle<TDb, any, any>,
   migrationsFolder: string,
 ): Effect.Effect<void, unknown, DatabaseService<TDb>> =>
   Effect.gen(function* () {
@@ -774,14 +774,17 @@ const createMissingPostgresTables = (db: any, tables: PgTable[]) =>
  * yield* syncSchema(database);
  */
 export function syncSchema<TDb>(
-  source: DatabaseHandle<TDb, any>,
+  source: DatabaseHandle<TDb, any, any>,
 ): Effect.Effect<void, unknown, DatabaseService<TDb>>;
 export function syncSchema(
   source: readonly Table[] | Record<string, unknown>,
   db: unknown,
 ): Effect.Effect<void, unknown>;
 export function syncSchema(
-  source: AnyDatabaseHandle | readonly Table[] | Record<string, unknown>,
+  source:
+    | DatabaseHandle<any, any, any>
+    | readonly Table[]
+    | Record<string, unknown>,
   db?: unknown,
 ): Effect.Effect<void, unknown, any> {
   return Effect.gen(function* () {

@@ -114,9 +114,10 @@ export interface ServiceOptions<
   TMiddleware extends readonly AnyMiddleware[] = readonly [],
   TEvents = {},
   TUses = readonly AnyKey[],
+  TClient = never,
 > {
   /** From `defineDatabase`. `ctx.db` is its database. */
-  readonly database?: DatabaseHandle<TDb, any>;
+  readonly database?: DatabaseHandle<TDb, any, TClient>;
   /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `defineStorage`. */
   readonly storage?: KeyValueStorage;
   /**
@@ -169,9 +170,12 @@ export interface Service<
   TEvents extends Record<string, AnySchema> = any,
   TMiddleware extends readonly AnyMiddleware[] = any,
   TUses = any,
+  TClient = never,
 > {
   /** What the app's layer must provide for this service: its `uses`, and what its middleware needs. Only for the type. */
   readonly "~uses"?: TUses | Needed<TMiddleware>;
+  /** The Postgres client its database needs of the host, when it has no URL. Only for the type. */
+  readonly "~client"?: TClient;
   readonly name: TName;
   /** The declared events: `service.events.<name>`, for `defineListener({ on })` and `emitEvent`. */
   readonly events: EventRefs<TEvents>;
@@ -531,7 +535,7 @@ export interface Service<
   ): Effect.Effect<TCtx, unknown, any>;
 }
 
-export type AnyService = Service<string, any, any, any, any, any>;
+export type AnyService = Service<string, any, any, any, any, any, any>;
 
 /**
  * Declare a service. Its name is its segment of every action route
@@ -556,16 +560,18 @@ export function defineService<
   const TMiddleware extends readonly AnyMiddleware[] = readonly [],
   const TEvents extends Record<string, AnySchema> = {},
   const TUses extends readonly AnyKey[] = readonly AnyKey[],
+  TClient = never,
 >(
   name: TName,
-  options: ServiceOptions<TDb, TMiddleware, TEvents, TUses> = {},
+  options: ServiceOptions<TDb, TMiddleware, TEvents, TUses, TClient> = {},
 ): Service<
   TName,
   ServiceContext<TDb>,
   DbRequirement<TDb>,
   TEvents,
   TMiddleware,
-  UsedBy<TUses>
+  UsedBy<TUses>,
+  TClient
 > {
   const actions = new Map<string, AnyAction>();
   const sockets = new Map<string, RegisteredSocket>();
@@ -576,7 +582,8 @@ export function defineService<
   const schedules = new Map<string, Schedule>();
   const resolved = new WeakSet<object>();
   rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
-  const { database } = options;
+  // Its layer may need the host's client: `~client` says so, and nothing in a service builds it.
+  const database = options.database as DatabaseHandle<TDb, any> | undefined;
   const middleware = options.middleware ?? ([] as unknown as TMiddleware);
   const hasIdentity = middleware.some(({ identity }) => identity !== undefined);
   const touch = () => getGlobalRegistry().touch();

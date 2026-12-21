@@ -220,6 +220,40 @@ describe("brick db: table discovery", () => {
   });
 });
 
+describe("brick db on a database without a URL", () => {
+  const hosted = () => {
+    const users = pgSchema("shop").table("users", { id: pgText("id") });
+    return createApp({
+      services: [
+        defineService("shop", {
+          database: defineDatabase({
+            name: "shop",
+            engine: "postgres",
+            tables: { users },
+          }),
+        }),
+      ],
+    });
+  };
+
+  it("generates its migrations, and says why it cannot apply them", async () => {
+    const out = await tempRoot();
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await runDbCommand("generate", hosted(), { entry, out });
+      expect(await readdir(join(out, "shop"))).toHaveLength(1);
+      for (const command of ["migrate", "push"] as const)
+        await expect(
+          runDbCommand(command, hosted(), { entry, out }),
+        ).rejects.toThrow(
+          `Brick: the database "shop" has no URL (\`engine: "postgres"\` in defineDatabase), so \`brick db ${command}\` cannot connect to it.`,
+        );
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
+
 describe("brick db on SQLite", () => {
   it("generates, migrates, and generates only the change next time", async () => {
     const root = await tempRoot();
