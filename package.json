@@ -38,6 +38,7 @@
     "lefthook": "^2.2.2",
     "oxfmt": "^0.78.0",
     "oxlint": "^1.93.0",
+    "ts-morph": "^28.0.0",
     "typescript": "^7.0.2"
   }
 }
