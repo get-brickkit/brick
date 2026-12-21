@@ -850,36 +850,73 @@ describe("delivering events", () => {
     expect(lines[0]).toMatch(/\(\d+ ms since claimed\)/);
   });
 
-  it("does not interrupt a delivery of a listener without a cap, whatever its claim timeout", async () => {
-    const lines: string[] = [];
+  it("parks a delivery that never returns once its attempts run out, and delivers the others meanwhile", async () => {
+    const calls = { stuck: 0, mail: 0 };
     let interrupted = 0;
-    let finished = 0;
     const ctx = await setup(
       [
         {
-          name: "plain",
+          name: "stuck",
           on: "item.create",
           run: () =>
-            Effect.sleep(120).pipe(
-              Effect.onInterrupt(() => sync(() => interrupted++)),
-              Effect.andThen(sync(() => finished++)),
-            ),
+            Effect.suspend(() => {
+              calls.stuck++;
+              return Effect.never;
+            }).pipe(Effect.onInterrupt(() => sync(() => interrupted++))),
+        },
+        {
+          name: "mail",
+          on: "item.update",
+          run: () => sync(() => calls.mail++),
         },
       ],
-      { claimTimeoutMs: 30 },
-      ":memory:",
-      Logger.layer([
-        Logger.make(({ message }) => void lines.push(String(message))),
-      ]),
+      // The stuck row, taken again and again, fills both slots of the batch.
+      {
+        timer: true,
+        intervalMs: 5,
+        claimTimeoutMs: 30,
+        batchSize: 2,
+        maxAttempts: 3,
+      },
+    );
+    await startHub(ctx.hub);
+    await ctx.record();
+    await waitFor(() => calls.stuck === 2);
+    await ctx.record("item.update");
+    await waitFor(async () => (await ctx.hub.counts()).dead === 1);
+    expect(calls).toEqual({ stuck: 3, mail: 1 });
+    expect(interrupted).toBe(3);
+    const [dead] = await ctx.hub.listDead();
+    expect(dead!.lastError).toContain("ran past its claim timeout");
+  });
+
+  it("parks a delivery whose process died on its last attempt, without running it again", async () => {
+    let calls = 0;
+    const ctx = await setup(
+      [{ name: "crash", on: "item.create", run: () => sync(() => calls++) }],
+      { claimTimeoutMs: 20, maxAttempts: 2 },
     );
     await ctx.record();
+    const died = (attempts: number) =>
+      ctx.run(
+        ctx.db.update(outbox).set({
+          status: "claimed",
+          claimedAt: new Date(Date.now() - 1000),
+          attempts,
+        }),
+      );
+    await died(2);
     await ctx.hub.drain();
-    expect({ interrupted, finished, lines }).toEqual({
-      interrupted: 0,
-      finished: 1,
-      lines: [],
+    expect(calls).toBe(0);
+    expect((await ctx.rows())[0]).toMatchObject({
+      status: "dead",
+      attempts: 2,
     });
-    expect(await ctx.hub.counts()).toMatchObject({ delivered: 1 });
+    // One try is left.
+    await died(1);
+    await ctx.hub.drain();
+    expect(calls).toBe(1);
+    expect((await ctx.rows())[0]).toMatchObject({ status: "delivered" });
   });
 
   it("takes over the stale claim of a capped listener, by that listener's own timeout", async () => {
@@ -2009,17 +2046,17 @@ describe("review findings", () => {
           },
         },
       ],
-      { claimTimeoutMs: 20 },
+      { claimTimeoutMs: 5_000 },
     );
-    // The clock moves only when the test moves it: on a busy machine the second
-    // claim would otherwise go stale too, and a third drain take it.
+    // Only the wall clock moves, as for a process that was paused: the first
+    // run's own timer has not fired when the second claim takes the row.
     const start = Date.now();
     setSystemTime(start);
     try {
       await ctx.record();
       const first = ctx.hub.drain();
       await waitFor(() => calls === 1);
-      setSystemTime(start + 40);
+      setSystemTime(start + 5_040);
       const second = ctx.hub.drain();
       await waitFor(() => calls === 2);
       gates[0]!();

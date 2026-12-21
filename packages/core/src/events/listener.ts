@@ -34,9 +34,9 @@ type ListenerConfig<
   | {
       run: (delivery: EventDelivery<TPayload>) => AnyHandled<void>;
       workflow?: false;
-      /** Most deliveries of this listener that run at once in this process, across all its outboxes. A delivery past its claim timeout is interrupted to free its slot. Default: only `dispatch.batchSize` limits them. */
+      /** Most deliveries of this listener that run at once in this process, across all its outboxes. Default: only `dispatch.batchSize` limits them. */
       concurrency?: number;
-      /** How long a delivery may run before another dispatcher claims it again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
+      /** How long a delivery may run before it is interrupted and can be claimed again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
       claimTimeout?: Duration.Input;
     }
   | {
@@ -74,10 +74,9 @@ type ListenerConfig<
  * declared event such as `orders.shipped`, which types the payload, or an event
  * name; or a list of either; a trailing `*` matches a prefix, as in `user.*`),
  * `run` (an Effect, or a generator that yields them), and optionally `maxAttempts`,
- * `concurrency` (most deliveries running at once in this process; a delivery
- * past its claim timeout is interrupted), `claimTimeout` (how long a delivery
- * may run before another dispatcher claims it again; a Duration, default 60
- * seconds), `errors` and `retry`. A `workflow: true` listener takes neither
+ * `concurrency` (most deliveries running at once in this process),
+ * `claimTimeout` (how long a delivery may run before it is interrupted and can
+ * be claimed again; a Duration, default 60 seconds), `errors` and `retry`. A `workflow: true` listener takes neither
  * `concurrency` nor `claimTimeout`.
  * @returns The listener.
  * @throws When the name is empty or contains `:`, `on` is empty, or
