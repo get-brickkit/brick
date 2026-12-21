@@ -29,6 +29,7 @@
     "deploy-with-docker",
     "run-api-and-worker-separately",
     "---Integrations---",
+    "add-brick-to-an-effect-app",
     "verify-stripe-webhooks",
     "send-email-with-resend",
     "---Frontend---",

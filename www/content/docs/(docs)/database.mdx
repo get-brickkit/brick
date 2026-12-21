@@ -77,6 +77,40 @@ Brick loads only the driver of the engine in use, so install only that one. Dura
 
 `name` names the folder that [`brick db`](/docs/cli/db) keeps this database's migrations in. Without it, the folder takes the name of the first service that uses the database. Give a `name` to a handle that several services share.
 
+## Run on a Postgres client you already have
+
+An app that runs inside your own Effect app can use a Postgres client that you open. Declare the database with `engine: "postgres"` and no URL. The handle then has a `Client` key, and its layer requires a `PgClient` under that key:
+
+```ts
+import { defineDatabase, defineService, layer } from "@brickkit/core";
+import * as PgClient from "@effect/sql-pg/PgClient";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { Layer, Redacted } from "effect";
+
+const orders = pgTable("orders", { id: text("id").primaryKey() });
+
+export const database = defineDatabase({
+  name: "shop",
+  engine: "postgres",
+  tables: { orders },
+});
+const shop = defineService("shop", { database });
+
+const ShopClientLive = Layer.effect(database.Client)(PgClient.PgClient).pipe(
+  Layer.provide(
+    PgClient.layer({ url: Redacted.make(process.env.DATABASE_URL!) }),
+  ),
+);
+
+export const BrickLive = layer({ services: [shop] }).pipe(
+  Layer.provide(ShopClientLive),
+);
+```
+
+`name` is required, because it ties the client to the database: two such databases use two clients. A layer that misses one is a type error. You configure the connection on your client, so the options in the table above do not apply.
+
+[`layer()`](/docs/guides/add-brick-to-an-effect-app) serves such an app. An app from `brick()` has no host to provide the client, so it fails to start. `brick db generate` works without a URL. `migrate` and `push` cannot connect, so apply the migrations with `migrateDatabase(database, folder)` in your app.
+
 ## Reach the database outside an action
 
 The handle carries a `Database` service. `ctx.db` reads it inside an action, and any other Effect reads it with `yield*`. A listener, a schedule, a layer, or a helper that an action calls all work this way:

@@ -1,0 +1,228 @@
+---
+title: Add Brick to an Effect app
+description: Serve Brick services beside your own HttpApi, on one router, with the services your Effect app already has.
+snippets: checked
+---
+
+You have an Effect app with services and an `HttpApi`, and you want Brick's actions, events, or schedules in it. `layer()` gives you a Brick app as one Effect `Layer`. Its routes join your `HttpRouter`, its callbacks use your services, and it starts and stops with your app.
+
+```sh
+bun add @brickkit/core drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
+```
+
+This guide starts from an app with a `Mailer` service and one endpoint, `GET /status`:
+
+```ts title="src/host.ts"
+import { Context, Effect, Layer, Schema } from "effect";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+} from "effect/http-api";
+
+export class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string, text: string) => Effect.Effect<void> }
+>()("shop/Mailer") {}
+
+export const MailerLive = Layer.succeed(Mailer)({
+  send: (to, text) => Effect.log(`mail to ${to}: ${text}`),
+});
+
+class HostApi extends HttpApi.make("host").add(
+  HttpApiGroup.make("status").add(
+    HttpApiEndpoint.get("read", "/status", {
+      success: Schema.Struct({ up: Schema.Boolean }),
+    }),
+  ),
+) {}
+
+export const HostApiLive = HttpApiBuilder.layer(HostApi).pipe(
+  Layer.provide(
+    HttpApiBuilder.group(HostApi, "status", (handlers) =>
+      handlers.handle("read", () => Effect.succeed({ up: true })),
+    ),
+  ),
+);
+```
+
+## Declare a Brick service
+
+List the services of yours that it calls in `uses`. Here an action saves an order and records an event, and a listener sends the mail after the commit:
+
+```ts title="src/orders.ts"
+import {
+  defineDatabase,
+  defineService,
+  emitEvent,
+  outboxTable,
+  runInTransaction,
+} from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { Effect, Schema } from "effect";
+import { Mailer } from "./host";
+
+const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull(),
+});
+
+export const database = defineDatabase({
+  sqlite: "./data/shop.db",
+  tables: { orders, outbox: outboxTable("sqlite") },
+});
+
+export const shop = defineService("shop", {
+  database,
+  uses: [Mailer],
+  events: { ordered: Schema.Struct({ email: Schema.String }) },
+});
+
+shop.action({
+  name: "order",
+  public: true,
+  input: Schema.Struct({ id: Schema.String, email: Schema.String }),
+  execute: ({ input, ctx }) =>
+    runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.insert(orders).values(input);
+        yield* emitEvent(shop.events.ordered, { email: input.email });
+        return { id: input.id };
+      }),
+    ),
+});
+
+shop.listener({
+  name: "confirm-order",
+  on: shop.events.ordered,
+  run: function* ({ payload }) {
+    const mailer = yield* Mailer;
+    yield* mailer.send(payload.email, "We have your order");
+  },
+});
+```
+
+## Add the layer to your app
+
+Merge the Brick layer with your own routes, then provide your services to both. This example serves the router with `Bun.serve`:
+
+```ts title="src/main.ts"
+import * as Brick from "@brickkit/core";
+import { Effect, Layer } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
+import { HostApiLive, MailerLive } from "./host";
+import { database, shop } from "./orders";
+
+const TablesLive = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
+  Layer.provide(database.layer),
+);
+
+const BrickLive = Brick.layer({ services: [shop] }).pipe(
+  Layer.provide(TablesLive),
+);
+
+const AppLive = Layer.mergeAll(HostApiLive, BrickLive).pipe(
+  Layer.provide(MailerLive),
+  Layer.provide(HttpServer.layerServices),
+);
+
+const { handler, dispose } = HttpRouter.toWebHandler(AppLive);
+const server = Bun.serve({ port: 3000, fetch: (request) => handler(request) });
+
+process.on("SIGTERM", async () => {
+  await server.stop();
+  await dispose();
+});
+```
+
+If you leave out `MailerLive`, `AppLive` still requires `Mailer`, and the call to `toWebHandler` is a type error. A service without `uses` is not checked. `HttpRouter.serve` and `HttpRouter.toHttpEffect` take the same `AppLive`.
+
+Start the app, then call both sides of it:
+
+```sh
+bun src/main.ts
+curl localhost:3000/status
+curl localhost:3000/api/shop/order -H 'content-type: application/json' -d '{"id":"1","email":"a@b.c"}'
+```
+
+The first call answers `{"up":true}` from your `HttpApi`. The second answers `{"id":"1"}` from Brick, and your `Mailer` logs the message a moment later.
+
+## Know which paths Brick takes
+
+Brick answers these paths, and every other path stays yours:
+
+- Everything under `prefix` (`/api` by default) and `/_brick`. A route of your own under the prefix still wins, such as `/api/legacy`.
+- `/_health`, `/openapi.json`, `/docs`, and `/swagger`.
+- Each webhook with an `absolutePath`, and each entry of `endpoints`.
+
+Two routes with the same method and path fail the layer when it is built. If your `HttpApi` serves its own `/docs` or `/openapi.json`, pass `docs: false`, or move Brick's pages with `docsPath` and `openApiPath`.
+
+`layer()` takes the options of `brick()`, except `layer`, `dashboard`, and `drainTimeoutMs`. In `events` it takes `dispatch` alone. The router does not serve the WebSockets of your services.
+
+## Share a database with your own code
+
+Effect builds a layer once however many places use it. Provide `database.layer` to your routes too, and they query the same connection as `ctx.db`:
+
+```ts
+import { defineDatabase } from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+const orders = sqliteTable("orders", { id: text("id").primaryKey() });
+const database = defineDatabase({ sqlite: ":memory:", tables: { orders } });
+// ---cut---
+import { Effect, Layer } from "effect";
+import { HttpRouter, HttpServerResponse } from "effect/http";
+
+const CountRoute = HttpRouter.use((router) =>
+  Effect.gen(function* () {
+    const db = yield* database.Database;
+    yield* router.add(
+      "GET",
+      "/count",
+      Effect.gen(function* () {
+        const rows = yield* db.select().from(orders);
+        return HttpServerResponse.jsonUnsafe({ orders: rows.length });
+      }).pipe(Effect.orDie),
+    );
+  }),
+).pipe(Layer.provide(database.layer));
+```
+
+If your app already opens the Postgres client, declare the database [without a URL](/docs/database#run-on-a-postgres-client-you-already-have) and give Brick that client.
+
+## Use the running app from your code
+
+The layer provides `RunningApp`. Its `run` gives an Effect the databases and events of the app, so your code can emit an event or call an action. `drain` delivers the events that are due and waits for them:
+
+```ts
+import { defineService, emitEvent, RunningApp } from "@brickkit/core";
+import { Effect, Schema } from "effect";
+
+const shop = defineService("shop", {
+  events: { ordered: Schema.Struct({ email: Schema.String }) },
+});
+// ---cut---
+const importOrder = (email: string) =>
+  Effect.gen(function* () {
+    const brick = yield* RunningApp;
+    yield* brick.run(emitEvent(shop.events.ordered, { email }));
+    const delivered = yield* brick.drain;
+    yield* Effect.log(`delivered ${delivered} events`);
+  });
+```
+
+`run` keeps your fiber: it joins an open transaction, and it can be interrupted. A listener that `drain` runs sees the services of the fiber that called it.
+
+## Give the CLI an app to read
+
+`brick gen client`, `brick info`, and `brick db` load a file whose default export is a `brick()` app. Export one with the same services. The CLI reads it and does not start it, so it needs no layer:
+
+```ts title="src/brick.ts"
+import { brick, type AnyService } from "@brickkit/core";
+import { shop } from "./orders";
+
+const services: AnyService[] = [shop];
+
+export default brick({ services });
+```
