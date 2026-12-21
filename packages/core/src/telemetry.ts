@@ -358,7 +358,7 @@ export const telemetryLayer: Layer.Layer<Telemetry> = Layer.mergeAll(
   Layer.succeed(Statement.SpanNameGenerator)(() => SQL_SPAN),
 ) as Layer.Layer<Telemetry>;
 
-/** Where `brick({ telemetry: { otlp } })` sends spans, over OTLP/HTTP as JSON. */
+/** Where `Brick.App({ telemetry: { otlp } })` sends spans, over OTLP/HTTP as JSON. */
 export interface OtlpOptions {
   /** The traces endpoint, such as `http://localhost:4318/v1/traces`. */
   url: string;
@@ -537,7 +537,7 @@ export function startSocketSpan(
  * Wrap a raw route handler so each of its requests gets a server span in
  * Brick's span store (`spanStore`, which `brick dev` and the dashboard read).
  * For routes you serve yourself around `app.fetch`: they are outside actions
- * and endpoints, so `brick({ telemetry })` does not reach them. The span
+ * and endpoints, so `Brick.App({ telemetry })` does not reach them. The span
  * continues the caller's `traceparent`.
  *
  * @param route - The route as it should read in the trace, such as `/raw/:id`.

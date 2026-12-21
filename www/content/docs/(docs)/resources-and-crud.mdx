@@ -7,7 +7,7 @@ snippets: checked
 `crud` turns a Drizzle table into validated HTTP actions: `list`, `get`, `create`, `update`, `delete`, `findOne`, `count`, and `exists`. It denies everything by default, and you turn on access per field and per caller.
 
 ```ts title="src/pages.ts"
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const pages = sqliteTable("pages", {
@@ -18,10 +18,13 @@ export const pages = sqliteTable("pages", {
   views: integer("views").notNull().default(0),
 });
 
-const database = defineDatabase({ sqlite: "./data/app.db", tables: { pages } });
-export const cms = defineService("cms", { database });
+const database = Brick.Database("cms", {
+  sqlite: "./data/app.db",
+  tables: { pages },
+});
+export const cms = Brick.Service("cms", { database });
 
-export const page = crud(cms, {
+export const page = Brick.crud(cms, {
   name: "page",
   table: pages,
   access: "public",
@@ -57,7 +60,7 @@ The actions are named `<name>.<operation>` and mount under the service and the r
 `list` is a `POST` because its filter is a JSON tree, which a query string carries badly. The typed client calls it `api.cms.page.list()`. In your own code, every operation runs in-process with `run`:
 
 ```ts
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 
@@ -67,10 +70,10 @@ const pages = sqliteTable("pages", {
     .$defaultFn(() => crypto.randomUUID()),
   title: text("title").notNull(),
 });
-const cms = defineService("cms", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { pages } }),
+const cms = Brick.Service("cms", {
+  database: Brick.Database("cms", { sqlite: ":memory:", tables: { pages } }),
 });
-const page = crud(cms, {
+const page = Brick.crud(cms, {
   name: "page",
   table: pages,
   access: "public",
@@ -124,18 +127,18 @@ For a long or changing list, pass `cursor: null` for the first page, then the `n
 `operations` turns operations off by name, and turns on the three bulk writes, which are off by default:
 
 ```ts
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 const pages = sqliteTable("pages", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
 });
-const cms = defineService("cms", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { pages } }),
+const cms = Brick.Service("cms", {
+  database: Brick.Database("cms", { sqlite: ":memory:", tables: { pages } }),
 });
 // ---cut---
-crud(cms, {
+Brick.crud(cms, {
   name: "page",
   table: pages,
   access: "public",
@@ -156,17 +159,12 @@ The bulk writes mount at `POST /bulk-create`, `/bulk-update` and `/bulk-delete`.
 `hooks` run once per row, bulk writes included, inside the transaction of the write. A hook that fails rolls the whole write back, so a hook can refuse a write with a standard error such as `Conflict`.
 
 ```ts
-import {
-  crud,
-  defineDatabase,
-  defineService,
-  defineMiddleware,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
 });
@@ -175,12 +173,12 @@ const notes = sqliteTable("notes", {
   body: text("body").notNull(),
   ownerId: text("owner_id").notNull(),
 });
-const app = defineService("app", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { notes } }),
+const app = Brick.Service("app", {
+  database: Brick.Database("app", { sqlite: ":memory:", tables: { notes } }),
   middleware: [Authenticated],
 });
 // ---cut---
-crud(app, {
+Brick.crud(app, {
   name: "note",
   table: notes,
   access: { guard: () => Effect.void },
@@ -209,7 +207,7 @@ When the database has an `outboxTable`, a create, update, or delete also records
 `service.resource({ name, table })` declares the resource that `crud` fills. Declare it with the same `name` to add actions next to the CRUD actions:
 
 ```ts
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Schema } from "effect";
@@ -218,8 +216,8 @@ const pages = sqliteTable("pages", {
   id: text("id").primaryKey(),
   status: text("status").notNull(),
 });
-const cms = defineService("cms", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { pages } }),
+const cms = Brick.Service("cms", {
+  database: Brick.Database("cms", { sqlite: ":memory:", tables: { pages } }),
 });
 // ---cut---
 const page = cms.resource({ name: "page", table: pages });
@@ -248,7 +246,7 @@ An action name that matches a CRUD route segment, such as `query` or `count`, fa
 A command is a record action whose body is a pure function. `decide(row, input)` returns an error to reject the call, or the changes to make. Brick loads the row in a transaction, runs `decide`, writes the changes and the events, and commits:
 
 ```ts
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Schema } from "effect";
 
@@ -261,8 +259,11 @@ const items = sqliteTable("order_items", {
   orderId: text("order_id").notNull(),
   qty: integer("qty").notNull(),
 });
-const shop = defineService("shop", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { orders, items } }),
+const shop = Brick.Service("shop", {
+  database: Brick.Database("shop", {
+    sqlite: ":memory:",
+    tables: { orders, items },
+  }),
   events: {
     shipped: Schema.Struct({ id: Schema.String, trackingId: Schema.String }),
   },

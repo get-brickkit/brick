@@ -1,0 +1,51 @@
+---
+title: Upgrade from 0.17
+description: Move an app from the define* functions of Brick 0.17 to the Brick.* names, with a codemod, a table of names, and what to do by hand.
+---
+
+The functions that make an app have new names, and you read all of them from one import. There are no aliases for the old names. The routes, the JSON and the framework's tables do not change, so your clients and your data stay as they are.
+
+```ts
+import * as Brick from "@brickkit/core";
+
+const orders = Brick.Service("orders");
+export default Brick.App({ services: [orders] });
+```
+
+## Change the names
+
+| 0.17                                          | Now                                           |
+| --------------------------------------------- | --------------------------------------------- |
+| `brick({ ... })`                              | `Brick.App({ ... })`                          |
+| `defineService("orders", { ... })`            | `Brick.Service("orders", { ... })`            |
+| `defineDatabase({ name: "shop", ... })`       | `Brick.Database("shop", { ... })`             |
+| `defineMiddleware`                            | `Brick.Middleware`                            |
+| `defineStorage`                               | `Brick.Storage`                               |
+| `definePlugin`                                | `Brick.Plugin`                                |
+| `definePatch`                                 | `Brick.Patch`                                 |
+| `defineServicePlugin`, `defineResourcePlugin` | `Brick.ServicePlugin`, `Brick.ResourcePlugin` |
+| the types `BrickApp`, `BrickOptions`          | `Brick.App`, `Brick.AppOptions`               |
+
+Except for `Brick.Database`, each takes the arguments it took. `Patch.incomplete`, `emitEvent`, `crud`, `memory`, `redis`, `s3` and the other lowercase functions keep their names.
+
+## Name each database
+
+<Callout type="warn" title="The name is the folder of your migrations">
+  Give a database that had no name the name of the first service that used it.
+  With any other name, `brick db` looks in another folder, does not find your
+  migrations, and generates them again.
+</Callout>
+
+`Brick.Database` takes the name first, and the name is now required. `brick db` keeps the migrations of a database in `drizzle/<name>`. In 0.17 a database without a name used the name of the first service that used it:
+
+```ts
+// 0.17: the migrations are in drizzle/orders
+const database = defineDatabase({ postgres: url, tables });
+export const orders = defineService("orders", { database });
+
+// Now
+const database = Brick.Database("orders", { postgres: url, tables });
+export const orders = Brick.Service("orders", { database });
+```
+
+Two different databases of one app cannot have the same name. The app throws when you create it.

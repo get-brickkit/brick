@@ -1338,7 +1338,12 @@ export function codemod(
         const lines = [
           ...(written
             ? []
-            : unit.usesNamespace
+            : unit.usesNamespace ||
+                // An import nobody uses was not ours to drop.
+                entry.names.every(
+                  ({ imported }) =>
+                    !unit.refs.some(({ name }) => name === imported),
+                )
               ? [`import ${types ? "type " : ""}* as Brick from ${from};`]
               : []),
           ...(stay.length

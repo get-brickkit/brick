@@ -93,12 +93,12 @@ Service files come first, then resources, then everything else, each group sorte
 The app entry imports the manifest once, before it builds the app:
 
 ```ts title="src/app.ts" nocheck="the services it names are not shown"
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { billing } from "./services/billing/billing.service";
 import { orders } from "./services/orders/orders.service";
 
-export default brick({ services: [orders, billing] });
+export default Brick.App({ services: [orders, billing] });
 ```
 
 The CLI writes the manifest only in a project with a [`brick.config.ts`](/docs/cli/config). `brick start` and `brick worker` do not write it, so generate it in your build step or commit it.

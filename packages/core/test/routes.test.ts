@@ -1,20 +1,14 @@
 import { expect, it } from "bun:test";
 import { Context, Effect, Schema } from "effect";
-import {
-  Unauthorized,
-  brick,
-  defineService,
-  defineMiddleware,
-  type HttpMethod,
-} from "../src";
+import * as Brick from "../src";
 import { track } from "./helpers";
 
-const METHODS: HttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+const METHODS: Brick.HttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
 it("exposes only the effective action path and method, over HTTP and in OpenAPI", async () => {
   for (const customPath of [false, true]) {
     for (const method of [...METHODS, undefined]) {
-      const service = defineService("records");
+      const service = Brick.Service("records");
       service.action({
         name: "get_document",
         method,
@@ -28,7 +22,11 @@ it("exposes only the effective action path and method, over HTTP and in OpenAPI"
         ? "/v2/records/documents/CRMDeal"
         : "/v2/records/get_document";
       const app = track(
-        brick({ services: [service], prefix: "/v2", requestLogging: false }),
+        Brick.App({
+          services: [service],
+          prefix: "/v2",
+          requestLogging: false,
+        }),
       );
       expect(app.definition.routes).toHaveLength(1);
       expect(app.definition.routes[0]).toMatchObject({
@@ -98,7 +96,7 @@ it("exposes only the effective action path and method, over HTTP and in OpenAPI"
 });
 
 it("defaults read-like names to POST without inferring other methods", () => {
-  const service = defineService("defaults");
+  const service = Brick.Service("defaults");
   for (const name of [
     "get_document",
     "list_documents",
@@ -106,7 +104,7 @@ it("defaults read-like names to POST without inferring other methods", () => {
     "read_document",
   ])
     service.action({ name, execute: () => Effect.succeed("ok") });
-  const app = track(brick({ services: [service], requestLogging: false }));
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   expect(app.definition.routes).toHaveLength(4);
   expect(app.definition.routes.every((route) => route.method === "POST")).toBe(
     true,
@@ -115,15 +113,15 @@ it("defaults read-like names to POST without inferring other methods", () => {
 
 it("marks a route as authorized when the middleware or a guard protects it, and context when there is a middleware", () => {
   class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-  const Authenticated = defineMiddleware({
+  const Authenticated = Brick.Middleware({
     provides: Actor,
-    error: Unauthorized,
+    error: Brick.Unauthorized,
     resolve: () => Effect.succeed({ id: "u" }),
   });
-  const secure = defineService("secure", { middleware: [Authenticated] });
+  const secure = Brick.Service("secure", { middleware: [Authenticated] });
   secure.action({ name: "behind", execute: () => Effect.void });
   secure.action({ name: "open", public: true, execute: () => Effect.void });
-  const plain = defineService("plain");
+  const plain = Brick.Service("plain");
   plain.action({
     name: "guarded",
     guard: () => Effect.void,
@@ -131,7 +129,7 @@ it("marks a route as authorized when the middleware or a guard protects it, and 
   });
   plain.action({ name: "bare", execute: () => Effect.void });
   const app = track(
-    brick({ services: [secure, plain], requestLogging: false }),
+    Brick.App({ services: [secure, plain], requestLogging: false }),
   );
   const routes = Object.fromEntries(
     app.definition.routes.map((route) => [
@@ -158,9 +156,9 @@ it("marks a route as authorized when the middleware or a guard protects it, and 
 });
 
 it("names routes in kebab-case", () => {
-  const service = defineService("billing");
+  const service = Brick.Service("billing");
   service.action({ name: "importCSV", execute: () => Effect.void });
-  const app = track(brick({ services: [service], requestLogging: false }));
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   expect(
     app.definition.routes.map(
       (route) => `${route.method} ${route.path} ${route.action}`,
@@ -169,20 +167,24 @@ it("names routes in kebab-case", () => {
 });
 
 it("refuses two actions with the same method and path", () => {
-  const service = defineService("billing");
+  const service = Brick.Service("billing");
   service.action({ name: "b", path: "/same/:id", execute: () => Effect.void });
   service.action({ name: "a", path: "/same/:key", execute: () => Effect.void });
-  expect(() => brick({ services: [service] })).toThrow(
+  expect(() => Brick.App({ services: [service] })).toThrow(
     "Brick: 'billing.b' and 'billing.a' both claim 'POST /api/billing/same/:param'",
   );
 });
 
 it("refuses duplicate service names and actions that share a URL segment", () => {
-  const a = defineService("same");
-  const b = defineService("same");
-  expect(() => brick({ services: [a, b] })).toThrow('duplicate service "same"');
-  const c = defineService("segments");
+  const a = Brick.Service("same");
+  const b = Brick.Service("same");
+  expect(() => Brick.App({ services: [a, b] })).toThrow(
+    'duplicate service "same"',
+  );
+  const c = Brick.Service("segments");
   c.action({ name: "importCsv", execute: () => Effect.void });
   c.action({ name: "import-csv", execute: () => Effect.void });
-  expect(() => brick({ services: [c] })).toThrow('duplicate name "import-csv"');
+  expect(() => Brick.App({ services: [c] })).toThrow(
+    'duplicate name "import-csv"',
+  );
 });

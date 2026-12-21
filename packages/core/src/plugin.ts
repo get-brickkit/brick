@@ -14,9 +14,7 @@ import {
   type PluginRouteRegistrar,
   type PluginRouteScope,
   type PluginRoutes,
-  type ResourcePlugin,
   type ResourcePluginContext,
-  type ServicePlugin,
   type ServicePluginContext,
 } from "./plugin-types";
 import type { AnyResource, Resource } from "./resource";
@@ -28,6 +26,13 @@ import {
 } from "./routes";
 import type { AnyService } from "./service";
 import { internalsOf } from "./service-internals";
+
+export interface ServicePlugin<S extends AnyService, A> {
+  readonly [PLUGIN_KIND]: "service" | "plugin";
+  readonly name: string;
+  readonly routes?: PluginRoutes<"app" | "service"> | undefined;
+  readonly setup: (context: ServicePluginContext<S>) => A;
+}
 
 /**
  * Define a plugin that installs onto a service with `service.use(plugin)`. Its
@@ -41,7 +46,7 @@ import { internalsOf } from "./service-internals";
  * @throws When the name is empty or has surrounding whitespace.
  * @example
  * export const greeting = (salutation = "Hello") =>
- *   defineServicePlugin({
+ *   Brick.ServicePlugin({
  *     name: "example/greeting",
  *     setup({ routes }) {
  *       const hello = routes.action({
@@ -59,10 +64,7 @@ import { internalsOf } from "./service-internals";
  * const api = greeterService.use(greeting("Welcome"));
  * await Effect.runPromise(api.hello.run({ name: "Ada" }));
  */
-export function defineServicePlugin<
-  S extends AnyService = AnyService,
-  A = unknown,
->(
+export function ServicePlugin<S extends AnyService = AnyService, A = unknown>(
   definition: Omit<ServicePlugin<S, A>, typeof PLUGIN_KIND> & {
     setup: (
       context: ServicePluginContext<S>,
@@ -77,6 +79,17 @@ export function defineServicePlugin<
   });
 }
 
+export interface ResourcePlugin<
+  S extends AnyService,
+  R extends AnyResource,
+  A extends object,
+> {
+  readonly [PLUGIN_KIND]: "resource" | "plugin";
+  readonly name: string;
+  readonly routes?: PluginRoutes | undefined;
+  readonly setup: (context: ResourcePluginContext<S, R>) => A;
+}
+
 /**
  * Define a plugin that installs onto a resource (a table and its entity) with
  * `resource.use(plugin)`. Its `setup` receives the service, the resource, and a
@@ -88,7 +101,7 @@ export function defineServicePlugin<
  * @returns The plugin descriptor, frozen.
  * @throws When the name is empty or has surrounding whitespace.
  */
-export function defineResourcePlugin<
+export function ResourcePlugin<
   S extends AnyService = AnyService,
   R extends AnyResource = Resource<any, ContextOf<S>, any>,
   A extends object = object,

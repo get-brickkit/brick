@@ -1,13 +1,13 @@
 import { expect, it, spyOn } from "bun:test";
 import { Cause, Deferred, Effect, Schema } from "effect";
-import { brick, defineService, toErrorResponse } from "../src";
+import * as Brick from "../src";
 import { track } from "./helpers";
 
 /** Two actions that share one run, as an app's single-flight lookup does: `leader` runs it, `follower` waits for its exit. */
 function shared() {
   const lookup = Deferred.makeUnsafe<string, never>();
   const started = Promise.withResolvers<void>();
-  const service = defineService("shared");
+  const service = Brick.Service("shared");
   const output = Schema.Struct({ value: Schema.String });
   service.action({
     name: "leader",
@@ -35,7 +35,9 @@ it("answers 499, not a logged 500, when a shared run the request waited on was i
   const { service, started } = shared();
   const errors = spyOn(console, "error").mockImplementation(() => {});
   try {
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     const url = `http://localhost:${app.listen(0).port}/api/shared`;
     const left = new AbortController();
     const leader = fetch(`${url}/leader`, { signal: left.signal }).catch(
@@ -63,13 +65,13 @@ it("still reports an interrupt that comes with a failure or a defect", () => {
   const logged: unknown[][] = [];
   const logger = { error: (...args: unknown[]) => logged.push(args) };
   const cause = Cause.combine(Cause.interrupt(), Cause.die(new Error("boom")));
-  const envelope = toErrorResponse(cause, { logger, requestId: "req_1" });
+  const envelope = Brick.toErrorResponse(cause, { logger, requestId: "req_1" });
   expect(envelope.status).toBe(500);
   expect(envelope.code).toBe("INTERNAL_SERVER_ERROR");
   expect(logged[0]?.[0]).toBe("Unexpected action error");
 
   const quiet: unknown[][] = [];
-  const closed = toErrorResponse(Cause.interrupt(), {
+  const closed = Brick.toErrorResponse(Cause.interrupt(), {
     logger: { error: (...args: unknown[]) => quiet.push(args) },
     requestId: "req_2",
   });

@@ -4,14 +4,7 @@ import { dirname, join, resolve } from "node:path";
 // The browser client's own checker, which core does not export.
 import { socketChecker } from "../../core/src/client/socket-check";
 import { createBrickClient } from "@brickkit/core/client";
-import {
-  Activity,
-  Workflow,
-  brick as effectBrick,
-  defineDatabase,
-  defineService,
-  workflowEngine,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import { startInspector } from "../src/dev-inspector";
 import {
@@ -86,12 +79,12 @@ const up = async (port: number) => {
 
 describe("loading an Effect app", () => {
   it("is told from other values by what it offers", async () => {
-    const app = effectBrick({ services: [], requestLogging: false });
+    const app = Brick.App({ services: [], requestLogging: false });
     expect(isBrickApp(app)).toBe(true);
     expect(requireBrickApp(app)).toBe(app);
     expect(isBrickApp({ fetch() {}, listen() {}, definition: {} })).toBe(false);
     expect(isBrickApp({})).toBe(false);
-    expect(() => requireBrickApp({})).toThrow("@brickkit/core");
+    expect(() => requireBrickApp({})).toThrow("made with Brick.App()");
     await app.stop();
   });
 
@@ -126,7 +119,7 @@ describe("loading an Effect app", () => {
     );
   });
 
-  it("brick lint loads it, and counts a second brick() from @brickkit/core", async () => {
+  it("brick lint loads it, and counts a second Brick.App() from @brickkit/core", async () => {
     const root = await project("effect-lint");
     await Bun.write(
       join(root, "brick.config.ts"),
@@ -134,15 +127,15 @@ describe("loading an Effect app", () => {
     );
     await Bun.write(
       join(root, "src/app.ts"),
-      `import { brick } from "@brickkit/core";
-export default brick({ services: [], requestLogging: false });
+      `import * as Brick from "@brickkit/core";
+export default Brick.App({ services: [], requestLogging: false });
 `,
     );
     const clean = await runCli(["lint"], { cwd: root });
     expect(clean.stdout).toContain("No lint problems");
     await Bun.write(
       join(root, "src/extra.ts"),
-      `import { brick } from "@brickkit/core";\n\nexport const second = brick({ services: [] });\n`,
+      `import * as Brick from "@brickkit/core";\n\nexport const second = Brick.App({ services: [] });\n`,
     );
     const { code, stdout } = await runCli(["lint"], { cwd: root });
     expect(stdout).toContain("brick/single-app-entry");
@@ -159,17 +152,17 @@ export default brick({ services: [], requestLogging: false });
     );
     const files: Record<string, string> = {
       "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/declared-events": "error" } } };\n`,
-      "src/app.ts": `import { brick } from "@brickkit/core";
+      "src/app.ts": `import * as Brick from "@brickkit/core";
 import { orders } from "./services/orders/orders.service";
 import { billing } from "./services/billing/billing.service";
 
-export default brick({ services: [orders, billing], requestLogging: false });
+export default Brick.App({ services: [orders, billing], requestLogging: false });
 `,
-      [`${S}/orders/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/core";
+      [`${S}/orders/orders.service.ts`]: `import * as Brick from "@brickkit/core";
 import { ordersTable } from "./tables/orders.table";
 
-export const orders = defineService("orders", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { ordersTable } }),
+export const orders = Brick.Service("orders", {
+  database: Brick.Database("orders", { sqlite: ":memory:", tables: { ordersTable } }),
 });
 `,
       // Lint compares tables by identity, so they come from the drizzle-orm that @brickkit/core resolves, which this folder does not.
@@ -179,12 +172,12 @@ export const ordersTable = sqliteTable("orders", { id: text("id").primaryKey() }
 `,
       [`${S}/orders/schema.ts`]: `export { ordersTable } from "./tables/orders.table";\n`,
       [`${S}/billing/billing.service.ts`]: `import { Effect, Schema } from "effect";
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "${SQLITE}";
 
 const invoices = sqliteTable("invoices", { id: text("id").primaryKey() });
-export const billing = defineService("billing", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { invoices } }),
+export const billing = Brick.Service("billing", {
+  database: Brick.Database("billing", { sqlite: ":memory:", tables: { invoices } }),
   events: { charged: Schema.Struct({ id: Schema.String }) },
 });
 billing.resource({ name: "invoice", table: invoices });
@@ -195,12 +188,12 @@ billing.action({
 });
 `,
       [`${S}/billing/lib/report.ts`]: `import { ordersTable } from "../../orders/schema";\n\nexport const source = ordersTable;\n`,
-      [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/core";
+      [`${S}/billing/listeners/emit.ts`]: `import * as Brick from "@brickkit/core";
 
-export const ok = () => emitEvent("billing.charged", { id: "1" });
-export const bad = () => emitEvent("billing.refunded", {});
-export const crud = () => emitEvent("invoice.create", {});
-export const notCrud = () => emitEvent("invoice.archive", {});
+export const ok = () => Brick.emitEvent("billing.charged", { id: "1" });
+export const bad = () => Brick.emitEvent("billing.refunded", {});
+export const crud = () => Brick.emitEvent("invoice.create", {});
+export const notCrud = () => Brick.emitEvent("invoice.archive", {});
 `,
     };
     for (const [file, source] of Object.entries(files))
@@ -273,8 +266,8 @@ describe("the client contract of an Effect app", () => {
   });
 
   it("writes the same contract twice, and a socket output may refer to itself", () => {
-    const service = defineService("loop");
-    const app = effectBrick({ services: [service], requestLogging: false });
+    const service = Brick.Service("loop");
+    const app = Brick.App({ services: [service], requestLogging: false });
     expect(generateClientContract(app)).toBe(generateClientContract(app));
     // useService(service) on an Effect app is typed from the same contract.
     expect(generateClientContract(app)).toContain(
@@ -283,10 +276,10 @@ describe("the client contract of an Effect app", () => {
     const Node: Schema.Codec<any, any> = Schema.Struct({
       next: Schema.optional(Schema.suspend(() => Node)),
     });
-    const loop = effectBrick({
+    const loop = Brick.App({
       services: [
         (() => {
-          const chat = defineService("chat");
+          const chat = Brick.Service("chat");
           chat.socket({
             name: "live",
             input: { say: Schema.String },
@@ -561,8 +554,8 @@ export const pg = () => import("@effect/sql-pg");
     const source = (
       greeting: string,
     ) => `import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/core";
-const hello = defineService("hello");
+import * as Brick from "@brickkit/core";
+const hello = Brick.Service("hello");
 hello.action({
   name: "greet",
   method: "GET",
@@ -574,7 +567,7 @@ hello.action({
       ${JSON.stringify(greeting)} + input.name,
     ),
 });
-export default brick({ services: [hello], requestLogging: false, telemetry: true });
+export default Brick.App({ services: [hello], requestLogging: false, telemetry: true });
 `;
     await Bun.write(entry, source("hi "));
     const port = freePort();
@@ -694,17 +687,17 @@ describe("schedules of an Effect app", () => {
 describe("the workflow runs of an Effect app", () => {
   it("shows the runs of its workflow engine, in the shape the dashboard decodes", async () => {
     const root = await project("effect-workflows");
-    const Order = Workflow.make("Order", {
+    const Order = Brick.Workflow.make("Order", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       tables: {},
       sqlite: join(root, "workflows.sqlite"),
     });
-    const engine = workflowEngine(database);
-    const orders = defineService("orders");
+    const engine = Brick.workflowEngine(database);
+    const orders = Brick.Service("orders");
     orders.action({
       name: "place",
       method: "POST",
@@ -713,14 +706,14 @@ describe("the workflow runs of an Effect app", () => {
       guard: () => Effect.void,
       execute: ({ input }) => Order.execute({ id: input.id }) as never,
     });
-    const app = effectBrick({
+    const app = Brick.App({
       services: [orders],
       requestLogging: false,
       layer: Layer.mergeAll(
         engine,
         Layer.provide(
           Order.toLayer(({ id }) =>
-            Activity.make({
+            Brick.Activity.make({
               name: "reserve",
               success: Schema.String,
               execute: Effect.succeed(`reserved ${id}`),

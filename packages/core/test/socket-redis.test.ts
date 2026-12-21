@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Context, Effect, Schema } from "effect";
-import { brick, defineService, defineMiddleware, redisBroker } from "../src";
+import * as Brick from "../src";
 import { heapStats } from "bun:jsc";
 import { connection, reconnectDelay } from "../src/socket-redis";
 import { redisReachable, requireService, track } from "./helpers";
@@ -14,7 +14,7 @@ if (url && !(await redisReachable(url)))
 class Actor extends Context.Service<Actor, { id: string }>()(
   "test/socket-redis/Actor",
 ) {}
-const Caller = defineMiddleware({
+const Caller = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) =>
     Effect.succeed({ id: request.headers.get("x-user") ?? "" }),
@@ -22,7 +22,7 @@ const Caller = defineMiddleware({
 
 /** One app with its own broker, as a separate process would have. */
 function process_() {
-  const service = defineService("chat", { middleware: [Caller] });
+  const service = Brick.Service("chat", { middleware: [Caller] });
   const live = service.socket({
     name: "live",
     input: {},
@@ -35,11 +35,11 @@ function process_() {
     handlers: {},
   });
   const app = track(
-    brick({
+    Brick.App({
       services: [service],
       docs: false,
       requestLogging: false,
-      sockets: { broker: redisBroker({ url: url! }) },
+      sockets: { broker: Brick.redisBroker({ url: url! }) },
     }),
   );
   const port = app.listen(0).port;
@@ -120,7 +120,7 @@ describe.skipIf(!url)("redis broker", () => {
   });
 
   it("replays missed emits from the Redis stream", () =>
-    replayScenario(redisBroker({ url: url! })));
+    replayScenario(Brick.redisBroker({ url: url! })));
 });
 
 it("backs off Redis reconnects exponentially, capped at 30 s", () => {
@@ -190,7 +190,7 @@ it("logs a failed publish once, and keeps going", async () => {
     close() {}
   };
   const warn = spyOn(console, "warn").mockImplementation(() => {});
-  const broker = redisBroker({ url: "redis://fake" });
+  const broker = Brick.redisBroker({ url: "redis://fake" });
   try {
     await broker.head!("room");
     for (let i = 0; i < 2; i++) {
@@ -227,7 +227,7 @@ it.skipIf(!url)(
     const login = new URL(url!);
     login.username = user;
     login.password = "p";
-    const broker = redisBroker({ url: login.toString() });
+    const broker = Brick.redisBroker({ url: login.toString() });
     try {
       const got: unknown[] = [];
       const topic = `t${crypto.randomUUID()}`;

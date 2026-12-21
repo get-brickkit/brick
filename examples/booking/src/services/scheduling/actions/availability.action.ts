@@ -1,4 +1,4 @@
-import { NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { and, eq, gt, lt } from "drizzle-orm";
 import { Clock, Schema } from "effect";
 import { CalendarDay } from "../booking.schema";
@@ -21,7 +21,7 @@ export const availability = scheduling.action({
       .where(eq(eventTypes.id, input.eventTypeId))
       .limit(1);
     if (!eventType)
-      return yield* new NotFound({ message: "No such event type" });
+      return yield* new Brick.NotFound({ message: "No such event type" });
 
     const midnight = Date.parse(`${input.day}T00:00:00Z`);
     const taken = yield* ctx.db

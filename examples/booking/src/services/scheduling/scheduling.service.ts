@@ -1,4 +1,4 @@
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { AdminKey } from "../../admin";
 import { databaseFile } from "../../secrets";
 import { eventTypes } from "./resources/event-type/event-type.table";
@@ -7,12 +7,12 @@ import { auditLines } from "./tables/audit-line.table";
 import { bookings } from "./tables/booking.table";
 import { outbox } from "./tables/outbox.table";
 
-export const database = defineDatabase({
+export const database = Brick.Database("scheduling", {
   sqlite: databaseFile.require(),
   tables: { hosts, eventTypes, bookings, auditLines, outbox },
 });
 
-export const scheduling = defineService("scheduling", {
+export const scheduling = Brick.Service("scheduling", {
   database,
   middleware: [AdminKey],
 });

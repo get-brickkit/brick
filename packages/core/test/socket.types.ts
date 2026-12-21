@@ -1,6 +1,6 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
-import { defineService, defineMiddleware } from "../src";
+import * as Brick from "../src";
 
 class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 
@@ -10,9 +10,9 @@ class TooLong extends Schema.TaggedError<TooLong>()(
   { httpApiStatus: 422 },
 ) {}
 
-const service = defineService("chat", {
+const service = Brick.Service("chat", {
   middleware: [
-    defineMiddleware({
+    Brick.Middleware({
       provides: Actor,
       resolve: () => Effect.succeed({ id: "user" }),
     }),

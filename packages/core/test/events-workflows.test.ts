@@ -12,24 +12,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import {
-  Activity,
-  DurableClock,
-  defineDatabase,
-  defineListener,
-  defineSchedule,
-  defineService,
-  Events,
-  outboxTable,
-  scheduleTable,
-  workflowEngine,
-  type EventsOptions,
-} from "../src";
+import * as Brick from "../src";
+import { defineListener, defineSchedule } from "../src";
 import { createEvents } from "../src/events/hub";
 import { OUTBOX_DDL, SCHEDULES_DDL, waitFor } from "./events-helpers";
 
-const outbox = outboxTable("sqlite");
-const schedules = scheduleTable("sqlite");
+const outbox = Brick.outboxTable("sqlite");
+const schedules = Brick.scheduleTable("sqlite");
 
 const dir = mkdtempSync(join(tmpdir(), "brick-events-workflows-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -49,14 +38,14 @@ afterEach(async () => {
 /** One process: events over the database in `file`, with a workflow engine in the app's layer unless `engine` is false. */
 function process_(
   file: string,
-  options: EventsOptions,
+  options: Brick.EventsOptions,
   { engine = true }: { engine?: boolean } = {},
 ) {
-  const database = defineDatabase({
+  const database = Brick.Database("main", {
     tables: { outbox, schedules },
     sqlite: file,
   });
-  const service = defineService(`wf_events_${++serial}`, { database });
+  const service = Brick.Service(`wf_events_${++serial}`, { database });
   const migrate = Layer.effectDiscard(
     Effect.flatMap(database.Database, (db: any) =>
       Effect.andThen(db.run(OUTBOX_DDL), db.run(SCHEDULES_DDL)),
@@ -65,7 +54,7 @@ function process_(
   const base = Layer.mergeAll(
     database.layer,
     migrate,
-    ...(engine ? [workflowEngine(database)] : []),
+    ...(engine ? [Brick.workflowEngine(database)] : []),
   );
   const events = createEvents(
     { dispatch: { timer: false, maxBackoffMs: 1 }, ...options },
@@ -84,7 +73,7 @@ function process_(
     const handle = await db();
     // The same recorder the services' writes use.
     await run(
-      Events.use((hub) =>
+      Brick.Events.use((hub) =>
         hub.transaction(
           handle,
           { traceId: "tr_1", source: "wf.test" },
@@ -212,7 +201,7 @@ describe("workflow listeners", () => {
           on: "item.create",
           workflow: true,
           run: () =>
-            Activity.make({
+            Brick.Activity.make({
               name: "start",
               execute: Effect.sync(() => void started++),
             }),
@@ -306,11 +295,11 @@ describe("workflow listeners", () => {
         workflow: true,
         run: () =>
           Effect.gen(function* () {
-            yield* Activity.make({
+            yield* Brick.Activity.make({
               name: "reserve",
               execute: Effect.sync(() => void calls.push("reserve")),
             });
-            yield* Activity.make({
+            yield* Brick.Activity.make({
               name: "charge",
               execute: Effect.suspend(() => {
                 if (crash) {
@@ -350,7 +339,7 @@ describe("workflow listeners", () => {
         on: "item.create",
         workflow: true,
         run: () =>
-          Activity.make({
+          Brick.Activity.make({
             name: "charge",
             execute: Effect.suspend(() => {
               calls.push("charge");
@@ -407,7 +396,10 @@ describe("workflow listeners", () => {
         on: "item.create",
         workflow: true,
         run: () =>
-          DurableClock.sleep({ name: "settle", duration: "1500 millis" }).pipe(
+          Brick.DurableClock.sleep({
+            name: "settle",
+            duration: "1500 millis",
+          }).pipe(
             Effect.andThen(Effect.sync(() => void done.push(Date.now()))),
           ),
       });

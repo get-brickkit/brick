@@ -108,7 +108,7 @@ export function describeRoutes(
   for (const [index, service] of services.entries()) {
     if (names.has(service.name))
       throw new DuplicateNameError(
-        `Brick: duplicate service "${service.name}" in brick()`,
+        `Brick: duplicate service "${service.name}" in Brick.App()`,
       );
     names.add(service.name);
     const segments = new Set<string>();

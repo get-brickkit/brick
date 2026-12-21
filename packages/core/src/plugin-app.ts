@@ -46,7 +46,7 @@ export interface PluginLifecycle {
 }
 
 /**
- * What `brick()` does with plugins: install those given in `plugins` on the
+ * What `Brick.App()` does with plugins: install those given in `plugins` on the
  * app, run every plugin's `app` part in install order, and return the
  * lifecycle and middleware they contributed.
  */
@@ -65,7 +65,7 @@ export function setupAppPlugins(
     const internals = internalsOf(plugin);
     if (!internals)
       throw new Error(
-        "brick({ plugins }) takes instances from definePlugin(), such as audit()",
+        "Brick.App({ plugins }) takes instances from Brick.Plugin(), such as audit()",
       );
     const { manifest } = internals;
     if (!manifest.app || manifest.tables || manifest.events)
@@ -77,7 +77,7 @@ export function setupAppPlugins(
     for (const required of manifest.requires ?? [])
       if (!onApp.has(required))
         throw new Error(
-          `${manifest.name} requires ${required}, installed in brick({ plugins }) before it`,
+          `${manifest.name} requires ${required}, installed in Brick.App({ plugins }) before it`,
         );
     if (onApp.has(manifest.name))
       throw new Error(`Plugin ${manifest.name} is installed on the app twice`);
@@ -97,7 +97,7 @@ export function setupAppPlugins(
           )
           .join(
             ", ",
-          )}, which runs its app part too; remove it from brick({ plugins })`,
+          )}, which runs its app part too; remove it from Brick.App({ plugins })`,
       );
     onApp.add(manifest.name);
     if (!internals.installs.some((item) => item.scope === "app"))

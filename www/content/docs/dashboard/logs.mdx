@@ -7,10 +7,10 @@ snippets: checked
 A line you write with `Effect.log` during a request goes to the dashboard, and the terminal still prints it. The line carries the request it belongs to. The Logs view shows the route and the action next to the message, and the request's trace shows the line in order.
 
 ```ts
-import { defineService, NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const shop = defineService("shop");
+const shop = Brick.Service("shop");
 // ---cut---
 shop.action({
   name: "get",
@@ -19,7 +19,7 @@ shop.action({
   execute: function* ({ input }) {
     yield* Effect.log("looking up order", { id: input.id });
     yield* Effect.logWarning("order not found");
-    return yield* new NotFound({ message: "No such order" });
+    return yield* new Brick.NotFound({ message: "No such order" });
   },
 });
 ```

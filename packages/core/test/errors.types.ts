@@ -1,18 +1,8 @@
 // Compile-time checks for typed errors: `bun run typecheck` fails when the check regresses.
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
-import {
-  Conflict,
-  Forbidden,
-  NotFound,
-  StorageError,
-  StorageUnavailableError,
-  defineAction,
-  defineDatabase,
-  defineService,
-  runInTransaction,
-  type StandardError,
-} from "../src";
+import * as Brick from "../src";
+import { defineAction } from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -36,7 +26,7 @@ class Unlisted extends Schema.TaggedError<Unlisted>()(
   { httpApiStatus: 400 },
 ) {}
 
-const orders = defineService("typed_errors");
+const orders = Brick.Service("typed_errors");
 
 // A declared error and a standard one are accepted, in a generator and in a plain Effect.
 const ship = orders.action({
@@ -47,7 +37,8 @@ const ship = orders.action({
   execute: function* ({ input }) {
     if (input.id === "a")
       return yield* new AlreadyShipped({ message: "sent", orderId: input.id });
-    if (input.id === "b") return yield* new NotFound({ message: "no order" });
+    if (input.id === "b")
+      return yield* new Brick.NotFound({ message: "no order" });
     return { tracking: "trk" };
   },
 });
@@ -59,13 +50,13 @@ orders.action({
 
 // The caller's error type is the declared errors and the standard ones.
 type ShipError = Effect.Error<ReturnType<typeof ship.run>>;
-assert<Equal<ShipError, AlreadyShipped | OutOfStock | StandardError>>();
+assert<Equal<ShipError, AlreadyShipped | OutOfStock | Brick.StandardError>>();
 // An action that declares nothing fails with the standard errors only.
 const bare = orders.action({
   name: "bare",
-  execute: () => Effect.fail(new Forbidden({ message: "no" })),
+  execute: () => Effect.fail(new Brick.Forbidden({ message: "no" })),
 });
-assert<Equal<Effect.Error<ReturnType<typeof bare.run>>, StandardError>>();
+assert<Equal<Effect.Error<ReturnType<typeof bare.run>>, Brick.StandardError>>();
 // `catchTag` narrows to what the action declares.
 void ship
   .run({ id: "x" })
@@ -130,7 +121,7 @@ orders.action({
 });
 
 // defineAction and a webhook check the same way.
-declare const both: Effect.Effect<never, Conflict | Unlisted>;
+declare const both: Effect.Effect<never, Brick.Conflict | Unlisted>;
 defineAction({
   name: "standaloneUndeclared",
   // @ts-expect-error: Conflict is standard, but Unlisted is not declared
@@ -151,8 +142,11 @@ orders.webhook({
 
 // Brick's own infrastructure errors need no declaring: a query, a transaction, a storage.
 const items = sqliteTable("items", { id: integer("id").primaryKey() });
-const stored = defineService("typed_errors_db", {
-  database: defineDatabase({ tables: { items }, sqlite: ":memory:" }),
+const stored = Brick.Service("typed_errors_db", {
+  database: Brick.Database("typed_errors_db", {
+    tables: { items },
+    sqlite: ":memory:",
+  }),
 });
 const query = stored.action({
   name: "query",
@@ -163,15 +157,19 @@ const query = stored.action({
 stored.action({
   name: "transaction",
   execute: ({ ctx }) =>
-    runInTransaction(ctx.db, () => ctx.db.insert(items).values({ id: 1 })),
+    Brick.runInTransaction(ctx.db, () =>
+      ctx.db.insert(items).values({ id: 1 }),
+    ),
 });
 declare const storage: Effect.Effect<
   void,
-  StorageError | StorageUnavailableError
+  Brick.StorageError | Brick.StorageUnavailableError
 >;
 stored.action({ name: "storage", execute: () => storage });
 // A caller does not see them: they answer as InternalServerError.
-assert<Equal<Effect.Error<ReturnType<typeof query.run>>, StandardError>>();
+assert<
+  Equal<Effect.Error<ReturnType<typeof query.run>>, Brick.StandardError>
+>();
 // A third-party error is still rejected, tagged or not.
 declare const foreign: Effect.Effect<void, { readonly _tag: "PgError" }>;
 stored.action({

@@ -62,8 +62,7 @@ import type {
   SocketPayloads,
   SocketSchemas,
 } from "./socket-types";
-import { installPlugin } from "./plugin";
-import type { ServicePlugin } from "./plugin-types";
+import { installPlugin, type ServicePlugin } from "./plugin";
 import {
   defineResource,
   type AnyResource,
@@ -116,15 +115,15 @@ export interface ServiceOptions<
   TUses = readonly AnyKey[],
   TClient = never,
 > {
-  /** From `defineDatabase`. `ctx.db` is its database. */
+  /** From `Brick.Database`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any, TClient>;
-  /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `defineStorage`. */
+  /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `Brick.Storage`. */
   readonly storage?: KeyValueStorage;
   /**
    * What runs once per call, in order, after the input is checked: each
    * resolves a value from the request, such as the caller, and provides it as a
    * service to the guard and the handler. An action skips them with
-   * `public: true`. See `defineMiddleware`.
+   * `public: true`. See `Brick.Middleware`.
    */
   readonly middleware?: TMiddleware;
   /**
@@ -137,7 +136,7 @@ export interface ServiceOptions<
    * The Effect services that the service's parts call: `uses: [Mailer, Stripe]`.
    * A declaration for the compiler, which nothing reads at run time. An action, a
    * webhook, a listener or a schedule that needs a service not listed is a type
-   * error that names it, and `brick({ services, layer })` checks that the layer
+   * error that names it, and `Brick.App({ services, layer })` checks that the layer
    * provides the listed ones. The database, what the middleware provides and
    * Brick's own services are not listed. Without `uses`, actions and webhooks
    * are not checked, and listeners and schedules may need nothing.
@@ -542,7 +541,7 @@ export type AnyService = Service<string, any, any, any, any, any, any>;
  * (`/api/<name>/<action>`).
  *
  * @example
- * const pages = defineService("pages", { database, middleware: [Authenticated] });
+ * const pages = Brick.Service("pages", { database, middleware: [Authenticated] });
  * export const getPage = pages.action({
  *   name: "get",
  *   method: "GET",
@@ -554,7 +553,7 @@ export type AnyService = Service<string, any, any, any, any, any, any>;
  *   },
  * });
  */
-export function defineService<
+export function Service<
   const TName extends string,
   TDb = undefined,
   const TMiddleware extends readonly AnyMiddleware[] = readonly [],
@@ -594,7 +593,7 @@ export function defineService<
   const auditTable = auditTableOf(database);
   if (auditTable && !hasIdentity)
     throw new Error(
-      `Service "${name}": its database holds an audit table, but no middleware of the service declares an identity, so the log would not say who. Add identity: (actor) => ({ id: actor.id }) to the middleware in defineService("${name}", { middleware: [...] }).`,
+      `Service "${name}": its database holds an audit table, but no middleware of the service declares an identity, so the log would not say who. Add identity: (actor) => ({ id: actor.id }) to the middleware in Brick.Service("${name}", { middleware: [...] }).`,
     );
   const resolveContext = (call?: CallContext) =>
     call && resolved.has(call)

@@ -503,7 +503,7 @@ export function toFailure(
     return known;
   }
   logger.error("Unexpected action error", { requestId }, Cause.pretty(cause));
-  // For `brick({ onError })`; the answer never carries the cause.
+  // For `Brick.App({ onError })`; the answer never carries the cause.
   const failure = withCause(new InternalServerError(), Cause.squash(cause));
   built.add(failure);
   logged.add(failure);

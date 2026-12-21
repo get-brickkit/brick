@@ -22,7 +22,7 @@ import { ModuleRunner } from "vite/module-runner";
 export type { DashboardTheme };
 
 export interface BrickClientPluginOptions {
-  /** Any module whose default export is a BrickApp; do not call listen() there. */
+  /** Any module whose default export is an app; do not call listen() there. */
   entry: string;
   /** Generated browser contract, relative to the Vite root (default _brick/contract.ts). */
   output?: string;
@@ -39,7 +39,7 @@ export interface BrickClientPluginOptions {
     | false;
 }
 
-/** Load a BrickApp through Vite's server module graph, including dependency HMR. */
+/** Load an app through Vite's server module graph, including dependency HMR. */
 export function brickClient(options: BrickClientPluginOptions): Plugin {
   const virtualId = "virtual:brick-app";
   const resolvedId = "\0" + virtualId;

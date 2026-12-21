@@ -1,6 +1,6 @@
 import "../_brick/services.gen";
 import { describe, expect, it } from "bun:test";
-import type { ClientIp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Clock, type Context, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
@@ -70,7 +70,7 @@ interface Tools {
 type Needs = TestApp | Context.Service.Identifier<typeof database.Database>;
 
 /** The tests stand in for a proxy that sets `x-real-ip`. The app itself counts by the socket peer. */
-const proxyHeader: ClientIp = ({ request }) =>
+const proxyHeader: Brick.ClientIp = ({ request }) =>
   request.headers.get("x-real-ip") ?? undefined;
 
 const session = <E>(

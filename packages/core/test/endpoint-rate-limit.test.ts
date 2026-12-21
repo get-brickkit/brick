@@ -1,25 +1,16 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Effect } from "effect";
-import {
-  brick,
-  clientAddress,
-  defineService,
-  defineStorage,
-  memory,
-  StorageUnavailableError,
-  type EndpointDefinition,
-} from "../src";
+import * as Brick from "../src";
 import { endpointPaths } from "../src/endpoints";
-import { generateOpenApiSpec } from "../src";
 import { get, track } from "./helpers";
 
-const storage = () => defineStorage({ driver: memory() });
+const storage = () => Brick.Storage({ driver: Brick.memory() });
 const byHeader = ({ request }: { request: Request }) =>
   request.headers.get("x-ip") ?? undefined;
 
-function pixel(extra: Partial<EndpointDefinition> = {}) {
+function pixel(extra: Partial<Brick.EndpointDefinition> = {}) {
   const calls: string[] = [];
-  const endpoint: EndpointDefinition = {
+  const endpoint: Brick.EndpointDefinition = {
     method: "GET",
     path: "/px/:id",
     rateLimit: { per: "ip", max: 2, windowMs: 60_000 },
@@ -31,7 +22,7 @@ function pixel(extra: Partial<EndpointDefinition> = {}) {
     ...extra,
   };
   const app = track(
-    brick({
+    Brick.App({
       services: [],
       endpoints: [endpoint],
       storage: storage(),
@@ -111,7 +102,8 @@ describe("rateLimit on endpoints", () => {
     const { app, calls } = pixel({
       method: "POST",
       rateLimit: {
-        per: ({ input, ctx }) => `${input.params.id}:${clientAddress(ctx)}`,
+        per: ({ input, ctx }) =>
+          `${input.params.id}:${Brick.clientAddress(ctx)}`,
         max: 1,
         windowMs: 60_000,
       },
@@ -147,8 +139,8 @@ describe("rateLimit on endpoints", () => {
   });
 
   it("counts in the storage of the service it names", async () => {
-    const service = defineService("px", { storage: storage() });
-    const endpoint: EndpointDefinition = {
+    const service = Brick.Service("px", { storage: storage() });
+    const endpoint: Brick.EndpointDefinition = {
       method: "GET",
       path: "/own",
       service,
@@ -157,7 +149,7 @@ describe("rateLimit on endpoints", () => {
     };
     // No app storage: the service's serves it.
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         endpoints: [endpoint],
         clientIp: byHeader,
@@ -170,7 +162,7 @@ describe("rateLimit on endpoints", () => {
 
   it("works on an endpoint added with app.endpoint()", async () => {
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         storage: storage(),
         clientIp: byHeader,
@@ -188,23 +180,23 @@ describe("rateLimit on endpoints", () => {
   });
 
   it("refuses per actor, since an endpoint runs no middleware", () => {
-    const actor: EndpointDefinition = {
+    const actor: Brick.EndpointDefinition = {
       method: "GET",
       path: "/me",
       // @ts-expect-error an endpoint has no actor, so the type refuses "actor" too
       rateLimit: { per: "actor", max: 1, windowMs: 1000 },
       handler: () => Effect.succeed("ok"),
     };
-    expect(() => brick({ services: [], endpoints: [actor] })).toThrow(
+    expect(() => Brick.App({ services: [], endpoints: [actor] })).toThrow(
       `Endpoint 'GET /me' limits per "actor", but an endpoint runs no middleware`,
     );
-    const app = track(brick({ services: [], requestLogging: false }));
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     expect(() => app.endpoint(actor)).toThrow('limits per "actor"');
   });
 
   it("refuses an invalid limit", () => {
     const define = (rateLimit: unknown) => () =>
-      brick({
+      Brick.App({
         services: [],
         endpoints: [
           {
@@ -223,7 +215,7 @@ describe("rateLimit on endpoints", () => {
 
   it("dies saying what is missing when there is no storage", async () => {
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         endpoints: [
           {
@@ -262,7 +254,7 @@ describe("rateLimit on endpoints", () => {
       },
       onRateLimited: () => new Response("no"),
     });
-    const document = generateOpenApiSpec({ services: [] });
+    const document = Brick.generateOpenApiSpec({ services: [] });
     const [endpoint] = app.listEndpoints();
     const { responses } = endpointPaths([endpoint!])["/px/{id}"].get;
     expect(document.components.schemas.ErrorEnvelope).toBeDefined();
@@ -313,7 +305,7 @@ describe("onRateLimited", () => {
 
   it("is a type error to give it an async function", () => {
     // @ts-expect-error a promise is not a Response
-    const hook: EndpointDefinition["onRateLimited"] = async () =>
+    const hook: Brick.EndpointDefinition["onRateLimited"] = async () =>
       new Response("late");
     expect(hook).toBeDefined();
   });
@@ -324,11 +316,11 @@ describe("onRateLimited", () => {
       path: "/x",
       onRateLimited: () => new Response("no"),
       handler: () => Effect.succeed("ok"),
-    } satisfies EndpointDefinition;
-    expect(() => brick({ services: [], endpoints: [orphan] })).toThrow(
+    } satisfies Brick.EndpointDefinition;
+    expect(() => Brick.App({ services: [], endpoints: [orphan] })).toThrow(
       "Endpoint 'GET /x' sets onRateLimited but no rateLimit",
     );
-    const app = track(brick({ services: [], requestLogging: false }));
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     expect(() => app.endpoint(orphan)).toThrow(
       "onRateLimited but no rateLimit",
     );
@@ -374,7 +366,7 @@ describe("rateLimit on endpoints, edge cases", () => {
     try {
       const calls: string[] = [];
       const app = track(
-        brick({
+        Brick.App({
           services: [],
           endpoints: [
             {
@@ -402,19 +394,21 @@ describe("rateLimit on endpoints, edge cases", () => {
   });
 
   it("serves a count limit from memory and refuses a reject limit that follows it, while the storage is down", async () => {
-    const inner = memory();
+    const inner = Brick.memory();
     let down = false;
-    const flaky = defineStorage({
+    const flaky = Brick.Storage({
       driver: {
         ...inner,
         increment: (key, ttlMs) =>
           down
-            ? Promise.reject(new StorageUnavailableError({ message: "down" }))
+            ? Promise.reject(
+                new Brick.StorageUnavailableError({ message: "down" }),
+              )
             : inner.increment(key, ttlMs),
       },
     });
     const mixed = track(
-      brick({
+      Brick.App({
         services: [],
         endpoints: [
           {

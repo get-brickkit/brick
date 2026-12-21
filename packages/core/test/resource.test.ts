@@ -1,12 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import {
-  defineDatabase,
-  defineResourcePlugin,
-  defineService,
-  type ResourcePluginContext,
-} from "../src";
+import * as Brick from "../src";
 
 const rows = sqliteTable("generic_rows", {
   key: text("key").primaryKey(),
@@ -15,8 +10,11 @@ const rows = sqliteTable("generic_rows", {
 
 describe("resource declarations", () => {
   it("declares identity without adding actions", () => {
-    const database = defineDatabase({ tables: { rows }, sqlite: ":memory:" });
-    const service = defineService("declarations", { database });
+    const database = Brick.Database("declarations", {
+      tables: { rows },
+      sqlite: ":memory:",
+    });
+    const service = Brick.Service("declarations", { database });
     const host = service.resource({ name: "row", table: rows, id: rows.key });
     expect(host.id).toBe(rows.key);
     expect(host.idField).toBe("key");
@@ -28,7 +26,7 @@ describe("resource declarations", () => {
   });
 
   it("infers a single primary key and rejects foreign identifiers", () => {
-    const service = defineService("identifiers");
+    const service = Brick.Service("identifiers");
     expect(service.resource({ name: "row", table: rows }).idField).toBe("key");
     const other = sqliteTable("other", { id: integer("id").primaryKey() });
     expect(() =>
@@ -44,7 +42,7 @@ describe("resource declarations", () => {
   });
 
   it("rejects duplicate declarations", () => {
-    const service = defineService("declaration_lifecycle");
+    const service = Brick.Service("declaration_lifecycle");
     service.resource({ name: "row", table: rows });
     expect(() => service.resource({ name: "row", table: rows })).toThrow(
       `duplicate resource "row"`,
@@ -57,13 +55,13 @@ const table = sqliteTable("typed_host", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
 });
-const service = defineService("typed_host");
+const service = Brick.Service("typed_host");
 const resource = service.resource({ name: "entry", table, id: table.id });
-const plugin = defineResourcePlugin({
+const plugin = Brick.ResourcePlugin({
   name: "typed/example",
   setup({
     resource: host,
-  }: ResourcePluginContext<typeof service, typeof resource>) {
+  }: Brick.ResourcePluginContext<typeof service, typeof resource>) {
     const exact: typeof table = host.table;
     return { extra: { title: exact.title } };
   },

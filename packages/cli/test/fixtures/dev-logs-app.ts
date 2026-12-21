@@ -3,16 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineSchedule,
-  defineService,
-  emitEvent,
-  outboxTable,
-  scheduleTable,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener, defineSchedule } from "@brickkit/core";
 
 // Listeners and schedules that log, some through a child span that ends before
 // their first await, listeners that fail, and an action that dies: what
@@ -52,11 +44,14 @@ raw.run(`create table if not exists brick_schedules (
   runs text not null
 )`);
 
-const database = defineDatabase({
-  tables: { outbox: outboxTable("sqlite"), schedules: scheduleTable("sqlite") },
+const database = Brick.Database("notes", {
+  tables: {
+    outbox: Brick.outboxTable("sqlite"),
+    schedules: Brick.scheduleTable("sqlite"),
+  },
   sqlite: file,
 });
-const notes = defineService("notes", { database });
+const notes = Brick.Service("notes", { database });
 notes.action({
   name: "create",
   method: "POST",
@@ -65,14 +60,14 @@ notes.action({
   execute: ({ input }) =>
     Effect.gen(function* () {
       yield* Effect.log(`request line ${input.title}`);
-      yield* emitEvent("notes.created", { title: input.title });
+      yield* Brick.emitEvent("notes.created", { title: input.title });
       return { ok: true };
     }),
 });
 notes.action({
   name: "fail",
   method: "POST",
-  execute: () => Effect.as(emitEvent("notes.failing", {}), { ok: true }),
+  execute: () => Effect.as(Brick.emitEvent("notes.failing", {}), { ok: true }),
 });
 notes.action({
   name: "explode",
@@ -80,7 +75,7 @@ notes.action({
   execute: () => Effect.die(new Error("db down")),
 });
 
-export default brick({
+export default Brick.App({
   services: [notes],
   telemetry: true,
   events: {

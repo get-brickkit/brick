@@ -1,6 +1,6 @@
 import { describe, it, expect, spyOn } from "bun:test";
 import { Schema } from "effect";
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { startDevServer } from "../src/runner";
 import { printBanner } from "../src/serve";
 import { mkdtempSync, rmSync } from "fs";
@@ -63,14 +63,14 @@ describe("startDevServer", () => {
 });
 
 it("the banner lists each socket under its service", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.String },
     output: { said: Schema.String },
     handlers: { say: ({ input, socket }) => socket.send("said", input) },
   });
-  const app = brick({ services: [service], requestLogging: false });
+  const app = Brick.App({ services: [service], requestLogging: false });
   const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation((line) => {
     lines.push(String(line));

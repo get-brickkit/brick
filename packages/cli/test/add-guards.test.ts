@@ -47,10 +47,8 @@ describe("brick add refuses what would not build, and writes nothing", () => {
       await addIn(root, "resource", "order");
       await refuses(root, `"orders" is`, "resource", "orders");
       await refuses(root, `"orders" is`, "action", "orders");
-      await refuses(root, `"Workflow" is`, "workflow", "workflow");
-      await refuses(root, `"Activity" is`, "workflow", "activity");
+      await refuses(root, `"Brick" is`, "workflow", "brick");
       await refuses(root, `"Effect" is`, "workflow", "effect");
-      await refuses(root, `"crud" is`, "resource", "crud");
       await refuses(root, `"expect" is`, "action", "expect");
       await refuses(root, `"order" is`, "action", "order", {
         resource: "order",
@@ -123,7 +121,7 @@ describe("brick add refuses what would not build, and writes nothing", () => {
 
 describe("brick add wires what brick new writes", () => {
   it(
-    "adds to the constant that brick(appOptions) takes",
+    "adds to the constant that Brick.App(appOptions) takes",
     async () => {
       const root = await app({ "src/app.ts": OPTIONS_ENTRY });
       await addIn(root, "service", "billing");
@@ -131,16 +129,16 @@ describe("brick add wires what brick new writes", () => {
       const entry = read(root, "src/app.ts");
       expect(entry).toContain("services: [orders, billing]");
       expect(entry).toContain("events: { listeners: [hear] }");
-      expect(entry).toContain("export default brick(appOptions);");
+      expect(entry).toContain("export default Brick.App(appOptions);");
       await check(root);
     },
     60 * SECONDS,
   );
 
   it(
-    "prints the line to add when brick( appears twice",
+    "prints the line to add when Brick.App( appears twice",
     async () => {
-      const twice = `${read(await app(), "src/app.ts")}\nexport const other = brick({ services: [] });\n`;
+      const twice = `${read(await app(), "src/app.ts")}\nexport const other = Brick.App({ services: [] });\n`;
       const root = await app({ "src/app.ts": twice });
       const plan = await planIn(root, "service", "billing");
       expect(plan.edits[0]!.after).toBeUndefined();
@@ -238,7 +236,7 @@ export const order = orders.resource({
       const root = await app(WITH_STORAGE);
       await addIn(root, "tool", "findOrder");
       const tool = read(root, `${S}/tools/find-order.tool.ts`);
-      expect(tool).toContain("guard: () => Effect.fail(new Forbidden(");
+      expect(tool).toContain("guard: () => Effect.fail(new Brick.Forbidden(");
       expect(tool).not.toContain("rateLimit:");
       await check(root);
     },
@@ -279,20 +277,20 @@ export const order = orders.resource({
     "leaves a todo test when the middleware is a shorthand property",
     async () => {
       const root = await app({
-        [`${S}/orders.service.ts`]: `import { defineService, defineMiddleware as guard } from "@brickkit/core";
+        [`${S}/orders.service.ts`]: `import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export class Actor extends Context.Service<Actor, { readonly id: string }>()("app/Actor") {}
 
 const middleware = [
-  guard({
+  Brick.Middleware({
     provides: Actor,
     resolve: () => Effect.succeed({ id: "u1" }),
     identity: (user) => ({ id: user.id }),
   }),
 ];
 
-export const orders = defineService("orders", { middleware });
+export const orders = Brick.Service("orders", { middleware });
 `,
         [`${S}/actions/ping.action.ts`]: null,
         [`${S}/actions/ping.test.ts`]: null,
@@ -312,14 +310,14 @@ export const orders = defineService("orders", { middleware });
     "leaves a todo test, not a live database test, for a Postgres record action",
     async () => {
       const root = await app({
-        [`${S}/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/core";
+        [`${S}/orders.service.ts`]: `import * as Brick from "@brickkit/core";
 
-const database = defineDatabase({
+const database = Brick.Database("orders", {
   postgres: "postgres://localhost:5432/orders",
   tables: {},
 });
 
-export const orders = defineService("orders", { database });
+export const orders = Brick.Service("orders", { database });
 `,
         [`${S}/actions/ping.action.ts`]: null,
         [`${S}/actions/ping.test.ts`]: null,
@@ -345,14 +343,14 @@ const TABLE = `${RESOURCE}/order.table.ts`;
 
 /** A service whose database sits in its own file, the way a larger app lays it out. */
 const databaseInOwnFile = (dialect: "sqlite" | "postgres") => ({
-  [SERVICE_FILE]: `import { defineService } from "@brickkit/core";
+  [SERVICE_FILE]: `import * as Brick from "@brickkit/core";
 import { database } from "./database";
 
-export const orders = defineService("orders", { database });
+export const orders = Brick.Service("orders", { database });
 `,
-  [`${S}/database.ts`]: `import { defineDatabase } from "@brickkit/core";
+  [`${S}/database.ts`]: `import * as Brick from "@brickkit/core";
 
-export const database = defineDatabase({
+export const database = Brick.Database("orders", {
   ${dialect === "postgres" ? `postgres: "postgres://localhost:5432/orders"` : `sqlite: ":memory:"`},
   tables: {},
 });
@@ -396,16 +394,6 @@ describe("brick add reads code, not comments, and refuses what it cannot make pa
       await check(root);
     },
     60 * SECONDS,
-  );
-
-  it(
-    "refuses a name that a file of the template imports, as storage and its driver",
-    async () => {
-      const root = await app();
-      await refuses(root, `"memory" is`, "action", "memory");
-      await refuses(root, `"defineStorage" is`, "action", "defineStorage");
-    },
-    30 * SECONDS,
   );
 
   it(

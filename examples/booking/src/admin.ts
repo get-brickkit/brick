@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 import { adminKey } from "./secrets";
 
@@ -11,7 +11,7 @@ export class Caller extends Context.Service<
 const digest = (text: string) => createHash("sha256").update(text).digest();
 
 /** Resolves who is calling: an admin when `x-admin-key` holds the key from `ADMIN_KEY`. */
-export const AdminKey = defineMiddleware({
+export const AdminKey = Brick.Middleware({
   provides: Caller,
   resolve: ({ request }) =>
     Effect.sync(() => {
@@ -33,7 +33,7 @@ export const writesNeedAdminKey = function* ({
   if (operation === "list" || operation === "get") return;
   const caller = yield* Caller;
   if (!caller.admin)
-    return yield* new Unauthorized({
+    return yield* new Brick.Unauthorized({
       message: "Send the admin key in the x-admin-key header",
     });
 };

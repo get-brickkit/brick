@@ -5,25 +5,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Option, Schema } from "effect";
-import {
-  auditTable,
-  defineDatabase,
-  actionOwners,
-  brick,
-  defineAction,
-  defineService,
-  defineServicePlugin,
-  getActionAccess,
-  getActionRoute,
-  getGlobalRegistry,
-  hmacSignature,
-  isWebhook,
-  memory,
-  defineMiddleware,
-  setActionAccess,
-  defineStorage,
-  toWireError,
-} from "../src";
+import * as Brick from "../src";
+import { defineAction } from "../src";
 import { defineActionElsewhere } from "./fixtures/define-elsewhere";
 import { get, postJson, track } from "./helpers";
 
@@ -32,7 +15,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
 // Everyone is alice; the identity is what a rate limit per "actor" and the audit log need.
-const Alice = defineMiddleware({
+const Alice = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "alice" }),
   identity: (actor) => ({ id: actor.id }),
@@ -79,7 +62,7 @@ describe("defineAction", () => {
       owner: "u",
     });
     expect(
-      toWireError(
+      Brick.toWireError(
         await Effect.runPromise(Effect.flip(getPage.run({ id: "gone" }))),
       ),
     ).toMatchObject({
@@ -89,7 +72,7 @@ describe("defineAction", () => {
   });
 
   it("takes the service's middleware once registered, and is served", async () => {
-    const pages = defineService("pages", { middleware: [Alice] });
+    const pages = Brick.Service("pages", { middleware: [Alice] });
     const owned = defineAction({
       name: "owned",
       output: Schema.String,
@@ -101,7 +84,7 @@ describe("defineAction", () => {
     pages.action(getPage);
     expect(owned.serviceName).toBe("pages");
     expect(await run(owned.run())).toBe("page:alice");
-    const app = track(brick({ services: [pages], requestLogging: false }));
+    const app = track(Brick.App({ services: [pages], requestLogging: false }));
     expect(await (await postJson(app, "/api/pages/owned")).text()).toBe(
       "page:alice",
     );
@@ -118,12 +101,12 @@ describe("defineAction", () => {
       rateLimit: { max: 1, windowMs: 1000, per: "actor" },
       execute: () => Effect.succeed("ok"),
     });
-    expect(() => defineService("anonymous").action(limited)).toThrow(
+    expect(() => Brick.Service("anonymous").action(limited)).toThrow(
       'limits per "actor", but no middleware of the service declares an identity',
     );
-    const signed = defineService("signed", {
+    const signed = Brick.Service("signed", {
       middleware: [Alice],
-      storage: defineStorage({ driver: memory() }),
+      storage: Brick.Storage({ driver: Brick.memory() }),
     });
     expect(() => signed.action(limited)).not.toThrow();
   });
@@ -133,8 +116,8 @@ describe("defineAction", () => {
       name: "shared",
       execute: () => Effect.succeed(1),
     });
-    defineService("one").action(shared);
-    expect(() => defineService("two").action(shared)).toThrow(
+    Brick.Service("one").action(shared);
+    expect(() => Brick.Service("two").action(shared)).toThrow(
       "Action 'shared' is already registered on service 'one'",
     );
   });
@@ -147,14 +130,14 @@ describe("defineAction, bound late", () => {
     sqlite.run(
       "create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)",
     );
-    const database = defineDatabase({
+    const database = Brick.Database("notes", {
       tables: {
         notes: sqliteTable("notes", { id: text("id").primaryKey() }),
-        auditLog: auditTable("sqlite"),
+        auditLog: Brick.auditTable("sqlite"),
       },
       sqlite: file,
     });
-    const service = defineService("notes", {
+    const service = Brick.Service("notes", {
       database,
       middleware: [Alice],
     });
@@ -176,8 +159,8 @@ describe("defineAction, bound late", () => {
       name: "poke",
       execute: () => Effect.succeed(1),
     });
-    defineService("holder").action(poke);
-    const other = defineService("other");
+    Brick.Service("holder").action(poke);
+    const other = Brick.Service("other");
     expect(() => other.action(poke)).toThrow("already registered");
     expect(() =>
       defineActionElsewhere(other, {
@@ -190,7 +173,7 @@ describe("defineAction, bound late", () => {
 
 describe("action routes", () => {
   it("says where an action is served", () => {
-    const service = defineService("records");
+    const service = Brick.Service("records");
     const plain = service.action({
       name: "getDocument",
       execute: () => Effect.succeed(1),
@@ -207,24 +190,24 @@ describe("action routes", () => {
       path: "/",
       execute: () => Effect.succeed(1),
     });
-    expect(getActionRoute(plain)).toEqual({
+    expect(Brick.getActionRoute(plain)).toEqual({
       method: "POST",
       path: "/api/records/get-document",
     });
-    expect(getActionRoute(custom, "/v2")).toEqual({
+    expect(Brick.getActionRoute(custom, "/v2")).toEqual({
       method: "GET",
       path: "/v2/records/documents/:name",
     });
-    expect(getActionRoute(root)).toEqual({
+    expect(Brick.getActionRoute(root)).toEqual({
       method: "POST",
       path: "/api/records",
     });
   });
 
   it("follows a plugin's route, and false when it is switched off", () => {
-    const service = defineService("pages");
+    const service = Brick.Service("pages");
     const greeting = (hello: false | object = {}) =>
-      defineServicePlugin({
+      Brick.ServicePlugin({
         name: "greeting",
         routes: { hello },
         setup({ routes }) {
@@ -239,16 +222,16 @@ describe("action routes", () => {
         },
       });
     const api = service.use(greeting());
-    expect(getActionRoute(api.hello)).toEqual({
+    expect(Brick.getActionRoute(api.hello)).toEqual({
       method: "GET",
       path: "/api/pages/hello",
     });
-    expect(actionOwners(api.hello)).toEqual({ plugin: "greeting" });
-    const off = defineService("off").use(greeting(false));
-    expect(getActionRoute(off.hello)).toBe(false);
+    expect(Brick.actionOwners(api.hello)).toEqual({ plugin: "greeting" });
+    const off = Brick.Service("off").use(greeting(false));
+    expect(Brick.getActionRoute(off.hello)).toBe(false);
     expect(
-      actionOwners(
-        defineService("x").action({
+      Brick.actionOwners(
+        Brick.Service("x").action({
           name: "a",
           execute: () => Effect.succeed(1),
         }),
@@ -258,7 +241,7 @@ describe("action routes", () => {
 });
 
 describe("action access", () => {
-  const service = defineService("secure");
+  const service = Brick.Service("secure");
   const open = service.action({
     name: "open",
     execute: () => Effect.succeed(1),
@@ -270,12 +253,12 @@ describe("action access", () => {
   });
 
   it("reads the action's own guard", () => {
-    expect(getActionAccess(open)).toEqual({
+    expect(Brick.getActionAccess(open)).toEqual({
       hasAuthorize: false,
       hasScope: false,
       policy: "public",
     });
-    expect(getActionAccess(guarded)).toEqual({
+    expect(Brick.getActionAccess(guarded)).toEqual({
       hasAuthorize: true,
       hasScope: false,
       policy: "authorized",
@@ -287,38 +270,40 @@ describe("action access", () => {
       name: "scoped",
       execute: () => Effect.succeed(1),
     });
-    setActionAccess(scoped, {
+    Brick.setActionAccess(scoped, {
       hasAuthorize: true,
       hasScope: true,
       policy: "scoped",
     });
-    expect(getActionAccess(scoped)).toEqual({
+    expect(Brick.getActionAccess(scoped)).toEqual({
       hasAuthorize: true,
       hasScope: true,
       policy: "scoped",
     });
-    setActionAccess(guarded, {
+    Brick.setActionAccess(guarded, {
       hasAuthorize: false,
       hasScope: true,
       policy: "public",
     });
-    expect(getActionAccess(guarded).policy).toBe("scoped");
-    setActionAccess(open, {
+    expect(Brick.getActionAccess(guarded).policy).toBe("scoped");
+    Brick.setActionAccess(open, {
       hasAuthorize: false,
       hasScope: false,
       policy: "scoped",
     });
-    expect(getActionAccess(open).policy).toBe("public");
+    expect(Brick.getActionAccess(open).policy).toBe("public");
   });
 
   it("is in the architecture, with the events an action says it emits", async () => {
-    setActionAccess(guarded, {
+    Brick.setActionAccess(guarded, {
       hasAuthorize: true,
       hasScope: true,
       policy: "scoped",
     });
-    const app = track(brick({ services: [service], requestLogging: false }));
-    const emitting = defineService("emitting");
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
+    const emitting = Brick.Service("emitting");
     emitting.action({
       name: "create",
       emits: ["order.created"],
@@ -333,7 +318,7 @@ describe("action access", () => {
       accessPolicy: "scoped",
       hasScope: true,
     });
-    const schema = getGlobalRegistry()
+    const schema = Brick.getGlobalRegistry()
       .exportArchitecture()
       .services.find((item) => item.name === "emitting")!;
     expect(schema.actions[0]!.emits).toEqual(["order.created"]);
@@ -342,10 +327,10 @@ describe("action access", () => {
 
 describe("isWebhook", () => {
   it("tells a webhook from an action", () => {
-    const service = defineService("hooks");
+    const service = Brick.Service("hooks");
     const hook = service.webhook({
       name: "push",
-      verify: hmacSignature({ secret: "s", header: "x-sig" }),
+      verify: Brick.hmacSignature({ secret: "s", header: "x-sig" }),
       input: Schema.Struct({ ok: Schema.Boolean }),
       replay: false,
       execute: () => Effect.succeed(undefined),
@@ -354,7 +339,7 @@ describe("isWebhook", () => {
       name: "plain",
       execute: () => Effect.succeed(1),
     });
-    expect(isWebhook(hook)).toBe(true);
-    expect(isWebhook(action)).toBe(false);
+    expect(Brick.isWebhook(hook)).toBe(true);
+    expect(Brick.isWebhook(action)).toBe(false);
   });
 });

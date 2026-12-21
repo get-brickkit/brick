@@ -13,13 +13,13 @@ brick db migrate                      # apply what has not run yet
 
 ## The tables in code are the source of truth
 
-You never write `CREATE TABLE` by hand. The tables you pass to `defineDatabase` describe the schema you want, and each migration moves the database one step toward it. [`brick db generate`](/docs/cli/db) loads your app the way the server does, so it sees every table the app uses:
+You never write `CREATE TABLE` by hand. The tables you pass to `Brick.Database` describe the schema you want, and each migration moves the database one step toward it. [`brick db generate`](/docs/cli/db) loads your app the way the server does, so it sees every table the app uses:
 
-- the tables in `defineDatabase({ tables })`, including `outboxTable`, `scheduleTable`, `auditTable`, and `patchTable`,
+- the tables in `Brick.Database({ tables })`, including `outboxTable`, `scheduleTable`, `auditTable`, and `patchTable`,
 - the table of every resource and CRUD resource,
 - the tables that [plugins](/docs/plugins/build-plugin) own.
 
-Each database writes to its own folder, such as `drizzle/accounts/`, named after `defineDatabase({ name })` or the one service that uses it.
+Each database writes to its own folder, such as `drizzle/accounts/`, named after `Brick.Database({ name })` or the one service that uses it.
 
 Review the SQL before you commit it. When a table or column looks renamed, Drizzle Kit writes a drop and an add, which loses the data. Edit the SQL into a rename when it was one.
 
@@ -34,27 +34,26 @@ Processes that migrate one database at the same time take turns, whether they ru
 
 You can apply migrations in two places:
 
-- **A deploy step.** Run `brick db migrate` before the new version starts. It opens its own connection from what `defineDatabase` was given, so set the same environment variables for it. Choose this by default. One process migrates, and the app starts only on a schema that is ready.
+- **A deploy step.** Run `brick db migrate` before the new version starts. It opens its own connection from what `Brick.Database` was given, so set the same environment variables for it. Choose this by default. One process migrates, and the app starts only on a schema that is ready.
 - **The app's layer.** `migrateDatabase(database, folder)` applies the folder when the app builds its layer, before it serves a request.
 
 ```ts
-import { brick, defineDatabase, migrateDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Layer } from "effect";
 
 const users = pgTable("users", { id: text("id").primaryKey() });
 
-const database = defineDatabase({
+const database = Brick.Database("accounts", {
   postgres: process.env.DATABASE_URL!,
   tables: { users },
-  name: "accounts",
 });
 
 const Migrated = Layer.effectDiscard(
-  migrateDatabase(database, "./drizzle/accounts"),
+  Brick.migrateDatabase(database, "./drizzle/accounts"),
 ).pipe(Layer.provide(database.layer));
 
-export default brick({ services: [], layer: Migrated });
+export default Brick.App({ services: [], layer: Migrated });
 ```
 
 Both read the folder that `brick db generate` writes, in the layout of Drizzle Kit 1.0: one `<timestamp>_<name>/migration.sql` per migration. `brick db migrate` runs `migrateDatabase`, so both keep the same record. A migration that one of them applied does not run again in the other.

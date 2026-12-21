@@ -2,13 +2,7 @@ import { expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Clock, Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import {
-  defineService,
-  defineStorage,
-  memory,
-  standardWebhooks,
-  stripeSignature,
-} from "../src";
+import * as Brick from "../src";
 import { TestApp } from "../src/testing";
 
 const SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
@@ -16,18 +10,18 @@ const BODY = '{"id":"evt_1"}';
 
 /** A service with a Stripe and a Standard Webhooks endpoint, both on the default 5 minute tolerance. */
 const billing = () => {
-  const service = defineService("billing");
+  const service = Brick.Service("billing");
   const input = Schema.Struct({ id: Schema.String });
   service.webhook({
     name: "stripe",
-    verify: stripeSignature({ secret: SECRET }),
+    verify: Brick.stripeSignature({ secret: SECRET }),
     input,
     eventId: ({ input }) => Effect.succeed(input.id),
     execute: () => Effect.void,
   });
   service.webhook({
     name: "standard",
-    verify: standardWebhooks({ secret: SECRET }),
+    verify: Brick.standardWebhooks({ secret: SECRET }),
     input,
     execute: () => Effect.void,
   });
@@ -71,7 +65,7 @@ it("checks a webhook's timestamp on the Effect clock, so TestClock expires it", 
       Effect.provide(
         TestApp.layer({
           services: [billing()],
-          storage: defineStorage({ driver: memory() }),
+          storage: Brick.Storage({ driver: Brick.memory() }),
         }),
       ),
     ),

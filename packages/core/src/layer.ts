@@ -5,23 +5,18 @@ import type { Infrastructure, NeededFromHost } from "./app-requirements";
 import { Events } from "./events/hub";
 import { Execution } from "./events/execution";
 import type { EventsOptions } from "./events/types";
-import {
-  createApp,
-  type BrickApp,
-  type BrickOptions,
-  type HostedApp,
-} from "./server";
+import { createApp, type App, type AppOptions, type HostedApp } from "./server";
 import type { AnyService } from "./service";
 
-/** What `layer` takes: the options of `brick()`, less those the host stands for. */
+/** What `layer` takes: the options of `Brick.App()`, less those the host stands for. */
 export interface LayerOptions<
   TActions extends readonly AnyAction[] = readonly AnyAction[],
   TServices extends readonly AnyService[] = readonly AnyService[],
 > extends Omit<
-  BrickOptions<TActions, Layer.Layer<never>, TServices>,
+  AppOptions<TActions, Layer.Layer<never>, TServices>,
   "layer" | "events" | "dashboard" | "drainTimeoutMs"
 > {
-  /** How the app delivers the events its services record: see `dispatch` of `brick()`. */
+  /** How the app delivers the events its services record: see `dispatch` of `Brick.App()`. */
   readonly events?: Pick<EventsOptions, "dispatch">;
 }
 
@@ -29,8 +24,8 @@ export interface LayerOptions<
 export class RunningApp extends Context.Service<
   RunningApp,
   {
-    /** The app, as `brick()` returns it: `openApiDocument()`, `definition`, `events`. It starts and stops with the layer. */
-    readonly app: BrickApp<never>;
+    /** The app, as `Brick.App()` returns it: `openApiDocument()`, `definition`, `events`. It starts and stops with the layer. */
+    readonly app: App<never>;
     /**
      * Runs `effect` with the services Brick provides (the databases and the
      * app's events), in the current fiber: `brick.run(emitEvent(shop.events.ordered, { id }))`.
@@ -64,7 +59,7 @@ const withoutBuild = Context.omit(Scope.Scope, Tracer.ParentSpan);
  * without a URL. A service that lists no `uses` is not checked. A request runs in
  * the fiber your server gives it, with that fiber's services.
  *
- * It takes the options of `brick()`, except those your app stands for: `layer`
+ * It takes the options of `Brick.App()`, except those your app stands for: `layer`
  * (provide your services with `Layer.provide`), `dashboard` and `drainTimeoutMs`.
  * The sockets of the services are not on your router: `RunningApp.app.listen` serves them.
  *
@@ -99,7 +94,7 @@ export const layer = <
         );
       const { app, mounts, answer, services } = yield* Effect.acquireRelease(
         Effect.sync(() =>
-          createApp(options as BrickOptions, {
+          createApp(options as AppOptions, {
             context,
             memoMap: Context.getOrUndefined(context, Layer.CurrentMemoMap),
             mount: (routes) => Effect.runSyncWith(context)(mount(routes)),

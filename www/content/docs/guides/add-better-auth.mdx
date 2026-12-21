@@ -43,17 +43,12 @@ bunx --bun auth@latest migrate --yes
 
 ## Mount the routes and add the middleware
 
-`brick({ endpoints })` mounts plain routes beside your actions. Two endpoints pass every `GET` and `POST` request under `/api/auth/` to `auth.handler`, which returns Better Auth's response as it is.
+`Brick.App({ endpoints })` mounts plain routes beside your actions. Two endpoints pass every `GET` and `POST` request under `/api/auth/` to `auth.handler`, which returns Better Auth's response as it is.
 
 The middleware calls `auth.api.getSession` with the request headers. It returns `null` when the request has no valid session cookie, and the middleware then fails with `Unauthorized`.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineService,
-  defineMiddleware,
-  Unauthorized,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 import { auth } from "./auth";
 
@@ -61,19 +56,20 @@ class Actor extends Context.Service<Actor, { id: string; email: string }>()(
   "app/Actor",
 ) {}
 
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: function* ({ request }) {
     const session = yield* Effect.promise(() =>
       auth.api.getSession({ headers: request.headers }),
     );
-    if (!session) return yield* new Unauthorized({ message: "Sign in first" });
+    if (!session)
+      return yield* new Brick.Unauthorized({ message: "Sign in first" });
     return { id: session.user.id, email: session.user.email };
   },
   identity: (actor) => ({ id: actor.id, label: actor.email }),
 });
 
-const account = defineService("account", { middleware: [Authenticated] });
+const account = Brick.Service("account", { middleware: [Authenticated] });
 
 account.action({
   name: "me",
@@ -87,7 +83,7 @@ account.action({
 const authRoute = ({ request }: { request: Request }) =>
   Effect.promise(() => auth.handler(request));
 
-export default brick({
+export default Brick.App({
   services: [account],
   endpoints: [
     { method: "GET", path: "/api/auth/*", handler: authRoute },

@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { brick, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import {
   sqliteTable,
   text,
@@ -13,8 +13,8 @@ const pages = sqliteTable("info_pages", {
   title: text("title").notNull(),
 });
 
-const service = defineService("pages", {
-  database: defineDatabase({ tables: { pages }, sqlite: ":memory:" }),
+const service = Brick.Service("pages", {
+  database: Brick.Database("pages", { tables: { pages }, sqlite: ":memory:" }),
 });
 
 service.action({
@@ -34,7 +34,7 @@ service.action({
   execute: ({ input }) => Effect.succeed({ id: input.id }),
 });
 
-const app = brick({
+const app = Brick.App({
   services: [service],
   prefix: "/v1",
   title: "Compiled app",

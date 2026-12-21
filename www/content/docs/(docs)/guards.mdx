@@ -7,18 +7,18 @@ snippets: checked
 A `guard` decides whether this caller may make this call. It runs after the [middleware](/docs/authentication) has resolved the caller and before `execute`. It fails to refuse the call, and succeeds with nothing to let it through.
 
 ```ts
-import { defineService, Forbidden, defineMiddleware } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<
   Actor,
   { id: string; role: "reader" | "editor" }
 >()("app/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1", role: "editor" as const }),
 });
-const articles = defineService("articles", { middleware: [Authenticated] });
+const articles = Brick.Service("articles", { middleware: [Authenticated] });
 // ---cut---
 export const publish = articles.action({
   name: "publish",
@@ -26,7 +26,7 @@ export const publish = articles.action({
   guard: function* () {
     const actor = yield* Actor;
     if (actor.role === "reader")
-      return yield* new Forbidden({ message: "Editors only" });
+      return yield* new Brick.Forbidden({ message: "Editors only" });
   },
   execute: ({ input }) => Effect.succeed({ published: input.articleId }),
 });
@@ -38,14 +38,14 @@ Fail with `Forbidden` (403) when the caller is known but may not do this, or `Un
 
 A guard that returns a value, `false`, `true`, `null`, or `0`, is a bug. TypeScript cannot catch it, since an `Effect<boolean>` is assignable to an `Effect<void>`, so Brick catches it at run time. The call answers 500 and never goes through, wherever the guard runs: actions, tools, CRUD access, sockets, and raw sockets.
 
-0.16's `authorize`, and `context` or `identity` on `defineService`, are refused when you define them, with a message that names the replacement. An option that was silently ignored would leave open a call you meant to close.
+0.16's `authorize`, and `context` or `identity` on `Brick.Service`, are refused when you define them, with a message that names the replacement. An option that was silently ignored would leave open a call you meant to close.
 
 ## Share a check as an Effect
 
 A check that needs the caller is a function that returns `Effect<void, Forbidden, Actor>`. It reads the actor itself, so it takes no actor argument:
 
 ```ts
-import { Forbidden } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 class Actor extends Context.Service<
@@ -57,7 +57,9 @@ export const editorOf = (orgId: string) =>
   Effect.gen(function* () {
     const actor = yield* Actor;
     if (actor.orgId !== orgId || actor.role === "reader")
-      return yield* new Forbidden({ message: "Editors of this org only" });
+      return yield* new Brick.Forbidden({
+        message: "Editors of this org only",
+      });
   });
 
 // In an action: guard: ({ input }) => editorOf(input.orgId),
@@ -68,15 +70,15 @@ export const editorOf = (orgId: string) =>
 A public action runs without the service's middleware. Anyone may call it, and `yield* Actor` inside it is a type error, since no actor exists. A `guard` can still refuse the call. An action of a service with no middleware is public too.
 
 ```ts
-import { defineService, defineMiddleware } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
 });
-const accounts = defineService("accounts", { middleware: [Authenticated] });
+const accounts = Brick.Service("accounts", { middleware: [Authenticated] });
 // ---cut---
 export const health = accounts.action({
   name: "health",
@@ -94,13 +96,7 @@ Use it for sign-in, sign-up, health checks, and public forms, and give each one 
 A [CRUD resource](/docs/resources-and-crud) denies by default, so `access` is required. `access: "public"` opens every CRUD action and skips the middleware. Otherwise `access` takes a `guard` that decides each call, and a `scope` that limits the rows:
 
 ```ts
-import {
-  crud,
-  defineDatabase,
-  defineService,
-  Forbidden,
-  defineMiddleware,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect } from "effect";
@@ -109,7 +105,7 @@ class Actor extends Context.Service<
   Actor,
   { id: string; role: "member" | "admin" }
 >()("app/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1", role: "member" as const }),
 });
@@ -120,19 +116,22 @@ const documents = sqliteTable("documents", {
   title: text("title").notNull(),
   ownerId: text("owner_id").notNull(),
 });
-const docs = defineService("docs", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { documents } }),
+const docs = Brick.Service("docs", {
+  database: Brick.Database("docs", {
+    sqlite: ":memory:",
+    tables: { documents },
+  }),
   middleware: [Authenticated],
 });
 // ---cut---
-export const document = crud(docs, {
+export const document = Brick.crud(docs, {
   name: "document",
   table: documents,
   access: {
     guard: function* ({ operation }) {
       const actor = yield* Actor;
       if (operation === "delete" && actor.role !== "admin")
-        return yield* new Forbidden({ message: "Admins only" });
+        return yield* new Brick.Forbidden({ message: "Admins only" });
     },
     scope: function* ({ operation }) {
       const actor = yield* Actor;

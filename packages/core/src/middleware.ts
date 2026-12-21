@@ -3,7 +3,7 @@ import { CurrentIdentity, identityOf, type Identity } from "./actor";
 import type { ErrorCheck, ErrorClass, ErrorClasses } from "./errors";
 import { handler, type Handled, type Yielded } from "./handler";
 
-/** What `defineMiddleware` returns: it resolves the caller from the request and provides it as a service. */
+/** What `Brick.Middleware` returns: it resolves the caller from the request and provides it as a service. */
 export interface Middleware<Id, A, R> {
   readonly provides: Context.Service<Id, A>;
   /** The error classes `resolve` may fail with besides the standard ones. */
@@ -28,7 +28,7 @@ export type Provided<M extends readonly AnyMiddleware[]> =
 declare const via: unique symbol;
 /**
  * Marks `T` in an action's requirements as provided by its service's
- * middleware. `run` does not require it (see `Clean`); `brick({ actions })`
+ * middleware. `run` does not require it (see `Clean`); `Brick.App({ actions })`
  * reads it to know the layer need not provide `T`.
  */
 export interface Via<T> {
@@ -71,7 +71,7 @@ type Listed<T> = T extends readonly ErrorClass[] ? T : readonly [T];
  * Declare a middleware: it runs once per call, after the input is checked,
  * resolves a value from the request, and provides it as a service to the
  * guard, the handler and everything they call. The service's actions get it
- * with `defineService(name, { middleware: [...] })`; a `public: true` action
+ * with `Brick.Service(name, { middleware: [...] })`; a `public: true` action
  * skips it, so it cannot read the service.
  *
  * `resolve` fails with the errors `error` lists (and the standard ones)
@@ -85,15 +85,15 @@ type Listed<T> = T extends readonly ErrorClass[] ? T : readonly [T];
  *
  * @example
  * class Actor extends Context.Service<Actor, { id: string; email: string }>()("app/Actor") {}
- * export const Authenticated = defineMiddleware({
+ * export const Authenticated = Brick.Middleware({
  *   provides: Actor,
  *   error: Unauthorized,
  *   resolve: ({ request }) => readSession(request),
  *   identity: (actor) => ({ id: actor.id, label: actor.email }),
  * });
- * const app = defineService("app", { middleware: [Authenticated] });
+ * const app = Brick.Service("app", { middleware: [Authenticated] });
  */
-export function defineMiddleware<
+export function Middleware<
   Id,
   A,
   const TError extends ErrorClass | ErrorClasses = readonly [],

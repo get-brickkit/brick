@@ -2,7 +2,8 @@ import { expect, spyOn, test } from "bun:test";
 import { inspect } from "node:util";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
-import { crud, defineAction } from "../src";
+import * as Brick from "../src";
+import { defineAction } from "../src";
 import { recorded } from "./recorded";
 import { json, sqliteFixture } from "./crud-helpers";
 import {
@@ -31,7 +32,7 @@ function effectApp(
   const f = sqliteFixture({ articles }, [
     "create table articles (id integer primary key autoincrement, name text not null unique, note text, rank integer not null default 0)",
   ]);
-  crud(f.service, {
+  Brick.crud(f.service, {
     name: "article",
     table: articles,
     access: { guard: () => Effect.void },

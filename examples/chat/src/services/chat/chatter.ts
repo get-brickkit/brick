@@ -1,4 +1,4 @@
-import { Forbidden, defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 /** Letters, digits, `_` and `-`: it travels as a socket subprotocol token, which allows no space. */
@@ -13,13 +13,13 @@ export class Chatter extends Context.Service<
 >()("chat/Chatter") {}
 
 /** A nickname is a claim, not a credential: swap this for your session lookup. */
-export const chatter = defineMiddleware({
+export const chatter = Brick.Middleware({
   provides: Chatter,
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization") ?? "";
     const nickname = header.startsWith("Bearer ") ? header.slice(7) : "";
     if (!isNickname(nickname))
-      return yield* new Unauthorized({
+      return yield* new Brick.Unauthorized({
         message: "Send your nickname as a bearer token",
       });
     return { nickname };
@@ -27,10 +27,11 @@ export const chatter = defineMiddleware({
   identity: ({ nickname }) => ({ id: nickname }),
 });
 
-export const allowChatter: Effect.Effect<void, Forbidden, Chatter> = Effect.gen(
-  function* () {
+export const allowChatter: Effect.Effect<void, Brick.Forbidden, Chatter> =
+  Effect.gen(function* () {
     const { nickname } = yield* Chatter;
     if (reservedNicknames.has(nickname.toLowerCase()))
-      return yield* new Forbidden({ message: `"${nickname}" is reserved` });
-  },
-);
+      return yield* new Brick.Forbidden({
+        message: `"${nickname}" is reserved`,
+      });
+  });

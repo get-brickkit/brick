@@ -12,14 +12,7 @@ import {
   Tracer,
 } from "effect";
 import { TestClock } from "effect/testing";
-import {
-  ProcessRole,
-  background,
-  brick,
-  definePlugin,
-  spanStore,
-  type Role,
-} from "../src";
+import * as Brick from "../src";
 import { track } from "./helpers";
 
 /** The error lines a `Logger` caught: the message and the pretty-printed cause. */
@@ -63,7 +56,7 @@ describe("background with every", () => {
   it("runs at a fixed rate", async () => {
     let runs = 0;
     await underTestClock(
-      background(
+      Brick.background(
         "rate",
         Effect.sync(() => void runs++),
         { every: "10 seconds" },
@@ -86,7 +79,7 @@ describe("background with every", () => {
     let running = 0;
     let overlapped = false;
     await underTestClock(
-      background(
+      Brick.background(
         "busy",
         Effect.gen(function* () {
           started++;
@@ -117,7 +110,7 @@ describe("background with every", () => {
   it("logs a failure as the full cause and keeps going", async () => {
     let runs = 0;
     const { result: lines, lines: logged } = await underTestClock(
-      background(
+      Brick.background(
         "failing",
         Effect.suspend(() => {
           runs++;
@@ -140,7 +133,7 @@ describe("background with every", () => {
   it("logs a defect as the full cause and keeps going", async () => {
     let runs = 0;
     const { result, lines } = await underTestClock(
-      background(
+      Brick.background(
         "throwing",
         Effect.sync(() => {
           runs++;
@@ -162,7 +155,7 @@ describe("background with every", () => {
   it("goes on after an interrupt from inside a run, and logs it", async () => {
     let runs = 0;
     const { result, lines } = await underTestClock(
-      background(
+      Brick.background(
         "interrupted",
         Effect.suspend(() => {
           runs++;
@@ -185,7 +178,7 @@ describe("background with every", () => {
   it("goes on after a run's own child fiber was interrupted", async () => {
     let runs = 0;
     const { result } = await underTestClock(
-      background(
+      Brick.background(
         "child",
         Effect.gen(function* () {
           runs++;
@@ -222,7 +215,7 @@ describe("background with every", () => {
       const scope = yield* Scope.make();
       yield* late(
         Layer.buildWithScope(
-          background(
+          Brick.background(
             "late",
             Effect.sync(() => void runs++),
             { every: "10 millis" },
@@ -241,7 +234,7 @@ describe("background with every", () => {
   it("stops with its scope", async () => {
     let runs = 0;
     const { lines } = await underTestClock(
-      background(
+      Brick.background(
         "scoped",
         Effect.sync(() => void runs++),
         { every: "10 seconds" },
@@ -259,7 +252,7 @@ describe("background with every", () => {
 
   it("refuses a rate that is not positive", () => {
     expect(() =>
-      background("zero", Effect.void, { every: "0 seconds" }),
+      Brick.background("zero", Effect.void, { every: "0 seconds" }),
     ).toThrow("every must be a positive duration");
   });
 });
@@ -268,7 +261,7 @@ describe("background without every", () => {
   it("logs a failure once and ends", async () => {
     let runs = 0;
     const { result, lines } = await underTestClock(
-      background(
+      Brick.background(
         "once",
         Effect.suspend(() => {
           runs++;
@@ -288,13 +281,13 @@ describe("background without every", () => {
 
   it("is not run by an api process", async () => {
     let runs = 0;
-    const roles = (role: Role) =>
+    const roles = (role: Brick.Role) =>
       Layer.provide(
-        background(
+        Brick.background(
           `role-${role}`,
           Effect.sync(() => void runs++),
         ),
-        Layer.succeed(ProcessRole)(role),
+        Layer.succeed(Brick.ProcessRole)(role),
       );
     await underTestClock(roles("api"), () =>
       Effect.sync(() => expect(runs).toBe(0)),
@@ -317,10 +310,10 @@ describe("background in an app", () => {
   it("starts at start(), before any request", async () => {
     let runs = 0;
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
-        layer: background(
+        layer: Brick.background(
           "boot",
           Effect.sync(() => void runs++),
         ),
@@ -333,7 +326,7 @@ describe("background in an app", () => {
 
   it("fails start() when the layer fails to build", async () => {
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         layer: Layer.effectDiscard(Effect.fail("no broker")),
@@ -344,10 +337,10 @@ describe("background in an app", () => {
 
   it("stops when the app stops", async () => {
     let runs = 0;
-    const app = brick({
+    const app = Brick.App({
       services: [],
       requestLogging: false,
-      layer: background(
+      layer: Brick.background(
         "stopping",
         Effect.sync(() => void runs++),
         { every: 5 },
@@ -362,15 +355,15 @@ describe("background in an app", () => {
   });
 
   it("is a root span with the run's logs, and logs a failure with its cause", async () => {
-    spanStore.clear();
+    Brick.spanStore.clear();
     const errors = spyOn(console, "error").mockImplementation(() => {});
     try {
       const app = track(
-        brick({
+        Brick.App({
           services: [],
           requestLogging: false,
           telemetry: true,
-          layer: background(
+          layer: Brick.background(
             "traced",
             Effect.fail(new Error("upstream said no")),
           ),
@@ -378,9 +371,11 @@ describe("background in an app", () => {
       );
       await app.start();
       await waitFor(() =>
-        spanStore.spans().some((span) => span.name === "background traced"),
+        Brick.spanStore
+          .spans()
+          .some((span) => span.name === "background traced"),
       );
-      const span = spanStore
+      const span = Brick.spanStore
         .spans()
         .find((item) => item.name === "background traced")!;
       expect(span.parentSpanId).toBeUndefined();
@@ -398,7 +393,7 @@ describe("background in an app", () => {
     let stopping = false;
     let runs = 0;
     let runsWhileStopping = 0;
-    const plugin = definePlugin({
+    const plugin = Brick.Plugin({
       name: "@acme/slow-stop",
       app: ({ on }) => {
         on("stop", () =>
@@ -408,11 +403,11 @@ describe("background in an app", () => {
         );
       },
     });
-    const app = brick({
+    const app = Brick.App({
       services: [],
       requestLogging: false,
       plugins: [plugin()],
-      layer: background(
+      layer: Brick.background(
         "ordered",
         Effect.sync(() => {
           runs++;
@@ -429,7 +424,7 @@ describe("background in an app", () => {
   });
 
   it("is built with the logger, tracer and role of the app, and the app's own layer cannot replace the tracer", async () => {
-    spanStore.clear();
+    Brick.spanStore.clear();
     const own: string[] = [];
     const base = Effect.runSync(Effect.tracer);
     const custom = Tracer.make({
@@ -439,7 +434,7 @@ describe("background in an app", () => {
       },
     } as Tracer.Tracer);
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         telemetry: true,
@@ -447,14 +442,14 @@ describe("background in an app", () => {
       }),
     );
     await app.runPromise(Effect.withSpan(Effect.void, "probe"));
-    expect(spanStore.spans().map((span) => span.name)).toContain("probe");
+    expect(Brick.spanStore.spans().map((span) => span.name)).toContain("probe");
     expect(own).toEqual([]);
   });
 
   it("lets the app's own layer replace the logger", async () => {
     const lines: string[] = [];
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         layer: Logger.layer([

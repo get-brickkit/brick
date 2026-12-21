@@ -33,15 +33,15 @@ A workflow run that an `api` process starts, such as one an action starts with `
 Brick reads the role in this order:
 
 1. The `BRICK_ROLE` environment variable.
-2. The `role` option of `brick()`.
+2. The `role` option of `Brick.App()`.
 3. The default, `all`.
 
 `brick start --role worker` sets `BRICK_ROLE` for you. Any other value than `api`, `worker`, or `all` fails at startup.
 
 ```ts
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 // ---cut---
-export default brick({ services: [], role: "worker" });
+export default Brick.App({ services: [], role: "worker" });
 ```
 
 `app.role` tells code which role the process has. Inside an Effect, the `ProcessRole` service holds the same value.
@@ -60,4 +60,4 @@ One `all` process is enough for most apps. Split them when the background work a
 
 Sockets need a shared broker once more than one process serves them. Set `sockets: { broker: redisBroker() }`. See [WebSockets](/docs/websockets).
 
-`dispatch: false` in `brick({ events })` stops a process from delivering events and running schedules whatever its role. Use it for a process that must never deliver, such as a one-off script that imports the app.
+`dispatch: false` in `Brick.App({ events })` stops a process from delivering events and running schedules whatever its role. Use it for a process that must never deliver, such as a one-off script that imports the app.

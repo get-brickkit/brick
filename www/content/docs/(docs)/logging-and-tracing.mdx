@@ -7,10 +7,10 @@ snippets: checked
 Log with Effect's own functions, and Brick ties each line to the request that wrote it. With `telemetry: true`, Brick also records a trace of every request: the action, each SQL statement and each outbound `fetch`, with their timing.
 
 ```ts
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const billing = defineService("billing");
+const billing = Brick.Service("billing");
 
 billing.action({
   name: "refund",
@@ -23,7 +23,7 @@ billing.action({
   },
 });
 
-export default brick({ services: [billing], telemetry: true });
+export default Brick.App({ services: [billing], telemetry: true });
 ```
 
 ## A log line carries its request
@@ -89,9 +89,9 @@ A declared failure with a 4xx status, such as `NotFound`, is an answer and not a
 `telemetry: { otlp }` also exports the spans over OTLP/HTTP, as JSON, to any OpenTelemetry backend such as Honeycomb, Grafana Tempo or Jaeger:
 
 ```ts
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 // ---cut---
-export default brick({
+export default Brick.App({
   telemetry: {
     otlp: {
       url: "http://localhost:4318/v1/traces",

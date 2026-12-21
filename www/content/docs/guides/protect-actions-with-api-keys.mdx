@@ -16,14 +16,7 @@ The table stores a hash of each key, never the key itself. A key is 32 random by
 
 ```ts title="src/app.ts"
 import { createHash } from "node:crypto";
-import {
-  brick,
-  defineDatabase,
-  defineService,
-  defineMiddleware,
-  syncSchema,
-  Unauthorized,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Layer, Schema } from "effect";
@@ -34,33 +27,38 @@ const apiKeys = sqliteTable("api_keys", {
   hash: text("hash").notNull().unique(),
 });
 
-const database = defineDatabase({ sqlite: "./app.db", tables: { apiKeys } });
+const database = Brick.Database("reports", {
+  sqlite: "./app.db",
+  tables: { apiKeys },
+});
 
 class Actor extends Context.Service<Actor, { keyId: string; owner: string }>()(
   "app/Actor",
 ) {}
 
-const ApiKey = defineMiddleware({
+const ApiKey = Brick.Middleware({
   provides: Actor,
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization");
     const key =
       request.headers.get("x-api-key") ??
       (header?.startsWith("Bearer ") ? header.slice(7) : undefined);
-    if (!key) return yield* new Unauthorized({ message: "Missing API key" });
+    if (!key)
+      return yield* new Brick.Unauthorized({ message: "Missing API key" });
     const hash = createHash("sha256").update(key).digest("hex");
     const db = yield* database.Database;
     const [row] = yield* db
       .select({ id: apiKeys.id, owner: apiKeys.owner })
       .from(apiKeys)
       .where(eq(apiKeys.hash, hash));
-    if (!row) return yield* new Unauthorized({ message: "Invalid API key" });
+    if (!row)
+      return yield* new Brick.Unauthorized({ message: "Invalid API key" });
     return { keyId: row.id, owner: row.owner };
   },
   identity: (actor) => ({ id: actor.keyId, label: actor.owner }),
 });
 
-const reports = defineService("reports", {
+const reports = Brick.Service("reports", {
   database,
   middleware: [ApiKey],
 });
@@ -76,11 +74,11 @@ reports.action({
 });
 
 // Creates the table at startup. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({ services: [reports], layer: migrated });
+export default Brick.App({ services: [reports], layer: migrated });
 ```
 
 Every action of `reports` runs the middleware, and `yield* Actor` reads the key's owner. An action with `public: true` skips the middleware and cannot read `Actor`.

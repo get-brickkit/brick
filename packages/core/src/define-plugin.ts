@@ -21,13 +21,11 @@ import {
   setPluginOwner,
   type PluginTableBuilders,
 } from "./plugin-tables";
-import { hasPlugin } from "./plugin";
+import { hasPlugin, type ResourcePlugin, type ServicePlugin } from "./plugin";
 import {
   PLUGIN_COMMIT,
   PLUGIN_KIND,
   type PluginRouteRegistrar,
-  type ResourcePlugin,
-  type ServicePlugin,
 } from "./plugin-types";
 import type { AnyResource, Resource } from "./resource";
 import { definitionSite } from "./definition-site";
@@ -38,7 +36,7 @@ import { internalsOf } from "./service-internals";
 import { brickVersion, satisfiesRange } from "./version";
 
 /*
- * definePlugin: one plugin with a manifest Brick checks (name, supported Brick
+ * Brick.Plugin: one plugin with a manifest Brick checks (name, supported Brick
  * versions, required plugins, typed options, secrets) and a place for each
  * capability: owned tables, catalog events, host CRUD hooks, routes, and an
  * app part with start/stop lifecycle and middleware. Installing on a service or resource reuses
@@ -152,13 +150,13 @@ export interface PluginManifest<
   ) => SA & (SA extends PromiseLike<unknown> ? never : unknown);
   /**
    * The app-wide part: lifecycle, middleware and listeners. Runs once per plugin instance
-   * when `brick()` creates the app, whether the plugin was installed with
-   * `brick({ plugins })`, `service.use()` or `resource.use()`.
+   * when `Brick.App()` creates the app, whether the plugin was installed with
+   * `Brick.App({ plugins })`, `service.use()` or `resource.use()`.
    */
   app?: (context: PluginAppContext<OptionsOf<O>, S>) => void;
   /**
    * A dashboard extension module (`defineDashboard`), relative to the file
-   * that calls `definePlugin`. The dashboard merges it with the app's own.
+   * that calls `Brick.Plugin`. The dashboard merges it with the app's own.
    */
   dashboard?: string;
 }
@@ -190,14 +188,14 @@ export interface PluginInfo {
 
 let installCount = 0;
 
-/** A plugin ready to install: `resource.use(p)`, `service.use(p)` or `brick({ plugins: [p] })`. */
+/** A plugin ready to install: `resource.use(p)`, `service.use(p)` or `Brick.App({ plugins: [p] })`. */
 export type PluginInstance<
   RA extends object = {},
   SA = unknown,
 > = ResourcePlugin<any, any, RA> &
   ServicePlugin<any, SA> & { readonly info: PluginInfo };
 
-/** `definePlugin`'s result: call it with options to get an instance. */
+/** `Brick.Plugin`'s result: call it with options to get an instance. */
 export type PluginFactory<
   O extends AnySchema | undefined,
   RA extends object,
@@ -219,18 +217,18 @@ const snake = (value: string) =>
 /**
  * Define a plugin: a manifest Brick checks, plus the capabilities the plugin
  * brings. Install its instances with `resource.use()`, `service.use()` or
- * `brick({ plugins })`; scope comes from where it is installed.
+ * `Brick.App({ plugins })`; scope comes from where it is installed.
  *
- * @param manifest - `name`, `brick` (semver range), `requires`, `options`
+ * @param manifest - `name`, `Brick.App` (semver range), `requires`, `options`
  * (Schema), `secrets`, `tables`, `events`, the `resource`, `service`
  * and `app` parts, and a `dashboard` extension.
  * @returns A factory: `comments({ maxLength: 500 })` validates the options and
  * the Brick version and returns an instance to install.
- * @throws From the factory, when the running Brick is outside `brick` or an
+ * @throws From the factory, when the running Brick is outside `Brick.App` or an
  * option is invalid; when installed, when a required plugin is missing or the
  * host does not suit the plugin.
  * @example
- * export const audit = definePlugin({
+ * export const audit = Brick.Plugin({
  *   name: "@acme/brick-audit",
  *   requires: ["@brickkit/core/crud"],
  *   options: Schema.Struct({
@@ -248,7 +246,7 @@ const snake = (value: string) =>
  *
  * page.use(audit());
  */
-export function definePlugin<
+export function Plugin<
   O extends AnySchema | undefined = undefined,
   S extends Secrets = {},
   T extends Record<string, Table> = {},
@@ -351,7 +349,7 @@ export function definePlugin<
               ? "use resource.use()"
               : manifest.service
                 ? "use service.use()"
-                : "add it to brick({ plugins })"
+                : "add it to Brick.App({ plugins })"
           }`,
         );
       for (const required of manifest.requires ?? [])

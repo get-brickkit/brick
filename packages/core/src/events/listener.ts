@@ -56,7 +56,7 @@ export type ListenerConfig<
 /**
  * Define a listener: an Effect that runs for each event it listens for, after
  * the write that caused the event has been committed. Pass it to
- * `brick({ events: { listeners } })`. A listener that belongs to a service is
+ * `Brick.App({ events: { listeners } })`. A listener that belongs to a service is
  * declared with `service.listener` instead, which needs no such list.
  *
  * It runs in the process that delivers events, with the services of the app's
@@ -98,7 +98,7 @@ export type ListenerConfig<
  *     Mailer.use((mailer) => mailer.sendWelcome(payload.email, deliveryId)),
  * });
  *
- * export default brick({ services, layer, events: { listeners: [welcome] } });
+ * export default Brick.App({ services, layer, events: { listeners: [welcome] } });
  */
 export function defineListener<
   const TOn extends EventOn,

@@ -19,23 +19,16 @@ class Mailer extends Context.Service<
 >()("app/Mailer") {}
 const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 // ---cut---
-import {
-  brick,
-  defineDatabase,
-  defineService,
-  emitEvent,
-  outboxTable,
-  runInTransaction,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 
-const database = defineDatabase({
+const database = Brick.Database("orders", {
   sqlite: "./app.db",
-  tables: { orders, outbox: outboxTable("sqlite") },
+  tables: { orders, outbox: Brick.outboxTable("sqlite") },
 });
 
-const ordersService = defineService("orders", {
+const ordersService = Brick.Service("orders", {
   database,
   uses: [Mailer],
   events: {
@@ -48,13 +41,13 @@ ordersService.action({
   public: true,
   input: Schema.Struct({ id: Schema.String, email: Schema.String }),
   execute: ({ input, ctx }) =>
-    runInTransaction(ctx.db, (tx) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx
           .update(orders)
           .set({ status: "shipped" })
           .where(eq(orders.id, input.id));
-        yield* emitEvent(ordersService.events.shipped, input);
+        yield* Brick.emitEvent(ordersService.events.shipped, input);
       }),
     ),
 });
@@ -68,7 +61,7 @@ ordersService.listener({
   },
 });
 
-export default brick({
+export default Brick.App({
   services: [ordersService],
   layer: MailerLive,
 });
@@ -84,7 +77,7 @@ Each row has a `status`: `pending`, `claimed`, `delivered`, or `dead`. Delivered
 
 ## Declare events to type their payloads
 
-The `events` option of `defineService` declares the events the service emits, each with an `effect/Schema` for its payload. The service then offers each one as `service.events.<name>`, named `<service>.<name>` on the wire. `defineEvents("orders", { ... })` does the same without a service.
+The `events` option of `Brick.Service` declares the events the service emits, each with an `effect/Schema` for its payload. The service then offers each one as `service.events.<name>`, named `<service>.<name>` on the wire. `defineEvents("orders", { ... })` does the same without a service.
 
 A declared event gives you two checks:
 
@@ -110,12 +103,12 @@ Rows hold the fields that are readable, so a field without `read: true` never re
 `emitEvent(event, payload)` takes no `ctx`. Inside an action, a hook, or a tool, it records into the outbox of the service's own database, and the call's `traceId` follows the event to its listeners. Outside a call, in a listener or in `app.runPromise`, it records into the outbox that owns the event name. That is the app's only outbox, or the outbox of the service whose name starts the event name.
 
 ```ts
-import { brick, emitEvent } from "@brickkit/core";
-const app = brick({ services: [], events: {} });
+import * as Brick from "@brickkit/core";
+const app = Brick.App({ services: [], events: {} });
 // ---cut---
 // A callback that a third-party library calls, outside any request.
 const queueEmail = (to: string) =>
-  app.runPromise(emitEvent("email.queued", { to }));
+  app.runPromise(Brick.emitEvent("email.queued", { to }));
 ```
 
 `emitEvent` fails as a defect when the app has no events, or when no database with an outbox table can take the event.
@@ -140,21 +133,21 @@ On its own, `emitEvent` commits the event in a transaction of its own. Inside `r
 
 ```ts
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 const shipments = sqliteTable("shipments", {
   id: text("id").primaryKey(),
   orderId: text("order_id").notNull(),
 });
-const ordersService = defineService("orders", {
+const ordersService = Brick.Service("orders", {
   events: { shipped: Schema.Struct({ id: Schema.String }) },
 });
-const database = defineDatabase({
+const database = Brick.Database("reports", {
   sqlite: "./reports.db",
   tables: { shipments },
 });
 // ---cut---
-const reports = defineService("reports", { database });
+const reports = Brick.Service("reports", { database });
 
 reports.listener({
   name: "record-shipment",
@@ -174,10 +167,11 @@ A listener runs without a request, also when that request's commit started it. N
 
 ## `defineListener` makes a listener of no service
 
-Some listeners belong to no service, such as one that forwards every event to an analytics tool. Make one with `defineListener`, and pass it to `brick({ events: { listeners } })`:
+Some listeners belong to no service, such as one that forwards every event to an analytics tool. Make one with `defineListener`, and pass it to `Brick.App({ events: { listeners } })`:
 
 ```ts
-import { brick, defineListener } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener } from "@brickkit/core";
 import { Effect } from "effect";
 // ---cut---
 const logEvents = defineListener({
@@ -186,7 +180,7 @@ const logEvents = defineListener({
   run: ({ name, id }) => Effect.log("event", { name, id }),
 });
 
-export default brick({ events: { listeners: [logEvents] } });
+export default Brick.App({ events: { listeners: [logEvents] } });
 ```
 
 It takes the same options as `service.listener`. Its `run` receives no `ctx`, and the compiler does not check which services it needs. It reads a database with `yield* database.Database`.
@@ -198,9 +192,9 @@ When `run` fails or dies, Brick schedules the delivery again. The wait starts at
 A listener can decide what to do for each error. Declare `errors`, as an action does, and return `"retry"` or `"dead"` from `retry`:
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
-const accounts = defineService("accounts");
+const accounts = Brick.Service("accounts");
 // ---cut---
 class AddressRejected extends Schema.TaggedError<AddressRejected>()(
   "AddressRejected",
@@ -223,7 +217,7 @@ An error that the listener does not declare arrives as `{ _tag: "UnknownFailure"
 
 ## Tune the dispatcher in `dispatch`
 
-The dispatcher polls the outbox, claims due rows, and runs their listeners. It also runs right after a commit that recorded an event, so a listener usually starts within milliseconds. Set its options in `brick({ events: { dispatch } })`:
+The dispatcher polls the outbox, claims due rows, and runs their listeners. It also runs right after a commit that recorded an event, so a listener usually starts within milliseconds. Set its options in `Brick.App({ events: { dispatch } })`:
 
 | Option              | Default    | Meaning                                                                    |
 | ------------------- | ---------- | -------------------------------------------------------------------------- |
@@ -244,9 +238,9 @@ Several processes can share one outbox. Each one claims rows before it runs them
 Two options of a listener change how it is delivered. Both are off by default, and a listener that sets neither behaves as the `dispatch` options describe.
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
-const contacts = defineService("contacts");
+const contacts = Brick.Service("contacts");
 // ---cut---
 contacts.listener({
   name: "import-contacts",

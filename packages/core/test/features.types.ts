@@ -1,12 +1,6 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
-import {
-  Sensitive,
-  Unauthorized,
-  defineService,
-  hmacSignature,
-  defineMiddleware,
-} from "../src";
+import * as Brick from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -21,13 +15,13 @@ type Requirement<
 class Actor extends Context.Service<Actor, { id: string }>()(
   "features/Actor",
 ) {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: () => Effect.succeed({ id: "u" }),
   identity: (actor) => ({ id: actor.id }),
 });
-const service = defineService("typed", { middleware: [Authenticated] });
+const service = Brick.Service("typed", { middleware: [Authenticated] });
 
 // The middleware's Actor is provided to a call, so a caller of run supplies it.
 const plain = service.action({
@@ -54,7 +48,7 @@ assert<Equal<Requirement<typeof limited>, Actor>>();
 
 const hook = {
   name: "hook",
-  verify: hmacSignature({ secret: "s", header: "x-signature" }),
+  verify: Brick.hmacSignature({ secret: "s", header: "x-signature" }),
   input: Schema.Struct({ id: Schema.String }),
   eventId: ({ input }: { input: { readonly id: string } }) =>
     Effect.succeed(input.id),
@@ -66,5 +60,5 @@ assert<Equal<Requirement<typeof remembered>, never>>();
 const everything = service.webhook({ ...hook, replay: false });
 assert<Equal<Requirement<typeof everything>, never>>();
 
-const secret = Sensitive(Schema.String);
+const secret = Brick.Sensitive(Schema.String);
 assert<Equal<typeof secret.Type, string>>();

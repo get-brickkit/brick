@@ -1,5 +1,6 @@
 import { Effect } from "effect";
-import { brick, defineListener, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener } from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
 
 const { database, seedPending } = eventsDatabase();
@@ -10,8 +11,8 @@ seedPending({
   payload: {},
 });
 
-export default brick({
-  services: [defineService("dev_signal", { database })],
+export default Brick.App({
+  services: [Brick.Service("dev_signal", { database })],
   events: {
     listeners: [
       defineListener({

@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { defineStorage, memory } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
 import "../_brick/services.gen";
@@ -135,7 +135,7 @@ export function billingApp(emailFailures = 0) {
   const layer = TestApp.layer({
     services: [billing],
     layer: Layer.merge(Migrated, RecordingEmail),
-    storage: defineStorage({ driver: memory() }),
+    storage: Brick.Storage({ driver: Brick.memory() }),
     events: { listeners: [sendDunningEmail], dispatch: { timer: false } },
   });
   const run = (

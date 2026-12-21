@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { crud, generateOpenApiSpec } from "../src";
+import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const records = sqliteTable("where_records", {
@@ -18,7 +18,7 @@ const ddl = `create table where_records (
 
 function fixture() {
   const base = sqliteFixture({ records }, [ddl]);
-  const api: any = crud(base.service, {
+  const api: any = Brick.crud(base.service, {
     name: "record",
     table: records,
     access: "public",
@@ -78,7 +78,7 @@ async function seed({ api, run }: ReturnType<typeof fixture>) {
 
 test("the where schema is one named, recursive definition in the OpenAPI document", () => {
   const { service } = fixture();
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   const named = "#/components/schemas/Where:record";
   expect(Object.keys(spec.components.schemas)).toContain("Where:record");
   // The branches refer back to it, and so does every input that filters.
@@ -214,7 +214,7 @@ test("filter fields colliding with branch names fail fast", () => {
     });
     const { service } = sqliteFixture({ odd }, []);
     expect(() =>
-      crud(service, {
+      Brick.crud(service, {
         name: "record",
         table: odd,
         access: "public",
@@ -232,7 +232,12 @@ test("field policies are checked against their columns when declared", () => {
   const declare =
     (fields: object, name = "record") =>
     () =>
-      crud(service, { name, table: records, access: "public", fields } as any);
+      Brick.crud(service, {
+        name,
+        table: records,
+        access: "public",
+        fields,
+      } as any);
   expect(declare({ missing: { read: true } })).toThrow(
     "Unknown CRUD field 'missing'",
   );

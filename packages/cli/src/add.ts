@@ -31,6 +31,8 @@ import {
   addToCall,
   callArguments,
   code,
+  coreCall,
+  coreNames,
   importOf,
   parses,
 } from "./source-edit";
@@ -96,26 +98,14 @@ const RESERVED = new Set(
 
 /** Names that the files `brick add` writes import from elsewhere: a constant of the same name would shadow them. */
 const IMPORTED = [
-  "Activity",
+  "Brick",
   "Effect",
   "Schema",
   "TestApp",
-  "Workflow",
-  "Forbidden",
-  "crud",
-  "defineDatabase",
-  "defineListener",
-  "defineSchedule",
-  "defineSecret",
-  "defineService",
-  "defineStorage",
   "expect",
   "it",
-  "memory",
   "pgTable",
   "sqliteTable",
-  "standardWebhooks",
-  "syncSchema",
   "text",
 ];
 
@@ -147,9 +137,16 @@ const folders = (dir: string) =>
         .sort()
     : [];
 
-/** The exported constant that `pattern` finds in a definition file. */
-function exported(file: string, pattern: RegExp, what: string): string {
-  const id = pattern.exec(code(readFileSync(file, "utf8")))?.[1];
+/** The exported constant that is made with the call that `call` matches, in a definition file. */
+function exported(
+  file: string,
+  call: (source: string) => string,
+  what: string,
+): string {
+  const source = readFileSync(file, "utf8");
+  const id = new RegExp(
+    `export\\s+const\\s+([\\w$]+)\\s*=\\s*${call(source)}\\(`,
+  ).exec(code(source))?.[1];
   if (!id)
     throw new ConfigError(
       `Brick: no \`export const <name> = ${what}\` in ${file}; export the ${what.split("(")[0]} so \`brick add\` can import it.`,
@@ -199,8 +196,8 @@ function findService(
     source: readFileSync(file, "utf8"),
     id: exported(
       file,
-      /export\s+const\s+([\w$]+)\s*=\s*defineService\(/,
-      "defineService(...)",
+      (source) => coreCall(source, "Service"),
+      "Brick.Service(...)",
     ),
   };
 }
@@ -232,11 +229,7 @@ function findResource(
     name,
     dir,
     file,
-    id: exported(
-      file,
-      /export\s+const\s+([\w$]+)\s*=\s*(?:[\w$]+\.resource|defineResource)\(/,
-      "<service>.resource(...)",
-    ),
+    id: exported(file, () => "[\\w$]+\\.resource", "<service>.resource(...)"),
   };
 }
 
@@ -289,7 +282,7 @@ function readTable(resource: Located): ReadTable | undefined {
   return { name: imported.name, ...(id && { id }) };
 }
 
-/** The database a service defines in its own folder: the dialect it is written for, and each `defineDatabase(...)` call's arguments. */
+/** The database a service defines in its own folder: the dialect it is written for, and each `Brick.Database(...)` call's arguments. */
 function databaseOf(service: Located): {
   dialect?: Dialect;
   calls: string[];
@@ -301,9 +294,12 @@ function databaseOf(service: Located): {
     }),
   ]
     .filter((file) => !TEST_FILE.test(file))
-    .flatMap((file) =>
-      callArguments(readFileSync(file, "utf8"), "defineDatabase"),
-    );
+    .flatMap((file) => {
+      const source = readFileSync(file, "utf8");
+      return coreNames(source, "Database").flatMap((name) =>
+        callArguments(source, name),
+      );
+    });
   const dialects = new Set<Dialect>();
   for (const call of calls) {
     if (/\bpostgres\s*:/.test(call)) dialects.add("postgres");
@@ -429,7 +425,7 @@ export function planAdd(
       );
     return next;
   };
-  /** Add `id` to the array at `path` in `brick({ ... })`, with its import. */
+  /** Add `id` to the array at `path` in `Brick.App({ ... })`, with its import. */
   const registerInApp = (
     id: string,
     from: string,
@@ -443,7 +439,7 @@ export function planAdd(
       (source) =>
         addToCall(
           imported(project.entry, source, line, id),
-          "brick",
+          coreNames(source, "App")[0] ?? "Brick.App",
           path,
           id,
           "array",
@@ -464,7 +460,7 @@ export function planAdd(
       service.id,
       file,
       ["services"],
-      "the services of brick({ ... })",
+      "the services of Brick.App({ ... })",
     );
     return plan;
   }
@@ -479,13 +475,13 @@ export function planAdd(
   // `middleware: [...]` and the shorthand `{ middleware }`, in code: a comment saying "no middleware" is not one.
   const middleware = /\bmiddleware\b/.test(code(service.source!));
   const database = databaseOf(service);
-  const storage = /defineStorage\(|storage\s*:/.test(text);
+  const storage = /\bStorage\(|storage\s*:/.test(text);
   /** A public handler gets a rate limit when a storage can count; otherwise a note says to add both. */
   const limited = (what: string, target: string) => {
     if (middleware) return false;
     if (storage) return true;
     plan.notes.push(
-      `${what} is public: add storage: defineStorage({ driver: memory() }) to brick({ ... }), and rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }] to ${target}.`,
+      `${what} is public: add storage: Brick.Storage({ driver: Brick.memory() }) to Brick.App({ ... }), and rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }] to ${target}.`,
     );
     return false;
   };
@@ -506,11 +502,11 @@ export function planAdd(
     const line = `import { ${table.id} } from "${specifier(service.file, tableFile)}";`;
     edit(
       service.file,
-      `In ${posix(relative(project.root, service.file))}, add ${line} and ${def.id}: ${table.id} to the tables of the service's defineDatabase({ ... }); a service with no database needs one first.`,
+      `In ${posix(relative(project.root, service.file))}, add ${line} and ${def.id}: ${table.id} to the tables of the service's Brick.Database(name, { ... }); a service with no database needs one first.`,
       (source) =>
         addToCall(
           imported(service.file, source, line, table.id),
-          "defineDatabase",
+          coreNames(source, "Database")[0] ?? "Brick.Database",
           ["tables"],
           `${def.id}: ${table.id}`,
           "object",
@@ -656,33 +652,33 @@ export function planAdd(
         def.id,
         file,
         ["events", "listeners"],
-        "events.listeners of brick({ ... })",
+        "events.listeners of Brick.App({ ... })",
       );
       if (!/outboxTable\(/.test(text))
         plan.notes.push(
-          `Events need an outbox: add outbox: outboxTable("sqlite") to the tables of a database, and run the migration.`,
+          `Events need an outbox: add outbox: Brick.outboxTable("sqlite") to the tables of a database, and run the migration.`,
         );
       break;
     }
     case "schedule": {
-      // brick({ ... }) throws on a schedule when no database holds the table, so the app would not load.
+      // Brick.App({ ... }) throws on a schedule when no database holds the table, so the app would not load.
       if (!/scheduleTable\(/.test(text))
         throw new ConfigError(
-          `Brick: a schedule keeps its state in a scheduleTable(), and no database in this app has one. Add schedules: scheduleTable("sqlite") to the tables of a database (scheduleTable("postgres") for Postgres), run the migration, then run \`brick add\` again.`,
+          `Brick: a schedule keeps its state in a scheduleTable(), and no database in this app has one. Add schedules: Brick.scheduleTable("sqlite") to the tables of a database (Brick.scheduleTable("postgres") for Postgres), run the migration, then run \`brick add\` again.`,
         );
       write(file, templates.schedule(def));
       registerInApp(
         def.id,
         file,
         ["events", "schedules"],
-        "events.schedules of brick({ ... })",
+        "events.schedules of Brick.App({ ... })",
       );
       break;
     }
     case "workflow": {
       write(file, templates.workflow(def));
       plan.notes.push(
-        `Register it with the workflow engine: add ${def.id}Live to brick({ layer }) as Layer.provide(${def.id}Live, engine), where engine = workflowEngine(<database>). Start a run with ${def.id}.execute(payload).`,
+        `Register it with the workflow engine: add ${def.id}Live to Brick.App({ layer }) as Layer.provide(${def.id}Live, engine), where engine = Brick.workflowEngine(<database>). Start a run with ${def.id}.execute(payload).`,
       );
       break;
     }
@@ -699,7 +695,7 @@ export function planAdd(
         );
       if (!/createMcpHandler\(/.test(text))
         plan.notes.push(
-          `Nothing serves tools yet: mount an MCP endpoint with createMcpRegistry and createMcpHandler (see /docs/tools-and-mcp).`,
+          `Nothing serves tools yet: mount an MCP endpoint with Brick.createMcpRegistry and Brick.createMcpHandler (see /docs/tools-and-mcp).`,
         );
       break;
     case "webhook": {
@@ -711,7 +707,7 @@ export function planAdd(
       );
       if (!storage)
         plan.notes.push(
-          `Webhooks drop repeated deliveries in a storage: add storage: defineStorage({ driver: memory() }) to brick({ ... }).`,
+          `Webhooks drop repeated deliveries in a storage: add storage: Brick.Storage({ driver: Brick.memory() }) to Brick.App({ ... }).`,
         );
       break;
     }

@@ -13,9 +13,9 @@ function elements(source: string): string[] {
 }
 
 const brick = (body: string) =>
-  `import { brick } from "@brickkit/core";\n\nexport default brick(${body});\n`;
+  `import * as Brick from "@brickkit/core";\n\nexport default Brick.App(${body});\n`;
 const services = (source: string, item = "billing") =>
-  addToCall(source, "brick", ["services"], item, "array");
+  addToCall(source, "Brick.App", ["services"], item, "array");
 
 describe("addToCall", () => {
   it("adds to a one-line array", () => {
@@ -53,7 +53,7 @@ describe("addToCall", () => {
     expect(
       addToCall(
         brick("{ services: [] }"),
-        "brick",
+        "Brick.App",
         ["events", "listeners"],
         "hear",
         "array",
@@ -62,7 +62,7 @@ describe("addToCall", () => {
     expect(
       addToCall(
         brick("{ events: { schedules: [a] } }"),
-        "brick",
+        "Brick.App",
         ["events", "listeners"],
         "hear",
         "array",
@@ -71,9 +71,9 @@ describe("addToCall", () => {
   });
 
   it("adds a property to an object", () => {
-    const source = `const database = defineDatabase({ sqlite: ":memory:", tables: { a } });`;
+    const source = `const database = Brick.Database({ sqlite: ":memory:", tables: { a } });`;
     expect(
-      addToCall(source, "defineDatabase", ["tables"], "b: bTable", "object"),
+      addToCall(source, "Brick.Database", ["tables"], "b: bTable", "object"),
     ).toContain("tables: { a, b: bTable }");
   });
 
@@ -89,7 +89,7 @@ describe("addToCall", () => {
     expect(
       addToCall(
         brick("{ events: shared }"),
-        "brick",
+        "Brick.App",
         ["events", "listeners"],
         "x",
         "array",
@@ -101,8 +101,8 @@ describe("addToCall", () => {
     expect(services(brick("{ services: [orders ] ] }"))).toBeUndefined();
   });
 
-  it("follows brick(options) to the object the entry declares (the brick new shape)", () => {
-    const source = `import { brick } from "@brickkit/core";
+  it("follows Brick.App(options) to the object the entry declares (the brick new shape)", () => {
+    const source = `import * as Brick from "@brickkit/core";
 import { orders } from "./services/orders/orders.service";
 
 export const appOptions = {
@@ -110,46 +110,46 @@ export const appOptions = {
   requestLogging: false,
 };
 
-export default brick(appOptions);
+export default Brick.App(appOptions);
 `;
     const next = services(source)!;
     expect(next).toContain("  services: [orders, billing],");
-    expect(next).toContain("export default brick(appOptions);");
+    expect(next).toContain("export default Brick.App(appOptions);");
     expect(parses(next)).toBe(true);
-    const typed = `const options: BrickOptions = { services: [orders] };\nexport default brick(options);\n`;
+    const typed = `const options: AppOptions = { services: [orders] };\nexport default Brick.App(options);\n`;
     expect(services(typed)).toContain("services: [orders, billing]");
-    const satisfied = `const options = { services: [orders] } satisfies BrickOptions;\nexport default brick(options);\n`;
+    const satisfied = `const options = { services: [orders] } satisfies AppOptions;\nexport default Brick.App(options);\n`;
     expect(services(satisfied)).toContain("services: [orders, billing]");
   });
 
-  it("gives up when brick(options) has no literal to follow", () => {
-    expect(services(`export default brick(appOptions);\n`)).toBeUndefined();
+  it("gives up when Brick.App(options) has no literal to follow", () => {
+    expect(services(`export default Brick.App(appOptions);\n`)).toBeUndefined();
     expect(
       services(
-        `const appOptions = makeOptions();\nexport default brick(appOptions);\n`,
+        `const appOptions = makeOptions();\nexport default Brick.App(appOptions);\n`,
       ),
     ).toBeUndefined();
     expect(
       services(
-        `const appOptions = {};\nconst appOptions2 = {};\nexport default brick(appOptions, extra);\n`,
+        `const appOptions = {};\nconst appOptions2 = {};\nexport default Brick.App(appOptions, extra);\n`,
       ),
     ).toBeUndefined();
   });
 
   it("does not take a call in a comment or a string for the call", () => {
     const real = brick("{ services: [orders] }");
-    const commented = `// brick({ services: [x] })\n/* brick({ services: [y] }) */\nconst text = "brick({ services: [z] })";\n${real}`;
+    const commented = `// Brick.App({ services: [x] })\n/* Brick.App({ services: [y] }) */\nconst text = "Brick.App({ services: [z] })";\n${real}`;
     const next = services(commented)!;
     expect(next).toContain("services: [orders, billing]");
-    expect(next).toContain("brick({ services: [x] })");
-    expect(next).toContain(`"brick({ services: [z] })"`);
+    expect(next).toContain("Brick.App({ services: [x] })");
+    expect(next).toContain(`"Brick.App({ services: [z] })"`);
     expect(
-      services(`// brick({ services: [x] })\nexport default other();\n`),
+      services(`// Brick.App({ services: [x] })\nexport default other();\n`),
     ).toBeUndefined();
   });
 
   it("gives up when more than one call matches", () => {
-    const two = `${brick("{ services: [orders] }")}\nexport const other = brick({ services: [] });\n`;
+    const two = `${brick("{ services: [orders] }")}\nexport const other = Brick.App({ services: [] });\n`;
     expect(services(two)).toBeUndefined();
   });
 
@@ -265,7 +265,7 @@ describe("addImport", () => {
 
   it("does not repeat an import the file has, and refuses a name another import binds", () => {
     const line = `import { billing } from "./services/billing/billing.service";`;
-    const has = `import { brick } from "@brickkit/core";\n${line}\n`;
+    const has = `import * as Brick from "@brickkit/core";\n${line}\n`;
     expect(addImport(has, line)).toBe(has);
     const multi = `import {\n  billing,\n  other,\n} from "./services/billing/billing.service";\n`;
     expect(addImport(multi, line)).toBe(multi);

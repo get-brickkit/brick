@@ -52,13 +52,7 @@ export const HostApiLive = HttpApiBuilder.layer(HostApi).pipe(
 List the services of yours that it calls in `uses`. Here an action saves an order and records an event, and a listener sends the mail after the commit:
 
 ```ts title="src/orders.ts"
-import {
-  defineDatabase,
-  defineService,
-  emitEvent,
-  outboxTable,
-  runInTransaction,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import { Mailer } from "./host";
@@ -68,12 +62,12 @@ const orders = sqliteTable("orders", {
   email: text("email").notNull(),
 });
 
-export const database = defineDatabase({
+export const database = Brick.Database("shop", {
   sqlite: "./data/shop.db",
-  tables: { orders, outbox: outboxTable("sqlite") },
+  tables: { orders, outbox: Brick.outboxTable("sqlite") },
 });
 
-export const shop = defineService("shop", {
+export const shop = Brick.Service("shop", {
   database,
   uses: [Mailer],
   events: { ordered: Schema.Struct({ email: Schema.String }) },
@@ -84,10 +78,10 @@ shop.action({
   public: true,
   input: Schema.Struct({ id: Schema.String, email: Schema.String }),
   execute: ({ input, ctx }) =>
-    runInTransaction(ctx.db, (tx) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx.insert(orders).values(input);
-        yield* emitEvent(shop.events.ordered, { email: input.email });
+        yield* Brick.emitEvent(shop.events.ordered, { email: input.email });
         return { id: input.id };
       }),
     ),
@@ -158,18 +152,21 @@ Brick answers these paths, and every other path stays yours:
 
 Two routes with the same method and path fail the layer when it is built. If your `HttpApi` serves its own `/docs` or `/openapi.json`, pass `docs: false`, or move Brick's pages with `docsPath` and `openApiPath`.
 
-`layer()` takes the options of `brick()`, except `layer`, `dashboard`, and `drainTimeoutMs`. In `events` it takes `dispatch` alone. The router does not serve the WebSockets of your services.
+`layer()` takes the options of `Brick.App()`, except `layer`, `dashboard`, and `drainTimeoutMs`. In `events` it takes `dispatch` alone. The router does not serve the WebSockets of your services.
 
 ## Share a database with your own code
 
 Effect builds a layer once however many places use it. Provide `database.layer` to your routes too, and they query the same connection as `ctx.db`:
 
 ```ts
-import { defineDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 const orders = sqliteTable("orders", { id: text("id").primaryKey() });
-const database = defineDatabase({ sqlite: ":memory:", tables: { orders } });
+const database = Brick.Database("main", {
+  sqlite: ":memory:",
+  tables: { orders },
+});
 // ---cut---
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -196,17 +193,17 @@ If your app already opens the Postgres client, declare the database [without a U
 The layer provides `RunningApp`. Its `run` gives an Effect the databases and events of the app, so your code can emit an event or call an action. `drain` delivers the events that are due and waits for them:
 
 ```ts
-import { defineService, emitEvent, RunningApp } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const shop = defineService("shop", {
+const shop = Brick.Service("shop", {
   events: { ordered: Schema.Struct({ email: Schema.String }) },
 });
 // ---cut---
 const importOrder = (email: string) =>
   Effect.gen(function* () {
-    const brick = yield* RunningApp;
-    yield* brick.run(emitEvent(shop.events.ordered, { email }));
+    const brick = yield* Brick.RunningApp;
+    yield* brick.run(Brick.emitEvent(shop.events.ordered, { email }));
     const delivered = yield* brick.drain;
     yield* Effect.log(`delivered ${delivered} events`);
   });
@@ -216,13 +213,13 @@ const importOrder = (email: string) =>
 
 ## Give the CLI an app to read
 
-`brick gen client`, `brick info`, and `brick db` load a file whose default export is a `brick()` app. Export one with the same services. The CLI reads it and does not start it, so it needs no layer:
+`brick gen client`, `brick info`, and `brick db` load a file whose default export is a `Brick.App()` app. Export one with the same services. The CLI reads it and does not start it, so it needs no layer:
 
 ```ts title="src/brick.ts"
-import { brick, type AnyService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { shop } from "./orders";
 
-const services: AnyService[] = [shop];
+const services: Brick.AnyService[] = [shop];
 
-export default brick({ services });
+export default Brick.App({ services });
 ```

@@ -7,10 +7,10 @@ snippets: checked
 A plugin runs inside apps you have not seen. These rules keep it from surprising them. The `plugin` preset of [`brick lint`](/docs/cli/lint) checks the first three.
 
 ```ts
-import { definePlugin } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-export const notes = definePlugin({
+export const notes = Brick.Plugin({
   name: "@acme/brick-notes",
   brick: "^0.17.0",
   options: Schema.Struct({

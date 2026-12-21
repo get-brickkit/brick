@@ -25,14 +25,14 @@ const run = (cwd: string, ...args: string[]) =>
   runCli(args, { cwd, env: { PORT: undefined } });
 
 const APP = `import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/core";
-export const notes = defineService("notes");
+import * as Brick from "@brickkit/core";
+export const notes = Brick.Service("notes");
 notes.action({
   name: "list",
   output: Schema.Array(Schema.String),
   execute: () => Effect.succeed([]),
 });
-export default brick({ services: [notes], requestLogging: false });
+export default Brick.App({ services: [notes], requestLogging: false });
 `;
 
 afterEach(async () => {

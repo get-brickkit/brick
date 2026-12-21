@@ -31,7 +31,7 @@ export {
   type SQLiteOptions,
   createPostgresDatabase,
   createSQLiteDatabase,
-  defineDatabase,
+  Database,
   isDatabaseHandle,
   timestamptzText,
 } from "./db";
@@ -124,11 +124,10 @@ export { type FileOptions, UploadedFile, UploadedFiles } from "./file-schema";
 export { type Identity, CurrentIdentity } from "./actor";
 export {
   type AnyMiddleware,
-  type Middleware,
   type Needed,
   type NoneOf,
   type Provided,
-  defineMiddleware,
+  Middleware,
 } from "./middleware";
 export {
   type AuditOptions,
@@ -168,10 +167,9 @@ export type { OpenApiOptions } from "./openapi";
 export { DEFAULT_PREFIX, kebabCase, type RouteIR } from "./routes";
 export {
   type AnyService,
-  type Service,
   type ServiceContext,
   type ServiceOptions,
-  defineService,
+  Service,
 } from "./service";
 export {
   type BrickSocketHandle,
@@ -200,12 +198,7 @@ export type {
 export { SocketDenied, localBroker } from "./socket";
 export { redisBroker, type RedisBrokerOptions } from "./socket-redis";
 export type { SocketsOptions } from "./socket-server";
-export {
-  type BrickApp,
-  type BrickOptions,
-  type ListeningServer,
-  brick,
-} from "./server";
+export { type AppOptions, type ListeningServer, App } from "./server";
 export { type LayerOptions, RunningApp, layer } from "./layer";
 export {
   type CrudEventOperation,
@@ -242,7 +235,6 @@ export {
   type PatchIncomplete,
   type RunPatchesOptions,
   Patch,
-  definePatch,
   runPatches,
 } from "./patches/patches";
 export {
@@ -335,8 +327,8 @@ export {
 } from "./resource";
 export {
   type PluginEndpoint,
-  defineResourcePlugin,
-  defineServicePlugin,
+  ResourcePlugin,
+  ServicePlugin,
   getPluginActionRoute,
   getPluginEndpoints,
 } from "./plugin";
@@ -349,11 +341,9 @@ export {
   type PluginRouteScope,
   type PluginRoutes,
   type RequirementOf,
-  type ResourcePlugin,
   type ResourcePluginAPI,
   type ResourcePluginContext,
   type ResourcePluginTypes,
-  type ServicePlugin,
   type ServicePluginContext,
 } from "./plugin-types";
 export {
@@ -367,7 +357,7 @@ export {
   type PluginManifest,
   type PluginServiceContext,
   type PluginSetupContext,
-  definePlugin,
+  Plugin,
 } from "./define-plugin";
 export {
   type HookResult,
@@ -452,7 +442,7 @@ export {
   type StorageOf,
   StorageError,
   StorageUnavailableError,
-  defineStorage,
+  Storage,
   frameworkStorage,
   memory,
   redis,

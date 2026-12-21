@@ -17,7 +17,7 @@ const LEVELS = {
  * A call's `requestId` and `traceId` follow the line as annotations: printed
  * after the message, and left off a captured line, whose span has them already.
  *
- * `brick()` installs it in the app's runtime. A logger your own `layer`
+ * `Brick.App()` installs it in the app's runtime. A logger your own `layer`
  * provides replaces it. To log the same way in a runtime of your own, provide
  * `Logger.layer([brickLogger])`.
  */

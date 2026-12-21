@@ -34,5 +34,5 @@ A schedule has no request, so it has no `ctx`. It reaches the database the way a
      yield * db.delete(notes).where(lt(notes.createdAt, cutoff)).returning();
    ```
 
-4. Give the schedule to `brick()` as `events: { listeners: [recordActivity], schedules: [purgeOldNotes] }`.
+4. Give the schedule to `Brick.App()` as `events: { listeners: [recordActivity], schedules: [purgeOldNotes] }`.
 5. Create a note as Alice, list the notes at once, and list them again a few seconds later. Open the Console tab to see the line the schedule logged.

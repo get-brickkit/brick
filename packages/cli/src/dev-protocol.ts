@@ -1,4 +1,4 @@
-import type { ApiDocument, DocumentationOptions } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import type {
   ArchitectureSchema,
   SerializedError,
@@ -29,7 +29,7 @@ export type WorkerMessage =
   | { type: "brick:telemetry"; records: TelemetryRecord[] }
   | { type: "brick:error"; phase: WorkerErrorPhase; error: SerializedError }
   | { type: "brick:architecture"; architecture: ArchitectureSchema }
-  | { type: "brick:api-documents"; documents: ApiDocument[] }
+  | { type: "brick:api-documents"; documents: Brick.ApiDocument[] }
   | {
       type: "brick:inspector";
       /** The loopback port the workflow runs and the schedules listen on. */
@@ -42,7 +42,7 @@ export type WorkerMessage =
   | {
       type: "brick:documentation";
       /** The app's `documentation` option; absent when it has none. */
-      documentation?: DocumentationOptions;
+      documentation?: Brick.DocumentationOptions;
     }
   /** The local files the entry imports, for the supervisor to watch. */
   | { type: "brick:dependencies"; files: string[] }

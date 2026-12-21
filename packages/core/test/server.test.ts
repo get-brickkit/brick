@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { Context, Effect, Layer, Schema } from "effect";
-import { brick, Conflict, defineService } from "../src";
+import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 
 const Deal = Schema.Struct({
@@ -11,7 +11,7 @@ const Deal = Schema.Struct({
 
 function deals() {
   const store: (typeof Deal.Type)[] = [];
-  const service = defineService("deals");
+  const service = Brick.Service("deals");
   service.action({
     name: "createDeal",
     input: Schema.Struct({
@@ -45,7 +45,7 @@ function deals() {
 }
 
 it("serves POST and GET actions with the success body and error JSON of core", async () => {
-  const app = track(brick({ services: [deals()], requestLogging: false }));
+  const app = track(Brick.App({ services: [deals()], requestLogging: false }));
 
   const health = await get(app, "/_health");
   expect(health.status).toBe(200);
@@ -93,7 +93,7 @@ it("serves POST and GET actions with the success body and error JSON of core", a
 });
 
 it("answers a missing body, a body that is not JSON, and an unknown route", async () => {
-  const app = track(brick({ services: [deals()], requestLogging: false }));
+  const app = track(Brick.App({ services: [deals()], requestLogging: false }));
   const empty = await app.handle(
     new Request("http://localhost/api/deals/create-deal", { method: "POST" }),
   );
@@ -131,7 +131,7 @@ it("answers a missing body, a body that is not JSON, and an unknown route", asyn
 });
 
 it("answers strings as text, nothing as an empty body, and anything else as JSON", async () => {
-  const service = defineService("shapes");
+  const service = Brick.Service("shapes");
   const shapes: Record<string, unknown> = {
     text: "hi",
     nothing: undefined,
@@ -142,7 +142,7 @@ it("answers strings as text, nothing as an empty body, and anything else as JSON
   };
   for (const [name, value] of Object.entries(shapes))
     service.action({ name, execute: () => Effect.succeed(value) });
-  const app = track(brick({ services: [service], requestLogging: false }));
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   const read = async (name: string) => {
     const response = await postJson(app, `/api/shapes/${name}`);
     return [
@@ -181,7 +181,7 @@ it("answers strings as text, nothing as an empty body, and anything else as JSON
 
 it("serves the OpenAPI document and the Scalar page, or neither with docs off", async () => {
   const on = track(
-    brick({
+    Brick.App({
       services: [deals()],
       title: "Deals",
       version: "2.0.0",
@@ -198,7 +198,7 @@ it("serves the OpenAPI document and the Scalar page, or neither with docs off", 
   expect(page.headers.get("content-type")).toContain("text/html");
   expect(await page.text()).toContain('data-url="/openapi.json"');
   const off = track(
-    brick({ services: [deals()], docs: false, requestLogging: false }),
+    Brick.App({ services: [deals()], docs: false, requestLogging: false }),
   );
   expect((await get(off, "/openapi.json")).status).toBe(404);
   expect((await get(off, "/docs")).status).toBe(404);
@@ -206,7 +206,7 @@ it("serves the OpenAPI document and the Scalar page, or neither with docs off", 
 
 it("describes itself like core's app: services, prefix and routes", () => {
   const app = track(
-    brick({ services: [deals()], prefix: "/v1", requestLogging: false }),
+    Brick.App({ services: [deals()], prefix: "/v1", requestLogging: false }),
   );
   expect(app.definition.prefix).toBe("/v1");
   expect(app.definition.services.map((service) => service.name)).toEqual([
@@ -235,13 +235,13 @@ it("describes itself like core's app: services, prefix and routes", () => {
 
 it("logs `METHOD path → status`, errors included", async () => {
   const lines: string[] = [];
-  const service = defineService("items");
+  const service = Brick.Service("items");
   service.action({
     name: "boom",
-    execute: () => Effect.fail(new Conflict({ message: "kaput" })),
+    execute: () => Effect.fail(new Brick.Conflict({ message: "kaput" })),
   });
   const app = track(
-    brick({
+    Brick.App({
       services: [service],
       requestLogging: { logger: (line) => lines.push(line) },
     }),
@@ -269,12 +269,12 @@ it("builds the layer once, on the first request, and releases it when the app st
       (current) => Effect.sync(() => void current.closed++),
     ),
   );
-  const service = defineService("scoped");
+  const service = Brick.Service("scoped");
   service.action({
     name: "go",
     execute: () => Counter.use((counter) => Effect.succeed(counter.opened)),
   });
-  const app = brick({ services: [service], layer, requestLogging: false });
+  const app = Brick.App({ services: [service], layer, requestLogging: false });
   expect(state.opened).toBe(0);
   await postJson(app, "/api/scoped/go");
   await postJson(app, "/api/scoped/go");
@@ -284,7 +284,7 @@ it("builds the layer once, on the first request, and releases it when the app st
 });
 
 it("listens on a port with Bun.serve and stops it", async () => {
-  const app = brick({ services: [deals()], requestLogging: false });
+  const app = Brick.App({ services: [deals()], requestLogging: false });
   const server = app.listen(0);
   const response = await fetch(new URL("/_health", server.url));
   expect(response.status).toBe(200);

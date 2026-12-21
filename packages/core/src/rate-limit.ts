@@ -367,7 +367,7 @@ function warnWithoutAddress(owner: string): void {
   if (warnedWithoutAddress.has(owner)) return;
   warnedWithoutAddress.add(owner);
   console.warn(
-    `[Brick-TS] Rate limits: ${owner} limits per "ip", but this request has no client address, so it is not limited. Serve it with Bun or Node's server, or give brick({ clientIp }) to read the address from a header.`,
+    `[Brick-TS] Rate limits: ${owner} limits per "ip", but this request has no client address, so it is not limited. Serve it with Bun or Node's server, or give Brick.App({ clientIp }) to read the address from a header.`,
   );
 }
 
@@ -456,7 +456,7 @@ export function rateLimitStages(
   if (!limits) return { before: undefined, after: undefined };
   if (limits.some(({ per }) => per === "actor") && !service.hasIdentity)
     throw new Error(
-      `Service "${service.name}": action '${config.name}' limits per "actor", but no middleware of the service declares an identity. Add identity: (actor) => ({ id: actor.id }) to the middleware in defineService("${service.name}", { middleware: [...] }).`,
+      `Service "${service.name}": action '${config.name}' limits per "actor", but no middleware of the service declares an identity. Add identity: (actor) => ({ id: actor.id }) to the middleware in Brick.Service("${service.name}", { middleware: [...] }).`,
     );
   const stage = (
     name: string,

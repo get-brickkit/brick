@@ -1,11 +1,5 @@
 import { beforeEach, expect, it } from "bun:test";
-import {
-  brick,
-  crud,
-  defineDatabase,
-  defineService,
-  resetGlobalRegistry,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Layer } from "effect";
 // The Effect package builds its tables with drizzle 1.0.
@@ -16,16 +10,19 @@ import {
 } from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
 
-beforeEach(resetGlobalRegistry);
+beforeEach(Brick.resetGlobalRegistry);
 
 it("uses generated metadata for CRUD routes, namespaced calls and disabled exposure", async () => {
   const table = sqliteTable("client_notes", {
     id: text("id").primaryKey(),
     title: text("title").notNull(),
   });
-  const database = defineDatabase({ tables: { table }, sqlite: ":memory:" });
-  const service = defineService("notes", { database });
-  const note = crud(service, {
+  const database = Brick.Database("notes", {
+    tables: { table },
+    sqlite: ":memory:",
+  });
+  const service = Brick.Service("notes", { database });
+  const note = Brick.crud(service, {
     name: "note",
     table,
     access: "public",
@@ -44,7 +41,7 @@ it("uses generated metadata for CRUD routes, namespaced calls and disabled expos
       ),
     ),
   ).pipe(Layer.provide(database.layer));
-  const app = brick({
+  const app = Brick.App({
     services: [service],
     prefix: "/v2",
     layer: migrate,

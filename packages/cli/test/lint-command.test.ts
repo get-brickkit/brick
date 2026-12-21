@@ -17,11 +17,11 @@ const SQLITE = resolve(
   "../../core/node_modules/drizzle-orm/sqlite-core",
 );
 /** The app entry; each action file it imports registers itself with its service. */
-const app = (...actions: string[]) => `import { brick } from "@brickkit/core";
+const app = (...actions: string[]) => `import * as Brick from "@brickkit/core";
 ${actions.map((action) => `import "./services/${action}";\n`).join("")}import { orders } from "./services/orders/orders.service";
 import { billing } from "./services/billing/billing.service";
 
-export default brick({ services: [orders, billing], requestLogging: false });
+export default Brick.App({ services: [orders, billing], requestLogging: false });
 `;
 const SUMMARY = `${S}/orders/actions/get-summary.action.ts`;
 const COPY = `${S}/orders/actions/get-summary-copy.action.ts`;
@@ -40,11 +40,11 @@ const DUPLICATES = [
 ];
 const BASE: Record<string, string> = {
   "src/app.ts": app(),
-  [`${S}/orders/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/core";
+  [`${S}/orders/orders.service.ts`]: `import * as Brick from "@brickkit/core";
 import { ordersTable } from "./tables/orders.table";
 
-export const orders = defineService("orders", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { ordersTable } }),
+export const orders = Brick.Service("orders", {
+  database: Brick.Database("orders", { sqlite: ":memory:", tables: { ordersTable } }),
 });
 `,
   [`${S}/orders/tables/orders.table.ts`]: `import { sqliteTable, text } from "${SQLITE}";
@@ -64,9 +64,9 @@ export default orders.action({
 });
 `,
   [`${S}/orders/actions/get-summary.test.ts`]: "export {};\n",
-  [`${S}/billing/billing.service.ts`]: `import { defineService } from "@brickkit/core";
+  [`${S}/billing/billing.service.ts`]: `import * as Brick from "@brickkit/core";
 
-export const billing = defineService("billing");
+export const billing = Brick.Service("billing");
 `,
 };
 
@@ -130,7 +130,7 @@ export default invoice.command("refund", {
 `,
     [`${S}/billing/resources/invoice/commands/refund.test.ts`]: "export {};\n",
     [`${S}/billing/lib/report.ts`]: `import { ordersTable } from "../../orders/schema";\n\nexport const source = ordersTable;\n`,
-    "src/extra.ts": `import { brick } from "@brickkit/core";\n\nexport const second = brick({});\n`,
+    "src/extra.ts": `import * as Brick from "@brickkit/core";\n\nexport const second = Brick.App({});\n`,
   });
   const result = await lint(root);
   expect(result.stderr).toBe("");
@@ -184,23 +184,23 @@ it("declared-events checks emitted names against the service's catalog", async (
   const root = await project({
     ...BASE,
     "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/declared-events": "error" } } };\n`,
-    [`${S}/billing/billing.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/core";
+    [`${S}/billing/billing.service.ts`]: `import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 import { sqliteTable, text } from "${SQLITE}";
 
 const invoices = sqliteTable("invoices", { id: text("id").primaryKey() });
-export const billing = defineService("billing", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { invoices } }),
+export const billing = Brick.Service("billing", {
+  database: Brick.Database("billing", { sqlite: ":memory:", tables: { invoices } }),
   events: { charged: Schema.Struct({ id: Schema.String }) },
 });
 billing.resource({ name: "invoice", table: invoices, id: invoices.id });
 `,
-    [`${S}/billing/listeners/emit.ts`]: `import { emitEvent } from "@brickkit/core";
+    [`${S}/billing/listeners/emit.ts`]: `import * as Brick from "@brickkit/core";
 
-export const ok = () => emitEvent("billing.charged", { id: "1" });
-export const bad = () => emitEvent("billing.refunded", {});
-export const crud = () => emitEvent("invoice.create", {});
-export const notCrud = () => emitEvent("invoice.archive", {});
+export const ok = () => Brick.emitEvent("billing.charged", { id: "1" });
+export const bad = () => Brick.emitEvent("billing.refunded", {});
+export const crud = () => Brick.emitEvent("invoice.create", {});
+export const notCrud = () => Brick.emitEvent("invoice.archive", {});
 `,
   });
   const result = await lint(root);

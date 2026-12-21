@@ -117,7 +117,7 @@ export interface Schedule {
 
 /**
  * Define a schedule: an Effect that runs at set times, in one process among all
- * those that run the app. Pass it to `brick({ events: { schedules } })`. A
+ * those that run the app. Pass it to `Brick.App({ events: { schedules } })`. A
  * schedule that belongs to a service is declared with `service.schedule`
  * instead, which needs no such list.
  *
@@ -144,7 +144,7 @@ export interface Schedule {
  *   run: () => Backups.use((backups) => backups.run()),
  * });
  *
- * export default brick({ services, layer, events: { schedules: [backup] } });
+ * export default Brick.App({ services, layer, events: { schedules: [backup] } });
  */
 export function defineSchedule(config: ScheduleConfig): Schedule {
   const { name } = config;

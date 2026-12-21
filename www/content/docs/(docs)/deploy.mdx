@@ -11,7 +11,7 @@ bunx brick build src/app.ts
 PORT=8080 bun dist/brick/server.js
 ```
 
-The entry must default-export the app that `brick()` returns, and must not call `listen()` itself.
+The entry must default-export the app that `Brick.App()` returns, and must not call `listen()` itself.
 
 ## The build writes three files
 
@@ -32,10 +32,10 @@ The entry must default-export the app that `brick()` returns, and must not call 
 | Variable     | Read by                    | Meaning                                                                                                                           |
 | ------------ | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `PORT`       | `server.js`, `brick start` | The port to listen on. The default is the `--port` given to `brick build`, then `4000`. For `brick start`, `--port` overrides it. |
-| `BRICK_ROLE` | `brick()`                  | `api`, `worker`, or `all`. See [Process roles](/docs/process-roles).                                                              |
+| `BRICK_ROLE` | `Brick.App()`              | `api`, `worker`, or `all`. See [Process roles](/docs/process-roles).                                                              |
 | `REDIS_URL`  | `redisBroker()`, `redis()` | The Redis server for sockets across processes and for storage.                                                                    |
 
-Everything else is your own configuration. Read it with `defineSecret("DATABASE_URL").require()`, not with `process.env` in an action. `brick()` checks every declared secret when the app loads. A missing secret stops the process at startup, with the names of all missing secrets, not at the first request that needs it. See [Configuration and secrets](/docs/configuration-and-secrets).
+Everything else is your own configuration. Read it with `defineSecret("DATABASE_URL").require()`, not with `process.env` in an action. `Brick.App()` checks every declared secret when the app loads. A missing secret stops the process at startup, with the names of all missing secrets, not at the first request that needs it. See [Configuration and secrets](/docs/configuration-and-secrets).
 
 ## Migrations run before the server takes traffic
 
@@ -52,7 +52,7 @@ The outbox, schedule, and audit tables are Drizzle tables in your schema, so you
 
 `GET /_health` returns `200` with `{ "status": "ok", "uptime": 12.3, "timestamp": 1796665076991 }`. It does not check the database. Point the load balancer's health check at it. A `worker` process serves no HTTP, so check it by its process status instead.
 
-To watch requests, traces, and workflow runs of a deployed app, set the `dashboard` option of `brick()`. See [Production dashboard](/docs/dashboard/production-dashboard).
+To watch requests, traces, and workflow runs of a deployed app, set the `dashboard` option of `Brick.App()`. See [Production dashboard](/docs/dashboard/production-dashboard).
 
 ## The server drains on `SIGTERM`
 

@@ -41,6 +41,7 @@ The folder must not exist or must be empty. A folder that holds only `.git` and 
 The `api` template has one service with one of each part of an app:
 
 ```text
+import * as Brick from "@brickkit/core";
 my-app/
 ├── brick.config.ts                        # lint presets: recommended and layout
 ├── package.json                           # dev, start, test, lint, typecheck, db:generate, db:migrate
@@ -52,7 +53,7 @@ my-app/
 │   ├── app.ts                             # the one brick() call, and the layer that migrates
 │   ├── secrets.ts                         # the only place that reads the environment
 │   └── services/todos/
-│       ├── todos.service.ts               # defineService and defineDatabase
+│       ├── todos.service.ts               # Brick.Service and Brick.Database
 │       ├── todos.events.ts                # the completed event
 │       ├── actions/
 │       │   ├── get-summary.action.ts      # an action
@@ -85,7 +86,7 @@ The tests run the app in process with `TestApp.layer`. `src/app.ts` exports its 
 
 ## Postgres adds a compose file
 
-With `--db postgres`, `src/secrets.ts` reads `DATABASE_URL` through `defineSecret`, `src/services/todos/todos.service.ts` passes it to `defineDatabase`, the tables use `drizzle-orm/pg-core`, and the project gets a `docker-compose.yml`:
+With `--db postgres`, `src/secrets.ts` reads `DATABASE_URL` through `defineSecret`, `src/services/todos/todos.service.ts` passes it to `Brick.Database`, the tables use `drizzle-orm/pg-core`, and the project gets a `docker-compose.yml`:
 
 ```sh
 docker compose up -d

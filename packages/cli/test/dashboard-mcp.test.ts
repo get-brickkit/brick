@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Attributes } from "@opentelemetry/api";
-import { DASHBOARD_MCP_TOOLS } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { DASHBOARD_TOOL_NAMES, MAX_TRACE_CHARS } from "../src/dashboard-mcp";
 import { MAX_SCANNED_REQUESTS } from "../src/dev-history";
 import type { TelemetryRecord, TraceSummary } from "../src/dashboard-protocol";
@@ -324,7 +324,7 @@ describe("the dashboard's MCP endpoint", () => {
     try {
       const { result } = await (await post(base, rpc("tools/list"))).json();
       // Every name the dashboard has is one an app may not take, listed or not.
-      expect([...DASHBOARD_TOOL_NAMES]).toEqual([...DASHBOARD_MCP_TOOLS]);
+      expect([...DASHBOARD_TOOL_NAMES]).toEqual([...Brick.DASHBOARD_MCP_TOOLS]);
       expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual(
         DASHBOARD_TOOL_NAMES.filter((name) => ALWAYS.includes(name)),
       );

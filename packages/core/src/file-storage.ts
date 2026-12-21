@@ -87,7 +87,7 @@ export interface ScopedFiles {
 /**
  * The handle of a file storage. Files are kept per tenant: name the tenant with
  * `in(tenant)`. Provide the handle from the app's `layer` as a service, and
- * pass it to `brick({ files })` to have the app serve its local links.
+ * pass it to `Brick.App({ files })` to have the app serve its local links.
  */
 export interface FileStorage {
   readonly kind: "file";
@@ -102,7 +102,7 @@ export interface FileDriver {
   readonly prefix: string;
   /** The directory files are written under, in local mode. */
   readonly local?: string;
-  /** Throws when the driver cannot work as configured; `brick()` calls it at startup. */
+  /** Throws when the driver cannot work as configured; `Brick.App()` calls it at startup. */
   check?(): void;
   write(key: string, file: Blob, contentType: string): Promise<void>;
   /**
@@ -479,7 +479,7 @@ const warned = new WeakSet<FileDriver>();
 
 /**
  * The directories the app serves signed links from: those of the file storages
- * it was given (`brick({ files })`), and no others. Checks each driver, and
+ * it was given (`Brick.App({ files })`), and no others. Checks each driver, and
  * warns once about a local one in production.
  */
 export function localFileDirs(storages: readonly FileStorage[]): Set<string> {
@@ -488,7 +488,7 @@ export function localFileDirs(storages: readonly FileStorage[]): Set<string> {
     const driver = drivers.get(storage);
     if (!driver)
       throw new Error(
-        "brick({ files }) takes file storages made with defineStorage({ driver: s3() })",
+        "Brick.App({ files }) takes file storages made with Brick.Storage({ driver: s3() })",
       );
     driver.check?.();
     if (!driver.local) continue;

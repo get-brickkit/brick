@@ -1,4 +1,4 @@
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { notesService } from "./notes";
 
-export default brick({ services: [notesService] });
+export default Brick.App({ services: [notesService] });

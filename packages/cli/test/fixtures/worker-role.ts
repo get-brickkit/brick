@@ -3,16 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Layer } from "effect";
-import {
-  ProcessRole,
-  background,
-  brick,
-  defineDatabase,
-  defineListener,
-  defineSchedule,
-  defineService,
-  scheduleTable,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener, defineSchedule } from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
 
 // A process of its own: it prints the role its background work sees, the
@@ -41,20 +33,20 @@ new Database(file).run(`create table brick_schedules (
   last_success_at integer,
   runs text not null
 )`);
-const schedules = defineDatabase({
-  tables: { schedules: scheduleTable("sqlite") },
+const schedules = Brick.Database("worker_role_schedules", {
+  tables: { schedules: Brick.scheduleTable("sqlite") },
   sqlite: file,
 });
 
-export default brick({
+export default Brick.App({
   services: [
-    defineService("worker_role_events", { database: events.database }),
-    defineService("worker_role_schedules", { database: schedules }),
+    Brick.Service("worker_role_events", { database: events.database }),
+    Brick.Service("worker_role_schedules", { database: schedules }),
   ],
-  layer: background(
+  layer: Brick.background(
     "print-role",
     Effect.gen(function* () {
-      console.log(`role: ${yield* ProcessRole}`);
+      console.log(`role: ${yield* Brick.ProcessRole}`);
     }),
   ) as Layer.Layer<never, any, never>,
   events: {

@@ -1,7 +1,7 @@
 // Compile-time checks for the schema table of www/content/docs/(docs)/upgrade-from-0-16.mdx.
 // `bun run typecheck` fails when a row of that table stops being valid.
 import { Schema } from "effect";
-import { Sensitive } from "../src";
+import * as Brick from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -33,7 +33,7 @@ const rows = {
   unknown: Schema.Unknown,
   any: Schema.Any,
   described: Schema.String.annotate({ description: "A name" }),
-  sensitive: Sensitive(Schema.String),
+  sensitive: Brick.Sensitive(Schema.String),
 };
 
 assert<Equal<typeof rows.literals.Type, "a" | "b">>();

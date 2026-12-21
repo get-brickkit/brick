@@ -1,12 +1,12 @@
 import { afterEach } from "bun:test";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
-import type { BrickApp, BrickOptions } from "../src";
+import type * as Brick from "../src";
 import { TestApp } from "../src/testing";
 
-const apps: BrickApp[] = [];
+const apps: Brick.App[] = [];
 
 /** Stops `app` after the current test. */
-export function track<T extends BrickApp>(app: T): T {
+export function track<T extends Brick.App>(app: T): T {
   apps.push(app);
   return app;
 }
@@ -17,7 +17,7 @@ afterEach(async () => {
 
 /** POST `body` as JSON to `path` on the app, without a port. */
 export function postJson(
-  app: Pick<BrickApp, "handle">,
+  app: Pick<Brick.App, "handle">,
   path: string,
   body: unknown = {},
   headers: Record<string, string> = {},
@@ -32,14 +32,14 @@ export function postJson(
 }
 
 export const get = (
-  app: Pick<BrickApp, "handle">,
+  app: Pick<Brick.App, "handle">,
   path: string,
   headers: Record<string, string> = {},
 ) => app.handle(new Request(`http://localhost${path}`, { headers }));
 
 /** `TestApp.layer` for a suite that tests the wire with promises: the app, its `fetch`, and a `cleanup` that stops it. */
 export async function effectTestApp(
-  options: Pick<BrickOptions, "services" | "layer" | "prefix" | "secrets">,
+  options: Pick<Brick.AppOptions, "services" | "layer" | "prefix" | "secrets">,
 ) {
   const scope = await Effect.runPromise(Scope.make());
   const context = await Effect.runPromise(

@@ -7,16 +7,11 @@ snippets: checked
 You call the plugin's factory with options, then pass the instance to `use()` on a resource or a service. The resource gets what the plugin returns, so you reach its actions and tables from the resource.
 
 ```ts
-import {
-  crud,
-  defineDatabase,
-  definePlugin,
-  defineService,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 
-const notes = definePlugin({
+const notes = Brick.Plugin({
   name: "@acme/brick-notes",
   options: Schema.Struct({
     maxLength: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(
@@ -36,14 +31,14 @@ const pages = sqliteTable("pages", {
   title: text("title").notNull(),
 });
 // ---cut---
-const database = defineDatabase({ sqlite: "app.db", tables: { pages } });
-const cms = defineService("cms", { database });
+const database = Brick.Database("cms", { sqlite: "app.db", tables: { pages } });
+const cms = Brick.Service("cms", { database });
 
 const page = cms
   .resource({ name: "page", table: pages })
   .use(notes({ maxLength: 500 }));
 
-crud(cms, {
+Brick.crud(cms, {
   name: "page",
   table: pages,
   access: "public",
@@ -85,16 +80,16 @@ A plugin reads its credentials as secrets, not as options. Set them in the envir
 
 `requires` names other plugins installed on the same resource or service. Install those first.
 
-A plugin that emits events also needs the app's `events`, because only they deliver what it records. `brick()` throws `@acme/brick-notes emits events on service "cms", so the app needs events` when the app has none.
+A plugin that emits events also needs the app's `events`, because only they deliver what it records. `Brick.App()` throws `@acme/brick-notes emits events on service "cms", so the app needs events` when the app has none.
 
 ## Plugin tables join your database
 
 A plugin's tables are named after the host: `notes` on the `page` resource becomes `page_notes`. A second table of the same plugin gets the plugin name too, such as `page_notes_tags`. To pick the prefix yourself, pass it as the second argument:
 
 ```ts
-import { definePlugin } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-const notes = definePlugin({
+const notes = Brick.Plugin({
   name: "@acme/brick-notes",
   tables: ({ table, text }) => ({
     notes: table("notes", { id: text("id").primaryKey() }),
@@ -114,13 +109,13 @@ A plugin does not open its own clients. When it needs one, such as a mailer, it 
 
 ## App-wide parts install on the app
 
-A plugin with only an `app` part, such as request middleware or a start handler, goes in `brick({ plugins })`. Brick runs the `app` parts in install order when the app starts and stops them in reverse order. If a start handler fails, Brick stops the plugins that started and `listen` serves nothing.
+A plugin with only an `app` part, such as request middleware or a start handler, goes in `Brick.App({ plugins })`. Brick runs the `app` parts in install order when the app starts and stops them in reverse order. If a start handler fails, Brick stops the plugins that started and `listen` serves nothing.
 
 ```ts
-import { brick, definePlugin } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 
-const poweredBy = definePlugin({
+const poweredBy = Brick.Plugin({
   name: "@acme/brick-powered-by",
   app: ({ middleware }) =>
     middleware(({ set }) =>
@@ -130,10 +125,10 @@ const poweredBy = definePlugin({
     ),
 });
 // ---cut---
-export const app = brick({ services: [], plugins: [poweredBy()] });
+export const app = Brick.App({ services: [], plugins: [poweredBy()] });
 ```
 
-Do not also list a plugin in `brick({ plugins })` when a resource or service already installs it. Its `app` part already runs from that install, and `brick()` throws to stop it running twice.
+Do not also list a plugin in `Brick.App({ plugins })` when a resource or service already installs it. Its `app` part already runs from that install, and `Brick.App()` throws to stop it running twice.
 
 ## `app.definition.plugins` lists what is installed
 

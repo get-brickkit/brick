@@ -86,10 +86,10 @@ export type ScheduleRow = ScheduleTable["$inferSelect"];
  * @param options - `name` to call the table something other than `brick_schedules`.
  * @returns A Drizzle table.
  * @example
- * import { defineDatabase, scheduleTable } from "@brickkit/core";
+ * import { Brick.Database, scheduleTable } from "@brickkit/core";
  *
  * export const schedules = scheduleTable("postgres");
- * export const database = defineDatabase({
+ * export const database = Brick.Database({
  *   postgres: process.env.DATABASE_URL!,
  *   tables: { users, schedules },
  * });

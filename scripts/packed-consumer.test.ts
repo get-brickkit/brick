@@ -19,7 +19,7 @@ const run = (cmd: string[], cwd: string) => {
 };
 
 // The app applies its migrations when it starts, from the folder `brick db generate` writes.
-const app = `import { brick, defineDatabase, defineService, migrateDatabase } from "@brickkit/core";
+const app = `import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Layer } from "effect";
 
@@ -27,10 +27,10 @@ const notes = sqliteTable("notes", {
   id: text("id").primaryKey(),
   slug: text("slug").unique(),
 });
-const database = defineDatabase({ name: "main", sqlite: "app.db", tables: { notes } });
-export default brick({
-  services: [defineService("notes", { database })],
-  layer: Layer.effectDiscard(migrateDatabase(database, "drizzle/main")).pipe(
+const database = Brick.Database("main", { sqlite: "app.db", tables: { notes } });
+export default Brick.App({
+  services: [Brick.Service("notes", { database })],
+  layer: Layer.effectDiscard(Brick.migrateDatabase(database, "drizzle/main")).pipe(
     Layer.provide(database.layer),
   ),
 });

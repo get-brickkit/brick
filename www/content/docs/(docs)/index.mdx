@@ -9,13 +9,7 @@ Brick is a TypeScript backend framework for [Bun](https://bun.sh), built on [Eff
 This app stores todos in SQLite and serves eight CRUD routes: `query`, `find-one`, `get`, `count`, `exists`, `create`, `patch`, and `delete`.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  crud,
-  defineDatabase,
-  defineService,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Layer } from "effect";
 
@@ -27,10 +21,13 @@ const todos = sqliteTable("todos", {
   done: integer("done", { mode: "boolean" }).notNull().default(false),
 });
 
-const database = defineDatabase({ sqlite: "todos.sqlite", tables: { todos } });
-const todosService = defineService("todos", { database });
+const database = Brick.Database("todos", {
+  sqlite: "todos.sqlite",
+  tables: { todos },
+});
+const todosService = Brick.Service("todos", { database });
 
-crud(todosService, {
+Brick.crud(todosService, {
   name: "todo",
   table: todos,
   access: "public",
@@ -41,9 +38,9 @@ crud(todosService, {
   },
 });
 
-export default brick({
+export default Brick.App({
   services: [todosService],
-  layer: Layer.effectDiscard(syncSchema(database)).pipe(
+  layer: Layer.effectDiscard(Brick.syncSchema(database)).pipe(
     Layer.provide(database.layer),
   ),
 });

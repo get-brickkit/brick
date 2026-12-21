@@ -13,14 +13,8 @@ You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/doc
 `defineSchedule` takes a name, a cron expression with its time zone, and a `run` generator. A schedule stores its next due time and its last run in the table that `scheduleTable()` defines, so add that table to your database.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineDatabase,
-  defineSchedule,
-  defineService,
-  scheduleTable,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineSchedule } from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer } from "effect";
@@ -30,14 +24,14 @@ const sessions = sqliteTable("sessions", {
   userId: text("user_id").notNull(),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 });
-const schedules = scheduleTable("sqlite");
+const schedules = Brick.scheduleTable("sqlite");
 
-const database = defineDatabase({
+const database = Brick.Database("auth", {
   sqlite: "./app.db",
   tables: { sessions, schedules },
 });
 
-const auth = defineService("auth", { database });
+const auth = Brick.Service("auth", { database });
 
 const cleanup = defineSchedule({
   name: "delete-expired-sessions",
@@ -54,11 +48,11 @@ const cleanup = defineSchedule({
 });
 
 // Creates the tables at startup. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({
+export default Brick.App({
   services: [auth],
   layer: migrated,
   events: { schedules: [cleanup] },

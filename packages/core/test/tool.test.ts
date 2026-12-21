@@ -1,29 +1,20 @@
 import { describe, expect, it } from "bun:test";
 import { Context, Effect, Schema } from "effect";
-import {
-  Unauthorized,
-  brick,
-  createMcpHandler,
-  createMcpRegistry,
-  defineService,
-  defineServicePlugin,
-  defineTool,
-  generateOpenApiSpec,
-  defineMiddleware,
-} from "../src";
+import * as Brick from "../src";
+import { defineTool } from "../src";
 import { get, postJson, track } from "./helpers";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer alice"
       ? Effect.succeed({ id: "alice" })
-      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
 });
 const alice = {
   request: new Request("http://localhost/mcp", {
@@ -33,7 +24,7 @@ const alice = {
 
 let serviceCount = 0;
 function setup() {
-  const service = defineService(`tool_tests_${++serviceCount}`, {
+  const service = Brick.Service(`tool_tests_${++serviceCount}`, {
     middleware: [Authenticated],
   });
   const echo = service.tool({
@@ -47,8 +38,8 @@ function setup() {
       return `${input.message}:${(yield* Actor).id}`;
     },
   });
-  const registry = createMcpRegistry({ services: [service] });
-  const handler = createMcpHandler({
+  const registry = Brick.createMcpRegistry({ services: [service] });
+  const handler = Brick.createMcpHandler({
     registry,
     serverInfo: { name: "test", version: "1" },
   });
@@ -95,7 +86,9 @@ describe("tools", () => {
         },
       },
     ]);
-    expect(generateOpenApiSpec({ services: [service] }).paths).toEqual({});
+    expect(Brick.generateOpenApiSpec({ services: [service] }).paths).toEqual(
+      {},
+    );
   });
 
   it("reuses validation, authorization and resolved service context", async () => {
@@ -115,7 +108,7 @@ describe("tools", () => {
   });
 
   it("refuses a tool behind the middleware without a caller, and lets a public tool through", async () => {
-    const service = defineService(`tool_tests_${++serviceCount}`, {
+    const service = Brick.Service(`tool_tests_${++serviceCount}`, {
       middleware: [Authenticated],
     });
     service.tool({
@@ -129,8 +122,8 @@ describe("tools", () => {
       public: true,
       execute: () => Effect.succeed("hello"),
     });
-    const handler = createMcpHandler({
-      registry: createMcpRegistry({ services: [service] }),
+    const handler = Brick.createMcpHandler({
+      registry: Brick.createMcpRegistry({ services: [service] }),
       serverInfo: { name: "test", version: "1" },
     });
     const call = async (name: string, headers: Record<string, string> = {}) =>
@@ -150,7 +143,7 @@ describe("tools", () => {
     const open = await call("open");
     expect(open.result.isError).toBeUndefined();
     expect(open.result.content[0].text).toBe("hello");
-    const registry = createMcpRegistry({ services: [service] });
+    const registry = Brick.createMcpRegistry({ services: [service] });
     expect(await run(Effect.flip(registry.callTool("private")))).toMatchObject({
       _tag: "Unauthorized",
       message: "Sign in",
@@ -163,7 +156,7 @@ describe("tools", () => {
     service.action(echo);
     expect(service.listActions()).toContain(echo);
     expect(
-      generateOpenApiSpec({ services: [service] }).paths[
+      Brick.generateOpenApiSpec({ services: [service] }).paths[
         `/api/${service.name}/echo`
       ],
     ).toBeDefined();
@@ -181,7 +174,7 @@ describe("tools", () => {
     const Input = Schema.Struct({ name: Schema.String }).annotate({
       identifier: "GreetInput",
     });
-    const registry = createMcpRegistry({
+    const registry = Brick.createMcpRegistry({
       tools: [
         defineTool({
           name: "greet",
@@ -197,7 +190,7 @@ describe("tools", () => {
   });
 
   it("describes Schema.Json in an input as a recursive JSON value, not as anything", () => {
-    const registry = createMcpRegistry({
+    const registry = Brick.createMcpRegistry({
       tools: [
         defineTool({
           name: "store",
@@ -235,7 +228,7 @@ describe("tools", () => {
       service.tool({ name: "echo", execute: () => Effect.succeed("other") }),
     ).toThrow(`duplicate tool "echo"`);
     expect(() =>
-      createMcpRegistry({
+      Brick.createMcpRegistry({
         services: [service],
         tools: [
           defineTool({ name: "echo", execute: () => Effect.succeed("other") }),
@@ -249,7 +242,7 @@ describe("tools", () => {
         execute: () => Effect.succeed("other"),
       }),
     ).toThrow("object schema");
-    expect(() => defineService("elsewhere").tool(standalone)).toThrow(
+    expect(() => Brick.Service("elsewhere").tool(standalone)).toThrow(
       "already registered",
     );
   });
@@ -339,15 +332,15 @@ describe("tools", () => {
   });
 
   it("returns structured content as the output's JSON form", async () => {
-    const service = defineService("structured");
+    const service = Brick.Service("structured");
     service.tool({
       name: "when",
       input: Schema.Struct({ at: Schema.DateFromString }),
       output: Schema.Struct({ at: Schema.DateFromString }),
       execute: ({ input }) => Effect.succeed({ at: input.at }),
     });
-    const handler = createMcpHandler({
-      registry: createMcpRegistry({ services: [service] }),
+    const handler = Brick.createMcpHandler({
+      registry: Brick.createMcpRegistry({ services: [service] }),
       serverInfo: { name: "test", version: "1" },
     });
     const response = await (
@@ -368,7 +361,7 @@ describe("tools", () => {
   it("serves a handler mounted as a plugin endpoint, with the app's layer", async () => {
     const { service, handler } = setup();
     service.use(
-      defineServicePlugin({
+      Brick.ServicePlugin({
         name: "mcp",
         setup: ({ routes }) =>
           routes.endpoint({
@@ -380,7 +373,9 @@ describe("tools", () => {
           }),
       }),
     );
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     const response = await postJson(
       app,
       "/api/mcp",
@@ -393,16 +388,18 @@ describe("tools", () => {
 
 describe("tool http", () => {
   it("keeps tool-only services out of routes and OpenAPI", async () => {
-    const service = defineService("hidden_tools");
+    const service = Brick.Service("hidden_tools");
     service.tool({ name: "hidden", execute: () => Effect.succeed("secret") });
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     expect((await postJson(app, "/api/hidden_tools/hidden")).status).toBe(404);
     const spec = await (await get(app, "/openapi.json")).json();
     expect(spec.paths["/api/hidden_tools/hidden"]).toBeUndefined();
   });
 
   it("serves opted-in tools through HTTP with OpenAPI entries", async () => {
-    const service = defineService("http_tools");
+    const service = Brick.Service("http_tools");
     service.tool({
       name: "visible",
       http: true,
@@ -413,7 +410,9 @@ describe("tool http", () => {
       execute: () => Effect.succeed("registered"),
     });
     service.action(registered);
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     for (const name of ["visible", "registered"]) {
       const response = await postJson(app, `/api/http_tools/${name}`);
       expect(response.status).toBe(200);

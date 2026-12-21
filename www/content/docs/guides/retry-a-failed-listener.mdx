@@ -15,21 +15,17 @@ A failed listener is retried 8 times by default. The wait before a retry starts 
 Set `maxAttempts` on the listener to change the number of attempts. List the error classes `run` can fail with in `errors`. Then `retry` receives each failure and returns `"retry"` or `"dead"`. A listener's error class needs no `httpApiStatus`, because no request answers with it. A failure that is not one of the declared classes reaches `retry` as an `UnknownFailure`.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener } from "@brickkit/core";
 import { Context, Effect, Layer, Schema } from "effect";
 
-const outbox = outboxTable("sqlite");
-const database = defineDatabase({ sqlite: "./app.db", tables: { outbox } });
+const outbox = Brick.outboxTable("sqlite");
+const database = Brick.Database("accounts", {
+  sqlite: "./app.db",
+  tables: { outbox },
+});
 
-const accounts = defineService("accounts", {
+const accounts = Brick.Service("accounts", {
   database,
   events: { signedUp: Schema.Struct({ email: Schema.String }) },
 });
@@ -39,7 +35,7 @@ accounts.action({
   public: true,
   input: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input }) {
-    yield* emitEvent(accounts.events.signedUp, input);
+    yield* Brick.emitEvent(accounts.events.signedUp, input);
     return { ok: true };
   },
 });
@@ -91,11 +87,11 @@ const addToCrm = defineListener({
 });
 
 // Creates the tables at startup. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({
+export default Brick.App({
   services: [accounts],
   layer: Layer.merge(migrated, fakeCrm),
   events: { listeners: [addToCrm] },
@@ -104,7 +100,7 @@ export default brick({
 
 A failure that is not in `errors`, such as a defect, reaches `retry` as `{ _tag: "UnknownFailure", message, cause }`. `"retry"` cannot add attempts. Once `maxAttempts` runs out, the delivery is marked `dead`. Without `retry`, every failure retries.
 
-To change the defaults for every listener, set `maxAttempts` and `maxBackoffMs` in `brick({ events: { dispatch: { ... } } })`.
+To change the defaults for every listener, set `maxAttempts` and `maxBackoffMs` in `Brick.App({ events: { dispatch: { ... } } })`.
 
 ## Watch the retries
 

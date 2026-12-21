@@ -1,14 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
 import { Context, Effect, Layer, Schema } from "effect";
-import {
-  Forbidden,
-  GLOBAL_SYMBOL,
-  Unauthorized,
-  brick,
-  defineService,
-  defineMiddleware,
-  spanStore,
-} from "../src";
+import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 
 interface User {
@@ -41,19 +33,19 @@ class Tenant extends Context.Service<Tenant, { id: string }>()(
 
 let actors = 0;
 let tenants = 0;
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     actors++;
     const user = sessions[request.headers.get("authorization") ?? ""];
     return user
       ? Effect.succeed(user)
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 // A second middleware reads what the first provided, as `context` once read what `identity` returned.
-const TenantOfActor = defineMiddleware({
+const TenantOfActor = Brick.Middleware({
   provides: Tenant,
   resolve: function* () {
     tenants++;
@@ -67,7 +59,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
 
 it("resolves the actor of an in-process call from ctx.request, and a guard refuses by failing", async () => {
-  const docs = defineService("docs", { middleware: [Authenticated] });
+  const docs = Brick.Service("docs", { middleware: [Authenticated] });
   const create = docs.action({
     name: "createDoc",
     input: Schema.Struct({ title: Schema.String }),
@@ -75,7 +67,7 @@ it("resolves the actor of an in-process call from ctx.request, and a guard refus
     guard: function* () {
       const actor = yield* Actor;
       if (actor.role !== "admin")
-        return yield* new Forbidden({ message: "Admins only" });
+        return yield* new Brick.Forbidden({ message: "Admins only" });
     },
     execute: function* ({ input }) {
       const author = yield* Actor;
@@ -100,7 +92,7 @@ it("resolves the actor of an in-process call from ctx.request, and a guard refus
   ).toMatchObject({ _tag: "Forbidden", message: "Admins only" });
 });
 
-const secured = defineService("secured", {
+const secured = Brick.Service("secured", {
   middleware: [Authenticated, TenantOfActor],
 });
 const who = secured.action({
@@ -129,7 +121,7 @@ it("runs each middleware once per call, and the second sees the first's actor", 
   ).toEqual({ id: "usr_alice", tenant: "example.com" });
   expect([actors, tenants]).toEqual([1, 1]);
   // The first refuses: the second never runs.
-  expect(await run(Effect.flip(who.run()))).toBeInstanceOf(Unauthorized);
+  expect(await run(Effect.flip(who.run()))).toBeInstanceOf(Brick.Unauthorized);
   expect([actors, tenants]).toEqual([2, 1]);
 });
 
@@ -146,7 +138,7 @@ it("keeps an actor the caller provided, resolving only what is missing, and runs
 });
 
 it("carries the request and ids, and echoes the trace ids over HTTP", async () => {
-  const service = defineService("ids");
+  const service = Brick.Service("ids");
   service.action({
     name: "show",
     method: "GET",
@@ -157,7 +149,7 @@ it("carries the request and ids, and echoes the trace ids over HTTP", async () =
         path: new URL(ctx.request.url).pathname,
       }),
   });
-  const app = track(brick({ services: [service], requestLogging: false }));
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   const response = await get(app, "/api/ids/show", {
     "x-trace-id": "tr_1",
     "x-request-id": "req_1",
@@ -188,14 +180,14 @@ class Sender extends Context.Service<Sender, { from: string }>()(
 
 it("gives callbacks, and the middleware, the services of the app layer", async () => {
   // The middleware needs the app's Mailer to resolve; the action needs it too.
-  const FromMailer = defineMiddleware({
+  const FromMailer = Brick.Middleware({
     provides: Sender,
     resolve: () =>
       Mailer.use((mailer) => mailer.send("sender")).pipe(
         Effect.map((from) => ({ from })),
       ),
   });
-  const service = defineService("mail", { middleware: [FromMailer] });
+  const service = Brick.Service("mail", { middleware: [FromMailer] });
   const send = service.action({
     name: "send",
     input: Schema.Struct({ to: Schema.String }),
@@ -206,7 +198,11 @@ it("gives callbacks, and the middleware, the services of the app layer", async (
     },
   });
   const app = track(
-    brick({ services: [service], layer: Mailer.layer, requestLogging: false }),
+    Brick.App({
+      services: [service],
+      layer: Mailer.layer,
+      requestLogging: false,
+    }),
   );
   const response = await postJson(app, "/api/mail/send", { to: "a@b.c" });
   expect(await response.text()).toBe("sent:sender>sent:a@b.c");
@@ -217,7 +213,7 @@ it("gives callbacks, and the middleware, the services of the app layer", async (
 });
 
 it("answers 500 without leaking when a required service is missing", async () => {
-  const service = defineService("missing");
+  const service = Brick.Service("missing");
   service.action({
     name: "go",
     execute: () => Mailer.use((mailer) => mailer.send("x")),
@@ -227,7 +223,7 @@ it("answers 500 without leaking when a required service is missing", async () =>
     .mockImplementation(() => {});
   try {
     const response = await postJson(
-      track(brick({ services: [service], requestLogging: false })),
+      track(Brick.App({ services: [service], requestLogging: false })),
       "/api/missing/go",
     );
     expect(response.status).toBe(500);
@@ -238,14 +234,14 @@ it("answers 500 without leaking when a required service is missing", async () =>
 });
 
 it("carries Effect.log from an action to the captured logs, and prints it with the call's ids", async () => {
-  const key = Symbol.for(GLOBAL_SYMBOL.logsCapture);
-  const service = defineService("chatter");
+  const key = Symbol.for(Brick.GLOBAL_SYMBOL.logsCapture);
+  const service = Brick.Service("chatter");
   service.action({
     name: "talk",
     execute: () => Effect.log("hello from the action"),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, telemetry: true }),
+    Brick.App({ services: [service], requestLogging: false, telemetry: true }),
   );
   const headers = { "x-request-id": "req_log", "x-trace-id": "tr_log" };
   (globalThis as Record<symbol, unknown>)[key] = true;
@@ -254,7 +250,7 @@ it("carries Effect.log from an action to the captured logs, and prints it with t
   } finally {
     delete (globalThis as Record<symbol, unknown>)[key];
   }
-  const span = spanStore
+  const span = Brick.spanStore
     .spans()
     .find((item) => item.name === "action chatter.talk");
   const messages = span?.events

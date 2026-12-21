@@ -77,7 +77,7 @@ export const prodServer = (options: {
     if (!isBrickApp(exported))
       return yield* Effect.fail(
         new ConfigError(
-          "Brick: brick start needs an entry that default-exports a BrickApp.",
+          "Brick: brick start needs an entry that default-exports an app made with Brick.App().",
         ),
       );
     const app = exported;
@@ -110,7 +110,7 @@ export const worker = (options: { entry: string }) =>
     if (!isBrickApp(app))
       return yield* Effect.fail(
         new ConfigError(
-          "Brick: a worker needs an entry that default-exports a BrickApp.",
+          "Brick: a worker needs an entry that default-exports an app made with Brick.App().",
         ),
       );
     if (!app.events)

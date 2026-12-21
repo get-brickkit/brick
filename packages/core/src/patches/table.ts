@@ -49,7 +49,7 @@ export type PatchTable = SQLitePatchTable | PostgresPatchTable;
  * @returns A Drizzle table.
  * @example
  * export const patches = patchTable("postgres");
- * export const database = defineDatabase({
+ * export const database = Brick.Database({
  *   postgres: process.env.DATABASE_URL!,
  *   tables: { users, patches },
  * });

@@ -15,16 +15,8 @@ Declare the event's payload in `events` on the service. Brick names it `<service
 `emitEvent` inside `runInTransaction` commits the user row and the event together. If the insert fails, no event is recorded.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-  runInTransaction,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener } from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 
@@ -33,14 +25,14 @@ const users = sqliteTable("users", {
   email: text("email").notNull().unique(),
   name: text("name").notNull(),
 });
-const outbox = outboxTable("sqlite");
+const outbox = Brick.outboxTable("sqlite");
 
-const database = defineDatabase({
+const database = Brick.Database("accounts", {
   sqlite: "./app.db",
   tables: { users, outbox },
 });
 
-const accounts = defineService("accounts", {
+const accounts = Brick.Service("accounts", {
   database,
   events: {
     signedUp: Schema.Struct({
@@ -58,10 +50,13 @@ accounts.action({
   output: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input, ctx }) {
     const id = crypto.randomUUID();
-    yield* runInTransaction(ctx.db, (tx) =>
+    yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx.insert(users).values({ id, ...input });
-        yield* emitEvent(accounts.events.signedUp, { userId: id, ...input });
+        yield* Brick.emitEvent(accounts.events.signedUp, {
+          userId: id,
+          ...input,
+        });
       }),
     );
     return { id };
@@ -103,11 +98,11 @@ const welcomeEmail = defineListener({
 });
 
 // Creates the tables at startup. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({
+export default Brick.App({
   services: [accounts],
   layer: Layer.merge(migrated, consoleMailer),
   events: { listeners: [welcomeEmail] },

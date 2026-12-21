@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { BrickApp, ScheduleControl } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 import { attempt, detach } from "./lifecycle";
 import {
@@ -10,7 +10,7 @@ import {
 } from "./dashboard-protocol";
 
 /** The runs of the app's workflow engine, as the app reports them. */
-type WorkflowRuns = NonNullable<Awaited<ReturnType<BrickApp["workflowRuns"]>>>;
+type WorkflowRuns = NonNullable<Awaited<ReturnType<Brick.App["workflowRuns"]>>>;
 type RunStatus = NonNullable<Parameters<WorkflowRuns["list"]>[0]>["status"];
 
 const READ_ONLY =
@@ -33,7 +33,7 @@ export interface Inspector {
  * `POST <path>/<name>` runs one now.
  */
 async function schedulesRoute(
-  schedules: ScheduleControl,
+  schedules: Brick.ScheduleControl,
   names: ReadonlySet<string>,
   request: Request,
   pathname: string,
@@ -120,13 +120,13 @@ async function workflowsRoute(
  * @returns The inspector, or `undefined` when the app has no workflow engine and no schedules.
  */
 export async function startInspector(
-  app: BrickApp,
+  app: Brick.App,
 ): Promise<Inspector | undefined> {
   return (await detach(inspector(app))).value;
 }
 
 /** `startInspector`, serving until the scope closes. */
-export const inspector = (app: BrickApp) =>
+export const inspector = (app: Brick.App) =>
   Effect.gen(function* () {
     const prepared = yield* attempt(() => prepareInspector(app));
     if (!prepared) return undefined;
@@ -172,7 +172,7 @@ export const inspector = (app: BrickApp) =>
     return started;
   });
 
-async function prepareInspector(app: BrickApp) {
+async function prepareInspector(app: Brick.App) {
   const runs = await app.workflowRuns();
   const schedules = app.events?.schedules;
   if (!runs && !schedules) return undefined;

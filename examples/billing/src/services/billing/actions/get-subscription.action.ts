@@ -1,4 +1,4 @@
-import { NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { desc, eq } from "drizzle-orm";
 import { Schema } from "effect";
 import { Actor } from "../../../auth";
@@ -32,7 +32,7 @@ export const getSubscription = billing.action({
       .orderBy(desc(subscriptions.createdAt))
       .limit(1);
     if (!subscription)
-      return yield* new NotFound({
+      return yield* new Brick.NotFound({
         message: "No subscription for this customer",
       });
     return subscription;

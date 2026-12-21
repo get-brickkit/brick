@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import type { BrickApp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { formatDeadDeliveries, runEventsCommand } from "../src/events";
 
 const entry = new URL("./fixtures/events-dead.ts", import.meta.url).pathname;
 
 afterAll(async () => {
-  const { default: app } = (await import(entry)) as { default: BrickApp };
+  const { default: app } = (await import(entry)) as { default: Brick.App };
   await app.shutdown();
 });
 

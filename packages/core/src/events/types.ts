@@ -141,7 +141,7 @@ export interface DispatchOptions {
   retainDeliveredMs?: number;
 }
 
-/** The `events` option of `brick()`. */
+/** The `events` option of `Brick.App()`. */
 export interface EventsOptions {
   /** The listeners of the app. */
   listeners?: readonly EventListener[];

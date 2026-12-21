@@ -29,7 +29,7 @@ These packages are on npm, but they are built for the 0.16 API. Do not install t
 
 ## A plugin package is found by its keyword
 
-A published plugin is an npm package that exports the factory from `definePlugin`. Its `package.json` lists `brick-plugin` in `keywords`, so `npm search keywords:brick-plugin` finds it. It declares `@brickkit/core` and `effect` as peer dependencies, with the same range as the manifest's `brick`:
+A published plugin is an npm package that exports the factory from `Brick.Plugin`. Its `package.json` lists `brick-plugin` in `keywords`, so `npm search keywords:brick-plugin` finds it. It declares `@brickkit/core` and `effect` as peer dependencies, with the same range as the manifest's `brick`:
 
 ```json title="package.json"
 {
@@ -52,9 +52,9 @@ The package name and the manifest's `name` are the same string. Before you publi
 A directory, a script, or a test reads `info` from the factory without installing the plugin:
 
 ```ts
-import { definePlugin } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-const notes = definePlugin({
+const notes = Brick.Plugin({
   name: "@acme/brick-notes",
   description: "Notes on any record.",
   brick: "^0.17.0",

@@ -7,10 +7,10 @@ snippets: checked
 An action's `input` and `output` are [Effect schemas](https://effect.website/docs/schema/introduction). Brick decodes the request with `input` before `execute` runs, and encodes the result with `output` before it answers. The same schemas give `execute`, in-process callers, the OpenAPI document and the typed client their types.
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const events = defineService("events");
+const events = Brick.Service("events");
 // ---cut---
 const Booking = Schema.Struct({
   seats: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
@@ -84,10 +84,10 @@ Brick reads the input from a different place for each method:
 Query strings and path parameters are text. A field that must be a number decodes from a string, so use `Schema.NumberFromString`:
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const shop = defineService("shop");
+const shop = Brick.Service("shop");
 // ---cut---
 shop.action({
   name: "getItem",

@@ -15,14 +15,8 @@ Stripe sends a header such as `Stripe-Signature: t=1798765432,v1=5257a8...`. The
 Put the webhook in `src/app.ts`:
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineSecret,
-  defineService,
-  defineStorage,
-  memory,
-  stripeSignature,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineSecret } from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
 const StripeEvent = Schema.Struct({
@@ -31,11 +25,13 @@ const StripeEvent = Schema.Struct({
   data: Schema.Struct({ object: Schema.Unknown }),
 });
 
-const billing = defineService("billing");
+const billing = Brick.Service("billing");
 
 billing.webhook({
   name: "stripe",
-  verify: stripeSignature({ secret: defineSecret("STRIPE_WEBHOOK_SECRET") }),
+  verify: Brick.stripeSignature({
+    secret: defineSecret("STRIPE_WEBHOOK_SECRET"),
+  }),
   input: StripeEvent,
   eventId: ({ input }) => Effect.succeed(input.id),
   execute: function* ({ input }) {
@@ -44,9 +40,9 @@ billing.webhook({
   },
 });
 
-export default brick({
+export default Brick.App({
   services: [billing],
-  storage: defineStorage({ driver: memory() }),
+  storage: Brick.Storage({ driver: Brick.memory() }),
 });
 ```
 

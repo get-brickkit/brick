@@ -1,18 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import {
-  brick,
-  definePlugin,
-  defineService,
-  Forbidden,
-  resetGlobalRegistry,
-  signDashboardIdentity,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 import { DASHBOARD_TOOL_NAMES } from "../src/dashboard-mcp";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
 
-beforeEach(resetGlobalRegistry);
+beforeEach(Brick.resetGlobalRegistry);
 
 const token = "0123456789abcdef-secret";
 const agentKey = "agent-api-key-0123456789";
@@ -21,7 +14,7 @@ const rpc = (method: string, params?: unknown, id = 1) =>
 
 const refunds: { orderId: string; by?: string }[] = [];
 
-const support = definePlugin({
+const support = Brick.Plugin({
   name: "@acme/brick-support",
   service: ({ service }) => {
     service.tool({
@@ -36,7 +29,7 @@ const support = definePlugin({
 });
 
 function appWithTools() {
-  const service = defineService("billing");
+  const service = Brick.Service("billing");
   service.tool({
     name: "find_order",
     description: "Look an order up by id.",
@@ -73,7 +66,7 @@ function appWithTools() {
     input: Schema.Struct({ orderId: Schema.String }),
     guard: function* ({ ctx }) {
       if (ctx.dashboard?.user?.id !== "admin")
-        return yield* new Forbidden({ message: "Admins only" });
+        return yield* new Brick.Forbidden({ message: "Admins only" });
     },
     execute: () => Effect.succeed("refunded"),
   });
@@ -88,7 +81,7 @@ function appWithTools() {
     execute: () => Effect.succeed("pong"),
   });
   service.use(support());
-  return brick({ services: [service], requestLogging: false });
+  return Brick.App({ services: [service], requestLogging: false });
 }
 
 const open: { stop(): void }[] = [];
@@ -364,7 +357,7 @@ describe("the /app proxy and the app's MCP route", () => {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-brick-dashboard": signDashboardIdentity({}),
+        "x-brick-dashboard": Brick.signDashboardIdentity({}),
       },
       body: rpc("tools/call", {
         name: "create_refund",

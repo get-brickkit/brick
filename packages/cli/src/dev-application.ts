@@ -18,7 +18,7 @@ export const devApplication = (options: DevApplicationOptions) =>
     if (!isBrickApp(exported))
       return yield* Effect.fail(
         new Error(
-          "Brick: the entry module must default-export a BrickApp created by brick() of @brickkit/core.",
+          "Brick: the entry module must default-export an app made with Brick.App().",
         ),
       );
     if (options.clientOutput) {

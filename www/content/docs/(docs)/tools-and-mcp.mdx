@@ -7,29 +7,22 @@ snippets: checked
 A tool is an action that AI agents call through the [Model Context Protocol](https://modelcontextprotocol.io) (MCP). It takes the same schemas, `guard`, and `errors` as an action, and the service's middleware checks the caller. Brick does not serve a tool over HTTP unless you ask, so a tool and the app's API stay separate.
 
 ```ts
-import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context } from "effect";
 class Actor extends Context.Service<Actor, { readonly id: string }>()(
   "app/Actor",
 ) {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer secret"
       ? Effect.succeed({ id: "agent" })
-      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
 });
 // ---cut---
-import {
-  brick,
-  createMcpHandler,
-  createMcpRegistry,
-  defineService,
-  defineServicePlugin,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const notes = defineService("notes", { middleware: [Authenticated] });
+const notes = Brick.Service("notes", { middleware: [Authenticated] });
 
 notes.tool({
   name: "searchNotes",
@@ -44,13 +37,13 @@ notes.tool({
   },
 });
 
-const handler = createMcpHandler({
-  registry: createMcpRegistry({ services: [notes] }),
+const handler = Brick.createMcpHandler({
+  registry: Brick.createMcpRegistry({ services: [notes] }),
   serverInfo: { name: "notes", version: "1.0.0" },
 });
 
 notes.use(
-  defineServicePlugin({
+  Brick.ServicePlugin({
     name: "mcp",
     setup: ({ routes }) =>
       routes.endpoint({
@@ -63,7 +56,7 @@ notes.use(
   }),
 );
 
-export default brick({ services: [notes] });
+export default Brick.App({ services: [notes] });
 ```
 
 An MCP client that supports the HTTP transport connects to `POST /api/mcp` with the header `Authorization: Bearer secret`.
@@ -96,7 +89,7 @@ A tool that fails with a declared or standard error returns an MCP result with `
 
 ## A plugin endpoint mounts the handler
 
-`defineServicePlugin` with `routes.endpoint` mounts the handler as a plain route. `scope: "app"` puts it under the app's prefix, so `path: "/mcp"` serves `/api/mcp`. The handler runs with the app's layer, so the tools can read every service it provides. See [Build a plugin](/docs/plugins/build-plugin).
+`Brick.ServicePlugin` with `routes.endpoint` mounts the handler as a plain route. `scope: "app"` puts it under the app's prefix, so `path: "/mcp"` serves `/api/mcp`. The handler runs with the app's layer, so the tools can read every service it provides. See [Build a plugin](/docs/plugins/build-plugin).
 
 ## The dashboard has its own MCP server
 

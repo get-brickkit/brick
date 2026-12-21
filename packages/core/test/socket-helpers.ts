@@ -1,7 +1,7 @@
 import { afterEach } from "bun:test";
 import type { BrickClientSocket } from "../src/client";
 import { Effect } from "effect";
-import { brick, type BrickOptions } from "../src";
+import * as Brick from "../src";
 import { track } from "./helpers";
 
 /** A socket call as a promise: `await run(live.emit("doc:1", "message", "hi"))`. */
@@ -44,10 +44,15 @@ export function openSocket(
 
 /** Serves the services over a real listener, stopped after the test. Returns the base URL. */
 export function start(
-  options: Pick<BrickOptions, "services" | "sockets" | "prefix" | "layer">,
+  options: Pick<Brick.AppOptions, "services" | "sockets" | "prefix" | "layer">,
 ) {
   const app = track(
-    brick({ prefix: "/v2", docs: false, requestLogging: false, ...options }),
+    Brick.App({
+      prefix: "/v2",
+      docs: false,
+      requestLogging: false,
+      ...options,
+    }),
   );
   return `http://localhost:${app.listen(0).port}`;
 }

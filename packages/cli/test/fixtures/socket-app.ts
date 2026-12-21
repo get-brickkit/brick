@@ -1,7 +1,7 @@
 import { Schema } from "effect";
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-const service = defineService("socket_fixture");
+const service = Brick.Service("socket_fixture");
 service.socket({
   name: "live",
   allowMissingOrigin: true,
@@ -9,7 +9,7 @@ service.socket({
   output: { echoed: Schema.String },
   handlers: { echo: ({ input, socket }) => socket.send("echoed", input) },
 });
-export default brick({
+export default Brick.App({
   services: [service],
   prefix: "/v2",
   docs: false,

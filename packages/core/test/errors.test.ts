@@ -1,22 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
 import { Cause, Context, Effect, Schema } from "effect";
-import {
-  BadRequest,
-  BrickError,
-  Conflict,
-  Forbidden,
-  InternalServerError,
-  NotFound,
-  RateLimited,
-  Unauthorized,
-  ValidationError,
-  brick,
-  defineService,
-  generateOpenApiSpec,
-  defineMiddleware,
-  toErrorResponse,
-  toWireError,
-} from "../src";
+import * as Brick from "../src";
 import { asFailure, checkErrorClasses } from "../src/errors";
 import { postJson, track } from "./helpers";
 
@@ -44,15 +28,15 @@ class HTTPTimeout extends Schema.TaggedError<HTTPTimeout>()(
 it("answers each standard error with core's code, status and default message", () => {
   const answers = Object.fromEntries(
     [
-      new BadRequest(),
-      new Unauthorized(),
-      new Forbidden(),
-      new NotFound(),
-      new Conflict(),
-      new RateLimited(),
-      new InternalServerError(),
+      new Brick.BadRequest(),
+      new Brick.Unauthorized(),
+      new Brick.Forbidden(),
+      new Brick.NotFound(),
+      new Brick.Conflict(),
+      new Brick.RateLimited(),
+      new Brick.InternalServerError(),
     ].map((error) => {
-      const { code, status, message } = toWireError(error);
+      const { code, status, message } = Brick.toWireError(error);
       return [code, { status, message }];
     }),
   );
@@ -69,8 +53,8 @@ it("answers each standard error with core's code, status and default message", (
 
 it("writes failures as wire errors", () => {
   expect(
-    toWireError(
-      new BrickError({
+    Brick.toWireError(
+      new Brick.BrickError({
         code: "TAKEN",
         message: "Taken",
         status: 409,
@@ -85,8 +69,8 @@ it("writes failures as wire errors", () => {
     details: { id: 1 },
   });
   expect(
-    toWireError(
-      new ValidationError({
+    Brick.toWireError(
+      new Brick.ValidationError({
         message: "bad",
         errors: [{ path: "/a", message: "m" }],
       }),
@@ -102,7 +86,7 @@ it("writes failures as wire errors", () => {
 
 it("answers a declared error with its annotation's status and the code of its tag", () => {
   expect(
-    toWireError(new Taken({ message: "Taken", details: { id: 1 } })),
+    Brick.toWireError(new Taken({ message: "Taken", details: { id: 1 } })),
   ).toEqual({
     name: "ActionExecutionError",
     code: "TAKEN",
@@ -111,19 +95,23 @@ it("answers a declared error with its annotation's status and the code of its ta
     details: { id: 1 },
   });
   // The code is the tag in SCREAMING_SNAKE_CASE, acronyms kept whole.
-  expect(toWireError(new HTTPTimeout({ message: "slow" }))).toMatchObject({
-    code: "HTTP_TIMEOUT",
-    status: 504,
-  });
+  expect(Brick.toWireError(new HTTPTimeout({ message: "slow" }))).toMatchObject(
+    {
+      code: "HTTP_TIMEOUT",
+      status: 504,
+    },
+  );
   expect(
-    toWireError(
+    Brick.toWireError(
       new AlreadyShipped({ message: "x", orderId: "o", carrier: "c" }),
     ).code,
   ).toBe("ALREADY_SHIPPED");
 });
 
 it("lets brickCode override the code", () => {
-  expect(toWireError(new OutOfStock({ message: "none left" }))).toMatchObject({
+  expect(
+    Brick.toWireError(new OutOfStock({ message: "none left" })),
+  ).toMatchObject({
     code: "SOLD_OUT",
     status: 422,
   });
@@ -131,7 +119,7 @@ it("lets brickCode override the code", () => {
 
 it("takes details from the error's fields when it has no details field", () => {
   expect(
-    toWireError(
+    Brick.toWireError(
       new AlreadyShipped({ message: "sent", orderId: "o1", carrier: "UPS" }),
     ),
   ).toEqual({
@@ -142,7 +130,7 @@ it("takes details from the error's fields when it has no details field", () => {
     details: { orderId: "o1", carrier: "UPS" },
   });
   expect(
-    toWireError(new OutOfStock({ message: "none" })).details,
+    Brick.toWireError(new OutOfStock({ message: "none" })).details,
   ).toBeUndefined();
 });
 
@@ -161,7 +149,7 @@ it("refuses a declared class that answers with no valid status or twice", () => 
   );
   expect(() => checkErrorClasses("a", [Teapot])).toThrow(/httpApiStatus/);
   expect(() => checkErrorClasses("a", [Taken, Taken])).toThrow(/twice/);
-  const service = defineService("errors_declared_twice");
+  const service = Brick.Service("errors_declared_twice");
   expect(() =>
     service.action({
       name: "bad",
@@ -182,13 +170,13 @@ for (const scenario of [
     class Actor extends Context.Service<Actor, { id: string }>()(
       "test/Actor",
     ) {}
-    const service = defineService(`errors_${scenario}`, {
+    const service = Brick.Service(`errors_${scenario}`, {
       middleware: [
-        defineMiddleware({
+        Brick.Middleware({
           provides: Actor,
           resolve: () =>
             scenario === "anonymous"
-              ? Effect.fail(new Unauthorized({ message: "Unauthorized" }))
+              ? Effect.fail(new Brick.Unauthorized({ message: "Unauthorized" }))
               : Effect.succeed({ id: "u" }),
         }),
       ],
@@ -199,7 +187,7 @@ for (const scenario of [
       errors: [Taken],
       guard: () =>
         scenario === "signed-in"
-          ? Effect.fail(new Forbidden({ message: "Forbidden" }))
+          ? Effect.fail(new Brick.Forbidden({ message: "Forbidden" }))
           : Effect.void,
       execute: () =>
         scenario === "declared"
@@ -222,9 +210,9 @@ for (const scenario of [
       const local = await Effect.runPromise(
         Effect.flip(action.run(input as never)) as Effect.Effect<unknown>,
       );
-      expect(toWireError(local as never)).toMatchObject(expected);
+      expect(Brick.toWireError(local as never)).toMatchObject(expected);
       const response = await postJson(
-        track(brick({ services: [service], requestLogging: false })),
+        track(Brick.App({ services: [service], requestLogging: false })),
         `/api/${service.name}/fail`,
         input,
         { "x-request-id": "test-request" },
@@ -257,7 +245,7 @@ it("answers a defect, or a failure it does not know, as a 500 and logs the cause
     Cause.fail(new Error("private failure")),
     Cause.fail("a string"),
   ]) {
-    expect(toErrorResponse(cause, { logger, requestId: "r1" })).toEqual({
+    expect(Brick.toErrorResponse(cause, { logger, requestId: "r1" })).toEqual({
       name: "InternalServerError",
       code: "INTERNAL_SERVER_ERROR",
       message: "Internal Server Error",
@@ -270,14 +258,14 @@ it("answers a defect, or a failure it does not know, as a 500 and logs the cause
 });
 
 it("carries details on a declared error and keeps the cause out of the body", async () => {
-  const service = defineService("details");
+  const service = Brick.Service("details");
   service.action({
     name: "conflict",
     execute: () =>
-      Effect.fail(new Conflict({ message: "taken", details: { id: 1 } })),
+      Effect.fail(new Brick.Conflict({ message: "taken", details: { id: 1 } })),
   });
   const response = await postJson(
-    track(brick({ services: [service], requestLogging: false })),
+    track(Brick.App({ services: [service], requestLogging: false })),
     "/api/details/conflict",
   );
   expect(response.status).toBe(409);
@@ -291,7 +279,7 @@ it("carries details on a declared error and keeps the cause out of the body", as
 
 it("does not echo a rejected input value in the 400 body", async () => {
   const SECRET = "hunter2-SECRET-9f3a";
-  const service = defineService("auth");
+  const service = Brick.Service("auth");
   service.action({
     name: "login",
     input: Schema.Struct({
@@ -300,7 +288,7 @@ it("does not echo a rejected input value in the 400 body", async () => {
     execute: () => Effect.succeed({ ok: true }),
   });
   const response = await postJson(
-    track(brick({ services: [service], requestLogging: false })),
+    track(Brick.App({ services: [service], requestLogging: false })),
     "/api/auth/login",
     { password: SECRET },
   );
@@ -323,14 +311,14 @@ it("groups declared errors in OpenAPI under shared envelopes", () => {
     { message: Schema.String },
     { httpApiStatus: 409 },
   ) {}
-  const service = defineService("spec_errors");
+  const service = Brick.Service("spec_errors");
   service.action({
     name: "fail",
-    guard: () => Effect.fail(new Forbidden({ message: "no" })),
+    guard: () => Effect.fail(new Brick.Forbidden({ message: "no" })),
     errors: [First, Second],
     execute: () => Effect.void,
   });
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   expect(spec.components.schemas.ErrorEnvelope).toBeDefined();
   const responses = spec.paths["/api/spec_errors/fail"].post.responses;
   expect(responses[401]).toBeDefined();
@@ -346,7 +334,7 @@ it("groups declared errors in OpenAPI under shared envelopes", () => {
 });
 
 it("recognises only a BrickError and an instance of a declared class", () => {
-  const own = new BrickError({ code: "A", message: "m", status: 400 });
+  const own = new Brick.BrickError({ code: "A", message: "m", status: 400 });
   expect(asFailure(own)).toBe(own);
   const taken = new Taken({ message: "m" });
   expect(asFailure(taken)).toBe(taken);
@@ -369,7 +357,7 @@ it("recognises only a BrickError and an instance of a declared class", () => {
 it("answers 500 with the generic message for a thrown object shaped like 0.16's ActionExecutionError", async () => {
   const log = spyOn(console, "error").mockImplementation(() => {});
   try {
-    const service = defineService("classic_shape");
+    const service = Brick.Service("classic_shape");
     service.action({
       name: "go",
       execute: () =>
@@ -382,7 +370,9 @@ it("answers 500 with the generic message for a thrown object shaped like 0.16's 
           }),
         ),
     });
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     const response = await postJson(app, "/api/classic_shape/go", {});
     expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({

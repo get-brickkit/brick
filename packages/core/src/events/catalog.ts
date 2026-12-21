@@ -12,7 +12,7 @@ export interface EventRef<TPayload = unknown> {
   readonly name: string;
   readonly service: string;
   readonly schema: AnySchema;
-  /** The plugin that declared it, for events a `definePlugin` adds. */
+  /** The plugin that declared it, for events a `Brick.Plugin` adds. */
   readonly plugin?: string;
   /** Type-level only: the payload this event carries. */
   readonly __payload?: TPayload;

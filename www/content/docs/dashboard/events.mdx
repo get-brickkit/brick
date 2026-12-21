@@ -7,24 +7,16 @@ snippets: checked
 The dashboard has no Events view of its own. It shows events in three places. The Overview view draws each event and its listeners. A request's trace shows the outbox write. A workflow listener's runs appear in the Workflows view. Take this app with one event and two listeners:
 
 ```ts title="src/app.ts"
-import {
-  Activity,
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-  workflowEngine,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener } from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const database = defineDatabase({
-  tables: { outbox: outboxTable("sqlite") },
+const database = Brick.Database("shop", {
+  tables: { outbox: Brick.outboxTable("sqlite") },
   sqlite: "app.sqlite",
 });
 // ---cut---
-const shop = defineService("shop", {
+const shop = Brick.Service("shop", {
   database,
   events: { placed: Schema.Struct({ id: Schema.String }) },
 });
@@ -34,14 +26,14 @@ shop.action({
   public: true,
   input: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input }) {
-    yield* emitEvent(shop.events.placed, { id: input.id });
+    yield* Brick.emitEvent(shop.events.placed, { id: input.id });
     return { id: input.id };
   },
 });
 
-export default brick({
+export default Brick.App({
   services: [shop],
-  layer: workflowEngine(database),
+  layer: Brick.workflowEngine(database),
   events: {
     listeners: [
       defineListener({
@@ -54,7 +46,7 @@ export default brick({
         on: shop.events.placed,
         workflow: true,
         run: function* () {
-          yield* Activity.make({ name: "reserve", execute: Effect.void });
+          yield* Brick.Activity.make({ name: "reserve", execute: Effect.void });
         },
       }),
     ],

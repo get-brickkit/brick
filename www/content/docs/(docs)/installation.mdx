@@ -33,15 +33,15 @@ Install the Postgres driver in place of the SQLite one:
 bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-pg
 ```
 
-Then give `defineDatabase` a connection URL instead of a file:
+Then give `Brick.Database` a connection URL instead of a file:
 
 ```ts
-import { defineDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 
 const users = pgTable("users", { id: text("id").primaryKey() });
 // ---cut---
-const database = defineDatabase({
+const database = Brick.Database("main", {
   postgres: "postgres://localhost:5432/app",
   tables: { users },
 });

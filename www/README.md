@@ -182,8 +182,8 @@ such as a dashboard screenshot; the page shows it instead of the service graph
 at the top and moves the graph further down. When `demo` is set, the page shows
 a "Live demo" button and the card is marked as live.
 
-`entry` is a module that exports a BrickApp (`default` or `app`), a
-`buildApp()` factory, or `defineService` services. It must not call `listen()`.
+`entry` is a module that exports a App (`default` or `app`), a
+`buildApp()` factory, or `Brick.Service` services. It must not call `listen()`.
 
 ## Document database schemas
 

@@ -3,10 +3,10 @@ title: A database
 description: Declare a SQLite database, give it to the service, and store each note in it.
 ---
 
-A service reads and writes one database. `defineDatabase` declares it from Drizzle tables. Nothing connects yet: the connection opens when the app starts.
+A service reads and writes one database. `Brick.Database` declares it from Drizzle tables. Nothing connects yet: the connection opens when the app starts.
 
 ```ts
-export const database = defineDatabase({
+export const database = Brick.Database("main", {
   sqlite: ":memory:",
   tables: { notes },
 });
@@ -16,7 +16,7 @@ export const database = defineDatabase({
 
 Pass the handle to the service, and every action of the service reads the database as `ctx.db`. `ctx.db` is a Drizzle database whose queries are Effects. `yield*` runs one and gives back its rows.
 
-The table must exist before the first request. `syncSchema(database)` creates every table that is missing. Wrap it in a layer and give the layer to `brick()`, and it runs when the app starts:
+The table must exist before the first request. `syncSchema(database)` creates every table that is missing. Wrap it in a layer and give the layer to `Brick.App()`, and it runs when the app starts:
 
 ```ts
 export const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
@@ -28,9 +28,9 @@ export const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
 
 ## Assignment
 
-1. In `src/notes.ts`, declare `database` with `defineDatabase`: `sqlite: ":memory:"` and `tables: { notes }`.
-2. Declare `Migrated` as shown above, and give it to `brick()` in `src/app.ts` as `layer`.
-3. Give `database` to the service: `defineService("notes", { database })`.
+1. In `src/notes.ts`, declare `database` with `Brick.Database`: `sqlite: ":memory:"` and `tables: { notes }`.
+2. Declare `Migrated` as shown above, and give it to `Brick.App()` in `src/app.ts` as `layer`.
+3. Give `database` to the service: `Brick.Service("notes", { database })`.
 4. Change `create` to store the note. Make `execute` a generator, `yield*` an insert and return the first row:
 
    ```ts

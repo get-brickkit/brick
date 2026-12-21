@@ -59,20 +59,15 @@ describe("brick add on the app brick new writes", () => {
         { code: 0, out: expect.stringContaining("No lint problems") },
       );
       for (const [kind, name, options, file] of STEPS) {
-        // brick({ ... }) throws on a schedule with no scheduleTable(): brick add refuses until a database has one.
+        // Brick.App({ ... }) throws on a schedule with no scheduleTable(): brick add refuses until a database has one.
         if (kind === "schedule") {
           await refuses(root, "scheduleTable", kind, name, options);
           await Bun.write(
             join(root, `${S}/todos.service.ts`),
-            read(root, `${S}/todos.service.ts`)
-              .replace(
-                "import { defineDatabase,",
-                "import { defineDatabase, scheduleTable,",
-              )
-              .replace(
-                "tables: {",
-                `tables: { schedules: scheduleTable("sqlite"),`,
-              ),
+            read(root, `${S}/todos.service.ts`).replace(
+              "tables: {",
+              `tables: { schedules: Brick.scheduleTable("sqlite"),`,
+            ),
           );
         }
         await addIn(root, kind, name, options);

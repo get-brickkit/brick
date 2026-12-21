@@ -20,7 +20,7 @@ Services manifest written to /work/uptime/_brick/services.gen.ts
 
 ## Generators load the app
 
-`openapi` and `client` import the entry and read the app it exports. The routes, schemas, and prefix in the output are the ones the server serves, because they come from the same objects. The entry must load without side effects: build the app with `brick()` there, and do not call `listen()` or open connections at import time.
+`openapi` and `client` import the entry and read the app it exports. The routes, schemas, and prefix in the output are the ones the server serves, because they come from the same objects. The entry must load without side effects: build the app with `Brick.App()` there, and do not call `listen()` or open connections at import time.
 
 With a config file, `openapi` and `client` first rewrite the services manifest, so the app they load registers every definition file.
 

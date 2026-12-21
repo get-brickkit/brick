@@ -51,6 +51,7 @@
     "testing",
     "openapi",
     "deploy",
+    "upgrade-from-0-17",
     "upgrade-from-0-16"
   ]
 }

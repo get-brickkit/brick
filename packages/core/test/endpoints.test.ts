@@ -2,14 +2,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Layer, Context, Schema } from "effect";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import {
-  BrickError,
-  DuplicateNameError,
-  brick,
-  defineDatabase,
-  defineService,
-  type EndpointDefinition,
-} from "../src";
+import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 
 class Gone extends Schema.TaggedError<Gone>()(
@@ -29,7 +22,7 @@ class Greeter extends Context.Service<Greeter, { hello(): string }>()(
 
 describe("app.endpoint()", () => {
   it("serves a raw HTML endpoint with status and headers", async () => {
-    const app = track(brick({ services: [], requestLogging: false }));
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     app.endpoint({
       method: "GET",
       path: "/p/:slug",
@@ -56,7 +49,7 @@ describe("app.endpoint()", () => {
   });
 
   it("gives the handler the request: query, body, headers and ids", async () => {
-    const app = track(brick({ services: [], requestLogging: false }));
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     app.endpoint({
       method: "POST",
       path: "/echo",
@@ -93,7 +86,7 @@ describe("app.endpoint()", () => {
 
   it("runs the handler with the services of the app's layer", async () => {
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         layer: Layer.succeed(Greeter)({ hello: () => "hi" }),
@@ -111,12 +104,18 @@ describe("app.endpoint()", () => {
   });
 
   it("injects the database of the service, named or first", async () => {
-    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
-    const svc = defineService("ep_svc", { database });
+    const database = Brick.Database("ep_svc", {
+      tables: {},
+      sqlite: ":memory:",
+    });
+    const svc = Brick.Service("ep_svc", { database });
     const app = track(
-      brick({ services: [svc, defineService("plain")], requestLogging: false }),
+      Brick.App({
+        services: [svc, Brick.Service("plain")],
+        requestLogging: false,
+      }),
     );
-    const probe: EndpointDefinition["handler"] = ({ db }) =>
+    const probe: Brick.EndpointDefinition["handler"] = ({ db }) =>
       Effect.succeed({ hasDb: Boolean(db) });
     app.endpoint({ method: "GET", path: "/db-check", handler: probe });
     app.endpoint({
@@ -149,9 +148,12 @@ describe("app.endpoint()", () => {
 
   it("takes a database handle that no service holds, when it is given at startup", async () => {
     const table = sqliteTable("endpoint_rows", { id: text("id").primaryKey() });
-    const database = defineDatabase({ tables: { table }, sqlite: ":memory:" });
+    const database = Brick.Database("main", {
+      tables: { table },
+      sqlite: ":memory:",
+    });
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         endpoints: [
@@ -173,20 +175,20 @@ describe("app.endpoint()", () => {
       app.endpoint({
         method: "GET",
         path: "/late",
-        database: defineDatabase({ tables: {}, sqlite: ":memory:" }),
+        database: Brick.Database("main", { tables: {}, sqlite: ":memory:" }),
         handler: () => Effect.succeed("x"),
       }),
     ).toThrow("names a database the app does not hold");
   });
 
   it("mounts endpoints from options, lists them, and keeps both of a double registration", async () => {
-    const def: EndpointDefinition = {
+    const def: Brick.EndpointDefinition = {
       method: "GET",
       path: "/once",
       handler: () => Effect.succeed("once"),
     };
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         endpoints: [
@@ -207,7 +209,7 @@ describe("app.endpoint()", () => {
   });
 
   it("answers a route added after the first request", async () => {
-    const app = track(brick({ services: [], requestLogging: false }));
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     expect((await get(app, "/later")).status).toBe(404);
     app.endpoint({
       method: "GET",
@@ -218,7 +220,7 @@ describe("app.endpoint()", () => {
   });
 
   it("lets a built-in route win a route, and an endpoint win it from an action", async () => {
-    const service = defineService("records");
+    const service = Brick.Service("records");
     service.action({
       name: "raw",
       method: "GET",
@@ -226,7 +228,7 @@ describe("app.endpoint()", () => {
       execute: () => Effect.succeed("action"),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         prefix: "/v2",
         requestLogging: false,
@@ -253,13 +255,17 @@ describe("app.endpoint()", () => {
   it("maps handler failures to the error JSON of actions", async () => {
     const error = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const app = track(brick({ services: [], requestLogging: false }));
+      const app = track(Brick.App({ services: [], requestLogging: false }));
       app.endpoint({
         method: "GET",
         path: "/fail-known",
         handler: () =>
           Effect.fail(
-            new BrickError({ code: "GONE", message: "nope", status: 410 }),
+            new Brick.BrickError({
+              code: "GONE",
+              message: "nope",
+              status: 410,
+            }),
           ),
       });
       app.endpoint({
@@ -296,7 +302,7 @@ describe("app.endpoint()", () => {
   it("answers a thrown { status } and a declared error", async () => {
     const error = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const app = track(brick({ services: [], requestLogging: false }));
+      const app = track(Brick.App({ services: [], requestLogging: false }));
       const paths = {
         "/die-status": () =>
           Effect.die(Object.assign(new Error("stop"), { status: 403 })),
@@ -336,7 +342,7 @@ describe("app.endpoint()", () => {
 
   it("lists raw endpoints in the OpenAPI document with {param} paths", async () => {
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         endpoints: [
@@ -368,7 +374,7 @@ describe("app.endpoint()", () => {
   });
 
   it("describes in OpenAPI only the endpoint a route serves", async () => {
-    const app = track(brick({ services: [], requestLogging: false }));
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     app.endpoint({
       method: "GET",
       path: "/dup",
@@ -387,7 +393,7 @@ describe("app.endpoint()", () => {
 
   it("traces an endpoint when telemetry is on", async () => {
     const app = track(
-      brick({ services: [], requestLogging: false, telemetry: true }),
+      Brick.App({ services: [], requestLogging: false, telemetry: true }),
     );
     app.endpoint({
       method: "GET",
@@ -399,7 +405,7 @@ describe("app.endpoint()", () => {
   });
 
   it("a POST body of text is passed as text", async () => {
-    const app = track(brick({ services: [], requestLogging: false }));
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     app.endpoint({
       method: "POST",
       path: "/text",
@@ -412,10 +418,10 @@ describe("app.endpoint()", () => {
     expect((await postJson(app, "/text", { a: 1 })).status).toBe(200);
   });
 
-  it("refuses a GET endpoint on a socket's route after startup, as brick({ endpoints }) does", async () => {
-    const chat = defineService("chat");
+  it("refuses a GET endpoint on a socket's route after startup, as Brick.App({ endpoints }) does", async () => {
+    const chat = Brick.Service("chat");
     chat.socket({ name: "live", input: {}, output: {}, handlers: {} });
-    const app = track(brick({ services: [chat], requestLogging: false }));
+    const app = track(Brick.App({ services: [chat], requestLogging: false }));
     const late = (method: "GET" | "POST") => () =>
       app.endpoint({
         method,
@@ -423,7 +429,7 @@ describe("app.endpoint()", () => {
         handler: () => Effect.succeed("x"),
       });
     expect(late("GET")).toThrow("conflicts with a socket");
-    expect(late("GET")).toThrow(DuplicateNameError);
+    expect(late("GET")).toThrow(Brick.DuplicateNameError);
     expect(app.listEndpoints()).toEqual([]);
     expect(late("POST")).not.toThrow();
   });

@@ -1,22 +1,10 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
-import {
-  type AnyService,
-  brick,
-  defineService,
-  defineStorage,
-  hmacSignature,
-  memory,
-  StorageUnavailableError,
-  spanStore,
-  standardWebhooks,
-  stripeSignature,
-  twilioSignature,
-} from "../src";
+import * as Brick from "../src";
 import { track } from "./helpers";
 
-beforeEach(() => spanStore.clear());
+beforeEach(() => Brick.spanStore.clear());
 
 class Tenants extends Context.Service<
   Tenants,
@@ -59,11 +47,11 @@ function tenantApp(
   options: { telemetry?: boolean; lookups?: string[]; prefix?: string } = {},
 ) {
   const seen: { rawBody: string }[] = [];
-  const hooks = defineService("hooks");
+  const hooks = Brick.Service("hooks");
   hooks.webhook({
     name: "push",
     absolutePath: "/hooks/:tenant",
-    verify: hmacSignature({
+    verify: Brick.hmacSignature({
       secret: function* ({ params }) {
         options.lookups?.push(params.tenant!);
         const found = yield* (yield* Tenants).secretOf(params.tenant!);
@@ -81,7 +69,7 @@ function tenantApp(
       }),
   });
   const app = track(
-    brick({
+    Brick.App({
       services: [hooks],
       layer: tenants,
       requestLogging: false,
@@ -137,10 +125,10 @@ describe("a secret looked up for each delivery", () => {
     expect(await shaped(await call("nobody", sign(SECRETS.acme!)))).toEqual(
       bad,
     );
-    const hooks = defineService("nullable");
+    const hooks = Brick.Service("nullable");
     hooks.webhook({
       name: "push",
-      verify: hmacSignature({
+      verify: Brick.hmacSignature({
         // A nullable column gives null although the type says undefined.
         secret: () => Effect.succeed(null as unknown as undefined),
         header: "x-signature",
@@ -149,7 +137,7 @@ describe("a secret looked up for each delivery", () => {
       input: Payload,
       execute: () => Effect.void,
     });
-    const app = track(brick({ services: [hooks], requestLogging: false }));
+    const app = track(Brick.App({ services: [hooks], requestLogging: false }));
     const response = await app.handle(
       new Request("http://localhost/api/nullable/push", {
         method: "POST",
@@ -171,11 +159,11 @@ describe("a secret looked up for each delivery", () => {
         status: 503,
       });
 
-      const throws = defineService("throws");
+      const throws = Brick.Service("throws");
       throws.webhook({
         name: "push",
         absolutePath: "/hooks/throws",
-        verify: hmacSignature({
+        verify: Brick.hmacSignature({
           secret: () => Effect.die(new Error(`lost ${SECRETS.acme}`)),
           header: "x-signature",
           prefix: "sha256=",
@@ -184,7 +172,9 @@ describe("a secret looked up for each delivery", () => {
         input: Payload,
         execute: () => Effect.void,
       });
-      const other = track(brick({ services: [throws], requestLogging: false }));
+      const other = track(
+        Brick.App({ services: [throws], requestLogging: false }),
+      );
       const died = await other.handle(
         new Request("http://localhost/hooks/throws", {
           method: "POST",
@@ -212,14 +202,14 @@ describe("a secret looked up for each delivery", () => {
     try {
       const { call } = tenantApp({ telemetry: true });
       const outcomeOf = (name: string) =>
-        spanStore
+        Brick.spanStore
           .spans()
           .find(
             (span) => span.attributes["brick.webhook.outcome"] !== undefined,
           )?.attributes["brick.webhook.outcome"] ?? name;
       expect((await call("broken", sign(SECRETS.acme!))).status).toBe(503);
       expect(outcomeOf("none")).toBe("lookup_failed");
-      const spans = spanStore.spans();
+      const spans = Brick.spanStore.spans();
       const lookup = spans.find((span) => span.name === "webhook.secret");
       expect(lookup).toBeDefined();
       expect(lookup!.status).toBe("error");
@@ -229,10 +219,10 @@ describe("a secret looked up for each delivery", () => {
       for (const secret of Object.values(SECRETS))
         expect(recorded).not.toContain(secret);
 
-      spanStore.clear();
+      Brick.spanStore.clear();
       expect((await call("nobody", sign(SECRETS.acme!))).status).toBe(401);
       expect(outcomeOf("none")).toBe("refused");
-      spanStore.clear();
+      Brick.spanStore.clear();
       expect((await call("acme", sign("wrong"))).status).toBe(401);
       expect(outcomeOf("none")).toBe("refused");
     } finally {
@@ -251,10 +241,10 @@ describe("a secret looked up for each delivery", () => {
     expect(lookups).toEqual(["acme"]);
 
     const stripeLookups: string[] = [];
-    const hooks = defineService("cheap");
+    const hooks = Brick.Service("cheap");
     hooks.webhook({
       name: "stripe",
-      verify: stripeSignature({
+      verify: Brick.stripeSignature({
         secret: () =>
           Effect.sync(() => {
             stripeLookups.push("stripe");
@@ -266,7 +256,7 @@ describe("a secret looked up for each delivery", () => {
       input: Payload,
       execute: () => Effect.void,
     });
-    const app = track(brick({ services: [hooks], requestLogging: false }));
+    const app = track(Brick.App({ services: [hooks], requestLogging: false }));
     const send = (t: number, header: string | undefined = `t=${t},v1=ab`) =>
       app.handle(
         new Request("http://localhost/api/cheap/stripe", {
@@ -287,10 +277,10 @@ describe("a secret looked up for each delivery", () => {
       Effect.succeed(Redacted.make("lookup-secret")),
       Effect.succeed(["old-secret", Redacted.make("lookup-secret")]),
     ]) {
-      const hooks = defineService("lookups");
+      const hooks = Brick.Service("lookups");
       hooks.webhook({
         name: "push",
-        verify: hmacSignature({
+        verify: Brick.hmacSignature({
           secret: () => found,
           header: "x-signature",
           prefix: "sha256=",
@@ -299,7 +289,9 @@ describe("a secret looked up for each delivery", () => {
         input: Payload,
         execute: () => Effect.void,
       });
-      const app = track(brick({ services: [hooks], requestLogging: false }));
+      const app = track(
+        Brick.App({ services: [hooks], requestLogging: false }),
+      );
       const send = (secret: string) =>
         app.handle(
           new Request("http://localhost/api/lookups/push", {
@@ -314,11 +306,11 @@ describe("a secret looked up for each delivery", () => {
   });
 
   it("works for stripeSignature, standardWebhooks and twilioSignature", async () => {
-    const hooks = defineService("others");
+    const hooks = Brick.Service("others");
     const lookup = (secret: string) => () => Effect.succeed(secret);
     hooks.webhook({
       name: "stripe",
-      verify: stripeSignature({ secret: lookup("whsec_x") }),
+      verify: Brick.stripeSignature({ secret: lookup("whsec_x") }),
       eventId: ({ input }) => Effect.succeed(input.id),
       replay: false,
       input: Payload,
@@ -327,7 +319,7 @@ describe("a secret looked up for each delivery", () => {
     const key = Buffer.from("standard-key").toString("base64");
     hooks.webhook({
       name: "standard",
-      verify: standardWebhooks({ secret: lookup(`whsec_${key}`) }),
+      verify: Brick.standardWebhooks({ secret: lookup(`whsec_${key}`) }),
       replay: false,
       input: Payload,
       execute: () => Effect.void,
@@ -335,13 +327,13 @@ describe("a secret looked up for each delivery", () => {
     const url = "https://example.com/api/others/twilio";
     hooks.webhook({
       name: "twilio",
-      verify: twilioSignature({ authToken: lookup("twilio-token"), url }),
+      verify: Brick.twilioSignature({ authToken: lookup("twilio-token"), url }),
       eventId: ({ input }) => Effect.succeed(input.id),
       replay: false,
       input: Payload,
       execute: () => Effect.void,
     });
-    const app = track(brick({ services: [hooks], requestLogging: false }));
+    const app = track(Brick.App({ services: [hooks], requestLogging: false }));
     const post = (
       name: string,
       headers: Record<string, string>,
@@ -415,12 +407,12 @@ describe("a secret looked up for each delivery", () => {
 
 describe("the services a lookup or a verifier uses", () => {
   const lookupApp = (verify: "lookup" | "verifier") => {
-    const hooks = defineService("typed");
+    const hooks = Brick.Service("typed");
     const push =
       verify === "lookup"
         ? hooks.webhook({
             name: "push",
-            verify: hmacSignature({
+            verify: Brick.hmacSignature({
               secret: function* ({ params }) {
                 const found = yield* (yield* Tenants).secretOf(params.t!);
                 return found === undefined ? undefined : Redacted.make(found);
@@ -449,7 +441,7 @@ describe("the services a lookup or a verifier uses", () => {
     it(`are required by the app's layer, as an execute's are: a ${kind}`, () => {
       const { hooks, push } = lookupApp(kind);
       expect(() =>
-        brick({
+        Brick.App({
           services: [hooks],
           actions: [push],
           layer: tenants,
@@ -457,7 +449,7 @@ describe("the services a lookup or a verifier uses", () => {
         }),
       ).not.toThrow();
       expect(() =>
-        brick({
+        Brick.App({
           services: [hooks],
           actions: [push],
           // @ts-expect-error the layer does not provide Tenants
@@ -468,7 +460,7 @@ describe("the services a lookup or a verifier uses", () => {
     });
 
   it("run for a generator verifier, which gets the path parameters", async () => {
-    const hooks = defineService("verifying");
+    const hooks = Brick.Service("verifying");
     hooks.webhook({
       name: "push",
       absolutePath: "/verify/:t",
@@ -481,7 +473,7 @@ describe("the services a lookup or a verifier uses", () => {
       execute: () => Effect.void,
     });
     const app = track(
-      brick({ services: [hooks], layer: tenants, requestLogging: false }),
+      Brick.App({ services: [hooks], layer: tenants, requestLogging: false }),
     );
     const send = (tenant: string) =>
       app.handle(
@@ -507,10 +499,10 @@ describe("a webhook's raw body", () => {
 });
 
 describe("absolutePath", () => {
-  const hook = (service: AnyService, config = {}) =>
+  const hook = (service: Brick.AnyService, config = {}) =>
     service.webhook({
       name: "stripe",
-      verify: hmacSignature({
+      verify: Brick.hmacSignature({
         secret: "s",
         header: "x-signature",
         prefix: "sha256=",
@@ -528,10 +520,10 @@ describe("absolutePath", () => {
     });
 
   it("serves the webhook at that path alone, outside the app prefix and the service", async () => {
-    const hooks = defineService("billing");
+    const hooks = Brick.Service("billing");
     hook(hooks, { absolutePath: "/webhooks/stripe" });
     const app = track(
-      brick({ services: [hooks], requestLogging: false } as never),
+      Brick.App({ services: [hooks], requestLogging: false } as never),
     );
     expect((await app.handle(request("/webhooks/stripe"))).status).toBe(200);
     expect((await app.handle(request("/api/billing/stripe"))).status).toBe(404);
@@ -546,10 +538,10 @@ describe("absolutePath", () => {
   });
 
   it("leaves a webhook with a service-relative path where it was", async () => {
-    const hooks = defineService("billing");
+    const hooks = Brick.Service("billing");
     hook(hooks, { path: "/stripe-events" });
     const app = track(
-      brick({ services: [hooks], requestLogging: false } as never),
+      Brick.App({ services: [hooks], requestLogging: false } as never),
     );
     expect(
       (await app.handle(request("/api/billing/stripe-events"))).status,
@@ -558,7 +550,7 @@ describe("absolutePath", () => {
   });
 
   it("does not take the service's name segment from an action of that name", () => {
-    const hooks = defineService("billing");
+    const hooks = Brick.Service("billing");
     hook(hooks, { absolutePath: "/webhooks/stripe" });
     hooks.action({
       name: "Stripe",
@@ -566,20 +558,20 @@ describe("absolutePath", () => {
       execute: () => Effect.void,
     } as never);
     expect(() =>
-      brick({ services: [hooks], requestLogging: false } as never),
+      Brick.App({ services: [hooks], requestLogging: false } as never),
     ).not.toThrow();
   });
 
   it("throws at startup for a path another webhook, an action, an endpoint or a built-in route holds", () => {
     const build = (
-      setup: (hooks: AnyService) => void,
+      setup: (hooks: Brick.AnyService) => void,
       options: Record<string, unknown> = {},
     ) => {
-      const hooks = defineService("billing");
+      const hooks = Brick.Service("billing");
       hook(hooks, { absolutePath: "/webhooks/stripe" });
       setup(hooks);
       return () =>
-        brick({
+        Brick.App({
           services: [hooks],
           requestLogging: false,
           ...options,
@@ -590,17 +582,17 @@ describe("absolutePath", () => {
         hook(hooks, { name: "other", absolutePath: "/webhooks/stripe" }),
       ),
     ).toThrow("a webhook cannot share its route");
-    const other = defineService("api");
+    const other = Brick.Service("api");
     other.action({
       name: "x",
       public: true,
       path: "/y",
       execute: () => Effect.void,
     } as never);
-    const hooks = defineService("billing");
+    const hooks = Brick.Service("billing");
     hook(hooks, { absolutePath: "/api/api/y" });
     expect(() =>
-      brick({ services: [hooks, other], requestLogging: false } as never),
+      Brick.App({ services: [hooks, other], requestLogging: false } as never),
     ).toThrow("a webhook cannot share its route");
     expect(
       build(() => {}, {
@@ -617,14 +609,14 @@ describe("absolutePath", () => {
 
   it("throws at startup for Brick's own routes and what is under them, for any method", () => {
     const at = (absolutePath: string, options = {}, method = "POST") => {
-      const hooks = defineService("billing");
+      const hooks = Brick.Service("billing");
       hook(hooks, {
         absolutePath,
         method,
         ...(method === "GET" && { verify: () => Effect.succeed(true) }),
       });
       return () =>
-        brick({
+        Brick.App({
           services: [hooks],
           requestLogging: false,
           ...options,
@@ -654,7 +646,7 @@ describe("absolutePath", () => {
   });
 
   it("throws for a GET webhook on a socket's path", () => {
-    const chat = defineService("chat");
+    const chat = Brick.Service("chat");
     chat.socket({ name: "live", input: {}, output: {}, handlers: {} });
     hook(chat, {
       absolutePath: "/api/chat/live",
@@ -662,12 +654,12 @@ describe("absolutePath", () => {
       verify: () => Effect.succeed(true),
     });
     expect(() =>
-      brick({ services: [chat], requestLogging: false } as never),
+      Brick.App({ services: [chat], requestLogging: false } as never),
     ).toThrow("conflicts with a socket");
   });
 
   it("refuses a path that is not a path, and one given with path", () => {
-    const hooks = defineService("billing");
+    const hooks = Brick.Service("billing");
     for (const absolutePath of [
       "webhooks",
       "",
@@ -700,16 +692,16 @@ describe("absolutePath", () => {
       "/_bricks",
     ])
       expect(() =>
-        hook(defineService(`ok${absolutePath.length}`), { absolutePath }),
+        hook(Brick.Service(`ok${absolutePath.length}`), { absolutePath }),
       ).not.toThrow();
   });
 
   it("keeps the app's prefix off an absolutePath and on a default route", async () => {
-    const hooks = defineService("billing");
+    const hooks = Brick.Service("billing");
     hook(hooks, { absolutePath: "/webhooks/stripe" });
     hook(hooks, { name: "plain" });
     const app = track(
-      brick({
+      Brick.App({
         services: [hooks],
         prefix: "/v2",
         requestLogging: false,
@@ -738,9 +730,9 @@ describe("absolutePath", () => {
   });
 
   it("keeps an input field in the body when it is named like a path parameter", async () => {
-    const hooks = defineService("named");
+    const hooks = Brick.Service("named");
     hook(hooks, { absolutePath: "/hooks/:id", input: Payload });
-    const app = track(brick({ services: [hooks], requestLogging: false }));
+    const app = track(Brick.App({ services: [hooks], requestLogging: false }));
     const spec = JSON.stringify(
       await (
         await app.handle(new Request("http://localhost/openapi.json"))
@@ -755,19 +747,21 @@ describe("absolutePath", () => {
 
 describe("a failed lookup and a rate limit that rejects, both answering 503", () => {
   it("logs and reports the lookup's 503, and keeps the limit's 503 quiet", async () => {
-    const inner = memory();
-    const down = defineStorage({
+    const inner = Brick.memory();
+    const down = Brick.Storage({
       driver: {
         ...inner,
         increment: () =>
-          Promise.reject(new StorageUnavailableError({ message: "down" })),
+          Promise.reject(
+            new Brick.StorageUnavailableError({ message: "down" }),
+          ),
       },
     });
-    const hooks = defineService("hooks");
+    const hooks = Brick.Service("hooks");
     hooks.webhook({
       name: "push",
       absolutePath: "/hooks/:tenant",
-      verify: hmacSignature({
+      verify: Brick.hmacSignature({
         secret: function* ({ params }) {
           const found = yield* (yield* Tenants).secretOf(params.tenant!);
           return found === undefined ? undefined : Redacted.make(found);
@@ -787,7 +781,7 @@ describe("a failed lookup and a rate limit that rejects, both answering 503", ()
     });
     const reported: unknown[] = [];
     const app = track(
-      brick({
+      Brick.App({
         services: [hooks],
         layer: tenants,
         storage: down,

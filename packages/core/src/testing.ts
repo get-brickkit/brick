@@ -5,7 +5,7 @@ import type { LayerCheck, LayerOut } from "./app-requirements";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { ProcessRole } from "./role";
-import { brick, type BrickApp, type BrickOptions } from "./server";
+import { App, type AppOptions } from "./server";
 
 /**
  * An app under test, as a service: `yield* TestApp` gives the app and a `fetch`
@@ -14,7 +14,7 @@ import { brick, type BrickApp, type BrickOptions } from "./server";
 export class TestApp extends Context.Service<
   TestApp,
   {
-    readonly app: BrickApp;
+    readonly app: App;
     /** `fetch` against the app, without a port: `await fetch("/api/orders/ship", { method: "POST" })`, or a `Request` as the first argument. */
     readonly fetch: (
       path: string | URL | Request,
@@ -24,7 +24,7 @@ export class TestApp extends Context.Service<
 >()("@brickkit/core/TestApp") {
   /**
    * The app's runtime as a layer, for tests that run in Effect. It provides
-   * what `brick` gives its callbacks: the services of `layer`, the databases
+   * what `Brick.App` gives its callbacks: the services of `layer`, the databases
    * and `TestApp`. A test then runs actions directly, as `yield* ship.run(input)`,
    * with a `Layer.succeed(Actor, ...)` double for whatever the service's
    * middleware would provide. The app starts when the layer is built (so its
@@ -44,7 +44,7 @@ export class TestApp extends Context.Service<
    * `app.events.schedules.trigger(name)`. On Postgres a schedule's claim is
    * timed by the database's `now()`, which `TestClock` does not move.
    *
-   * It takes the options of `brick`, `actions` included. It provides the
+   * It takes the options of `Brick.App`, `actions` included. It provides the
    * services Brick always provides (the databases, `ProcessRole`,
    * `BackgroundScope`); `Events`, `AppStorage` and `Telemetry` are in the
    * context when their option is set, but not in the type: read the events as
@@ -72,7 +72,7 @@ export class TestApp extends Context.Service<
       never
     >,
   >(
-    options: BrickOptions<TActions, TLayer> & LayerCheck<TActions, TLayer> = {},
+    options: AppOptions<TActions, TLayer> & LayerCheck<TActions, TLayer> = {},
   ): Layer.Layer<
     | TestApp
     | LayerOut<TLayer>
@@ -83,8 +83,8 @@ export class TestApp extends Context.Service<
   > {
     return Layer.effectContext(
       Effect.gen(function* () {
-        const given = options as BrickOptions;
-        const app = brick({
+        const given = options as AppOptions;
+        const app = App({
           requestLogging: false,
           ...given,
           // A test replaces what reads the secrets with doubles; one it reaches still fails on `require()`.

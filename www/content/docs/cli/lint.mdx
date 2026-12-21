@@ -119,7 +119,7 @@ tables/orders.table.ts        export const ordersTable = sqliteTable("orders")  
 
 ### service-folder
 
-A `*.service.ts` file holds one `defineService`, in `services/<name>/<name>.service.ts`.
+A `*.service.ts` file holds one `Brick.Service`, in `services/<name>/<name>.service.ts`.
 
 ```text
 src/services/shop/orders.service.ts     defines "orders"   flagged: Service "orders" lives in src/services/orders/orders.service.ts.
@@ -139,13 +139,13 @@ billingService.action({ name: "charge" /* ... */ });
 
 ### single-app-entry
 
-An app rule. The project calls `brick()` once, in the configured entry. A second app in another file splits the routes, events, and schedules between two objects that never see each other.
+An app rule. The project calls `Brick.App()` once, in the configured entry. A second app in another file splits the routes, events, and schedules between two objects that never see each other.
 
 ```ts title="src/services/orders/test-app.ts" nocheck="a code sample a rule flags, with names it does not define"
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
 // Flagged: brick() is called outside the entry (src/app.ts); keep one app.
-export const app = brick({ services: [ordersService] });
+export const app = Brick.App({ services: [ordersService] });
 ```
 
 ## Boundary rules
@@ -188,7 +188,7 @@ Files under `web/` are browser code. They import only `@brickkit/core/client`, `
 
 ```ts title="web/src/api.ts" nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Browser code imports only @brickkit/core/client and the generated contract, not "@brickkit/core".
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
 // Correct:
 import { createBrickClient } from "@brickkit/core/client";
@@ -285,7 +285,7 @@ uptime.action({
 An app rule. When a service has an event catalog, every name it emits is in that catalog: the names an action lists in `emits`, and the string names passed to `emitEvent("name", ...)` in the service's folder. A service without a catalog may emit any name. An event passed as a reference, such as `emitEvent(ordersService.events.shipped, ...)`, is always declared.
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
-const ordersService = defineService("orders", {
+const ordersService = Brick.Service("orders", {
   events: { shipped: Schema.Struct({ id: Schema.String }) },
 });
 
@@ -356,7 +356,7 @@ ordersService.action({
 
 These rules are in `recommended`. `explicit-access` is in `plugin` too.
 
-Two rules, `explicit-access` and `socket-guard`, count a service's `middleware` as protection. The rules read the `middleware` list in the `defineService` call, and an empty list, `undefined`, a comment, or a string does not count. They cannot run the middleware, so they cannot tell whether it refuses a caller with no credentials. Middleware that resolves for everyone, such as one that returns `{ admin: false }`, protects nothing, and the rules still pass. For middleware to count as protection, its `resolve` must fail with `Unauthorized` for a caller who is not signed in.
+Two rules, `explicit-access` and `socket-guard`, count a service's `middleware` as protection. The rules read the `middleware` list in the `Brick.Service` call, and an empty list, `undefined`, a comment, or a string does not count. They cannot run the middleware, so they cannot tell whether it refuses a caller with no credentials. Middleware that resolves for everyone, such as one that returns `{ admin: false }`, protects nothing, and the rules still pass. For middleware to count as protection, its `resolve` must fail with `Unauthorized` for a caller who is not signed in.
 
 ### explicit-access
 
@@ -377,7 +377,7 @@ order.action({
 });
 
 // Flagged: Anyone can call this action: its service has no middleware. Add middleware to the service, a guard here, or public: true to say it is open.
-const status = defineService("status");
+const status = Brick.Service("status");
 status.action({ name: "ping", execute: ping });
 
 // Correct:
@@ -485,15 +485,15 @@ actions/get-summary.test.ts                   correct
 
 ### plugin-manifest
 
-In the `plugin` preset. `definePlugin` has a scoped package name, a `brick` version range, and `options` declared as a schema with a description on each option. Its setup parts are synchronous and open no connections: open them in `on("start")` and close them in `on("stop")`.
+In the `plugin` preset. `Brick.Plugin` has a scoped package name, a `brick` version range, and `options` declared as a schema with a description on each option. Its setup parts are synchronous and open no connections: open them in `on("start")` and close them in `on("stop")`.
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Give the plugin a scoped package name, such as "@acme/brick-comments".
 // Flagged: Declare the Brick versions this plugin supports: brick: "^0.17.0".
-export default definePlugin({ name: "comments" /* ... */ });
+export default Brick.Plugin({ name: "comments" /* ... */ });
 
 // Correct:
-export default definePlugin({
+export default Brick.Plugin({
   name: "@acme/brick-comments",
   brick: "^0.17.0",
   options: Schema.Struct({

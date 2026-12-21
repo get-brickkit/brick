@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { AnyDatabaseHandle, BrickApp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { Cause, Effect, Exit } from "effect";
 import { ConfigError } from "./config";
 import type { Hint, MissingHint } from "drizzle-kit/api-postgres";
@@ -44,7 +44,7 @@ const columnsOf = (table: Table) =>
     (table as Record<symbol, Record<string, Column>>)[TABLE_COLUMNS]!,
   );
 
-/** How `defineDatabase` was told to connect: its SQLite file or Postgres URL, and the engine's options. */
+/** How `Brick.Database` was told to connect: its SQLite file or Postgres URL, and the engine's options. */
 type DatabaseConnection =
   | { engine: "sqlite"; filename: string; foreignKeys?: boolean; wal?: boolean }
   | {
@@ -55,9 +55,9 @@ type DatabaseConnection =
       prepare?: boolean;
     };
 
-/** What an `@brickkit/core` `defineDatabase` handle offers the CLI. */
+/** What an `@brickkit/core` `Brick.Database` handle offers the CLI. */
 interface DatabaseHandle {
-  name?: string;
+  name: string;
   engine: "sqlite" | "postgres";
   tables: Record<string, unknown>;
   connection: DatabaseConnection;
@@ -67,13 +67,13 @@ interface DatabaseHandle {
 
 /** A database the app's services use, with every table Brick knows on it. */
 export interface AppDatabase {
-  /** `defineDatabase({ name })`, else the first service that uses it. */
+  /** `Brick.Database`'s name, which is the folder of its migrations. */
   name: string;
   engine: "sqlite" | "postgres";
-  /** What `push` connects with, as `defineDatabase` was given it. */
+  /** What `push` connects with, as `Brick.Database` was given it. */
   connection: DatabaseConnection;
-  /** The `defineDatabase` handle, which `migrate` applies the migrations through. */
-  handle: AnyDatabaseHandle;
+  /** The `Brick.Database` handle, which `migrate` applies the migrations through. */
+  handle: Brick.AnyDatabaseHandle;
   tables: Table[];
 }
 
@@ -124,16 +124,14 @@ function uniqueColumnsAsIndexes(table: Table): void {
 }
 
 /**
- * The app's databases and their tables: those passed to `defineDatabase`
+ * The app's databases and their tables: those passed to `Brick.Database`
  * (outbox tables included), resource tables, and the tables plugins own.
- * Throws when two handles share a name, since the name picks the migrations folder.
  */
-export function appDatabases(app: BrickApp): AppDatabase[] {
+export function appDatabases(app: Brick.App): AppDatabase[] {
   const found = new Map<
     unknown,
     {
       name: string;
-      services: number;
       tables: Set<Table>;
       handle: DatabaseHandle;
     }
@@ -144,14 +142,12 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
     let entry = found.get(database);
     if (!entry) {
       entry = {
-        name: database.name ?? service.name,
-        services: 0,
+        name: database.name,
         tables: new Set(),
         handle: database,
       };
       found.set(database, entry);
     }
-    entry.services++;
     // By table object: same-named tables in different Postgres schemas both count.
     const own: unknown[] = service
       .listResources()
@@ -166,23 +162,11 @@ export function appDatabases(app: BrickApp): AppDatabase[] {
   const databases = [...found.values()].filter(
     (entry) => entry.tables.size > 0,
   );
-  const names = new Set<string>();
-  for (const entry of databases) {
-    if (entry.handle.name === undefined && entry.services > 1)
-      throw new ConfigError(
-        `Brick: services share a database without a name, so its migrations folder would follow service order; give it \`defineDatabase({ name })\`.`,
-      );
-    if (names.has(entry.name))
-      throw new ConfigError(
-        `Brick: two databases are named "${entry.name}"; give each \`defineDatabase({ name })\` its own name, or share one handle between the services.`,
-      );
-    names.add(entry.name);
-  }
   return databases.map((entry) => ({
     name: entry.name,
     engine: entry.handle.engine,
     connection: entry.handle.connection,
-    handle: entry.handle as unknown as AnyDatabaseHandle,
+    handle: entry.handle as unknown as Brick.AnyDatabaseHandle,
     tables: [...entry.tables],
   }));
 }
@@ -201,7 +185,7 @@ export interface DbCommandOptions {
 /** Run `brick db generate|migrate|push` against every database of the app. */
 export async function runDbCommand(
   command: "generate" | "migrate" | "push",
-  app: BrickApp,
+  app: Brick.App,
   options: DbCommandOptions,
 ): Promise<void> {
   const databases = appDatabases(app);
@@ -211,7 +195,7 @@ export async function runDbCommand(
   const hosted = databases.find((entry) => "Client" in entry.handle);
   if (hosted && command !== "generate")
     throw new ConfigError(
-      `Brick: the database "${hosted.name}" has no URL (\`engine: "postgres"\` in defineDatabase), so \`brick db ${command}\` cannot connect to it. Apply its migrations with \`migrateDatabase(database, folder)\` where the host provides its client, or load an app here whose defineDatabase has a \`postgres\` URL.`,
+      `Brick: the database "${hosted.name}" has no URL (\`engine: "postgres"\` in Brick.Database), so \`brick db ${command}\` cannot connect to it. Apply its migrations with \`migrateDatabase(database, folder)\` where the host provides its client, or load an app here whose Brick.Database has a \`postgres\` URL.`,
     );
   // All or nothing: a folder without migrations stops migrate before any database moves.
   if (command === "migrate")
@@ -269,7 +253,7 @@ interface Connection {
   close(): Promise<void>;
 }
 
-/** Open the connection `defineDatabase` describes, run `use` with it, and close it. */
+/** Open the connection `Brick.Database` describes, run `use` with it, and close it. */
 async function withConnection<T>(
   entry: AppDatabase,
   use: (connection: Connection) => Promise<T>,

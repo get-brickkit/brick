@@ -1,11 +1,4 @@
-import {
-  brick,
-  defineDatabase,
-  definePlugin,
-  defineService,
-  migrateDatabase,
-  outboxTable,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import {
   pgTable,
@@ -34,11 +27,13 @@ export function dbApp(env: Record<string, string | undefined>) {
     body: env.BRICK_DB_REBUILD ? text("body") : text("body").notNull(),
     ...(env.BRICK_DB_V2 ? { title: text("title") } : {}),
   });
-  // A resource table not passed to defineDatabase.
+  // A resource table not passed to Brick.Database.
   const tags = table("tags", { id: text("id").primaryKey() });
-  const outbox = url ? outboxTable("postgres") : outboxTable("sqlite");
+  const outbox = url
+    ? Brick.outboxTable("postgres")
+    : Brick.outboxTable("sqlite");
 
-  const audit = definePlugin({
+  const audit = Brick.Plugin({
     name: "@acme/brick-audit",
     tables: ({ table, text }) => ({
       log: table("log", { id: text("id").primaryKey() }),
@@ -59,25 +54,23 @@ export function dbApp(env: Record<string, string | undefined>) {
       }
     : {};
 
-  const name = env.BRICK_DB_NAME;
+  const name = env.BRICK_DB_NAME ?? "notes";
   const tables = { notes, outbox, ...children };
   const database = url
-    ? defineDatabase({ postgres: url, tables, ...(name && { name }) })
-    : defineDatabase({
+    ? Brick.Database(name, { postgres: url, tables })
+    : Brick.Database(name, {
         sqlite: env.BRICK_DB_FILE ?? ":memory:",
         tables,
-        ...(name && { name }),
       });
 
-  const service = defineService("notes", { database: database as any });
+  const service = Brick.Service("notes", { database: database as any });
   service.resource({ name: "tag", table: tags, id: tags.id }).use(audit());
 
   const billingFile = env.BRICK_DB_BILLING;
   const billing = billingFile
     ? [
-        defineService("billing", {
-          database: defineDatabase({
-            name: "billing",
+        Brick.Service("billing", {
+          database: Brick.Database("billing", {
             sqlite: billingFile,
             tables: {
               invoices: sqliteTable("invoices", {
@@ -90,13 +83,13 @@ export function dbApp(env: Record<string, string | undefined>) {
     : [];
 
   const migrations = env.BRICK_DB_MIGRATIONS;
-  return brick({
+  return Brick.App({
     services: [service, ...billing],
     requestLogging: false,
     ...(migrations && {
-      layer: Layer.effectDiscard(migrateDatabase(database, migrations)).pipe(
-        Layer.provide(database.layer),
-      ),
+      layer: Layer.effectDiscard(
+        Brick.migrateDatabase(database, migrations),
+      ).pipe(Layer.provide(database.layer)),
     }),
   });
 }

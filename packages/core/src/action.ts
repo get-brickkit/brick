@@ -167,7 +167,7 @@ type RunArgs<TInput> = TInput extends AnySchema
   ? [input: TInput["Type"], ctx?: CallContext]
   : [input?: undefined, ctx?: CallContext];
 
-/** A declared action: serve it with `brick`, or call it with `run`. */
+/** A declared action: serve it with `Brick.App`, or call it with `run`. */
 export interface Action<
   TInput extends AnySchema | undefined,
   TOutput extends AnySchema | undefined,
@@ -203,7 +203,7 @@ export interface Action<
   >;
   /**
    * Type only, never set: what the action needs, with the services its
-   * middleware provides marked (`Via`). `brick({ actions })` reads it.
+   * middleware provides marked (`Via`). `Brick.App({ actions })` reads it.
    */
   readonly "~requires"?: R;
   /** Set on a webhook, for the server and OpenAPI. */

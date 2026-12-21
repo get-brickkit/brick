@@ -37,23 +37,21 @@ suite("a database without a URL", () => {
   cleanupAfterAll(
     `drop table if exists "orders_${id}", "calls_${id}", "outbox_${id}" cascade`,
   );
-  const shop = Brick.defineDatabase({
-    name: "shop",
+  const shop = Brick.Database("shop", {
     engine: "postgres",
     tables: { orders, outbox },
   });
-  const phone = Brick.defineDatabase({
-    name: "phone",
+  const phone = Brick.Database("phone", {
     engine: "postgres",
     tables: { calls },
   });
 
   it("runs on the client of its name, and shares the host's layer", async () => {
-    const ordersService = Brick.defineService("orders", {
+    const ordersService = Brick.Service("orders", {
       database: shop,
       events: { placed: Schema.Struct({ id: Schema.String }) },
     });
-    const callsService = Brick.defineService("calls", { database: phone });
+    const callsService = Brick.Service("calls", { database: phone });
     const whoAmI = (db: { execute: (query: any) => Effect.Effect<any, any> }) =>
       Effect.map(
         Effect.orDie(
@@ -123,7 +121,10 @@ suite("a database without a URL", () => {
     const who = await handler(new Request("http://host/api/calls/who"));
     expect(await who.text()).toBe(`phone_${id}`);
 
-    const check = Brick.defineDatabase({ postgres: url!, tables: { calls } });
+    const check = Brick.Database("check", {
+      postgres: url!,
+      tables: { calls },
+    });
     await waitFor(() =>
       Effect.runPromise(
         check.Database.use((db) => db.select().from(calls)).pipe(
@@ -136,8 +137,8 @@ suite("a database without a URL", () => {
   });
 
   it("says what is missing when nothing provides the client", async () => {
-    const service = Brick.defineService("orders", { database: shop });
-    const app = Brick.brick({ services: [service], requestLogging: false });
+    const service = Brick.Service("orders", { database: shop });
+    const app = Brick.App({ services: [service], requestLogging: false });
     await expect(app.start()).rejects.toThrow(
       'the database "shop" has no URL, and nothing provides its Postgres client',
     );

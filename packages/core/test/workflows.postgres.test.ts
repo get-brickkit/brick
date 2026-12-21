@@ -1,19 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
-import {
-  Activity,
-  DurableDeferred,
-  Events,
-  Workflow,
-  WorkflowEngine,
-  defineDatabase,
-  defineListener,
-  defineService,
-  outboxTable,
-  syncSchema,
-  workflowEngine,
-} from "../src";
+import * as Brick from "../src";
+import { defineListener } from "../src";
 import { createEvents } from "../src/events/hub";
 import {
   cleanupAfterAll,
@@ -29,10 +18,14 @@ useDatabase();
 
 /** A process: the engine over a fresh connection to the shared database, with the workflows' layers on top. */
 function process_(
-  ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
+  ...workflows: Layer.Layer<never, never, Brick.WorkflowEngine.WorkflowEngine>[]
 ) {
-  const database = defineDatabase({ tables: {}, postgres: url!, max: 3 });
-  const engine = workflowEngine(database);
+  const database = Brick.Database("main", {
+    tables: {},
+    postgres: url!,
+    max: 3,
+  });
+  const engine = Brick.workflowEngine(database);
   return Layer.mergeAll(
     engine,
     ...workflows.map((workflow) => Layer.provide(workflow, engine)),
@@ -54,7 +47,7 @@ function makeOrder() {
   cleanupAfterAll(
     `delete from brick_workflow_state where key like '%${name}%' or value like '%${name}%'`,
   );
-  return Workflow.make(name, {
+  return Brick.Workflow.make(name, {
     payload: { id: Schema.String },
     success: Schema.String,
     idempotencyKey: ({ id }) => id,
@@ -67,7 +60,7 @@ suite("workflowEngine on Postgres", () => {
     const calls: string[] = [];
     const handler = (payload: { id: string }) =>
       Effect.gen(function* () {
-        const reserved = yield* Activity.make({
+        const reserved = yield* Brick.Activity.make({
           name: "reserve",
           success: Schema.String,
           execute: Effect.sync(() => {
@@ -96,7 +89,7 @@ suite("workflowEngine on Postgres", () => {
     let runs = 0;
     const handler = () =>
       Effect.gen(function* () {
-        yield* Activity.make({
+        yield* Brick.Activity.make({
           name: "once",
           execute: Effect.sync(() => void runs++),
         });
@@ -118,7 +111,7 @@ suite("workflowEngine on Postgres", () => {
     let charging = false;
     const handler = (payload: { id: string }) =>
       Effect.gen(function* () {
-        const reserved = yield* Activity.make({
+        const reserved = yield* Brick.Activity.make({
           name: "reserve",
           success: Schema.String,
           execute: Effect.sync(() => {
@@ -126,7 +119,7 @@ suite("workflowEngine on Postgres", () => {
             return "reserved";
           }),
         });
-        const charged = yield* Activity.make({
+        const charged = yield* Brick.Activity.make({
           name: "charge",
           success: Schema.String,
           execute: Effect.suspend(() => {
@@ -181,7 +174,7 @@ suite("workflowEngine on Postgres", () => {
     let runs = 0;
     const handler = () =>
       Effect.gen(function* () {
-        yield* Activity.make({
+        yield* Brick.Activity.make({
           name: "work",
           execute: Effect.sync(() => void runs++),
         });
@@ -215,15 +208,15 @@ suite("workflowEngine on Postgres", () => {
     cleanupAfterAll(
       `delete from brick_workflow_state where key like '%${name}%' or value like '%${name}%'`,
     );
-    const Approval = DurableDeferred.make(`approval_${name}`, {
+    const Approval = Brick.DurableDeferred.make(`approval_${name}`, {
       success: Schema.String,
     });
-    const Review = Workflow.make(name, {
+    const Review = Brick.Workflow.make(name, {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
-    const handler = () => DurableDeferred.await(Approval);
+    const handler = () => Brick.DurableDeferred.await(Approval);
     const executionId = await Effect.runPromise(
       Review.executionId({ id: "r1" }),
     );
@@ -232,8 +225,8 @@ suite("workflowEngine on Postgres", () => {
       Effect.gen(function* () {
         yield* Review.execute({ id: "r1" }, { discard: true });
         yield* Effect.sleep(50);
-        yield* DurableDeferred.succeed(Approval, {
-          token: DurableDeferred.tokenFromExecutionId(Approval, {
+        yield* Brick.DurableDeferred.succeed(Approval, {
+          token: Brick.DurableDeferred.tokenFromExecutionId(Approval, {
             workflow: Review,
             executionId,
           }),
@@ -259,7 +252,7 @@ suite("workflowEngine on Postgres", () => {
   });
 
   it("creates its table in the app's database", async () => {
-    const database = defineDatabase({ tables: {}, postgres: url! });
+    const database = Brick.Database("main", { tables: {}, postgres: url! });
     const rows = await Effect.runPromise(
       Effect.gen(function* () {
         const db: any = yield* database.Database;
@@ -267,7 +260,9 @@ suite("workflowEngine on Postgres", () => {
           sql`select table_name from information_schema.tables where table_name = 'brick_workflow_state'`,
         )).rows;
       }).pipe(
-        Effect.provide(Layer.merge(workflowEngine(database), database.layer)),
+        Effect.provide(
+          Layer.merge(Brick.workflowEngine(database), database.layer),
+        ),
       ) as Effect.Effect<unknown[]>,
     );
     expect(rows).toHaveLength(1);
@@ -276,7 +271,7 @@ suite("workflowEngine on Postgres", () => {
 
 /** Runs a query on the database at `target` and returns its rows. */
 const rowsOn = (target: string) => (query: string) => {
-  const handle = defineDatabase({ tables: {}, postgres: target });
+  const handle = Brick.Database("handle", { tables: {}, postgres: target });
   return Effect.runPromise(
     Effect.gen(function* () {
       const db: any = yield* handle.Database;
@@ -290,7 +285,8 @@ const rowsOn = (target: string) => (query: string) => {
 suite("workflowEngine on Postgres, shared with other processes", () => {
   workflowEngineSuite(
     {
-      database: () => defineDatabase({ tables: {}, postgres: url!, max: 3 }),
+      database: () =>
+        Brick.Database("main", { tables: {}, postgres: url!, max: 3 }),
       name: () => {
         const name = `Suite_${unique()}`;
         cleanupAfterAll(
@@ -308,7 +304,11 @@ suite("workflowEngine on Postgres, shared with other processes", () => {
         target.searchParams.set("options", `-c search_path=${schema}`);
         return {
           database: () =>
-            defineDatabase({ tables: {}, postgres: target.href, max: 3 }),
+            Brick.Database("main", {
+              tables: {},
+              postgres: target.href,
+              max: 3,
+            }),
           rows: rowsOn(target.href),
         };
       },
@@ -320,7 +320,7 @@ suite("workflowEngine on Postgres, shared with other processes", () => {
 suite("workflow listeners on Postgres", () => {
   it("runs no workflow in a process that only records events (dispatch: false), and leaves its runs to one that delivers", async () => {
     const suffix = unique();
-    const outbox = outboxTable("postgres", { name: `outbox_${suffix}` });
+    const outbox = Brick.outboxTable("postgres", { name: `outbox_${suffix}` });
     cleanupAfterAll(
       `drop table if exists "outbox_${suffix}"`,
       `delete from brick_workflow_state where run_id in (select run_id from brick_workflow_state where key like 'execution/BrickListener/fulfil_${suffix}/%')`,
@@ -333,7 +333,7 @@ suite("workflow listeners on Postgres", () => {
         on: "item.create",
         workflow: true,
         run: () =>
-          Activity.make({
+          Brick.Activity.make({
             name: "charge",
             execute: Effect.suspend(() => {
               calls.push("charge");
@@ -343,22 +343,26 @@ suite("workflow listeners on Postgres", () => {
       });
     /** One process: events and the engine over the shared database. */
     const process_ = (dispatch: false | object) => {
-      const database = defineDatabase({
+      const database = Brick.Database("main", {
         postgres: url!,
         tables: { outbox },
         max: 5,
       });
-      const service = defineService(`wf_pg_${suffix}`, { database });
+      const service = Brick.Service(`wf_pg_${suffix}`, { database });
       const events = createEvents({ listeners: [listener()], dispatch }, [
         service,
       ]);
-      const migrate = Layer.effectDiscard(syncSchema(database)).pipe(
+      const migrate = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
         Layer.provide(database.layer),
       );
       const runtime = ManagedRuntime.make(
         events.layer.pipe(
           Layer.provideMerge(
-            Layer.mergeAll(database.layer, migrate, workflowEngine(database)),
+            Layer.mergeAll(
+              database.layer,
+              migrate,
+              Brick.workflowEngine(database),
+            ),
           ),
         ) as Layer.Layer<any, any, never>,
       );
@@ -372,7 +376,7 @@ suite("workflow listeners on Postgres", () => {
         record: async (payload: unknown) => {
           const db: any = await run(database.Database);
           await run(
-            Events.use((events) =>
+            Brick.Events.use((events) =>
               events.transaction(db, {}, (_tx, rec) =>
                 rec("item.create", payload),
               ),

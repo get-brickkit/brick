@@ -57,30 +57,29 @@ export const links = sqliteTable("links", {
 ```
 
 ```ts title="src/database.ts"
-import { defineDatabase, migrateDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import { databasePath } from "./secrets";
 import { links } from "./services/links/tables/links.table";
 
-export const database = defineDatabase({
-  name: "main",
+export const database = Brick.Database("main", {
   sqlite: databasePath.require(),
   tables: { links },
 });
 
 // Applies the migrations in drizzle/main when the app starts.
 export const migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 ```
 
 `name: "main"` is the folder the migrations go to, `drizzle/main`.
 
 ```ts title="src/services/links/links.service.ts"
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { database } from "../../database";
 
-export const linksService = defineService("links", { database });
+export const linksService = Brick.Service("links", { database });
 ```
 
 The schemas say what a slug and a target URL may be. The input checks them, and `Link` is what the API sends back. Both actions use these, so the spec and the client get one shape for a link:
@@ -204,7 +203,7 @@ export {};
 `title` and `version` go into the spec's `info`. `cors` lets the frontend's dev server on port 5173 call the API. The app exports its options, so the test builds the same app:
 
 ```ts title="src/app.ts"
-import { brick, defineStorage, memory } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { migrated } from "./database";
 import { linksService } from "./services/links/links.service";
@@ -213,13 +212,13 @@ export const appOptions = {
   services: [linksService],
   layer: migrated,
   // Counts the rate limits. Use redis() when several processes serve the app.
-  storage: defineStorage({ driver: memory() }),
+  storage: Brick.Storage({ driver: Brick.memory() }),
   cors: "http://localhost:5173",
   title: "Links API",
   version: "1.0.0",
 };
 
-export default brick(appOptions);
+export default Brick.App(appOptions);
 ```
 
 Write the first migration from the table, then check the types and the lint rules:

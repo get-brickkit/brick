@@ -1,27 +1,18 @@
 import { expect, it, spyOn } from "bun:test";
 import { format } from "node:util";
 import { Effect, Schema } from "effect";
-import {
-  brick,
-  defineService,
-  InternalServerError,
-  defineServicePlugin,
-  generateOpenApiSpec,
-  redact,
-  Sensitive,
-  type Reveal,
-} from "../src";
+import * as Brick from "../src";
 import { postJson, track } from "./helpers";
 
 const TOKEN = "tok_live_4f9a8b7c6d5e";
 
 const Credential = Schema.Struct({
   id: Schema.String,
-  accessToken: Schema.optionalKey(Sensitive(Schema.String)),
+  accessToken: Schema.optionalKey(Brick.Sensitive(Schema.String)),
 });
 
-function credentials(reveal?: Reveal<{ readonly id: string }>) {
-  const service = defineService("integrations");
+function credentials(reveal?: Brick.Reveal<{ readonly id: string }>) {
+  const service = Brick.Service("integrations");
   const action = service.action({
     name: "getCredential",
     input: Schema.Struct({ id: Schema.String }),
@@ -31,7 +22,7 @@ function credentials(reveal?: Reveal<{ readonly id: string }>) {
       Effect.succeed({ id: input.id, accessToken: TOKEN }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   return { action, app };
 }
@@ -63,18 +54,18 @@ it("strips a sensitive output field by default, over HTTP and in-process", async
 });
 
 it("keeps a required sensitive field when reveal is true", async () => {
-  const service = defineService("keys");
+  const service = Brick.Service("keys");
   const action = service.action({
     name: "createApiKey",
     output: Schema.Struct({
       id: Schema.String,
-      secret: Sensitive(Schema.String),
+      secret: Brick.Sensitive(Schema.String),
     }),
     reveal: true,
     execute: () => Effect.succeed({ id: "k1", secret: TOKEN }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   const response = await postJson(app, "/api/keys/create-api-key");
   expect(await response.json()).toEqual({ id: "k1", secret: TOKEN });
@@ -85,7 +76,7 @@ it("keeps a required sensitive field when reveal is true", async () => {
 });
 
 it("asks reveal per field and call: one caller gets the field, another does not", async () => {
-  const service = defineService("integrations");
+  const service = Brick.Service("integrations");
   const action = service.action({
     name: "getCredential",
     input: Schema.Struct({ id: Schema.String }),
@@ -107,19 +98,19 @@ it("follows nested objects and arrays, naming each field by its JSON pointer", a
     { id: "a", token: "token-a-123456" },
     { id: "b", token: "token-b-123456" },
   ];
-  const service = defineService("tokens");
+  const service = Brick.Service("tokens");
   const action = service.action({
     name: "listTokens",
     output: Schema.Struct({
       items: Schema.Array(
         Schema.Struct({
           id: Schema.String,
-          token: Schema.optionalKey(Sensitive(Schema.String)),
+          token: Schema.optionalKey(Brick.Sensitive(Schema.String)),
         }),
       ),
       owner: Schema.Struct({
         name: Schema.String,
-        key: Schema.optionalKey(Sensitive(Schema.String)),
+        key: Schema.optionalKey(Brick.Sensitive(Schema.String)),
       }),
     }),
     reveal: ({ field }) => {
@@ -158,15 +149,15 @@ it("removes the field when reveal answers anything but true, or fails", async ()
 });
 
 it("removes sensitive record values and union branch fields", async () => {
-  const service = defineService("shapes");
+  const service = Brick.Service("shapes");
   const action = service.action({
     name: "all",
     output: Schema.Struct({
-      env: Schema.Record(Schema.String, Sensitive(Schema.String)),
+      env: Schema.Record(Schema.String, Brick.Sensitive(Schema.String)),
       either: Schema.Union([
         Schema.Struct({
           kind: Schema.Literal("a"),
-          secret: Schema.optionalKey(Sensitive(Schema.String)),
+          secret: Schema.optionalKey(Brick.Sensitive(Schema.String)),
         }),
         Schema.Struct({ kind: Schema.Literal("b") }),
       ]),
@@ -186,11 +177,11 @@ it("removes sensitive record values and union branch fields", async () => {
 it("refuses at startup a required sensitive output field without reveal: true", () => {
   for (const reveal of [undefined, false, () => Effect.succeed(true)])
     expect(() =>
-      defineService("leaky").action({
+      Brick.Service("leaky").action({
         name: "leaky",
         output: Schema.Struct({
           items: Schema.Array(
-            Schema.Struct({ token: Sensitive(Schema.String) }),
+            Schema.Struct({ token: Brick.Sensitive(Schema.String) }),
           ),
         }),
         reveal,
@@ -203,11 +194,11 @@ it("refuses at startup a required sensitive output field without reveal: true", 
 
 it("refuses at startup an output whose stripping would remove a public field", () => {
   expect(() =>
-    defineService("shadow").action({
+    Brick.Service("shadow").action({
       name: "shadow",
       output: Schema.Union([
         Schema.Struct({
-          value: Schema.optionalKey(Sensitive(Schema.String)),
+          value: Schema.optionalKey(Brick.Sensitive(Schema.String)),
         }),
         Schema.Struct({ value: Schema.String }),
       ]),
@@ -222,11 +213,11 @@ it("refuses at startup a mark inside a recursive schema", () => {
     readonly next?: Node;
   }
   const Node: Schema.Codec<Node> = Schema.Struct({
-    secret: Sensitive(Schema.String),
+    secret: Brick.Sensitive(Schema.String),
     next: Schema.optionalKey(Schema.suspend((): Schema.Codec<Node> => Node)),
   });
   expect(() =>
-    defineService("loop").action({
+    Brick.Service("loop").action({
       name: "loop",
       input: Schema.Struct({ node: Schema.suspend(() => Node) }),
       execute: () => Effect.succeed(1),
@@ -235,12 +226,12 @@ it("refuses at startup a mark inside a recursive schema", () => {
 });
 
 it("keeps a sensitive input value out of logs and the error response", async () => {
-  const service = defineService("auth");
+  const service = Brick.Service("auth");
   service.action({
     name: "connect",
     input: Schema.Struct({
       user: Schema.String,
-      password: Sensitive(Schema.String),
+      password: Brick.Sensitive(Schema.String),
     }),
     execute: ({ input }) =>
       Effect.gen(function* () {
@@ -252,7 +243,7 @@ it("keeps a sensitive input value out of logs and the error response", async () 
       }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   let response!: Response;
   const output = await lines(async () => {
@@ -275,15 +266,15 @@ class Bad extends Schema.TaggedError<Bad>()(
 ) {}
 
 it("redacts a secret registered with redact() before execute logs it or fails with it", async () => {
-  const service = defineService("secrets");
+  const service = Brick.Service("secrets");
   service.action({
     name: "load",
-    input: Schema.Struct({ password: Sensitive(Schema.String) }),
+    input: Schema.Struct({ password: Brick.Sensitive(Schema.String) }),
     errors: [Bad],
     execute: () =>
       Effect.gen(function* () {
         const key = "loaded-secret-key-9876";
-        yield* redact(key);
+        yield* Brick.redact(key);
         yield* Effect.log(`using ${key}`);
         return yield* new Bad({
           message: `rejected ${key}`,
@@ -292,7 +283,7 @@ it("redacts a secret registered with redact() before execute logs it or fails wi
       }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   let response!: Response;
   const output = await lines(async () => {
@@ -314,10 +305,10 @@ class Broke extends Schema.TaggedError<Broke>()(
 ) {}
 
 it("logs a declared 5xx error with its cause, with the input's secrets redacted from both", async () => {
-  const service = defineService("secrets");
+  const service = Brick.Service("secrets");
   service.action({
     name: "load",
-    input: Schema.Struct({ password: Sensitive(Schema.String) }),
+    input: Schema.Struct({ password: Brick.Sensitive(Schema.String) }),
     execute: ({ input }) =>
       Effect.sync(() => {
         throw Object.assign(
@@ -329,7 +320,7 @@ it("logs a declared 5xx error with its cause, with the input's secrets redacted 
       }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   let response!: Response;
   const output = await lines(async () => {
@@ -344,10 +335,10 @@ it("logs a declared 5xx error with its cause, with the input's secrets redacted 
 
 it("redacts a logged object's secret that has a newline, quotes and backslashes, or is very long", async () => {
   const awkward = 'line1\nli"ne2\\end-' + "x".repeat(300);
-  const service = defineService("awkward");
+  const service = Brick.Service("awkward");
   service.action({
     name: "log",
-    input: Schema.Struct({ secret: Sensitive(Schema.String) }),
+    input: Schema.Struct({ secret: Brick.Sensitive(Schema.String) }),
     execute: ({ input }) =>
       Effect.gen(function* () {
         yield* Effect.log({ wrapped: input.secret });
@@ -356,7 +347,7 @@ it("redacts a logged object's secret that has a newline, quotes and backslashes,
       }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   const output = await lines(() =>
     postJson(app, "/api/awkward/log", { secret: awkward }),
@@ -366,18 +357,18 @@ it("redacts a logged object's secret that has a newline, quotes and backslashes,
 });
 
 it("leaves booleans and short numbers in logs when redact() takes them", async () => {
-  const service = defineService("numbers");
+  const service = Brick.Service("numbers");
   service.action({
     name: "log",
-    input: Schema.Struct({ secret: Sensitive(Schema.String) }),
+    input: Schema.Struct({ secret: Brick.Sensitive(Schema.String) }),
     execute: () =>
       Effect.gen(function* () {
-        yield* redact({ flag: true, small: 42, big: 123456789 });
+        yield* Brick.redact({ flag: true, small: 42, big: 123456789 });
         yield* Effect.log({ flag: true, small: 42, big: 123456789 });
       }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   const output = await lines(() =>
     postJson(app, "/api/numbers/log", { secret: TOKEN }),
@@ -388,10 +379,10 @@ it("leaves booleans and short numbers in logs when redact() takes them", async (
 });
 
 it("keeps two concurrent requests' sets apart", async () => {
-  const service = defineService("pair");
+  const service = Brick.Service("pair");
   service.action({
     name: "echo",
-    input: Schema.Struct({ secret: Sensitive(Schema.String) }),
+    input: Schema.Struct({ secret: Brick.Sensitive(Schema.String) }),
     execute: ({ input }) =>
       Effect.gen(function* () {
         yield* Effect.sleep("20 millis");
@@ -399,7 +390,7 @@ it("keeps two concurrent requests' sets apart", async () => {
       }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   const output = await lines(() =>
     Promise.all([
@@ -413,16 +404,16 @@ it("keeps two concurrent requests' sets apart", async () => {
 });
 
 it("marks a sensitive input write-only in OpenAPI", () => {
-  const service = defineService("auth");
+  const service = Brick.Service("auth");
   service.action({
     name: "connect",
     input: Schema.Struct({
       user: Schema.String,
-      password: Sensitive(Schema.String),
+      password: Brick.Sensitive(Schema.String),
     }),
     execute: () => Effect.succeed(1),
   });
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   const schema =
     spec.paths["/api/auth/connect"].post.requestBody.content["application/json"]
       .schema;
@@ -431,7 +422,7 @@ it("marks a sensitive input write-only in OpenAPI", () => {
 });
 
 it("leaves an action without sensitive fields alone", async () => {
-  const service = defineService("plain");
+  const service = Brick.Service("plain");
   const action = service.action({
     name: "plain",
     output: Schema.Struct({ id: Schema.String }),
@@ -441,17 +432,17 @@ it("leaves an action without sensitive fields alone", async () => {
 });
 
 it("tells an array item that cannot be removed apart from a record value, which can", () => {
-  const service = defineService("records");
+  const service = Brick.Service("records");
   expect(() =>
     service.action({
       name: "items",
-      output: Schema.Array(Sensitive(Schema.String)),
+      output: Schema.Array(Brick.Sensitive(Schema.String)),
       execute: () => Effect.succeed([] as readonly string[]),
     }),
   ).toThrow(/an array item cannot be absent/);
   const values = service.action({
     name: "values",
-    output: Schema.Record(Schema.String, Sensitive(Schema.String)),
+    output: Schema.Record(Schema.String, Brick.Sensitive(Schema.String)),
     execute: () => Effect.succeed({ a: TOKEN } as Record<string, string>),
   });
   return expect(Effect.runPromise(values.run())).resolves.toEqual({});
@@ -460,13 +451,13 @@ it("tells an array item that cannot be removed apart from a record value, which 
 it("follows a Sensitive field into a Schema.Class, for its output and its input", async () => {
   class Creds extends Schema.Class<Creds>("Creds")({
     id: Schema.String,
-    token: Schema.optionalKey(Sensitive(Schema.String)),
+    token: Schema.optionalKey(Brick.Sensitive(Schema.String)),
   }) {}
   class Login extends Schema.Class<Login>("Login")({
     user: Schema.String,
-    password: Sensitive(Schema.String),
+    password: Brick.Sensitive(Schema.String),
   }) {}
-  const service = defineService("classes");
+  const service = Brick.Service("classes");
   const read = service.action({
     name: "read",
     output: Creds,
@@ -478,13 +469,13 @@ it("follows a Sensitive field into a Schema.Class, for its output and its input"
     execute: ({ input }) =>
       Effect.gen(function* () {
         yield* Effect.log(`login with ${input.password}`);
-        return yield* new InternalServerError({
+        return yield* new Brick.InternalServerError({
           message: `bad ${input.password}`,
         });
       }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   const response = await postJson(app, "/api/classes/read");
   expect(await response.json()).toEqual({ id: "a" });
@@ -504,13 +495,13 @@ it("follows a Sensitive field into a Schema.Class, for its output and its input"
 it("asks for each row's reveal at once, not one round trip after another", async () => {
   let live = 0;
   let most = 0;
-  const service = defineService("rows");
+  const service = Brick.Service("rows");
   const action = service.action({
     name: "list",
     output: Schema.Array(
       Schema.Struct({
         id: Schema.Number,
-        secret: Schema.optionalKey(Sensitive(Schema.String)),
+        secret: Schema.optionalKey(Brick.Sensitive(Schema.String)),
       }),
     ),
     reveal: ({ field }) =>
@@ -536,9 +527,9 @@ it("asks for each row's reveal at once, not one round trip after another", async
 });
 
 it("removes a field marked only in a plugin action's runtime output", async () => {
-  const service = defineService("plugged");
+  const service = Brick.Service("plugged");
   const api = service.use(
-    defineServicePlugin({
+    Brick.ServicePlugin({
       name: "runtime",
       setup: ({ routes }) => ({
         go: routes.action({
@@ -548,7 +539,7 @@ it("removes a field marked only in a plugin action's runtime output", async () =
           output: Schema.Struct({ id: Schema.String }),
           runtimeOutput: Schema.Struct({
             id: Schema.String,
-            secret: Schema.optionalKey(Sensitive(Schema.String)),
+            secret: Schema.optionalKey(Brick.Sensitive(Schema.String)),
           }),
           execute: () =>
             Effect.succeed({ id: "a", secret: TOKEN } as { id: string }),

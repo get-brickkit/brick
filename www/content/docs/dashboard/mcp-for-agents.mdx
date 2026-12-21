@@ -63,7 +63,7 @@ None of these tools changes anything, for any caller. The schedule and workflow 
 A tool you define with `service.tool` and mark `dashboard: true` is listed beside the dashboard's tools. So is a tool that a plugin installs with the mark.
 
 ```ts
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Schema } from "effect";
@@ -72,8 +72,11 @@ const orders = sqliteTable("orders", {
   id: text("id").primaryKey(),
   status: text("status").notNull(),
 });
-const database = defineDatabase({ tables: { orders }, sqlite: "app.sqlite" });
-const shop = defineService("shop", { database });
+const database = Brick.Database("shop", {
+  tables: { orders },
+  sqlite: "app.sqlite",
+});
+const shop = Brick.Service("shop", { database });
 // ---cut---
 shop.tool({
   name: "find_order",
@@ -97,7 +100,7 @@ The dashboard calls the tool in your app, as its `/app` proxy calls an action. T
 The mark decides where a tool appears:
 
 - A tool without `dashboard: true` never appears on the dashboard's `/mcp`. A tool you serve to agents from your own MCP endpoint stays there.
-- A tool name may not repeat a dashboard tool, such as `summary`, and two services may not both mark a tool of the same name. `brick()` throws at startup when one does.
+- A tool name may not repeat a dashboard tool, such as `summary`, and two services may not both mark a tool of the same name. `Brick.App()` throws at startup when one does.
 
 ## A tool that writes needs a signed-in user
 

@@ -7,7 +7,7 @@ snippets: checked
 Every CRUD resource and record action addresses a row by one column: its id. By default it is the table's single primary key. The id's type follows the column, so a `text` id is a string in the client and an `integer` id is a number.
 
 ```ts
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const logs = sqliteTable("logs", {
@@ -15,12 +15,12 @@ export const logs = sqliteTable("logs", {
   message: text("message").notNull(),
 });
 
-const ops = defineService("ops", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { logs } }),
+const ops = Brick.Service("ops", {
+  database: Brick.Database("ops", { sqlite: ":memory:", tables: { logs } }),
 });
 
 // GET /api/ops/log/42 decodes "42" to the number 42.
-export const log = crud(ops, {
+export const log = Brick.crud(ops, {
   name: "log",
   table: logs,
   access: "public",
@@ -64,7 +64,7 @@ A client may set the id itself when the field has `create: true`. Leave it off, 
 Pass `id` to `crud` or `service.resource` when the table has a composite primary key, or when callers should address rows by another unique column, such as a slug:
 
 ```ts
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 const articles = sqliteTable("articles", {
@@ -72,12 +72,15 @@ const articles = sqliteTable("articles", {
   slug: text("slug").notNull().unique(),
   title: text("title").notNull(),
 });
-const blog = defineService("blog", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { articles } }),
+const blog = Brick.Service("blog", {
+  database: Brick.Database("blog", {
+    sqlite: ":memory:",
+    tables: { articles },
+  }),
 });
 // ---cut---
 // GET /api/blog/article/hello-world
-export const article = crud(blog, {
+export const article = Brick.crud(blog, {
   name: "article",
   table: articles,
   id: articles.slug,

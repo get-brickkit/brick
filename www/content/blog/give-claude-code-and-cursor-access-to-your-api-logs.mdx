@@ -83,17 +83,16 @@ export const signups = sqliteTable("signups", {
 ```
 
 ```ts title="src/services/waitlist/waitlist.service.ts"
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { databasePath } from "../../secrets";
 import { signups } from "./tables/signups.table";
 
-export const database = defineDatabase({
-  name: "main",
+export const database = Brick.Database("main", {
   sqlite: databasePath.require(),
   tables: { signups },
 });
 
-export const waitlist = defineService("waitlist", { database });
+export const waitlist = Brick.Service("waitlist", { database });
 ```
 
 ```ts title="src/services/waitlist/actions/join.action.ts"
@@ -135,14 +134,14 @@ export {};
 ```
 
 ```ts title="src/app.ts"
-import { brick, defineStorage, memory, migrateDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { database, waitlist } from "./services/waitlist/waitlist.service";
 
 // Applies the migrations in drizzle/main when the app starts.
 const Migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 
 export const appOptions = {
@@ -150,10 +149,10 @@ export const appOptions = {
   layer: Migrated,
   // shortcut: memory() counts the rate limit in one process and resets on restart.
   // With several processes, use redis() with a REDIS_URL from src/secrets.ts.
-  storage: defineStorage({ driver: memory() }),
+  storage: Brick.Storage({ driver: Brick.memory() }),
 };
 
-export default brick(appOptions);
+export default Brick.App(appOptions);
 ```
 
 Write the first migration from the table, then check the project:

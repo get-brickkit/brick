@@ -1,13 +1,7 @@
 // Compile-time checks for generator handlers: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
-import {
-  Forbidden,
-  Unauthorized,
-  defineAction,
-  defineService,
-  defineTool,
-  defineMiddleware,
-} from "../src";
+import * as Brick from "../src";
+import { defineAction, defineTool } from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -30,20 +24,21 @@ class Origin extends Context.Service<Origin, { url: string }>()(
 // What a middleware provides is required to run a non-public action.
 type Provided = Actor | Origin;
 
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: function* ({ request }) {
     yield* Effect.void;
-    if (!request.url) return yield* new Unauthorized({ message: "Sign in" });
+    if (!request.url)
+      return yield* new Brick.Unauthorized({ message: "Sign in" });
     return { id: "u" };
   },
 });
-const FromRequest = defineMiddleware({
+const FromRequest = Brick.Middleware({
   provides: Origin,
   resolve: ({ request }) => Effect.succeed({ url: request.url }),
 });
-const service = defineService("typed", {
+const service = Brick.Service("typed", {
   middleware: [Authenticated, FromRequest],
 });
 
@@ -66,7 +61,7 @@ const create = service.action({
   errors: [Taken],
   guard: function* () {
     const actor = yield* Actor;
-    if (!actor.id) return yield* new Forbidden({ message: "x" });
+    if (!actor.id) return yield* new Brick.Forbidden({ message: "x" });
   },
   execute: function* ({ input }) {
     assert<
@@ -103,7 +98,8 @@ const both = service.action({
   name: "both",
   guard: function* () {
     const clock = yield* Clock2;
-    if ((yield* clock.now) <= 0) return yield* new Forbidden({ message: "x" });
+    if ((yield* clock.now) <= 0)
+      return yield* new Brick.Forbidden({ message: "x" });
   },
   execute: function* () {
     const mailer = yield* Mailer;

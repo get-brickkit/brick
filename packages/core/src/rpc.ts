@@ -92,7 +92,7 @@ export interface ProxyOptions {
  * A service that is not registered, or an action it does not have, is a
  * defect when the Effect runs.
  *
- * @param service - The service to call, as `defineService` returned it.
+ * @param service - The service to call, as `Brick.Service` returned it.
  * @param options - `from` (the calling service's name, which becomes
  * `ctx.caller` in the target) and `context` (defaults for every call).
  * @example

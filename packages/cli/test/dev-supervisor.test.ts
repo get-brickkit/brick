@@ -31,7 +31,7 @@ test("worker exits are reported and edits recover without intentional-exit warni
     expect(child.exitCode).toBeNull();
     await writeFile(
       entry,
-      'import { brick } from "@brickkit/core"; export default brick({ services: [] });',
+      'import * as Brick from "@brickkit/core"; export default Brick.App({ services: [] });',
     );
     await waitFor(async () => {
       try {
@@ -64,14 +64,14 @@ test("dev generates before frontend startup, watches imported files, and recover
     result: string,
     extra = "",
   ) => `import { Effect, Schema } from "effect";
-import { defineService } from "@brickkit/core";
-const service = defineService("supervised");
+import * as Brick from "@brickkit/core";
+const service = Brick.Service("supervised");
 service.action({ name: "value", input: Schema.Struct({ id: Schema.String${extra} }), output: Schema.String, execute: () => Effect.succeed(${JSON.stringify(result)}) });
 export default service;`;
   await writeFile(dependency, actionSource("first"));
   await writeFile(
     entry,
-    `import { brick } from "@brickkit/core"; import service from ${JSON.stringify(dependency)}; export default brick({ services: [service], requestLogging: false });`,
+    `import * as Brick from "@brickkit/core"; import service from ${JSON.stringify(dependency)}; export default Brick.App({ services: [service], requestLogging: false });`,
   );
   await writeFile(
     join(directory, "frontend.ts"),
@@ -142,7 +142,7 @@ for (const mode of ["programmatic", "SIGTERM"] as const) {
     const marker = join(directory, "descendant.txt");
     await writeFile(
       entry,
-      'import { brick } from "@brickkit/core"; export default brick({ services: [], requestLogging: false });',
+      'import * as Brick from "@brickkit/core"; export default Brick.App({ services: [], requestLogging: false });',
     );
     await writeFile(
       join(directory, "descendant.ts"),
@@ -212,7 +212,7 @@ test("recovers when an external dependency has invalid syntax on initial startup
   await writeFile(dependency, "export default { broken syntax");
   await writeFile(
     entry,
-    `import { brick } from "@brickkit/core"; import service from ${JSON.stringify(dependency)}; export default brick({ services: [service], requestLogging: false });`,
+    `import * as Brick from "@brickkit/core"; import service from ${JSON.stringify(dependency)}; export default Brick.App({ services: [service], requestLogging: false });`,
   );
   const child = Bun.spawn(
     [
@@ -236,7 +236,7 @@ test("recovers when an external dependency has invalid syntax on initial startup
     expect(await Bun.file(output).exists()).toBe(false);
     await writeFile(
       dependency,
-      'import { Effect, Schema } from "effect"; import { defineService } from "@brickkit/core"; const service = defineService("initialRecovery"); service.action({ name: "ping", output: Schema.String, execute: () => Effect.succeed("pong") }); export default service;',
+      'import { Effect, Schema } from "effect"; import * as Brick from "@brickkit/core"; const service = Brick.Service("initialRecovery"); service.action({ name: "ping", output: Schema.String, execute: () => Effect.succeed("pong") }); export default service;',
     );
     await waitFor(() => Bun.file(output).exists());
     expect(await Bun.file(output).text()).toContain('"ping"');
@@ -252,10 +252,10 @@ test("recovers when an external dependency has invalid syntax on initial startup
 test("a worker whose app throws while it starts reports a startup error", async () => {
   const { directory, port } = await fixture();
   const entry = join(directory, "main.ts");
-  // brick() resolves the secrets while the entry loads, and finds this one missing.
+  // Brick.App() resolves the secrets while the entry loads, and finds this one missing.
   await writeFile(
     entry,
-    'import { brick, defineSecret } from "@brickkit/core"; defineSecret("STARTUP_REPORT_SECRET"); export default brick({ services: [] });',
+    'import * as Brick from "@brickkit/core"; import { defineSecret } from "@brickkit/core"; defineSecret("STARTUP_REPORT_SECRET"); export default Brick.App({ services: [] });',
   );
   const messages: { type: string; phase?: string }[] = [];
   const child = Bun.spawn(

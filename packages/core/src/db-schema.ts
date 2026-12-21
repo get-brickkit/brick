@@ -254,7 +254,7 @@ const readMigrations = (
  * the turn, with no time limit; on SQLite the database's write lock does, for up
  * to 5 seconds. A process with no pending migration takes no lock.
  *
- * @param database - A handle from `defineDatabase`.
+ * @param database - A handle from `Brick.Database`.
  * @param migrationsFolder - The folder of migrations.
  * @example
  * yield* migrateDatabase(database, "./drizzle/pages");
@@ -768,7 +768,7 @@ const createMissingPostgresTables = (db: any, tables: PgTable[]) =>
  *
  * Processes that start together take turns, as with `migrateDatabase`.
  *
- * @param source - A handle from `defineDatabase` (its tables, on the `Database` service it provides), or the tables as an array or record, with `db`.
+ * @param source - A handle from `Brick.Database` (its tables, on the `Database` service it provides), or the tables as an array or record, with `db`.
  * @param db - The drizzle database, when `source` is tables.
  * @example
  * yield* syncSchema(database);

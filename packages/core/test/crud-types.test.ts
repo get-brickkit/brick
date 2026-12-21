@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
-import { crud, defineDatabase, defineService } from "../src";
+import * as Brick from "../src";
 
 const posts = sqliteTable("typed_posts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -15,7 +15,10 @@ class Mailer extends Context.Service<Mailer, { sent: string[] }>()(
   "test/Mailer",
 ) {}
 
-const database = defineDatabase({ tables: { posts }, sqlite: ":memory:" });
+const database = Brick.Database("typed", {
+  tables: { posts },
+  sqlite: ":memory:",
+});
 const migrate = Layer.effectDiscard(
   Effect.flatMap(database.Database, (db) =>
     db.run(
@@ -26,8 +29,8 @@ const migrate = Layer.effectDiscard(
 const mailer = Layer.succeed(Mailer)({ sent: [] });
 
 test("the actions are typed by the table and the field policies", async () => {
-  const service = defineService("typed", { database });
-  const api = crud(service, {
+  const service = Brick.Service("typed", { database });
+  const api = Brick.crud(service, {
     name: "post",
     table: posts,
     id: posts.id,

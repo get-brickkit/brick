@@ -7,7 +7,7 @@ snippets: checked
 Brick builds an OpenAPI 3.1 document from what your actions already declare: their routes, their input and output schemas, and their errors. A running app serves the document at `/openapi.json`, a Scalar page at `/docs`, and Swagger UI at `/swagger`. There is nothing to keep in sync by hand.
 
 ```ts
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 
 class SlugTaken extends Schema.TaggedError<SlugTaken>()(
@@ -16,7 +16,7 @@ class SlugTaken extends Schema.TaggedError<SlugTaken>()(
   { httpApiStatus: 409, description: "The slug is already taken." },
 ) {}
 
-const pages = defineService("pages");
+const pages = Brick.Service("pages");
 
 pages.action({
   name: "createPage",
@@ -33,7 +33,7 @@ pages.action({
   },
 });
 
-export default brick({
+export default Brick.App({
   services: [pages],
   title: "Pages API",
   version: "2.0.0",
@@ -54,7 +54,7 @@ Operations are tagged with their service. The routes of a resource, such as its 
 
 A [webhook](/docs/webhooks) is listed with its verification failure (`401`) and its body limit (`413`), and is marked `x-brick-webhook: true`. A [tool](/docs/tools-and-mcp) is not listed unless it sets `http: true`. Declared events appear under `x-brick-events` with their payload schemas.
 
-## `brick()` options set the document and its paths
+## `Brick.App()` options set the document and its paths
 
 | Option        | Default           | Meaning                                                     |
 | ------------- | ----------------- | ----------------------------------------------------------- |

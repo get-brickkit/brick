@@ -6,9 +6,9 @@ import { capture, freePort, settle, tempProject, waitFor } from "./helpers";
 function appSource(revision: number, telemetry?: boolean, documentation = "") {
   return `// revision ${revision}
 import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-const demo = defineService("demo");
+const demo = Brick.Service("demo");
 demo.action({
   name: "echo",
   input: Schema.Struct({ text: Schema.String }),
@@ -19,7 +19,7 @@ demo.action({
   execute: () => Effect.die(new Error("boom")),
 });
 
-export default brick({ services: [demo]${telemetry === undefined ? "" : `, telemetry: ${telemetry}`}${documentation ? `, documentation: ${JSON.stringify(documentation)}` : ""} });
+export default Brick.App({ services: [demo]${telemetry === undefined ? "" : `, telemetry: ${telemetry}`}${documentation ? `, documentation: ${JSON.stringify(documentation)}` : ""} });
 `;
 }
 

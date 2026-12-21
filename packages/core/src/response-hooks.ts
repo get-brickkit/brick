@@ -1,6 +1,6 @@
 import type { AnyHandled } from "./handler";
 
-/** What `brick({ onResponse })` receives for every response. */
+/** What `Brick.App({ onResponse })` receives for every response. */
 export interface ResponseHookContext {
   request: Request;
   status: number;
@@ -8,7 +8,7 @@ export interface ResponseHookContext {
   headers: Headers;
 }
 
-/** What `brick({ onError })` receives for a request Brick answered with a 5xx. */
+/** What `Brick.App({ onError })` receives for a request Brick answered with a 5xx. */
 export interface ErrorHookContext {
   /** What failed: a defect, or a declared failure with a 5xx status. */
   error: unknown;

@@ -1,6 +1,6 @@
 import { Cause, Effect } from "effect";
 import { architectureOf } from "./app-guard";
-import type { BrickApp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { inspector } from "./dev-inspector";
 import { stopAllEvents } from "./protocol";
 import { devApplication } from "./dev-application";
@@ -74,7 +74,7 @@ const scanDependencies = Effect.gen(function* () {
   );
 });
 
-const reportStarted = (app: BrickApp) =>
+const reportStarted = (app: Brick.App) =>
   Effect.gen(function* () {
     void sendToSupervisor({
       type: "brick:architecture",
@@ -117,7 +117,7 @@ const reportStarted = (app: BrickApp) =>
     );
     if (!app.definition.telemetry)
       console.warn(
-        "[Brick-TS] The dashboard shows no requests: the app sets { telemetry: false } in brick().",
+        "[Brick-TS] The dashboard shows no requests: the app sets { telemetry: false } in Brick.App().",
       );
   });
 
@@ -145,7 +145,7 @@ const program = Effect.gen(function* () {
   yield* scanDependencies;
 
   const app = yield* devApplication(options).pipe(
-    // A throw from brick() is a defect, not a failure; report both.
+    // A throw from Brick.App() is a defect, not a failure; report both.
     Effect.tapCause((cause) =>
       Cause.hasInterrupts(cause)
         ? Effect.void

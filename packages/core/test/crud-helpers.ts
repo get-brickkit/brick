@@ -1,18 +1,10 @@
 import { afterEach } from "bun:test";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import {
-  brick,
-  type AnyMiddleware,
-  defineDatabase,
-  defineService,
-  toWireError,
-  type BrickApp,
-  type BrickOptions,
-} from "../src";
+import * as Brick from "../src";
 
 const runtimes: { dispose(): Promise<void> }[] = [];
-const apps: BrickApp[] = [];
+const apps: Brick.App[] = [];
 
 afterEach(async () => {
   for (const runtime of runtimes.splice(0)) await runtime.dispose();
@@ -30,10 +22,10 @@ let sequence = 0;
 export function sqliteFixture<const TTables extends Record<string, unknown>>(
   tables: TTables,
   ddl: readonly string[],
-  serviceOptions: { middleware?: readonly AnyMiddleware[] } = {},
+  serviceOptions: { middleware?: readonly Brick.AnyMiddleware[] } = {},
 ) {
-  const database = defineDatabase({ tables, sqlite: ":memory:" });
-  const service = defineService(`crud_${sequence++}`, {
+  const database = Brick.Database("main", { tables, sqlite: ":memory:" });
+  const service = Brick.Service(`crud_${sequence++}`, {
     database,
     ...serviceOptions,
   });
@@ -54,14 +46,14 @@ export function sqliteFixture<const TTables extends Record<string, unknown>>(
     fails: (effect: Effect.Effect<any, any, any>): Promise<any> =>
       run(Effect.flip(effect)).then((failure) =>
         typeof failure?._tag === "string"
-          ? { ...toWireError(failure), _tag: failure._tag }
+          ? { ...Brick.toWireError(failure), _tag: failure._tag }
           : failure,
       ),
     /** Query the database directly, as a test's own check. */
     db: (use: (db: any) => Effect.Effect<any, any, any>): Promise<any> =>
       run(Effect.flatMap(database.Database, use)),
-    app(options: { storage?: BrickOptions["storage"] } = {}): BrickApp {
-      const app = brick({
+    app(options: { storage?: Brick.AppOptions["storage"] } = {}): Brick.App {
+      const app = Brick.App({
         services: [service],
         layer: migrate,
         docs: false,

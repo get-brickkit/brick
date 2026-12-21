@@ -1,17 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, Logger, References, Schema } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  type EventDelivery,
-  outboxTable,
-  runInTransaction,
-  scheduleTable,
-} from "../src";
+import * as Brick from "../src";
+import { defineListener } from "../src";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { postJson, track } from "./helpers";
 
@@ -24,18 +15,18 @@ let serial = 0;
 
 /** A service over an in-memory database with the outbox and schedule tables created. */
 function setup(catalog = true) {
-  const database = defineDatabase({
+  const database = Brick.Database("main", {
     tables: {
       items,
-      outbox: outboxTable("sqlite"),
-      schedules: scheduleTable("sqlite"),
+      outbox: Brick.outboxTable("sqlite"),
+      schedules: Brick.scheduleTable("sqlite"),
     },
     sqlite: ":memory:",
   });
   const events = {
     placed: Schema.Struct({ id: Schema.String }),
   };
-  const service = defineService(
+  const service = Brick.Service(
     `call_${++serial}`,
     catalog ? { database, events } : { database },
   );
@@ -50,10 +41,10 @@ function setup(catalog = true) {
 const withListener = (
   service: ReturnType<typeof setup>["service"],
   migrate: Layer.Layer<never, any, never>,
-  run: (delivery: EventDelivery) => Effect.Effect<void>,
+  run: (delivery: Brick.EventDelivery) => Effect.Effect<void>,
 ) =>
   track(
-    brick({
+    Brick.App({
       services: [service],
       layer: migrate,
       events: {
@@ -72,7 +63,7 @@ describe("emitEvent without a ctx", () => {
     service.action({
       name: "place",
       execute: function* () {
-        yield* emitEvent(service.events.placed, { id: "o1" });
+        yield* Brick.emitEvent(service.events.placed, { id: "o1" });
       },
     });
     const app = withListener(service, migrate, ({ name, payload, traceId }) =>
@@ -96,9 +87,9 @@ describe("emitEvent without a ctx", () => {
       name: "place",
       input: Schema.Struct({ fail: Schema.Boolean }),
       execute: ({ ctx, input }) =>
-        runInTransaction(ctx.db, () =>
+        Brick.runInTransaction(ctx.db, () =>
           Effect.gen(function* () {
-            yield* emitEvent(service.events.placed, { id: "o1" });
+            yield* Brick.emitEvent(service.events.placed, { id: "o1" });
             if (input.fail) yield* Effect.fail("rolled back");
           }),
         ).pipe(Effect.ignore),
@@ -119,10 +110,10 @@ describe("emitEvent without a ctx", () => {
     const seen: string[] = [];
     const app = withListener(service, migrate, ({ name }) =>
       name === `${service.name}.first`
-        ? emitEvent(`${service.name}.second`, {})
+        ? Brick.emitEvent(`${service.name}.second`, {})
         : Effect.sync(() => void seen.push(name)),
     );
-    await app.runPromise(emitEvent(`${service.name}.first`, {}));
+    await app.runPromise(Brick.emitEvent(`${service.name}.first`, {}));
     await app.events!.drain();
     await app.events!.drain();
     expect(seen).toEqual([`${service.name}.second`]);
@@ -151,7 +142,7 @@ describe("Effect.log", () => {
       }),
     ]);
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         layer: logs,
         requestLogging: false,

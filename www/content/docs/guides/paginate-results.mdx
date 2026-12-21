@@ -13,13 +13,7 @@ You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/doc
 `crud` registers the `list` action for the table. Each field that a client can sort on needs `sort: true`. A cursor carries the sort values of the last row back to the client, so the sort fields and the ID also need `read: true`.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  crud,
-  defineDatabase,
-  defineService,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Layer } from "effect";
 
@@ -29,11 +23,14 @@ const posts = sqliteTable("posts", {
   publishedAt: integer("published_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-const database = defineDatabase({ sqlite: "./app.db", tables: { posts } });
+const database = Brick.Database("blog", {
+  sqlite: "./app.db",
+  tables: { posts },
+});
 
-const blog = defineService("blog", { database });
+const blog = Brick.Service("blog", { database });
 
-crud(blog, {
+Brick.crud(blog, {
   name: "post",
   table: posts,
   access: "public",
@@ -45,11 +42,11 @@ crud(blog, {
 });
 
 // Creates the table at startup. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({ services: [blog], layer: migrated });
+export default Brick.App({ services: [blog], layer: migrated });
 ```
 
 The `list` action is served at `POST /api/blog/post/query`. It returns 20 rows when the request has no `limit`, and at most 100. Set `defaultLimit` and `maxLimit` on `crud` to change those numbers.
@@ -136,7 +133,7 @@ You cannot combine `cursor` and `offset`. The sort fields must be `NOT NULL` col
 Brick has no cursor helper for your own actions, so write the keyset query with drizzle. Filter on the last ID the client saw, and read one row more than the limit to know whether another page exists. Add this action to `src/app.ts`, and import `asc` and `gt` from `drizzle-orm` and `Schema` from `effect`.
 
 ```ts
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { asc, gt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Schema } from "effect";
@@ -145,8 +142,11 @@ const posts = sqliteTable("posts", {
   id: integer("id").primaryKey(),
   title: text("title").notNull(),
 });
-const database = defineDatabase({ sqlite: "./app.db", tables: { posts } });
-const blog = defineService("blog", { database });
+const database = Brick.Database("blog", {
+  sqlite: "./app.db",
+  tables: { posts },
+});
+const blog = Brick.Service("blog", { database });
 // ---cut---
 blog.action({
   name: "titles",

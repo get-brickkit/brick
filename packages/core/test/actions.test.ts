@@ -1,14 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
 import { Context, Effect, Schema } from "effect";
-import {
-  Forbidden,
-  ValidationError,
-  brick,
-  defineService,
-  generateOpenApiSpec,
-  defineMiddleware,
-  toWireError,
-} from "../src";
+import * as Brick from "../src";
 import { postJson, track } from "./helpers";
 
 it("runs an action in-process: validates the input, maps declared errors, returns the output", async () => {
@@ -17,7 +9,7 @@ it("runs an action in-process: validates the input, maps declared errors, return
     { message: Schema.String },
     { httpApiStatus: 400 },
   ) {}
-  const math = defineService("math");
+  const math = Brick.Service("math");
   const divide = math.action({
     name: "divide",
     input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
@@ -37,8 +29,8 @@ it("runs an action in-process: validates the input, maps declared errors, return
     // @ts-expect-error a is not a number
     Effect.flip(divide.run({ a: "not a number", b: 2 })),
   );
-  expect(invalid).toBeInstanceOf(ValidationError);
-  expect((invalid as ValidationError).errors).toEqual([
+  expect(invalid).toBeInstanceOf(Brick.ValidationError);
+  expect((invalid as Brick.ValidationError).errors).toEqual([
     { path: "/a", message: expect.any(String) },
   ]);
 
@@ -46,7 +38,7 @@ it("runs an action in-process: validates the input, maps declared errors, return
     Effect.flip(divide.run({ a: 1, b: 0 })),
   );
   expect(declared).toBeInstanceOf(DivisionByZero);
-  expect(toWireError(declared)).toMatchObject({
+  expect(Brick.toWireError(declared)).toMatchObject({
     code: "DIVISION_BY_ZERO",
     status: 400,
     message: "Cannot divide by zero",
@@ -54,7 +46,7 @@ it("runs an action in-process: validates the input, maps declared errors, return
 });
 
 it("checks the output: a mismatch is a 500 validation error without its details", async () => {
-  const service = defineService("outputs");
+  const service = Brick.Service("outputs");
   const bad = service.action({
     name: "bad",
     output: Schema.Struct({ id: Schema.String }),
@@ -63,10 +55,10 @@ it("checks the output: a mismatch is a 500 validation error without its details"
   const log = spyOn(console, "error").mockImplementation(() => {});
   try {
     const failure = await Effect.runPromise(Effect.flip(bad.run()));
-    expect(failure).toBeInstanceOf(ValidationError);
+    expect(failure).toBeInstanceOf(Brick.ValidationError);
     expect(failure).toMatchObject({ status: 500 });
     const response = await postJson(
-      track(brick({ services: [service], requestLogging: false })),
+      track(Brick.App({ services: [service], requestLogging: false })),
       "/api/outputs/bad",
     );
     expect(response.status).toBe(500);
@@ -82,9 +74,9 @@ it("lets execute call another action with the same ctx", async () => {
   class Actor extends Context.Service<Actor, { id: string | null }>()(
     "test/Actor",
   ) {}
-  const service = defineService("pair", {
+  const service = Brick.Service("pair", {
     middleware: [
-      defineMiddleware({
+      Brick.Middleware({
         provides: Actor,
         resolve: ({ request }) =>
           Effect.succeed({ id: request.headers.get("x-user") }),
@@ -111,7 +103,7 @@ it("lets execute call another action with the same ctx", async () => {
 });
 
 it("strict rejects extra input keys, but the output check drops extra keys instead of failing", async () => {
-  const service = defineService("strictout");
+  const service = Brick.Service("strictout");
   service.action({
     name: "go",
     strict: true,
@@ -121,7 +113,7 @@ it("strict rejects extra input keys, but the output check drops extra keys inste
       Effect.succeed({ a: input.a, extra: 1 } as { a: string }),
   });
   const app = track(
-    brick({ services: [service], requestLogging: false, docs: false }),
+    Brick.App({ services: [service], requestLogging: false, docs: false }),
   );
   const response = await postJson(app, "/api/strictout/go", { a: "x" });
   expect(response.status).toBe(200);
@@ -131,7 +123,7 @@ it("strict rejects extra input keys, but the output check drops extra keys inste
 });
 
 it("answers with the action's `status` on success, and documents it in OpenAPI", async () => {
-  const service = defineService("statuses");
+  const service = Brick.Service("statuses");
   service.action({
     name: "create",
     status: 201,
@@ -150,9 +142,9 @@ it("answers with the action's `status` on success, and documents it in OpenAPI",
   service.action({
     name: "gone",
     status: 201,
-    execute: () => Effect.fail(new Forbidden({ message: "no" })),
+    execute: () => Effect.fail(new Brick.Forbidden({ message: "no" })),
   });
-  const app = track(brick({ services: [service], requestLogging: false }));
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
 
   const created = await postJson(app, "/api/statuses/create");
   expect(created.status).toBe(201);
@@ -162,7 +154,7 @@ it("answers with the action's `status` on success, and documents it in OpenAPI",
   // A failure keeps its own status.
   expect((await postJson(app, "/api/statuses/gone")).status).toBe(403);
 
-  const paths = generateOpenApiSpec({ services: [service] }).paths;
+  const paths = Brick.generateOpenApiSpec({ services: [service] }).paths;
   const responses = (name: string) =>
     Object.keys(paths[`/api/statuses/${name}`].post.responses);
   expect(responses("create")).toContain("201");
@@ -174,7 +166,7 @@ it("answers with the action's `status` on success, and documents it in OpenAPI",
 });
 
 it("rejects a `status` that is not a success status", () => {
-  const service = defineService("badstatus");
+  const service = Brick.Service("badstatus");
   for (const status of [200.5, 301, 404, 100])
     expect(() =>
       service.action({ name: "x", status, execute: () => Effect.void }),
@@ -182,7 +174,7 @@ it("rejects a `status` that is not a success status", () => {
 });
 
 it("answers a Response the action returns as it is, whatever `status` says, and documents no body for 204", async () => {
-  const service = defineService("responses");
+  const service = Brick.Service("responses");
   for (const status of [201, 204, 205] as const)
     service.action({
       name: `s${status}`,
@@ -198,7 +190,7 @@ it("answers a Response the action returns as it is, whatever `status` says, and 
     output: Schema.Struct({ id: Schema.String }),
     execute: () => Effect.succeed({ id: "a" }),
   });
-  const app = track(brick({ services: [service], requestLogging: false }));
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   for (const status of [201, 204, 205]) {
     const response = await postJson(app, `/api/responses/s${status}`);
     expect(response.status).toBe(207);
@@ -208,7 +200,7 @@ it("answers a Response the action returns as it is, whatever `status` says, and 
   const empty = await postJson(app, "/api/responses/nobody");
   expect(empty.status).toBe(204);
   expect(await empty.text()).toBe("");
-  const paths = generateOpenApiSpec({ services: [service] }).paths;
+  const paths = Brick.generateOpenApiSpec({ services: [service] }).paths;
   expect(paths["/api/responses/nobody"].post.responses["204"].content).toBe(
     undefined,
   );

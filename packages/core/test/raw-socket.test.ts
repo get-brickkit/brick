@@ -1,22 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Context, Effect, Layer, Schema } from "effect";
-import {
-  GLOBAL_SYMBOL,
-  brick,
-  Forbidden,
-  Unauthorized,
-  definePlugin,
-  defineService,
-  defineMiddleware,
-  resetGlobalRegistry,
-  spanStore,
-  type BrickOptions,
-  type RawSocketPhase,
-  type Service,
-} from "../src";
+import * as Brick from "../src";
 import { closed, openSocket as open, waitFor } from "./socket-helpers";
 
-afterEach(resetGlobalRegistry);
+afterEach(Brick.resetGlobalRegistry);
 
 class Actor extends Context.Service<Actor, { token: string; n: number }>()(
   "test/raw-socket/Actor",
@@ -40,17 +27,17 @@ const next = (ws: WebSocket) =>
   );
 
 // A non-forced stop would wait for the open sockets, so these stop at once.
-const apps: ReturnType<typeof brick>[] = [];
+const apps: ReturnType<typeof Brick.App>[] = [];
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.stop(true);
 });
 
 function start(
-  service: Service<any, any, any>,
-  options: Partial<BrickOptions> = {},
+  service: Brick.Service<any, any, any>,
+  options: Partial<Brick.AppOptions> = {},
   tracked = true,
 ) {
-  const app = brick({
+  const app = Brick.App({
     services: [service],
     docs: false,
     requestLogging: false,
@@ -66,7 +53,7 @@ const log = <A>(into: A[], value: A) =>
 
 describe("raw sockets", () => {
   it("delivers frames exactly as the client sent them", async () => {
-    const service = defineService("calls");
+    const service = Brick.Service("calls");
     const frames: (string | Uint8Array)[] = [];
     service.rawSocket({
       name: "feed",
@@ -85,7 +72,7 @@ describe("raw sockets", () => {
   });
 
   it("serves a Twilio-shaped stream from a plain WebSocket, keeping state", async () => {
-    const service = defineService("calls");
+    const service = Brick.Service("calls");
     const events: string[] = [];
     service.rawSocket({
       name: "media",
@@ -122,9 +109,9 @@ describe("raw sockets", () => {
   });
 
   it("refuses an upgrade the guard turns down, and browser origins", async () => {
-    const service = defineService("calls", {
+    const service = Brick.Service("calls", {
       middleware: [
-        defineMiddleware({
+        Brick.Middleware({
           provides: Actor,
           resolve: ({ request }) =>
             Effect.succeed({
@@ -138,7 +125,7 @@ describe("raw sockets", () => {
       name: "feed",
       guard: function* () {
         if ((yield* Actor).token !== "ok")
-          return yield* new Forbidden({ message: "No token" });
+          return yield* new Brick.Forbidden({ message: "No token" });
       },
       message: () => Effect.void,
     });
@@ -157,16 +144,16 @@ describe("raw sockets", () => {
   });
 
   it("lets a handler read the Actor, and refuses an upgrade the middleware turns down", async () => {
-    const service = defineService("calls", {
+    const service = Brick.Service("calls", {
       middleware: [
-        defineMiddleware({
+        Brick.Middleware({
           provides: Actor,
-          error: Unauthorized,
+          error: Brick.Unauthorized,
           resolve: ({ request }) => {
             const token = request.headers.get("x-token");
             return token
               ? Effect.succeed({ token, n: 0 })
-              : Effect.fail(new Unauthorized({ message: "Sign in" }));
+              : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
           },
         }),
       ],
@@ -190,7 +177,7 @@ describe("raw sockets", () => {
   });
 
   it("answers 403 to any Origin by default", async () => {
-    const service = defineService("calls");
+    const service = Brick.Service("calls");
     service.rawSocket({ name: "feed", message: () => Effect.void });
     const { url } = start(service);
     const refused = await upgrade(`${url}/api/calls/feed`, { origin: url });
@@ -199,9 +186,9 @@ describe("raw sockets", () => {
 
   it("resolves the middleware once, at the upgrade", async () => {
     let resolved = 0;
-    const service = defineService("calls", {
+    const service = Brick.Service("calls", {
       middleware: [
-        defineMiddleware({
+        Brick.Middleware({
           provides: Actor,
           resolve: () => Effect.sync(() => ({ token: "", n: ++resolved })),
         }),
@@ -224,7 +211,7 @@ describe("raw sockets", () => {
 
   describe("frames", () => {
     function checked() {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       const got: unknown[] = [];
       service.rawSocket({
         name: "schema",
@@ -317,7 +304,7 @@ describe("raw sockets", () => {
     });
 
     it("delivers a frame between 1 MiB and a raised maxPayloadBytes", async () => {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       const got: number[] = [];
       service.rawSocket({
         name: "big",
@@ -333,7 +320,7 @@ describe("raw sockets", () => {
 
   describe("preAuth", () => {
     function guarded() {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       const seen: unknown[] = [];
       service.rawSocket({
         name: "feed",
@@ -394,7 +381,7 @@ describe("raw sockets", () => {
 
   describe("maxConnections", () => {
     it("answers 503 over the cap and frees the slot at close", async () => {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       const handle = service.rawSocket({
         name: "feed",
         maxConnections: 1,
@@ -413,7 +400,7 @@ describe("raw sockets", () => {
     });
 
     it("counts an upgrade from its start, and frees the slot when it is refused", async () => {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       let slow = true;
       service.rawSocket({
         name: "feed",
@@ -421,7 +408,7 @@ describe("raw sockets", () => {
         guard: () =>
           Effect.gen(function* () {
             if (slow) yield* Effect.promise(() => Bun.sleep(100));
-            return yield* new Forbidden({ message: "Refused" });
+            return yield* new Brick.Forbidden({ message: "Refused" });
           }),
         message: () => Effect.void,
       });
@@ -440,7 +427,7 @@ describe("raw sockets", () => {
     it("logs and closes 1011 when a callback fails", async () => {
       const error = spyOn(console, "error").mockImplementation(() => {});
       try {
-        const service = defineService("calls");
+        const service = Brick.Service("calls");
         service.rawSocket({
           name: "feed",
           message: () => Effect.die(new Error("boom")),
@@ -459,7 +446,7 @@ describe("raw sockets", () => {
     it("treats a callback that throws as a failure too", async () => {
       const error = spyOn(console, "error").mockImplementation(() => {});
       try {
-        const service = defineService("calls");
+        const service = Brick.Service("calls");
         service.rawSocket({
           name: "feed",
           message() {
@@ -477,8 +464,8 @@ describe("raw sockets", () => {
     });
 
     it("calls the error hook, and stays open on 'continue'", async () => {
-      const service = defineService("calls");
-      const seen: [RawSocketPhase, string][] = [];
+      const service = Brick.Service("calls");
+      const seen: [Brick.RawSocketPhase, string][] = [];
       service.rawSocket({
         name: "feed",
         message: ({ data, socket }) =>
@@ -501,8 +488,8 @@ describe("raw sockets", () => {
     });
 
     it("closes 1011 after a hook that does not continue", async () => {
-      const service = defineService("calls");
-      const phases: RawSocketPhase[] = [];
+      const service = Brick.Service("calls");
+      const phases: Brick.RawSocketPhase[] = [];
       service.rawSocket({
         name: "feed",
         open: () => Effect.fail(new Error("open failed")),
@@ -518,7 +505,7 @@ describe("raw sockets", () => {
 
   describe("drain", () => {
     function echoApp(options: { drainTimeoutMs?: number } = {}) {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       const events: string[] = [];
       const handle = service.rawSocket({
         name: "feed",
@@ -527,7 +514,7 @@ describe("raw sockets", () => {
           Effect.asVoid(socket.send(`echo ${data}`)),
         close: () => log(events, "close"),
       });
-      const app = brick({
+      const app = Brick.App({
         services: [service],
         docs: false,
         requestLogging: false,
@@ -625,8 +612,8 @@ describe("raw sockets", () => {
       await app.drain();
       expect(app.rawSockets().draining).toBe(true);
       await app.stop();
-      const plain = brick({
-        services: [defineService("plain")],
+      const plain = Brick.App({
+        services: [Brick.Service("plain")],
         docs: false,
         requestLogging: false,
       });
@@ -639,7 +626,7 @@ describe("raw sockets", () => {
     });
 
     it("does not let an upgrade that was waiting slip in after the drain began", async () => {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       service.rawSocket({
         name: "feed",
         guard: () => Effect.promise(() => Bun.sleep(150)),
@@ -661,7 +648,7 @@ describe("raw sockets", () => {
       "test/raw-socket/Mailer",
     ) {}
     const seen: string[] = [];
-    const live = definePlugin({
+    const live = Brick.Plugin({
       name: "@acme/live",
       service: ({ service }) => {
         service.rawSocket({
@@ -672,7 +659,7 @@ describe("raw sockets", () => {
         });
       },
     });
-    const service = defineService("calls");
+    const service = Brick.Service("calls");
     service.use(live());
     const { url } = start(service, {
       layer: Layer.succeed(Mailer, { from: "app" }),
@@ -685,7 +672,7 @@ describe("raw sockets", () => {
 
   describe("visibility", () => {
     it("keeps raw routes out of definitions, /_brick, OpenAPI and the client contract", async () => {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       service.rawSocket({ name: "secretFeed", message: () => Effect.void });
       service.socket({
         name: "live",
@@ -693,7 +680,7 @@ describe("raw sockets", () => {
         output: {},
         handlers: { say: () => Effect.void },
       });
-      const app = brick({ services: [service], requestLogging: false });
+      const app = Brick.App({ services: [service], requestLogging: false });
       expect(app.definition.sockets.map(({ name }) => name)).toEqual(["live"]);
       for (const path of ["/_brick/services", "/openapi.json"]) {
         const text = await (
@@ -710,7 +697,7 @@ describe("raw sockets", () => {
     });
 
     it("refuses names and routes that clash", async () => {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       service.rawSocket({ name: "feed", message: () => Effect.void });
       expect(() =>
         service.socket({
@@ -724,7 +711,7 @@ describe("raw sockets", () => {
         service.rawSocket({ name: "feed", message: () => Effect.void }),
       ).toThrow("duplicate");
       expect(() =>
-        brick({
+        Brick.App({
           services: [service],
           requestLogging: false,
           endpoints: [
@@ -736,7 +723,7 @@ describe("raw sockets", () => {
           ],
         }),
       ).toThrow("conflicts with a socket");
-      const late = brick({ services: [service], requestLogging: false });
+      const late = Brick.App({ services: [service], requestLogging: false });
       expect(() =>
         late.endpoint({
           method: "GET",
@@ -748,7 +735,7 @@ describe("raw sockets", () => {
     });
 
     it("checks the config", () => {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       expect(() =>
         service.rawSocket({
           name: "a",
@@ -769,12 +756,12 @@ describe("raw sockets", () => {
 });
 
 describe("raw socket telemetry", () => {
-  const CAPTURE = Symbol.for(GLOBAL_SYMBOL.logsCapture);
-  const RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
+  const CAPTURE = Symbol.for(Brick.GLOBAL_SYMBOL.logsCapture);
+  const RECORD = Symbol.for(Brick.GLOBAL_SYMBOL.logsRecord);
   const links: { traceId: string }[][] = [];
 
   beforeEach(() => {
-    spanStore.clear();
+    Brick.spanStore.clear();
     links.length = 0;
     (globalThis as Record<symbol, unknown>)[CAPTURE] = true;
   });
@@ -783,7 +770,7 @@ describe("raw socket telemetry", () => {
   });
 
   function traced() {
-    const service = defineService("calls");
+    const service = Brick.Service("calls");
     service.rawSocket({
       name: "feed",
       message: ({ data, socket }) =>
@@ -809,7 +796,7 @@ describe("raw socket telemetry", () => {
   }
 
   const finished = () =>
-    spanStore.spans().find((item) => item.name === "socket calls.feed");
+    Brick.spanStore.spans().find((item) => item.name === "socket calls.feed");
 
   it("records a span for the connection, with the frames and the console lines of its callbacks", async () => {
     const { url } = traced();
@@ -862,7 +849,7 @@ describe("raw socket telemetry", () => {
   it("marks the span as an error when a callback fails", async () => {
     const error = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const service = defineService("calls");
+      const service = Brick.Service("calls");
       service.rawSocket({
         name: "feed",
         message: () => Effect.die(new Error("boom")),
@@ -880,10 +867,10 @@ describe("raw socket telemetry", () => {
   });
 
   it("ends the span of a refused upgrade with its status", async () => {
-    const service = defineService("calls");
+    const service = Brick.Service("calls");
     service.rawSocket({
       name: "feed",
-      guard: () => Effect.fail(new Forbidden({ message: "Refused" })),
+      guard: () => Effect.fail(new Brick.Forbidden({ message: "Refused" })),
       message: () => Effect.void,
     });
     const { url } = start(service, { telemetry: true });
@@ -903,7 +890,7 @@ describe("raw socket telemetry", () => {
       const error = spyOn(console, "error").mockImplementation(() => {});
       try {
         for (const verdict of [false, true, null, 0, ""]) {
-          const service = defineService("calls");
+          const service = Brick.Service("calls");
           service.rawSocket({
             name: "feed",
             guard: (() => Effect.succeed(verdict)) as never,
@@ -912,7 +899,7 @@ describe("raw socket telemetry", () => {
           const { url, app } = start(service);
           expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(500);
           await app.stop(true);
-          resetGlobalRegistry();
+          Brick.resetGlobalRegistry();
         }
       } finally {
         error.mockRestore();
@@ -920,24 +907,25 @@ describe("raw socket telemetry", () => {
     });
 
     it("answers 403 to a refusal the middleware declared with a 401", async () => {
-      const Session = defineMiddleware({
+      const Session = Brick.Middleware({
         provides: Actor,
         error: SessionExpired,
         resolve: () => Effect.fail(new SessionExpired({ message: "Expired" })),
       });
-      const service = defineService("calls", { middleware: [Session] });
+      const service = Brick.Service("calls", { middleware: [Session] });
       service.rawSocket({ name: "feed", message: () => Effect.void });
       const { url } = start(service);
       expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(403);
     });
 
     it("opens a public raw socket without the middleware, so preAuth can authenticate in-band", async () => {
-      const Never = defineMiddleware({
+      const Never = Brick.Middleware({
         provides: Actor,
-        error: Unauthorized,
-        resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+        error: Brick.Unauthorized,
+        resolve: () =>
+          Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
       });
-      const service = defineService("calls", { middleware: [Never] });
+      const service = Brick.Service("calls", { middleware: [Never] });
       service.rawSocket({
         name: "feed",
         public: true,

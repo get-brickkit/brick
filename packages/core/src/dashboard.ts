@@ -147,7 +147,7 @@ export const DASHBOARD_MCP_TOOLS = [
 const MIN_TOKEN_LENGTH = 16;
 
 /**
- * Check what `brick()` was given, and freeze it. The secrets sit behind a getter
+ * Check what `Brick.App()` was given, and freeze it. The secrets sit behind a getter
  * that is not enumerable, so logging or serializing the application definition
  * does not print them.
  */

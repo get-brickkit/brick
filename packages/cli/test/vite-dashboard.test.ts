@@ -29,8 +29,8 @@ async function writeApp(root: string, extraOptions = "", folder = "") {
   await Bun.write(
     join(root, folder, "actions.ts"),
     `import { Effect, Schema } from "effect";
-import { defineService } from "@brickkit/core";
-const service = defineService("dash");
+import * as Brick from "@brickkit/core";
+const service = Brick.Service("dash");
 service.action({
   name: "echo",
   input: Schema.Struct({ text: Schema.String }),
@@ -42,9 +42,9 @@ export default service;
   );
   await Bun.write(
     join(root, folder, "app.ts"),
-    `import { brick } from "@brickkit/core";
+    `import * as Brick from "@brickkit/core";
 import service from "./actions";
-export default brick({ services: [service], requestLogging: false, telemetry: true${extraOptions} });
+export default Brick.App({ services: [service], requestLogging: false, telemetry: true${extraOptions} });
 `,
   );
 }
@@ -127,8 +127,8 @@ it("serves the dashboard for an @brickkit/core app's requests, logs and services
   await Bun.write(
     join(root, "app.ts"),
     `import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/core";
-const service = defineService("dash");
+import * as Brick from "@brickkit/core";
+const service = Brick.Service("dash");
 service.action({
   name: "echo",
   input: Schema.Struct({ text: Schema.String }),
@@ -136,7 +136,7 @@ service.action({
   execute: ({ input }) =>
     Effect.as(Effect.log("echoing " + input.text), input.text),
 });
-export default brick({ services: [service], requestLogging: false, telemetry: true });
+export default Brick.App({ services: [service], requestLogging: false, telemetry: true });
 `,
   );
   const port = await freePort();

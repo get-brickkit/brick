@@ -24,25 +24,8 @@ import {
 } from "effect";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
-import {
-  brick,
-  defineDatabase,
-  defineEvents,
-  defineListener,
-  defineService,
-  DuplicateNameError,
-  emitEvent,
-  Events,
-  onTransactionCommit,
-  outboxTable,
-  runInTransaction,
-  Sensitive,
-  stopAllEvents,
-  type AnyDatabaseHandle,
-  type ErrorClasses,
-  type EventDelivery,
-  type EventsOptions,
-} from "../src";
+import * as Brick from "../src";
+import { defineEvents, defineListener } from "../src";
 import { CurrentCall } from "../src/context";
 import { DashboardIdentity } from "../src/dashboard-identity";
 import { createEvents } from "../src/events/hub";
@@ -53,14 +36,16 @@ const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   label: text("label").notNull(),
 });
-const outbox = outboxTable("sqlite");
+const outbox = Brick.outboxTable("sqlite");
 
 const dir = mkdtempSync(join(tmpdir(), "brick-events-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 let serial = 0;
 
-const migrate = (database: AnyDatabaseHandle): Layer.Layer<never, any, never> =>
+const migrate = (
+  database: Brick.AnyDatabaseHandle,
+): Layer.Layer<never, any, never> =>
   Layer.effectDiscard(
     Effect.flatMap(database.Database, (db: any) =>
       Effect.andThen(
@@ -75,24 +60,27 @@ const migrate = (database: AnyDatabaseHandle): Layer.Layer<never, any, never> =>
 interface ListenerConfig {
   name: string;
   on: string | string[];
-  run: (delivery: EventDelivery) => Effect.Effect<void, unknown, any>;
+  run: (delivery: Brick.EventDelivery) => Effect.Effect<void, unknown, any>;
   maxAttempts?: number;
   concurrency?: number;
   claimTimeout?: Duration.Input;
-  errors?: ErrorClasses;
+  errors?: Brick.ErrorClasses;
   retry?: (error: any) => "retry" | "dead";
 }
 
-/** An app's events over a database of their own, built the way `brick` builds them. */
+/** An app's events over a database of their own, built the way `Brick.App` builds them. */
 async function setup(
   listeners: ListenerConfig[],
   dispatch: object | false = {},
   sqlite: string = ":memory:",
   extra: Layer.Layer<never> = Layer.empty,
 ) {
-  const database = defineDatabase({ tables: { items, outbox }, sqlite });
-  const service = defineService(`events_test_${++serial}`, { database });
-  const options: EventsOptions = {
+  const database = Brick.Database("main", {
+    tables: { items, outbox },
+    sqlite,
+  });
+  const service = Brick.Service(`events_test_${++serial}`, { database });
+  const options: Brick.EventsOptions = {
     listeners: listeners.map((config) => defineListener(config as any)),
     dispatch: dispatch && { timer: false, maxBackoffMs: 5, ...dispatch },
   };
@@ -120,7 +108,7 @@ async function setup(
     },
   ) =>
     run(
-      Events.use((events) =>
+      Brick.Events.use((events) =>
         events.transaction(db, context, (_tx, rec) => rec(name, payload)),
       ),
     );
@@ -268,20 +256,23 @@ describe("EventsHub", () => {
   it("refuses duplicate listener names", () => {
     const listener = defineListener({ name: "same", on: "x", run: noop });
     const create = () =>
-      brick({
+      Brick.App({
         services: [],
         events: { listeners: [listener, listener] },
         requestLogging: false,
       });
     expect(create).toThrow("Duplicate event listener 'same'");
-    expect(create).toThrow(DuplicateNameError);
+    expect(create).toThrow(Brick.DuplicateNameError);
   });
 
   it("warns when events are set but no database has an outbox", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const plain = defineService(`events_test_${++serial}`, {
-        database: defineDatabase({ tables: { items }, sqlite: ":memory:" }),
+      const plain = Brick.Service(`events_test_${++serial}`, {
+        database: Brick.Database("plain", {
+          tables: { items },
+          sqlite: ":memory:",
+        }),
       });
       createEvents(
         { listeners: [defineListener({ name: "a", on: "x", run: noop })] },
@@ -318,7 +309,7 @@ describe("recording events", () => {
       { name: "other", on: "order.create", run: noop },
     ]);
     await run(
-      Events.use((events) =>
+      Brick.Events.use((events) =>
         events.transaction(
           db,
           { traceId: "tr_1", source: "svc.item" },
@@ -361,7 +352,7 @@ describe("recording events", () => {
     ]);
     await expect(
       run(
-        Events.use((events) =>
+        Brick.Events.use((events) =>
           events.transaction(db, {}, (tx, record) =>
             Effect.gen(function* () {
               yield* tx.insert(items).values({ label: "a" });
@@ -382,12 +373,16 @@ describe("recording events", () => {
     ]);
     expect(
       await run(
-        Events.use((events) => Effect.succeed(events.wants("item.create"))),
+        Brick.Events.use((events) =>
+          Effect.succeed(events.wants("item.create")),
+        ),
       ),
     ).toBe(true);
     expect(
       await run(
-        Events.use((events) => Effect.succeed(events.wants("item.delete"))),
+        Brick.Events.use((events) =>
+          Effect.succeed(events.wants("item.delete")),
+        ),
       ),
     ).toBe(false);
     await record("item.delete", { id: 1 });
@@ -401,7 +396,7 @@ describe("recording events", () => {
     await Promise.all(
       Array.from({ length: 20 }, (_, index) =>
         run(
-          Events.use((events) =>
+          Brick.Events.use((events) =>
             events.transaction(db, {}, (tx, record) =>
               Effect.gen(function* () {
                 yield* tx.insert(items).values({ label: `item ${index}` });
@@ -420,7 +415,7 @@ describe("recording events", () => {
 
 describe("delivering events", () => {
   it("runs the listener with the delivery, then marks the row delivered", async () => {
-    const seen: EventDelivery[] = [];
+    const seen: Brick.EventDelivery[] = [];
     const ctx = await setup([
       { name: "mail", on: "item.create", run: (d) => sync(() => seen.push(d)) },
     ]);
@@ -451,17 +446,17 @@ describe("delivering events", () => {
     const Greeter = Context.Service<{ hello: string }, { hello: string }>(
       "test/Greeter",
     );
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       tables: { items, outbox },
       sqlite: ":memory:",
     });
-    const service = defineService(`events_test_${++serial}`, { database });
+    const service = Brick.Service(`events_test_${++serial}`, { database });
     service.action({
       name: "emit",
-      execute: () => emitEvent("x", {}),
+      execute: () => Brick.emitEvent("x", {}),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         layer: Layer.merge(
           migrate(database),
@@ -915,10 +910,13 @@ describe("delivering events", () => {
     let active = 0;
     let peak = 0;
     const databases = [1, 2].map(() =>
-      defineDatabase({ tables: { items, outbox }, sqlite: ":memory:" }),
+      Brick.Database("databases", {
+        tables: { items, outbox },
+        sqlite: ":memory:",
+      }),
     );
     const services = databases.map((database) =>
-      defineService(`events_test_${++serial}`, { database }),
+      Brick.Service(`events_test_${++serial}`, { database }),
     );
     const events = createEvents(
       {
@@ -963,7 +961,7 @@ describe("delivering events", () => {
     for (let i = 0; i < 4; i++)
       for (const db of dbs)
         await runtime.runPromise(
-          Events.use((events) =>
+          Brick.Events.use((events) =>
             events.transaction(db, {}, (_tx, record) =>
               record("item.create", { id: 1 }),
             ),
@@ -1250,7 +1248,7 @@ describe("delivering events", () => {
     await ctx.record();
     await waitFor(() => seen.length > 0);
 
-    const stopping = stopAllEvents();
+    const stopping = Brick.stopAllEvents();
     const finished = stopping.then(() => true);
     // Nothing to wait for: the stop must still be waiting on the delivery.
     await Bun.sleep(30);
@@ -1285,7 +1283,7 @@ describe("delivering events", () => {
     const broken = { stop: () => Promise.reject(failure) };
     started.add(broken);
     let settled = false;
-    const stopping = stopAllEvents().then(
+    const stopping = Brick.stopAllEvents().then(
       () => new Error("stopAllEvents did not fail"),
       (error: unknown) => error,
     );
@@ -1330,13 +1328,13 @@ describe("delivering events", () => {
         "bun",
         "-e",
         `import { Effect, Layer, ManagedRuntime } from "effect";
-         import { defineDatabase, defineService, outboxTable } from "./src";
+         import * as Brick from "./src";
          import { createEvents } from "./src/events/hub";
          import { sqliteTable, integer } from "drizzle-orm/sqlite-core";
-         const outbox = outboxTable("sqlite");
+         const outbox = Brick.outboxTable("sqlite");
          const items = sqliteTable("items", { id: integer("id").primaryKey() });
-         const database = defineDatabase({ tables: { items, outbox }, sqlite: ":memory:" });
-         const service = defineService("s", { database });
+         const database = Brick.Database("main", { tables: { items, outbox }, sqlite: ":memory:" });
+         const service = Brick.Service("s", { database });
          const events = createEvents({ listeners: [], dispatch: { intervalMs: 10 } }, [service]);
          const runtime = ManagedRuntime.make(events.layer.pipe(Layer.provideMerge(database.layer)));
          await events.bind(runtime).start();
@@ -1353,15 +1351,15 @@ describe("delivering events", () => {
   });
 });
 
-describe("brick({ events })", () => {
+describe("Brick.App({ events })", () => {
   it("puts the events on the app and their description in the definition", async () => {
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       tables: { items, outbox },
       sqlite: ":memory:",
     });
-    const service = defineService(`events_test_${++serial}`, { database });
+    const service = Brick.Service(`events_test_${++serial}`, { database });
     const made = track(
-      brick({
+      Brick.App({
         services: [service],
         layer: migrate(database),
         events: {
@@ -1382,26 +1380,26 @@ describe("brick({ events })", () => {
   });
 
   it("changes nothing when events are not set", () => {
-    const service = defineService(`events_test_${++serial}`, {
-      database: defineDatabase({
+    const service = Brick.Service(`events_test_${++serial}`, {
+      database: Brick.Database("service", {
         tables: { items, outbox },
         sqlite: ":memory:",
       }),
     });
     const app = track(
-      brick({ services: [service], requestLogging: false, docs: false }),
+      Brick.App({ services: [service], requestLogging: false, docs: false }),
     );
     expect(app.events).toBeUndefined();
     expect(app.definition.events).toBeUndefined();
   });
 
   it("does not open the database to stop an app that never used it", async () => {
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       tables: { items, outbox },
       sqlite: ":memory:",
     });
-    const service = defineService(`events_test_${++serial}`, { database });
-    const app = brick({
+    const service = Brick.Service(`events_test_${++serial}`, { database });
+    const app = Brick.App({
       services: [service],
       events: { dispatch: { timer: false } },
       requestLogging: false,
@@ -1411,7 +1409,7 @@ describe("brick({ events })", () => {
 });
 
 describe("emitEvent", () => {
-  async function emitting(listener: (delivery: EventDelivery) => void) {
+  async function emitting(listener: (delivery: Brick.EventDelivery) => void) {
     const made = await setup([
       {
         name: "heard",
@@ -1423,7 +1421,7 @@ describe("emitEvent", () => {
       name: "refund",
       execute: () =>
         Effect.map(
-          emitEvent("item.refunded", { id: 7 }, { source: "tests" }),
+          Brick.emitEvent("item.refunded", { id: 7 }, { source: "tests" }),
           () => "ok",
         ),
     });
@@ -1431,7 +1429,7 @@ describe("emitEvent", () => {
   }
 
   it("records an event of your own, delivered with the payload and the trace", async () => {
-    const heard: EventDelivery[] = [];
+    const heard: Brick.EventDelivery[] = [];
     const { action, hub, rows, run } = await emitting((d) => heard.push(d));
 
     await run(action.run(undefined, { traceId: "tr_custom" }));
@@ -1463,7 +1461,7 @@ describe("emitEvent", () => {
                 (yield* Effect.service(References.CurrentLogAnnotations))
                   .requestId,
               );
-              yield* emitEvent("item.chained", {});
+              yield* Brick.emitEvent("item.chained", {});
             }),
         },
         { name: "chained", on: "item.chained", run: noop },
@@ -1472,7 +1470,7 @@ describe("emitEvent", () => {
     );
     const action = made.service.action({
       name: "refund",
-      execute: () => emitEvent("item.refunded", { id: 7 }),
+      execute: () => Brick.emitEvent("item.refunded", { id: 7 }),
     });
 
     await made.run(
@@ -1499,13 +1497,13 @@ describe("emitEvent", () => {
       { name: "heard", on: "orders.shipped", run: noop },
     ]);
     await expect(
-      run(emitEvent(orders.shipped, { id: 1 as unknown as string })),
+      run(Brick.emitEvent(orders.shipped, { id: 1 as unknown as string })),
     ).rejects.toThrow(
       'Event "orders.shipped" payload does not match its schema',
     );
     const fine = service.action({
       name: "fine",
-      execute: () => emitEvent(orders.shipped, { id: "o1" }),
+      execute: () => Brick.emitEvent(orders.shipped, { id: "o1" }),
     });
     await run(fine.run());
     expect(await rows()).toMatchObject([
@@ -1514,15 +1512,15 @@ describe("emitEvent", () => {
   });
 
   it("checks a declared event against its own service when services share a database", async () => {
-    const database = defineDatabase({
+    const database = Brick.Database("first", {
       tables: { items, outbox },
       sqlite: ":memory:",
     });
-    const first = defineService("first", {
+    const first = Brick.Service("first", {
       database,
       events: { done: Schema.Struct({ id: Schema.Number }) },
     });
-    const second = defineService("second", {
+    const second = Brick.Service("second", {
       database,
       events: { other: Schema.Struct({ id: Schema.Number }) },
     });
@@ -1549,10 +1547,10 @@ describe("emitEvent", () => {
     events.bind(runtime);
     const run = (effect: Effect.Effect<any, any, any>) =>
       runtime.runPromise(effect as Effect.Effect<any>);
-    await run(emitEvent(first.events.done, { id: 1 }));
+    await run(Brick.emitEvent(first.events.done, { id: 1 }));
     expect(await run(db.select().from(outbox))).toHaveLength(1);
     // A name its service does not declare is still refused.
-    await expect(run(emitEvent("first.nope", {}))).rejects.toThrow(
+    await expect(run(Brick.emitEvent("first.nope", {}))).rejects.toThrow(
       'not in the event catalog of service "first"',
     );
   });
@@ -1563,7 +1561,7 @@ describe("emitEvent", () => {
     ]);
     const action = service.action({
       name: "quiet",
-      execute: () => emitEvent("item.refunded", {}),
+      execute: () => Brick.emitEvent("item.refunded", {}),
     });
     await run(action.run());
     expect(await rows()).toHaveLength(0);
@@ -1576,10 +1574,10 @@ describe("emitEvent", () => {
 
     await expect(
       run(
-        runInTransaction(db, (tx) =>
+        Brick.runInTransaction(db, (tx) =>
           Effect.gen(function* () {
             yield* tx.insert(items).values({ label: "gone" });
-            yield* emitEvent("item.refunded", { id: 1 });
+            yield* Brick.emitEvent("item.refunded", { id: 1 });
             return yield* Effect.fail(new Error("rolled back"));
           }),
         ),
@@ -1589,10 +1587,10 @@ describe("emitEvent", () => {
     expect(await run(db.select().from(items))).toHaveLength(0);
 
     await run(
-      runInTransaction(db, (tx) =>
+      Brick.runInTransaction(db, (tx) =>
         Effect.gen(function* () {
           yield* tx.insert(items).values({ label: "kept" });
-          yield* emitEvent("item.refunded", { id: 2 });
+          yield* Brick.emitEvent("item.refunded", { id: 2 });
         }),
       ),
     );
@@ -1606,20 +1604,22 @@ describe("emitEvent", () => {
       (await run(db.select().from(items))).map((r: any) => r.label);
     const committed: string[] = [];
     await run(
-      runInTransaction(db, (tx) =>
+      Brick.runInTransaction(db, (tx) =>
         Effect.gen(function* () {
           yield* tx.insert(items).values({ label: "outer" });
-          yield* runInTransaction(tx, (inner) =>
+          yield* Brick.runInTransaction(tx, (inner) =>
             Effect.gen(function* () {
               yield* inner.insert(items).values({ label: "inner" });
-              yield* onTransactionCommit(sync(() => committed.push("inner")));
+              yield* Brick.onTransactionCommit(
+                sync(() => committed.push("inner")),
+              );
             }),
           );
           const failure = yield* Effect.flip(
-            runInTransaction(tx, (inner) =>
+            Brick.runInTransaction(tx, (inner) =>
               Effect.gen(function* () {
                 yield* inner.insert(items).values({ label: "undone" });
-                yield* onTransactionCommit(
+                yield* Brick.onTransactionCommit(
                   sync(() => committed.push("undone")),
                 );
                 return yield* Effect.fail(new Error("nested failure"));
@@ -1636,12 +1636,14 @@ describe("emitEvent", () => {
 
     await expect(
       run(
-        runInTransaction(db, (tx) =>
+        Brick.runInTransaction(db, (tx) =>
           Effect.gen(function* () {
-            yield* runInTransaction(tx, (inner) =>
+            yield* Brick.runInTransaction(tx, (inner) =>
               Effect.gen(function* () {
                 yield* inner.insert(items).values({ label: "gone" });
-                yield* onTransactionCommit(sync(() => committed.push("gone")));
+                yield* Brick.onTransactionCommit(
+                  sync(() => committed.push("gone")),
+                );
               }),
             );
             return yield* Effect.fail(new Error("outer failure"));
@@ -1651,7 +1653,7 @@ describe("emitEvent", () => {
     ).rejects.toThrow("outer failure");
     expect(await labels()).toEqual(["outer", "inner"]);
     expect(committed).toEqual(["inner"]);
-    await run(onTransactionCommit(sync(() => committed.push("now"))));
+    await run(Brick.onTransactionCommit(sync(() => committed.push("now"))));
     expect(committed).toEqual(["inner", "now"]);
   });
 
@@ -1661,7 +1663,7 @@ describe("emitEvent", () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     const first = run(
-      runInTransaction(db, () =>
+      Brick.runInTransaction(db, () =>
         Effect.gen(function* () {
           order.push("first");
           yield* Effect.promise(() => held);
@@ -1670,7 +1672,7 @@ describe("emitEvent", () => {
       ),
     );
     const second = run(
-      runInTransaction(db, () => sync(() => order.push("second"))),
+      Brick.runInTransaction(db, () => sync(() => order.push("second"))),
     );
     // Nothing to wait for: the second caller must not start yet.
     await Bun.sleep(20);
@@ -1682,10 +1684,13 @@ describe("emitEvent", () => {
 
   it("explains when no outbox takes the event, or the app has no events", async () => {
     const databases = [0, 1].map(() =>
-      defineDatabase({ tables: { items, outbox }, sqlite: ":memory:" }),
+      Brick.Database("databases", {
+        tables: { items, outbox },
+        sqlite: ":memory:",
+      }),
     );
     const services = databases.map((database, index) =>
-      defineService(`multi_${++serial}_${index}`, { database }),
+      Brick.Service(`multi_${++serial}_${index}`, { database }),
     );
     const events = createEvents(
       {
@@ -1705,10 +1710,10 @@ describe("emitEvent", () => {
     );
     // Two outboxes and a name that belongs to neither service.
     await expect(
-      runtime.runPromise(emitEvent("item.refunded", {})),
+      runtime.runPromise(Brick.emitEvent("item.refunded", {})),
     ).rejects.toThrow("no database with an outbox table takes it");
     await expect(
-      Effect.runPromise(emitEvent("item.refunded", {})),
+      Effect.runPromise(Brick.emitEvent("item.refunded", {})),
     ).rejects.toThrow("the app has no events");
   });
 });
@@ -1726,7 +1731,7 @@ describe("typed listener errors", () => {
   const errors = [CardDeclined, GatewayGone];
 
   async function runWith(
-    run: (d: EventDelivery) => Effect.Effect<void, unknown>,
+    run: (d: Brick.EventDelivery) => Effect.Effect<void, unknown>,
     retry: (error: any) => "retry" | "dead",
     maxAttempts = 3,
   ) {
@@ -1756,7 +1761,7 @@ describe("typed listener errors", () => {
     const hub = events.bind(runtime);
     const db = await runtime.runPromise(ctx.database.Database);
     await runtime.runPromise(
-      Events.use((events) =>
+      Brick.Events.use((events) =>
         events.transaction(db, {}, (_tx, rec) => rec("item.create", { id: 1 })),
       ),
     );
@@ -1850,7 +1855,7 @@ describe("review findings", () => {
       defineEvents("orders", {
         paid: Schema.Struct({
           id: Schema.String,
-          token: Sensitive(Schema.String),
+          token: Brick.Sensitive(Schema.String),
         }),
       }),
     ).toThrow("/token");
@@ -1863,16 +1868,19 @@ describe("review findings", () => {
   });
 
   it("runs every commit callback when one fails", async () => {
-    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const database = Brick.Database("main", {
+      tables: { items },
+      sqlite: ":memory:",
+    });
     const ran: string[] = [];
     const runtime = disposeAfter(ManagedRuntime.make(database.layer));
     const db = await runtime.runPromise(database.Database);
     await expect(
       runtime.runPromise(
-        runInTransaction(db, () =>
+        Brick.runInTransaction(db, () =>
           Effect.gen(function* () {
-            yield* onTransactionCommit(Effect.die(new Error("first")));
-            yield* onTransactionCommit(sync(() => ran.push("second")));
+            yield* Brick.onTransactionCommit(Effect.die(new Error("first")));
+            yield* Brick.onTransactionCommit(sync(() => ran.push("second")));
           }),
         ) as Effect.Effect<void, unknown, never>,
       ),
@@ -1895,11 +1903,11 @@ describe("review findings", () => {
     await ctx.hub.start();
     await Bun.sleep(30);
     await ctx.run(
-      Events.use((events) =>
+      Brick.Events.use((events) =>
         events.transaction(ctx.db, {}, (tx, rec) =>
           Effect.gen(function* () {
             yield* Effect.ignore(
-              runInTransaction(tx, () =>
+              Brick.runInTransaction(tx, () =>
                 Effect.andThen(
                   rec("item.create", { id: 1 }),
                   Effect.fail("undo"),

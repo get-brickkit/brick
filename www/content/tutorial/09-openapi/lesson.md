@@ -9,7 +9,7 @@ Select `GET /openapi.json` in the request pane and send it. Every route of the a
 
 Two options make the document yours:
 
-- `title` and `description` on `brick()` describe the whole API.
+- `title` and `description` on `Brick.App()` describe the whole API.
 - `description` on an action describes one operation. An `output` schema adds the success response, and `Schema.annotate({ description })` describes a field.
 
 ```ts
@@ -31,7 +31,7 @@ An `output` schema does more than document. Brick checks every answer against it
 
 ## Assignment
 
-1. In `src/app.ts`, give `brick()` a `title` and a `description`.
+1. In `src/app.ts`, give `Brick.App()` a `title` and a `description`.
 2. In `src/notes.ts`, give the `feed` action a `description`.
 3. Give it an `output` schema: an array of objects with a numeric `id` and a string `message`. Describe `message` with `annotate`.
 4. Send `GET /openapi.json` and find `/api/notes/feed`. Its `200` response now has a schema.

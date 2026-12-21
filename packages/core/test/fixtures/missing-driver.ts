@@ -11,11 +11,12 @@ plugin({
     });
   },
 });
-const { defineDatabase } = await import("../../src");
+const Brick = await import("../../src");
 const notes = sqliteTable("notes", { id: text("id").primaryKey() });
 const exit = await Effect.runPromiseExit(
   Layer.build(
-    defineDatabase({ tables: { notes }, postgres: "postgres://x/y" }).layer,
+    Brick.Database("notes", { tables: { notes }, postgres: "postgres://x/y" })
+      .layer,
   ).pipe(Effect.scoped),
 );
 const failure =

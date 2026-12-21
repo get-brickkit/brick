@@ -14,10 +14,10 @@ bun add @brickkit/core @brickkit/cli effect
 
 ## Write the Brick app
 
-Put the Brick app in its own module, outside `src/routes`. Its default export is the app that `brick()` returns. Do not call `app.listen()`, because Start serves the requests.
+Put the Brick app in its own module, outside `src/routes`. Its default export is the app that `Brick.App()` returns. Do not call `app.listen()`, because Start serves the requests.
 
 ```ts title="src/server/brick.ts"
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
 const Todo = Schema.Struct({
@@ -27,7 +27,7 @@ const Todo = Schema.Struct({
 });
 const todos: (typeof Todo.Type)[] = [];
 
-const todo = defineService("todo");
+const todo = Brick.Service("todo");
 
 todo.action({
   name: "list",
@@ -56,7 +56,7 @@ todo.action({
     }),
 });
 
-export default brick({ services: [todo] });
+export default Brick.App({ services: [todo] });
 ```
 
 The actions serve `GET /api/todo/list` and `POST /api/todo/add`. `/api` is Brick's default prefix.

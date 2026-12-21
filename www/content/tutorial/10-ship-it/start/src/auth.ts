@@ -1,4 +1,4 @@
-import { defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export class Actor extends Context.Service<Actor, { readonly id: string }>()(
@@ -11,14 +11,14 @@ export const users = new Map([
   ["bob-token", "bob"],
 ]);
 
-export const Authenticated = defineMiddleware({
+export const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const token = request.headers.get("authorization")?.replace("Bearer ", "");
     const id = token ? users.get(token) : undefined;
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in first" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" }));
   },
   identity: (actor) => ({ id: actor.id }),
 });

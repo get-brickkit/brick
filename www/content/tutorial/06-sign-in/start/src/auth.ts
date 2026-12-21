@@ -1,4 +1,4 @@
-import { defineMiddleware } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export class Actor extends Context.Service<Actor, { readonly id: string }>()(
@@ -11,7 +11,7 @@ export const users = new Map([
   ["bob-token", "bob"],
 ]);
 
-export const Authenticated = defineMiddleware({
+export const Authenticated = Brick.Middleware({
   provides: Actor,
   // Read the token from the authorization header and look it up in users.
   // Fail with Unauthorized when there is no such user.

@@ -1,37 +1,21 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Context, Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import {
-  RateLimited,
-  StorageUnavailableError,
-  Unauthorized,
-  defineMiddleware,
-  toWireError,
-  brick,
-  clientAddress,
-  defineService,
-  defineStorage,
-  generateOpenApiSpec,
-  memory,
-  type AnyService,
-  type BrickApp,
-  type RateLimits,
-  type StandardError,
-} from "../src";
+import * as Brick from "../src";
 import { markAddressSource } from "../src/rate-limit";
 import { TestApp } from "../src/testing";
 import { get, postJson, track } from "./helpers";
 
 const Login = Schema.Struct({ email: Schema.String });
 
-const memoryStorage = () => defineStorage({ driver: memory() });
+const memoryStorage = () => Brick.Storage({ driver: Brick.memory() });
 
 function limited(
-  rateLimit: RateLimits,
+  rateLimit: Brick.RateLimits,
   extra: object = {},
   options: { storage?: ReturnType<typeof memoryStorage> } = {},
 ) {
-  const service = defineService("auth", options);
+  const service = Brick.Service("auth", options);
   const action = service.action({
     name: "login",
     input: Login,
@@ -43,11 +27,11 @@ function limited(
 }
 
 const serve = (
-  service: AnyService,
-  options: Partial<Parameters<typeof brick>[0]> = {},
+  service: Brick.AnyService,
+  options: Partial<Parameters<typeof Brick.App>[0]> = {},
 ) =>
   track(
-    brick({
+    Brick.App({
       services: [service],
       storage: memoryStorage(),
       requestLogging: false,
@@ -55,7 +39,7 @@ const serve = (
     }),
   );
 
-const login = (app: BrickApp, email = "a@b.c", headers = {}) =>
+const login = (app: Brick.App, email = "a@b.c", headers = {}) =>
   postJson(app, "/api/auth/login", { email }, headers);
 
 describe("rate limits", () => {
@@ -124,7 +108,7 @@ describe("rate limits", () => {
   it("does not count a malformed call, and counts one a guard refuses", async () => {
     const { service } = limited(
       { per: () => "k", max: 2, windowMs: 60_000 },
-      { guard: () => Effect.fail(new Unauthorized({ message: "no" })) },
+      { guard: () => Effect.fail(new Brick.Unauthorized({ message: "no" })) },
     );
     const app = serve(service);
     for (let i = 0; i < 5; i++)
@@ -156,7 +140,7 @@ describe("rate limits", () => {
   });
 
   it("keeps keys with separators and newlines apart, and each action and entry apart", async () => {
-    const service = defineService("auth");
+    const service = Brick.Service("auth");
     const per = ({ input }: { input: { readonly email: string } }) =>
       input.email;
     for (const name of ["login", "login:0"])
@@ -185,11 +169,13 @@ describe("rate limits", () => {
   });
 
   it("an app can refuse a call itself with RateLimited", async () => {
-    const service = defineService("auth");
+    const service = Brick.Service("auth");
     service.action({
       name: "login",
       execute: () =>
-        Effect.fail(new RateLimited({ details: { retryAfterSeconds: 7 } })),
+        Effect.fail(
+          new Brick.RateLimited({ details: { retryAfterSeconds: 7 } }),
+        ),
     });
     const refused = await postJson(serve(service), "/api/auth/login");
     expect(refused.status).toBe(429);
@@ -209,7 +195,7 @@ describe("rate limits", () => {
         return yield* Effect.flip(action.run({ email: "a" }));
       }),
     );
-    expect(toWireError(refused)).toMatchObject({
+    expect(Brick.toWireError(refused)).toMatchObject({
       code: "RATE_LIMITED",
       status: 429,
     });
@@ -235,10 +221,10 @@ describe("rate limits", () => {
         ),
       ),
     );
-    expect(toWireError(outcome.refused).details).toEqual({
+    expect(Brick.toWireError(outcome.refused).details).toEqual({
       retryAfterSeconds: 60,
     });
-    expect(toWireError(outcome.stillRefused).details).toEqual({
+    expect(Brick.toWireError(outcome.stillRefused).details).toEqual({
       retryAfterSeconds: 1,
     });
     expect(outcome.after).toEqual({ ok: true });
@@ -247,8 +233,8 @@ describe("rate limits", () => {
 
 describe('per: "ip"', () => {
   const listen = (
-    service: AnyService,
-    options: Partial<Parameters<typeof brick>[0]> = {},
+    service: Brick.AnyService,
+    options: Partial<Parameters<typeof Brick.App>[0]> = {},
   ) => {
     const app = serve(service, options);
     const { port } = app.listen(0);
@@ -334,7 +320,7 @@ describe('per: "ip"', () => {
     const at = (address: string) => {
       const request = new Request("http://x");
       markAddressSource(request, { clientIp: () => address });
-      return clientAddress({ request });
+      return Brick.clientAddress({ request });
     };
     expect(at("::ffff:1.2.3.4")).toBe("1.2.3.4");
     expect(at("::ffff:102:304")).toBe("1.2.3.4");
@@ -350,14 +336,14 @@ describe('per: "actor"', () => {
     "test/Actor",
   ) {}
   // An anonymous caller is an actor without an id, so it has no identity and counts by IP.
-  const Caller = defineMiddleware({
+  const Caller = Brick.Middleware({
     provides: Actor,
     resolve: ({ request }) =>
       Effect.succeed({ id: request.headers.get("x-user") }),
     identity: (actor) => (actor.id ? { id: actor.id, tenant: "acme" } : null),
   });
   const crm = (storage?: ReturnType<typeof memoryStorage>) =>
-    defineService("crm", {
+    Brick.Service("crm", {
       ...(storage && { storage }),
       middleware: [Caller],
     });
@@ -370,7 +356,7 @@ describe('per: "actor"', () => {
       execute: () => Effect.succeed("ok"),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         storage: memoryStorage(),
         requestLogging: false,
@@ -403,7 +389,7 @@ describe('per: "actor"', () => {
       execute: () => Effect.succeed("ok"),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         storage: memoryStorage(),
         requestLogging: false,
@@ -430,7 +416,10 @@ describe('per: "actor"', () => {
     };
     // The middleware resolves the actor from ctx.request, so no Actor is needed in R.
     const call = () =>
-      exportAll.run(undefined, ctx) as Effect.Effect<string, StandardError>;
+      exportAll.run(undefined, ctx) as Effect.Effect<
+        string,
+        Brick.StandardError
+      >;
     const outcome = await Effect.runPromise(
       Effect.gen(function* () {
         const first = yield* call();
@@ -440,7 +429,7 @@ describe('per: "actor"', () => {
       }),
     );
     expect(outcome).toMatchObject({ first: "ok", second: "ok" });
-    expect(toWireError(outcome.refused)).toMatchObject({
+    expect(Brick.toWireError(outcome.refused)).toMatchObject({
       code: "RATE_LIMITED",
       status: 429,
     });
@@ -475,7 +464,7 @@ describe("rate limits at startup", () => {
 
   it('refuses per: "actor" on a service without identity', () => {
     expect(() =>
-      defineService("anon").action({
+      Brick.Service("anon").action({
         name: "export",
         rateLimit: { per: "actor", max: 1, windowMs: 1000 },
         execute: () => Effect.succeed("ok"),
@@ -487,7 +476,7 @@ describe("rate limits at startup", () => {
 
   it("refuses a limit without a positive integer max and windowMs, or a known per", () => {
     const define = (rateLimit: unknown) => () =>
-      defineService("s").action({
+      Brick.Service("s").action({
         name: "x",
         rateLimit: rateLimit as never,
         execute: () => Effect.succeed(1),
@@ -503,7 +492,7 @@ describe("rate limits at startup", () => {
 
   it("refuses an empty list", () => {
     expect(() =>
-      defineService("s").action({
+      Brick.Service("s").action({
         name: "x",
         rateLimit: [],
         execute: () => Effect.succeed(1),
@@ -514,14 +503,16 @@ describe("rate limits at startup", () => {
 
 describe("rate limits while the storage is down", () => {
   function flaky() {
-    const inner = memory();
+    const inner = Brick.memory();
     const state = { down: false };
-    const storage = defineStorage({
+    const storage = Brick.Storage({
       driver: {
         ...inner,
         increment: (key, ttlMs) =>
           state.down
-            ? Promise.reject(new StorageUnavailableError({ message: "down" }))
+            ? Promise.reject(
+                new Brick.StorageUnavailableError({ message: "down" }),
+              )
             : inner.increment(key, ttlMs),
       },
     });
@@ -715,7 +706,7 @@ describe("rate limits while the storage is down", () => {
       handler: () => Effect.succeed("ok"),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         endpoints: [endpoint("/open"), endpoint("/strict", "reject")],
         storage,
@@ -746,7 +737,7 @@ describe("rate limits while the storage is down", () => {
       windowMs: 1000,
       whenStorageDown: "reject",
     });
-    const spec = generateOpenApiSpec({ services: [service] });
+    const spec = Brick.generateOpenApiSpec({ services: [service] });
     expect(spec.paths["/api/auth/login"].post.responses["503"]).toBeDefined();
   });
 
@@ -766,7 +757,7 @@ describe("rate limits while the storage is down", () => {
 describe("rate limits elsewhere", () => {
   it("is described in OpenAPI, without its key", () => {
     const { service } = limited({ per: "ip", max: 1, windowMs: 1000 });
-    const spec = generateOpenApiSpec({ services: [service] });
+    const spec = Brick.generateOpenApiSpec({ services: [service] });
     const operation = spec.paths["/api/auth/login"].post;
     expect(operation.responses["429"].headers["Retry-After"]).toBeDefined();
     expect(JSON.stringify(spec)).not.toContain("windowMs");

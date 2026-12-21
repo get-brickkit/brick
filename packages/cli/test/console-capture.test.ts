@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Effect } from "effect";
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { GLOBAL_SYMBOL } from "../src/protocol";
 import { captureConsole, installTracing } from "../src/dev-telemetry";
 import type { SpanEndRecord, TelemetryRecord } from "../src/dashboard-protocol";
@@ -15,13 +15,13 @@ afterEach(resetTracing);
 async function logsFrom(work: () => void) {
   const records: TelemetryRecord[] = [];
   installTracing((batch) => records.push(...batch));
-  const service = defineService("capture");
+  const service = Brick.Service("capture");
   service.action({
     name: "work",
     method: "GET",
     execute: () => Effect.sync(work),
   });
-  const app = brick({
+  const app = Brick.App({
     services: [service],
     telemetry: true,
     requestLogging: false,

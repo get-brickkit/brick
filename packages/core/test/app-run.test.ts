@@ -2,16 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Fiber, Layer } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-  runInTransaction,
-  type EventDelivery,
-} from "../src";
+import * as Brick from "../src";
+import { defineListener } from "../src";
 import { OUTBOX_DDL, sync } from "./events-helpers";
 import { track } from "./helpers";
 
@@ -19,18 +11,18 @@ const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   label: text("label").notNull(),
 });
-const outbox = outboxTable("sqlite");
+const outbox = Brick.outboxTable("sqlite");
 
 let serial = 0;
 function setup(stops = track) {
-  const heard: EventDelivery[] = [];
-  const database = defineDatabase({
+  const heard: Brick.EventDelivery[] = [];
+  const database = Brick.Database("main", {
     tables: { items, outbox },
     sqlite: ":memory:",
   });
-  const service = defineService(`app_run_${++serial}`, { database });
+  const service = Brick.Service(`app_run_${++serial}`, { database });
   const app = stops(
-    brick({
+    Brick.App({
       services: [service],
       layer: Layer.effectDiscard(
         Effect.flatMap(database.Database, (db: any) =>
@@ -56,7 +48,8 @@ function setup(stops = track) {
       docs: false,
     }),
   );
-  const emit = (name: string, payload: unknown) => emitEvent(name, payload);
+  const emit = (name: string, payload: unknown) =>
+    Brick.emitEvent(name, payload);
   return { app, database, heard, emit };
 }
 
@@ -104,7 +97,7 @@ describe("app.runPromise and app.runFork", () => {
     const write = (label: string, fail: boolean) =>
       app.runPromise(
         Effect.flatMap(database.Database, (db) =>
-          runInTransaction(db, (tx) =>
+          Brick.runInTransaction(db, (tx) =>
             Effect.gen(function* () {
               yield* tx.insert(items).values({ label });
               yield* emit("mail.queued", { label });

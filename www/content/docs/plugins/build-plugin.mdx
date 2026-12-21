@@ -1,17 +1,17 @@
 ---
 title: Build a plugin
-description: The parts of a definePlugin manifest, what each one adds to the host, and when Brick checks them.
+description: The parts of a Brick.Plugin manifest, what each one adds to the host, and when Brick checks them.
 snippets: checked
 ---
 
-`definePlugin` takes a manifest and returns a factory. The manifest has one field for each thing the plugin adds: options, tables, events, routes, CRUD hooks, and an app-wide part. This plugin adds notes to any resource.
+`Brick.Plugin` takes a manifest and returns a factory. The manifest has one field for each thing the plugin adds: options, tables, events, routes, CRUD hooks, and an app-wide part. This plugin adds notes to any resource.
 
 ```ts title="src/index.ts"
-import { definePlugin, emitEvent } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 
-export const notes = definePlugin({
+export const notes = Brick.Plugin({
   name: "@acme/brick-notes",
   description: "Notes on any record.",
   brick: "^0.17.0",
@@ -56,7 +56,10 @@ export const notes = definePlugin({
             .insert(tables.notes)
             .values({ targetId: input.id, body: input.body })
             .returning({ id: tables.notes.id });
-          yield* emitEvent(events.added, { id: note.id, targetId: input.id });
+          yield* Brick.emitEvent(events.added, {
+            id: note.id,
+            targetId: input.id,
+          });
           return { id: note.id };
         }),
     });
@@ -69,7 +72,7 @@ On the `page` resource of the `cms` service, `page.use(notes())` adds the `page_
 
 ## Brick checks the manifest twice
 
-`definePlugin` itself throws when the manifest cannot work: no `resource`, `service` or `app` part, or an event name that is not a plain word.
+`Brick.Plugin` itself throws when the manifest cannot work: no `resource`, `service` or `app` part, or an event name that is not a plain word.
 
 The factory checks the rest when the app calls it, before anything is installed:
 
@@ -83,16 +86,16 @@ The factory checks the rest when the app calls it, before anything is installed:
 The `brick` range takes `^0.17.0`, `~0.17.2`, `>=0.17 <0.19`, `0.17.x`, `*`, and `||` between alternatives. Brick ignores prerelease tags, so `0.17.0-beta.2` is in `^0.17.0`. A partial version stands for its whole minor or major: `>0.17` means `>=0.18.0`. `satisfiesRange` is the same check, exported for scripts and tests:
 
 ```ts
-import { satisfiesRange } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-satisfiesRange("0.17.4", "^0.17.0"); // true
-satisfiesRange("0.18.0", "^0.17.0"); // false
-satisfiesRange("0.18.1", "^0.17.0 || ^0.18.0"); // true
+Brick.satisfiesRange("0.17.4", "^0.17.0"); // true
+Brick.satisfiesRange("0.18.0", "^0.17.0"); // false
+Brick.satisfiesRange("0.18.1", "^0.17.0 || ^0.18.0"); // true
 ```
 
 ### Required plugins
 
-`requires` lists other plugins by name. Each one must be installed on the same host before this one. For `brick({ plugins })`, each must come earlier in the array. A plugin that needs the CRUD routes requires `@brickkit/core/crud`, which `crud()` records on its resource.
+`requires` lists other plugins by name. Each one must be installed on the same host before this one. For `Brick.App({ plugins })`, each must come earlier in the array. A plugin that needs the CRUD routes requires `@brickkit/core/crud`, which `crud()` records on its resource.
 
 ## Tables are built for the host's engine
 
@@ -104,7 +107,7 @@ Brick prefixes the table names with the host's name and adds the tables to the s
 
 Each key of `events` is a plain name with a `Schema` payload. On the `cms` service, the `added` event of `@acme/brick-notes` is named `cms.notes.added`. Brick takes the middle part from the package name, without its scope and a `brick-` prefix or `-plugin` suffix. The same plugin on two resources of one service shares the event.
 
-The setup context hands the plugin the event references as `events`. Pass one to `emitEvent`, or to a listener's `on`. The payload is checked against the schema on emit. Emitting needs the service database to have an outbox table, which `use()` checks, and the app to have `events`, which `brick()` checks. [Events and listeners](/docs/events-and-listeners) covers both. A payload cannot hold a `Sensitive` field yet. Carry an ID and load the secret in the listener.
+The setup context hands the plugin the event references as `events`. Pass one to `emitEvent`, or to a listener's `on`. The payload is checked against the schema on emit. Emitting needs the service database to have an outbox table, which `use()` checks, and the app to have `events`, which `Brick.App()` checks. [Events and listeners](/docs/events-and-listeners) covers both. A payload cannot hold a `Sensitive` field yet. Carry an ID and load the secret in the listener.
 
 ## Routes mount under the host
 
@@ -144,10 +147,11 @@ The `service` part returns whatever `service.use()` should hand back. It can ret
 - `listeners(...)` adds event listeners to the app.
 
 ```ts
-import { definePlugin, defineSecret } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineSecret } from "@brickkit/core";
 import { Effect } from "effect";
 
-export const heartbeat = definePlugin({
+export const heartbeat = Brick.Plugin({
   name: "@acme/brick-heartbeat",
   brick: "^0.17.0",
   secrets: { url: defineSecret("ACME_HEARTBEAT_URL") },
@@ -169,7 +173,7 @@ A plugin that needs a client, such as a mailer or a queue, declares a `Context.S
 
 ## A dashboard part ships with the plugin
 
-`dashboard` is the path of a `defineDashboard` module, relative to the file that calls `definePlugin`. The dashboard merges it with the app's own extension. [Build a dashboard extension](/docs/dashboard/build-an-extension) explains the module.
+`dashboard` is the path of a `defineDashboard` module, relative to the file that calls `Brick.Plugin`. The dashboard merges it with the app's own extension. [Build a dashboard extension](/docs/dashboard/build-an-extension) explains the module.
 
 ## The factory describes itself
 
@@ -177,4 +181,4 @@ A plugin that needs a client, such as a mailer or a queue, declares a `Context.S
 
 ## Two lower-level helpers add only routes
 
-`defineServicePlugin` and `defineResourcePlugin` make a plugin from one `setup` function that receives `service`, `resource` and `routes`. They have no manifest, tables, events, or hooks. They do have `routes` controls, which let the app move a route or switch it off by name. Use them for a plugin that only adds routes, such as an MCP endpoint at `routes.endpoint({ scope: "app", path: "/mcp" })`. Use `definePlugin` for everything else.
+`Brick.ServicePlugin` and `Brick.ResourcePlugin` make a plugin from one `setup` function that receives `service`, `resource` and `routes`. They have no manifest, tables, events, or hooks. They do have `routes` controls, which let the app move a route or switch it off by name. Use them for a plugin that only adds routes, such as an MCP endpoint at `routes.endpoint({ scope: "app", path: "/mcp" })`. Use `Brick.Plugin` for everything else.

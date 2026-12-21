@@ -1,9 +1,5 @@
 import type { Attributes } from "@opentelemetry/api";
-import type {
-  ArchitectureSchema as AppArchitecture,
-  EventsDefinition,
-  InstalledPlugin,
-} from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 
 /*
  * What the dashboard server and its page agree on: the routes, headers, event
@@ -461,9 +457,9 @@ type Mutable<T> =
 
 /** `app.architecture()`, whose `events` and `plugins` the app package types loosely, as it holds them. */
 export type ArchitectureSchema = Mutable<
-  Omit<AppArchitecture, "events" | "plugins"> & {
-    events?: EventsDefinition;
-    plugins?: InstalledPlugin[];
+  Omit<Brick.ArchitectureSchema, "events" | "plugins"> & {
+    events?: Brick.EventsDefinition;
+    plugins?: Brick.InstalledPlugin[];
   }
 >;
 

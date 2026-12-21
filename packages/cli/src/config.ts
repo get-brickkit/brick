@@ -68,9 +68,9 @@ const tokens: Spec = {
 };
 
 /**
- * Project and tooling settings read by the `brick` CLI and its lint rules.
+ * Project and tooling settings read by the `Brick.App` CLI and its lint rules.
  * Paths are relative to the folder that holds `brick.config.ts`. Runtime
- * behaviour (prefix, docs, telemetry, events, sockets) stays in `brick()`.
+ * behaviour (prefix, docs, telemetry, events, sockets) stays in `Brick.App()`.
  */
 const BrickConfigSpec: Spec = {
   kind: "object",
@@ -135,7 +135,7 @@ const BrickConfigSpec: Spec = {
 
 /** The settings of `brick.config.ts`: every key is optional. */
 export interface BrickConfig {
-  /** App entry whose default export is the BrickApp (default `src/app.ts`). */
+  /** App entry whose default export is the app (default `src/app.ts`). */
   entry?: string;
   /** Folder scanned for definition files (default `src/services`). */
   services?: string;
@@ -171,7 +171,7 @@ export function defineConfig(config: BrickConfig): BrickConfig {
   return config;
 }
 
-/** A user's mistake: a missing file, an invalid config, or flags that conflict. `brick` prints the message alone. */
+/** A user's mistake: a missing file, an invalid config, or flags that conflict. `Brick.App` prints the message alone. */
 export class ConfigError extends Error {}
 
 /** The project: its config file, if any, and every path with defaults applied. */

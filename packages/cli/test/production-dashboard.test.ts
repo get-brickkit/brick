@@ -3,15 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
-import {
-  defineDatabase,
-  defineSchedule,
-  defineService,
-  resetGlobalRegistry,
-  scheduleTable,
-  syncSchema,
-  brick,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineSchedule } from "@brickkit/core";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { startInspector } from "../src/dev-inspector";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
@@ -22,7 +15,7 @@ const token = "0123456789abcdef-secret";
 const bearer = { authorization: `Bearer ${token}` };
 beforeEach(() => {
   resetTracing();
-  resetGlobalRegistry();
+  Brick.resetGlobalRegistry();
 });
 afterEach(resetTracing);
 
@@ -36,12 +29,12 @@ afterEach(() => {
 async function schedulesDatabase() {
   const folder = mkdtempSync(join(tmpdir(), "brick-production-"));
   folders.push(folder);
-  const database = defineDatabase({
-    tables: { schedules: scheduleTable("sqlite") },
+  const database = Brick.Database("main", {
+    tables: { schedules: Brick.scheduleTable("sqlite") },
     sqlite: join(folder, "app.db"),
   });
   await Effect.runPromise(
-    syncSchema(database).pipe(Effect.provide(database.layer)),
+    Brick.syncSchema(database).pipe(Effect.provide(database.layer)),
   );
   return database;
 }
@@ -370,7 +363,7 @@ describe("the production dashboard with the inspector", () => {
 
 describe("startProductionDashboard", () => {
   function appWith(dashboard: object) {
-    const service = defineService("pages", {});
+    const service = Brick.Service("pages", {});
     service.action({
       name: "echo",
       input: Schema.Struct({ message: Schema.String }),
@@ -382,11 +375,11 @@ describe("startProductionDashboard", () => {
           return { message: input.message };
         }),
     });
-    return brick({ services: [service], requestLogging: false, dashboard });
+    return Brick.App({ services: [service], requestLogging: false, dashboard });
   }
 
   it("does nothing for an app that asks for no dashboard", async () => {
-    const app = brick({ services: [defineService("pages", {})] });
+    const app = Brick.App({ services: [Brick.Service("pages", {})] });
     expect(await startProductionDashboard(app, { appPort: 1 })).toBeUndefined();
   });
 
@@ -455,8 +448,8 @@ describe("startProductionDashboard", () => {
 
   it("reports a worker healthy by asking the app in this process, since it listens on nothing", async () => {
     const port = await freePort();
-    const app = brick({
-      services: [defineService("pages", {})],
+    const app = Brick.App({
+      services: [Brick.Service("pages", {})],
       role: "worker",
       requestLogging: false,
       dashboard: { port, auth: { token } },
@@ -483,8 +476,8 @@ describe("startProductionDashboard", () => {
     const database = await schedulesDatabase();
     const port = await freePort();
     const serve = spyOn(Bun, "serve");
-    const app = brick({
-      services: [defineService("reports", { database })],
+    const app = Brick.App({
+      services: [Brick.Service("reports", { database })],
       events: {
         schedules: [
           defineSchedule({
@@ -560,8 +553,8 @@ describe("startProductionDashboard", () => {
     ) {
       const database = await schedulesDatabase();
       const port = await freePort();
-      const app = brick({
-        services: [defineService("reports", { database })],
+      const app = Brick.App({
+        services: [Brick.Service("reports", { database })],
         events: {
           ...events,
           schedules: [

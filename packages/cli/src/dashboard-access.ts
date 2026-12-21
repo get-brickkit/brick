@@ -1,9 +1,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import type { DashboardAuth, DashboardIdentity } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 
 export type Access =
-  | { allowed: true; identity: DashboardIdentity }
+  | { allowed: true; identity: Brick.DashboardIdentity }
   | {
       allowed: false;
       status: number;
@@ -130,11 +130,13 @@ function webRequest(request: IncomingMessage): Request {
   return new Request(url, { method: request.method ?? "GET", headers });
 }
 
-const isIdentity = (value: unknown): value is Required<DashboardIdentity> =>
+const isIdentity = (
+  value: unknown,
+): value is Required<Brick.DashboardIdentity> =>
   typeof value === "object" &&
   value !== null &&
   !(value instanceof Response) &&
-  typeof (value as DashboardIdentity).user?.id === "string";
+  typeof (value as Brick.DashboardIdentity).user?.id === "string";
 
 const refusal = (
   status: number,
@@ -156,7 +158,7 @@ const refusal = (
  * anyone in.
  */
 export function createAccess(
-  auth: DashboardAuth,
+  auth: Brick.DashboardAuth,
   onError: (error: unknown) => void = () => {},
   timeoutMs = AUTHORIZE_TIMEOUT_MS,
 ): (request: IncomingMessage) => Promise<Access> {
@@ -175,7 +177,7 @@ export function createAccess(
       return { allowed: true, identity: {} };
     if (!auth.authorize) return refusal(401, "Unauthorized", prompt);
 
-    let decision: boolean | Response | DashboardIdentity;
+    let decision: boolean | Response | Brick.DashboardIdentity;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       decision = await Promise.race([

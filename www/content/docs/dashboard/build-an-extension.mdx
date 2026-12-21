@@ -231,17 +231,17 @@ In a component, declare `queries: { queues: { query: GetQueues, args: () => ({})
 Every request through `/app` carries an `x-brick-dashboard` header that the dashboard signs with a key only it and the app hold. The dashboard drops any copy of the header that a page sent first. The app reads the signed identity through Brick, never by parsing the header:
 
 ```ts
-import { defineService, DashboardIdentity } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const notes = defineService("notes");
+const notes = Brick.Service("notes");
 // ---cut---
 notes.action({
   name: "editNote",
   dashboard: true, // only the dashboard may call it
   input: Schema.Struct({ id: Schema.String, text: Schema.String }),
   execute: function* ({ input }) {
-    const caller = yield* DashboardIdentity;
+    const caller = yield* Brick.DashboardIdentity;
     yield* Effect.log("note edited", {
       id: input.id,
       by: caller?.user?.id ?? "dev",
@@ -311,7 +311,7 @@ Any other key is an error when the dashboard starts or when `brick build` runs. 
 
 In production, only pages, and links marked `production: true` appear, plugin pages included. Slots and the root still apply. Extension pages stay behind the dashboard's `auth`, and so does `/app`. The production dashboard serves `/app` only when it has an extension, the app's or a plugin's.
 
-A plugin ships its own extension with `definePlugin({ dashboard: "./dashboard.ts" })`. The dashboard builds each plugin's extension apart from the app's and merges them, under `brick dev` and in production:
+A plugin ships its own extension with `Brick.Plugin({ dashboard: "./dashboard.ts" })`. The dashboard builds each plugin's extension apart from the app's and merges them, under `brick dev` and in production:
 
 - The app's extension comes first and keeps its slots. Drawer tabs add up.
 - A plugin page whose id is taken is skipped.

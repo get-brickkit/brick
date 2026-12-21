@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import * as effect from "@brickkit/core";
-import { DEFINE_FUNCTIONS } from "../../src/lint/ast";
 import { rules } from "../../src/lint/presets";
 import { lintCases, type Case } from "./helpers";
 
 const S = "src/services";
 const action = (name: string, extra = "") =>
   `import { orders } from "../orders.service";\nexport default orders.action({ name: "${name}", input: Schema.Struct({}), output: Schema.Struct({})${extra}, execute: () => Effect.succeed({}) });\n`;
+
+const IMPORT = `import * as Brick from "@brickkit/core";\n`;
 
 const CASES: Record<string, Case[]> = {
   "one-action-per-file": [
@@ -39,7 +39,7 @@ const CASES: Record<string, Case[]> = {
   "file-suffixes": [
     {
       file: `${S}/orders/orders.service.ts`,
-      code: `export const orders = defineService("orders", {});\n`,
+      code: `export const orders = Brick.Service("orders", {});\n`,
       errors: 0,
     },
     {
@@ -49,7 +49,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/app.ts",
-      code: `const s = defineService("orders");\norders.tool({ name: "find" });\n`,
+      code: `const s = Brick.Service("orders");\norders.tool({ name: "find" });\n`,
       errors: 2,
     },
     {
@@ -151,7 +151,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: `${S}/orders/resources/order/order.resource.ts`,
-      code: `export const order = defineResource(orders, { name: "invoice", table });\n`,
+      code: `export const order = orders.resource({ name: "invoice", table });\n`,
       errors: 1,
     },
     {
@@ -262,17 +262,17 @@ const CASES: Record<string, Case[]> = {
   "service-folder": [
     {
       file: `${S}/orders/orders.service.ts`,
-      code: `export const orders = defineService("orders", {});\n`,
+      code: `export const orders = Brick.Service("orders", {});\n`,
       errors: 0,
     },
     {
       file: `${S}/order-billing/order-billing.service.ts`,
-      code: `export const s = defineService("orderBilling", {});\n`,
+      code: `export const s = Brick.Service("orderBilling", {});\n`,
       errors: 0,
     },
     {
       file: `${S}/billing/billing.service.ts`,
-      code: `export const a = defineService("orders");\nexport const b = defineService("billing");\n`,
+      code: `export const a = Brick.Service("orders");\nexport const b = Brick.Service("billing");\n`,
       errors: 2,
     },
   ],
@@ -312,7 +312,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "web/bad.ts",
-      code: `import { brick } from "@brickkit/core";\nimport { orders } from "../src/services/orders/orders.service";\nimport "../_brick/services.gen";\n`,
+      code: `import * as Brick from "@brickkit/core";\nimport { orders } from "../src/services/orders/orders.service";\nimport "../_brick/services.gen";\n`,
       errors: 3,
     },
   ],
@@ -363,7 +363,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/b.ts",
-      code: `s.action({ name: "a", input: x });\no.command("ship", { decide });\ndefineTool({ name: "t", output: y });\n`,
+      code: `s.action({ name: "a", input: x });\no.command("ship", { decide });\ns.tool({ name: "t", output: y });\n`,
       errors: 3,
     },
   ],
@@ -387,19 +387,19 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/b.ts",
-      code: `s.action({ name: "a", method: "GET", execute: async ({ ctx }) => { await ctx.db.insert(x).values({}); await emitEvent("a.b", {}); } });\n`,
+      code: `s.action({ name: "a", method: "GET", execute: async ({ ctx }) => { await ctx.db.insert(x).values({}); await Brick.emitEvent("a.b", {}); } });\n`,
       errors: 2,
     },
   ],
   "idempotent-listener": [
     {
       file: "src/a.ts",
-      code: `defineListener({ name: "a", run: ({ deliveryId, ctx }) => ctx.db.insert(t).values({ id: deliveryId }) });\n`,
+      code: `s.listener({ name: "a", run: ({ deliveryId, ctx }) => ctx.db.insert(t).values({ id: deliveryId }) });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `defineListener({ name: "b", run: ({ ctx }) => ctx.db.insert(t).values({}) });\n`,
+      code: `s.listener({ name: "b", run: ({ ctx }) => ctx.db.insert(t).values({}) });\n`,
       errors: 1,
     },
     {
@@ -428,14 +428,14 @@ const CASES: Record<string, Case[]> = {
   "no-floating-calls": [
     {
       file: "src/a.ts",
-      code: `const billing = useService(b, { from: "orders" });\nconst f = () => Effect.gen(function* () { yield* billing.charge({}); yield* emitEvent("a.b", {}); });\n`,
+      code: `const billing = useService(b, { from: "orders" });\nconst f = () => Effect.gen(function* () { yield* billing.charge({}); yield* Brick.emitEvent("a.b", {}); });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `import { emitEvent, useService } from "@brickkit/core";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  billing.charge({});\n  emitEvent("a.b", {});\n});\n`,
+      code: `import * as Brick from "@brickkit/core";\nconst billing = Brick.useService(b);\nconst f = () => Effect.gen(function* () {\n  billing.charge({});\n  Brick.emitEvent("a.b", {});\n});\n`,
       errors: 2,
-      output: `import { emitEvent, useService } from "@brickkit/core";\nconst billing = useService(b);\nconst f = () => Effect.gen(function* () {\n  yield* billing.charge({});\n  yield* emitEvent("a.b", {});\n});\n`,
+      output: `import * as Brick from "@brickkit/core";\nconst billing = Brick.useService(b);\nconst f = () => Effect.gen(function* () {\n  yield* billing.charge({});\n  yield* Brick.emitEvent("a.b", {});\n});\n`,
     },
     {
       // Outside a generator there is nothing to yield* from, so it is reported without a fix.
@@ -447,12 +447,12 @@ const CASES: Record<string, Case[]> = {
   "explicit-access": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", guard: () => Effect.void });\ns.action({ name: "b", public: true });\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, access: "public" });\nr.command("d", { access: { scope } });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\n`,
+      code: `s.action({ name: "a", guard: () => Effect.void });\ns.action({ name: "b", public: true });\nr.use(Brick.crud({ access: "public" }));\nr.action({ name: "c", record: true, access: "public" });\nr.command("d", { access: { scope } });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `r.use(crud({ fields: {} }));\nr.use(crud({ access: "public" }));\nr.action({ name: "c", record: true, guard: () => Effect.void });\nr.command("d", { guard: () => Effect.void });\n`,
+      code: `r.use(Brick.crud({ fields: {} }));\nr.use(Brick.crud({ access: "public" }));\nr.action({ name: "c", record: true, guard: () => Effect.void });\nr.command("d", { guard: () => Effect.void });\n`,
       errors: 3,
     },
     {
@@ -464,19 +464,19 @@ const CASES: Record<string, Case[]> = {
     {
       // No middleware on the service, no guard and no `public: true`: public by omission.
       file: "src/d.ts",
-      code: `const s = defineService("s", {});\ns.action({ name: "a" });\ns.action({ name: "b", dashboard: false });\ns.action({ name: "c", public: false });\n`,
+      code: `const s = Brick.Service("s", {});\ns.action({ name: "a" });\ns.action({ name: "b", dashboard: false });\ns.action({ name: "c", public: false });\n`,
       errors: 3,
     },
     {
       // Said out loud, or protected: nothing to report.
       file: "src/e.ts",
-      code: `const s = defineService("s", {});\ns.action({ name: "a", public: true });\ns.action({ name: "b", guard: () => Effect.void });\ns.action({ name: "c", dashboard: true });\ns.action({ name: "d", record: true, access: { scope } });\n`,
+      code: `const s = Brick.Service("s", {});\ns.action({ name: "a", public: true });\ns.action({ name: "b", guard: () => Effect.void });\ns.action({ name: "c", dashboard: true });\ns.action({ name: "d", record: true, access: { scope } });\n`,
       errors: 0,
     },
     {
       // The service's middleware protects its actions; `public: true` still opts one out.
       file: "src/f.ts",
-      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.action({ name: "a" });\ns.action({ name: "b", public: true });\n`,
+      code: `const s = Brick.Service("s", { middleware: [Authenticated] });\ns.action({ name: "a" });\ns.action({ name: "b", public: true });\n`,
       errors: 0,
     },
     {
@@ -488,37 +488,37 @@ const CASES: Record<string, Case[]> = {
     {
       // A record action without access is one report, not two.
       file: "src/h.ts",
-      code: `const s = defineService("s", {});\ns.action({ name: "a", record: true });\n`,
+      code: `const s = Brick.Service("s", {});\ns.action({ name: "a", record: true });\n`,
       errors: 1,
     },
     {
       // A comment or a string is not middleware.
       file: "src/i.ts",
-      code: `const s = defineService("s", {\n  // middleware: [AdminKey],\n  description: "middleware: [AdminKey]",\n});\ns.action({ name: "a" });\n`,
+      code: `const s = Brick.Service("s", {\n  // middleware: [AdminKey],\n  description: "middleware: [AdminKey]",\n});\ns.action({ name: "a" });\n`,
       errors: 1,
     },
     {
       // Neither is an empty list or `undefined`.
       file: "src/j.ts",
-      code: `const a = defineService("a", { middleware: [] });\na.action({ name: "x" });\nconst b = defineService("b", { middleware: undefined });\nb.action({ name: "y" });\nconst c = defineService("c", { middleware: [ /* none */ ] });\nc.action({ name: "z" });\n`,
+      code: `const a = Brick.Service("a", { middleware: [] });\na.action({ name: "x" });\nconst b = Brick.Service("b", { middleware: undefined });\nb.action({ name: "y" });\nconst c = Brick.Service("c", { middleware: [ /* none */ ] });\nc.action({ name: "z" });\n`,
       errors: 3,
     },
     {
       // A config the file cannot read, or one with a spread, may hold middleware: not reported.
       file: "src/k.ts",
-      code: `const a = defineService("a", cfg);\na.action({ name: "x" });\nconst b = defineService("b", { ...withAuth });\nb.action({ name: "y" });\nconst c = defineService("c", withAuth({}));\nc.action({ name: "z" });\n`,
+      code: `const a = Brick.Service("a", cfg);\na.action({ name: "x" });\nconst b = Brick.Service("b", { ...withAuth });\nb.action({ name: "y" });\nconst c = Brick.Service("c", withAuth({}));\nc.action({ name: "z" });\n`,
       errors: 0,
     },
     {
       // A quoted key and a middleware that holds something count; a `)` in a string does not end the call.
       file: "src/l.ts",
-      code: `const a = defineService("a", { "middleware": [Auth] });\na.action({ name: "x" });\nconst b = defineService("b)", { description: ")", middleware: [Auth] });\nb.action({ name: "y" });\n`,
+      code: `const a = Brick.Service("a", { "middleware": [Auth] });\na.action({ name: "x" });\nconst b = Brick.Service("b)", { description: ")", middleware: [Auth] });\nb.action({ name: "y" });\n`,
       errors: 0,
     },
     {
       // The same, read through an import.
       file: "src/svc.ts",
-      code: `export const s = defineService("s", {\n  // middleware: [AdminKey],\n});\n`,
+      code: `export const s = Brick.Service("s", {\n  // middleware: [AdminKey],\n});\n`,
       errors: 0,
     },
     {
@@ -535,13 +535,13 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/b.ts",
-      code: `const s = defineService("s", {});\ns.action({ name: "a" });\ns.action({ name: "b", public: true });\nr.command("d", { public: true });\ns.tool({ name: "e" });\ns.action({ name: "f", rateLimit: [] });\ns.action({ name: "g", dashboard: false });\n`,
+      code: `const s = Brick.Service("s", {});\ns.action({ name: "a" });\ns.action({ name: "b", public: true });\nr.command("d", { public: true });\ns.tool({ name: "e" });\ns.action({ name: "f", rateLimit: [] });\ns.action({ name: "g", dashboard: false });\n`,
       errors: 6,
     },
     {
       // A service with middleware protects its actions; `public: true` opts one out.
       file: "src/c.ts",
-      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.action({ name: "a" });\ns.tool({ name: "b" });\ns.action({ name: "c", public: true });\n`,
+      code: `const s = Brick.Service("s", { middleware: [Authenticated] });\ns.action({ name: "a" });\ns.tool({ name: "b" });\ns.action({ name: "c", public: true });\n`,
       errors: 1,
     },
     {
@@ -553,7 +553,7 @@ const CASES: Record<string, Case[]> = {
     {
       // An empty list is no middleware; a config the file cannot read is not flagged.
       file: "src/e.ts",
-      code: `const a = defineService("a", { middleware: [] });\na.action({ name: "x" });\nconst b = defineService("b", cfg);\nb.action({ name: "y" });\n`,
+      code: `const a = Brick.Service("a", { middleware: [] });\na.action({ name: "x" });\nconst b = Brick.Service("b", cfg);\nb.action({ name: "y" });\n`,
       errors: 1,
     },
   ],
@@ -571,19 +571,19 @@ const CASES: Record<string, Case[]> = {
     {
       // The service's middleware authenticates the socket, as it does for public-rate-limit.
       file: "src/c.ts",
-      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.socket({ name: "a", join: () => true });\n`,
+      code: `const s = Brick.Service("s", { middleware: [Authenticated] });\ns.socket({ name: "a", join: () => true });\n`,
       errors: 0,
     },
     {
       // Middleware does not cover `join`, and `public: true` skips the middleware.
       file: "src/d.ts",
-      code: `const s = defineService("s", { middleware: [Authenticated] });\ns.socket({ name: "a" });\ns.socket({ name: "b", public: true, join: () => true });\n`,
+      code: `const s = Brick.Service("s", { middleware: [Authenticated] });\ns.socket({ name: "a" });\ns.socket({ name: "b", public: true, join: () => true });\n`,
       errors: 2,
     },
     {
       // No middleware, or a service this file cannot see: the socket needs its own guard.
       file: "src/e.ts",
-      code: `const s = defineService("s", {});\ns.socket({ name: "a", join: () => true });\n`,
+      code: `const s = Brick.Service("s", {});\ns.socket({ name: "a", join: () => true });\n`,
       errors: 1,
     },
     {
@@ -594,19 +594,19 @@ const CASES: Record<string, Case[]> = {
     {
       // A comment, a string, an empty list or `undefined` is no middleware: the socket is open.
       file: "src/g.ts",
-      code: `const a = defineService("a", {\n  // middleware: [AdminKey],\n});\na.socket({ name: "x", join: () => true });\nconst b = defineService("b", { middleware: [] });\nb.socket({ name: "y", join: () => true });\nconst c = defineService("c", { middleware: undefined, description: "middleware: [A]" });\nc.socket({ name: "z", join: () => true });\n`,
+      code: `const a = Brick.Service("a", {\n  // middleware: [AdminKey],\n});\na.socket({ name: "x", join: () => true });\nconst b = Brick.Service("b", { middleware: [] });\nb.socket({ name: "y", join: () => true });\nconst c = Brick.Service("c", { middleware: undefined, description: "middleware: [A]" });\nc.socket({ name: "z", join: () => true });\n`,
       errors: 3,
     },
     {
       // A config the file cannot read may hold middleware, but the rule does not trust it: guard the socket.
       file: "src/h.ts",
-      code: `const a = defineService("a", cfg);\na.socket({ name: "x", join: () => true });\nconst b = defineService("b", { ...withAuth, middleware: [Auth] });\nb.socket({ name: "y", join: () => true });\n`,
+      code: `const a = Brick.Service("a", cfg);\na.socket({ name: "x", join: () => true });\nconst b = Brick.Service("b", { ...withAuth, middleware: [Auth] });\nb.socket({ name: "y", join: () => true });\n`,
       errors: 2,
     },
     {
       // Only an absent `public` or a literal `false` leaves the middleware in force.
       file: "src/i.ts",
-      code: `const s = defineService("s", { middleware: [Auth] });\ns.socket({ name: "a", join: () => true, public: false });\ns.socket({ name: "b", join: () => true });\ns.socket({ name: "c", join: () => true, public: isOpen });\ns.socket({ name: "d", join: () => true, public: true as const });\ns.socket({ name: "e", join: () => true, public: !0 });\ns.socket({ name: "f", join: () => true, ...open });\n`,
+      code: `const s = Brick.Service("s", { middleware: [Auth] });\ns.socket({ name: "a", join: () => true, public: false });\ns.socket({ name: "b", join: () => true });\ns.socket({ name: "c", join: () => true, public: isOpen });\ns.socket({ name: "d", join: () => true, public: true as const });\ns.socket({ name: "e", join: () => true, public: !0 });\ns.socket({ name: "f", join: () => true, ...open });\n`,
       errors: 4,
     },
   ],
@@ -625,12 +625,12 @@ const CASES: Record<string, Case[]> = {
   "description-required": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", description: "A" });\ndefineService("o", { events: { placed: Schema.Struct({}).annotate({ description: "Placed" }) } });\n`,
+      code: `s.action({ name: "a", description: "A" });\nBrick.Service("o", { events: { placed: Schema.Struct({}).annotate({ description: "Placed" }) } });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.socket({ name: "a" });\ndefineService("o", { events: { placed: Schema.Struct({}) } });\n`,
+      code: `s.socket({ name: "a" });\nBrick.Service("o", { events: { placed: Schema.Struct({}) } });\n`,
       errors: 2,
     },
     {
@@ -642,12 +642,12 @@ const CASES: Record<string, Case[]> = {
   naming: [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "getUser" });\no.command("ship", {});\nawait emitEvent("order.shipped", {});\nlive.emit(\`doc:\${id}\`, "updated", {});\ndefineService("o", { events: { itemAdded: x, sent: y } });\n`,
+      code: `s.action({ name: "getUser" });\no.command("ship", {});\nawait Brick.emitEvent("order.shipped", {});\nlive.emit(\`doc:\${id}\`, "updated", {});\nBrick.Service("o", { events: { itemAdded: x, sent: y } });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.action({ name: "user_get" });\nawait emitEvent("ship-order", {});\nlive.emit("everyone", "updated", {});\ndefineService("o", { events: { place: x } });\n`,
+      code: `s.action({ name: "user_get" });\nawait Brick.emitEvent("ship-order", {});\nlive.emit("everyone", "updated", {});\nBrick.Service("o", { events: { place: x } });\n`,
       errors: 4,
     },
   ],
@@ -671,17 +671,17 @@ const CASES: Record<string, Case[]> = {
   "plugin-manifest": [
     {
       file: "src/a.ts",
-      code: `definePlugin({ name: "@acme/brick-comments", brick: ">=0.10.0", options: Schema.Struct({ maxLength: Schema.Number.annotate({ description: "Longest comment" }) }), app: ({ on }) => { let client; on("start", async () => { client = new RedisClient(); await client.connect(); }); } });\n`,
+      code: `Brick.Plugin({ name: "@acme/brick-comments", brick: ">=0.10.0", options: Schema.Struct({ maxLength: Schema.Number.annotate({ description: "Longest comment" }) }), app: ({ on }) => { let client; on("start", async () => { client = new RedisClient(); await client.connect(); }); } });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `definePlugin({ name: "comments", app: async () => {} });\n`,
+      code: `Brick.Plugin({ name: "comments", app: async () => {} });\n`,
       errors: 4,
     },
     {
       file: "src/c.ts",
-      code: `definePlugin({ name: "@acme/brick-cache", brick: ">=0.10.0", options: Schema.Struct({ ttl: Schema.Number }), tables: async () => ({}), app: () => { const client = createClient(); } });\n`,
+      code: `Brick.Plugin({ name: "@acme/brick-cache", brick: ">=0.10.0", options: Schema.Struct({ ttl: Schema.Number }), tables: async () => ({}), app: () => { const client = createClient(); } });\n`,
       errors: 3,
     },
   ],
@@ -694,14 +694,21 @@ describe("lint file rules", () => {
 
   for (const [rule, cases] of Object.entries(CASES))
     it(rule, () => {
-      const result = lintCases(rule, cases);
+      const result = lintCases(
+        rule,
+        cases.map((c) =>
+          c.code.includes("Brick.") && !c.code.includes("* as Brick")
+            ? { ...c, code: IMPORT + c.code }
+            : c,
+        ),
+      );
       for (const c of cases) {
         expect({ file: c.file, errors: result.count(c.file) }).toEqual({
           file: c.file,
           errors: c.errors,
         });
         if (c.output !== undefined)
-          expect(result.output(c.file)).toBe(c.output);
+          expect(result.output(c.file)).toEndWith(c.output);
       }
       for (const message of result.messages) {
         expect(message.rule).toBe(`brick/${rule}`);
@@ -720,24 +727,34 @@ describe("lint file rules", () => {
     expect(result.messages[0]?.message).toContain("yield*");
   });
 
-  it("maps every define* export of @brickkit/core, or ignores it on purpose", () => {
-    // Not definitions the rules check: values, catalogs, patches and low-level plugin builders.
-    const ignored = [
-      "defineDatabase",
-      "defineEvents",
-      "defineMiddleware",
-      "definePatch",
-      "defineSecret",
-      "defineServicePlugin",
-      "defineStorage",
-      "defineResourcePlugin",
-    ];
-    for (const name of Object.keys(effect).filter((key) =>
-      key.startsWith("define"),
-    ))
-      expect([
-        name,
-        name in DEFINE_FUNCTIONS || ignored.includes(name),
-      ]).toEqual([name, true]);
+  it("knows a definition by the import it comes through, whatever the file calls it", () => {
+    const file = (name: string) => `${S}/${name}/${name}.service.ts`;
+    const result = lintCases("service-folder", [
+      {
+        file: file("space"),
+        code: `import * as B from "@brickkit/core";\nexport const s = B.Service("space");\n`,
+        errors: 0,
+      },
+      {
+        file: file("named"),
+        code: `import { Service as Make } from "@brickkit/core";\nexport const s = Make("named");\n`,
+        errors: 0,
+      },
+      {
+        file: file("effect"),
+        code: `import { Context } from "effect";\nexport const s = Context.Service("effect");\n`,
+        errors: 1,
+      },
+      {
+        file: file("other"),
+        code: `import * as Brick from "./mine";\nimport { Service } from "@acme/kit";\nexport const a = Brick.Service("other");\nexport const b = Service("other");\n`,
+        errors: 1,
+      },
+    ]);
+    expect(
+      ["space", "named", "effect", "other"].map((name) =>
+        result.count(file(name)),
+      ),
+    ).toEqual([0, 0, 1, 1]);
   });
 });

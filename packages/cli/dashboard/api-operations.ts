@@ -1,4 +1,4 @@
-import type { ApiDocument } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { withAppServer } from "./format";
 import { hashHref } from "../src/dashboard-protocol";
 
@@ -115,7 +115,9 @@ export function groupOperations(document: Record<string, unknown>): ApiGroup[] {
 }
 
 /** A name for each document in the address bar; they must all differ. */
-export function documentSlugs(documents: ReadonlyArray<ApiDocument>): string[] {
+export function documentSlugs(
+  documents: ReadonlyArray<Brick.ApiDocument>,
+): string[] {
   const taken = new Set<string>();
   return documents.map((item, index) => {
     const base =
@@ -131,7 +133,7 @@ export function documentSlugs(documents: ReadonlyArray<ApiDocument>): string[] {
 }
 
 const entriesOf = new WeakMap<
-  ReadonlyArray<ApiDocument>,
+  ReadonlyArray<Brick.ApiDocument>,
   Map<string | undefined, ApiEntry[]>
 >();
 
@@ -141,7 +143,7 @@ const entriesOf = new WeakMap<
  * document (`operationDetail`) is kept between draws.
  */
 export function apiEntries(
-  documents: ReadonlyArray<ApiDocument>,
+  documents: ReadonlyArray<Brick.ApiDocument>,
   appUrl: string | undefined,
 ): ApiEntry[] {
   let kept = entriesOf.get(documents);
@@ -151,7 +153,7 @@ export function apiEntries(
 }
 
 function buildEntries(
-  documents: ReadonlyArray<ApiDocument>,
+  documents: ReadonlyArray<Brick.ApiDocument>,
   appUrl: string | undefined,
 ): ApiEntry[] {
   const slugs = documentSlugs(documents);

@@ -4,7 +4,7 @@ description: How brick db generates, applies, and pushes schema changes for ever
 snippets: checked
 ---
 
-`brick db` manages the schema of your app's databases with drizzle-kit 1.0 rc. It loads the app, finds every table the app uses, and connects with the settings you gave `defineDatabase`. You need no `drizzle.config.ts`.
+`brick db` manages the schema of your app's databases with drizzle-kit 1.0 rc. It loads the app, finds every table the app uses, and connects with the settings you gave `Brick.Database`. You need no `drizzle.config.ts`.
 
 ```sh
 brick db generate src/app.ts --name init   # write a migration
@@ -22,7 +22,7 @@ uptime (sqlite): no schema changes
 
 `brick db` reads the tables from the loaded app, not from a schema file. For each database it collects:
 
-- The tables passed to `defineDatabase({ tables })`, including `outboxTable()`, `scheduleTable()`, and `auditTable()`.
+- The tables passed to `Brick.Database({ tables })`, including `outboxTable()`, `scheduleTable()`, and `auditTable()`.
 - The table of every resource and every `crud()` call.
 - The tables that plugins own.
 
@@ -30,7 +30,7 @@ A table you define but never hand to the app is not part of any database. Postgr
 
 ## Each database has its own migrations folder
 
-Migrations go under `drizzle/`, beside `brick.config.ts` or in the working folder when there is no config. Each database gets a subfolder named after `defineDatabase({ name })`, or after the first service that uses it when it has no name:
+Migrations go under `drizzle/`, beside `brick.config.ts` or in the working folder when there is no config. Each database gets a subfolder named after `Brick.Database({ name })`, or after the first service that uses it when it has no name:
 
 ```text
 drizzle/
@@ -46,7 +46,7 @@ drizzle/
 This is the layout of drizzle-kit 1.0. Each migration is a folder named after the time it was made, in UTC, and its name. The layout is the same for one database or several, so adding a second database never moves the first one's migrations. `brick db` refuses two handles with the same name, and a handle without a name that several services share, because the folder would then depend on service order:
 
 ```text
-Brick: services share a database without a name, so its migrations folder would follow service order; give it `defineDatabase({ name })`.
+Brick: services share a database without a name, so its migrations folder would follow service order; give it `Brick.Database("main", { name })`.
 ```
 
 ## generate writes a migration
@@ -79,7 +79,7 @@ Read the SQL before you commit it. drizzle-kit cannot tell a renamed table or co
 
 It applies the folder with `migrateDatabase` from the app's own `@brickkit/core`, which an app can also run at startup. Both read a folder the same way and keep the same record. See [Migrations](/docs/migrations).
 
-The connection comes from what `defineDatabase` was given: the SQLite file with its `foreignKeys` and `wal` settings, or the Postgres URL with `ssl`, `max`, and `prepare`. It uses the database driver the app runs with. An entry that reads `DATABASE_URL` reads it again when the CLI loads it, so set the variable for the command too.
+The connection comes from what `Brick.Database` was given: the SQLite file with its `foreignKeys` and `wal` settings, or the Postgres URL with `ssl`, `max`, and `prepare`. It uses the database driver the app runs with. An entry that reads `DATABASE_URL` reads it again when the CLI loads it, so set the variable for the command too.
 
 A database [without a URL](/docs/database#run-on-a-postgres-client-you-already-have) gives `migrate` and `push` nothing to connect to, so both stop with an error that names it. `generate` still writes its migrations.
 

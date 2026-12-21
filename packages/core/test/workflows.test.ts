@@ -4,15 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
-import {
-  Activity,
-  DurableClock,
-  DurableDeferred,
-  Workflow,
-  WorkflowEngine,
-  defineDatabase,
-  workflowEngine,
-} from "../src";
+import * as Brick from "../src";
 import { workflowEngineSuite } from "./workflow-engine-suite";
 
 const dir = mkdtempSync(join(tmpdir(), "brick-workflows-"));
@@ -20,15 +12,15 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 let files = 0;
 const newDatabase = (file = join(dir, `db-${++files}.sqlite`)) => ({
   file,
-  database: defineDatabase({ tables: {}, sqlite: file }),
+  database: Brick.Database("newDatabase", { tables: {}, sqlite: file }),
 });
 
 /** One process: the engine over the database, with the workflows' layers on top, built and torn down on demand. */
 function process_(
   database: ReturnType<typeof newDatabase>["database"],
-  ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
+  ...workflows: Layer.Layer<never, never, Brick.WorkflowEngine.WorkflowEngine>[]
 ) {
-  const engine = workflowEngine(database);
+  const engine = Brick.workflowEngine(database);
   return Layer.mergeAll(
     engine,
     ...workflows.map((workflow) => Layer.provide(workflow, engine)),
@@ -43,7 +35,7 @@ const waitFor = async (condition: () => boolean | Promise<boolean>) => {
   throw new Error("Timed out");
 };
 
-const Order = Workflow.make("Order", {
+const Order = Brick.Workflow.make("Order", {
   payload: { id: Schema.String },
   success: Schema.String,
   idempotencyKey: ({ id }) => id,
@@ -55,7 +47,7 @@ describe("workflowEngine", () => {
     const calls: string[] = [];
     const handler = (payload: { id: string }) =>
       Effect.gen(function* () {
-        const reserved = yield* Activity.make({
+        const reserved = yield* Brick.Activity.make({
           name: "reserve",
           success: Schema.String,
           execute: Effect.sync(() => {
@@ -84,7 +76,7 @@ describe("workflowEngine", () => {
     let runs = 0;
     const handler = () =>
       Effect.gen(function* () {
-        yield* Activity.make({
+        yield* Brick.Activity.make({
           name: "once",
           execute: Effect.sync(() => void runs++),
         });
@@ -109,7 +101,7 @@ describe("workflowEngine", () => {
     let charging = false;
     const handler = (payload: { id: string }) =>
       Effect.gen(function* () {
-        const reserved = yield* Activity.make({
+        const reserved = yield* Brick.Activity.make({
           name: "reserve",
           success: Schema.String,
           execute: Effect.sync(() => {
@@ -117,7 +109,7 @@ describe("workflowEngine", () => {
             return "reserved";
           }),
         });
-        const charged = yield* Activity.make({
+        const charged = yield* Brick.Activity.make({
           name: "charge",
           success: Schema.String,
           execute: Effect.suspend(() => {
@@ -176,7 +168,7 @@ describe("workflowEngine", () => {
     let runs = 0;
     const handler = () =>
       Effect.gen(function* () {
-        yield* Activity.make({
+        yield* Brick.Activity.make({
           name: "work",
           execute: Effect.sync(() => void runs++),
         });
@@ -202,7 +194,7 @@ describe("workflowEngine", () => {
     let runs = 0;
     const handler = () =>
       Effect.gen(function* () {
-        yield* Activity.make({
+        yield* Brick.Activity.make({
           name: "work",
           execute: Effect.sync(() => void runs++),
         });
@@ -236,15 +228,15 @@ describe("workflowEngine", () => {
 
   it("keeps a completed durable deferred across a restart", async () => {
     const { file } = newDatabase();
-    const Approval = DurableDeferred.make("approval", {
+    const Approval = Brick.DurableDeferred.make("approval", {
       success: Schema.String,
     });
-    const Review = Workflow.make("Review", {
+    const Review = Brick.Workflow.make("Review", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
-    const handler = () => DurableDeferred.await(Approval);
+    const handler = () => Brick.DurableDeferred.await(Approval);
     const executionId = await Effect.runPromise(
       Review.executionId({ id: "r1" }),
     );
@@ -254,8 +246,8 @@ describe("workflowEngine", () => {
       Effect.gen(function* () {
         yield* Review.execute({ id: "r1" }, { discard: true });
         yield* Effect.sleep(20);
-        yield* DurableDeferred.succeed(Approval, {
-          token: DurableDeferred.tokenFromExecutionId(Approval, {
+        yield* Brick.DurableDeferred.succeed(Approval, {
+          token: Brick.DurableDeferred.tokenFromExecutionId(Approval, {
             workflow: Review,
             executionId,
           }),
@@ -283,14 +275,14 @@ describe("workflowEngine", () => {
 
   it("resumes a short durable clock with the time that was left after a restart", async () => {
     const { file } = newDatabase();
-    const Cooldown = Workflow.make("Cooldown", {
+    const Cooldown = Brick.Workflow.make("Cooldown", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
     // Under the 60 s default threshold, so this sleeps in memory.
     const handler = () =>
-      DurableClock.sleep({ name: "cool", duration: "1500 millis" }).pipe(
+      Brick.DurableClock.sleep({ name: "cool", duration: "1500 millis" }).pipe(
         Effect.as("cooled"),
       );
     const executionId = await Effect.runPromise(
@@ -332,7 +324,7 @@ describe("workflowEngine", () => {
   it("writes the end of a run again when the write failed, and meanwhile keeps the lease", async () => {
     const { database, file } = newDatabase();
     const quiet = spyOn(console, "error").mockImplementation(() => {});
-    const handle = defineDatabase({ tables: {}, sqlite: file });
+    const handle = Brick.Database("handle", { tables: {}, sqlite: file });
     const run = (query: string) =>
       Effect.runPromise(
         Effect.gen(function* () {
@@ -342,7 +334,7 @@ describe("workflowEngine", () => {
           Record<string, any>[]
         >,
       );
-    const engine = workflowEngine(database, {
+    const engine = Brick.workflowEngine(database, {
       leaseMs: 400,
       retention: false,
     });
@@ -353,7 +345,7 @@ describe("workflowEngine", () => {
           Order.toLayer((() => Effect.succeed("ok")) as any) as Layer.Layer<
             never,
             never,
-            WorkflowEngine.WorkflowEngine
+            Brick.WorkflowEngine.WorkflowEngine
           >,
           engine,
         ),
@@ -405,7 +397,9 @@ describe("workflowEngine", () => {
           sql`select name from sqlite_master where name = 'brick_workflow_state'`,
         );
       }).pipe(
-        Effect.provide(Layer.merge(workflowEngine(database), database.layer)),
+        Effect.provide(
+          Layer.merge(Brick.workflowEngine(database), database.layer),
+        ),
       ),
     );
     expect(rows).toHaveLength(1);
@@ -414,7 +408,7 @@ describe("workflowEngine", () => {
 
 describe("workflowEngine on SQLite", () => {
   const file = join(dir, "suite.sqlite");
-  const database = () => defineDatabase({ tables: {}, sqlite: file });
+  const database = () => Brick.Database("main", { tables: {}, sqlite: file });
   let names = 0;
   workflowEngineSuite({
     database,

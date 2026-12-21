@@ -74,7 +74,7 @@ export interface KeyValueDriver {
   ): Promise<boolean>;
 }
 
-/** Every kind of storage driver; `kind` decides the handle `defineStorage` returns. */
+/** Every kind of storage driver; `kind` decides the handle `Brick.Storage` returns. */
 export type StorageDriver = KeyValueDriver | FileDriver;
 
 /** The handle of a key-value storage. App keys live apart from Brick's own. */
@@ -93,7 +93,7 @@ export interface FrameworkStorage extends KeyValueMethods {
   ): Effect.Effect<boolean, StorageError | StorageUnavailableError>;
 }
 
-/** The handle `defineStorage` returns for a driver. */
+/** The handle `Brick.Storage` returns for a driver. */
 export type StorageOf<D extends StorageDriver> = D extends KeyValueDriver
   ? KeyValueStorage
   : D extends FileDriver
@@ -111,7 +111,7 @@ export const frameworkStorage = (
   storage: KeyValueStorage,
 ): FrameworkStorage | undefined => frameworkSides.get(storage);
 
-/** The key-value storage of the app, which `brick({ storage })` provides to every service that has none of its own. */
+/** The key-value storage of the app, which `Brick.App({ storage })` provides to every service that has none of its own. */
 export class AppStorage extends Context.Service<AppStorage, KeyValueStorage>()(
   "@brickkit/core/AppStorage",
 ) {}
@@ -132,7 +132,7 @@ export const requireStorage = (
     if (!side)
       return yield* Effect.die(
         new Error(
-          `${needer} needs a key-value storage, but neither its service nor the app has one. Add one: brick({ storage: defineStorage({ driver: memory() }) }) for tests and development, a shared one such as redis() for production, or defineService(name, { storage }).`,
+          `${needer} needs a key-value storage, but neither its service nor the app has one. Add one: Brick.App({ storage: Brick.Storage({ driver: memory() }) }) for tests and development, a shared one such as redis() for production, or Brick.Service(name, { storage }).`,
         ),
       );
     return side;
@@ -215,18 +215,18 @@ function side(driver: KeyValueDriver, prefix: string) {
  * `delete` and `close`, each an Effect, and `layer`, which closes it with the
  * app. File: `in(tenant)`, which has `put`, `url`, `get` and `delete`.
  * @example
- * export const cache = defineStorage({ driver: redis({ url: process.env.REDIS_URL }) });
+ * export const cache = Brick.Storage({ driver: redis({ url: process.env.REDIS_URL }) });
  * // in an action
  * yield* cache.put(`otp:${input.email}`, code, 5 * 60_000);
  */
-export function defineStorage<D extends StorageDriver>(options: {
+export function Storage<D extends StorageDriver>(options: {
   driver: D;
 }): StorageOf<D> {
   const driver = options?.driver;
   if (driver?.kind === "file") return fileStorage(driver) as StorageOf<D>;
   if (driver?.kind !== "key-value")
     throw new Error(
-      "defineStorage needs a driver, such as redis(), memory() or s3()",
+      "Brick.Storage needs a driver, such as redis(), memory() or s3()",
     );
   const handle = {
     ...side(driver, APP_PREFIX),

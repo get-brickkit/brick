@@ -7,10 +7,10 @@ snippets: checked
 Wrap a schema in `Sensitive` to mark a secret. The type and the validation do not change. Brick removes the field from the output unless `reveal` allows it, and replaces its value with `[REDACTED]` in everything the call logs.
 
 ```ts
-import { defineService, Sensitive } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const integrations = defineService("integrations");
+const integrations = Brick.Service("integrations");
 declare const loadToken: (id: string) => Effect.Effect<string>;
 // ---cut---
 export const getCredential = integrations.action({
@@ -19,7 +19,7 @@ export const getCredential = integrations.action({
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({
     id: Schema.String,
-    accessToken: Schema.optionalKey(Sensitive(Schema.String)),
+    accessToken: Schema.optionalKey(Brick.Sensitive(Schema.String)),
   }),
   execute: function* ({ input }) {
     const accessToken = yield* loadToken(input.id);
@@ -40,13 +40,7 @@ After the output is checked, Brick removes each sensitive field unless `reveal` 
 - **A function** `({ field, input, ctx })` returns an Effect of a boolean, or is a generator. Brick calls it for each sensitive field present in the result. `field` is the JSON pointer, such as `/accessToken` or `/items/0/token`. Only `true` reveals. Any other answer, or a failure, removes the field.
 
 ```ts
-import {
-  CurrentIdentity,
-  defineService,
-  defineMiddleware,
-  Sensitive,
-  Unauthorized,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
@@ -55,27 +49,27 @@ const users: Record<string, string> = {
   "admin-token": "admin",
   "bob-token": "bob",
 };
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = users[request.headers.get("authorization") ?? ""];
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in first" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" }));
   },
   identity: (actor) => ({ id: actor.id }),
 });
-const keys = defineService("keys", { middleware: [Authenticated] });
+const keys = Brick.Service("keys", { middleware: [Authenticated] });
 // ---cut---
 keys.action({
   name: "getKey",
   input: Schema.Struct({ id: Schema.String }),
   output: Schema.Struct({
     id: Schema.String,
-    secret: Schema.optionalKey(Sensitive(Schema.String)),
+    secret: Schema.optionalKey(Brick.Sensitive(Schema.String)),
   }),
   reveal: function* () {
-    const caller = yield* CurrentIdentity;
+    const caller = yield* Brick.CurrentIdentity;
     return caller?.id === "admin";
   },
   execute: ({ input }) =>
@@ -102,14 +96,14 @@ While a call with a sensitive input or output field runs, Brick collects the val
 The output's values are known only when `execute` returns. A secret that `execute` loads and logs before then is not yet in the set, so register it with `redact` as soon as you have it:
 
 ```ts
-import { redact } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 
 declare const loadKey: Effect.Effect<string>;
 // ---cut---
 const key = Effect.gen(function* () {
   const value = yield* loadKey;
-  yield* redact(value);
+  yield* Brick.redact(value);
   return value;
 });
 ```

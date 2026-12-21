@@ -1,21 +1,8 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Context, Effect, Layer, Schema } from "effect";
-import {
-  brick,
-  defineAction,
-  defineService,
-  defineStorage,
-  defineTool,
-  Forbidden,
-  hmacSignature,
-  memory,
-  defineMiddleware,
-  NotFound,
-  spanStore,
-  Unauthorized,
-  type AnyService,
-} from "../src";
+import * as Brick from "../src";
+import { defineAction, defineTool } from "../src";
 import { get, postJson, track } from "./helpers";
 import { closed, openSocket, run, start } from "./socket-helpers";
 
@@ -31,20 +18,20 @@ class Origin extends Context.Service<Origin, { name: string }>()(
 ) {}
 
 // Both middleware are generators: each records a span named after what it provides.
-const FromOrigin = defineMiddleware({
+const FromOrigin = Brick.Middleware({
   provides: Origin,
   resolve: function* ({ request }) {
     yield* Effect.void;
     return { name: request.headers.get("x-origin") ?? "web" };
   },
 });
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: function* ({ request }) {
     yield* Effect.void;
     const name = request.headers.get("x-user");
-    if (!name) return yield* new Unauthorized({ message: "Sign in" });
+    if (!name) return yield* new Brick.Unauthorized({ message: "Sign in" });
     return { name };
   },
   identity: (actor) => ({ id: actor.name }),
@@ -55,15 +42,15 @@ const layer = Layer.succeed(Mailer)(mailer);
 
 beforeEach(() => {
   mailer.sent.length = 0;
-  spanStore.clear();
+  Brick.spanStore.clear();
 });
 
 const Greeting = Schema.Struct({ greeting: Schema.String });
 
 /** An app over `service`, with telemetry on and the mailer in its layer. */
-const serve = (service: AnyService) =>
+const serve = (service: Brick.AnyService) =>
   track(
-    brick({
+    Brick.App({
       services: [service],
       layer,
       telemetry: true,
@@ -72,7 +59,7 @@ const serve = (service: AnyService) =>
   );
 
 const spanNamed = (name: string) => {
-  const span = spanStore.spans().find((item) => item.name === name);
+  const span = Brick.spanStore.spans().find((item) => item.name === name);
   if (!span) throw new Error(`No finished span named ${name}`);
   return span;
 };
@@ -80,7 +67,7 @@ const spanNamed = (name: string) => {
 describe("actions", () => {
   // The generator form and the Effect form of one action answer alike.
   function shop() {
-    const service = defineService("shop", {
+    const service = Brick.Service("shop", {
       middleware: [FromOrigin, Authenticated],
     });
     service.action({
@@ -90,14 +77,14 @@ describe("actions", () => {
       guard: function* () {
         const actor = yield* Actor;
         if (actor.name === "mallory")
-          return yield* new Forbidden({ message: "no mallory" });
+          return yield* new Brick.Forbidden({ message: "no mallory" });
       },
       execute: function* ({ input }) {
         const outbox = yield* Mailer;
         const origin = yield* Origin;
         const actor = yield* Actor;
         if (input.name === "nobody")
-          return yield* new NotFound({ message: "no one" });
+          return yield* new Brick.NotFound({ message: "no one" });
         outbox.sent.push(`${origin.name}:${input.name}`);
         return { greeting: `hello ${input.name} from ${actor.name}` };
       },
@@ -109,7 +96,7 @@ describe("actions", () => {
       guard: () =>
         Actor.use((actor) =>
           actor.name === "mallory"
-            ? Effect.fail(new Forbidden({ message: "no mallory" }))
+            ? Effect.fail(new Brick.Forbidden({ message: "no mallory" }))
             : Effect.void,
         ),
       execute: ({ input }) =>
@@ -118,7 +105,7 @@ describe("actions", () => {
           const origin = yield* Origin;
           const actor = yield* Actor;
           if (input.name === "nobody")
-            return yield* new NotFound({ message: "no one" });
+            return yield* new Brick.NotFound({ message: "no one" });
           outbox.sent.push(`${origin.name}:${input.name}`);
           return { greeting: `hello ${input.name} from ${actor.name}` };
         }),
@@ -193,14 +180,14 @@ describe("actions", () => {
       { name: "bob" },
       { "x-user": "ada" },
     );
-    const names = spanStore.spans().map((span) => span.name);
+    const names = Brick.spanStore.spans().map((span) => span.name);
     expect(names).toContain("action shop.greetEffect");
     expect(names).not.toContain("shop.greetEffect");
     expect(names).not.toContain("shop.greetEffect.guard");
   });
 
   it("runs a generator action in-process with run", async () => {
-    const service = defineService("calc");
+    const service = Brick.Service("calc");
     const double = service.action({
       name: "double",
       input: Schema.Struct({ n: Schema.Number }),
@@ -239,7 +226,7 @@ describe("actions", () => {
     expect(await Effect.runPromise(tool.run({ message: "hi" }))).toBe(
       "Echo: hi",
     );
-    const service = defineService("tools");
+    const service = Brick.Service("tools");
     service.action(standalone);
     service.tool(tool);
     const app = serve(service);
@@ -253,7 +240,7 @@ describe("actions", () => {
 
 describe("strict", () => {
   function strictness() {
-    const service = defineService("strictness");
+    const service = Brick.Service("strictness");
     const input = Schema.Struct({
       a: Schema.String,
       nested: Schema.optional(Schema.Struct({ b: Schema.String })),
@@ -263,7 +250,7 @@ describe("strict", () => {
     service.action({ name: "off", strict: false, input, execute: ok });
     service.action({ name: "root", strict: true, input, execute: ok });
     service.action({ name: "deep", strict: "deep", input, execute: ok });
-    return track(brick({ services: [service], requestLogging: false }));
+    return track(Brick.App({ services: [service], requestLogging: false }));
   }
   const extra = { a: "x", other: 1 };
   const extraNested = { a: "x", nested: { b: "y", other: 1 } };
@@ -296,14 +283,16 @@ describe("strict", () => {
   });
 
   it("rejects an unknown query key of a GET action", async () => {
-    const service = defineService("lookup");
+    const service = Brick.Service("lookup");
     service.action({
       name: "find",
       method: "GET",
       input: Schema.Struct({ id: Schema.String }),
       execute: ({ input }) => Effect.succeed(input.id),
     });
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     expect((await get(app, "/api/lookup/find?id=1")).status).toBe(200);
     expect((await get(app, "/api/lookup/find?id=1&utm=x")).status).toBe(400);
   });
@@ -313,14 +302,14 @@ describe("webhooks", () => {
   const SECRET = "whsec-handlers";
   const body = JSON.stringify({ action: "a" });
   const signature = `sha256=${createHmac("sha256", SECRET).update(body).digest("hex")}`;
-  const hmac = hmacSignature({
+  const hmac = Brick.hmacSignature({
     secret: SECRET,
     header: "x-hub-signature-256",
     prefix: "sha256=",
   });
 
   function hooks(generator: boolean) {
-    const service = defineService("hooks");
+    const service = Brick.Service("hooks");
     const seen: string[] = [];
     service.webhook({
       name: "github",
@@ -353,10 +342,10 @@ describe("webhooks", () => {
             }),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         layer,
-        storage: defineStorage({ driver: memory() }),
+        storage: Brick.Storage({ driver: Brick.memory() }),
         requestLogging: false,
         telemetry: true,
       }),
@@ -411,7 +400,7 @@ describe("webhooks", () => {
 
 describe("sockets", () => {
   function chat(generator: boolean) {
-    const service = defineService("chat", { middleware: [Authenticated] });
+    const service = Brick.Service("chat", { middleware: [Authenticated] });
     const events: string[] = [];
     const log = (event: string) => Effect.sync(() => void events.push(event));
     const live = service.socket({
@@ -424,7 +413,7 @@ describe("sockets", () => {
             guard: function* () {
               const actor = yield* Actor;
               if (actor.name === "mallory")
-                return yield* new Forbidden({ message: "no mallory" });
+                return yield* new Brick.Forbidden({ message: "no mallory" });
             },
             rooms: function* () {
               const actor = yield* Actor;
@@ -451,7 +440,7 @@ describe("sockets", () => {
             guard: () =>
               Actor.use((actor) =>
                 actor.name === "mallory"
-                  ? Effect.fail(new Forbidden({ message: "no mallory" }))
+                  ? Effect.fail(new Brick.Forbidden({ message: "no mallory" }))
                   : Effect.void,
               ),
             rooms: () =>

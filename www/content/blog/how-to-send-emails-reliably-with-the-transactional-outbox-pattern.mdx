@@ -54,7 +54,7 @@ An order belongs to a signed-in user, and the confirmation goes to that user's a
 This one reads `Authorization: Bearer <email>` and checks that it looks like an address, which keeps the guide about the outbox. It is not authentication, and the comment says so, so it survives a copy and paste:
 
 ```ts title="src/auth.ts"
-import { defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 export const Email = Schema.String.check(
@@ -72,13 +72,13 @@ export class Actor extends Context.Service<Actor, User>()("app/Actor") {}
 
 // A stand-in that trusts "Bearer <email>" as it is, so anyone can sign in as anyone.
 // Never deploy this: replace `resolve` with your session lookup first.
-export const Authenticated = defineMiddleware({
+export const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const email = request.headers.get("authorization")?.replace(/^Bearer /, "");
     return email && isEmail(email)
       ? Effect.succeed({ id: email, email })
-      : Effect.fail(new Unauthorized({ message: "Sign in first" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" }));
   },
   identity: (user) => ({ id: user.id, label: user.email }),
 });
@@ -101,38 +101,37 @@ export const orders = sqliteTable("orders", {
 `outboxTable` is a normal Drizzle table named `brick_outbox`. A service whose database has it can record events:
 
 ```ts title="src/services/orders/tables/outbox.table.ts"
-import { outboxTable } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-export const outbox = outboxTable("sqlite");
+export const outbox = Brick.outboxTable("sqlite");
 ```
 
 ```ts title="src/database.ts"
-import { defineDatabase, migrateDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import { databasePath } from "./secrets";
 import { orders } from "./services/orders/tables/orders.table";
 import { outbox } from "./services/orders/tables/outbox.table";
 
-export const database = defineDatabase({
-  name: "main",
+export const database = Brick.Database("main", {
   sqlite: databasePath.require(),
   tables: { orders, outbox },
 });
 
 // Applies the migrations in drizzle/main when the app starts.
 export const migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 ```
 
 `name: "main"` is the folder the migrations go to, `drizzle/main`. Every action of the service runs the middleware first:
 
 ```ts title="src/services/orders/orders.service.ts"
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Authenticated } from "../../auth";
 import { database } from "../../database";
 
-export const ordersService = defineService("orders", {
+export const ordersService = Brick.Service("orders", {
   database,
   middleware: [Authenticated],
 });
@@ -176,7 +175,7 @@ Put everything the email needs in the payload. The listener runs later, outside 
 ## Write the order and the event in one transaction
 
 ```ts title="src/services/orders/actions/place-order.action.ts"
-import { emitEvent, runInTransaction } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 import { Actor } from "../../../auth";
 import { catalog, ItemId } from "../catalog";
@@ -199,10 +198,10 @@ export const placeOrder = ordersService.action({
       item: name,
       totalCents: priceCents,
     };
-    yield* runInTransaction(ctx.db, (tx) =>
+    yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx.insert(orders).values(order);
-        yield* emitEvent(orderEvents.placed, {
+        yield* Brick.emitEvent(orderEvents.placed, {
           orderId: order.id,
           email: order.email,
           item: order.item,
@@ -314,7 +313,7 @@ export {};
 ```
 
 ```ts title="src/app.ts"
-import { brick, defineStorage, memory } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { migrated } from "./database";
@@ -322,11 +321,11 @@ import { ConsoleMailer } from "./mailer";
 import { sendOrderConfirmation } from "./services/orders/listeners/send-order-confirmation.listener";
 import { ordersService } from "./services/orders/orders.service";
 
-export default brick({
+export default Brick.App({
   services: [ordersService],
   layer: Layer.merge(migrated, ConsoleMailer),
   // Counts the rate limits. Use redis() when several processes serve the app.
-  storage: defineStorage({ driver: memory() }),
+  storage: Brick.Storage({ driver: Brick.memory() }),
   events: { listeners: [sendOrderConfirmation] },
 });
 ```
@@ -359,12 +358,7 @@ Events are also not ordered once retries happen, so don't write a listener that 
 
 ```ts title="src/services/orders/listeners/send-order-confirmation.test.ts"
 import { expect, test } from "bun:test";
-import {
-  defineStorage,
-  emitEvent,
-  memory,
-  runInTransaction,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
@@ -407,7 +401,7 @@ const appWith = (mailer: Layer.Layer<Mailer>) =>
     TestApp.layer({
       services: [ordersService],
       layer: Layer.mergeAll(migrated, mailer),
-      storage: defineStorage({ driver: memory() }),
+      storage: Brick.Storage({ driver: Brick.memory() }),
       events: {
         listeners: [sendOrderConfirmation],
         dispatch: { timer: false },
@@ -466,10 +460,10 @@ test("a rolled-back write sends no email", async () => {
   const body = Effect.gen(function* () {
     const db = yield* database.Database;
     const failed = yield* Effect.flip(
-      runInTransaction(db, (tx) =>
+      Brick.runInTransaction(db, (tx) =>
         Effect.gen(function* () {
           yield* tx.insert(orders).values(order);
-          yield* emitEvent(orderEvents.placed, {
+          yield* Brick.emitEvent(orderEvents.placed, {
             orderId: order.id,
             email: order.email,
             item: order.item,

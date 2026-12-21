@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import {
   INSPECTOR_READ_ONLY_HEADER,
   INSPECTOR_TOKEN_HEADER,
@@ -124,7 +124,7 @@ describe("startInspector", () => {
   });
 
   it("does nothing for an app that runs no workflows", async () => {
-    const app = brick({ services: [], docs: false });
+    const app = Brick.App({ services: [], docs: false });
     try {
       expect(await startInspector(app)).toBeUndefined();
     } finally {

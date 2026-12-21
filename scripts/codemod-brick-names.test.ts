@@ -340,6 +340,10 @@ defineAction({ name: "x" });
 \`\`\`sh
 defineService
 \`\`\`
+
+\`\`\`ts
+import { redis } from "@brickkit/core";
+\`\`\`
 `,
   });
   expect(files["page.mdx"]).toBe(`Call \`defineService\`.
@@ -364,6 +368,10 @@ defineAction({ name: "x" });
 
 \`\`\`sh
 defineService
+\`\`\`
+
+\`\`\`ts
+import * as Brick from "@brickkit/core";
 \`\`\`
 `);
   expect(left).toEqual([

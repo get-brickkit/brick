@@ -3,14 +3,7 @@ import { readFileSync } from "node:fs";
 import { asc, eq, sql } from "drizzle-orm";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Context, Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
-import {
-  auditTable,
-  defineDatabase,
-  defineService,
-  defineMiddleware,
-  recordAudit,
-  syncSchema,
-} from "../src";
+import * as Brick from "../src";
 import {
   cleanupAfterAll,
   messagesOf,
@@ -23,7 +16,7 @@ import {
 class Session extends Context.Service<Session, { id: string | null }>()(
   "test/Session",
 ) {}
-const Caller = defineMiddleware({
+const Caller = Brick.Middleware({
   provides: Session,
   resolve: ({ request }) =>
     Effect.succeed({ id: request.headers.get("x-session") }),
@@ -53,23 +46,23 @@ async function setup() {
     id: text("id").primaryKey(),
     status: text("status").notNull(),
   });
-  const auditLog = auditTable("postgres", { name: auditName });
+  const auditLog = Brick.auditTable("postgres", { name: auditName });
   cleanupAfterAll(
     `drop table if exists "${ordersName}", "${auditName}" cascade`,
   );
-  const database = defineDatabase({
+  const database = Brick.Database("main", {
     postgres: url!,
     tables: { orders, auditLog },
     max: 5,
   });
-  const service = defineService(`shop_${suffix}`, {
+  const service = Brick.Service(`shop_${suffix}`, {
     database,
     middleware: [Caller],
   });
   const runtime = ManagedRuntime.make(
     Layer.merge(
       database.layer,
-      Layer.effectDiscard(syncSchema(database)).pipe(
+      Layer.effectDiscard(Brick.syncSchema(database)).pipe(
         Layer.provide(database.layer),
       ),
     ),
@@ -132,9 +125,10 @@ suite("audit log on Postgres", () => {
     const meta = made.service.action({
       name: "annotate",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { recordId: 7, meta: { reason: "late", n: 2 } }).pipe(
-          Effect.orDie,
-        ),
+        Brick.recordAudit(ctx, {
+          recordId: 7,
+          meta: { reason: "late", n: 2 },
+        }).pipe(Effect.orDie),
     });
     await made.run(act.run({ id: "o1" }, as("u1")));
     await made.run(meta.run(undefined, as("u1")));
@@ -171,7 +165,7 @@ suite("audit log on Postgres", () => {
                   .update(made.orders)
                   .set({ status: "refunded" })
                   .where(eq(made.orders.id, "o1"));
-                yield* recordAudit(
+                yield* Brick.recordAudit(
                   ctx,
                   { resource: "order", recordId: "o1", meta: { why: "x" } },
                   { tx },
@@ -208,7 +202,7 @@ suite("audit log on Postgres", () => {
                 yield* ctx.db
                   .transaction((inner: any) =>
                     Effect.gen(function* () {
-                      yield* recordAudit(
+                      yield* Brick.recordAudit(
                         ctx,
                         { recordId: "o1" },
                         { tx: inner },
@@ -223,7 +217,7 @@ suite("audit log on Postgres", () => {
           yield* ctx.db
             .transaction((tx) =>
               Effect.gen(function* () {
-                yield* recordAudit(ctx, { recordId: "o1" }, { tx });
+                yield* Brick.recordAudit(ctx, { recordId: "o1" }, { tx });
                 return yield* Effect.fail("rolled back");
               }),
             )
@@ -249,7 +243,7 @@ suite("audit log on Postgres", () => {
           .transaction(() =>
             Effect.gen(function* () {
               yield* inner.run(undefined, ctx);
-              yield* recordAudit(ctx, { action: "inside" });
+              yield* Brick.recordAudit(ctx, { action: "inside" });
             }),
           )
           .pipe(Effect.orDie),
@@ -291,15 +285,15 @@ suite("audit log on Postgres", () => {
     const asRole = new URL(url!);
     asRole.username = role;
     asRole.password = "pw";
-    const restricted = defineDatabase({
+    const restricted = Brick.Database("restricted", {
       postgres: asRole.toString(),
       max: 2,
       tables: { [made.auditName]: made.auditLog },
     });
-    const service = defineService(`role_${made.suffix}`, {
+    const service = Brick.Service(`role_${made.suffix}`, {
       database: restricted,
       middleware: [
-        defineMiddleware({
+        Brick.Middleware({
           provides: Session,
           resolve: () => Effect.succeed({ id: "u1" }),
           identity: ({ id }) => (id ? { id } : null),

@@ -76,17 +76,16 @@ export const subscriptions = sqliteTable("subscriptions", {
 ```
 
 ```ts title="src/services/billing/billing.service.ts"
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { databasePath } from "../../secrets";
 import { subscriptions } from "./tables/subscriptions.table";
 
-export const database = defineDatabase({
-  name: "main",
+export const database = Brick.Database("main", {
   sqlite: databasePath.require(),
   tables: { subscriptions },
 });
 
-export const billing = defineService("billing", { database });
+export const billing = Brick.Service("billing", { database });
 ```
 
 `name: "main"` is the folder the migrations go to, `drizzle/main`.
@@ -96,7 +95,7 @@ export const billing = defineService("billing", { database });
 This is the whole thing. Read it once, then I'll go through the parts that matter.
 
 ```ts title="src/services/billing/webhooks/stripe.webhook.ts"
-import { stripeSignature } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { lte, ne, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { stripeWebhookSecret } from "../../../secrets";
@@ -149,7 +148,7 @@ const read = <S extends Schema.Top>(
 
 export const stripe = billing.webhook({
   name: "stripe",
-  verify: stripeSignature({ secret: stripeWebhookSecret }),
+  verify: Brick.stripeSignature({ secret: stripeWebhookSecret }),
   input: StripeEvent,
   eventId: ({ input }) => Effect.succeed(input.id),
   execute: function* ({ input, ctx }) {
@@ -270,7 +269,7 @@ export {};
 The entry applies the migrations, then builds the app. The `storage` is where Brick remembers event IDs. Use `redis()`, so the IDs survive a restart and every process sees the same ones. `memory()` keeps them in one process and loses them when it restarts, so a retry that arrives after a deploy would run again.
 
 ```ts title="src/app.ts"
-import { brick, defineStorage, migrateDatabase, redis } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { redisUrl } from "./secrets";
@@ -278,17 +277,17 @@ import { billing, database } from "./services/billing/billing.service";
 
 // Applies the migrations in drizzle/main when the app starts.
 const Migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 
 export const appOptions = {
   services: [billing],
   layer: Migrated,
   // Remembers the Stripe event IDs for 7 days, across restarts and processes.
-  storage: defineStorage({ driver: redis({ url: redisUrl.require() }) }),
+  storage: Brick.Storage({ driver: Brick.redis({ url: redisUrl.require() }) }),
 };
 
-export default brick(appOptions);
+export default Brick.App(appOptions);
 ```
 
 Write the first migration from the table, then check the project:
@@ -376,7 +375,7 @@ REDIS_URL=redis://localhost:6379
 ```ts title="src/services/billing/webhooks/stripe.test.ts"
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { defineStorage, memory } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { eq } from "drizzle-orm";
 import { Clock, Effect } from "effect";
@@ -388,7 +387,7 @@ import { subscriptions } from "../tables/subscriptions.table";
 // Each test gets an empty memory() storage in place of Redis.
 const testApp = TestApp.layer({
   ...appOptions,
-  storage: defineStorage({ driver: memory() }),
+  storage: Brick.Storage({ driver: Brick.memory() }),
 });
 
 // The same secret as STRIPE_WEBHOOK_SECRET in .env.test.

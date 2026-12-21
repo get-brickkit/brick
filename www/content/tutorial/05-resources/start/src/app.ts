@@ -1,4 +1,4 @@
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Migrated, notesService } from "./notes";
 
-export default brick({ services: [notesService], layer: Migrated });
+export default Brick.App({ services: [notesService], layer: Migrated });

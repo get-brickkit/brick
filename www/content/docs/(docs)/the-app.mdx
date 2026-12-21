@@ -1,20 +1,20 @@
 ---
 title: The app
-description: What brick() builds from your services, when it starts, and how the CLI runs it.
+description: What Brick.App() builds from your services, when it starts, and how the CLI runs it.
 snippets: checked
 ---
 
-`brick()` takes your services and returns the app: an HTTP server, a fetch handler and a runtime for your Effects. Each project has one `brick()` call, in the file the CLI runs.
+`Brick.App()` takes your services and returns the app: an HTTP server, a fetch handler and a runtime for your Effects. Each project has one `Brick.App()` call, in the file the CLI runs.
 
 ```ts title="src/app.ts"
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect, Layer, Schema } from "effect";
 
 class Clock extends Context.Service<Clock, { readonly now: () => Date }>()(
   "app/Clock",
 ) {}
 
-const time = defineService("time");
+const time = Brick.Service("time");
 
 time.action({
   name: "now",
@@ -27,7 +27,7 @@ time.action({
   },
 });
 
-export default brick({
+export default Brick.App({
   services: [time],
   layer: Layer.succeed(Clock)({ now: () => new Date() }),
   telemetry: true,
@@ -49,15 +49,15 @@ console.log(`listening on ${server.url}`);
 process.on("SIGTERM", () => void app.stop().then(() => process.exit(0)));
 ```
 
-`app.fetch` is a plain `(request) => Promise<Response>` handler, so you can also mount the app in another server, such as `Bun.serve({ fetch: app.fetch })`. To run Brick inside an Effect app that has a router and services of its own, use `layer()` instead of `brick()`. See [Add Brick to an Effect app](/docs/guides/add-brick-to-an-effect-app).
+`app.fetch` is a plain `(request) => Promise<Response>` handler, so you can also mount the app in another server, such as `Bun.serve({ fetch: app.fetch })`. To run Brick inside an Effect app that has a router and services of its own, use `layer()` instead of `Brick.App()`. See [Add Brick to an Effect app](/docs/guides/add-brick-to-an-effect-app).
 
 ## The options say what the app holds
 
-The options of `brick()` fall into a few groups. Each has its own page:
+The options of `Brick.App()` fall into a few groups. Each has its own page:
 
 | Option                                                 | What it holds                                                                                                   |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `services`                                             | The services to serve. Without it, every service `defineService` created.                                       |
+| `services`                                             | The services to serve. Without it, every service `Brick.Service` created.                                       |
 | `layer`                                                | The Effect layer that provides your own services. See [Layers and dependencies](/docs/layers-and-dependencies). |
 | `actions`                                              | The actions to check `layer` against at compile time.                                                           |
 | `events`                                               | Listeners, schedules and delivery. See [Events and listeners](/docs/events-and-listeners).                      |
@@ -69,7 +69,7 @@ The options of `brick()` fall into a few groups. Each has its own page:
 
 ## The layer is built when the app starts
 
-`brick()` checks the declarations and the secrets, and throws when one is wrong, but it opens nothing. `app.start()` builds the app's layer. It opens the databases, builds your services and starts any `background` work. `listen()`, `serve()`, `brick dev`, and `brick start` call it for you. A layer that fails to build fails the start, so an unreachable database stops the process at boot, not at the first request.
+`Brick.App()` checks the declarations and the secrets, and throws when one is wrong, but it opens nothing. `app.start()` builds the app's layer. It opens the databases, builds your services and starts any `background` work. `listen()`, `serve()`, `brick dev`, and `brick start` call it for you. A layer that fails to build fails the start, so an unreachable database stops the process at boot, not at the first request.
 
 `app.stop()` runs the other way. It stops accepting connections, stops the plugins and event delivery, then releases the layer, which closes the databases. The CLI calls it on `SIGINT` and `SIGTERM`.
 
@@ -78,12 +78,12 @@ The options of `brick()` fall into a few groups. Each has its own page:
 A callback from a library, a script, or a test sometimes needs the app's services without an HTTP request. `app.runPromise` runs an Effect with everything the app's layer provides:
 
 ```ts
-import { brick, defineService, emitEvent } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-const app = brick({ services: [defineService("mail")] });
+const app = Brick.App({ services: [Brick.Service("mail")] });
 // ---cut---
 const queueEmail = (to: string) =>
-  app.runPromise(emitEvent("mail.queued", { to }));
+  app.runPromise(Brick.emitEvent("mail.queued", { to }));
 ```
 
 An Effect that needs a service the layer does not provide is a type error. `app.runFork` does the same and returns the fiber, so you can interrupt it.

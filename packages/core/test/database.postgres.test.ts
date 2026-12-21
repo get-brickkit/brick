@@ -29,18 +29,7 @@ import {
   Redacted,
   Result,
 } from "effect";
-import {
-  auditTable,
-  createPostgresDatabase,
-  defineDatabase,
-  ensureResourceIndexes,
-  migrateDatabase,
-  outboxTable,
-  scheduleTable,
-  syncSchema,
-  timestamptzText,
-  type AnyDatabaseHandle,
-} from "../src";
+import * as Brick from "../src";
 import {
   cleanupAfterAll,
   messagesOf,
@@ -55,7 +44,7 @@ useDatabase();
 
 /** Runs `use` against a handle's database, and closes the connection after. */
 async function using(
-  database: AnyDatabaseHandle,
+  database: Brick.AnyDatabaseHandle,
   use: (db: any) => Effect.Effect<any, any, any>,
 ): Promise<any> {
   const runtime = ManagedRuntime.make(database.layer);
@@ -68,9 +57,9 @@ async function using(
   }
 }
 
-suite("defineDatabase on Postgres", () => {
+suite("Brick.Database on Postgres", () => {
   it("connects, and runs queries as Effects", async () => {
-    const database = defineDatabase({ postgres: url!, tables: {} });
+    const database = Brick.Database("main", { postgres: url!, tables: {} });
     const rows = await using(database, (db) =>
       db.execute(sql`select 1 as one`),
     );
@@ -79,7 +68,7 @@ suite("defineDatabase on Postgres", () => {
 
   it("takes the pool's size, so no more connections than `max` run at once", async () => {
     const pids = async (max?: number) => {
-      const database = defineDatabase({
+      const database = Brick.Database("main", {
         postgres: url!,
         tables: {},
         ...(max && { max }),
@@ -98,7 +87,7 @@ suite("defineDatabase on Postgres", () => {
   });
 
   it("takes `prepare: false`, `min` and `idleTimeout`", async () => {
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       postgres: url!,
       tables: {},
       prepare: false,
@@ -112,7 +101,7 @@ suite("defineDatabase on Postgres", () => {
   });
 
   it("sets `applicationName` and `statementTimeout` on every connection", async () => {
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       postgres: url!,
       tables: {},
       applicationName: "brick-db-test",
@@ -140,7 +129,7 @@ suite("defineDatabase on Postgres", () => {
 
   it("takes an infinite `statementTimeout` as no timeout", async () => {
     for (const statementTimeout of [Duration.infinity, "Infinity"] as const) {
-      const database = defineDatabase({
+      const database = Brick.Database("main", {
         postgres: url!,
         tables: {},
         statementTimeout,
@@ -159,7 +148,7 @@ suite("defineDatabase on Postgres", () => {
   });
 
   it("takes a positive `statementTimeout` below a millisecond as one millisecond, not as none", async () => {
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       postgres: url!,
       tables: {},
       statementTimeout: "400 micros",
@@ -179,7 +168,7 @@ suite("defineDatabase on Postgres", () => {
   });
 
   it("replaces a connection older than `maxLifetime`", async () => {
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       postgres: url!,
       tables: {},
       max: 1,
@@ -201,11 +190,19 @@ suite("defineDatabase on Postgres", () => {
   });
 
   it("takes `ssl`: `false` connects, and `true` fails with a typed error when the server's certificate cannot be trusted", async () => {
-    const plain = defineDatabase({ postgres: url!, tables: {}, ssl: false });
+    const plain = Brick.Database("plain", {
+      postgres: url!,
+      tables: {},
+      ssl: false,
+    });
     expect(
       (await using(plain, (db) => db.execute(sql`select 3 as three`))).rows,
     ).toEqual([{ three: 3 }]);
-    const strict = defineDatabase({ postgres: url!, tables: {}, ssl: true });
+    const strict = Brick.Database("strict", {
+      postgres: url!,
+      tables: {},
+      ssl: true,
+    });
     const exit = await Effect.runPromiseExit(
       Effect.scoped(
         Effect.flatMap(strict.Database, (db: any) => db.execute(sql`select 1`)),
@@ -231,11 +228,11 @@ suite("defineDatabase on Postgres", () => {
     );
     const program = Effect.scoped(
       Effect.gen(function* () {
-        const db: any = yield* createPostgresDatabase({
+        const db: any = yield* Brick.createPostgresDatabase({
           url: url!,
           tables: { items },
         });
-        yield* syncSchema([items], db);
+        yield* Brick.syncSchema([items], db);
         yield* db.insert(items).values({ id: "a" });
         return yield* db.query.items.findMany();
       }),
@@ -258,8 +255,8 @@ suite("syncSchema on Postgres", () => {
     authorId: integer("author_id").references(() => authors.id),
     mood: mood("mood").notNull().default("calm"),
   });
-  const outbox = outboxTable("postgres", { name: `outbox_${name}` });
-  const database = defineDatabase({
+  const outbox = Brick.outboxTable("postgres", { name: `outbox_${name}` });
+  const database = Brick.Database("main", {
     postgres: url!,
     tables: { authors, posts, outbox },
     max: 2,
@@ -282,7 +279,7 @@ suite("syncSchema on Postgres", () => {
             `insert into "authors_${name}" (name, legacy) values ('Ada', 'kept')`,
           ),
         );
-        yield* syncSchema(database);
+        yield* Brick.syncSchema(database);
         yield* db.insert(posts).values({ authorId: 1 });
         expect(yield* db.select().from(posts)).toEqual([
           { id: 1, authorId: 1, mood: "calm" },
@@ -303,7 +300,7 @@ suite("syncSchema on Postgres", () => {
         ]);
         expect(yield* db.select().from(outbox)).toEqual([]);
         // Idempotent.
-        yield* syncSchema(database);
+        yield* Brick.syncSchema(database);
       }),
     );
   });
@@ -323,8 +320,8 @@ suite("syncSchema on Postgres", () => {
         yield* db.execute(
           sql.raw(`create type "tone_${name}" as enum ('warm', 'cold')`),
         );
-        yield* syncSchema([notes], db);
-        yield* syncSchema([notes], db);
+        yield* Brick.syncSchema([notes], db);
+        yield* Brick.syncSchema([notes], db);
         yield* db.insert(notes).values({ tone: "cold" });
         expect(yield* db.select().from(notes)).toEqual([
           { id: 1, tone: "cold" },
@@ -345,9 +342,9 @@ suite("syncSchema on Postgres", () => {
     cleanupAfterAll(`drop schema if exists "ns_${name}" cascade`);
     await using(database, (db) =>
       Effect.gen(function* () {
-        yield* syncSchema([first], db);
+        yield* Brick.syncSchema([first], db);
         // The schema exists now, without the second table.
-        yield* syncSchema([second, third], db);
+        yield* Brick.syncSchema([second, third], db);
         yield* db.insert(second).values({ id: "x" });
         yield* db.insert(third).values({ id: "y", kind: "b" });
         expect(yield* db.select().from(second)).toEqual([{ id: "x" }]);
@@ -393,7 +390,7 @@ suite("syncSchema on Postgres", () => {
     cleanupAfterAll(`drop table if exists "kids_${name}", "parents_${name}"`);
     await using(database, (db) =>
       Effect.gen(function* () {
-        yield* syncSchema([kids, parents], db);
+        yield* Brick.syncSchema([kids, parents], db);
         yield* db.insert(parents).values({ id: "p" });
         yield* db.insert(kids).values({ parentId: "p", email: "a@x" });
         const [row] = yield* db.select().from(kids);
@@ -438,18 +435,20 @@ suite("syncSchema on Postgres", () => {
   });
 
   it("makes every framework table, so a migrating app and its tests start the same way", async () => {
-    const log = auditTable("postgres", { name: `audit_${name}` });
-    const schedules = scheduleTable("postgres", { name: `schedules_${name}` });
+    const log = Brick.auditTable("postgres", { name: `audit_${name}` });
+    const schedules = Brick.scheduleTable("postgres", {
+      name: `schedules_${name}`,
+    });
     cleanupAfterAll(
       `drop table if exists "audit_${name}", "schedules_${name}"`,
     );
-    const framework = defineDatabase({
+    const framework = Brick.Database("framework", {
       postgres: url!,
       tables: { log, schedules },
     });
     await using(framework, (db) =>
       Effect.gen(function* () {
-        yield* syncSchema(framework);
+        yield* Brick.syncSchema(framework);
         expect(yield* db.select().from(log)).toEqual([]);
         expect(yield* db.select().from(schedules)).toEqual([]);
       }),
@@ -473,7 +472,7 @@ suite("syncSchema on Postgres", () => {
     await using(database, (db) =>
       Effect.gen(function* () {
         // The foreign key's table does not exist, so the last statement fails.
-        const failed = yield* Effect.result(syncSchema([good, bad], db));
+        const failed = yield* Effect.result(Brick.syncSchema([good, bad], db));
         expect(failed._tag).toBe("Failure");
         const found = yield* db.execute(
           sql.raw(
@@ -502,11 +501,11 @@ suite("migrateDatabase on Postgres", () => {
         `drop table if exists "${name}"`,
         `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
       );
-      const database = defineDatabase({ postgres: url!, tables: {} });
+      const database = Brick.Database("main", { postgres: url!, tables: {} });
       await using(database, (db) =>
         Effect.gen(function* () {
-          yield* migrateDatabase(database, dir);
-          yield* migrateDatabase(database, dir);
+          yield* Brick.migrateDatabase(database, dir);
+          yield* Brick.migrateDatabase(database, dir);
           expect(
             (yield* db.execute(sql.raw(`select * from "${name}"`))).rows,
           ).toEqual([{ id: "a", title: "First" }]);
@@ -539,9 +538,9 @@ suite("migrateDatabase on Postgres, without breakpoints", () => {
         `drop function if exists "${name}_f"()`,
         `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
       );
-      const database = defineDatabase({ postgres: url!, tables: {} });
+      const database = Brick.Database("main", { postgres: url!, tables: {} });
       return await using(database, (db) =>
-        use(db, () => migrateDatabase(database, dir)),
+        use(db, () => Brick.migrateDatabase(database, dir)),
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -706,7 +705,7 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
         `drop table if exists "${name}"`,
         `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
       );
-      const database = defineDatabase({
+      const database = Brick.Database("main", {
         postgres: url!,
         tables: {},
         statementTimeout: "1 second",
@@ -714,7 +713,7 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
       });
       const timeout = await using(database, (db) =>
         Effect.gen(function* () {
-          yield* migrateDatabase(database, dir);
+          yield* Brick.migrateDatabase(database, dir);
           const seen = yield* db.execute(
             sql`select current_setting('statement_timeout') as timeout`,
           );
@@ -732,16 +731,19 @@ suite("timestamps and raw results on Postgres", () => {
   const name = `stamps_${suffixOf()}`;
   const stamps = pgTable(name, {
     id: serial("id").primaryKey(),
-    at: timestamptzText("at", { precision: 6 }),
+    at: Brick.timestamptzText("at", { precision: 6 }),
     drizzleAt: timestamp("drizzle_at", { mode: "string", withTimezone: true }),
   });
   cleanupAfterAll(`drop table if exists "${name}"`);
-  const database = defineDatabase({ postgres: url!, tables: { stamps } });
+  const database = Brick.Database("main", {
+    postgres: url!,
+    tables: { stamps },
+  });
 
   it("reads `timestamptzText` as text in UTC, and writes the offset and digits it is given", async () => {
     await using(database, (db) =>
       Effect.gen(function* () {
-        yield* syncSchema(database);
+        yield* Brick.syncSchema(database);
         const column = yield* db.execute(
           sql.raw(
             `select format_type(atttypid, atttypmod) as type from pg_attribute where attrelid = '"${name}"'::regclass and attname = 'at'`,
@@ -781,12 +783,12 @@ suite("timestamps and raw results on Postgres", () => {
   });
 
   it("reads `timestamptzText` through a relational query's JSON the same as a direct read", async () => {
-    // `defineDatabase` carries no relations, so this opens drizzle's driver with them.
+    // `Brick.Database` carries no relations, so this opens drizzle's driver with them.
     const owners = pgTable(`${name}_owners`, { id: serial("id").primaryKey() });
     const events = pgTable(`${name}_events`, {
       id: serial("id").primaryKey(),
       ownerId: integer("owner_id").notNull(),
-      at: timestamptzText("at", { precision: 6 }),
+      at: Brick.timestamptzText("at", { precision: 6 }),
     });
     cleanupAfterAll(`drop table if exists "${name}_events"`);
     cleanupAfterAll(`drop table if exists "${name}_owners"`);
@@ -934,13 +936,16 @@ suite("ensureResourceIndexes on Postgres", () => {
       createdAt: timestamp("created_at"),
     });
     cleanupAfterAll(`drop table if exists "${name}"`);
-    const database = defineDatabase({ postgres: url!, tables: { pages } });
+    const database = Brick.Database("main", {
+      postgres: url!,
+      tables: { pages },
+    });
     await using(database, (db) =>
       Effect.gen(function* () {
-        yield* syncSchema([pages], db);
+        yield* Brick.syncSchema([pages], db);
         const opts = { sortFields: ["createdAt"], searchFields: ["title"] };
-        yield* ensureResourceIndexes(db, pages, opts);
-        yield* ensureResourceIndexes(db, pages, opts);
+        yield* Brick.ensureResourceIndexes(db, pages, opts);
+        yield* Brick.ensureResourceIndexes(db, pages, opts);
         const found = yield* db.execute(
           sql.raw(
             `select indexname from pg_indexes where tablename = '${name}' order by indexname`,

@@ -7,16 +7,8 @@ import {
 } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import {
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-  runInTransaction,
-  syncSchema,
-  type EventDelivery,
-} from "../src";
+import * as Brick from "../src";
+import { defineListener } from "../src";
 import { createEvents } from "../src/events/hub";
 import { disposeAfter, OUTBOX_DDL, waitFor } from "./events-helpers";
 import {
@@ -36,7 +28,7 @@ const url = requireDatabase("events-app-transaction.postgres");
 useDatabase();
 
 async function setup(engine: "sqlite" | "postgres") {
-  const heard: EventDelivery[] = [];
+  const heard: Brick.EventDelivery[] = [];
   const listener = defineListener({
     name: "heard",
     on: "item.refunded",
@@ -50,9 +42,9 @@ async function setup(engine: "sqlite" | "postgres") {
       id: int("id").primaryKey({ autoIncrement: true }),
       label: txt("label").notNull(),
     });
-    database = defineDatabase({
+    database = Brick.Database("main", {
       sqlite: ":memory:",
-      tables: { items, outbox: outboxTable("sqlite") },
+      tables: { items, outbox: Brick.outboxTable("sqlite") },
     });
     migrate = Layer.effectDiscard(
       Effect.flatMap(database.Database, (db: any) =>
@@ -71,20 +63,20 @@ async function setup(engine: "sqlite" | "postgres") {
       label: text("label").notNull(),
       count: integer("count").notNull().default(0),
     });
-    const outbox = outboxTable("postgres", { name: `outbox_${suffix}` });
+    const outbox = Brick.outboxTable("postgres", { name: `outbox_${suffix}` });
     cleanupAfterAll(
       `drop table if exists "items_${suffix}", "outbox_${suffix}"`,
     );
-    database = defineDatabase({
+    database = Brick.Database("main", {
       postgres: url!,
       tables: { items, outbox },
       max: 10,
     });
-    migrate = Layer.effectDiscard(syncSchema(database)).pipe(
+    migrate = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
       Layer.provide(database.layer),
     ) as Layer.Layer<never, any, never>;
   }
-  const service = defineService(`app_tx_${engine}_${unique()}`, { database });
+  const service = Brick.Service(`app_tx_${engine}_${unique()}`, { database });
   // A poll interval far longer than a test: only a wake-up can deliver in time.
   const events = createEvents(
     { listeners: [listener], dispatch: { timer: true, intervalMs: 60_000 } },
@@ -128,7 +120,7 @@ for (const [engine, enabled] of engines)
             db.transaction((tx: any) =>
               Effect.gen(function* () {
                 yield* tx.insert(items).values({ label: "kept" });
-                yield* emitEvent("item.refunded", { id: 1 });
+                yield* Brick.emitEvent("item.refunded", { id: 1 });
                 // Longer than any wake-up takes: a premature delivery would be here by now.
                 yield* Effect.sleep("400 millis");
                 expect(heard).toHaveLength(0);
@@ -152,7 +144,7 @@ for (const [engine, enabled] of engines)
               db.transaction((tx: any) =>
                 Effect.gen(function* () {
                   yield* tx.insert(items).values({ label: "gone" });
-                  yield* emitEvent("item.refunded", { id: 2 });
+                  yield* Brick.emitEvent("item.refunded", { id: 2 });
                   yield* Effect.sleep("100 millis");
                   return yield* Effect.fail(new Error("rolled back"));
                 }),
@@ -175,10 +167,10 @@ for (const [engine, enabled] of engines)
           await run(
             db.transaction((tx: any) =>
               Effect.gen(function* () {
-                yield* runInTransaction(tx, (inner) =>
+                yield* Brick.runInTransaction(tx, (inner) =>
                   Effect.gen(function* () {
                     yield* inner.insert(items).values({ label: "kept" });
-                    yield* emitEvent("item.refunded", { id: 3 });
+                    yield* Brick.emitEvent("item.refunded", { id: 3 });
                   }),
                 );
                 yield* Effect.sleep("400 millis");
@@ -202,7 +194,7 @@ for (const [engine, enabled] of engines)
               db.transaction((tx: any) =>
                 Effect.gen(function* () {
                   yield* tx.insert(items).values({ label: `n${id}` });
-                  yield* emitEvent("item.refunded", { id });
+                  yield* Brick.emitEvent("item.refunded", { id });
                 }),
               ),
             );

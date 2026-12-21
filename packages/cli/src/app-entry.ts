@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { BrickApp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { requireBrickApp } from "./app-guard";
 import { ConfigError } from "./config";
 
@@ -23,7 +23,7 @@ export async function importEntry(entry: string): Promise<unknown> {
  * engine or event dispatcher holds connections that would keep the command
  * from exiting.
  */
-export async function loadBrickApp(entry: string): Promise<BrickApp> {
+export async function loadBrickApp(entry: string): Promise<Brick.App> {
   const app = requireBrickApp(await importEntry(entry));
   await app.events?.stop();
   return app;

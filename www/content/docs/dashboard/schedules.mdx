@@ -31,7 +31,7 @@ show as two rows:
 | `cleanup`        | `every 1m`                  | Dec 7, 23:00 | Dec 7, 22:59 | `succeeded` |
 | `nightly-report` | `0 3 * * * (Europe/Berlin)` | Dec 8, 03:00 | none         |             |
 
-The view needs the app to have schedules, which means a `scheduleTable()` in one database and the schedules in `brick({ events: { schedules } })`. See [Schedules](/docs/schedules).
+The view needs the app to have schedules, which means a `scheduleTable()` in one database and the schedules in `Brick.App({ events: { schedules } })`. See [Schedules](/docs/schedules).
 
 ## Each column comes from the schedule table
 

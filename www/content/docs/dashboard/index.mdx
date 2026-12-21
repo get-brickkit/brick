@@ -8,11 +8,11 @@ snippets: checked
 `brick dev` serves a dashboard beside your app at `http://127.0.0.1:9400`. It shows each request as it runs, the log lines and SQL of every request, failures, restarts, schedules, and workflow runs. Your app needs no option for it: under `brick dev`, `telemetry` is on unless the app sets `telemetry: false`.
 
 ```ts title="src/app.ts"
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-const shop = defineService("shop");
+const shop = Brick.Service("shop");
 
-export default brick({ services: [shop] });
+export default Brick.App({ services: [shop] });
 ```
 
 ```sh
@@ -24,7 +24,7 @@ brick dev src/app.ts
 🤖 Agent MCP:           http://127.0.0.1:9400/mcp (claude mcp add --transport http brick <url>)
 ```
 
-With `telemetry: false`, the dashboard still starts, but it has no requests or logs to show. `brick dev` says so in the terminal: `The dashboard shows no requests: the app sets { telemetry: false } in brick().`
+With `telemetry: false`, the dashboard still starts, but it has no requests or logs to show. `brick dev` says so in the terminal: `The dashboard shows no requests: the app sets { telemetry: false } in Brick.App().`
 
 ## Each view answers one question
 
@@ -70,4 +70,4 @@ The same settings live in `brick.config.ts` as `dev.dashboard`, which takes `fal
 
 Under `brick dev`, the dashboard listens on `127.0.0.1` and refuses a request whose `Host` header is not local. It has no sign-in. Anyone with access to your machine can read what it holds: error messages, stack traces, log lines, and SQL statement text. It never records request bodies or headers.
 
-`brick start` serves a dashboard only when the app asks for one with `brick({ dashboard })`. That dashboard needs a sign-in to listen beyond the machine. See [Production dashboard](/docs/dashboard/production-dashboard).
+`brick start` serves a dashboard only when the app asks for one with `Brick.App({ dashboard })`. That dashboard needs a sign-in to listen beyond the machine. See [Production dashboard](/docs/dashboard/production-dashboard).

@@ -4,27 +4,18 @@ import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SQL } from "bun";
-import {
-  brick as createApp,
-  defineDatabase,
-  defineService,
-  resetGlobalRegistry,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { getTableName } from "../../core/node_modules/drizzle-orm";
 import {
   pgSchema,
   text as pgText,
 } from "../../core/node_modules/drizzle-orm/pg-core";
-import {
-  sqliteTable,
-  text,
-} from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { appDatabases, runDbCommand, type DbCommandOptions } from "../src/db";
 import app, { dbApp } from "./fixtures/db-app";
 import { runCli, runsIf, tempProject } from "./helpers";
 
 // Other test files leave services in the shared registry; names here repeat.
-beforeEach(resetGlobalRegistry);
+beforeEach(Brick.resetGlobalRegistry);
 
 const entry = join(import.meta.dir, "fixtures/db-app.ts");
 const roots: string[] = [];
@@ -50,7 +41,7 @@ async function brick(
 }
 
 /**
- * `brick db <command>` on the fixture, in this process. Each `brick` call starts
+ * `brick db <command>` on the fixture, in this process. Each `Brick.App` call starts
  * a Bun process that loads effect, core and drizzle-kit, ~370 ms of CPU, so the
  * tests spawn the CLI only where they check the command line itself.
  */
@@ -140,60 +131,6 @@ describe("brick db: table discovery", () => {
     ]);
   });
 
-  it("refuses two databases with one name, which would share a migrations folder", () => {
-    const service = (name: string) =>
-      defineService(name, {
-        database: defineDatabase({
-          name: "main",
-          sqlite: ":memory:",
-          tables: { t: sqliteTable(name, { id: text("id").primaryKey() }) },
-        }),
-      });
-    expect(() =>
-      appDatabases(
-        createApp({
-          services: [service("a"), service("b")],
-          requestLogging: false,
-        }),
-      ),
-    ).toThrow('two databases are named "main"');
-  });
-
-  it("ignores a database without tables when it checks names", () => {
-    const empty = defineService("empty", {
-      database: defineDatabase({
-        name: "main",
-        sqlite: ":memory:",
-        tables: {},
-      }),
-    });
-    const full = defineService("full", {
-      database: defineDatabase({
-        name: "main",
-        sqlite: ":memory:",
-        tables: { t: sqliteTable("t", { id: text("id").primaryKey() }) },
-      }),
-    });
-    const found = appDatabases(
-      createApp({ services: [empty, full], requestLogging: false }),
-    );
-    expect(found.map((entry) => entry.name)).toEqual(["main"]);
-  });
-
-  it("refuses an unnamed database that several services share, whose folder would follow service order", () => {
-    const database = defineDatabase({
-      sqlite: ":memory:",
-      tables: { t: sqliteTable("t", { id: text("id").primaryKey() }) },
-    });
-    const services = [
-      defineService("one", { database }),
-      defineService("two", { database }),
-    ];
-    expect(() =>
-      appDatabases(createApp({ services, requestLogging: false })),
-    ).toThrow("defineDatabase({ name })");
-  });
-
   it("keeps same-named tables in different Postgres schemas apart", () => {
     const a = pgSchema("ns_a").table("items", {
       id: pgText("id").primaryKey(),
@@ -201,14 +138,14 @@ describe("brick db: table discovery", () => {
     const b = pgSchema("ns_b").table("items", {
       id: pgText("id").primaryKey(),
     });
-    const service = defineService("namespaced", {
-      database: defineDatabase({
+    const service = Brick.Service("namespaced", {
+      database: Brick.Database("namespaced", {
         postgres: "postgres://localhost/unused",
         tables: { a, b },
       }),
     });
     const [found] = appDatabases(
-      createApp({ services: [service], requestLogging: false }),
+      Brick.App({ services: [service], requestLogging: false }),
     );
     expect(found.tables).toEqual([a, b]);
   });
@@ -223,11 +160,10 @@ describe("brick db: table discovery", () => {
 describe("brick db on a database without a URL", () => {
   const hosted = () => {
     const users = pgSchema("shop").table("users", { id: pgText("id") });
-    return createApp({
+    return Brick.App({
       services: [
-        defineService("shop", {
-          database: defineDatabase({
-            name: "shop",
+        Brick.Service("shop", {
+          database: Brick.Database("shop", {
             engine: "postgres",
             tables: { users },
           }),
@@ -246,7 +182,7 @@ describe("brick db on a database without a URL", () => {
         await expect(
           runDbCommand(command, hosted(), { entry, out }),
         ).rejects.toThrow(
-          `Brick: the database "shop" has no URL (\`engine: "postgres"\` in defineDatabase), so \`brick db ${command}\` cannot connect to it.`,
+          `Brick: the database "shop" has no URL (\`engine: "postgres"\` in Brick.Database), so \`brick db ${command}\` cannot connect to it.`,
         );
     } finally {
       log.mockRestore();
@@ -404,7 +340,7 @@ describe("brick db on SQLite", () => {
     expect(both.out).toMatch(wrote(join(out, "billing")));
   });
 
-  it("names the folder from defineDatabase({ name }), else after the first service", async () => {
+  it("names the folder after the database", async () => {
     const root = await tempRoot();
     const out = join(root, "drizzle");
     const file = join(root, "app.db");
@@ -412,14 +348,6 @@ describe("brick db on SQLite", () => {
     const named = await runDb("generate", main, { out });
     expect(named.out).toMatch(wrote(join(out, "main")));
     expect((await runDb("migrate", main, { out })).out).toContain("applied");
-    const unnamed = await runDb(
-      "generate",
-      {
-        BRICK_DB_FILE: file,
-      },
-      { out: join(root, "other") },
-    );
-    expect(unnamed.out).toMatch(wrote(join(root, "other", "notes")));
   });
 
   it("checks every database's migrations before it migrates any", async () => {

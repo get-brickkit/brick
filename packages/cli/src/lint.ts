@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
-import type { AnyDatabaseHandle, BrickApp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { isCrudEvent } from "./protocol";
 import { loadBrickApp } from "./app-entry";
 import type { LoadedConfig } from "./config";
@@ -14,6 +14,7 @@ import {
   TEST_FILE,
 } from "./definitions";
 import { writeServiceManifest } from "./manifest";
+import { code, coreCall } from "./source-edit";
 
 const posix = (path: string) => path.split(sep).join("/");
 const SOURCE = new Bun.Glob(
@@ -102,7 +103,7 @@ function lineOf(source: string, index: number) {
 }
 
 type Add = (file: string, message: string, line?: number) => void;
-type AppRule = (check: AppCheck, app: BrickApp, add: Add) => unknown;
+type AppRule = (check: AppCheck, app: Brick.App, add: Add) => unknown;
 
 /** Each app rule's check; a rule in APP_RULES without one fails to compile. */
 const APP_CHECKS: Record<(typeof APP_RULES)[number], AppRule> = {
@@ -130,7 +131,7 @@ async function checkApp(check: AppCheck): Promise<LintMessage[]> {
     severity,
     message: text,
   });
-  let app: BrickApp;
+  let app: Brick.App;
   try {
     app = await loadBrickApp(check.entry);
   } catch (error) {
@@ -152,24 +153,20 @@ async function checkApp(check: AppCheck): Promise<LintMessage[]> {
   return messages;
 }
 
-function singleAppEntry(check: AppCheck, _app: BrickApp, add: Add) {
+function singleAppEntry(check: AppCheck, _app: Brick.App, add: Add) {
   let calls = 0;
   for (const file of sourceFiles(check)) {
     const source = readFileSync(file, "utf8");
-    // shortcut: a text search for brick( in files that import it from @brickkit/core.
-    if (
-      !/import\s*\{[^}]*\bbrick\b[^}]*\}\s*from\s*["']@brickkit\/core["']/.test(
-        source,
-      )
-    )
-      continue;
-    for (const match of source.matchAll(/(?<![.\w])brick\s*\(/g)) {
+    // shortcut: a text search for the calls of what the file imports as App.
+    for (const match of code(source).matchAll(
+      new RegExp(`${coreCall(source, "App")}\\s*\\(`, "g"),
+    )) {
       if (file === check.entry && ++calls === 1) continue;
       add(
         file,
         file === check.entry
-          ? "The entry calls brick() more than once; keep one app."
-          : `brick() is called outside the entry (${posix(relative(check.root, check.entry))}); keep one app.`,
+          ? "The entry calls Brick.App() more than once; keep one app."
+          : `Brick.App() is called outside the entry (${posix(relative(check.root, check.entry))}); keep one app.`,
         lineOf(source, match.index),
       );
     }
@@ -177,9 +174,9 @@ function singleAppEntry(check: AppCheck, _app: BrickApp, add: Add) {
 }
 
 /** Which service owns each table: its resources' and registered tables, or a database it alone uses. */
-function tableOwners(app: BrickApp) {
+function tableOwners(app: Brick.App) {
   const owners = new Map<unknown, string>();
-  const users = new Map<AnyDatabaseHandle, string[]>();
+  const users = new Map<Brick.AnyDatabaseHandle, string[]>();
   for (const service of app.definition.services) {
     for (const resource of service.listResources())
       owners.set(resource.table, service.name);
@@ -194,7 +191,7 @@ function tableOwners(app: BrickApp) {
   return owners;
 }
 
-function serviceOfFolder(app: BrickApp, folder: string) {
+function serviceOfFolder(app: Brick.App, folder: string) {
   return app.definition.services.find((service) =>
     serviceFolders(service.name).includes(folder),
   )?.name;
@@ -204,7 +201,7 @@ function serviceOfFolder(app: BrickApp, folder: string) {
 const IMPORT =
   /(?:import|export)\s+(type\s+)?([\w$]+\s*,?\s*)?(\*(?:\s+as\s+[\w$]+)?|\{[^}]*\})?\s*from\s*["']([^"']+)["']/g;
 
-async function noCrossServiceTables(check: AppCheck, app: BrickApp, add: Add) {
+async function noCrossServiceTables(check: AppCheck, app: Brick.App, add: Add) {
   const owners = tableOwners(app);
   for (const file of sourceFiles(check, check.services)) {
     const folder = posix(relative(check.services, file)).split("/")[0]!;
@@ -260,7 +257,7 @@ async function noCrossServiceTables(check: AppCheck, app: BrickApp, add: Add) {
   }
 }
 
-function declaredEvents(check: AppCheck, app: BrickApp, add: Add) {
+function declaredEvents(check: AppCheck, app: Brick.App, add: Add) {
   for (const service of app.definition.services) {
     // No catalog: any name goes.
     if (!service.hasCatalog) continue;
@@ -293,7 +290,7 @@ function declaredEvents(check: AppCheck, app: BrickApp, add: Add) {
   }
 }
 
-function testColocated(check: AppCheck, _app: BrickApp, add: Add) {
+function testColocated(check: AppCheck, _app: Brick.App, add: Add) {
   for (const file of sourceFiles(check, check.services)) {
     const match = DEFINITION_FILE.exec(basename(file));
     if (match?.[2] !== "action" && match?.[2] !== "command") continue;

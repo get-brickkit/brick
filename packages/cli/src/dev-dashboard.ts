@@ -17,7 +17,7 @@ import { decodeHistoryQuery, type HistoryQuery } from "./dashboard-query";
 import type { DevTelemetryStore } from "./dev-telemetry-store";
 import { dashboardShell } from "./dev-dashboard-shell";
 import { createDashboardMcp } from "./dashboard-mcp";
-import type { DashboardAuth, DashboardIdentity } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { DASHBOARD_IDENTITY_HEADER, signDashboardIdentity } from "./protocol";
 import {
   createAccess,
@@ -112,7 +112,7 @@ export interface DevDashboardOptions {
    */
   mode?: "dev" | "production";
   /** Who may use the dashboard, checked before anything but `/_health`. */
-  auth?: DashboardAuth;
+  auth?: Brick.DashboardAuth;
   inspector?: boolean;
   mcp?: boolean;
   /** Whether the app answers; `/_health` reports it, for uptime monitors. */
@@ -213,7 +213,7 @@ export function startDevDashboard(
       await health(response);
       return;
     }
-    let identity: DashboardIdentity = {};
+    let identity: Brick.DashboardIdentity = {};
     if (access) {
       const decision = await access(request);
       if (!decision.allowed) {
@@ -275,7 +275,7 @@ export function startDevDashboard(
     request: IncomingMessage,
     response: ServerResponse,
     url: URL,
-    identity: DashboardIdentity,
+    identity: Brick.DashboardIdentity,
   ) => void | Promise<void>;
 
   const handlers: Record<Exclude<RouteName, "health">, Handler> = {
@@ -337,7 +337,7 @@ export function startDevDashboard(
     },
   };
 
-  const mayChange = (identity: DashboardIdentity) =>
+  const mayChange = (identity: Brick.DashboardIdentity) =>
     !production || Boolean(identity.user);
 
   const mcp = createDashboardMcp({
@@ -360,7 +360,7 @@ export function startDevDashboard(
     request: IncomingMessage,
     response: ServerResponse,
     url: URL,
-    identity: DashboardIdentity,
+    identity: Brick.DashboardIdentity,
   ): Promise<void> {
     if (!fromOwnPage(request)) {
       send(response, 403, "Forbidden");
@@ -506,7 +506,7 @@ export function startDevDashboard(
     request: IncomingMessage,
     response: ServerResponse,
     url: URL,
-    identity: DashboardIdentity,
+    identity: Brick.DashboardIdentity,
   ): Promise<void> {
     const target = options.store.inspectorTarget();
     if (!target) {
@@ -545,7 +545,7 @@ export function startDevDashboard(
     request: IncomingMessage,
     response: ServerResponse,
     url: URL,
-    identity: DashboardIdentity,
+    identity: Brick.DashboardIdentity,
   ): Promise<void> {
     if (!fromOwnPage(request)) {
       send(response, 403, "Forbidden");

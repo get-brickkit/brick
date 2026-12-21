@@ -1,3 +1,3 @@
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-export const notesService = defineService("notes");
+export const notesService = Brick.Service("notes");

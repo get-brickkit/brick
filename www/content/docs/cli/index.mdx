@@ -13,13 +13,13 @@ cd my-app
 bun dev
 ```
 
-The entry is a module whose default export is the value `brick()` returns. It does not call `listen()`, because each command decides how to run the app:
+The entry is a module whose default export is the value `Brick.App()` returns. It does not call `listen()`, because each command decides how to run the app:
 
 ```ts title="src/app.ts"
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const greetings = defineService("greetings");
+const greetings = Brick.Service("greetings");
 
 greetings.action({
   name: "hello",
@@ -29,7 +29,7 @@ greetings.action({
   execute: ({ input }) => Effect.succeed({ message: `Hello, ${input.name}` }),
 });
 
-export default brick({ services: [greetings] });
+export default Brick.App({ services: [greetings] });
 ```
 
 ## One command per job

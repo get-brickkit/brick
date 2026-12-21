@@ -7,14 +7,7 @@ snippets: checked
 An audit log answers "who changed this record, when, and through which request". Add `auditTable` to a service's database, and Brick inserts a row for every change the service makes. A service without the table records nothing and pays nothing.
 
 ```ts title="src/orders.ts"
-import {
-  auditTable,
-  crud,
-  defineDatabase,
-  defineService,
-  defineMiddleware,
-  Unauthorized,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Context, Effect } from "effect";
 
@@ -29,28 +22,28 @@ class Actor extends Context.Service<
 >()("app/Actor") {}
 declare const readSession: (
   request: Request,
-) => Effect.Effect<Actor["Service"], Unauthorized>;
+) => Effect.Effect<Actor["Service"], Brick.Unauthorized>;
 // ---cut---
-export const auditLog = auditTable("postgres");
+export const auditLog = Brick.auditTable("postgres");
 
-const database = defineDatabase({
+const database = Brick.Database("orders", {
   postgres: process.env.DATABASE_URL!,
   tables: { orders, auditLog },
 });
 
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => readSession(request),
   // Required: the log names the actor from it.
   identity: (user) => ({ id: user.id, label: user.email, tenant: user.orgId }),
 });
 
-export const ordersService = defineService("orders", {
+export const ordersService = Brick.Service("orders", {
   database,
   middleware: [Authenticated],
 });
 
-export const order = crud(ordersService, {
+export const order = Brick.crud(ordersService, {
   name: "order",
   table: orders,
   access: { guard: () => Effect.void },
@@ -77,26 +70,21 @@ export const order = crud(ordersService, {
 The method decides, not the name. An action named `getReport` is a `POST` unless it says otherwise, so it is recorded. A `POST` that only reads, such as a search or a read-only MCP tool, sets `audit: false`. A plain action can say which record it changed, so a reader can find it:
 
 ```ts
-import {
-  auditTable,
-  defineDatabase,
-  defineService,
-  defineMiddleware,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
   identity: (a) => ({ id: a.id }),
 });
 const orders = pgTable("orders", { id: text("id").primaryKey() });
-const ordersService = defineService("orders", {
-  database: defineDatabase({
+const ordersService = Brick.Service("orders", {
+  database: Brick.Database("orders", {
     postgres: "postgres://localhost/app",
-    tables: { orders, auditLog: auditTable("postgres") },
+    tables: { orders, auditLog: Brick.auditTable("postgres") },
   }),
   middleware: [Authenticated],
 });
@@ -139,20 +127,13 @@ A CRUD write and a command insert their audit row inside the transaction of the 
 A plain action owns no transaction that Brick could join, because `execute` does its own writes. Brick inserts the row after the action succeeded, as a write of its own. If that insert fails, the change stays, the caller gets its result, and Brick logs the row as an error. For a row that must not go missing, write it yourself in your transaction with `recordAudit`:
 
 ```ts
-import {
-  auditTable,
-  defineDatabase,
-  defineService,
-  defineMiddleware,
-  recordAudit,
-  runInTransaction,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
   identity: (a) => ({ id: a.id }),
@@ -161,10 +142,10 @@ const orders = pgTable("orders", {
   id: text("id").primaryKey(),
   status: text("status").notNull(),
 });
-const ordersService = defineService("orders", {
-  database: defineDatabase({
+const ordersService = Brick.Service("orders", {
+  database: Brick.Database("orders", {
     postgres: "postgres://localhost/app",
-    tables: { orders, auditLog: auditTable("postgres") },
+    tables: { orders, auditLog: Brick.auditTable("postgres") },
   }),
   middleware: [Authenticated],
 });
@@ -173,13 +154,13 @@ ordersService.action({
   name: "cancel",
   input: Schema.Struct({ orderId: Schema.String, reason: Schema.String }),
   execute: ({ input, ctx }) =>
-    runInTransaction(ctx.db, (tx) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx
           .update(orders)
           .set({ status: "cancelled" })
           .where(eq(orders.id, input.orderId));
-        yield* recordAudit(
+        yield* Brick.recordAudit(
           ctx,
           {
             resource: "order",
@@ -243,34 +224,27 @@ GRANT USAGE ON SEQUENCE brick_audit_seq_seq TO app_role;
 The table is a Drizzle table, so you read it like any other. To show it in your app, give it a CRUD resource with every write turned off. `crud` refuses at startup a resource over the audit table that allows a write, because a write through the API could forge or delete rows:
 
 ```ts
-import {
-  auditTable,
-  crud,
-  defineDatabase,
-  defineService,
-  Forbidden,
-  defineMiddleware,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string; role: string }>()(
   "app/Actor",
 ) {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1", role: "auditor" }),
   identity: (a) => ({ id: a.id }),
 });
-const auditLog = auditTable("postgres");
-const ordersService = defineService("orders", {
-  database: defineDatabase({
+const auditLog = Brick.auditTable("postgres");
+const ordersService = Brick.Service("orders", {
+  database: Brick.Database("orders", {
     postgres: "postgres://localhost/app",
     tables: { auditLog },
   }),
   middleware: [Authenticated],
 });
 // ---cut---
-export const auditEntry = crud(ordersService, {
+export const auditEntry = Brick.crud(ordersService, {
   name: "auditEntry",
   table: auditLog,
   id: auditLog.seq,
@@ -278,7 +252,7 @@ export const auditEntry = crud(ordersService, {
   access: {
     guard: function* () {
       if ((yield* Actor).role !== "auditor")
-        return yield* new Forbidden({ message: "Auditors only" });
+        return yield* new Brick.Forbidden({ message: "Auditors only" });
     },
   },
   fields: {

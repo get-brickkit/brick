@@ -10,17 +10,10 @@ You need a Brick app on PostgreSQL with `@effect/sql-pg` installed, and a Postgr
 
 ## Read the URL from the environment
 
-The app reads its database URL from `DATABASE_URL`. `defineDatabase` does not connect until the app starts, so importing the app in a test opens no connection.
+The app reads its database URL from `DATABASE_URL`. `Brick.Database` does not connect until the app starts, so importing the app in a test opens no connection.
 
 ```ts title="src/app.ts"
-import {
-  Unauthorized,
-  brick,
-  defineDatabase,
-  defineService,
-  defineMiddleware,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Context, Effect, Layer, Schema } from "effect";
 
@@ -30,7 +23,7 @@ export const orders = pgTable("orders", {
   placedBy: text("placed_by").notNull(),
 });
 
-export const database = defineDatabase({
+export const database = Brick.Database("shop", {
   postgres: process.env.DATABASE_URL ?? "postgres://localhost:5432/shop",
   tables: { orders },
 });
@@ -40,17 +33,17 @@ export class Actor extends Context.Service<Actor, { id: string }>()(
 ) {}
 
 // Reads the caller from a header. Replace it with your session lookup.
-const signedIn = defineMiddleware({
+const signedIn = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user-id");
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 
-export const shop = defineService("shop", { database, middleware: [signedIn] });
+export const shop = Brick.Service("shop", { database, middleware: [signedIn] });
 
 export const placeOrder = shop.action({
   name: "placeOrder",
@@ -67,11 +60,11 @@ export const placeOrder = shop.action({
 });
 
 // Creates the tables at startup. Use migrations in production.
-export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+export const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({ services: [shop], layer: migrated });
+export default Brick.App({ services: [shop], layer: migrated });
 ```
 
 ## Point the tests at a test database

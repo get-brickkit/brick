@@ -1,12 +1,6 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
-import {
-  NotFound,
-  Unauthorized,
-  defineDatabase,
-  defineService,
-  defineMiddleware,
-} from "../src";
+import * as Brick from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -18,19 +12,19 @@ class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 class Origin extends Context.Service<Origin, { url: string }>()(
   "types/Origin",
 ) {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) =>
     request.url
       ? Effect.succeed({ id: "u" })
-      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
 });
-const FromRequest = defineMiddleware({
+const FromRequest = Brick.Middleware({
   provides: Origin,
   resolve: ({ request }) => Effect.succeed({ url: request.url }),
 });
-const service = defineService("typed", {
+const service = Brick.Service("typed", {
   middleware: [Authenticated, FromRequest],
 });
 
@@ -62,7 +56,7 @@ const action = service.action({
       assert<Equal<typeof origin, { url: string }>>();
       if (input.amount < 0)
         return yield* new Taken({ message: "x", details: { any: 1 } });
-      if (input.amount === 0) return yield* new NotFound();
+      if (input.amount === 0) return yield* new Brick.NotFound();
       return { id: input.title };
     });
   },
@@ -114,15 +108,15 @@ declare const inferredResult: Effect.Success<ReturnType<typeof inferred.run>>;
 assert<Equal<typeof inferredResult, { n: number }>>();
 
 // With a database, ctx.db is the drizzle database, and running needs its service.
-const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
-const withDb = defineService("db", { database });
+const database = Brick.Database("db", { tables: {}, sqlite: ":memory:" });
+const withDb = Brick.Service("db", { database });
 const readDb = withDb.action({
   name: "read",
   execute: ({ ctx }) => Effect.succeed(typeof ctx.db.select),
 });
 declare const needs: Effect.Services<ReturnType<typeof readDb.run>>;
 assert<Equal<[needs: typeof needs] extends [never] ? true : false, false>>();
-const bare = defineService("bare").action({
+const bare = Brick.Service("bare").action({
   name: "bare",
   execute: () => Effect.succeed(1),
 });

@@ -15,24 +15,17 @@ Add `workflowEngine(database)` to the app's `layer`. It keeps the state of each 
 A listener with `workflow: true` runs `run` as a durable workflow. Put each side effect in an `Activity.make` step. When a run resumes after a restart, Brick reads the saved result of a finished step instead of running it again. `DurableClock.sleep` saves its wake time, so the resumed run sleeps only what was left.
 
 ```ts title="src/app.ts"
-import {
-  Activity,
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  DurableClock,
-  emitEvent,
-  outboxTable,
-  syncSchema,
-  workflowEngine,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener } from "@brickkit/core";
 import { Context, Effect, Layer, Schema } from "effect";
 
-const outbox = outboxTable("sqlite");
-const database = defineDatabase({ sqlite: "./app.db", tables: { outbox } });
+const outbox = Brick.outboxTable("sqlite");
+const database = Brick.Database("accounts", {
+  sqlite: "./app.db",
+  tables: { outbox },
+});
 
-const accounts = defineService("accounts", {
+const accounts = Brick.Service("accounts", {
   database,
   events: {
     signedUp: Schema.Struct({ email: Schema.String, name: Schema.String }),
@@ -44,7 +37,7 @@ accounts.action({
   public: true,
   input: Schema.Struct({ email: Schema.String, name: Schema.String }),
   execute: function* ({ input }) {
-    yield* emitEvent(accounts.events.signedUp, input);
+    yield* Brick.emitEvent(accounts.events.signedUp, input);
     return { ok: true };
   },
 });
@@ -66,14 +59,17 @@ const onboarding = defineListener({
   on: accounts.events.signedUp,
   workflow: true,
   run: function* ({ payload }) {
-    yield* Activity.make({
+    yield* Brick.Activity.make({
       name: "welcome-email",
       execute: Mailer.use((mailer) =>
         mailer.send(payload.email, `Welcome, ${payload.name}`),
       ),
     });
-    yield* DurableClock.sleep({ name: "wait-3-days", duration: "3 days" });
-    yield* Activity.make({
+    yield* Brick.DurableClock.sleep({
+      name: "wait-3-days",
+      duration: "3 days",
+    });
+    yield* Brick.Activity.make({
       name: "follow-up-email",
       execute: Mailer.use((mailer) =>
         mailer.send(payload.email, "How is it going?"),
@@ -83,13 +79,17 @@ const onboarding = defineListener({
 });
 
 // Creates the tables at startup. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({
+export default Brick.App({
   services: [accounts],
-  layer: Layer.mergeAll(migrated, consoleMailer, workflowEngine(database)),
+  layer: Layer.mergeAll(
+    migrated,
+    consoleMailer,
+    Brick.workflowEngine(database),
+  ),
   events: { listeners: [onboarding] },
 });
 ```

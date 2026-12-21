@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { crud, generateOpenApiSpec, getPluginActionRoute } from "../src";
+import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const notes = sqliteTable("rest_notes", {
@@ -23,15 +23,15 @@ const ddl = [
 const fresh = () => sqliteFixture({ notes }, ddl);
 
 test("bulk operations are off unless enabled, and follow routes", async () => {
-  expect("bulkCreate" in crud(fresh().service, options)).toBe(false);
+  expect("bulkCreate" in Brick.crud(fresh().service, options)).toBe(false);
   const hidden = fresh();
-  const api: any = crud(hidden.service, {
+  const api: any = Brick.crud(hidden.service, {
     ...options,
     operations: { bulkCreate: true, bulkUpdate: true, bulkDelete: true },
     routes: { bulkDelete: false },
   });
   const paths = Object.keys(
-    generateOpenApiSpec({ services: [hidden.service] }).paths,
+    Brick.generateOpenApiSpec({ services: [hidden.service] }).paths,
   );
   expect(paths).toContain(`/api/${hidden.service.name}/note/bulk-create`);
   expect(paths).not.toContain(`/api/${hidden.service.name}/note/bulk-delete`);
@@ -52,7 +52,7 @@ test("bulk operations are off unless enabled, and follow routes", async () => {
 
 test("moves a route, to another path or another scope", async () => {
   const f = fresh();
-  crud(f.service, {
+  Brick.crud(f.service, {
     ...options,
     routes: {
       list: { path: "/search" },
@@ -68,7 +68,7 @@ test("moves a route, to another path or another scope", async () => {
   expect((await json(app, "POST", "/api/note-exists", {})).status).toBe(200);
   expect((await json(app, "POST", `${base}/note/count`, {})).status).toBe(404);
   expect(
-    Object.keys(generateOpenApiSpec({ services: [f.service] }).paths),
+    Object.keys(Brick.generateOpenApiSpec({ services: [f.service] }).paths),
   ).toEqual(
     expect.arrayContaining([
       `${base}/note/search`,
@@ -80,7 +80,7 @@ test("moves a route, to another path or another scope", async () => {
 
 test("routes: false switches every route off, and the actions stay callable", async () => {
   const f = fresh();
-  const api: any = crud(f.service, { ...options, routes: false });
+  const api: any = Brick.crud(f.service, { ...options, routes: false });
   expect(await f.run(api.create.run({ id: "one", title: "Hello" }))).toEqual({
     id: "one",
     title: "Hello",
@@ -89,43 +89,49 @@ test("routes: false switches every route off, and the actions stay callable", as
   const gone = await json(app, "POST", `/api/${f.service.name}/note/query`, {});
   expect(gone.status).toBe(404);
   expect(
-    Object.keys(generateOpenApiSpec({ services: [f.service] }).paths),
+    Object.keys(Brick.generateOpenApiSpec({ services: [f.service] }).paths),
   ).toEqual([]);
 });
 
 test("refuses a route override for an operation that does not exist, or a bad path", () => {
   expect(() =>
-    crud(fresh().service, { ...options, routes: { nothing: false } }),
+    Brick.crud(fresh().service, { ...options, routes: { nothing: false } }),
   ).toThrow("has an override for an unknown route");
   expect(() =>
-    crud(fresh().service, {
+    Brick.crud(fresh().service, {
       ...options,
       operations: { list: false },
       routes: { list: false },
     }),
   ).toThrow("has an override for an unknown route");
   expect(() =>
-    crud(fresh().service, { ...options, routes: { list: { path: "search" } } }),
+    Brick.crud(fresh().service, {
+      ...options,
+      routes: { list: { path: "search" } },
+    }),
   ).toThrow("Invalid plugin route path 'search'");
 });
 
 test("two routes may not take the same method and path", () => {
   const f = fresh();
-  crud(f.service, { ...options, routes: { findOne: { path: "/query" } } });
+  Brick.crud(f.service, {
+    ...options,
+    routes: { findOne: { path: "/query" } },
+  });
   expect(() => f.app()).toThrow("duplicate plugin route 'POST");
 });
 
 test("reports each action as owned by @brickkit/core/crud, with the path of the typed client", () => {
   const f = fresh();
-  const api: any = crud(f.service, options);
-  expect(getPluginActionRoute(api.list)).toEqual({
+  const api: any = Brick.crud(f.service, options);
+  expect(Brick.getPluginActionRoute(api.list)).toEqual({
     path: `/api/${f.service.name}/note/query`,
     method: "POST",
     clientPath: [f.service.name, "note", "list"],
     plugin: "@brickkit/core/crud",
     resource: "note",
   });
-  expect(getPluginActionRoute(api.get)).toMatchObject({
+  expect(Brick.getPluginActionRoute(api.get)).toMatchObject({
     path: `/api/${f.service.name}/note/:id`,
     method: "GET",
   });

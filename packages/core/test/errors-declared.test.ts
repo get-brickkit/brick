@@ -1,15 +1,6 @@
 import { expect, it } from "bun:test";
 import { Cause, Effect, Schema } from "effect";
-import {
-  NotFound,
-  StorageError,
-  StorageUnavailableError,
-  toErrorResponse,
-  brick,
-  defineService,
-  resetGlobalRegistry,
-  useService,
-} from "../src";
+import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 
 class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
@@ -24,8 +15,8 @@ class OutOfStock extends Schema.TaggedError<OutOfStock>()(
 ) {}
 
 function app() {
-  resetGlobalRegistry();
-  const service = defineService("declared");
+  Brick.resetGlobalRegistry();
+  const service = Brick.Service("declared");
   const ship = service.action({
     name: "ship",
     input: Schema.Struct({ id: Schema.String }),
@@ -37,11 +28,11 @@ function app() {
       if (input.id === "empty")
         return yield* new OutOfStock({ message: "None left", sku: "a" });
       if (input.id === "missing")
-        return yield* new NotFound({ message: "No such order" });
+        return yield* new Brick.NotFound({ message: "No such order" });
       return { tracking: `trk_${input.id}` };
     },
   });
-  return { service, ship, instance: track(brick({ services: [service] })) };
+  return { service, ship, instance: track(Brick.App({ services: [service] })) };
 }
 
 it("hands the caller the declared error itself, so it can be matched by tag", async () => {
@@ -74,7 +65,9 @@ it("hands the caller the declared error itself, so it can be matched by tag", as
 
 it("hands the same errors to a call through useService", async () => {
   const { service } = app();
-  const client = useService<{ ship: ReturnType<typeof app>["ship"] }>(service);
+  const client = Brick.useService<{ ship: ReturnType<typeof app>["ship"] }>(
+    service,
+  );
   const error = await Effect.runPromise(
     Effect.flip(client.ship({ id: "empty" })),
   );
@@ -145,10 +138,13 @@ it("logs a declared 5xx failure as one line, without a stack, since it is an exp
   const logged: unknown[][] = [];
   const logger = { error: (...args: unknown[]) => void logged.push(args) };
   expect(
-    toErrorResponse(Cause.fail(new MailDown({ message: "Resend refused" })), {
-      logger,
-      requestId: "req_1",
-    }),
+    Brick.toErrorResponse(
+      Cause.fail(new MailDown({ message: "Resend refused" })),
+      {
+        logger,
+        requestId: "req_1",
+      },
+    ),
   ).toMatchObject({ code: "MAIL_DOWN", status: 502 });
   expect(logged).toEqual([
     [
@@ -163,10 +159,10 @@ it("answers an infrastructure error without declaring it as a 500 with the gener
   const logged: unknown[][] = [];
   const logger = { error: (...args: unknown[]) => void logged.push(args) };
   for (const error of [
-    new StorageError({ message: "disk path /secret is full" }),
-    new StorageUnavailableError({ message: "redis down" }),
+    new Brick.StorageError({ message: "disk path /secret is full" }),
+    new Brick.StorageUnavailableError({ message: "redis down" }),
   ])
-    expect(toErrorResponse(Cause.fail(error), { logger })).toMatchObject({
+    expect(Brick.toErrorResponse(Cause.fail(error), { logger })).toMatchObject({
       code: "INTERNAL_SERVER_ERROR",
       message: "Internal Server Error",
       status: 500,
@@ -175,14 +171,14 @@ it("answers an infrastructure error without declaring it as a 500 with the gener
 });
 
 it("lets an action fail with a storage error without declaring it", async () => {
-  resetGlobalRegistry();
-  const service = defineService("infra");
+  Brick.resetGlobalRegistry();
+  const service = Brick.Service("infra");
   service.action({
     name: "put",
     execute: () =>
-      Effect.fail(new StorageError({ message: "disk path /secret" })),
+      Effect.fail(new Brick.StorageError({ message: "disk path /secret" })),
   });
-  const instance = track(brick({ services: [service] }));
+  const instance = track(Brick.App({ services: [service] }));
   const response = await postJson(instance, "/api/infra/put", {});
   expect(response.status).toBe(500);
   expect(await response.json()).toMatchObject({

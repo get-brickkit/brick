@@ -8,6 +8,7 @@ import {
   isFunction,
   isSchemaCall,
   schemaChain,
+  coreName,
   importSources,
   memberCall,
   objectKeys,
@@ -25,10 +26,11 @@ import { isControlEvent } from "@brickkit/core/client";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { MANIFEST_FILE } from "../../definitions";
+import { coreCall } from "../../source-edit";
 import { version } from "../../../package.json";
 
 const MANIFEST_STEM = MANIFEST_FILE.replace(/\.ts$/, "");
-/** This release's range, for the `brick` field example: `^0.12.0`. */
+/** This release's range, for the `Brick.App` field example: `^0.12.0`. */
 const BRICK_RANGE = `^${version.split(".").slice(0, 2).join(".")}.0`;
 
 const rule = (
@@ -109,7 +111,7 @@ function parts(text: string, from: number, to: number): [number, number][] {
 }
 
 /**
- * Whether the config of the `defineService(` call that `source` assigns to `owner` sets middleware that
+ * Whether the config of the `Brick.Service(` call that `source` assigns to `owner` sets middleware that
  * is not empty: `undefined` when the config cannot be read to the end (a variable, a call, a spread).
  * The result itself is `undefined` when `source` holds no such definition.
  */
@@ -119,7 +121,7 @@ function serviceMiddleware(
 ): { middleware: boolean | undefined } | undefined {
   const text = mask(source);
   const start = new RegExp(
-    `(?:const|let|var)\\s+${owner}\\b[^=]*=\\s*defineService\\(`,
+    `(?:const|let|var)\\s+${owner}\\b[^=]*=\\s*${coreCall(source, "Service")}\\s*\\(`,
   ).exec(text);
   if (!start) return undefined;
   const open = start.index + start[0].length - 1;
@@ -199,8 +201,7 @@ const CTX_KINDS: Definition["kind"][] = [
 function isEmit(node: Node): "emitEvent" | "emit" | undefined {
   const call = memberCall(node);
   if (!call) return undefined;
-  if (call.property === "emitEvent" && call.object === undefined)
-    return "emitEvent";
+  if (coreName(node.callee) === "emitEvent") return "emitEvent";
   if (call.property === "emit" && call.object && node.arguments.length >= 3)
     return "emit";
   return undefined;
@@ -227,7 +228,7 @@ put cut hit quit split spread cast cost let upset rebuilt resent undone withdraw
     /\s+/,
   ),
 );
-/** definePlugin's parts that run while the plugin installs. */
+/** Brick.Plugin's parts that run while the plugin installs. */
 const SETUP_PARTS = ["app", "service", "resource", "tables"];
 const CONNECTION_CLASS = /(Client|Pool|Redis|Connection|Socket)$/;
 const CONNECTION_CALL = /^(connect|createClient|createPool|createConnection)$/;
@@ -501,7 +502,7 @@ export const checkRules: Record<string, Rule> = {
           for (const call of candidates) {
             const target = memberCall(call);
             const floating =
-              (target?.property === "emitEvent" && !target.object) ||
+              coreName(call.callee) === "emitEvent" ||
               (target?.object !== undefined && proxies.has(target.object));
             if (!floating) continue;
             const fn = enclosingFunction(call);
@@ -787,7 +788,7 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "plugin-manifest": rule(
-    'definePlugin has a scoped name, a brick range and declared options with descriptions; its setup functions are synchronous and open no connections outside on("start").',
+    'Brick.Plugin has a scoped name, a brick range and declared options with descriptions; its setup functions are synchronous and open no connections outside on("start").',
     (context) => {
       if (skip(context)) return {};
       const connection = (node: Node) => {

@@ -1,21 +1,8 @@
 // Compile-time checks for a service's `uses`, `listener` and `schedule`: `bun run typecheck` fails when one regresses.
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
-import {
-  Activity,
-  brick,
-  defineDatabase,
-  defineMiddleware,
-  defineSchedule,
-  defineService,
-  emitEvent,
-  hmacSignature,
-  runInTransaction,
-  WorkflowEngine,
-  type AnyService,
-  type BrickOptions,
-  type EventListener,
-} from "../src";
+import * as Brick from "../src";
+import { defineSchedule } from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -39,7 +26,7 @@ class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 const BillingLive = Layer.succeed(Billing)({ charge: Effect.void });
 const SessionsLive = Layer.succeed(Sessions)({ id: "u" });
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: function* () {
     return { id: (yield* Sessions).id };
@@ -47,24 +34,27 @@ const Authenticated = defineMiddleware({
 });
 
 const notes = sqliteTable("notes", { body: text("body").notNull() });
-const database = defineDatabase({ tables: { notes }, sqlite: ":memory:" });
+const database = Brick.Database("listed", {
+  tables: { notes },
+  sqlite: ":memory:",
+});
 type Db = Context.Service.Shape<typeof database.Database>;
 
-const orders = defineService("orders", {
+const orders = Brick.Service("orders", {
   events: {
     shipped: Schema.Struct({ id: Schema.String }),
     refunded: Schema.Struct({ amount: Schema.Number }),
   },
 });
 
-const listed = defineService("listed", {
+const listed = Brick.Service("listed", {
   database,
   middleware: [Authenticated],
   uses: [Mailer, Billing],
 });
-const mailing = defineService("mailing", { database, uses: [Mailer] });
-const plain = defineService("plain");
-const none = defineService("none", { uses: [] });
+const mailing = Brick.Service("mailing", { database, uses: [Mailer] });
+const plain = Brick.Service("plain");
+const none = Brick.Service("none", { uses: [] });
 
 // ── payload and ctx ────────────────────────────────────────────────────
 const added = mailing.listener({
@@ -74,13 +64,13 @@ const added = mailing.listener({
     assert<Equal<typeof payload, { readonly id: string }>>();
     assert<Equal<typeof ctx.db, Db>>();
     assert<Equal<typeof attempt, number>>();
-    yield* runInTransaction(ctx.db, (tx) =>
+    yield* Brick.runInTransaction(ctx.db, (tx) =>
       tx.insert(notes).values({ body: payload.id }),
     );
-    yield* emitEvent(orders.events.refunded, { amount: 1 });
+    yield* Brick.emitEvent(orders.events.refunded, { amount: 1 });
   },
 });
-assert<Equal<typeof added, EventListener<{ readonly id: string }>>>();
+assert<Equal<typeof added, Brick.EventListener<{ readonly id: string }>>>();
 mailing.listener({
   name: "either",
   on: [orders.events.shipped, orders.events.refunded],
@@ -224,9 +214,9 @@ declare const anything: Effect.Effect<void, never, any>;
 plain.listener({ name: "any", on: "x", run: () => anything });
 
 // ── workflows ──────────────────────────────────────────────────────────
-const step = Activity.make({ name: "step", execute: Effect.void });
-const durable = defineService("durable", {
-  uses: [WorkflowEngine.WorkflowEngine],
+const step = Brick.Activity.make({ name: "step", execute: Effect.void });
+const durable = Brick.Service("durable", {
+  uses: [Brick.WorkflowEngine.WorkflowEngine],
 });
 durable.listener({
   name: "workflow",
@@ -310,7 +300,7 @@ none.action({
   // @ts-expect-error an empty `uses` lists nothing
   execute: () => Mailer.use((mailer) => mailer.send("a")),
 });
-const verify = hmacSignature({ secret: "s", header: "x-signature" });
+const verify = Brick.hmacSignature({ secret: "s", header: "x-signature" });
 mailing.webhook({
   name: "ok",
   verify,
@@ -339,40 +329,40 @@ plain.webhook({
 });
 
 // ── the layer ──────────────────────────────────────────────────────────
-brick({ services: [mailing, plain, orders], layer: MailerLive });
-brick({ services: [plain, none, orders] });
-brick({
+Brick.App({ services: [mailing, plain, orders], layer: MailerLive });
+Brick.App({ services: [plain, none, orders] });
+Brick.App({
   services: [mailing, plain],
   // @ts-expect-error `mailing` uses Mailer
   layer: BillingLive,
 });
 // @ts-expect-error there is no layer, and `mailing` uses Mailer
-brick({ services: [mailing] });
+Brick.App({ services: [mailing] });
 // What the middleware of a service with `uses` needs is checked too.
-brick({
+Brick.App({
   services: [listed],
   layer: Layer.mergeAll(MailerLive, BillingLive, SessionsLive),
 });
-brick({
+Brick.App({
   services: [listed],
   // @ts-expect-error Authenticated needs Sessions
   layer: Layer.mergeAll(MailerLive, BillingLive),
 });
 // A list that is not typed is not checked.
-brick({ services: [mailing] as AnyService[] });
-const options: BrickOptions = { services: [mailing] };
-brick(options);
+Brick.App({ services: [mailing] as Brick.AnyService[] });
+const options: Brick.AppOptions = { services: [mailing] };
+Brick.App(options);
 // Both checks at once: each reads its own list.
 const ship = plain.action({
   name: "ship",
   execute: () => Billing.use((billing) => billing.charge),
 });
-brick({
+Brick.App({
   services: [mailing, plain],
   actions: [ship],
   layer: Layer.mergeAll(MailerLive, BillingLive),
 });
-brick({
+Brick.App({
   services: [mailing, plain],
   actions: [ship],
   // @ts-expect-error `ship` needs Billing
@@ -380,7 +370,7 @@ brick({
 });
 
 // Beside the parts of no service.
-brick({
+Brick.App({
   services: [mailing],
   layer: MailerLive,
   events: {
@@ -393,5 +383,5 @@ brick({
 });
 
 // Any service is an `AnyService`, whatever it uses.
-const services: AnyService[] = [listed, mailing, plain, none, durable];
+const services: Brick.AnyService[] = [listed, mailing, plain, none, durable];
 void services;

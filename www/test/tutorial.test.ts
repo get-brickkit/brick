@@ -103,7 +103,7 @@ describe.each(lessons.map((lesson) => [lesson.slug, lesson] as const))(
 );
 
 const withApp = (extra: string) =>
-  `import { brick } from "@brickkit/core";\n${extra}\nexport default brick({ services: [] });\n`;
+  `import * as Brick from "@brickkit/core";\n${extra}\nexport default Brick.App({ services: [] });\n`;
 
 test("a default import between the learner's files gives the default export", async () => {
   const { loaded } = await run(

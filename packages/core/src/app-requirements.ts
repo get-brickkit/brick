@@ -53,7 +53,7 @@ export type MissingFromLayer<A extends readonly AnyAction[], L> = Exclude<
 >;
 
 /**
- * Intersected with the options of `brick`: nothing when the layer provides
+ * Intersected with the options of `Brick.App`: nothing when the layer provides
  * what the listed actions need, else a `layer` whose type names the missing services.
  */
 export type LayerCheck<A extends readonly AnyAction[], L> = [

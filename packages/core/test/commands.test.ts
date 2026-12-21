@@ -6,31 +6,19 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
-import {
-  auditTable,
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  generateOpenApiSpec,
-  defineMiddleware,
-  outboxTable,
-  toWireError,
-  Unauthorized,
-  type EventDelivery,
-} from "../src";
+import * as Brick from "../src";
+import { defineListener } from "../src";
 import { postJson, track } from "./helpers";
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-const Signed = defineMiddleware({
+const Signed = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user");
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
   identity: (actor) => ({ id: actor.id }),
 });
@@ -53,8 +41,8 @@ const items = sqliteTable("order_items", {
   code: text("code").notNull(),
   qty: integer("qty").notNull(),
 });
-const outbox = outboxTable("sqlite");
-const auditLog = auditTable("sqlite");
+const outbox = Brick.outboxTable("sqlite");
+const auditLog = Brick.auditTable("sqlite");
 
 const DDL = [
   "create table orders (id text primary key, owner text not null, status text not null, total integer not null default 0)",
@@ -78,11 +66,11 @@ function fixture(extra?: (order: any) => void) {
     () => rmSync(dir, { recursive: true, force: true }),
   );
   for (const statement of DDL) sqlite.run(statement);
-  const database = defineDatabase({
+  const database = Brick.Database("orders", {
     tables: { orders, items, outbox, auditLog },
     sqlite: file,
   });
-  const service = defineService("orders", {
+  const service = Brick.Service("orders", {
     database,
     middleware: [Signed],
     events: {
@@ -143,9 +131,9 @@ function fixture(extra?: (order: any) => void) {
     }),
   });
   extra?.(order);
-  const seen: EventDelivery[] = [];
+  const seen: Brick.EventDelivery[] = [];
   const app = track(
-    brick({
+    Brick.App({
       services: [service],
       events: {
         listeners: [
@@ -193,7 +181,7 @@ describe("commands", () => {
       { id: "o2", trackingId: "t" },
     );
     expect(rejected).toBeInstanceOf(NotPaid);
-    expect(toWireError(rejected as NotPaid)).toMatchObject({
+    expect(Brick.toWireError(rejected as NotPaid)).toMatchObject({
       code: "NOT_PAID",
       status: 409,
     });
@@ -287,7 +275,7 @@ describe("commands", () => {
       id: text("id").primaryKey(),
       items: text("items").notNull(),
     });
-    const box: any = defineService("boxes").resource({
+    const box: any = Brick.Service("boxes").resource({
       name: "box",
       table: boxes,
       children: { items: { table: items, parent: items.orderId } },
@@ -377,7 +365,7 @@ describe("event catalog", () => {
     const { service, app } = fixture();
     expect(service.events.shipped.name).toBe("orders.shipped");
     expect(
-      Object.keys(generateOpenApiSpec({ services: [service] }).paths),
+      Object.keys(Brick.generateOpenApiSpec({ services: [service] }).paths),
     ).toContain("/api/orders/order/{id}/ship");
     const architecture = await (
       await app.handle(new Request("http://localhost/_brick/services"))
@@ -391,7 +379,7 @@ describe("event catalog", () => {
   it("emitEvent refuses to emit when the app has no events", async () => {
     const { service } = fixture();
     const run = (name: any, payload: unknown) =>
-      Effect.runPromise(emitEvent(name, payload));
+      Effect.runPromise(Brick.emitEvent(name, payload));
     // Nothing runs the events layer here, so the app has no events: say so.
     await expect(
       run(service.events.shipped, { id: "o1", trackingId: "x" }),
@@ -427,7 +415,7 @@ describe("event catalog", () => {
 
   it("rejects catalog names that are not plain identifiers", () => {
     expect(() =>
-      defineService("bad", { events: { "a.b": Schema.Struct({}) } }),
+      Brick.Service("bad", { events: { "a.b": Schema.Struct({}) } }),
     ).toThrow(/plain name/);
   });
 });
@@ -445,8 +433,11 @@ describe("a command's declaration", () => {
         decide: () => ({}),
       }),
     ).toThrow("has no child table 'nope'");
-    const service = defineService("audited", {
-      database: defineDatabase({ tables: { auditLog }, sqlite: ":memory:" }),
+    const service = Brick.Service("audited", {
+      database: Brick.Database("audited", {
+        tables: { auditLog },
+        sqlite: ":memory:",
+      }),
       middleware: [Signed],
     });
     const log: any = service.resource({

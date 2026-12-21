@@ -78,7 +78,7 @@ export type AuditTable = SQLiteAuditTable | PostgresAuditTable;
  * @param options - `name` to call the table something other than `brick_audit`.
  * @example
  * export const auditLog = auditTable("postgres");
- * export const database = defineDatabase({ tables: { orders, auditLog }, postgres: url });
+ * export const database = Brick.Database({ tables: { orders, auditLog }, postgres: url });
  */
 export function auditTable(
   engine: "sqlite",

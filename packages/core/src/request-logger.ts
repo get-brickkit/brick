@@ -31,7 +31,7 @@ type Handler = (request: Request) => Response | Promise<Response>;
 /**
  * Wraps a fetch handler so each request is logged as
  * `METHOD /path → status (Nms)`: for the routes you serve yourself around
- * `app.fetch`, as `brick` logs its own. A handler that throws is logged as 500
+ * `app.fetch`, as `Brick.App` logs its own. A handler that throws is logged as 500
  * and the error goes on.
  *
  * @example

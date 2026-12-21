@@ -11,7 +11,7 @@ import {
 import { retryAfterHeader, type RateLimit } from "./rate-limit";
 import type { AnyService } from "./service";
 
-/** The OpenAPI document's defaults, shared by `brick()` and `generateOpenApiSpec`. */
+/** The OpenAPI document's defaults, shared by `Brick.App()` and `generateOpenApiSpec`. */
 export const OPENAPI_DEFAULTS = Object.freeze({
   title: "Brick API",
   version: "1.0.0",
@@ -53,7 +53,7 @@ const closeObjects = (node: any, strict: boolean | "deep"): any =>
  * Build the OpenAPI 3.1 document for the services: one path per action route,
  * with request and response schemas from the actions' Schemas, their declared
  * errors, tags by service, and a bearer security scheme where an action
- * authorizes. `brick()` serves it at `/openapi.json`.
+ * authorizes. `Brick.App()` serves it at `/openapi.json`.
  */
 export function generateOpenApiSpec({
   title = OPENAPI_DEFAULTS.title,

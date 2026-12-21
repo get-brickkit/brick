@@ -11,16 +11,20 @@ bun add @brickkit/cli @brickkit/core
 ```
 
 ```ts
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-export default brick({ title: "Pages API", version: "1.0.0", services: [] });
+export default Brick.App({
+  title: "Pages API",
+  version: "1.0.0",
+  services: [],
+});
 ```
 
 ## Commands
 
 `brick new` creates an app in a new folder: `bunx @brickkit/cli new my-app`.
 Every other command except `dev` and `start` takes a required `<entry>`: a module
-whose default export is a `BrickApp` that does not call `.listen()`.
+whose default export is a Brick app that does not call `.listen()`.
 
 ```sh
 brick new [name] [--yes] [--db sqlite|postgres] [--no-agent] [--no-install] [--no-git]
@@ -34,7 +38,7 @@ brick info <entry>
 brick add <kind> <name> [--service <name>] [--resource <name>] [--dry-run]
 ```
 
-Every command loads an app made by `brick()` of `@brickkit/core`. The dashboard
+Every command loads an app made with `Brick.App()` of `@brickkit/core`. The dashboard
 shows its requests, traces, logs, services, sockets and schedules, and
 `brick db generate`, `migrate` and `push` work on its databases through a
 connection of their own.
@@ -42,10 +46,10 @@ connection of their own.
 Build the backend directly from registered services:
 
 ```ts
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { pagesService, billingService } from "./services";
 
-const app = brick({ services: [pagesService, billingService] });
+const app = Brick.App({ services: [pagesService, billingService] });
 ```
 
 The typed HTTP client is available from `@brickkit/core/client`, which works against an Effect app. See the
@@ -117,11 +121,11 @@ warning. `reference` serves a Scalar page only for `true` or with a `path`.
 
 The Docs tab shows the app's developer documentation: a folder of `.md`/`.mdx`
 pages in Fumadocs' layout (frontmatter, `meta.json`, folder groups), set with
-`documentation` on `brick()`. It appears only for apps that set it.
+`documentation` on `Brick.App()`. It appears only for apps that set it.
 
 ```ts
 // src/app.ts, with the docs in docs/ at the project root
-const app = brick({
+const app = Brick.App({
   services: [pagesService],
   documentation: "../docs", // or { dir: "../docs", components: "../docs/components.tsx" }
 });
@@ -210,7 +214,7 @@ model provider.
 default-exported from the entry, sets the `dashboard` option:
 
 ```ts
-export default brick({
+export default Brick.App({
   services,
   dashboard: {
     port: 9400, // its own port, apart from the app's
@@ -279,7 +283,7 @@ routes keep their REST methods.
 
 ## Build
 
-Build a module whose default export is a `BrickApp` into a runnable Bun server with:
+Build a module whose default export is a Brick app into a runnable Bun server with:
 
 ```sh
 brick build src/app.ts --outdir dist/brick
@@ -293,15 +297,15 @@ with its routes. Keep `.listen()` in a separate server bootstrap.
 ## Automatic typed client with Vite
 
 Add `brickClient` before your framework plugins. Its entry can be any module
-whose default export is a `BrickApp`; construct the app without calling
+whose default export is a Brick app; construct the app without calling
 `.listen()` there:
 
 ```ts
 // src/api/app.ts
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { pagesService } from "./services";
 
-export default brick({ prefix: "/v2", services: [pagesService] });
+export default Brick.App({ prefix: "/v2", services: [pagesService] });
 ```
 
 ```ts
@@ -368,7 +372,7 @@ for non-Vite tooling.
 
 ## Generate a typed client without Vite
 
-Use the standalone Bun CLI with any module whose default export is a `BrickApp`:
+Use the standalone Bun CLI with any module whose default export is a Brick app:
 
 ```sh
 brick gen client src/app.ts
@@ -410,7 +414,7 @@ For a separate frontend tool, generate the contract before its compiler starts:
 brick dev src/app.ts --client frontend/src/contract.ts --frontend 'bun run --cwd frontend dev'
 ```
 
-The app entry must default-export a BrickApp without calling `.listen()`.
+The app entry must default-export a Brick app without calling `.listen()`.
 Brick generates the initial contract, starts the frontend command once, and
 restarts the backend on edits. Imported local dependencies outside the entry's
 directory are watched too. Changes coalesce before restart; every restart evaluates

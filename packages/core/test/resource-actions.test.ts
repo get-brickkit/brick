@@ -2,17 +2,7 @@ import { expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
-import {
-  brick,
-  crud,
-  defineDatabase,
-  defineService,
-  generateOpenApiSpec,
-  idSchema,
-  loadRecord,
-  defineMiddleware,
-  Unauthorized,
-} from "../src";
+import * as Brick from "../src";
 import { json } from "./crud-helpers";
 import { track } from "./helpers";
 
@@ -41,7 +31,7 @@ function database<const T extends Record<string, unknown>>(
   tables: T,
   ddl: readonly string[],
 ) {
-  const handle = defineDatabase({ tables, sqlite: ":memory:" });
+  const handle = Brick.Database("handle", { tables, sqlite: ":memory:" });
   const migrate = Layer.effectDiscard(
     Effect.flatMap(handle.Database, (db: any) =>
       Effect.forEach(ddl, (statement) => db.run(sql.raw(statement))),
@@ -52,14 +42,14 @@ function database<const T extends Record<string, unknown>>(
 
 class Actor extends Context.Service<Actor, { user: string }>()("test/Actor") {}
 /** The caller named by `x-user`; an anonymous request is refused. */
-const Signed = defineMiddleware({
+const Signed = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     const user = request.headers.get("x-user");
     return user
       ? Effect.succeed({ user })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 /** The rows the caller owns. */
@@ -71,12 +61,12 @@ const ownRows = () =>
 
 function fixture(extra?: (order: any) => void) {
   const { handle, migrate } = database({ orders }, ordersDdl);
-  const service = defineService("orderBilling", {
+  const service = Brick.Service("orderBilling", {
     database: handle,
     middleware: [Signed],
   });
   const order: any = service.resource({ name: "order", table: orders });
-  const api = crud(service, {
+  const api = Brick.crud(service, {
     name: "order",
     table: orders,
     access: {
@@ -122,7 +112,7 @@ function fixture(extra?: (order: any) => void) {
     execute: () => Effect.succeed({ ok: true }),
   });
   const app = track(
-    brick({ services: [service], layer: migrate, docs: false }),
+    Brick.App({ services: [service], layer: migrate, docs: false }),
   );
   return {
     service,
@@ -247,18 +237,18 @@ test("a record action runs in-process with the id in its input", async () => {
 
 test("a record action needs its own access, with or without crud", async () => {
   const { handle, migrate } = database({ orders }, ordersDdl);
-  const bare = defineService("bare", { database: handle });
+  const bare = Brick.Service("bare", { database: handle });
   (bare.resource({ name: "order", table: orders }) as any).action({
     name: "ship",
     record: true,
     execute: ({ row }: any) => Effect.succeed(row),
   });
   expect(() =>
-    brick({ services: [bare], layer: migrate, docs: false }),
+    Brick.App({ services: [bare], layer: migrate, docs: false }),
   ).toThrow(/needs `access`/);
 
-  const withCrud = defineService("withCrud", { database: handle });
-  crud(withCrud, {
+  const withCrud = Brick.Service("withCrud", { database: handle });
+  Brick.crud(withCrud, {
     name: "order",
     table: orders,
     access: "public",
@@ -270,10 +260,10 @@ test("a record action needs its own access, with or without crud", async () => {
     execute: ({ row }: any) => Effect.succeed(row),
   });
   expect(() =>
-    brick({ services: [withCrud], layer: migrate, docs: false }),
+    Brick.App({ services: [withCrud], layer: migrate, docs: false }),
   ).toThrow(/needs `access`/);
 
-  const scoped = defineService("scoped", {
+  const scoped = Brick.Service("scoped", {
     database: handle,
     middleware: [Signed],
   });
@@ -285,7 +275,9 @@ test("a record action needs its own access, with or without crud", async () => {
     output: Schema.Struct({ status: Schema.String }),
     execute: ({ row }: any) => Effect.succeed({ status: row.status }),
   });
-  const app = track(brick({ services: [scoped], layer: migrate, docs: false }));
+  const app = track(
+    Brick.App({ services: [scoped], layer: migrate, docs: false }),
+  );
   expect(
     (await call(app, "GET", "/api/scoped/order/1/ship", "ada")).status,
   ).toBe(200);
@@ -326,11 +318,11 @@ test("a resource action may not take a CRUD route or a CRUD action name", () => 
 
 test("crud refuses to install over a resource action that took one of its segments", () => {
   const { handle } = database({ orders }, ordersDdl);
-  const service = defineService("shop", { database: handle });
+  const service = Brick.Service("shop", { database: handle });
   const order: any = service.resource({ name: "order", table: orders });
   order.action({ name: "count", execute: () => Effect.succeed(null) });
   expect(() =>
-    crud(service, {
+    Brick.crud(service, {
       name: "order",
       table: orders,
       access: "public",
@@ -373,7 +365,7 @@ test("rejects a bad action name, access on a plain action, a path without :id, a
 
 test("OpenAPI groups resource routes under their paths, and the architecture lists the actions", async () => {
   const { service, app } = fixture();
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   expect(Object.keys(spec.paths)).toEqual(
     expect.arrayContaining([
       "/api/order-billing/order/{id}/archive",
@@ -394,7 +386,7 @@ test("OpenAPI groups resource routes under their paths, and the architecture lis
 
 test("a record action finds a row whose id column holds dates, and refuses a date it cannot read", async () => {
   const { handle, migrate } = database({ events }, eventsDdl);
-  const service = defineService("calendar", { database: handle });
+  const service = Brick.Service("calendar", { database: handle });
   (
     service.resource({ name: "event", table: events, id: events.at }) as any
   ).action({
@@ -406,7 +398,7 @@ test("a record action finds a row whose id column holds dates, and refuses a dat
     execute: ({ row }: any) => Effect.succeed({ name: row.name }),
   });
   const app = track(
-    brick({ services: [service], layer: migrate, docs: false }),
+    Brick.App({ services: [service], layer: migrate, docs: false }),
   );
   const at = new Date(1767225600000).toISOString();
   const response = await call(
@@ -423,7 +415,7 @@ test("a record action finds a row whose id column holds dates, and refuses a dat
 
 test("loadRecord loads through access, and says so when there is none", async () => {
   const { handle, migrate } = database({ orders }, ordersDdl);
-  const service = defineService("loader", { database: handle });
+  const service = Brick.Service("loader", { database: handle });
   const order: any = service.resource({ name: "order", table: orders });
   const run = <A>(effect: Effect.Effect<A, unknown, any>) =>
     Effect.runPromise(
@@ -435,7 +427,7 @@ test("loadRecord loads through access, and says so when there is none", async ()
     run(
       Effect.gen(function* () {
         const db: any = yield* handle.Database;
-        return yield* loadRecord(order, {
+        return yield* Brick.loadRecord(order, {
           id,
           ctx: { db },
           access,
@@ -452,7 +444,7 @@ test("loadRecord loads through access, and says so when there is none", async ()
 });
 
 test("idSchema is a number for a number column and a string otherwise", () => {
-  expect(Schema.is(idSchema(orders.id) as any)(1)).toBe(true);
-  expect(Schema.is(idSchema(orders.id) as any)("1")).toBe(false);
-  expect(Schema.is(idSchema(orders.owner) as any)("a")).toBe(true);
+  expect(Schema.is(Brick.idSchema(orders.id) as any)(1)).toBe(true);
+  expect(Schema.is(Brick.idSchema(orders.id) as any)("1")).toBe(false);
+  expect(Schema.is(Brick.idSchema(orders.owner) as any)("a")).toBe(true);
 });

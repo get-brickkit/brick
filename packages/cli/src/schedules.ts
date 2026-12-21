@@ -1,10 +1,10 @@
-import type { ScheduleState } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { loadBrickApp } from "./app-entry";
 import { ConfigError } from "./config";
 import { describeSchedule } from "./dashboard-protocol";
 
 /** The schedules as a plain table: name, when, next run, last outcome. */
-export function formatSchedules(schedules: ScheduleState[]): string {
+export function formatSchedules(schedules: Brick.ScheduleState[]): string {
   const rows = [
     ["NAME", "WHEN", "NEXT RUN", "LAST RUN"],
     ...schedules.map((schedule) => {
@@ -52,7 +52,7 @@ export async function runSchedulesCommand(
   const schedules = app.events?.schedules;
   if (!schedules)
     throw new ConfigError(
-      "Brick: this app has no schedules. Add them with brick({ events: { schedules } }).",
+      "Brick: this app has no schedules. Add them with Brick.App({ events: { schedules } }).",
     );
   if (options.run === undefined) return formatSchedules(await schedules.list());
   try {

@@ -1,16 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineSecret,
-  defineService,
-  exportArchitecture,
-  isBrickApp,
-  overrideSecret,
-  requireBrickApp,
-  resetSecrets,
-} from "../src";
+import * as Brick from "../src";
+import { defineSecret, overrideSecret, resetSecrets } from "../src";
 import { get, track } from "./helpers";
 
 afterEach(() => resetSecrets());
@@ -22,8 +13,8 @@ class Gone extends Schema.TaggedError<Gone>()(
 ) {}
 
 function pagesApp() {
-  const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
-  const pages = defineService("pages", { database });
+  const database = Brick.Database("pages", { tables: {}, sqlite: ":memory:" });
+  const pages = Brick.Service("pages", { database });
   pages.action({
     name: "getPage",
     method: "GET",
@@ -36,7 +27,7 @@ function pagesApp() {
     execute: ({ input }) => Effect.succeed({ id: input.id, title: "Home" }),
   });
   pages.action({ name: "ping", execute: () => Effect.succeed("pong") });
-  return track(brick({ services: [pages], requestLogging: false }));
+  return track(Brick.App({ services: [pages], requestLogging: false }));
 }
 
 describe("/_brick/services", () => {
@@ -48,7 +39,7 @@ describe("/_brick/services", () => {
     expect(response.headers.get("content-type")).toContain("application/json");
     const architecture = await response.json();
     expect(architecture).toEqual(
-      JSON.parse(JSON.stringify(exportArchitecture(app.definition))),
+      JSON.parse(JSON.stringify(Brick.exportArchitecture(app.definition))),
     );
     expect(architecture.version).toBe("1.0.0");
     const [pages] = architecture.services;
@@ -88,10 +79,12 @@ describe("/_brick/services", () => {
   });
 
   it("describes a service without a database", () => {
-    const service = defineService("plain");
+    const service = Brick.Service("plain");
     service.action({ name: "go", execute: () => Effect.void });
-    const app = track(brick({ services: [service], requestLogging: false }));
-    const [schema] = exportArchitecture(app.definition).services;
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
+    const [schema] = Brick.exportArchitecture(app.definition).services;
     expect(schema).toMatchObject({ name: "plain", hasDatabase: false });
     expect(schema!.databaseConfig).toBeUndefined();
   });
@@ -105,7 +98,7 @@ describe("sockets and the client contract", () => {
   ) {}
 
   function chatApp() {
-    const chat = defineService("chat");
+    const chat = Brick.Service("chat");
     chat.socket({
       name: "live",
       path: "/live",
@@ -130,7 +123,7 @@ describe("sockets and the client contract", () => {
     });
     chat.action({ name: "ping", execute: () => Effect.succeed("pong") });
     return track(
-      brick({ services: [chat], requestLogging: false, docs: false }),
+      Brick.App({ services: [chat], requestLogging: false, docs: false }),
     );
   }
 
@@ -181,11 +174,11 @@ describe("sockets and the client contract", () => {
 describe("the app the CLI loads", () => {
   it("is recognised by isBrickApp and accepted by requireBrickApp", () => {
     const app = pagesApp();
-    expect(isBrickApp(app)).toBe(true);
-    expect(requireBrickApp(app)).toBe(app);
+    expect(Brick.isBrickApp(app)).toBe(true);
+    expect(Brick.requireBrickApp(app)).toBe(app);
     for (const value of [undefined, null, {}, { fetch() {}, listen() {} }])
-      expect(isBrickApp(value)).toBe(false);
-    expect(() => requireBrickApp({})).toThrow(/default-export a BrickApp/);
+      expect(Brick.isBrickApp(value)).toBe(false);
+    expect(() => Brick.requireBrickApp({})).toThrow(/made with Brick\.App\(\)/);
   });
 
   it("serves on a port, refuses to be required once listening, and shuts down", async () => {
@@ -193,7 +186,9 @@ describe("the app the CLI loads", () => {
     expect(app.server).toBeUndefined();
     expect(await app.serve({ port: 0 })).toBe(app);
     expect(app.server).toBeDefined();
-    expect(() => requireBrickApp(app)).toThrow(/must not call \.listen\(\)/);
+    expect(() => Brick.requireBrickApp(app)).toThrow(
+      /must not call \.listen\(\)/,
+    );
     const response = await fetch(new URL("/_health", app.server!.url));
     expect(response.status).toBe(200);
     await app.shutdown();
@@ -207,8 +202,8 @@ describe("the app the CLI loads", () => {
       { title: "Brick API", document: app.openApiDocument() },
     ]);
     const quiet = track(
-      brick({
-        services: [defineService("quiet")],
+      Brick.App({
+        services: [Brick.Service("quiet")],
         docs: false,
         requestLogging: false,
       }),
@@ -227,7 +222,7 @@ describe("secrets at startup", () => {
   it("fails start() and listen() when a required secret is missing, listing all of them", async () => {
     defineSecret("BRICK_APP_MISSING_A");
     defineSecret("BRICK_APP_MISSING_B");
-    const app = track(brick({ services: [], requestLogging: false }));
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     const message =
       "Missing required secrets: BRICK_APP_MISSING_A, BRICK_APP_MISSING_B";
     await expect(app.start()).rejects.toThrow(message);
@@ -238,15 +233,17 @@ describe("secrets at startup", () => {
 
   it("starts once they are set, or when validation is off", async () => {
     defineSecret("BRICK_APP_MISSING_A");
-    await track(brick({ services: [], secrets: { validate: false } })).start();
+    await track(
+      Brick.App({ services: [], secrets: { validate: false } }),
+    ).start();
     overrideSecret("BRICK_APP_MISSING_A", "set");
-    await track(brick({ services: [], requestLogging: false })).start();
+    await track(Brick.App({ services: [], requestLogging: false })).start();
   });
 
   it("reads from the source the app is given", async () => {
     defineSecret("BRICK_APP_MISSING_A");
     await track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         secrets: { source: { get: () => "from-source" } },

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema } from "effect";
-import { brick, defineService, spanStore, type TelemetryOptions } from "../src";
+import * as Brick from "../src";
 import { postJson } from "./helpers";
 
 type Span = {
@@ -14,7 +14,7 @@ type Span = {
 const stops: (() => unknown)[] = [];
 afterEach(async () => {
   for (const stop of stops.splice(0)) await stop();
-  spanStore.clear();
+  Brick.spanStore.clear();
 });
 
 /** An OTLP/HTTP endpoint that keeps the spans it is sent. */
@@ -51,14 +51,14 @@ const waitFor = async (condition: () => boolean) => {
   if (!condition()) throw new Error("Timed out");
 };
 
-function app(telemetry: boolean | TelemetryOptions) {
-  const users = defineService("users");
+function app(telemetry: boolean | Brick.TelemetryOptions) {
+  const users = Brick.Service("users");
   users.action({
     name: "getUser",
     input: Schema.Struct({ id: Schema.String }),
     execute: ({ input }) => Effect.succeed({ id: input.id }),
   });
-  const instance = brick({
+  const instance = Brick.App({
     services: [users],
     requestLogging: false,
     telemetry,
@@ -97,7 +97,7 @@ describe("telemetry over OTLP", () => {
     expect(action.parentSpanId).toBe(request.spanId);
     expect(action.traceId).toBe(request.traceId);
     // The store holds the same spans, under the same ids.
-    const stored = spanStore
+    const stored = Brick.spanStore
       .spans()
       .find((span) => span.name === request.name)!;
     expect([stored.traceId, stored.spanId]).toEqual([
@@ -128,7 +128,9 @@ describe("telemetry over OTLP", () => {
       ).toBe(200);
       // Brick's own store still has the span.
       expect(
-        spanStore.spans().some((span) => span.name === "action users.getUser"),
+        Brick.spanStore
+          .spans()
+          .some((span) => span.name === "action users.getUser"),
       ).toBe(true);
       // Stopping flushes whatever the exporter holds.
       await instance.stop();
@@ -151,12 +153,12 @@ describe("telemetry over OTLP", () => {
 describe("raw socket spans over OTLP", () => {
   it("exports the connection span", async () => {
     const sink = collector();
-    const calls = defineService("calls");
+    const calls = Brick.Service("calls");
     calls.rawSocket({
       name: "media",
       message: ({ data, socket }) => socket.send(String(data)),
     });
-    const instance = brick({
+    const instance = Brick.App({
       services: [calls],
       requestLogging: false,
       telemetry: {

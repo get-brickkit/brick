@@ -5,23 +5,8 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
-import {
-  Activity,
-  DurableDeferred,
-  ProcessRole,
-  Workflow,
-  type WorkflowEngine,
-  background,
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-  workflowEngine,
-  type EventDelivery,
-  type Role,
-} from "../src";
+import * as Brick from "../src";
+import { defineListener } from "../src";
 import { OUTBOX_DDL, sync } from "./events-helpers";
 import { track } from "./helpers";
 
@@ -29,7 +14,7 @@ const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   label: text("label").notNull(),
 });
-const outbox = outboxTable("sqlite");
+const outbox = Brick.outboxTable("sqlite");
 
 const waitFor = async (condition: () => boolean) => {
   for (let i = 0; i < 200 && !condition(); i++) await Bun.sleep(10);
@@ -47,16 +32,16 @@ const newFile = () => join(dir, `db-${++files}.sqlite`);
 
 let serial = 0;
 /** An app that records `mail.*` events, delivers them to a listener on a fast timer, and has a background counter. */
-function setup(role?: Role, sqlite = ":memory:") {
-  const heard: EventDelivery[] = [];
+function setup(role?: Brick.Role, sqlite = ":memory:") {
+  const heard: Brick.EventDelivery[] = [];
   const background_ = { runs: 0 };
-  const database = defineDatabase({
+  const database = Brick.Database("main", {
     tables: { items, outbox },
     sqlite,
   });
-  const service = defineService(`roles_${++serial}`, { database });
+  const service = Brick.Service(`roles_${++serial}`, { database });
   const app = track(
-    brick({
+    Brick.App({
       services: [service],
       ...(role ? { role } : {}),
       layer: Layer.mergeAll(
@@ -70,7 +55,7 @@ function setup(role?: Role, sqlite = ":memory:") {
             ),
           ),
         ).pipe(Layer.provide(database.layer)),
-        background(
+        Brick.background(
           "count",
           Effect.sync(() => void background_.runs++),
           { every: 10 },
@@ -91,27 +76,27 @@ function setup(role?: Role, sqlite = ":memory:") {
     }),
   );
   const emit = () =>
-    app.runPromise(emitEvent("mail.queued", { to: "a@x.test" }));
+    app.runPromise(Brick.emitEvent("mail.queued", { to: "a@x.test" }));
   return { app, heard, background: background_, emit };
 }
 
 describe("the role of a process", () => {
   it("is all unless told otherwise", () => {
-    expect(brick({ services: [] }).role).toBe("all");
-    expect(brick({ services: [], role: "worker" }).role).toBe("worker");
+    expect(Brick.App({ services: [] }).role).toBe("all");
+    expect(Brick.App({ services: [], role: "worker" }).role).toBe("worker");
   });
 
   it("takes BRICK_ROLE over the option", () => {
     process.env.BRICK_ROLE = "api";
-    expect(brick({ services: [], role: "worker" }).role).toBe("api");
+    expect(Brick.App({ services: [], role: "worker" }).role).toBe("api");
   });
 
   it("refuses a role it does not know, naming where it came from", () => {
-    expect(() => brick({ services: [], role: "web" as Role })).toThrow(
-      "the role must be one of api, worker, all (got 'web')",
-    );
+    expect(() =>
+      Brick.App({ services: [], role: "web" as Brick.Role }),
+    ).toThrow("the role must be one of api, worker, all (got 'web')");
     process.env.BRICK_ROLE = "web";
-    expect(() => brick({ services: [] })).toThrow("from BRICK_ROLE");
+    expect(() => Brick.App({ services: [] })).toThrow("from BRICK_ROLE");
   });
 });
 
@@ -198,12 +183,15 @@ describe("what runs in each role", () => {
   it("api leaves the events it recorded for a worker on the same database", async () => {
     {
       const file = newFile();
-      const make = (role: Role) => {
-        const heard: EventDelivery[] = [];
-        const database = defineDatabase({ tables: { outbox }, sqlite: file });
-        const service = defineService(`roles_shared_${++serial}`, { database });
+      const make = (role: Brick.Role) => {
+        const heard: Brick.EventDelivery[] = [];
+        const database = Brick.Database("main", {
+          tables: { outbox },
+          sqlite: file,
+        });
+        const service = Brick.Service(`roles_shared_${++serial}`, { database });
         const app = track(
-          brick({
+          Brick.App({
             services: [service],
             role,
             layer: Layer.effectDiscard(
@@ -233,7 +221,9 @@ describe("what runs in each role", () => {
       };
       const api = make("api");
       await api.app.serve({ port: 0 });
-      await api.app.runPromise(emitEvent("mail.queued", { to: "a@x.test" }));
+      await api.app.runPromise(
+        Brick.emitEvent("mail.queued", { to: "a@x.test" }),
+      );
       await Bun.sleep(100);
       expect(api.heard).toHaveLength(0);
       const worker = make("worker");
@@ -247,8 +237,8 @@ describe("what runs in each role", () => {
 describe("the workflow engine in an api process", () => {
   it("does not take runs nobody holds, and a worker does", async () => {
     const file = newFile();
-    const database = () => defineDatabase({ tables: {}, sqlite: file });
-    const order = Workflow.make("RoleOrder", {
+    const database = () => Brick.Database("main", { tables: {}, sqlite: file });
+    const order = Brick.Workflow.make("RoleOrder", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
@@ -256,19 +246,22 @@ describe("the workflow engine in an api process", () => {
     let ran = 0;
     let open = false;
     const handler = () =>
-      Activity.make({
+      Brick.Activity.make({
         name: "wait",
         execute: Effect.suspend(() => {
           ran++;
           return open ? Effect.void : Effect.never;
         }),
       }).pipe(Effect.as("ok"));
-    const process_ = (role: Role) => {
+    const process_ = (role: Brick.Role) => {
       // The role reaches the engine as the app's infrastructure does.
       const engine = Layer.provide(
-        workflowEngine(database(), { leaseMs: 600_000, retention: false }),
-        Layer.succeed(ProcessRole)(role),
-      ) as Layer.Layer<WorkflowEngine.WorkflowEngine, any>;
+        Brick.workflowEngine(database(), {
+          leaseMs: 600_000,
+          retention: false,
+        }),
+        Layer.succeed(Brick.ProcessRole)(role),
+      ) as Layer.Layer<Brick.WorkflowEngine.WorkflowEngine, any>;
       return ManagedRuntime.make(
         Layer.mergeAll(
           engine,
@@ -300,25 +293,28 @@ describe("the workflow engine in an api process", () => {
   });
 
   // The run is started in one process and its DurableDeferred is completed in another: the process that holds the run has to wake it.
-  const wakes = (starter: Role, approver: Role) => async () => {
+  const wakes = (starter: Brick.Role, approver: Brick.Role) => async () => {
     const file = newFile();
-    const order = Workflow.make(`RoleApproval${starter}${approver}`, {
+    const order = Brick.Workflow.make(`RoleApproval${starter}${approver}`, {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
-    const Approval = DurableDeferred.make("Approval", {
+    const Approval = Brick.DurableDeferred.make("Approval", {
       success: Schema.String,
     });
-    const handler = () => DurableDeferred.await(Approval);
-    const process_ = (role: Role) => {
+    const handler = () => Brick.DurableDeferred.await(Approval);
+    const process_ = (role: Brick.Role) => {
       const engine = Layer.provide(
-        workflowEngine(defineDatabase({ tables: {}, sqlite: file }), {
-          leaseMs: 300,
-          retention: false,
-        }),
-        Layer.succeed(ProcessRole)(role),
-      ) as Layer.Layer<WorkflowEngine.WorkflowEngine, any>;
+        Brick.workflowEngine(
+          Brick.Database("engine", { tables: {}, sqlite: file }),
+          {
+            leaseMs: 300,
+            retention: false,
+          },
+        ),
+        Layer.succeed(Brick.ProcessRole)(role),
+      ) as Layer.Layer<Brick.WorkflowEngine.WorkflowEngine, any>;
       return ManagedRuntime.make(
         Layer.mergeAll(
           engine,
@@ -337,8 +333,8 @@ describe("the workflow engine in an api process", () => {
       );
       await Bun.sleep(200);
       await b.runPromise(
-        DurableDeferred.succeed(Approval, {
-          token: DurableDeferred.tokenFromExecutionId(Approval, {
+        Brick.DurableDeferred.succeed(Approval, {
+          token: Brick.DurableDeferred.tokenFromExecutionId(Approval, {
             workflow: order,
             executionId,
           }),

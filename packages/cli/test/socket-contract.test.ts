@@ -1,13 +1,13 @@
 import { beforeEach, expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { brick, defineService, resetGlobalRegistry } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Schema } from "effect";
 import { generateClientContract } from "../src/client-contract";
 import { tempProject } from "./helpers";
 
-beforeEach(resetGlobalRegistry);
+beforeEach(Brick.resetGlobalRegistry);
 
 class TooLong extends Schema.TaggedError<TooLong>()(
   "TooLong",
@@ -16,7 +16,7 @@ class TooLong extends Schema.TaggedError<TooLong>()(
 ) {}
 
 it("generates and runs a typed, browser-safe socket contract alongside HTTP actions", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.action({
     name: "ping",
     output: Schema.String,
@@ -41,7 +41,7 @@ it("generates and runs a typed, browser-safe socket contract alongside HTTP acti
           : socket.send("message", { text: input, __brick_kind: "preserved" }),
     },
   });
-  const app = brick({
+  const app = Brick.App({
     services: [service],
     prefix: "/v3",
     docs: false,
@@ -95,7 +95,7 @@ it("generates and runs a typed, browser-safe socket contract alongside HTTP acti
     });
     expect(bundle.success).toBe(true);
     const js = await bundle.outputs[0]!.text();
-    for (const backend of ["bun:sqlite", "defineService", "postgres"])
+    for (const backend of ["bun:sqlite", "Brick.Service", "postgres"])
       expect(js).not.toContain(backend);
     await Bun.write(
       join(dir, "types.ts"),
@@ -150,12 +150,12 @@ live.onHandlerError(e=>{const code:'TOO_LONG'|'FORBIDDEN'|'BAD_REQUEST'|'UNAUTHO
 }, 60_000);
 
 it("refuses socket/action client namespace collisions", () => {
-  const service = defineService("collision");
+  const service = Brick.Service("collision");
   service.socket({ name: "live", input: {}, output: {}, handlers: {} });
   service.action({ name: "live", execute: () => Effect.void });
   const collides = () =>
-    generateClientContract(brick({ services: [service], docs: false }));
-  // Core refused the shared default URL segment in `brick()`; Effect serves it
+    generateClientContract(Brick.App({ services: [service], docs: false }));
+  // Core refused the shared default URL segment in `Brick.App()`; Effect serves it
   // (a socket upgrades a GET), so only the client's namespace refuses.
   expect(collides).toThrow("namespace collision");
   // Distinct routes still collide in the client namespace.

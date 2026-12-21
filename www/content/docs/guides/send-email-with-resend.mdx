@@ -13,13 +13,8 @@ You need a Brick app and a Resend API key (it starts with `re_`). The [quickstar
 Code that calls the mailer depends on the `Mailer` service and its typed `MailError`. It does not depend on Resend. The `ResendMailer` layer is the one place that knows Resend's URL, its headers, and its answers.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineSecret,
-  defineService,
-  defineMiddleware,
-  Unauthorized,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineSecret } from "@brickkit/core";
 import { Context, Data, Effect, Layer, Schema } from "effect";
 
 export interface Email {
@@ -104,15 +99,15 @@ export class Actor extends Context.Service<Actor, { readonly id: string }>()(
 ) {}
 
 // A demo token. A real app checks a session.
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer demo-token"
       ? Effect.succeed({ id: "demo" })
-      : Effect.fail(new Unauthorized({ message: "Sign in first" })),
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" })),
 });
 
-export const accounts = defineService("accounts", {
+export const accounts = Brick.Service("accounts", {
   middleware: [Authenticated],
 });
 
@@ -143,7 +138,7 @@ export const invite = accounts.action({
   },
 });
 
-export default brick({ services: [accounts], layer: ResendMailer });
+export default Brick.App({ services: [accounts], layer: ResendMailer });
 ```
 
 `ResendMailer` sends `POST /emails` with the key as a bearer token, as [Resend's API reference](https://resend.com/docs/api-reference/emails/send-email) describes. Resend answers `{ "id": "..." }` on success. On failure, it answers a 4xx or 5xx status with a `message`. The layer turns every way a call can go wrong into a `MailError`:

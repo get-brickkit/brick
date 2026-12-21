@@ -62,39 +62,38 @@ export const messages = sqliteTable("messages", {
 The schedule table is where Brick keeps each schedule's state: when it is next due, which process is running it, and its last runs. It is a normal Drizzle table named `brick_schedules`.
 
 ```ts title="src/services/chat/tables/schedules.table.ts"
-import { scheduleTable } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-export const schedules = scheduleTable("sqlite");
+export const schedules = Brick.scheduleTable("sqlite");
 ```
 
 Put both in the database, and apply its migrations when the app starts:
 
 ```ts title="src/database.ts"
-import { defineDatabase, migrateDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import { databasePath } from "./secrets";
 import { messages } from "./services/chat/tables/messages.table";
 import { schedules } from "./services/chat/tables/schedules.table";
 
-export const database = defineDatabase({
-  name: "main",
+export const database = Brick.Database("main", {
   sqlite: databasePath.require(),
   tables: { messages, schedules },
 });
 
 // Applies the migrations in drizzle/main when the app starts.
 export const migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 ```
 
 `name: "main"` is the folder the migrations go to, `drizzle/main`.
 
 ```ts title="src/services/chat/chat.service.ts"
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { database } from "../../database";
 
-export const chat = defineService("chat", { database });
+export const chat = Brick.Service("chat", { database });
 ```
 
 ## Add the archive
@@ -213,10 +212,10 @@ import "../src/services/chat/tables/schedules.table";
 export {};
 ```
 
-Then pass the schedule to `brick()`:
+Then pass the schedule to `Brick.App()`:
 
 ```ts title="src/app.ts"
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { ArchiveLive } from "./archive";
@@ -224,7 +223,7 @@ import { migrated } from "./database";
 import { chat } from "./services/chat/chat.service";
 import { purgeOldMessages } from "./services/chat/schedules/purge-old-messages.schedule";
 
-export default brick({
+export default Brick.App({
   services: [chat],
   layer: Layer.merge(migrated, ArchiveLive),
   events: { schedules: [purgeOldMessages] },

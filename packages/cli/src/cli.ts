@@ -82,8 +82,7 @@ const OUT_HELP =
   "Migrations folder (default drizzle, beside brick.config.ts); each database gets a subfolder named after it";
 
 const ENTRY_HELP = "Application entry file";
-const APP_ENTRY_HELP =
-  "Application entry file (must default-export a BrickApp)";
+const APP_ENTRY_HELP = "Application entry file (must default-export an app)";
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -374,7 +373,7 @@ const start = Command.make(
   },
   Effect.fn(function* (opts) {
     const entry = yield* positional(["brick", "start"], opts.entry);
-    // Before the entry loads: `brick()` reads it.
+    // Before the entry loads: `Brick.App()` reads it.
     if (Option.isSome(opts.role)) process.env.BRICK_ROLE = opts.role.value;
     const project = yield* projectOf;
     const port = yield* Effect.try({
@@ -402,7 +401,7 @@ const worker = Command.make(
   Effect.fn(function* (opts) {
     const path = ["brick", "worker"];
     const entryArg = yield* positional(path, opts.entry);
-    // Before the entry loads, as `brick start --role worker` does: `brick()` reads it.
+    // Before the entry loads, as `brick start --role worker` does: `Brick.App()` reads it.
     process.env.BRICK_ROLE = "worker";
     const project = yield* projectOf;
     const entry = yield* requireEntry(path, entryArg, project);
@@ -492,12 +491,12 @@ const build = Command.make(
     const entryArg = yield* positional(path, opts.entry);
     const project = yield* projectOf;
     const build = project.config.build;
-    // shortcut: brick() sets up request logging when the app is created, so
+    // shortcut: Brick.App() sets up request logging when the app is created, so
     // a build cannot switch it off; only the default (true) is accepted.
     if (build?.requestLogging === false)
       return yield* Effect.fail(
         new ConfigError(
-          "Brick: configure requestLogging in your default-exported brick() app instead of build.requestLogging.",
+          "Brick: configure requestLogging in your default-exported Brick.App() app instead of build.requestLogging.",
         ),
       );
     const entry = yield* requireEntry(path, entryArg, project);
@@ -524,9 +523,7 @@ const build = Command.make(
     yield* exit(0);
   }),
 ).pipe(
-  Command.withDescription(
-    "Compile a default-exported BrickApp into a Bun server",
-  ),
+  Command.withDescription("Compile a default-exported app into a Bun server"),
   layout({ args: "[entry]", options: true }),
 );
 
@@ -637,7 +634,7 @@ const gen = Command.make(
     }
   }),
 ).pipe(
-  Command.withDescription("Generate artifacts from a BrickApp entry"),
+  Command.withDescription("Generate artifacts from an app entry"),
   layout({ args: "[subcommand]", options: false }),
 );
 
@@ -997,5 +994,5 @@ execute = (args) =>
     Effect.provide(environment),
   );
 
-/** Run the `brick` command line; fails with a `CliError` once it has printed it. */
+/** Run the `Brick.App` command line; fails with a `CliError` once it has printed it. */
 export const runCli = (args: readonly string[]) => execute(normalizeArgv(args));

@@ -1,4 +1,4 @@
-import type { ApiDocument } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import {
   compactJson,
   cut,
@@ -38,7 +38,10 @@ type Json = Record<string, any>;
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-function pickDocument(documents: ApiDocument[], name: string | undefined) {
+function pickDocument(
+  documents: Brick.ApiDocument[],
+  name: string | undefined,
+) {
   const found = name
     ? documents.find((item) => sameName(item.title, name))
     : documents[0];
@@ -107,7 +110,7 @@ function referencedSchemas(document: Json, operation: Json) {
   return schemas;
 }
 
-function getOpenapi(documents: ApiDocument[], args: Args) {
+function getOpenapi(documents: Brick.ApiDocument[], args: Args) {
   const { title, document } = pickDocument(documents, text(args, "document"));
   const wanted = text(args, "operation");
   if (!wanted) {

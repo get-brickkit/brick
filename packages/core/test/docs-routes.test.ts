@@ -1,13 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema } from "effect";
-import {
-  brick,
-  defineService,
-  requestLoggingPlugin,
-  spanStore,
-  traceRoute,
-  type BrickOptions,
-} from "../src";
+import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 
 class Boom extends Schema.TaggedError<Boom>()(
@@ -17,7 +10,7 @@ class Boom extends Schema.TaggedError<Boom>()(
 ) {}
 
 function makeService() {
-  const svc = defineService("items");
+  const svc = Brick.Service("items");
   svc.action({
     name: "listItems",
     method: "GET",
@@ -36,7 +29,7 @@ describe("request logging", () => {
   it("logs `METHOD path → status`, and keeps mapped errors", async () => {
     const lines: string[] = [];
     const app = track(
-      brick({
+      Brick.App({
         services: [makeService()],
         requestLogging: { logger: (message) => lines.push(message) },
       }),
@@ -55,11 +48,11 @@ describe("request logging", () => {
     const lines: string[] = [];
     try {
       const quiet = track(
-        brick({ services: [makeService()], requestLogging: false }),
+        Brick.App({ services: [makeService()], requestLogging: false }),
       );
       expect((await get(quiet, "/api/items/list-items")).status).toBe(200);
       const disabled = track(
-        brick({
+        Brick.App({
           services: [],
           requestLogging: {
             enabled: false,
@@ -77,7 +70,9 @@ describe("request logging", () => {
 
   it("wraps a fetch handler of your own with requestLoggingPlugin", async () => {
     const lines: string[] = [];
-    const log = requestLoggingPlugin({ logger: (line) => lines.push(line) });
+    const log = Brick.requestLoggingPlugin({
+      logger: (line) => lines.push(line),
+    });
     const handler = log(
       (_request: Request) => new Response("no", { status: 403 }),
     );
@@ -92,15 +87,15 @@ describe("request logging", () => {
     );
     expect(lines[0]).toMatch(/^GET \/raw → 403 \(\d+ms\)$/);
     expect(lines[1]).toMatch(/^GET \/boom → 500 \(\d+ms\)$/);
-    const off = requestLoggingPlugin({ enabled: false });
+    const off = Brick.requestLoggingPlugin({ enabled: false });
     const same = () => new Response("ok");
     expect(off(same)).toBe(same);
   });
 });
 
 describe("docs routes", () => {
-  const app = (options: BrickOptions = {}) =>
-    track(brick({ services: [], requestLogging: false, ...options }));
+  const app = (options: Brick.AppOptions = {}) =>
+    track(Brick.App({ services: [], requestLogging: false, ...options }));
 
   it("serves Scalar, Swagger UI and the document at their default paths", async () => {
     const served = app({ title: "Test API" });
@@ -147,7 +142,7 @@ describe("docs routes", () => {
   });
 
   it("serves a reference page only for true or options with a path", async () => {
-    const status = async (reference: BrickOptions["reference"]) =>
+    const status = async (reference: Brick.AppOptions["reference"]) =>
       (await get(app({ reference }), "/reference")).status;
     expect(await status(true)).toBe(200);
     expect(await status({ path: "/reference" })).toBe(200);
@@ -231,7 +226,7 @@ describe("docs routes", () => {
 
 describe("traceRoute", () => {
   it("records a server span for a raw route, and leaves its body readable", async () => {
-    const handler = traceRoute("/raw/:id", async (request) =>
+    const handler = Brick.traceRoute("/raw/:id", async (request) =>
       Response.json({ body: await request.text() }, { status: 201 }),
     );
     const response = await handler(
@@ -241,7 +236,7 @@ describe("traceRoute", () => {
       }),
     );
     expect(await response.json()).toEqual({ body: "payload" });
-    const span = spanStore
+    const span = Brick.spanStore
       .spans()
       .findLast((item) => item.name === "POST /raw/:id");
     expect(span?.attributes["http.route"]).toBe("/raw/:id");
@@ -249,7 +244,7 @@ describe("traceRoute", () => {
   });
 
   it("passes on the error of a handler that throws", async () => {
-    const handler = traceRoute("/boom", () => {
+    const handler = Brick.traceRoute("/boom", () => {
       throw new Error("kaput");
     });
     await expect(handler(new Request("http://localhost/boom"))).rejects.toThrow(

@@ -13,17 +13,8 @@ You need a Brick app with a SQLite database. [Test an action](/docs/guides/test-
 The app below deletes expired sessions at 03:00 Berlin time and sends a welcome email when someone signs up. The test passes the schedule and the listener to `TestApp.layer`, so export them with the tables and the `Mailer` service.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineSchedule,
-  defineService,
-  emitEvent,
-  outboxTable,
-  scheduleTable,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener, defineSchedule } from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -34,12 +25,12 @@ export const sessions = sqliteTable("sessions", {
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-export const database = defineDatabase({
+export const database = Brick.Database("accounts", {
   sqlite: process.env.DATABASE_FILE ?? "./app.db",
   tables: {
     sessions,
-    schedules: scheduleTable("sqlite"),
-    outbox: outboxTable("sqlite"),
+    schedules: Brick.scheduleTable("sqlite"),
+    outbox: Brick.outboxTable("sqlite"),
   },
 });
 
@@ -48,7 +39,7 @@ export class Mailer extends Context.Service<
   { send: (to: string, subject: string) => Effect.Effect<void, Error> }
 >()("app/Mailer") {}
 
-export const accounts = defineService("accounts", {
+export const accounts = Brick.Service("accounts", {
   database,
   events: { signedUp: Schema.Struct({ email: Schema.String }) },
 });
@@ -59,7 +50,7 @@ export const signUp = accounts.action({
   input: Schema.Struct({ email: Schema.String }),
   output: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input }) {
-    yield* emitEvent(accounts.events.signedUp, { email: input.email });
+    yield* Brick.emitEvent(accounts.events.signedUp, { email: input.email });
     return { email: input.email };
   },
 });
@@ -83,7 +74,7 @@ export const cleanup = defineSchedule({
 });
 
 // Creates the tables at startup. Use migrations in production.
-export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+export const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
@@ -91,7 +82,7 @@ const MailerLive = Layer.succeed(Mailer)({
   send: (to, subject) => Effect.log(`Mail to ${to}: ${subject}`),
 });
 
-export default brick({
+export default Brick.App({
   services: [accounts],
   layer: Layer.mergeAll(migrated, MailerLive),
   events: { listeners: [welcome], schedules: [cleanup] },

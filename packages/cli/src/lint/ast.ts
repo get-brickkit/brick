@@ -224,18 +224,44 @@ export interface Definition {
   nameNode?: Node;
 }
 
-export const DEFINE_FUNCTIONS: Record<string, Definition["kind"]> = {
-  defineService: "service",
+/** What each function of `@brickkit/core` that takes a definition defines, by the name it exports. */
+const DEFINE_FUNCTIONS: Record<string, Definition["kind"]> = {
+  Service: "service",
   defineAction: "action",
   defineTool: "tool",
   defineListener: "listener",
   defineSchedule: "schedule",
-  definePlugin: "plugin",
+  Plugin: "plugin",
   defineResource: "resource",
   crud: "crud",
-  sqliteTable: "table",
-  pgTable: "table",
 };
+
+const TABLE_FUNCTIONS = ["sqliteTable", "pgTable"];
+
+/**
+ * The name `@brickkit/core` exports a called function under: `Service` for
+ * `Brick.Service(...)`, `Service(...)` and an alias of it. `undefined` for a
+ * function of another module, such as Effect's `Context.Service`.
+ */
+export function coreName(callee: Node): string | undefined {
+  const member = callee?.type === "MemberExpression" && !callee.computed;
+  const id = member ? callee.object : callee;
+  if (id?.type !== "Identifier") return undefined;
+  for (const statement of programOf(callee).body) {
+    if (
+      statement.type !== "ImportDeclaration" ||
+      statement.source.value !== "@brickkit/core"
+    )
+      continue;
+    for (const { type, local, imported } of statement.specifiers) {
+      if (local.name !== id.name) continue;
+      if (type === "ImportNamespaceSpecifier")
+        return member ? callee.property.name : undefined;
+      return member ? undefined : (imported?.name ?? imported?.value);
+    }
+  }
+  return undefined;
+}
 
 const ATTACH_METHODS: Record<string, Definition["kind"]> = {
   action: "action",
@@ -253,8 +279,13 @@ export function definitionOf(call: Node): Definition | undefined {
   if (call?.type !== "CallExpression") return undefined;
   const [first, second] = call.arguments;
   const callee = call.callee;
-  if (callee.type === "Identifier" && DEFINE_FUNCTIONS[callee.name]) {
-    const kind = DEFINE_FUNCTIONS[callee.name]!;
+  const defined = coreName(callee);
+  const kind = defined
+    ? DEFINE_FUNCTIONS[defined]
+    : callee.type === "Identifier" && TABLE_FUNCTIONS.includes(callee.name)
+      ? "table"
+      : undefined;
+  if (kind) {
     // defineResource(service, config) is service.resource(config).
     if (kind === "resource")
       return first?.type === "Identifier"
@@ -281,16 +312,23 @@ export function definitionOf(call: Node): Definition | undefined {
     callee.object.type !== "Identifier"
   )
     return undefined;
-  const kind = ATTACH_METHODS[callee.property.name];
-  if (!kind) return undefined;
+  const attaches = ATTACH_METHODS[callee.property.name];
+  if (!attaches) return undefined;
   const owner = callee.object.name;
-  if (kind === "command") {
+  if (attaches === "command") {
     const name = stringValue(first);
     if (name === undefined || second?.type !== "ObjectExpression")
       return undefined;
-    return { kind, call, owner, name, nameNode: first, config: second };
+    return {
+      kind: attaches,
+      call,
+      owner,
+      name,
+      nameNode: first,
+      config: second,
+    };
   }
-  return attached(call, kind, owner, first);
+  return attached(call, attaches, owner, first);
 }
 
 function attached(

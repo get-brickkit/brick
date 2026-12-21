@@ -10,25 +10,15 @@ You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/doc
 
 ## Write the plugin and install it
 
-`definePlugin` takes a `tables` function that builds the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part registers `hooks` on the resource's CRUD writes.
+`Brick.Plugin` takes a `tables` function that builds the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part registers `hooks` on the resource's CRUD writes.
 
 ```ts title="src/app.ts"
-import {
-  auditTable,
-  brick,
-  crud,
-  defineDatabase,
-  definePlugin,
-  defineService,
-  defineMiddleware,
-  syncSchema,
-  Unauthorized,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { and, eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 
-const history = definePlugin({
+const history = Brick.Plugin({
   name: "@acme/brick-history",
   // Created in the host's database as <resource>_history.
   tables: ({ table, text, timestamp, json }) => ({
@@ -63,9 +53,9 @@ const posts = sqliteTable("posts", {
   title: text("title").notNull(),
   body: text("body").notNull(),
 });
-const auditLog = auditTable("sqlite");
+const auditLog = Brick.auditTable("sqlite");
 
-const database = defineDatabase({
+const database = Brick.Database("blog", {
   sqlite: "./app.db",
   tables: { posts, auditLog },
 });
@@ -73,25 +63,25 @@ const database = defineDatabase({
 class User extends Context.Service<User, { id: string }>()("app/User") {}
 
 // A demo: a real app verifies a session here.
-const Caller = defineMiddleware({
+const Caller = Brick.Middleware({
   provides: User,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user");
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Send x-user" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Send x-user" }));
   },
   identity: (user) => ({ id: user.id }),
 });
 
-const blog = defineService("blog", { database, middleware: [Caller] });
+const blog = Brick.Service("blog", { database, middleware: [Caller] });
 
 const post = blog
   .resource({ name: "post", table: posts, id: posts.id })
   .use(history());
 
-crud(blog, {
+Brick.crud(blog, {
   name: "post",
   table: posts,
   // Any caller the middleware let through.
@@ -128,11 +118,11 @@ blog.action({
 });
 
 // Creates the tables at startup. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({ services: [blog], layer: migrated });
+export default Brick.App({ services: [blog], layer: migrated });
 ```
 
 On PostgreSQL, call `auditTable("postgres")` and define `posts` with `drizzle-orm/pg-core`. The plugin's table builders follow the host database, so the plugin does not change.

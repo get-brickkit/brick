@@ -9,16 +9,8 @@ import {
   ManagedRuntime,
   Scope,
 } from "effect";
-import {
-  defineDatabase,
-  defineListener,
-  defineService,
-  Events,
-  outboxTable,
-  syncSchema,
-  type EventDelivery,
-  type EventsOptions,
-} from "../src";
+import * as Brick from "../src";
+import { defineListener } from "../src";
 import { makeDispatcher } from "../src/events/dispatcher";
 import { createEvents } from "../src/events/hub";
 import { disposeAfter, sync, waitFor } from "./events-helpers";
@@ -36,13 +28,13 @@ useDatabase();
 interface ListenerConfig {
   name: string;
   on: string | string[];
-  run: (delivery: EventDelivery) => Effect.Effect<void, unknown, any>;
+  run: (delivery: Brick.EventDelivery) => Effect.Effect<void, unknown, any>;
   maxAttempts?: number;
   concurrency?: number;
   claimTimeout?: Duration.Input;
 }
 
-/** An app's events over a Postgres database of their own, built the way `brick` builds them. */
+/** An app's events over a Postgres database of their own, built the way `Brick.App` builds them. */
 async function setup(listeners: ListenerConfig[], dispatch: object = {}) {
   const suffix = unique();
   const items = pgTable(`items_${suffix}`, {
@@ -50,20 +42,20 @@ async function setup(listeners: ListenerConfig[], dispatch: object = {}) {
     label: text("label").notNull(),
     count: integer("count").notNull().default(0),
   });
-  const outbox = outboxTable("postgres", { name: `outbox_${suffix}` });
+  const outbox = Brick.outboxTable("postgres", { name: `outbox_${suffix}` });
   cleanupAfterAll(`drop table if exists "items_${suffix}", "outbox_${suffix}"`);
-  const database = defineDatabase({
+  const database = Brick.Database("main", {
     postgres: url!,
     tables: { items, outbox },
     max: 10,
   });
-  const service = defineService(`events_pg_${suffix}`, { database });
-  const options: EventsOptions = {
+  const service = Brick.Service(`events_pg_${suffix}`, { database });
+  const options: Brick.EventsOptions = {
     listeners: listeners.map((config) => defineListener(config as any)),
     dispatch: { timer: false, maxBackoffMs: 5, ...dispatch },
   };
   const events = createEvents(options, [service]);
-  const migrate = Layer.effectDiscard(syncSchema(database)).pipe(
+  const migrate = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
     Layer.provide(database.layer),
   );
   const runtime = disposeAfter(
@@ -80,7 +72,7 @@ async function setup(listeners: ListenerConfig[], dispatch: object = {}) {
   const rows = (): Promise<any[]> => run(db.select().from(outbox));
   const record = (name = "item.create", payload: unknown = { id: 1 }) =>
     run(
-      Events.use((events) =>
+      Brick.Events.use((events) =>
         events.transaction(db, {}, (_tx, rec) => rec(name, payload)),
       ),
     );
@@ -117,7 +109,7 @@ suite("events on Postgres", () => {
       { name: "mail", on: "item.create", run: () => Effect.void },
     ]);
     await run(
-      Events.use((events) =>
+      Brick.Events.use((events) =>
         events.transaction(db, { traceId: "tr_1" }, (tx, record) =>
           Effect.gen(function* () {
             yield* tx.insert(items).values({ label: "kept" });
@@ -128,7 +120,7 @@ suite("events on Postgres", () => {
     );
     await expect(
       run(
-        Events.use((events) =>
+        Brick.Events.use((events) =>
           events.transaction(db, {}, (tx, record) =>
             Effect.gen(function* () {
               yield* tx.insert(items).values({ label: "undone" });
@@ -154,7 +146,7 @@ suite("events on Postgres", () => {
   });
 
   it("round-trips a nested payload as jsonb", async () => {
-    const seen: EventDelivery[] = [];
+    const seen: Brick.EventDelivery[] = [];
     const { hub, record } = await setup([
       {
         name: "mail",
@@ -182,7 +174,7 @@ suite("events on Postgres", () => {
     const results = await Promise.allSettled(
       Array.from({ length: 40 }, (_, index) =>
         run(
-          Events.use((events) =>
+          Brick.Events.use((events) =>
             events.transaction(db, {}, (tx, record) =>
               Effect.gen(function* () {
                 yield* tx.insert(items).values({ label: `item ${index}` });
@@ -205,7 +197,7 @@ suite("events on Postgres", () => {
   it("lets two dispatchers share a table without delivering anything twice", async () => {
     const deliveries = new Map<string, number>();
     const listener = {
-      run: (delivery: EventDelivery) =>
+      run: (delivery: Brick.EventDelivery) =>
         Effect.promise(async () => {
           await new Promise((resolve) => setTimeout(resolve, 2));
           deliveries.set(
@@ -218,7 +210,7 @@ suite("events on Postgres", () => {
       { name: "mail", on: "item.create", run: () => Effect.void },
     ]);
     await ctx.run(
-      Events.use((events) =>
+      Brick.Events.use((events) =>
         events.transaction(ctx.db, {}, (_tx, record) =>
           Effect.forEach(
             Array.from({ length: 200 }, (_, index) => index),
@@ -228,7 +220,11 @@ suite("events on Postgres", () => {
       ),
     );
 
-    const other = defineDatabase({ postgres: url!, tables: {}, max: 5 });
+    const other = Brick.Database("other", {
+      postgres: url!,
+      tables: {},
+      max: 5,
+    });
     const otherRuntime = disposeAfter(ManagedRuntime.make(other.layer));
     const otherDb = await otherRuntime.runPromise(other.Database);
     const scope = Effect.runSync(Scope.make());
@@ -304,7 +300,11 @@ suite("events on Postgres", () => {
       { name: "long", on: "item.create", run: () => Effect.void },
     ]);
     await ctx.record();
-    const other = defineDatabase({ postgres: url!, tables: {}, max: 5 });
+    const other = Brick.Database("other", {
+      postgres: url!,
+      tables: {},
+      max: 5,
+    });
     const otherRuntime = disposeAfter(ManagedRuntime.make(other.layer));
     const otherDb = await otherRuntime.runPromise(other.Database);
     const scope = Effect.runSync(Scope.make());

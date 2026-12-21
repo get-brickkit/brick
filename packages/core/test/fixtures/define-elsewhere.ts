@@ -1,4 +1,4 @@
-import { defineService } from "../../src";
+import * as Brick from "../../src";
 
 // try/finally keeps this file's frame on the stack: a tail call would drop it.
 
@@ -13,7 +13,7 @@ export function defineActionElsewhere(service: any, config: any) {
 /** Defines a service from this file, so a test can collide across files. */
 export function defineServiceElsewhere(name: string) {
   try {
-    return defineService(name);
+    return Brick.Service(name);
   } finally {
   }
 }

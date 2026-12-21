@@ -2,40 +2,26 @@ import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { Effect, Logger, Schema } from "effect";
-import {
-  GLOBAL_SYMBOL,
-  brick,
-  brickLogger,
-  defineDatabase,
-  defineService,
-  hmacSignature,
-  NotFound,
-  recordWebhook,
-  spanStore,
-  telemetryLayer,
-  traceScheduleRun,
-  type FinishedSpan,
-  type TelemetryRecord,
-} from "../src";
+import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 
-beforeEach(() => spanStore.clear());
+beforeEach(() => Brick.spanStore.clear());
 
-const spanNamed = (name: string): FinishedSpan => {
-  const span = spanStore.spans().find((item) => item.name === name);
+const spanNamed = (name: string): Brick.FinishedSpan => {
+  const span = Brick.spanStore.spans().find((item) => item.name === name);
   if (!span) throw new Error(`No finished span named ${name}`);
   return span;
 };
 
 function buildApp(telemetry?: boolean) {
-  const users = defineService("users");
+  const users = Brick.Service("users");
   const getUser = users.action({
     name: "getUser",
     input: Schema.Struct({ id: Schema.String }),
     execute: ({ input }) =>
       Effect.gen(function* () {
         if (input.id !== "usr_42")
-          return yield* new NotFound({ message: "User not found" });
+          return yield* new Brick.NotFound({ message: "User not found" });
         return { id: input.id };
       }),
   });
@@ -44,7 +30,7 @@ function buildApp(telemetry?: boolean) {
     execute: () => Effect.die(new Error("db down")),
   });
 
-  const orders = defineService("orders");
+  const orders = Brick.Service("orders");
   orders.action({
     name: "checkout",
     input: Schema.Struct({ id: Schema.String }),
@@ -52,7 +38,7 @@ function buildApp(telemetry?: boolean) {
   });
 
   return track(
-    brick({ services: [users, orders], requestLogging: false, telemetry }),
+    Brick.App({ services: [users, orders], requestLogging: false, telemetry }),
   );
 }
 
@@ -78,11 +64,12 @@ describe("telemetry spans", () => {
   });
 
   it("hands every span to the listeners a CLI registers by name, under this package's namespace", async () => {
-    const key = Symbol.for(GLOBAL_SYMBOL.spanListeners);
-    expect(GLOBAL_SYMBOL.spanListeners).toStartWith("brickkit.core.");
-    expect(GLOBAL_SYMBOL.spans).toStartWith("brickkit.core.");
-    const heard: TelemetryRecord[] = [];
-    const listener = (records: TelemetryRecord[]) => heard.push(...records);
+    const key = Symbol.for(Brick.GLOBAL_SYMBOL.spanListeners);
+    expect(Brick.GLOBAL_SYMBOL.spanListeners).toStartWith("brickkit.core.");
+    expect(Brick.GLOBAL_SYMBOL.spans).toStartWith("brickkit.core.");
+    const heard: Brick.TelemetryRecord[] = [];
+    const listener = (records: Brick.TelemetryRecord[]) =>
+      heard.push(...records);
     (globalThis as Record<symbol, unknown>)[key] = new Set([listener]);
     try {
       await postJson(buildApp(true), "/api/users/get-user", { id: "usr_42" });
@@ -96,7 +83,7 @@ describe("telemetry spans", () => {
   });
 
   it("traces by default while a CLI listens for spans, unless the app sets telemetry: false", async () => {
-    const key = Symbol.for(GLOBAL_SYMBOL.spanListeners);
+    const key = Symbol.for(Brick.GLOBAL_SYMBOL.spanListeners);
     const globals = globalThis as Record<symbol, unknown>;
     expect(buildApp().definition.telemetry).toBe(false);
     globals[key] = new Set([() => {}]);
@@ -169,26 +156,28 @@ describe("telemetry spans", () => {
       (await postJson(disabled, "/api/users/get-user", { id: "usr_42" }))
         .status,
     ).toBe(200);
-    expect(spanStore.spans()).toHaveLength(0);
+    expect(Brick.spanStore.spans()).toHaveLength(0);
   });
 
   it("does not record rpc spans for calls made outside a traced request", async () => {
-    const users = defineService("users");
+    const users = Brick.Service("users");
     const getUser = users.action({
       name: "getUser",
       execute: () => Effect.succeed({ id: "usr_42" }),
     });
-    track(brick({ services: [users], requestLogging: false, telemetry: true }));
+    track(
+      Brick.App({ services: [users], requestLogging: false, telemetry: true }),
+    );
 
     expect(await Effect.runPromise(getUser.run())).toEqual({ id: "usr_42" });
-    expect(spanStore.spans()).toHaveLength(0);
+    expect(Brick.spanStore.spans()).toHaveLength(0);
   });
 
   it("does not trace the built-in routes", async () => {
     const app = buildApp(true);
     expect((await get(app, "/_health")).status).toBe(200);
     expect((await get(app, "/nowhere")).status).toBe(404);
-    expect(spanStore.spans()).toHaveLength(0);
+    expect(Brick.spanStore.spans()).toHaveLength(0);
   });
 });
 
@@ -254,8 +243,8 @@ describe("trace context", () => {
 });
 
 describe("database spans", () => {
-  const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
-  const notes = defineService("notes", { database });
+  const database = Brick.Database("notes", { tables: {}, sqlite: ":memory:" });
+  const notes = Brick.Service("notes", { database });
   notes.action({
     name: "count",
     execute: ({ ctx }) => ctx.db.all(sql`select 1 as value`).pipe(Effect.orDie),
@@ -263,12 +252,12 @@ describe("database spans", () => {
 
   it("records sqlite statements as children of the action that ran them", async () => {
     const app = track(
-      brick({ services: [notes], requestLogging: false, telemetry: true }),
+      Brick.App({ services: [notes], requestLogging: false, telemetry: true }),
     );
 
     expect((await postJson(app, "/api/notes/count", {})).status).toBe(200);
     const action = spanNamed("action notes.count");
-    const statement = spanStore
+    const statement = Brick.spanStore
       .spans()
       .find((span) => span.name === "SQL SELECT");
     expect(statement?.parentSpanId).toBe(action.spanId);
@@ -283,11 +272,14 @@ describe("database spans", () => {
     await Effect.runPromise(
       Effect.flatMap(database.Database, (db) =>
         db.all(sql`select 1 as value`),
-      ).pipe(Effect.provide(database.layer), Effect.provide(telemetryLayer)),
+      ).pipe(
+        Effect.provide(database.layer),
+        Effect.provide(Brick.telemetryLayer),
+      ),
     );
 
     expect(
-      spanStore.spans().filter((span) => span.name.startsWith("SQL ")),
+      Brick.spanStore.spans().filter((span) => span.name.startsWith("SQL ")),
     ).toHaveLength(0);
   });
 });
@@ -307,13 +299,13 @@ describe("outbound fetch spans", () => {
   const base = `http://127.0.0.1:${upstream.port}`;
 
   function appCalling(call: () => Promise<unknown>) {
-    const crm = defineService("crm");
+    const crm = Brick.Service("crm");
     crm.action({
       name: "search",
       execute: () => Effect.promise(call),
     });
     return track(
-      brick({ services: [crm], requestLogging: false, telemetry: true }),
+      Brick.App({ services: [crm], requestLogging: false, telemetry: true }),
     );
   }
 
@@ -340,7 +332,7 @@ describe("outbound fetch spans", () => {
       "server.address": "127.0.0.1",
       "http.response.status_code": 200,
     });
-    const recorded = JSON.stringify(spanStore.spans());
+    const recorded = JSON.stringify(Brick.spanStore.spans());
     expect(recorded).not.toContain("secret");
     expect(recorded).not.toContain("hunter2");
   });
@@ -395,7 +387,7 @@ describe("outbound fetch spans", () => {
     expect(globalThis.fetch).toBe(patched);
 
     expect(await (await fetch(`${base}/plain`)).text()).toBe("seen GET /plain");
-    expect(spanStore.spans()).toHaveLength(0);
+    expect(Brick.spanStore.spans()).toHaveLength(0);
   });
 });
 
@@ -409,10 +401,10 @@ describe("schedule runs", () => {
     };
     const app = buildApp(true);
     await postJson(app, "/api/users/get-user", { id: "usr_42" });
-    spanStore.clear();
+    Brick.spanStore.clear();
 
-    const failing = traceScheduleRun(run, Effect.fail("inboxkit down"));
-    await Effect.runPromiseExit(Effect.provide(failing, telemetryLayer));
+    const failing = Brick.traceScheduleRun(run, Effect.fail("inboxkit down"));
+    await Effect.runPromiseExit(Effect.provide(failing, Brick.telemetryLayer));
     const failed = spanNamed("schedule reconcile");
     expect(failed.parentSpanId).toBeUndefined();
     expect(failed.attributes).toMatchObject({
@@ -424,13 +416,13 @@ describe("schedule runs", () => {
   });
 
   it("notes a webhook delivery on the running span", async () => {
-    const hooks = defineService("hooks");
+    const hooks = Brick.Service("hooks");
     hooks.action({
       name: "receive",
-      execute: () => recordWebhook("stripe", "evt_1", "accepted"),
+      execute: () => Brick.recordWebhook("stripe", "evt_1", "accepted"),
     });
     const app = track(
-      brick({ services: [hooks], requestLogging: false, telemetry: true }),
+      Brick.App({ services: [hooks], requestLogging: false, telemetry: true }),
     );
     await postJson(app, "/api/hooks/receive", {});
     expect(spanNamed("action hooks.receive").attributes).toMatchObject({
@@ -446,10 +438,10 @@ describe("webhook deliveries", () => {
   const signature = (text: string) =>
     `sha256=${createHmac("sha256", "s").update(text).digest("hex")}`;
   const hooks = () => {
-    const service = defineService("hooks");
+    const service = Brick.Service("hooks");
     service.webhook({
       name: "stripe",
-      verify: hmacSignature({
+      verify: Brick.hmacSignature({
         secret: "s",
         header: "x-signature",
         prefix: "sha256=",
@@ -459,7 +451,11 @@ describe("webhook deliveries", () => {
       execute: () => Effect.void,
     });
     return track(
-      brick({ services: [service], requestLogging: false, telemetry: true }),
+      Brick.App({
+        services: [service],
+        requestLogging: false,
+        telemetry: true,
+      }),
     );
   };
   const deliver = (app: ReturnType<typeof hooks>, signed: boolean) =>
@@ -481,7 +477,7 @@ describe("webhook deliveries", () => {
       "brick.webhook": "stripe",
       "brick.webhook.outcome": "processed",
     });
-    spanStore.clear();
+    Brick.spanStore.clear();
     expect((await deliver(app, false)).status).toBe(401);
     expect(spanNamed("POST /api/hooks/stripe").attributes).toMatchObject({
       "brick.webhook": "stripe",
@@ -492,8 +488,8 @@ describe("webhook deliveries", () => {
 
 describe("the dashboard's feed", () => {
   it("emits a start and an end record for each span, as the CLI's tracer does", async () => {
-    const records: TelemetryRecord[] = [];
-    const stop = spanStore.subscribe((batch) => records.push(...batch));
+    const records: Brick.TelemetryRecord[] = [];
+    const stop = Brick.spanStore.subscribe((batch) => records.push(...batch));
     const app = buildApp(true);
     await postJson(app, "/api/users/get-user", { id: "usr_42" });
     stop();
@@ -522,11 +518,11 @@ describe("the dashboard's feed", () => {
   });
 
   it("records a schedule run's Effect.log line on its span, and still prints it once", async () => {
-    const key = Symbol.for(GLOBAL_SYMBOL.logsCapture);
+    const key = Symbol.for(Brick.GLOBAL_SYMBOL.logsCapture);
     const log = spyOn(console, "log").mockImplementation(() => {});
     (globalThis as Record<symbol, unknown>)[key] = true;
     try {
-      const run = traceScheduleRun(
+      const run = Brick.traceScheduleRun(
         {
           schedule: "purge",
           trigger: "schedule",
@@ -537,8 +533,8 @@ describe("the dashboard's feed", () => {
       );
       await Effect.runPromise(
         run.pipe(
-          Effect.provide(telemetryLayer),
-          Effect.provide(Logger.layer([brickLogger])),
+          Effect.provide(Brick.telemetryLayer),
+          Effect.provide(Logger.layer([Brick.brickLogger])),
         ),
       );
       expect(
@@ -557,8 +553,8 @@ describe("the dashboard's feed", () => {
   });
 
   it("turns Effect.log lines into span events while a dashboard collects logs", async () => {
-    const key = Symbol.for(GLOBAL_SYMBOL.logsCapture);
-    const chatty = defineService("chatty");
+    const key = Symbol.for(Brick.GLOBAL_SYMBOL.logsCapture);
+    const chatty = Brick.Service("chatty");
     chatty.action({
       name: "talk",
       execute: () =>
@@ -568,7 +564,7 @@ describe("the dashboard's feed", () => {
         }),
     });
     const app = track(
-      brick({ services: [chatty], requestLogging: false, telemetry: true }),
+      Brick.App({ services: [chatty], requestLogging: false, telemetry: true }),
     );
     (globalThis as Record<symbol, unknown>)[key] = true;
     try {

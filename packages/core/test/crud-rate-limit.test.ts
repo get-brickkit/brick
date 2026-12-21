@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { crud, defineStorage, generateOpenApiSpec, memory } from "../src";
+import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const notes = sqliteTable("limited_notes", {
@@ -19,11 +19,11 @@ const options = {
 const ddl = [
   "create table limited_notes (id text primary key, title text not null)",
 ];
-const storage = () => defineStorage({ driver: memory() });
+const storage = () => Brick.Storage({ driver: Brick.memory() });
 
 test("rateLimit on crud() limits every operation, each counted by itself", async () => {
   const f = sqliteFixture({ notes }, ddl);
-  crud(f.service, {
+  Brick.crud(f.service, {
     ...options,
     rateLimit: { per: () => "k", max: 1, windowMs: 60_000 },
   });
@@ -39,14 +39,15 @@ test("rateLimit on crud() limits every operation, each counted by itself", async
   expect((await json(app, "POST", `${base}/query`, {})).status).toBe(429);
   expect(
     Object.keys(
-      generateOpenApiSpec({ services: [f.service] }).paths[base].post.responses,
+      Brick.generateOpenApiSpec({ services: [f.service] }).paths[base].post
+        .responses,
     ),
   ).toContain("429");
 });
 
 test("rateLimit per operation limits only the operations it names", async () => {
   const f = sqliteFixture({ notes }, ddl);
-  crud(f.service, {
+  Brick.crud(f.service, {
     ...options,
     rateLimit: { create: [{ per: () => "k", max: 1, windowMs: 60_000 }] },
   });
@@ -62,7 +63,7 @@ test("rateLimit per operation limits only the operations it names", async () => 
 test("rateLimit per operation refuses a name that is not an operation", () => {
   const f = sqliteFixture({ notes }, ddl);
   expect(() =>
-    crud(f.service, {
+    Brick.crud(f.service, {
       ...options,
       rateLimit: { make: { per: "ip", max: 1, windowMs: 1000 } } as never,
     }),
@@ -71,8 +72,8 @@ test("rateLimit per operation refuses a name that is not an operation", () => {
 
 test("rateLimit refuses an empty map, as it refuses an empty list", () => {
   const f = sqliteFixture({ notes }, ddl);
-  expect(() => crud(f.service, { ...options, rateLimit: {} })).toThrow(
+  expect(() => Brick.crud(f.service, { ...options, rateLimit: {} })).toThrow(
     /rateLimit/,
   );
-  expect(() => crud(f.service, { ...options, rateLimit: [] })).toThrow();
+  expect(() => Brick.crud(f.service, { ...options, rateLimit: [] })).toThrow();
 });

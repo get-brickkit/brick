@@ -13,17 +13,8 @@ You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/doc
 `runInTransaction(ctx.db, (tx) => ...)` commits everything the function writes when it succeeds, and rolls it back when it fails. Run every query of the transaction on `tx`. An event needs an outbox table in the same database, so add `outboxTable()` to the tables.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  onTransactionCommit,
-  outboxTable,
-  runInTransaction,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { defineListener } from "@brickkit/core";
 import { and, eq, gte, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, Schema } from "effect";
@@ -38,12 +29,12 @@ const orders = sqliteTable("orders", {
   quantity: integer("quantity").notNull(),
 });
 
-const database = defineDatabase({
+const database = Brick.Database("shop", {
   sqlite: "./app.db",
-  tables: { products, orders, outbox: outboxTable("sqlite") },
+  tables: { products, orders, outbox: Brick.outboxTable("sqlite") },
 });
 
-const shop = defineService("shop", {
+const shop = Brick.Service("shop", {
   database,
   events: {
     orderPlaced: Schema.Struct({
@@ -69,7 +60,7 @@ shop.action({
   output: Schema.Struct({ orderId: Schema.Number }),
   errors: [OutOfStock],
   execute: function* ({ input, ctx }) {
-    return yield* runInTransaction(ctx.db, (tx) =>
+    return yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         const [order] = yield* tx
           .insert(orders)
@@ -87,11 +78,13 @@ shop.action({
           .returning({ id: products.id });
         if (taken.length === 0)
           return yield* new OutOfStock({ message: "Not enough stock" });
-        yield* emitEvent(shop.events.orderPlaced, {
+        yield* Brick.emitEvent(shop.events.orderPlaced, {
           orderId: order!.id,
           productId: input.productId,
         });
-        yield* onTransactionCommit(Effect.log(`Order ${order!.id} committed`));
+        yield* Brick.onTransactionCommit(
+          Effect.log(`Order ${order!.id} committed`),
+        );
         return { orderId: order!.id };
       }),
     );
@@ -107,7 +100,7 @@ const notifyWarehouse = defineListener({
 // Creates the tables and one product at startup. Use migrations in production.
 const migrated = Layer.effectDiscard(
   Effect.gen(function* () {
-    yield* syncSchema(database);
+    yield* Brick.syncSchema(database);
     const db = yield* database.Database;
     yield* db
       .insert(products)
@@ -116,7 +109,7 @@ const migrated = Layer.effectDiscard(
   }),
 ).pipe(Layer.provide(database.layer));
 
-export default brick({
+export default Brick.App({
   services: [shop],
   layer: migrated,
   events: { listeners: [notifyWarehouse] },
