@@ -4,7 +4,6 @@ import { getTableConfig as pgTableConfig } from "drizzle-orm/pg-core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
 import { version } from "../package.json";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { get, postJson, track } from "./helpers";
@@ -765,14 +764,11 @@ describe("plugin services", () => {
     });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
+      const service = Brick.Service("delivering", { database });
+      service.listener({ name: "noop", on: "*", run: () => Effect.void });
       const app = track(
         Brick.App({
-          services: [Brick.Service("delivering", { database })],
-          events: {
-            listeners: [
-              defineListener({ name: "noop", on: "*", run: () => Effect.void }),
-            ],
-          },
+          services: [service],
           requestLogging: false,
         }),
       );
@@ -787,7 +783,7 @@ describe("plugin services", () => {
     }
   });
 
-  it("reaches a plugin's listener", async () => {
+  it("reaches the listeners and schedules a plugin adds to its host service", async () => {
     const database = Brick.Database("listened", {
       tables: {
         outbox: Brick.outboxTable("sqlite"),
@@ -804,22 +800,28 @@ describe("plugin services", () => {
     const seen: string[] = [];
     const listening = Brick.Plugin({
       name: "@acme/brick-listening",
-      app: ({ listeners }) => {
-        listeners(
-          defineListener({
-            name: "mailed",
-            on: "*",
-            run: function* () {
-              seen.push((yield* Mailer).send("listener"));
-            },
-          }),
-        );
+      service: ({ service }) => {
+        service.listener({
+          name: "mailed",
+          on: "*",
+          run: function* () {
+            seen.push((yield* Mailer).send("listener"));
+          },
+        });
+        service.schedule({
+          name: "digest",
+          every: "1h",
+          run: function* ({ ctx }) {
+            expect(ctx.db).toBeDefined();
+            seen.push((yield* Mailer).send("schedule"));
+          },
+        });
       },
     });
+    service.use(listening());
     const app = track(
       Brick.App({
         services: [service],
-        plugins: [listening()],
         layer: Layer.mergeAll(mailer("app"), migrate),
         events: { dispatch: { timer: false } },
         requestLogging: false,
@@ -828,7 +830,8 @@ describe("plugin services", () => {
     );
     await app.runPromise(Brick.emitEvent("listened.ping", {}));
     await app.events!.drain();
-    expect(seen).toEqual(["app:listener"]);
+    await app.events!.schedules!.drain();
+    expect(seen).toEqual(["app:listener", "app:schedule"]);
   });
 
   it("fails a call when the app does not provide the service", async () => {

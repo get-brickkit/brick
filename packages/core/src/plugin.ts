@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { HTTP_METHODS, createAction, type AnyAction } from "./action";
+import { HTTP_METHODS, type AnyAction } from "./action";
 import { actionMeta, type PluginRouteBinding } from "./action-meta";
 import type { CallContext } from "./context";
 import { DuplicateNameError } from "./errors";
@@ -445,9 +445,8 @@ export function installPlugin(
           `Duplicate plugin action '${name}' (from plugin '${descriptor.name}')`,
         );
       const { scope: _scope, path: _path, ...rest } = config;
-      const action = createAction(service, { ...rest, name });
+      const action = service.action({ ...rest, name }) as AnyAction;
       actionMeta(action).route = binding;
-      service.action(action);
       ownedActions.add(action);
       state.actions.set(action, binding);
       return action;

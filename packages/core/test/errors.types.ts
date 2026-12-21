@@ -2,7 +2,6 @@
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { defineAction } from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -120,14 +119,14 @@ orders.action({
   execute: () => Effect.void,
 });
 
-// defineAction and a webhook check the same way.
+// A tool and a webhook check the same way.
 declare const both: Effect.Effect<never, Brick.Conflict | Unlisted>;
-defineAction({
+orders.tool({
   name: "standaloneUndeclared",
   // @ts-expect-error: Conflict is standard, but Unlisted is not declared
   execute: () => both,
 });
-defineAction({
+orders.tool({
   name: "standaloneDeclared",
   errors: [Unlisted],
   execute: () => Effect.fail(new Unlisted({ message: "u" })),

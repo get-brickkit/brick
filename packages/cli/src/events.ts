@@ -49,7 +49,7 @@ export async function runEventsCommand(
   const events = app.events;
   if (!events)
     throw new ConfigError(
-      "Brick: this app has no events. Add them with Brick.App({ events: { listeners } }).",
+      "Brick: this app has no events. Declare a listener with service.listener({ name, on, run }).",
     );
   if (options.retry === undefined)
     return formatDeadDeliveries(

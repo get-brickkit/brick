@@ -214,11 +214,12 @@ export const ${names.id}Table = ${pg ? "pgTable" : "sqliteTable"}("${names.id}",
 
   listener: (
     names: Names,
+    service: Owner,
     on: string,
-  ) => `import { defineListener } from "@brickkit/core";
-import { Effect } from "effect";
+  ) => `import { Effect } from "effect";
+import { ${service.id} } from "${service.from}";
 
-export const ${names.id} = defineListener({
+export const ${names.id} = ${service.id}.listener({
   name: "${names.name}",
   on: "${on}",
   // Delivery is at least once: key any write by delivery.deliveryId.
@@ -226,10 +227,10 @@ export const ${names.id} = defineListener({
 });
 `,
 
-  schedule: (names: Names) => `import { defineSchedule } from "@brickkit/core";
-import { Effect } from "effect";
+  schedule: (names: Names, service: Owner) => `import { Effect } from "effect";
+import { ${service.id} } from "${service.from}";
 
-export const ${names.id} = defineSchedule({
+export const ${names.id} = ${service.id}.schedule({
   name: "${names.name}",
   cron: "0 3 * * *",
   timeZone: "UTC",

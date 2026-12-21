@@ -133,7 +133,7 @@ A lesson is a folder in `content/tutorial/NN-slug/`. The `NN` prefix orders it, 
 
 ```text
 lesson.md           frontmatter (title, description), the text, then "## Assignment"
-start/src/*.ts      the files the editor opens with; src/app.ts must export default brick(...)
+start/src/*.ts      the files the editor opens with; src/app.ts must export default Brick.App(...)
 solution/src/*.ts   the answer, with the same paths (it may add files)
 checks.ts           export default checks([check(title, async (api) => { ... })])
 ```

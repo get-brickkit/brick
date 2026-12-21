@@ -226,7 +226,11 @@ const NO_OUTBOX =
  * among the services' databases.
  */
 export function createEvents(
-  options: EventsOptions,
+  options: EventsOptions & {
+    /** The listeners and schedules of the services. */
+    readonly listeners?: readonly EventListener[];
+    readonly schedules?: readonly Schedule[];
+  },
   services: readonly AnyService[],
   telemetry = false,
   role: Role = "all",

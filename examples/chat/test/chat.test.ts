@@ -22,7 +22,7 @@ const testApp = () =>
     layer: Layer.effectDiscard(Brick.syncSchema(database)).pipe(
       Layer.provide(database.layer),
     ),
-    events: { ...options.events, dispatch: { timer: false } },
+    events: { dispatch: { timer: false } },
   });
 
 const unknownRoom = () => crypto.randomUUID();

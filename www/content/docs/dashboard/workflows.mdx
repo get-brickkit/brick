@@ -8,7 +8,6 @@ The Workflows view lists the runs of your app's workflow engine, newest first, a
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
 const database = Brick.Database("main", {
@@ -16,8 +15,12 @@ const database = Brick.Database("main", {
   sqlite: "app.sqlite",
 });
 export const layer = Brick.workflowEngine(database);
+const shop = Brick.Service("shop", {
+  database,
+  uses: [Brick.WorkflowEngine.WorkflowEngine],
+});
 // ---cut---
-const fulfil = defineListener({
+shop.listener({
   name: "fulfil",
   on: "shop.placed",
   workflow: true,

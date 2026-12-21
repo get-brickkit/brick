@@ -7,16 +7,17 @@ snippets: checked
 The Schedules view lists every schedule of the app, with when it is next due, when it last succeeded, and its last five runs. It reads the schedule table, so what you see is what the scheduler sees. These two schedules:
 
 ```ts
-import { defineSchedule } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
+const pages = Brick.Service("pages");
 // ---cut---
-const cleanup = defineSchedule({
+pages.schedule({
   name: "cleanup",
   every: "1m",
   run: () => Effect.log("cleanup ran"),
 });
 
-const nightlyReport = defineSchedule({
+pages.schedule({
   name: "nightly-report",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
@@ -31,7 +32,7 @@ show as two rows:
 | `cleanup`        | `every 1m`                  | Dec 7, 23:00 | Dec 7, 22:59 | `succeeded` |
 | `nightly-report` | `0 3 * * * (Europe/Berlin)` | Dec 8, 03:00 | none         |             |
 
-The view needs the app to have schedules, which means a `scheduleTable()` in one database and the schedules in `Brick.App({ events: { schedules } })`. See [Schedules](/docs/schedules).
+The view needs the app to have schedules, which means a `scheduleTable()` in one database and a service that declares them. See [Schedules](/docs/schedules).
 
 ## Each column comes from the schedule table
 

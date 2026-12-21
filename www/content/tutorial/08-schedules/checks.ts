@@ -30,7 +30,7 @@ export default checks([
     }
     expect((await titles(api)).length).toBe(
       0,
-      "The note was never deleted. Is the schedule in brick({ events: { schedules } }), and is schedules in the database's tables?",
+      "The note was never deleted. Does src/jobs.ts declare it with notesService.schedule, and is schedules in the database's tables?",
     );
   }),
 ]);

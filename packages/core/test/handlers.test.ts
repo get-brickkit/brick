@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
-import { defineAction, defineTool } from "../src";
 import { get, postJson, track } from "./helpers";
 import { closed, openSocket, run, start } from "./socket-helpers";
 
@@ -204,8 +203,9 @@ describe("actions", () => {
     expect(mailer.sent).toEqual(["2"]);
   });
 
-  it("takes a generator in an action and a tool defined outside a service", async () => {
-    const standalone = defineAction({
+  it("takes a generator in an action and a tool", async () => {
+    const service = Brick.Service("tools");
+    const add = service.action({
       name: "add",
       input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
       execute: function* ({ input }) {
@@ -213,7 +213,7 @@ describe("actions", () => {
         return input.a + input.b;
       },
     });
-    const tool = defineTool({
+    const tool = service.tool({
       name: "echo",
       input: Schema.Struct({ message: Schema.String }),
       output: Schema.String,
@@ -222,13 +222,10 @@ describe("actions", () => {
         return `Echo: ${input.message}`;
       },
     });
-    expect(await Effect.runPromise(standalone.run({ a: 1, b: 2 }))).toBe(3);
+    expect(await Effect.runPromise(add.run({ a: 1, b: 2 }))).toBe(3);
     expect(await Effect.runPromise(tool.run({ message: "hi" }))).toBe(
       "Echo: hi",
     );
-    const service = Brick.Service("tools");
-    service.action(standalone);
-    service.tool(tool);
     const app = serve(service);
     const response = await postJson(app, "/api/tools/add", { a: 2, b: 3 });
     expect(await response.json()).toBe(5);

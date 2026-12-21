@@ -15,13 +15,13 @@ const drizzle = await import(fromExample("drizzle-orm")).catch(() => undefined);
 
 const mod = await import(pathToFileURL(resolve(entry)).href);
 
-// Accept a BrickApp (default or `app`), or a `buildApp()` factory.
+// Accept an app (default or `app`), or a `buildApp()` factory.
 async function resolveApp() {
   for (const candidate of [mod.default, mod.app]) {
     if (core.isBrickApp?.(candidate)) return candidate;
   }
   if (typeof mod.buildApp === "function") return await mod.buildApp();
-  throw new Error(`${entry}: export a BrickApp or buildApp()`);
+  throw new Error(`${entry}: export an app or buildApp()`);
 }
 
 const app = await resolveApp();

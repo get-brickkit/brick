@@ -42,8 +42,7 @@ describe("brick add", () => {
         `import { shop } from "./services/shop/shop.service";`,
       );
       expect(entry).toContain("services: [orders, shop]");
-      expect(entry).toContain("listeners: [onCheckout]");
-      expect(entry).toContain("schedules: [sweepCarts]");
+      expect(entry).not.toContain("onCheckout");
       expect(read(root, "src/services/shop/shop.service.ts")).toContain(
         "tables: { cart: cartTable }",
       );
@@ -110,15 +109,15 @@ describe("brick add", () => {
     async () => {
       const root = await app();
       const app0 = read(root, "src/app.ts");
-      const result = await add(root, "listener", "send-receipt", "--dry-run");
+      const result = await add(root, "service", "billing", "--dry-run");
       expect(result.code).toBe(0);
       expect(result.stdout).toContain(
-        `would create ${S}/listeners/send-receipt.listener.ts`,
+        "would create src/services/billing/billing.service.ts",
       );
-      expect(result.stdout).toContain(`name: "send-receipt"`);
+      expect(result.stdout).toContain(`Brick.Service("billing")`);
       expect(result.stdout).toContain("would update src/app.ts");
-      expect(result.stdout).toContain("+ import { sendReceipt }");
-      expect(existsSync(join(root, `${S}/listeners`))).toBe(false);
+      expect(result.stdout).toContain("+ import { billing }");
+      expect(existsSync(join(root, "src/services/billing"))).toBe(false);
       expect(read(root, "src/app.ts")).toBe(app0);
     },
     60 * SECONDS,

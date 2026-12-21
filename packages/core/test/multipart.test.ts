@@ -2,7 +2,6 @@ import { expect, it } from "bun:test";
 import { createBrickClient } from "../src/client";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { defineTool } from "../src";
 import { track } from "./helpers";
 
 function filesApp() {
@@ -265,7 +264,7 @@ it("takes a tuple field: it is no file, in routes and in OpenAPI", async () => {
 
 it("keeps file input out of MCP: a tool cannot take files", () => {
   expect(() =>
-    defineTool({
+    Brick.Service("uploads").tool({
       name: "upload",
       input: Schema.Struct({ file: Brick.UploadedFile() }),
       execute: () => Effect.succeed("ok"),

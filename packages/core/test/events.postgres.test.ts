@@ -10,7 +10,7 @@ import {
   Scope,
 } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
+import { makeListener } from "../src/events/listener";
 import { makeDispatcher } from "../src/events/dispatcher";
 import { createEvents } from "../src/events/hub";
 import { disposeAfter, sync, waitFor } from "./events-helpers";
@@ -50,8 +50,8 @@ async function setup(listeners: ListenerConfig[], dispatch: object = {}) {
     max: 10,
   });
   const service = Brick.Service(`events_pg_${suffix}`, { database });
-  const options: Brick.EventsOptions = {
-    listeners: listeners.map((config) => defineListener(config as any)),
+  const options: Parameters<typeof createEvents>[0] = {
+    listeners: listeners.map((config) => makeListener(config as any)),
     dispatch: { timer: false, maxBackoffMs: 5, ...dispatch },
   };
   const events = createEvents(options, [service]);

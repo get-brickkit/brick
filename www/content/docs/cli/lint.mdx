@@ -144,7 +144,7 @@ An app rule. The project calls `Brick.App()` once, in the configured entry. A se
 ```ts title="src/services/orders/test-app.ts" nocheck="a code sample a rule flags, with names it does not define"
 import * as Brick from "@brickkit/core";
 
-// Flagged: brick() is called outside the entry (src/app.ts); keep one app.
+// Flagged: Brick.App() is called outside the entry (src/app.ts); keep one app.
 export const app = Brick.App({ services: [ordersService] });
 ```
 
@@ -299,23 +299,21 @@ A warning. A listener that writes keys the write by `deliveryId` or uses `onConf
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: This listener writes without deliveryId or onConflictDoNothing.
-defineListener({
+shipments.listener({
   name: "record-shipment",
   on: "orders.shipped",
-  run: function* ({ payload }) {
-    const db = yield* database.Database;
-    yield* db.insert(shipments).values({ orderId: payload.id });
+  run: function* ({ payload, ctx }) {
+    yield* ctx.db.insert(shipmentRows).values({ orderId: payload.id });
   },
 });
 
 // Fix: key the row by the delivery.
-defineListener({
+shipments.listener({
   name: "record-shipment",
   on: "orders.shipped",
-  run: function* ({ payload, deliveryId }) {
-    const db = yield* database.Database;
-    yield* db
-      .insert(shipments)
+  run: function* ({ payload, deliveryId, ctx }) {
+    yield* ctx.db
+      .insert(shipmentRows)
       .values({ id: deliveryId, orderId: payload.id })
       .onConflictDoNothing();
   },

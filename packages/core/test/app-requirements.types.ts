@@ -3,7 +3,6 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer } from "effect";
 import type { MissingFromLayer } from "../src/app-requirements";
 import * as Brick from "../src";
-import { defineAction } from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -59,7 +58,7 @@ const ping = orders.action({
   public: true,
   execute: () => Effect.void,
 });
-const outside = defineAction({
+const outside = Brick.Service("outside").action({
   name: "outside",
   execute: () => Effect.flatMap(Mailer, (mailer) => mailer.send("x")),
 });

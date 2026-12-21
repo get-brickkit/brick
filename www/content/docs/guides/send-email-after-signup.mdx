@@ -16,7 +16,6 @@ Declare the event's payload in `events` on the service. Brick names it `<service
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 
@@ -32,8 +31,21 @@ const database = Brick.Database("accounts", {
   tables: { users, outbox },
 });
 
+class Mailer extends Context.Service<
+  Mailer,
+  {
+    readonly send: (message: {
+      to: string;
+      subject: string;
+      text: string;
+      idempotencyKey: string;
+    }) => Effect.Effect<void>;
+  }
+>()("app/Mailer") {}
+
 const accounts = Brick.Service("accounts", {
   database,
+  uses: [Mailer],
   events: {
     signedUp: Schema.Struct({
       userId: Schema.String,
@@ -63,18 +75,6 @@ accounts.action({
   },
 });
 
-class Mailer extends Context.Service<
-  Mailer,
-  {
-    readonly send: (message: {
-      to: string;
-      subject: string;
-      text: string;
-      idempotencyKey: string;
-    }) => Effect.Effect<void>;
-  }
->()("app/Mailer") {}
-
 // Logs each email. Replace it with a real provider in production.
 const consoleMailer = Layer.succeed(Mailer)({
   send: (message) =>
@@ -83,7 +83,7 @@ const consoleMailer = Layer.succeed(Mailer)({
     ),
 });
 
-const welcomeEmail = defineListener({
+accounts.listener({
   name: "welcome-email",
   on: accounts.events.signedUp,
   run: function* ({ payload, deliveryId }) {
@@ -105,7 +105,6 @@ const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
 export default Brick.App({
   services: [accounts],
   layer: Layer.merge(migrated, consoleMailer),
-  events: { listeners: [welcomeEmail] },
 });
 ```
 
@@ -113,7 +112,7 @@ On PostgreSQL, call `outboxTable("postgres")` and define `users` with `drizzle-o
 
 ## Send the email from a listener
 
-The second half of the file defines the listener. `defineListener` takes a unique `name`, the event in `on`, and a `run` generator. Because `on` is the declared event, `payload` has the event's type.
+The second half of the file defines the listener. `service.listener` takes a unique `name`, the event in `on`, and a `run` generator. Because `on` is the declared event, `payload` has the event's type.
 
 `run` reads the mailer with `yield* Mailer`. `Mailer` is a `Context.Service`, and the app's `layer` provides the console version. To send through a real provider, provide a layer that calls its API instead, as [Send email with Resend](/docs/guides/send-email-with-resend) does. A test provides a fake in the same way.
 

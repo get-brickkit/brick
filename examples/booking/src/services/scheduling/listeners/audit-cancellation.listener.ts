@@ -1,14 +1,11 @@
-import { defineListener } from "@brickkit/core";
-import { events } from "../scheduling.events";
-import { database } from "../scheduling.service";
+import { scheduling } from "../scheduling.service";
 import { auditLines } from "../tables/audit-line.table";
 
-export const auditCancellation = defineListener({
+export const auditCancellation = scheduling.listener({
   name: "audit-cancellation",
-  on: events.bookingCancelled,
-  run: function* ({ payload, deliveryId }) {
-    const db = yield* database.Database;
-    yield* db
+  on: scheduling.events.bookingCancelled,
+  run: function* ({ payload, deliveryId, ctx }) {
+    yield* ctx.db
       .insert(auditLines)
       .values({
         id: deliveryId,

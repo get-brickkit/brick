@@ -131,7 +131,7 @@ const session = <E>(
         TestApp.layer({
           ...options,
           ...(behindProxy && { clientIp: proxyHeader }),
-          events: { ...options.events, dispatch: { timer: false } },
+          events: { dispatch: { timer: false } },
         }),
       ),
     ),

@@ -2,13 +2,13 @@
 // test to kill: `bun schedule-crash.ts <database url> <table name>`.
 import { Context, Effect, Scope } from "effect";
 import * as Brick from "../../src";
-import { defineSchedule } from "../../src";
+import { makeSchedule } from "../../src/schedules/schedule";
 import { makeScheduler } from "../../src/schedules/scheduler";
 
 const [url, name] = process.argv.slice(2) as [string, string];
 const table = Brick.scheduleTable("postgres", { name });
 const database = Brick.Database("main", { postgres: url, tables: { table } });
-const schedule = defineSchedule({
+const schedule = makeSchedule({
   name: "job",
   every: "1h",
   run: () => Effect.void,

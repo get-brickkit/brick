@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 
 const OUTBOX_DDL = `create table if not exists brick_outbox (
   seq integer primary key autoincrement,
@@ -103,16 +102,14 @@ export function createEventsApp(
       name: "note.create",
       payload: { seeded: true },
     });
+  service.listener({
+    name: "collector",
+    on: "note.create",
+    run: ({ payload }) => Effect.sync(() => void received.push(payload)),
+  });
   const app = Brick.App({
     services: [service],
     events: {
-      listeners: [
-        defineListener({
-          name: "collector",
-          on: "note.create",
-          run: ({ payload }) => Effect.sync(() => void received.push(payload)),
-        }),
-      ],
       dispatch,
     },
     requestLogging: false,

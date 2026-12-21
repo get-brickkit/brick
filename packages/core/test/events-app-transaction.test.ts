@@ -8,7 +8,7 @@ import {
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
+import { makeListener } from "../src/events/listener";
 import { createEvents } from "../src/events/hub";
 import { disposeAfter, OUTBOX_DDL, waitFor } from "./events-helpers";
 import {
@@ -29,7 +29,7 @@ useDatabase();
 
 async function setup(engine: "sqlite" | "postgres") {
   const heard: Brick.EventDelivery[] = [];
-  const listener = defineListener({
+  const listener = makeListener({
     name: "heard",
     on: "item.refunded",
     run: (delivery) => Effect.sync(() => void heard.push(delivery)),

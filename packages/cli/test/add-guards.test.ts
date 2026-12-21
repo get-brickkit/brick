@@ -128,7 +128,9 @@ describe("brick add wires what brick new writes", () => {
       await addIn(root, "listener", "hear", { service: "billing" });
       const entry = read(root, "src/app.ts");
       expect(entry).toContain("services: [orders, billing]");
-      expect(entry).toContain("events: { listeners: [hear] }");
+      expect(
+        read(root, "src/services/billing/listeners/hear.listener.ts"),
+      ).toContain("billing.listener({");
       expect(entry).toContain("export default Brick.App(appOptions);");
       await check(root);
     },

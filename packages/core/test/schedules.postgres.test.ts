@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { Context, Effect, Fiber, ManagedRuntime, Scope } from "effect";
 import * as Brick from "../src";
-import { defineSchedule } from "../src";
+import { makeSchedule } from "../src/schedules/schedule";
 import { makeScheduler } from "../src/schedules/scheduler";
 import { waitFor } from "./events-helpers";
 import { cleanupAfterAll, requireDatabase, useDatabase } from "./postgres";
@@ -41,7 +41,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
         db,
         table,
         schedules: [
-          defineSchedule({ name: "job", every: "1h", run: () => Effect.void }),
+          makeSchedule({ name: "job", every: "1h", run: () => Effect.void }),
         ],
         runner: () => {
           running = true;
@@ -104,7 +104,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
   });
 
   const options = { timer: false, intervalMs: 1000, claimTimeoutMs: 300 };
-  const every = defineSchedule({
+  const every = makeSchedule({
     name: "job",
     every: "1h",
     run: () => Effect.void,

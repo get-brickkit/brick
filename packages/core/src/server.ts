@@ -119,6 +119,7 @@ import {
   type PluginEndpoint,
 } from "./plugin";
 import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
+import { rejectRemoved } from "./guard";
 import { checkRecordAccess } from "./resource";
 import type { AnyDatabaseHandle } from "./db";
 import type { PluginInstance } from "./define-plugin";
@@ -255,7 +256,7 @@ export interface AppOptions<
   /** Log `METHOD /path → status (Nms)` per request (default true). */
   requestLogging?: boolean | RequestLoggingOptions;
   /**
-   * The listeners and schedules that belong to no service, and delivery. Events
+   * How this process delivers events and runs schedules. Events
    * are recorded in the same transaction as the writes that cause them once a
    * service's database holds an `outboxTable()`. An app whose services declare
    * listeners or schedules has events without this option, with the default settings.
@@ -358,7 +359,7 @@ export interface App<ROut = any> {
   drain(timeoutMs?: number): Promise<void>;
   /** The raw socket routes of this app: connections open now and whether it is draining. */
   rawSockets(): RawSocketStats;
-  /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option, or listeners or schedules of a service or a plugin. */
+  /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option, or listeners or schedules of a service. */
   readonly events: AppEvents | undefined;
   /**
    * Run `effect` in the app's runtime, with the services its layer, databases,
@@ -907,24 +908,16 @@ export function createApp(options: AppOptions, host?: Host): HostedApp {
         ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
       )
     : infrastructureLayer;
-  // A part of a service that `events` lists too is one part, not two of the same name.
-  const { listeners = [], schedules = [] } = options.events ?? {};
-  const ownListeners = [
-    ...services
-      .flatMap((service) => service.listListeners())
-      .filter((listener) => !listeners.includes(listener)),
-    ...plugins.listeners,
-  ];
-  const ownSchedules = services
-    .flatMap((service) => service.listSchedules())
-    .filter((schedule) => !schedules.includes(schedule));
+  if (options.events)
+    rejectRemoved("Brick.App({ events })", options.events, [
+      "listeners",
+      "schedules",
+    ]);
+  const listeners = services.flatMap((service) => service.listListeners());
+  const schedules = services.flatMap((service) => service.listSchedules());
   const eventsOptions =
-    options.events || ownListeners.length || ownSchedules.length
-      ? {
-          ...options.events,
-          listeners: [...listeners, ...ownListeners],
-          schedules: [...schedules, ...ownSchedules],
-        }
+    options.events || listeners.length || schedules.length
+      ? { ...options.events, listeners, schedules }
       : undefined;
   if (!eventsOptions)
     for (const service of services) {

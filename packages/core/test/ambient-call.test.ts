@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, Logger, References, Schema } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { postJson, track } from "./helpers";
 
@@ -42,19 +41,18 @@ const withListener = (
   service: ReturnType<typeof setup>["service"],
   migrate: Layer.Layer<never, any, never>,
   run: (delivery: Brick.EventDelivery) => Effect.Effect<void>,
-) =>
-  track(
+) => {
+  service.listener({ name: "seen", on: "*", run });
+  return track(
     Brick.App({
       services: [service],
       layer: migrate,
-      events: {
-        listeners: [defineListener({ name: "seen", on: "*", run })],
-        dispatch: { timer: false },
-      },
+      events: { dispatch: { timer: false } },
       requestLogging: false,
       docs: false,
     }),
   );
+};
 
 describe("emitEvent without a ctx", () => {
   it("records from an action, with the call's trace id", async () => {

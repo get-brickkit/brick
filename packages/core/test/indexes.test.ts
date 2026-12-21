@@ -4,7 +4,6 @@ import { pgTable, text as pgText } from "drizzle-orm/pg-core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { defineResource } from "../src";
 
 const pages = sqliteTable("pages", {
   id: text("id").primaryKey(),
@@ -112,14 +111,12 @@ it("hasSensitive finds a marked value anywhere in a schema", () => {
   expect(Brick.hasSensitive(undefined)).toBe(false);
 });
 
-it("defineResource is what service.resource calls", () => {
+it("names a resource by its id column, and refuses a name with a slash", () => {
   const service = Brick.Service("declared");
-  const resource = defineResource(service, { name: "page", table: pages });
+  const resource = service.resource({ name: "page", table: pages });
   expect(resource.idField).toBe("id");
   expect(resource.serviceName).toBe("declared");
-  // It does not register the resource: the service does.
-  expect(service.getResource("page")).toBeUndefined();
-  expect(() => defineResource(service, { name: "a/b", table: pages })).toThrow(
+  expect(() => service.resource({ name: "a/b", table: pages })).toThrow(
     "Invalid resource name",
   );
 });

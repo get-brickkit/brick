@@ -107,8 +107,6 @@ start(hosted.pipe(Layer.provide(Layer.succeed(otherDb.Client)(client))));
 Brick.layer({ services: [plain], layer: MailerLive });
 // @ts-expect-error the dashboard listens on a port of its own
 Brick.layer({ services: [plain], dashboard: { port: 1 } });
-// @ts-expect-error every listener belongs to a service
-Brick.layer({ services: [plain], events: { listeners: [] } });
 
 // ── the running app ────────────────────────────────────────────────────
 const program = Effect.gen(function* () {

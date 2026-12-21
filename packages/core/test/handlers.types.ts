@@ -1,7 +1,6 @@
 // Compile-time checks for generator handlers: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { defineAction, defineTool } from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -179,8 +178,9 @@ service.action({
   },
 });
 
-// A standalone action, a tool and a webhook take generators too.
-const standalone = defineAction({
+// An action of a service without middleware, a tool and a webhook take generators too.
+const bare = Brick.Service("plain");
+const standalone = bare.action({
   name: "standalone",
   input: Schema.Struct({ n: Schema.Number }),
   execute: function* ({ input }) {
@@ -193,7 +193,7 @@ declare const standaloneResult: Effect.Success<
   ReturnType<typeof standalone.run>
 >;
 assert<Equal<typeof standaloneResult, number>>();
-const tool = defineTool({
+const tool = bare.tool({
   name: "tool",
   input: Schema.Struct({ message: Schema.String }),
   output: Schema.String,
@@ -250,10 +250,10 @@ const publicTool: ToolConfig = {
 };
 void [withoutPublic, actionWithoutPublic, publicTool];
 // A public tool still cannot need what the middleware provides.
+// @ts-expect-error a public tool skips the middleware, so `Actor` is missing
 service.tool({
   name: "public-needs-actor",
   public: true,
-  // @ts-expect-error a public tool skips the middleware, so `Actor` is missing
   execute: function* () {
     return (yield* Actor).id;
   },

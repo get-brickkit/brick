@@ -7,7 +7,6 @@ import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
 import { postJson, track } from "./helpers";
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
@@ -132,22 +131,20 @@ function fixture(extra?: (order: any) => void) {
   });
   extra?.(order);
   const seen: Brick.EventDelivery[] = [];
+  service.listener({
+    name: "on-shipped",
+    on: service.events.shipped,
+    run: (delivery) => Effect.sync(() => void seen.push(delivery)),
+  });
+  service.listener({
+    name: "on-added",
+    on: service.events.itemAdded,
+    run: () => Effect.void,
+  });
   const app = track(
     Brick.App({
       services: [service],
       events: {
-        listeners: [
-          defineListener({
-            name: "on-shipped",
-            on: service.events.shipped,
-            run: (delivery) => Effect.sync(() => void seen.push(delivery)),
-          }),
-          defineListener({
-            name: "on-added",
-            on: service.events.itemAdded,
-            run: () => Effect.void,
-          }),
-        ],
         dispatch: { timer: false },
       },
       requestLogging: false,

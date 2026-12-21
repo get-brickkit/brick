@@ -52,7 +52,7 @@ export async function runSchedulesCommand(
   const schedules = app.events?.schedules;
   if (!schedules)
     throw new ConfigError(
-      "Brick: this app has no schedules. Add them with Brick.App({ events: { schedules } }).",
+      "Brick: this app has no schedules. Declare one with service.schedule({ name, cron, run }).",
     );
   if (options.run === undefined) return formatSchedules(await schedules.list());
   try {

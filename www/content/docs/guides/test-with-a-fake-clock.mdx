@@ -14,7 +14,6 @@ The app below deletes expired sessions at 03:00 Berlin time and sends a welcome 
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
-import { defineListener, defineSchedule } from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -41,6 +40,7 @@ export class Mailer extends Context.Service<
 
 export const accounts = Brick.Service("accounts", {
   database,
+  uses: [Mailer],
   events: { signedUp: Schema.Struct({ email: Schema.String }) },
 });
 
@@ -55,7 +55,7 @@ export const signUp = accounts.action({
   },
 });
 
-export const welcome = defineListener({
+export const welcome = accounts.listener({
   name: "welcome-email",
   on: accounts.events.signedUp,
   run: function* ({ payload }) {
@@ -63,13 +63,14 @@ export const welcome = defineListener({
   },
 });
 
-export const cleanup = defineSchedule({
+export const cleanup = accounts.schedule({
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
-  run: function* ({ slot }) {
-    const db = yield* database.Database;
-    yield* db.delete(sessions).where(lt(sessions.expiresAt, new Date(slot)));
+  run: function* ({ slot, ctx }) {
+    yield* ctx.db
+      .delete(sessions)
+      .where(lt(sessions.expiresAt, new Date(slot)));
   },
 });
 
@@ -85,7 +86,6 @@ const MailerLive = Layer.succeed(Mailer)({
 export default Brick.App({
   services: [accounts],
   layer: Layer.mergeAll(migrated, MailerLive),
-  events: { listeners: [welcome], schedules: [cleanup] },
 });
 ```
 
@@ -111,12 +111,10 @@ import { TestClock } from "effect/testing";
 import {
   Mailer,
   accounts,
-  cleanup,
   database,
   migrated,
   sessions,
   signUp,
-  welcome,
 } from "../src/app";
 
 // A mailer that fails its first send, then records each mail.
@@ -135,8 +133,6 @@ const app = TestApp.layer({
   services: [accounts],
   layer: Layer.mergeAll(migrated, FlakyMailer),
   events: {
-    listeners: [welcome],
-    schedules: [cleanup],
     dispatch: { timer: false },
   },
 });

@@ -3,7 +3,6 @@ import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Fiber, Layer } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
 import { OUTBOX_DDL, sync } from "./events-helpers";
 import { track } from "./helpers";
 
@@ -21,6 +20,11 @@ function setup(stops = track) {
     sqlite: ":memory:",
   });
   const service = Brick.Service(`app_run_${++serial}`, { database });
+  service.listener({
+    name: "heard",
+    on: "mail.*",
+    run: (delivery) => sync(() => heard.push(delivery)),
+  });
   const app = stops(
     Brick.App({
       services: [service],
@@ -35,13 +39,6 @@ function setup(stops = track) {
         ),
       ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>,
       events: {
-        listeners: [
-          defineListener({
-            name: "heard",
-            on: "mail.*",
-            run: (delivery) => sync(() => heard.push(delivery)),
-          }),
-        ],
         dispatch: { timer: false },
       },
       requestLogging: false,

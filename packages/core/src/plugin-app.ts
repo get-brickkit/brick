@@ -6,7 +6,6 @@ import type {
   PluginManifest,
 } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
-import type { EventListener } from "./events/types";
 
 export const INTERNALS = Symbol.for("brickkit.core.plugin.internals");
 interface Installation {
@@ -107,7 +106,6 @@ export function setupAppPlugins(
 
   const lifecycles: PluginLifecycle[] = [];
   const middleware: Hook[] = [];
-  const listeners: EventListener[] = [];
   const listed: InstalledPlugin[] = [];
   for (const plugin of ordered) {
     const { manifest, options, installs, dashboard } = internalsOf(plugin)!;
@@ -135,9 +133,6 @@ export function setupAppPlugins(
       middleware(hook) {
         middleware.push(handler(`${manifest.name}.middleware`, hook));
       },
-      listeners(...items) {
-        listeners.push(...items);
-      },
     });
     const run = (hooks: Hook[]) =>
       Effect.forEach(hooks, (hook) => hook(lifecycle), {
@@ -148,7 +143,6 @@ export function setupAppPlugins(
   return {
     lifecycles,
     middleware,
-    listeners,
     plugins: listed,
   };
 }

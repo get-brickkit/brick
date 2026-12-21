@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import * as Brick from "@brickkit/core";
-import { defineSchedule } from "@brickkit/core";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { startInspector } from "../src/dev-inspector";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
@@ -476,17 +475,14 @@ describe("startProductionDashboard", () => {
     const database = await schedulesDatabase();
     const port = await freePort();
     const serve = spyOn(Bun, "serve");
+    const service = Brick.Service("reports", { database });
+    service.schedule({
+      name: "nightly",
+      every: "6h",
+      run: () => Effect.void,
+    });
     const app = Brick.App({
-      services: [Brick.Service("reports", { database })],
-      events: {
-        schedules: [
-          defineSchedule({
-            name: "nightly",
-            every: "6h",
-            run: () => Effect.void,
-          }),
-        ],
-      },
+      services: [service],
       requestLogging: false,
       docs: false,
       dashboard: { port, auth: { token }, inspector: true },
@@ -553,17 +549,16 @@ describe("startProductionDashboard", () => {
     ) {
       const database = await schedulesDatabase();
       const port = await freePort();
+      const service = Brick.Service("reports", { database });
+      service.schedule({
+        name: "nightly",
+        every: "6h",
+        run: () => Effect.void,
+      });
       const app = Brick.App({
-        services: [Brick.Service("reports", { database })],
+        services: [service],
         events: {
           ...events,
-          schedules: [
-            defineSchedule({
-              name: "nightly",
-              every: "6h",
-              run: () => Effect.void,
-            }),
-          ],
         },
         requestLogging: false,
         docs: false,

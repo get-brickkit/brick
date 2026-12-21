@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import * as Brick from "../src";
-import { defineEvents, defineListener } from "../src";
+import { makeListener } from "../src/events/listener";
 import type { AnySchema } from "../src/action";
 import { createEvents } from "../src/events/hub";
 import { OUTBOX_DDL } from "./events-helpers";
@@ -90,7 +90,7 @@ function fixture(options: FixtureOptions = {}) {
       : createEvents(
           {
             listeners: [
-              defineListener({
+              makeListener({
                 name: "recorder",
                 on: options.on ?? ["person.*"],
                 run: (delivery) => Effect.sync(() => void seen.push(delivery)),
@@ -628,11 +628,6 @@ describe("the event catalog of a service", () => {
         },
       }),
     ).toThrow("payload marks '/token' Sensitive");
-  });
-
-  it("keeps defineEvents for events declared away from a service", () => {
-    const orders = defineEvents("orders", { shipped: Schema.Struct({}) });
-    expect(orders.shipped.name).toBe("orders.shipped");
   });
 });
 

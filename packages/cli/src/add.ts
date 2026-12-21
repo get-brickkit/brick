@@ -425,28 +425,6 @@ export function planAdd(
       );
     return next;
   };
-  /** Add `id` to the array at `path` in `Brick.App({ ... })`, with its import. */
-  const registerInApp = (
-    id: string,
-    from: string,
-    path: string[],
-    label: string,
-  ) => {
-    const line = `import { ${id} } from "${specifier(project.entry, from)}";`;
-    edit(
-      project.entry,
-      `In ${entry}, add ${line} and put ${id} in ${label}.`,
-      (source) =>
-        addToCall(
-          imported(project.entry, source, line, id),
-          coreNames(source, "App")[0] ?? "Brick.App",
-          path,
-          id,
-          "array",
-        ),
-    );
-  };
-
   if (kind === "service") {
     const dir = join(project.services, stem);
     const file = join(dir, `${stem}.service.ts`);
@@ -456,11 +434,18 @@ export function planAdd(
       file,
       templates.service(service, { sqlite: options.db === "sqlite" }),
     );
-    registerInApp(
-      service.id,
-      file,
-      ["services"],
-      "the services of Brick.App({ ... })",
+    const line = `import { ${service.id} } from "${specifier(project.entry, file)}";`;
+    edit(
+      project.entry,
+      `In ${entry}, add ${line} and put ${service.id} in the services of Brick.App({ ... }).`,
+      (source) =>
+        addToCall(
+          imported(project.entry, source, line, service.id),
+          coreNames(source, "App")[0] ?? "Brick.App",
+          ["services"],
+          service.id,
+          "array",
+        ),
     );
     return plan;
   }
@@ -646,13 +631,7 @@ export function planAdd(
     case "listener": {
       write(
         file,
-        templates.listener(def, options.on ?? `${service.name}.changed`),
-      );
-      registerInApp(
-        def.id,
-        file,
-        ["events", "listeners"],
-        "events.listeners of Brick.App({ ... })",
+        templates.listener(def, here, options.on ?? `${service.name}.changed`),
       );
       if (!/outboxTable\(/.test(text))
         plan.notes.push(
@@ -666,13 +645,7 @@ export function planAdd(
         throw new ConfigError(
           `Brick: a schedule keeps its state in a scheduleTable(), and no database in this app has one. Add schedules: Brick.scheduleTable("sqlite") to the tables of a database (Brick.scheduleTable("postgres") for Postgres), run the migration, then run \`brick add\` again.`,
         );
-      write(file, templates.schedule(def));
-      registerInApp(
-        def.id,
-        file,
-        ["events", "schedules"],
-        "events.schedules of Brick.App({ ... })",
-      );
+      write(file, templates.schedule(def, here));
       break;
     }
     case "workflow": {

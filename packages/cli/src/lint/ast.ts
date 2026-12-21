@@ -227,12 +227,7 @@ export interface Definition {
 /** What each function of `@brickkit/core` that takes a definition defines, by the name it exports. */
 const DEFINE_FUNCTIONS: Record<string, Definition["kind"]> = {
   Service: "service",
-  defineAction: "action",
-  defineTool: "tool",
-  defineListener: "listener",
-  defineSchedule: "schedule",
   Plugin: "plugin",
-  defineResource: "resource",
   crud: "crud",
 };
 
@@ -286,11 +281,6 @@ export function definitionOf(call: Node): Definition | undefined {
       ? "table"
       : undefined;
   if (kind) {
-    // defineResource(service, config) is service.resource(config).
-    if (kind === "resource")
-      return first?.type === "Identifier"
-        ? attached(call, kind, first.name, second)
-        : undefined;
     if (kind === "service" || kind === "table") {
       const name = stringValue(first);
       if (name === undefined) return undefined;

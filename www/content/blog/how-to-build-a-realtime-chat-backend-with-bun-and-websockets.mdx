@@ -185,7 +185,7 @@ import { Message } from "./message";
 export const chatEvents = { messagePosted: Message };
 ```
 
-The service ties the database, the middleware and the events together. `name: "main"` is the migrations folder, `drizzle/main`:
+The service ties the database, the middleware and the events together. `"main"` is the migrations folder, `drizzle/main`:
 
 ```ts title="src/services/chat/chat.service.ts"
 import * as Brick from "@brickkit/core";
@@ -400,11 +400,10 @@ A client joins `room:<id>`. `join` says yes only when the id is a UUID and that 
 A listener does the sending:
 
 ```ts title="src/services/chat/listeners/broadcast-message.listener.ts"
-import { defineListener } from "@brickkit/core";
 import { chat } from "../chat.service";
 import { live, roomChannel } from "../sockets/live.socket";
 
-export const broadcastMessage = defineListener({
+export const broadcastMessage = chat.listener({
   name: "broadcast-message",
   on: chat.events.messagePosted,
   run: ({ payload }) =>
@@ -423,7 +422,6 @@ import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { chat, database } from "./services/chat/chat.service";
-import { broadcastMessage } from "./services/chat/listeners/broadcast-message.listener";
 
 // Applies the migrations in drizzle/main when the app starts.
 const Migrated = Layer.effectDiscard(
@@ -435,7 +433,6 @@ export const appOptions = {
   layer: Migrated,
   // Counts the rate limits. Use redis() when several processes serve the app.
   storage: Brick.Storage({ driver: Brick.memory() }),
-  events: { listeners: [broadcastMessage] },
 };
 
 export default Brick.App(appOptions);
@@ -665,7 +662,7 @@ import { roomChannel } from "./live.socket";
 const testApp = TestApp.layer({
   ...appOptions,
   storage: Brick.Storage({ driver: Brick.memory() }),
-  events: { ...appOptions.events, dispatch: { timer: false } },
+  events: { dispatch: { timer: false } },
 });
 
 test("a posted message reaches everyone in the room, and only them", () =>

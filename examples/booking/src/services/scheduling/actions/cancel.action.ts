@@ -2,7 +2,6 @@ import * as Brick from "@brickkit/core";
 import { and, eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Booking } from "../booking.schema";
-import { events } from "../scheduling.events";
 import { scheduling } from "../scheduling.service";
 import { MINUTE } from "../slots";
 import { bookings } from "../tables/booking.table";
@@ -36,7 +35,7 @@ export const cancel = scheduling.action({
             message: "Booking is already cancelled",
           });
         }
-        yield* Brick.emitEvent(events.bookingCancelled, {
+        yield* Brick.emitEvent(scheduling.events.bookingCancelled, {
           bookingId: cancelled.id,
           startsAt: cancelled.startsAt.toISOString(),
         });

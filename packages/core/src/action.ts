@@ -50,7 +50,7 @@ export interface ActionParams<TInput, TCtx> {
   readonly ctx: TCtx;
 }
 
-/** The `ctx` of an action defined outside a service (`defineAction`, `defineTool`), until a service takes it. */
+/** A `ctx` of no service in particular: the request fields, and anything else a service adds. */
 export type ActionContext = BaseContext & { [key: string]: any };
 
 /** The declaration of an action, but for what it does with the call. */
@@ -474,18 +474,10 @@ export interface ActionHost {
   ) => Effect.Effect<unknown, unknown, any>;
 }
 
-/** Drops a deferred action's cached stages, so the next call builds them again. */
-export const RESET_STAGES = Symbol.for("brickkit.core.action.resetStages");
-
-/**
- * Makes the action. With `deferred`, its stages are built on the first call
- * instead of now, once a service has taken the action: those that depend on
- * the service (rate limits, audit) then see it.
- */
+/** Makes the action that `service.action` returns. */
 export function createAction(
   host: ActionHost,
   config: AnyActionConfig,
-  deferred = false,
 ): AnyAction {
   rejectRemoved(`Service '${host.name}' action '${config.name}'`, config, [
     "authorize",
@@ -505,18 +497,16 @@ export function createAction(
     throw new Error(
       `Service '${host.name}' action '${config.name}': status must be a 2xx integer, got ${config.status}`,
     );
-  const own = () => action;
-  let built = deferred ? undefined : stagesOf(config, host, own);
+  const stages = stagesOf(config, host, () => action);
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
-    Effect.flatMap(host.resolveContext(callContext), (ctx) => {
-      const stages = (built ??= stagesOf(config, host, own));
-      return traceAction(
+    Effect.flatMap(host.resolveContext(callContext), (ctx) =>
+      traceAction(
         host.name,
         config.name,
         wire !== undefined,
         inCall(ctx, runStages(stages, { input, ctx, wire })),
-      );
-    }).pipe(
+      ),
+    ).pipe(
       normalizeFailures({
         logger: defaultLogger,
         requestId: callContext?.requestId,
@@ -535,9 +525,5 @@ export function createAction(
       );
     },
   } as AnyAction;
-  // A deferred action that ran before a service took it built its stages without the service.
-  Object.defineProperty(action, RESET_STAGES, {
-    value: () => void (built = deferred ? undefined : built),
-  });
   return action;
 }

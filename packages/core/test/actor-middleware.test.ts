@@ -7,7 +7,8 @@ import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Data, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import * as Brick from "../src";
-import { defineListener, defineSchedule } from "../src";
+import { makeListener } from "../src/events/listener";
+import { makeSchedule } from "../src/schedules/schedule";
 import { createEvents } from "../src/events/hub";
 import {
   OUTBOX_DDL,
@@ -334,12 +335,12 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
     {
       dispatch: { timer: false, maxBackoffMs: 1 },
       listeners: [
-        defineListener({
+        makeListener({
           name: "plain",
           on: "item.create",
           run: () => note.run({ from: "listener" }),
         }),
-        defineListener({
+        makeListener({
           name: "flow",
           on: "item.create",
           workflow: true,
@@ -347,7 +348,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
         }),
       ],
       schedules: [
-        defineSchedule({
+        makeSchedule({
           name: "nightly",
           every: "1h",
           run: () => note.run({ from: "schedule" }),

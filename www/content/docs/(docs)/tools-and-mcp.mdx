@@ -71,11 +71,9 @@ An MCP client that supports the HTTP transport connects to `POST /api/mcp` with 
 
 `input` must be an object schema, because MCP passes arguments by name. A tool cannot take file uploads, because MCP carries JSON only. Write the `description` for the agent: say what the tool does, what it returns, and when to use it.
 
-`defineTool(config)` makes a tool outside a service. Register it later with `service.tool(tool)`.
-
 ## The registry lists only tools
 
-`createMcpRegistry({ services })` collects the tools of those services. It never lists a plain action, so adding MCP does not expose your API to agents. Pass `tools: [...]` to add tools from `defineTool` directly. Two tools with the same name fail when the registry is built.
+`createMcpRegistry({ services })` collects the tools of those services. It never lists a plain action, so adding MCP does not expose your API to agents. Pass `tools: [...]` to list single tools. Two tools with the same name fail when the registry is built.
 
 `tools/list` describes each tool with the JSON Schema of its `input` and `output`. MCP requires an object for `outputSchema`, so Brick wraps any other output, such as the array above, as `{ result: <schema> }`. `tools/call` returns the result as text and as `structuredContent`.
 

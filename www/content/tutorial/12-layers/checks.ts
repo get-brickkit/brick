@@ -6,7 +6,7 @@ export default checks([
   check("POST /api/notes/share answers 200", async (api) => {
     expect(await api.post("/api/notes/share", note)).toHaveStatus(
       200,
-      "POST /api/notes/share failed. Is MailerLive given to brick() as layer? The console names what is missing. It",
+      "POST /api/notes/share failed. Is MailerLive given to Brick.App() as layer? The console names what is missing. It",
     );
   }),
   check("It answers who the note went to", async (api) => {

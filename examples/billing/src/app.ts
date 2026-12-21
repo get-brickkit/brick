@@ -3,7 +3,6 @@ import { Layer } from "effect";
 import "../_brick/services.gen";
 import { ConsoleEmail } from "./email";
 import { billing, Migrated } from "./services/billing/billing.service";
-import { sendDunningEmail } from "./services/billing/listeners/send-dunning-email.listener";
 
 export default Brick.App({
   services: [billing],
@@ -11,5 +10,4 @@ export default Brick.App({
   storage: Brick.Storage({
     driver: process.env.REDIS_URL ? Brick.redis() : Brick.memory(),
   }),
-  events: { listeners: [sendDunningEmail] },
 });

@@ -17,7 +17,7 @@ export interface LayerOptions<
   "layer" | "events" | "dashboard" | "drainTimeoutMs"
 > {
   /** How the app delivers the events its services record: see `dispatch` of `Brick.App()`. */
-  readonly events?: Pick<EventsOptions, "dispatch">;
+  readonly events?: EventsOptions;
 }
 
 /** The Brick app that `layer` runs, for the code of the host beside it. */

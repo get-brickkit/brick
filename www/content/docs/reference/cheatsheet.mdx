@@ -142,7 +142,6 @@ Brick.crud(pagesService, {
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { Effect, Schema } from "effect";
 // ---cut---
 const billing = Brick.Service("billing", {
@@ -158,7 +157,7 @@ export const pay = billing.action({
   },
 });
 
-export const receipt = defineListener({
+export const receipt = billing.listener({
   name: "send-receipt",
   on: billing.events.paid,
   run: (delivery) => Effect.log("paid", delivery.payload.invoiceId),
@@ -169,17 +168,22 @@ export const receipt = defineListener({
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { defineSchedule } from "@brickkit/core";
 import { Effect } from "effect";
 // ---cut---
-const cleanup = defineSchedule({
+const auth = Brick.Service("auth", {
+  // One database of the app holds the table.
+  database: Brick.Database("auth", {
+    sqlite: ":memory:",
+    tables: { schedules: Brick.scheduleTable("sqlite") },
+  }),
+});
+
+auth.schedule({
   name: "nightly-cleanup",
   cron: "0 3 * * *",
   timeZone: "UTC",
   run: () => Effect.log("cleaning up"),
 });
-
-export default Brick.App({ events: { schedules: [cleanup] } });
 ```
 
 ## Read a secret

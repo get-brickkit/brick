@@ -16,7 +16,6 @@ A listener with `workflow: true` runs `run` as a durable workflow. Put each side
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { Context, Effect, Layer, Schema } from "effect";
 
 const outbox = Brick.outboxTable("sqlite");
@@ -25,8 +24,16 @@ const database = Brick.Database("accounts", {
   tables: { outbox },
 });
 
+class Mailer extends Context.Service<
+  Mailer,
+  {
+    readonly send: (to: string, subject: string) => Effect.Effect<void>;
+  }
+>()("app/Mailer") {}
+
 const accounts = Brick.Service("accounts", {
   database,
+  uses: [Mailer, Brick.WorkflowEngine.WorkflowEngine],
   events: {
     signedUp: Schema.Struct({ email: Schema.String, name: Schema.String }),
   },
@@ -42,19 +49,12 @@ accounts.action({
   },
 });
 
-class Mailer extends Context.Service<
-  Mailer,
-  {
-    readonly send: (to: string, subject: string) => Effect.Effect<void>;
-  }
->()("app/Mailer") {}
-
 // Logs each email. Replace it with a real provider in production.
 const consoleMailer = Layer.succeed(Mailer)({
   send: (to, subject) => Effect.log(`Sending "${subject}" to ${to}`),
 });
 
-const onboarding = defineListener({
+accounts.listener({
   name: "onboarding",
   on: accounts.events.signedUp,
   workflow: true,
@@ -90,7 +90,6 @@ export default Brick.App({
     consoleMailer,
     Brick.workflowEngine(database),
   ),
-  events: { listeners: [onboarding] },
 });
 ```
 
@@ -98,7 +97,7 @@ On PostgreSQL, call `outboxTable("postgres")`.
 
 Each step name must be unique within the workflow, because Brick saves results by name. Brick starts one run per delivery, named after the delivery ID, so a retried delivery never starts a second run. The workflow retries its own steps, and a failure of `run` is logged instead of retrying the delivery.
 
-To trigger the same workflow on a timer instead of an event, give a `defineSchedule` the same `workflow: true` option.
+To trigger the same workflow on a timer instead of an event, give a `service.schedule` the same `workflow: true` option.
 
 ## Restart during the sleep
 

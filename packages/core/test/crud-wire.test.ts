@@ -3,7 +3,6 @@ import { inspect } from "node:util";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { defineAction } from "../src";
 import { recorded } from "./recorded";
 import { json, sqliteFixture } from "./crud-helpers";
 import {
@@ -131,7 +130,8 @@ for (const kind of ["plain", "core-500-cause"])
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       const make = hookKinds[kind]!;
-      const inner = defineAction({
+      const inner = Brick.Service("inner").action({
+        name: "inner",
         execute: () =>
           Effect.sync(() => {
             throw make();

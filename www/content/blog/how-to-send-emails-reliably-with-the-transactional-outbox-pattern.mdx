@@ -124,18 +124,7 @@ export const migrated = Layer.effectDiscard(
 ).pipe(Layer.provide(database.layer));
 ```
 
-`name: "main"` is the folder the migrations go to, `drizzle/main`. Every action of the service runs the middleware first:
-
-```ts title="src/services/orders/orders.service.ts"
-import * as Brick from "@brickkit/core";
-import { Authenticated } from "../../auth";
-import { database } from "../../database";
-
-export const ordersService = Brick.Service("orders", {
-  database,
-  middleware: [Authenticated],
-});
-```
+`"main"` is the folder the migrations go to, `drizzle/main`.
 
 The prices live in code on the server. A client picks an item, and the server says what it costs:
 
@@ -156,21 +145,35 @@ export const ItemId = Schema.Literals(["desk-lamp", "desk-mat"]);
 The payload has a schema. `emitEvent` checks it, and the listener gets it typed:
 
 ```ts title="src/services/orders/orders.events.ts"
-import { defineEvents } from "@brickkit/core";
 import { Schema } from "effect";
 import { Email } from "../../auth";
 
-export const orderEvents = defineEvents("orders", {
+export const orderEvents = {
   placed: Schema.Struct({
     orderId: Schema.String,
     email: Email,
     item: Schema.String,
     totalCents: Schema.Int,
   }),
-});
+};
 ```
 
 Put everything the email needs in the payload. The listener runs later, outside the request, and the payload is all it gets.
+
+The service takes the events. Every action of it runs the middleware first:
+
+```ts title="src/services/orders/orders.service.ts"
+import * as Brick from "@brickkit/core";
+import { Authenticated } from "../../auth";
+import { database } from "../../database";
+import { orderEvents } from "./orders.events";
+
+export const ordersService = Brick.Service("orders", {
+  database,
+  middleware: [Authenticated],
+  events: orderEvents,
+});
+```
 
 ## Write the order and the event in one transaction
 
@@ -179,7 +182,6 @@ import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 import { Actor } from "../../../auth";
 import { catalog, ItemId } from "../catalog";
-import { orderEvents } from "../orders.events";
 import { ordersService } from "../orders.service";
 import { orders } from "../tables/orders.table";
 
@@ -201,7 +203,7 @@ export const placeOrder = ordersService.action({
     yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx.insert(orders).values(order);
-        yield* Brick.emitEvent(orderEvents.placed, {
+        yield* Brick.emitEvent(ordersService.events.placed, {
           orderId: order.id,
           email: order.email,
           item: order.item,
@@ -264,16 +266,32 @@ export const ConsoleMailer = Layer.succeed(Mailer)({
 });
 ```
 
+A service lists what its listeners call in `uses`. Add the mailer, and the compiler checks that the app provides one:
+
+```ts title="src/services/orders/orders.service.ts"
+import * as Brick from "@brickkit/core";
+import { Authenticated } from "../../auth";
+import { database } from "../../database";
+import { Mailer } from "../../mailer";
+import { orderEvents } from "./orders.events";
+
+export const ordersService = Brick.Service("orders", {
+  database,
+  middleware: [Authenticated],
+  events: orderEvents,
+  uses: [Mailer],
+});
+```
+
 The listener sends the email:
 
 ```ts title="src/services/orders/listeners/send-order-confirmation.listener.ts"
-import { defineListener } from "@brickkit/core";
 import { AddressRejected, Mailer, MailerUnavailable } from "../../../mailer";
-import { orderEvents } from "../orders.events";
+import { ordersService } from "../orders.service";
 
-export const sendOrderConfirmation = defineListener({
+export const sendOrderConfirmation = ordersService.listener({
   name: "send-order-confirmation",
-  on: orderEvents.placed,
+  on: ordersService.events.placed,
   errors: [AddressRejected, MailerUnavailable],
   // A rejected address stays rejected: park it now instead of 6 tries.
   retry: (error) => (error._tag === "AddressRejected" ? "dead" : "retry"),
@@ -318,7 +336,6 @@ import { Layer } from "effect";
 import "../_brick/services.gen";
 import { migrated } from "./database";
 import { ConsoleMailer } from "./mailer";
-import { sendOrderConfirmation } from "./services/orders/listeners/send-order-confirmation.listener";
 import { ordersService } from "./services/orders/orders.service";
 
 export default Brick.App({
@@ -326,7 +343,6 @@ export default Brick.App({
   layer: Layer.merge(migrated, ConsoleMailer),
   // Counts the rate limits. Use redis() when several processes serve the app.
   storage: Brick.Storage({ driver: Brick.memory() }),
-  events: { listeners: [sendOrderConfirmation] },
 });
 ```
 
@@ -371,10 +387,9 @@ import {
   type Email,
 } from "../../../mailer";
 import { placeOrder } from "../actions/place-order.action";
-import { orderEvents } from "../orders.events";
 import { ordersService } from "../orders.service";
 import { orders } from "../tables/orders.table";
-import { sendOrderConfirmation } from "./send-order-confirmation.listener";
+import "./send-order-confirmation.listener";
 
 // A mailer that fails with `failures` in turn, then records each email.
 const fakeMailer = (failures: (AddressRejected | MailerUnavailable)[] = []) => {
@@ -403,7 +418,6 @@ const appWith = (mailer: Layer.Layer<Mailer>) =>
       layer: Layer.mergeAll(migrated, mailer),
       storage: Brick.Storage({ driver: Brick.memory() }),
       events: {
-        listeners: [sendOrderConfirmation],
         dispatch: { timer: false },
       },
     }),
@@ -463,7 +477,7 @@ test("a rolled-back write sends no email", async () => {
       Brick.runInTransaction(db, (tx) =>
         Effect.gen(function* () {
           yield* tx.insert(orders).values(order);
-          yield* Brick.emitEvent(orderEvents.placed, {
+          yield* Brick.emitEvent(ordersService.events.placed, {
             orderId: order.id,
             email: order.email,
             item: order.item,

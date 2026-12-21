@@ -135,7 +135,6 @@ Over HTTP the middleware always resolves the caller from the request. An in-proc
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 interface User {
@@ -162,7 +161,7 @@ const systemActor = (job: string): User => ({
   role: "admin",
 });
 
-export const notifyOnShip = defineListener({
+export const notifyOnShip = orders.listener({
   name: "notify-on-ship",
   on: orders.events.shipped,
   run: ({ payload }) =>

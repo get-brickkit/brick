@@ -1,6 +1,7 @@
 import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import { Authenticated } from "../../auth";
+import { Email } from "../../email";
 import { databasePath } from "../../secrets";
 import { billingEvents } from "./billing.events";
 import { outbox } from "./tables/outbox.table";
@@ -19,4 +20,5 @@ export const billing = Brick.Service("billing", {
   database,
   events: billingEvents,
   middleware: [Authenticated],
+  uses: [Email],
 });

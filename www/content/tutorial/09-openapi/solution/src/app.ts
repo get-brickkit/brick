@@ -1,5 +1,5 @@
 import * as Brick from "@brickkit/core";
-import { purgeOldNotes, recordActivity } from "./jobs";
+import "./jobs";
 import { Migrated, notesService } from "./notes";
 
 export default Brick.App({
@@ -7,5 +7,4 @@ export default Brick.App({
   description: "Notes for signed-in users, with events and a nightly purge.",
   services: [notesService],
   layer: Migrated,
-  events: { listeners: [recordActivity], schedules: [purgeOldNotes] },
 });

@@ -8,7 +8,6 @@ import type { BaseContext } from "./context";
 import { handler, type AnyHandled } from "./handler";
 import type { EventRef, EventRefs } from "./events/catalog";
 import { isOutboxTable } from "./events/outbox";
-import type { EventListener } from "./events/types";
 import { INTERNALS, type Internals } from "./plugin-app";
 import {
   addHostHooks,
@@ -69,10 +68,13 @@ export interface PluginSetupContext<O, S, T, E extends Events> {
   secrets: S;
   /** The tables this plugin owns, by the keys `tables` returned. */
   tables: T;
-  /** The plugin's events, as `emitEvent` and `defineListener` take them. */
+  /** The plugin's events, as `emitEvent` and `service.listener` take them. */
   events: EventRefs<E>;
-  /** The host service. */
-  service: Service<string, PluginServiceContext, never>;
+  /**
+   * The host service: `service.listener` and `service.schedule` add to it. What
+   * they need is not checked against the host's `uses`: `unknown` lists everything.
+   */
+  service: Service<string, PluginServiceContext, never, any, any, unknown>;
   routes: PluginRouteRegistrar<PluginContext>;
   /** The host's CRUD writes: on a service, those of all its resources. */
   hooks: PluginHooks<PluginContext>;
@@ -108,8 +110,6 @@ export interface PluginAppContext<O, S> {
       set: { status?: number | string; headers: Record<string, string> };
     }) => AnyHandled<unknown>,
   ): void;
-  /** Event listeners to add to the app's `events`. */
-  listeners(...listeners: EventListener[]): void;
 }
 
 export interface PluginManifest<
@@ -149,7 +149,7 @@ export interface PluginManifest<
     context: PluginSetupContext<OptionsOf<O>, S, T, E>,
   ) => SA & (SA extends PromiseLike<unknown> ? never : unknown);
   /**
-   * The app-wide part: lifecycle, middleware and listeners. Runs once per plugin instance
+   * The app-wide part: lifecycle and middleware. Runs once per plugin instance
    * when `Brick.App()` creates the app, whether the plugin was installed with
    * `Brick.App({ plugins })`, `service.use()` or `resource.use()`.
    */

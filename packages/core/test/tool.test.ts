@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { defineTool } from "../src";
 import { get, postJson, track } from "./helpers";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
@@ -153,13 +152,7 @@ describe("tools", () => {
 
   it("registers HTTP only when explicitly requested", () => {
     const { service, echo } = setup();
-    service.action(echo);
-    expect(service.listActions()).toContain(echo);
-    expect(
-      Brick.generateOpenApiSpec({ services: [service] }).paths[
-        `/api/${service.name}/echo`
-      ],
-    ).toBeDefined();
+    expect(service.listActions()).not.toContain(echo);
     const publicTool = service.tool({
       name: "public",
       http: true,
@@ -168,6 +161,9 @@ describe("tools", () => {
     });
     expect(service.listActions()).toContain(publicTool);
     expect(service.listTools()).toContain(publicTool);
+    const { paths } = Brick.generateOpenApiSpec({ services: [service] });
+    expect(paths[`/api/${service.name}/public`]).toBeDefined();
+    expect(paths[`/api/${service.name}/echo`]).toBeUndefined();
   });
 
   it("gives an identified input schema a top-level object type", () => {
@@ -176,7 +172,7 @@ describe("tools", () => {
     });
     const registry = Brick.createMcpRegistry({
       tools: [
-        defineTool({
+        Brick.Service("greeting").tool({
           name: "greet",
           input: Input,
           execute: ({ input }) => Effect.succeed(input.name),
@@ -192,7 +188,7 @@ describe("tools", () => {
   it("describes Schema.Json in an input as a recursive JSON value, not as anything", () => {
     const registry = Brick.createMcpRegistry({
       tools: [
-        defineTool({
+        Brick.Service("storing").tool({
           name: "store",
           input: Schema.Struct({ data: Schema.Json }),
           execute: () => Effect.succeed("ok"),
@@ -207,14 +203,14 @@ describe("tools", () => {
     });
   });
 
-  it("supports standalone tools, late definitions and detects duplicate names", async () => {
+  it("lists a tool defined later, and detects duplicate names", async () => {
     const { service, registry } = setup();
-    const standalone = defineTool({
+    const later = service.tool({
       name: "later",
+      public: true,
       execute: () => Effect.succeed("ok"),
     });
-    expect(await run(standalone.run())).toBe("ok");
-    expect(service.tool(standalone)).toBe(service);
+    expect(await run(later.run())).toBe("ok");
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       "echo",
       "later",
@@ -231,19 +227,23 @@ describe("tools", () => {
       Brick.createMcpRegistry({
         services: [service],
         tools: [
-          defineTool({ name: "echo", execute: () => Effect.succeed("other") }),
+          Brick.Service("other").tool({
+            name: "echo",
+            execute: () => Effect.succeed("other"),
+          }),
         ],
       }),
     ).toThrow("Duplicate MCP tool");
     expect(() =>
-      defineTool({
+      service.tool({
         name: "primitive",
         input: Schema.String as never,
         execute: () => Effect.succeed("other"),
       }),
     ).toThrow("object schema");
-    expect(() => Brick.Service("elsewhere").tool(standalone)).toThrow(
-      "already registered",
+    // One made on another service would lose that service's middleware.
+    expect(() => Brick.Service("elsewhere").tool(later as never)).toThrow(
+      "service.tool takes a config, not 'later'",
     );
   });
 
@@ -405,11 +405,11 @@ describe("tool http", () => {
       http: true,
       execute: () => Effect.succeed("visible"),
     });
-    const registered = service.tool({
+    service.tool({
       name: "registered",
+      http: true,
       execute: () => Effect.succeed("registered"),
     });
-    service.action(registered);
     const app = track(
       Brick.App({ services: [service], requestLogging: false }),
     );

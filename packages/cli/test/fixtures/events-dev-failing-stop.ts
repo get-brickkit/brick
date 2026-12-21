@@ -1,21 +1,17 @@
 import { Effect } from "effect";
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
 
 const { database } = eventsDatabase();
 
+const service = Brick.Service("dev_failing_stop", { database });
+service.listener({
+  name: "collector",
+  on: "failing",
+  run: () => Effect.void,
+});
 const app = Brick.App({
-  services: [Brick.Service("dev_failing_stop", { database })],
-  events: {
-    listeners: [
-      defineListener({
-        name: "collector",
-        on: "failing",
-        run: () => Effect.void,
-      }),
-    ],
-  },
+  services: [service],
   requestLogging: false,
   docs: false,
 });

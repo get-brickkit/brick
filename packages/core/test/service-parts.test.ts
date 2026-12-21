@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
-import { defineListener, defineSchedule } from "../src";
 import { sync, waitFor } from "./events-helpers";
 import { definePartElsewhere } from "./fixtures/define-elsewhere";
 import { track } from "./helpers";
@@ -135,7 +134,7 @@ describe("service.listener", () => {
     expect(ctxSeen).toEqual({});
   });
 
-  it("retries by the config defineListener takes", async () => {
+  it("retries by its errors, retry and maxAttempts", async () => {
     const { orders, ship, migrate } = makeOrders();
     class Refused extends Schema.TaggedError<Refused>()("Refused", {}) {}
     orders.listener({
@@ -198,7 +197,7 @@ describe("service.listener", () => {
     expect(await rows()).toEqual([{ body: "reserved o1" }]);
   });
 
-  it("validates as defineListener does", () => {
+  it("checks its config", () => {
     const service = Brick.Service("orders");
     expect(() =>
       service.listener({ name: "a:b", on: "x", run: () => Effect.void }),
@@ -234,52 +233,31 @@ describe("service.schedule", () => {
 });
 
 describe("a service's parts in an app", () => {
-  it("run beside events.listeners, events.schedules and a plugin's listeners", async () => {
+  it("take every event with *, and refuse the lists of 0.17, which would never run", async () => {
     const { orders, ship, migrate } = makeOrders();
     const heard: string[] = [];
-    const hear = (delivery: Brick.EventDelivery) =>
-      sync(() => heard.push(delivery.listener));
-    const own = orders.listener({
-      name: "own",
-      on: orders.events.shipped,
-      run: hear,
-    });
-    orders.schedule({ name: "own", every: "1h", run: () => Effect.void });
-    const plugin = Brick.Plugin({
-      name: "@acme/hears",
-      app: ({ listeners }) =>
-        listeners(defineListener({ name: "plugin", on: "*", run: hear })),
+    orders.listener({
+      name: "all",
+      on: "*",
+      run: ({ name }) => sync(() => heard.push(name)),
     });
     const app = track(
       Brick.App({
         services: [orders],
         layer: migrate,
-        plugins: [plugin()],
-        events: {
-          ...manual,
-          // Listed too, as an app that moved to `service.listener` may leave it: it is one listener.
-          listeners: [
-            own,
-            defineListener({ name: "listed", on: "orders.*", run: hear }),
-          ],
-          schedules: [
-            defineSchedule({
-              name: "listed",
-              every: "1h",
-              run: () => Effect.void,
-            }),
-          ],
-        },
+        events: manual,
         ...silent,
       }),
     );
     await app.runPromise(ship.run({ id: "o1" }));
-    expect(await app.events!.drain()).toBe(3);
-    expect(heard.sort()).toEqual(["listed", "own", "plugin"]);
-    expect(app.definition.events!.schedules!.map(({ name }) => name)).toEqual([
-      "listed",
-      "own",
-    ]);
+    expect(await app.events!.drain()).toBe(1);
+    expect(heard).toEqual(["orders.shipped"]);
+    for (const kind of ["listener", "schedule"]) {
+      const options = { services: [], events: { [`${kind}s`]: [] } };
+      expect(() => Brick.App(options)).toThrow(
+        `declare each one on its service, \`service.${kind}(`,
+      );
+    }
   });
 
   it("throw when two services give them one name", () => {

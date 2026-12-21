@@ -6,7 +6,6 @@ import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
 import { OUTBOX_DDL, sync } from "./events-helpers";
 import { track } from "./helpers";
 
@@ -40,6 +39,11 @@ function setup(role?: Brick.Role, sqlite = ":memory:") {
     sqlite,
   });
   const service = Brick.Service(`roles_${++serial}`, { database });
+  service.listener({
+    name: "heard",
+    on: "mail.*",
+    run: (delivery) => sync(() => heard.push(delivery)),
+  });
   const app = track(
     Brick.App({
       services: [service],
@@ -62,13 +66,6 @@ function setup(role?: Brick.Role, sqlite = ":memory:") {
         ),
       ) as Layer.Layer<never, any, never>,
       events: {
-        listeners: [
-          defineListener({
-            name: "heard",
-            on: "mail.*",
-            run: (delivery) => sync(() => heard.push(delivery)),
-          }),
-        ],
         dispatch: { intervalMs: 10 },
       },
       requestLogging: false,
@@ -190,6 +187,11 @@ describe("what runs in each role", () => {
           sqlite: file,
         });
         const service = Brick.Service(`roles_shared_${++serial}`, { database });
+        service.listener({
+          name: "heard",
+          on: "mail.*",
+          run: (delivery) => sync(() => heard.push(delivery)),
+        });
         const app = track(
           Brick.App({
             services: [service],
@@ -204,13 +206,6 @@ describe("what runs in each role", () => {
               never
             >,
             events: {
-              listeners: [
-                defineListener({
-                  name: "heard",
-                  on: "mail.*",
-                  run: (delivery) => sync(() => heard.push(delivery)),
-                }),
-              ],
               dispatch: { intervalMs: 10 },
             },
             requestLogging: false,

@@ -14,7 +14,6 @@ Both processes load the same app and connect to the same database. The API write
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Effect, Layer, Schema } from "effect";
 
@@ -56,7 +55,7 @@ shop.action({
   },
 });
 
-const confirm = defineListener({
+const confirm = shop.listener({
   name: "send-confirmation",
   on: shop.events.orderPlaced,
   run: ({ payload }) =>
@@ -71,7 +70,6 @@ const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
 export default Brick.App({
   services: [shop],
   layer: migrated,
-  events: { listeners: [confirm] },
 });
 ```
 

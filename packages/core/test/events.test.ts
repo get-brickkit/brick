@@ -25,7 +25,8 @@ import {
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import * as Brick from "../src";
-import { defineEvents, defineListener } from "../src";
+import { makeEvents } from "../src/events/catalog";
+import { makeListener } from "../src/events/listener";
 import { CurrentCall } from "../src/context";
 import { DashboardIdentity } from "../src/dashboard-identity";
 import { createEvents } from "../src/events/hub";
@@ -80,8 +81,8 @@ async function setup(
     sqlite,
   });
   const service = Brick.Service(`events_test_${++serial}`, { database });
-  const options: Brick.EventsOptions = {
-    listeners: listeners.map((config) => defineListener(config as any)),
+  const options: Parameters<typeof createEvents>[0] = {
+    listeners: listeners.map((config) => makeListener(config as any)),
     dispatch: dispatch && { timer: false, maxBackoffMs: 5, ...dispatch },
   };
   const events = createEvents(options, [service]);
@@ -167,68 +168,68 @@ afterEach(async () => {
 
 const noop = () => Effect.void;
 
-describe("defineListener", () => {
+describe("makeListener", () => {
   const run = noop;
   it("refuses a bad name, no event, and a bad attempt count", () => {
-    expect(() => defineListener({ name: "", on: "a", run })).toThrow(
+    expect(() => makeListener({ name: "", on: "a", run })).toThrow(
       "needs a name",
     );
-    expect(() => defineListener({ name: "a:b", on: "a", run })).toThrow(
+    expect(() => makeListener({ name: "a:b", on: "a", run })).toThrow(
       "must not contain ':'",
     );
-    expect(() => defineListener({ name: "a", on: [], run })).toThrow(
+    expect(() => makeListener({ name: "a", on: [], run })).toThrow(
       "listens for nothing",
     );
     expect(() =>
-      defineListener({ name: "a", on: "a", run, maxAttempts: 0 }),
+      makeListener({ name: "a", on: "a", run, maxAttempts: 0 }),
     ).toThrow("maxAttempts");
   });
 
   it("refuses a bad concurrency and a bad claim timeout", () => {
     const base = { name: "a", on: "a", run: noop };
     for (const concurrency of [0, -1, 1.5, Number.NaN])
-      expect(() => defineListener({ ...base, concurrency })).toThrow(
+      expect(() => makeListener({ ...base, concurrency })).toThrow(
         "concurrency must be a positive integer",
       );
     for (const claimTimeout of [0, -1, "Infinity", "nonsense" as any])
-      expect(() => defineListener({ ...base, claimTimeout })).toThrow(
+      expect(() => makeListener({ ...base, claimTimeout })).toThrow(
         "claimTimeout must be a positive, finite duration",
       );
     expect(
-      defineListener({ ...base, concurrency: 2, claimTimeout: "5 minutes" }),
+      makeListener({ ...base, concurrency: 2, claimTimeout: "5 minutes" }),
     ).toMatchObject({ concurrency: 2, claimTimeout: "5 minutes" });
   });
 
   it("refuses concurrency and claimTimeout on a workflow listener", () => {
     const base = { name: "a", on: "a", workflow: true as const, run: noop };
-    expect(() => defineListener({ ...base, concurrency: 2 } as any)).toThrow(
+    expect(() => makeListener({ ...base, concurrency: 2 } as any)).toThrow(
       "Event listener 'a': concurrency does not apply to a workflow listener",
     );
     expect(() =>
-      defineListener({ ...base, claimTimeout: "1 minute" } as any),
+      makeListener({ ...base, claimTimeout: "1 minute" } as any),
     ).toThrow(
       "Event listener 'a': claimTimeout does not apply to a workflow listener",
     );
-    expect(defineListener(base).workflow).toBe(true);
+    expect(makeListener(base).workflow).toBe(true);
   });
 
   it("accepts one name or a list", () => {
-    expect(defineListener({ name: "a", on: "x", run }).on).toEqual(["x"]);
-    expect(defineListener({ name: "a", on: ["x", "y.*"], run }).on).toEqual([
+    expect(makeListener({ name: "a", on: "x", run }).on).toEqual(["x"]);
+    expect(makeListener({ name: "a", on: ["x", "y.*"], run }).on).toEqual([
       "x",
       "y.*",
     ]);
   });
 
   it("types the payload of a declared event, and decodes it", async () => {
-    const orders = defineEvents("orders", {
+    const orders = makeEvents("orders", {
       shipped: Schema.Struct({
         id: Schema.String,
         at: Schema.DateFromString,
       }),
     });
     const heard: unknown[] = [];
-    const listener = defineListener({
+    const listener = makeListener({
       name: "notify",
       on: orders.shipped,
       run: ({ payload }) => {
@@ -253,18 +254,6 @@ describe("defineListener", () => {
 });
 
 describe("EventsHub", () => {
-  it("refuses duplicate listener names", () => {
-    const listener = defineListener({ name: "same", on: "x", run: noop });
-    const create = () =>
-      Brick.App({
-        services: [],
-        events: { listeners: [listener, listener] },
-        requestLogging: false,
-      });
-    expect(create).toThrow("Duplicate event listener 'same'");
-    expect(create).toThrow(Brick.DuplicateNameError);
-  });
-
   it("warns when events are set but no database has an outbox", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -275,7 +264,7 @@ describe("EventsHub", () => {
         }),
       });
       createEvents(
-        { listeners: [defineListener({ name: "a", on: "x", run: noop })] },
+        { listeners: [makeListener({ name: "a", on: "x", run: noop })] },
         [plain],
       );
       expect(warn.mock.calls[0]?.[0]).toContain(
@@ -455,22 +444,20 @@ describe("delivering events", () => {
       name: "emit",
       execute: () => Brick.emitEvent("x", {}),
     });
+    const greeting = Brick.Service(`greeting_${serial}`, { uses: [Greeter] });
+    greeting.listener({
+      name: "greet",
+      on: "x",
+      run: () => Greeter.use(({ hello }) => sync(() => seen.push(hello))),
+    });
     const app = track(
       Brick.App({
-        services: [service],
+        services: [service, greeting],
         layer: Layer.merge(
           migrate(database),
           Layer.succeed(Greeter, { hello: "hi" }),
-        ) as Layer.Layer<never, any, never>,
+        ) as Layer.Layer<{ hello: string }, any, never>,
         events: {
-          listeners: [
-            defineListener({
-              name: "greet",
-              on: "x",
-              run: () =>
-                Greeter.use(({ hello }) => sync(() => seen.push(hello))),
-            }),
-          ],
           dispatch: { timer: false },
         },
         requestLogging: false,
@@ -921,7 +908,7 @@ describe("delivering events", () => {
     const events = createEvents(
       {
         listeners: [
-          defineListener({
+          makeListener({
             name: "capped",
             on: "item.create",
             concurrency: 1,
@@ -1358,12 +1345,12 @@ describe("Brick.App({ events })", () => {
       sqlite: ":memory:",
     });
     const service = Brick.Service(`events_test_${++serial}`, { database });
+    service.listener({ name: "a", on: "x.*", run: noop });
     const made = track(
       Brick.App({
         services: [service],
         layer: migrate(database),
         events: {
-          listeners: [defineListener({ name: "a", on: "x.*", run: noop })],
           dispatch: { timer: false },
         },
         requestLogging: false,
@@ -1490,7 +1477,7 @@ describe("emitEvent", () => {
   });
 
   it("checks the payload of a declared event against its schema", async () => {
-    const orders = defineEvents("orders", {
+    const orders = makeEvents("orders", {
       shipped: Schema.Struct({ id: Schema.String }),
     });
     const { service, run, rows } = await setup([
@@ -1527,7 +1514,7 @@ describe("emitEvent", () => {
     const events = createEvents(
       {
         listeners: [
-          defineListener({
+          makeListener({
             name: "l",
             on: "first.done",
             run: () => Effect.void,
@@ -1694,7 +1681,7 @@ describe("emitEvent", () => {
     );
     const events = createEvents(
       {
-        listeners: [defineListener({ name: "l", on: "*", run: noop })],
+        listeners: [makeListener({ name: "l", on: "*", run: noop })],
         dispatch: false,
       },
       services,
@@ -1737,7 +1724,7 @@ describe("typed listener errors", () => {
   ) {
     const seen: unknown[] = [];
     const ctx = await setup([]);
-    const listener = defineListener({
+    const listener = makeListener({
       name: "charge",
       on: "item.create",
       errors,
@@ -1852,7 +1839,7 @@ describe("typed listener errors", () => {
 describe("review findings", () => {
   it("refuses a catalog payload that marks a field Sensitive", () => {
     expect(() =>
-      defineEvents("orders", {
+      makeEvents("orders", {
         paid: Schema.Struct({
           id: Schema.String,
           token: Brick.Sensitive(Schema.String),
@@ -1862,7 +1849,7 @@ describe("review findings", () => {
   });
 
   it("refuses an event without a payload schema", () => {
-    expect(() => defineEvents("orders", { paid: undefined as any })).toThrow(
+    expect(() => makeEvents("orders", { paid: undefined as any })).toThrow(
       "orders.paid",
     );
   });

@@ -7,7 +7,7 @@ author: Chandra Prakash
 snippets: checked
 ---
 
-To run cron jobs in a Bun backend without a separate worker, define them with Brick's `defineSchedule` and add a schedule table to your database. The same process that serves HTTP runs them. Run three copies of the app and each due time still runs once, because a process has to claim the schedule's row in the database before it runs.
+To run cron jobs in a Bun backend without a separate worker, define them with Brick's `service.schedule` and add a schedule table to your database. The same process that serves HTTP runs them. Run three copies of the app and each due time still runs once, because a process has to claim the schedule's row in the database before it runs.
 
 A `setInterval` in your server file runs once per instance. Scale to three instances and your nightly cleanup runs three times. Restart during a deploy and the run that was due is gone. That is the whole reason people reach for a separate worker and a queue. You don't need either for this.
 
@@ -87,14 +87,7 @@ export const migrated = Layer.effectDiscard(
 ).pipe(Layer.provide(database.layer));
 ```
 
-`name: "main"` is the folder the migrations go to, `drizzle/main`.
-
-```ts title="src/services/chat/chat.service.ts"
-import * as Brick from "@brickkit/core";
-import { database } from "../../database";
-
-export const chat = Brick.Service("chat", { database });
-```
+`"main"` is the folder the migrations go to, `drizzle/main`.
 
 ## Add the archive
 
@@ -135,25 +128,33 @@ export const ArchiveLive = Layer.sync(Archive)(() => {
 
 ## Write the schedule
 
+A schedule belongs to a service. `uses` lists what its schedules call, and the compiler checks that the app provides it:
+
+```ts title="src/services/chat/chat.service.ts"
+import * as Brick from "@brickkit/core";
+import { Archive } from "../../archive";
+import { database } from "../../database";
+
+export const chat = Brick.Service("chat", { database, uses: [Archive] });
+```
+
 ```ts title="src/services/chat/schedules/purge-old-messages.schedule.ts"
-import { defineSchedule } from "@brickkit/core";
 import { inArray, lt } from "drizzle-orm";
 import { Effect } from "effect";
 import { Archive } from "../../../archive";
-import { database } from "../../../database";
+import { chat } from "../chat.service";
 import { messages } from "../tables/messages.table";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const BATCH_SIZE = 1000;
 
-export const purgeOldMessages = defineSchedule({
+export const purgeOldMessages = chat.schedule({
   name: "purge-old-messages",
   cron: "0 3 * * *",
   timeZone: "UTC",
   maxAttempts: 5,
   backoff: "1m",
-  run: function* ({ slot, runKey, attempt }) {
-    const db = yield* database.Database;
+  run: function* ({ slot, runKey, attempt, ctx: { db } }) {
     const archive = yield* Archive;
     // Measured from the due time, not the clock, so a retry picks the same rows.
     const cutoff = new Date(new Date(slot).getTime() - RETENTION_MS);
@@ -212,7 +213,7 @@ import "../src/services/chat/tables/schedules.table";
 export {};
 ```
 
-Then pass the schedule to `Brick.App()`:
+The app runs every schedule of its services:
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
@@ -221,12 +222,10 @@ import "../_brick/services.gen";
 import { ArchiveLive } from "./archive";
 import { migrated } from "./database";
 import { chat } from "./services/chat/chat.service";
-import { purgeOldMessages } from "./services/chat/schedules/purge-old-messages.schedule";
 
 export default Brick.App({
   services: [chat],
   layer: Layer.merge(migrated, ArchiveLive),
-  events: { schedules: [purgeOldMessages] },
 });
 ```
 
@@ -280,7 +279,7 @@ import { Archive, ArchiveFailed } from "../../../archive";
 import { database, migrated } from "../../../database";
 import { chat } from "../chat.service";
 import { messages } from "../tables/messages.table";
-import { purgeOldMessages } from "./purge-old-messages.schedule";
+import "./purge-old-messages.schedule";
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -303,7 +302,7 @@ const appWith = (archive: Layer.Layer<Archive>) =>
   TestApp.layer({
     services: [chat],
     layer: Layer.mergeAll(migrated, archive),
-    events: { schedules: [purgeOldMessages], dispatch: { timer: false } },
+    events: { dispatch: { timer: false } },
   });
 
 // 1,500 messages from 40 days ago, and one from today.

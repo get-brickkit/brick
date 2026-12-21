@@ -837,8 +837,8 @@ function defineCommand(
   return Object.assign(action, { decide }) as AnyAction;
 }
 
-/** Declares a resource on `service`, which is what `service.resource` does. */
-export function defineResource<
+/** Makes the resource that `service.resource` keeps. */
+export function makeResource<
   TTable = any,
   TCtx = any,
   const O extends ResourceTypeOptions = ResourceTypeOptions,

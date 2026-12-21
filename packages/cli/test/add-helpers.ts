@@ -25,7 +25,6 @@ import { orders } from "./services/orders/orders.service";
 
 export default Brick.App({
   services: [orders],
-  events: { listeners: [] },
   requestLogging: false,
 });
 `,
@@ -86,7 +85,6 @@ import { orders } from "./services/orders/orders.service";
 export default Brick.App({
   services: [orders],
   storage: Brick.Storage({ driver: Brick.memory() }),
-  events: { listeners: [] },
   requestLogging: false,
 });
 `;

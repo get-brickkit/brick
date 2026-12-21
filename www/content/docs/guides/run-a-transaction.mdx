@@ -14,7 +14,6 @@ You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/doc
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { and, eq, gte, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, Schema } from "effect";
@@ -91,7 +90,7 @@ shop.action({
   },
 });
 
-const notifyWarehouse = defineListener({
+const notifyWarehouse = shop.listener({
   name: "notify-warehouse",
   on: shop.events.orderPlaced,
   run: ({ payload }) => Effect.log(`Ship order ${payload.orderId}`),
@@ -112,7 +111,6 @@ const migrated = Layer.effectDiscard(
 export default Brick.App({
   services: [shop],
   layer: migrated,
-  events: { listeners: [notifyWarehouse] },
 });
 ```
 

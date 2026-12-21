@@ -156,7 +156,6 @@ In a test, nothing delivers events on its own, unless `BRICK_ROLE` is `worker`. 
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { defineSchedule } from "@brickkit/core";
 import { expect, it } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
@@ -172,7 +171,7 @@ const migrate = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
 // ---cut---
 it("runs the report every hour", () => {
   let runs = 0;
-  const report = defineSchedule({
+  const report = service.schedule({
     name: "report",
     every: "1h",
     run: () => Effect.sync(() => void runs++),
@@ -193,7 +192,7 @@ it("runs the report every hour", () => {
         TestApp.layer({
           services: [service],
           layer: migrate,
-          events: { schedules: [report], dispatch: { timer: false } },
+          events: { dispatch: { timer: false } },
         }),
       ),
     ),

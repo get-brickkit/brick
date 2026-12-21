@@ -87,7 +87,7 @@ export const schedulingEvents = {
 };
 ```
 
-The service owns the database and the event catalog. `name: "main"` is the migrations folder, `drizzle/main`:
+The service owns the database and the event catalog. `"main"` is the migrations folder, `drizzle/main`:
 
 ```ts title="src/services/scheduling/scheduling.service.ts"
 import * as Brick from "@brickkit/core";
@@ -245,11 +245,32 @@ For production, write a second layer for the same `Email` class that calls Resen
 
 ## Write the reminder workflow
 
+First, tell the service what its listeners call. `uses` lists the email service and the workflow engine, and the compiler checks that the app provides both:
+
+```ts title="src/services/scheduling/scheduling.service.ts"
+import * as Brick from "@brickkit/core";
+import { Email } from "../../email";
+import { databasePath } from "../../secrets";
+import { schedulingEvents } from "./scheduling.events";
+import { bookings } from "./tables/booking.table";
+import { outbox } from "./tables/outbox.table";
+
+export const database = Brick.Database("main", {
+  sqlite: databasePath.require(),
+  tables: { bookings, outbox },
+});
+
+export const scheduling = Brick.Service("scheduling", {
+  database,
+  events: schedulingEvents,
+  uses: [Email, Brick.WorkflowEngine.WorkflowEngine],
+});
+```
+
 This is the whole feature:
 
 ```ts title="src/services/scheduling/listeners/send-reminder.listener.ts"
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 import { Email } from "../../../email";
@@ -286,7 +307,7 @@ const remind = (bookingId: string) =>
     Effect.mapError((cause) => new ReminderFailed({ message: cause.message })),
   );
 
-export const sendReminder = defineListener({
+export const sendReminder = scheduling.listener({
   name: "send-reminder",
   on: scheduling.events.bookingCreated,
   workflow: true,
@@ -306,7 +327,7 @@ export const sendReminder = defineListener({
 });
 ```
 
-`defineListener` runs `run` for every `bookingCreated` event. `workflow: true` makes that run a durable workflow, which changes three things.
+The listener runs `run` for every `bookingCreated` event. `workflow: true` makes that run a durable workflow, which changes three things.
 
 First, the wait. `DurableClock.sleep` saves the wake time in the `brick_workflow_state` table and suspends the run. Nothing sits in memory for a day. When the process restarts, the engine finds the run and sleeps only what is left. A sleep of 60 seconds or less stays in memory, so this only matters for long waits, which is the point here.
 
@@ -348,7 +369,6 @@ import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { consoleEmail } from "./email";
-import { sendReminder } from "./services/scheduling/listeners/send-reminder.listener";
 import { database, scheduling } from "./services/scheduling/scheduling.service";
 
 // Applies the migrations in drizzle/main when the app starts.
@@ -360,7 +380,6 @@ export const appOptions = {
   services: [scheduling],
   layer: Layer.mergeAll(Migrated, consoleEmail, Brick.workflowEngine(database)),
   storage: Brick.Storage({ driver: Brick.memory() }),
-  events: { listeners: [sendReminder] },
 };
 
 export default Brick.App(appOptions);
@@ -448,7 +467,7 @@ const recorder = Layer.succeed(Email)({
 const testApp = TestApp.layer({
   ...appOptions,
   layer: Layer.mergeAll(Migrated, recorder, Brick.workflowEngine(database)),
-  events: { ...appOptions.events, dispatch: { timer: false } },
+  events: { dispatch: { timer: false } },
 });
 
 // Delivers the events in the outbox, which starts the reminder workflows.

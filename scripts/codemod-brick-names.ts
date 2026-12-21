@@ -145,6 +145,8 @@ interface Unit {
   residual: Set<string>;
   /** Lines to add after the imports. */
   added: Set<string>;
+  /** Names added to an import the file has. */
+  joined: Set<string>;
   usesNamespace: boolean;
 }
 
@@ -229,6 +231,7 @@ export function codemod(
         clash: false,
         residual: new Set(),
         added: new Set(),
+        joined: new Set(),
         usesNamespace: false,
       } as unknown as Unit);
     }
@@ -757,6 +760,16 @@ export function codemod(
     /** The options object that holds `events`. */
     app: ts.ObjectLiteralExpression;
   }
+  /** Whether an object is an app's options, and not data that also has `events`. */
+  const isApp = (node: ts.ObjectLiteralExpression) => {
+    const call = node.parent;
+    return (
+      !!property(node, "services") ||
+      (ts.isCallExpression(call) &&
+        (["brick", "App"].includes(refOfCall.get(call)?.name ?? "") ||
+          /(^|\.)TestApp\.layer$/.test(call.expression.getText())))
+    );
+  };
   const lists: {
     unit: Unit;
     kind: "listener" | "schedule";
@@ -769,7 +782,7 @@ export function codemod(
     for (const unit of units)
       if (!unit.clash && /\b(listeners|schedules)\b/.test(unit.text))
         walk(unit.ast, (node) => {
-          if (!ts.isObjectLiteralExpression(node)) return;
+          if (!ts.isObjectLiteralExpression(node) || !isApp(node)) return;
           const events = valueOf(property(node, "events"));
           for (const kind of ["listener", "schedule"] as const) {
             const value = valueOf(property(events, `${kind}s`));
@@ -856,7 +869,7 @@ export function codemod(
       unit: Unit,
       call: ts.Node,
       service: Service,
-    ): { local: string; line?: string } | string => {
+    ): { local: string; line?: string; after?: ts.Node } | string => {
       const id = service.node?.name as ts.Identifier | undefined;
       if (!id) return "its service is not a constant";
       if (service.unit === unit) {
@@ -873,13 +886,25 @@ export function codemod(
         (node) => constOf(unit, node)?.node === service.node,
       );
       if (imported) return { local: id.text };
-      if (unit.page) return { local: id.text };
+      // Blocks without a title read on from each other; one with a title is a file.
+      if (unit.page && !(unit.module && service.unit.module))
+        return { local: id.text };
       if (!isExported({ unit: service.unit, node: service.node! }))
         return `its service, ${id.text}, is not exported`;
       if (reaches(service.unit, unit))
         return `the file of its service, ${id.text}, imports this one, so ${id.text} would not exist yet`;
       if (named(unit, id.text).length)
         return `${id.text}, the name of its service, is something else here`;
+      for (const statement of unit.ast.statements) {
+        const bindings =
+          ts.isImportDeclaration(statement) &&
+          ts.isStringLiteral(statement.moduleSpecifier) &&
+          moduleOf(unit, statement.moduleSpecifier.text) === service.unit &&
+          !statement.importClause?.isTypeOnly &&
+          statement.importClause?.namedBindings;
+        if (bindings && ts.isNamedImports(bindings))
+          return { local: id.text, after: bindings.elements.at(-1)! };
+      }
       const path = relative(
         dirname(unit.module!),
         service.unit.module!.replace(/\.[cm]?tsx?$/, ""),
@@ -960,6 +985,11 @@ export function codemod(
         continue;
       }
       if (at.line) unit.added.add(at.line);
+      if (at.after && !unit.joined.has(at.local)) {
+        unit.joined.add(at.local);
+        const end = at.after.getEnd();
+        unit.edits.push({ start: end, end, text: `, ${at.local}` });
+      }
       settled.add(ref.node);
       replace(unit, ref.node, `${at.local}.${kind}`);
       count(`${kind}s moved onto a service`);

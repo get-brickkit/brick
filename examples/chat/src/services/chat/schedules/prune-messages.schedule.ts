@@ -1,18 +1,16 @@
-import { defineSchedule } from "@brickkit/core";
 import { inArray, lt } from "drizzle-orm";
 import { Clock, Effect } from "effect";
 import { retentionDays } from "../../../secrets";
-import { database } from "../chat.service";
+import { chat } from "../chat.service";
 import { messages } from "../tables/messages.table";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BATCH_SIZE = 1000;
 
-export const pruneMessages = defineSchedule({
+export const pruneMessages = chat.schedule({
   name: "prune-messages",
   every: "1h",
-  run: function* () {
-    const db = yield* database.Database;
+  run: function* ({ ctx: { db } }) {
     const now = yield* Clock.currentTimeMillis;
     const expired = lt(
       messages.postedAt,

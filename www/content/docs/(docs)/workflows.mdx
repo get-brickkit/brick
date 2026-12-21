@@ -20,7 +20,6 @@ class Mailer extends Context.Service<
 const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 // ---cut---
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { Effect, Layer, Schema } from "effect";
 
 const database = Brick.Database("accounts", {
@@ -29,6 +28,7 @@ const database = Brick.Database("accounts", {
 });
 const accounts = Brick.Service("accounts", {
   database,
+  uses: [Mailer, Brick.WorkflowEngine.WorkflowEngine],
   events: { signedUp: Schema.Struct({ email: Schema.String }) },
 });
 
@@ -41,7 +41,7 @@ const sendEmail = (to: string, template: string) =>
     }),
   });
 
-const onboarding = defineListener({
+accounts.listener({
   name: "onboarding",
   on: accounts.events.signedUp,
   workflow: true,
@@ -59,7 +59,6 @@ const onboarding = defineListener({
 export default Brick.App({
   services: [accounts],
   layer: Layer.mergeAll(MailerLive, Brick.workflowEngine(database)),
-  events: { listeners: [onboarding] },
 });
 ```
 

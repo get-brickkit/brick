@@ -4,7 +4,6 @@ import { Clock, Effect, Schema } from "effect";
 import { Booking, GuestEmail } from "../booking.schema";
 import { SlotTaken } from "../errors";
 import { eventTypes } from "../resources/event-type/event-type.table";
-import { events } from "../scheduling.events";
 import { scheduling } from "../scheduling.service";
 import { HORIZON, isSlot, MINUTE } from "../slots";
 import { bookings } from "../tables/booking.table";
@@ -75,7 +74,7 @@ export const book = scheduling.action({
           .insert(bookings)
           .values(booking)
           .pipe(Effect.catchIf(isUniqueViolation, () => Effect.fail(taken)));
-        yield* Brick.emitEvent(events.bookingCreated, {
+        yield* Brick.emitEvent(scheduling.events.bookingCreated, {
           bookingId: booking.id,
           startsAt: input.startsAt.toISOString(),
         });

@@ -2,13 +2,9 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import * as Brick from "../src";
-import {
-  defineListener,
-  defineSecret,
-  overrideSecret,
-  resetSecrets,
-} from "../src";
+import { defineSecret, overrideSecret, resetSecrets } from "../src";
 import { createEvents } from "../src/events/hub";
+import { makeListener } from "../src/events/listener";
 import { OUTBOX_DDL } from "./events-helpers";
 import { get, track } from "./helpers";
 
@@ -78,7 +74,7 @@ describe("plugin events", () => {
     const events = createEvents(
       {
         listeners: [
-          defineListener({ name: "all", on: ["*"], run: () => Effect.void }),
+          makeListener({ name: "all", on: ["*"], run: () => Effect.void }),
         ],
         dispatch: { timer: false },
       },

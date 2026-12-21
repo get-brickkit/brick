@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
 import { Effect, Layer } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
 import { sync, waitFor } from "./events-helpers";
 import {
   cleanupAfterAll,
@@ -32,19 +31,18 @@ suite("app.runPromise on Postgres", () => {
       tables: { items, outbox },
     });
     const heard: Brick.EventDelivery[] = [];
+    const service = Brick.Service(`app_run_pg_${suffix}`, { database });
+    service.listener({
+      name: "heard",
+      on: "mail.*",
+      run: (delivery) => sync(() => heard.push(delivery)),
+    });
     const app: Brick.App = Brick.App({
-      services: [Brick.Service(`app_run_pg_${suffix}`, { database })],
+      services: [service],
       layer: Layer.effectDiscard(Brick.syncSchema(database)).pipe(
         Layer.provide(database.layer),
       ) as Layer.Layer<never, any, never>,
       events: {
-        listeners: [
-          defineListener({
-            name: "heard",
-            on: "mail.*",
-            run: (delivery) => sync(() => heard.push(delivery)),
-          }),
-        ],
         dispatch: { timer: false },
       },
       requestLogging: false,

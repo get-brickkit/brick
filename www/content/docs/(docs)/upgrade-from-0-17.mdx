@@ -49,3 +49,54 @@ export const orders = Brick.Service("orders", { database });
 ```
 
 Two different databases of one app cannot have the same name. The app throws when you create it.
+
+## Move listeners and schedules onto a service
+
+Every action, tool, resource, listener and schedule now belongs to a service. These functions and options are gone:
+
+| 0.17                                                 | Now                                                           |
+| ---------------------------------------------------- | ------------------------------------------------------------- |
+| `defineListener({ ... })`, `events: { listeners }`   | `service.listener({ ... })`                                   |
+| `defineSchedule({ ... })`, `events: { schedules }`   | `service.schedule({ ... })`                                   |
+| `defineEvents("orders", { ... })`                    | the `events` option of `Brick.Service("orders", { ... })`     |
+| `defineAction({ ... })`, then `service.action(it)`   | `service.action({ ... })`                                     |
+| `defineTool({ ... })`, then `service.tool(it)`       | `service.tool({ ... })`                                       |
+| `service.action(tool)`, to serve a tool over HTTP    | `http: true` on the tool                                      |
+| `defineResource(service, { ... })`                   | `service.resource({ ... })`                                   |
+| `app: ({ listeners }) => listeners(...)` of a plugin | `service: ({ service }) => service.listener(...)` of a plugin |
+
+```ts
+// 0.17
+export const sendReceipt = defineListener({
+  name: "send-receipt",
+  on: orders.events.placed,
+  run: function* ({ payload }) {
+    yield* (yield* Mailer).send(payload.email);
+  },
+});
+export default brick({
+  services: [orders],
+  layer: MailerLive,
+  events: { listeners: [sendReceipt] },
+});
+
+// Now
+export const sendReceipt = orders.listener({
+  name: "send-receipt",
+  on: orders.events.placed,
+  run: function* ({ payload }) {
+    yield* (yield* Mailer).send(payload.email);
+  },
+});
+export default Brick.App({ services: [orders], layer: MailerLive });
+```
+
+Three things to check after the move:
+
+- **Keep the names.** The name of a listener is part of its rows in the outbox, and the name of a schedule is the key of its state. With the same names, pending deliveries and due times carry on.
+- **Import the file.** The app no longer names the listener, so a file that nothing imports does not run. `brick gen manifest` writes the imports for a project that uses the services folder.
+- **List what `run` calls.** A listener or a schedule may call only the services in its service's `uses`, here `uses: [Mailer]`. The compiler names what is missing.
+
+A listener that belongs to no service in particular, such as one that hears `*`, gets a service of its own: `Brick.Service("analytics")`. A plugin that added listeners to the app is now installed on a service, with `service.use(plugin())`.
+
+`events: { dispatch }` stays. An app that still passes `listeners` or `schedules` throws when you create it.

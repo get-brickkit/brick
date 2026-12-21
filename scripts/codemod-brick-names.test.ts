@@ -141,8 +141,11 @@ export const part = ${kind}({ name: "part", ${rest}, run: () => Effect.void });
 
 test("moves a listener and a schedule onto the service of their folder", () => {
   const { files, left } = run({
-    "src/services/orders/orders.service.ts": service,
+    "src/services/orders/orders.service.ts": `${service}export const table = 1;\n`,
     "src/services/orders/listeners/part.listener.ts": listener(),
+    "src/services/orders/listeners/more.ts": `import { table } from "../orders.service";\n${listener()
+      .replaceAll("part", "more")
+      .replace("Effect.void", "table")}`,
     "src/services/orders/schedules/other.ts": listener(
       "defineSchedule",
       `every: "1m"`,
@@ -151,10 +154,11 @@ test("moves a listener and a schedule onto the service of their folder", () => {
 import "../_brick/services.gen";
 import { part } from "./services/orders/listeners/part.listener";
 import { orders } from "./services/orders/orders.service";
+import { more } from "./services/orders/listeners/more";
 import { other } from "./services/orders/schedules/other";
 export default brick({
   services: [orders],
-  events: { listeners: [part], schedules: [other] },
+  events: { listeners: [part, more], schedules: [other] },
 });
 `,
   });
@@ -164,10 +168,14 @@ export default brick({
 import { orders } from "../orders.service";
 export const part = orders.listener({ name: "part", on: "*", run: () => Effect.void });
 `);
+  expect(files["src/services/orders/listeners/more.ts"]).toContain(
+    `import { table, orders } from "../orders.service";`,
+  );
   // `services.gen` imports a definition file; any other file still has to be run.
   expect(files["src/app.ts"]).toBe(`import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { orders } from "./services/orders/orders.service";
+import "./services/orders/listeners/more";
 import "./services/orders/schedules/other";
 export default Brick.App({
   services: [orders],
@@ -200,6 +208,18 @@ export const app = Brick.App({
   },
 });
 `);
+});
+
+test("leaves data that only looks like an app's events", () => {
+  const source = `import { memory } from "@brickkit/core";
+memory();
+export const definition = { events: { listeners: [], dispatch: true, schedules: [{ name: "a" }] } };
+`;
+  const { text, left } = one(source);
+  expect(left).toEqual([]);
+  expect(text).toContain(
+    'events: { listeners: [], dispatch: true, schedules: [{ name: "a" }] }',
+  );
 });
 
 test("leaves a listener whose service is not certain, and says why", () => {
@@ -377,6 +397,30 @@ import * as Brick from "@brickkit/core";
   expect(left).toEqual([
     "page.mdx:18 defineAction: declare it on its service: service.action({ ... })",
   ]);
+});
+
+test("a block with a title imports the service of another", () => {
+  const { files, left } = run({
+    "page.mdx": `\`\`\`ts title="src/orders.ts"
+${service}\`\`\`
+
+\`\`\`ts title="src/jobs/part.ts"
+${listener()}\`\`\`
+
+\`\`\`ts title="src/app.ts"
+import { brick } from "@brickkit/core";
+import { part } from "./jobs/part";
+import { orders } from "./orders";
+export default brick({ services: [orders], events: { listeners: [part] } });
+\`\`\`
+`,
+  });
+  expect(left).toEqual([]);
+  expect(files["page.mdx"]).toContain(`import { orders } from "../orders";
+export const part = orders.listener({`);
+  expect(files["page.mdx"]).toContain(`import "./jobs/part";
+import { orders } from "./orders";
+export default Brick.App({ services: [orders] });`);
 });
 
 test("the script writes the files, and a second run changes none", () => {

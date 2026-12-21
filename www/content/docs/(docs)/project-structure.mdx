@@ -10,11 +10,11 @@ A small app fits in a few files, as in the [tutorial](/docs/tutorial). Once an a
 my-app/
 ├── brick.config.ts                       # paths, dev and build settings, lint
 ├── src/
-│   ├── app.ts                            # the one brick() call
+│   ├── app.ts                            # the one Brick.App() call
 │   ├── secrets.ts                        # the only place that reads the environment
 │   └── services/
 │       ├── orders/
-│       │   ├── orders.service.ts         # defineService("orders", { database, ... })
+│       │   ├── orders.service.ts         # Brick.Service("orders", { database, ... })
 │       │   ├── orders.events.ts          # event catalog
 │       │   ├── actions/
 │       │   │   ├── get-summary.action.ts

@@ -6,7 +6,6 @@ import "../_brick/services.gen";
 import { Email, type EmailMessage, EmailUnavailable } from "../src/email";
 import { stripeWebhookSecret } from "../src/secrets";
 import { billing, Migrated } from "../src/services/billing/billing.service";
-import { sendDunningEmail } from "../src/services/billing/listeners/send-dunning-email.listener";
 
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -136,7 +135,7 @@ export function billingApp(emailFailures = 0) {
     services: [billing],
     layer: Layer.merge(Migrated, RecordingEmail),
     storage: Brick.Storage({ driver: Brick.memory() }),
-    events: { listeners: [sendDunningEmail], dispatch: { timer: false } },
+    events: { dispatch: { timer: false } },
   });
   const run = (
     test: (app: BillingApp) => Effect.Effect<void, unknown, TestApp>,

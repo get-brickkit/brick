@@ -68,7 +68,6 @@ export {
   toErrorResponse,
   toWireError,
 } from "./errors";
-export { defineAction } from "./standalone";
 export {
   type ActionAccessInfo,
   type ActionAccessPolicy,
@@ -206,7 +205,6 @@ export {
   type EventRefs,
   crudEventName,
   crudEventSource,
-  defineEvents,
   isCrudEvent,
 } from "./events/catalog";
 export { type BackgroundOptions, background } from "./background";
@@ -223,7 +221,6 @@ export {
   stopAllEvents,
 } from "./events/hub";
 export type { DeadDelivery, OutboxCounts } from "./events/dispatcher";
-export { defineListener } from "./events/listener";
 export {
   type OutboxRow,
   type OutboxStatus,
@@ -260,7 +257,6 @@ export {
   type ScheduleConfig,
   type ScheduleRun,
   type WorkflowScheduleRun,
-  defineSchedule,
 } from "./schedules/schedule";
 export type { ScheduleState } from "./schedules/scheduler";
 export {
@@ -290,9 +286,7 @@ export {
   type AnyTool,
   type Tool,
   type ToolAnnotations,
-  type ToolContext,
   type ToolOptions,
-  defineTool,
   isTool,
 } from "./tool";
 export {
@@ -321,7 +315,6 @@ export {
   type ResourceConfig,
   type ResourceIdentity,
   type ResourceTypeOptions,
-  defineResource,
   idSchema,
   loadRecord,
 } from "./resource";

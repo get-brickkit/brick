@@ -2,7 +2,6 @@
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
-import { defineSchedule } from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -369,16 +368,29 @@ Brick.App({
   layer: MailerLive,
 });
 
-// Beside the parts of no service.
+// Beside how the events are delivered.
+mailing.schedule({ name: "loose", every: "1h", run: () => Effect.void });
 Brick.App({
   services: [mailing],
   layer: MailerLive,
   events: {
-    listeners: [added],
-    schedules: [
-      defineSchedule({ name: "loose", every: "1h", run: () => Effect.void }),
-    ],
     dispatch: { timer: false },
+  },
+});
+
+// A plugin's parts may need any service: what its host lists is not known to it.
+Brick.Plugin({
+  name: "@acme/brick-hears",
+  service: ({ service }) => {
+    service.listener({
+      name: "hears",
+      on: "*",
+      run: ({ ctx }) =>
+        Effect.andThen(
+          Mailer.use((mailer) => mailer.send("x")),
+          ctx.db.run("select 1"),
+        ),
+    });
   },
 });
 

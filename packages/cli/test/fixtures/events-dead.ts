@@ -1,6 +1,5 @@
 import { Effect } from "effect";
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
 
 // An app that only records events, with one delivery seeded as dead.
@@ -16,16 +15,15 @@ export const seedDead = () =>
     "dead",
   );
 
+const service = Brick.Service("events_dead_cli", { database });
+service.listener({
+  name: "collector",
+  on: "note.create",
+  run: () => Effect.void,
+});
 export default Brick.App({
-  services: [Brick.Service("events_dead_cli", { database })],
+  services: [service],
   events: {
-    listeners: [
-      defineListener({
-        name: "collector",
-        on: "note.create",
-        run: () => Effect.void,
-      }),
-    ],
     dispatch: false,
   },
   requestLogging: false,

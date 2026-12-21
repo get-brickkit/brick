@@ -2,12 +2,7 @@ import { expect, it } from "bun:test";
 import { Context, Effect, Layer, Ref, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import * as Brick from "../src";
-import {
-  defineListener,
-  defineSchedule,
-  defineSecret,
-  resetSecrets,
-} from "../src";
+import { defineSecret, resetSecrets } from "../src";
 import { TestApp } from "../src/testing";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { effectTestApp } from "./helpers";
@@ -196,7 +191,7 @@ function eventsApp(name: string) {
 it("drives a schedule with the TestClock", async () => {
   const { service, migrate } = eventsApp("clock_schedules");
   let runs = 0;
-  const tick = defineSchedule({
+  service.schedule({
     name: "tick",
     every: "1m",
     run: () => Effect.sync(() => void runs++),
@@ -218,7 +213,7 @@ it("drives a schedule with the TestClock", async () => {
         TestApp.layer({
           services: [service],
           layer: migrate,
-          events: { schedules: [tick], dispatch: { timer: false } },
+          events: { dispatch: { timer: false } },
         }),
       ),
     ),
@@ -228,7 +223,7 @@ it("drives a schedule with the TestClock", async () => {
 it("waits out an outbox retry on the TestClock", async () => {
   const { service, migrate } = eventsApp("clock_outbox");
   let attempts = 0;
-  const flaky = defineListener({
+  service.listener({
     name: "flaky",
     on: "mail.*",
     run: () =>
@@ -256,7 +251,7 @@ it("waits out an outbox retry on the TestClock", async () => {
         TestApp.layer({
           services: [service],
           layer: migrate,
-          events: { listeners: [flaky], dispatch: { timer: false } },
+          events: { dispatch: { timer: false } },
         }),
       ),
     ),

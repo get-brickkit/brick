@@ -498,11 +498,10 @@ export const get = notesService.action({
 Create `src/jobs.ts` with a listener for the event:
 
 ```ts title="src/jobs.ts"
-import { defineListener } from "@brickkit/core";
 import { Effect } from "effect";
 import { notesService } from "./notes";
 
-export const logCreated = defineListener({
+export const logCreated = notesService.listener({
   name: "log-created",
   on: notesService.events.created,
   run: ({ payload }) => Effect.log(`Note created: ${payload.title}`),
@@ -513,13 +512,12 @@ Pass the listener to the app in `src/app.ts`:
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
-import { logCreated } from "./jobs";
+import "./jobs";
 import { Migrated, notesService } from "./notes";
 
 export default Brick.App({
   services: [notesService],
   layer: Migrated,
-  events: { listeners: [logCreated] },
 });
 ```
 
@@ -584,25 +582,23 @@ Add `schedules` to the tables in `src/notes.ts`, and to its import from `./schem
 Replace `src/jobs.ts`. It keeps the listener and adds a schedule that deletes the notes older than 30 days at 03:00 UTC every day:
 
 ```ts title="src/jobs.ts"
-import { defineListener, defineSchedule } from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { Effect } from "effect";
-import { database, notesService } from "./notes";
+import { notesService } from "./notes";
 import { notes } from "./schema";
 
-export const logCreated = defineListener({
+export const logCreated = notesService.listener({
   name: "log-created",
   on: notesService.events.created,
   run: ({ payload }) => Effect.log(`Note created: ${payload.title}`),
 });
 
-export const purgeOldNotes = defineSchedule({
+export const purgeOldNotes = notesService.schedule({
   name: "purge-old-notes",
   cron: "0 3 * * *",
-  run: function* () {
-    const db = yield* database.Database;
+  run: function* ({ ctx }) {
     const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const deleted = yield* db
+    const deleted = yield* ctx.db
       .delete(notes)
       .where(lt(notes.createdAt, cutoff))
       .returning();
@@ -611,19 +607,7 @@ export const purgeOldNotes = defineSchedule({
 });
 ```
 
-A schedule has no `ctx`, so it reads the database with `yield* database.Database`. Pass it to the app in `src/app.ts`:
-
-```ts title="src/app.ts"
-import * as Brick from "@brickkit/core";
-import { logCreated, purgeOldNotes } from "./jobs";
-import { Migrated, notesService } from "./notes";
-
-export default Brick.App({
-  services: [notesService],
-  layer: Migrated,
-  events: { listeners: [logCreated], schedules: [purgeOldNotes] },
-});
-```
+A schedule has no request, so its `ctx` holds only the service's database, as `ctx.db`. `src/app.ts` imports `./jobs` already, so the app runs the schedule with no other change.
 
 List the app's schedules:
 
@@ -679,7 +663,6 @@ import { create, get, list, Migrated, notesService } from "./notes";
 const app = TestApp.layer({
   services: [notesService],
   layer: Migrated,
-  events: { listeners: [logCreated] },
 });
 const as = (id: string) => Layer.succeed(Actor)({ id });
 

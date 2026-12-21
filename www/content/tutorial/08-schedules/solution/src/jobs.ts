@@ -1,15 +1,13 @@
-import { defineListener, defineSchedule } from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { Effect } from "effect";
-import { database, notesService } from "./notes";
+import { notesService } from "./notes";
 import { activity, notes } from "./schema";
 
-export const recordActivity = defineListener({
+export const recordActivity = notesService.listener({
   name: "record-activity",
   on: notesService.events.created,
-  run: function* ({ payload }) {
-    const db = yield* database.Database;
-    yield* db
+  run: function* ({ payload, ctx }) {
+    yield* ctx.db
       .insert(activity)
       .values({ message: `Note created: ${payload.title}` });
   },
@@ -17,13 +15,12 @@ export const recordActivity = defineListener({
 
 // Notes expire after two seconds here, so you can watch it work.
 // A real app keeps them for days and runs the schedule at night.
-export const purgeOldNotes = defineSchedule({
+export const purgeOldNotes = notesService.schedule({
   name: "purge-old-notes",
   every: "1s",
-  run: function* () {
-    const db = yield* database.Database;
+  run: function* ({ ctx }) {
     const cutoff = new Date(Date.now() - 2000);
-    const deleted = yield* db
+    const deleted = yield* ctx.db
       .delete(notes)
       .where(lt(notes.createdAt, cutoff))
       .returning();

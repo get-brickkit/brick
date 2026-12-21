@@ -1,26 +1,22 @@
 import { Effect } from "effect";
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
 
 const { database } = eventsDatabase();
 
+const service = Brick.Service("dev_loading", { database });
+service.listener({
+  name: "collector",
+  on: "loading",
+  run: () =>
+    Effect.promise(async () => {
+      console.log("delivery started");
+      await Bun.sleep(500);
+      console.log("delivery finished");
+    }),
+});
 const app = Brick.App({
-  services: [Brick.Service("dev_loading", { database })],
-  events: {
-    listeners: [
-      defineListener({
-        name: "collector",
-        on: "loading",
-        run: () =>
-          Effect.promise(async () => {
-            console.log("delivery started");
-            await Bun.sleep(500);
-            console.log("delivery finished");
-          }),
-      }),
-    ],
-  },
+  services: [service],
   requestLogging: false,
   docs: false,
 });

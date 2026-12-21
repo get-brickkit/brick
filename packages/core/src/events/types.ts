@@ -1,6 +1,5 @@
 import type { Duration, Effect } from "effect";
 import type { ErrorClasses } from "../errors";
-import type { Schedule } from "../schedules/schedule";
 
 /** An event, as it was recorded. It is the same for every listener of it. */
 export interface EventEnvelope<TPayload = unknown> {
@@ -143,14 +142,6 @@ export interface DispatchOptions {
 
 /** The `events` option of `Brick.App()`. */
 export interface EventsOptions {
-  /** The listeners of the app. */
-  listeners?: readonly EventListener[];
-  /**
-   * The schedules of the app, from `defineSchedule`. Their state lives in the
-   * one `scheduleTable()` among the services' databases, and they run in the
-   * processes that deliver events, by the same `dispatch` settings.
-   */
-  schedules?: readonly Schedule[];
   /**
    * Whether this process delivers recorded events and runs schedules. `true`
    * (the default) starts a dispatcher with the default settings, an object

@@ -13,7 +13,8 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as Brick from "../src";
-import { defineListener, defineSchedule } from "../src";
+import { makeListener } from "../src/events/listener";
+import { makeSchedule } from "../src/schedules/schedule";
 import { createEvents } from "../src/events/hub";
 import { OUTBOX_DDL, SCHEDULES_DDL, waitFor } from "./events-helpers";
 
@@ -38,7 +39,7 @@ afterEach(async () => {
 /** One process: events over the database in `file`, with a workflow engine in the app's layer unless `engine` is false. */
 function process_(
   file: string,
-  options: Brick.EventsOptions,
+  options: Parameters<typeof createEvents>[0],
   { engine = true }: { engine?: boolean } = {},
 ) {
   const database = Brick.Database("main", {
@@ -94,7 +95,7 @@ const newFile = () => join(dir, `db-${++files}.sqlite`);
 describe("workflow listeners", () => {
   it("refuses a workflow flag that is not true or false", () => {
     expect(() =>
-      defineListener({
+      makeListener({
         name: "a",
         on: "x",
         workflow: "nope" as never,
@@ -106,13 +107,13 @@ describe("workflow listeners", () => {
   it("describes a listener as a workflow", () => {
     const { events } = process_(newFile(), {
       listeners: [
-        defineListener({
+        makeListener({
           name: "fulfil",
           on: "item.create",
           workflow: true,
           run: () => Effect.void,
         }),
-        defineListener({ name: "plain", on: "x", run: () => Effect.void }),
+        makeListener({ name: "plain", on: "x", run: () => Effect.void }),
       ],
     });
     expect(events.describe().listeners).toEqual([
@@ -126,7 +127,7 @@ describe("workflow listeners", () => {
       newFile(),
       {
         listeners: [
-          defineListener({
+          makeListener({
             name: "fulfil",
             on: "item.create",
             workflow: true,
@@ -146,7 +147,7 @@ describe("workflow listeners", () => {
       newFile(),
       {
         listeners: [
-          defineListener({
+          makeListener({
             name: "fulfil",
             on: "item.create",
             workflow: true,
@@ -166,7 +167,7 @@ describe("workflow listeners", () => {
     const seen: any[] = [];
     const { hub, record, rows } = process_(newFile(), {
       listeners: [
-        defineListener({
+        makeListener({
           name: "fulfil",
           on: "item.create",
           workflow: true,
@@ -196,7 +197,7 @@ describe("workflow listeners", () => {
     let started = 0;
     const { hub, record, rows, run, database } = process_(newFile(), {
       listeners: [
-        defineListener({
+        makeListener({
           name: "fulfil",
           on: "item.create",
           workflow: true,
@@ -227,7 +228,7 @@ describe("workflow listeners", () => {
     const seen: string[] = [];
     const { hub, record } = process_(newFile(), {
       listeners: [
-        defineListener({
+        makeListener({
           name: "fulfil",
           on: "item.create",
           workflow: true,
@@ -244,7 +245,7 @@ describe("workflow listeners", () => {
   it("logs a failing run, records it as failed, and does not retry the delivery: the workflow retries its own steps", async () => {
     const { hub, record, rows, run, database } = process_(newFile(), {
       listeners: [
-        defineListener({
+        makeListener({
           name: "fulfil",
           on: "item.create",
           workflow: true,
@@ -289,7 +290,7 @@ describe("workflow listeners", () => {
     let crash = true;
     let charging = false;
     const listener = () =>
-      defineListener({
+      makeListener({
         name: "fulfil",
         on: "item.create",
         workflow: true,
@@ -334,7 +335,7 @@ describe("workflow listeners", () => {
     const calls: string[] = [];
     let crash = true;
     const listener = () =>
-      defineListener({
+      makeListener({
         name: "fulfil",
         on: "item.create",
         workflow: true,
@@ -391,7 +392,7 @@ describe("workflow listeners", () => {
     const file = newFile();
     const done: number[] = [];
     const listener = () =>
-      defineListener({
+      makeListener({
         name: "fulfil",
         on: "item.create",
         workflow: true,
@@ -419,7 +420,7 @@ describe("workflow listeners", () => {
 
 describe("workflow schedules", () => {
   it("describes a schedule as a workflow, and refuses a workflow flag that is not a boolean", () => {
-    const nightly = defineSchedule({
+    const nightly = makeSchedule({
       name: "nightly",
       every: "1d",
       workflow: true,
@@ -427,11 +428,11 @@ describe("workflow schedules", () => {
     });
     expect(nightly.workflow).toBe(true);
     expect(
-      defineSchedule({ name: "plain", every: "1d", run: () => Effect.void })
+      makeSchedule({ name: "plain", every: "1d", run: () => Effect.void })
         .workflow,
     ).toBe(false);
     expect(() =>
-      defineSchedule({
+      makeSchedule({
         name: "bad",
         every: "1d",
         workflow: "yes" as never,
@@ -449,7 +450,7 @@ describe("workflow schedules", () => {
       newFile(),
       {
         schedules: [
-          defineSchedule({
+          makeSchedule({
             name: "nightly",
             every: "1d",
             workflow: true,
@@ -468,7 +469,7 @@ describe("workflow schedules", () => {
     const seen: any[] = [];
     const { hub } = process_(newFile(), {
       schedules: [
-        defineSchedule({
+        makeSchedule({
           name: "nightly",
           every: "1d",
           workflow: true,
@@ -497,7 +498,7 @@ describe("workflow schedules", () => {
     const seen: any[] = [];
     const { hub } = process_(newFile(), {
       schedules: [
-        defineSchedule({
+        makeSchedule({
           name: "report",
           every: "1d",
           enabled: false,

@@ -7,7 +7,6 @@ import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
 import { recorded } from "./recorded";
 import { json } from "./crud-helpers";
 import { track } from "./helpers";
@@ -96,13 +95,11 @@ function effectApp() {
         ? new NotPaid({ message: "Only paid orders can ship" })
         : { set: { status: "shipped" }, emit: { shipped: { id: row.id } } },
   });
+  service.listener({ name: "all", on: "*", run: () => Effect.void });
   const app = track(
     Brick.App({
       services: [service],
       events: {
-        listeners: [
-          defineListener({ name: "all", on: "*", run: () => Effect.void }),
-        ],
         dispatch: { timer: false },
       },
       docs: false,

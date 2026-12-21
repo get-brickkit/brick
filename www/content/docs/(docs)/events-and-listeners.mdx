@@ -77,7 +77,7 @@ Each row has a `status`: `pending`, `claimed`, `delivered`, or `dead`. Delivered
 
 ## Declare events to type their payloads
 
-The `events` option of `Brick.Service` declares the events the service emits, each with an `effect/Schema` for its payload. The service then offers each one as `service.events.<name>`, named `<service>.<name>` on the wire. `defineEvents("orders", { ... })` does the same without a service.
+The `events` option of `Brick.Service` declares the events the service emits, each with an `effect/Schema` for its payload. The service then offers each one as `service.events.<name>`, named `<service>.<name>` on the wire.
 
 A declared event gives you two checks:
 
@@ -165,25 +165,22 @@ Delivery is at least once. A listener that times out or fails after its side eff
 
 A listener runs without a request, also when that request's commit started it. No middleware provides an actor, `DashboardIdentity` is `undefined`, and an event the listener emits has no `traceId`. Read what you need from the delivery. To call an action that needs one, provide a system actor of your app's type: `ship.run(input).pipe(Effect.provideService(Actor, systemActor))`.
 
-## `defineListener` makes a listener of no service
+## `*` listens to every event
 
-Some listeners belong to no service, such as one that forwards every event to an analytics tool. Make one with `defineListener`, and pass it to `Brick.App({ events: { listeners } })`:
+A trailing `*` in `on` matches a prefix, such as `orders.*`, and `*` alone matches every event of the app. Give a listener that forwards everything a service of its own. The service needs no database:
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { Effect } from "effect";
 // ---cut---
-const logEvents = defineListener({
+const analytics = Brick.Service("analytics");
+
+analytics.listener({
   name: "log-every-event",
   on: "*",
   run: ({ name, id }) => Effect.log("event", { name, id }),
 });
-
-export default Brick.App({ events: { listeners: [logEvents] } });
 ```
-
-It takes the same options as `service.listener`. Its `run` receives no `ctx`, and the compiler does not check which services it needs. It reads a database with `yield* database.Database`.
 
 ## Failed deliveries retry, then park as dead
 

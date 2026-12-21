@@ -3,7 +3,8 @@ import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
-import { defineListener, defineSchedule } from "../src";
+import { makeListener } from "../src/events/listener";
+import { makeSchedule } from "../src/schedules/schedule";
 import { json } from "./crud-helpers";
 import { get, postJson, track } from "./helpers";
 import { openSocket } from "./socket-helpers";
@@ -236,7 +237,7 @@ describe("events, schedules and patches", () => {
 
   it("runs a generator listener and schedule as an Effect", async () => {
     const calls: string[] = [];
-    const listener = defineListener({
+    const listener = makeListener({
       name: "welcome",
       on: "user.create",
       run: function* ({ payload, deliveryId }) {
@@ -244,7 +245,7 @@ describe("events, schedules and patches", () => {
         calls.push(`listener ${deliveryId} ${JSON.stringify(payload)}`);
       },
     });
-    const schedule = defineSchedule({
+    const schedule = makeSchedule({
       name: "report",
       every: "1h",
       run: function* ({ runKey }) {

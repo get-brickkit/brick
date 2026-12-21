@@ -1,12 +1,10 @@
 import * as Brick from "@brickkit/core";
-import { defineListener } from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Clock, Duration, Effect, Schedule } from "effect";
 import { Email } from "../../../email";
 import { ReminderFailed } from "../errors";
 import { eventTypes } from "../resources/event-type/event-type.table";
-import { events } from "../scheduling.events";
-import { database } from "../scheduling.service";
+import { database, scheduling } from "../scheduling.service";
 import { DAY } from "../slots";
 import { bookings } from "../tables/booking.table";
 
@@ -42,9 +40,9 @@ const remind = (bookingId: string) =>
     }),
   );
 
-export const sendReminder = defineListener({
+export const sendReminder = scheduling.listener({
   name: "send-reminder",
-  on: events.bookingCreated,
+  on: scheduling.events.bookingCreated,
   workflow: true,
   run: function* ({ payload }) {
     const now = yield* Clock.currentTimeMillis;

@@ -90,34 +90,6 @@ When `run` fails, Brick retries the same due time. The first retry waits `backof
 
 A run can repeat after a crash. To make a run that sends something idempotent, pass `runKey` to the provider, or store it with a unique constraint.
 
-## `defineSchedule` makes a schedule of no service
-
-Make a schedule that belongs to no service with `defineSchedule`, and pass it to `Brick.App({ events: { schedules } })`:
-
-```ts
-import * as Brick from "@brickkit/core";
-import { defineSchedule } from "@brickkit/core";
-import { Effect } from "effect";
-const database = Brick.Database("auth", {
-  sqlite: "./app.db",
-  tables: { schedules: Brick.scheduleTable("sqlite") },
-});
-const auth = Brick.Service("auth", { database });
-// ---cut---
-const heartbeat = defineSchedule({
-  name: "heartbeat",
-  every: "5m",
-  run: () => Effect.log("Still here"),
-});
-
-export default Brick.App({
-  services: [auth],
-  events: { schedules: [heartbeat] },
-});
-```
-
-It takes the same options as `service.schedule`. Its `run` receives no `ctx`, and the compiler does not check which services it needs. It reads a database with `yield* database.Database`.
-
 ## Missed due times run once
 
 A due time can pass while no process runs the schedules, such as during a long deploy. With `catchUp: "once"`, the default, Brick runs it once when a process starts, however many due times it missed. With `catchUp: "skip"`, Brick records the missed time as `skipped` and waits for the next one. With `"skip"`, a due time that a process reaches more than a minute late also counts as missed.

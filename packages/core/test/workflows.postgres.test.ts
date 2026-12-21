@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import * as Brick from "../src";
-import { defineListener } from "../src";
+import { makeListener } from "../src/events/listener";
 import { createEvents } from "../src/events/hub";
 import {
   cleanupAfterAll,
@@ -328,7 +328,7 @@ suite("workflow listeners on Postgres", () => {
     const calls: string[] = [];
     let crash = true;
     const listener = () =>
-      defineListener({
+      makeListener({
         name: `fulfil_${suffix}`,
         on: "item.create",
         workflow: true,
