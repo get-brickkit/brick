@@ -1,6 +1,6 @@
 import { eq, getTableName, sql } from "drizzle-orm";
 import { Cause, Clock, Effect } from "effect";
-import type { Scope } from "effect";
+import type { Pool, Scope } from "effect";
 import { syncSchema } from "../db-schema";
 import { handler, type Handled, type Yielded } from "../handler";
 import type { DatabaseHandle, DatabaseService } from "../db";
@@ -257,10 +257,14 @@ export const runPatches = <TDb, R = never>(
       return names.filter((name) => !applied.has(name));
     }
 
-    if (postgres && (database.connection as { max?: number }).max === 1)
+    // The pool's own count, since the host opens the pool of a database without a URL.
+    if (
+      postgres &&
+      (yield* db.$client.poolStats as Effect.Effect<Pool.Stats>).max === 1
+    )
       return yield* Effect.fail(
         new Error(
-          "runPatches: a Postgres pool of one connection cannot hold the run's lock and run a patch; set `max` to 2 or more",
+          "runPatches: a Postgres pool of one connection cannot hold the run's lock and run a patch; set `max` (`maxConnections` on a client you provide) to 2 or more",
         ),
       );
     return yield* Effect.scoped(
