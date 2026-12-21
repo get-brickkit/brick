@@ -128,9 +128,9 @@ export {};
       },
       dependencies: {
         "@brickkit/core": "^0.17.0",
-        "@effect/sql-sqlite-bun": "^4.1.7",
+        "@effect/sql-sqlite-bun": "^4.2.1",
         "drizzle-orm": "1.0.0-rc.6",
-        effect: "^4.1.7",
+        effect: "^4.2.1",
       },
       devDependencies: {
         "@brickkit/cli": "^0.17.0",

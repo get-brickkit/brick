@@ -42,7 +42,7 @@ export const isJsonDeclaration = (node: SchemaAST.AST) =>
  * `optionalKey(X)`, at every depth. A `NullOr` stays `null`, and so does a
  * required `UndefinedOr`, which has no key to leave out.
  *
- * shortcut: `recur` is internal to effect 4.1.7, which is pinned, and the
+ * shortcut: `recur` is internal to effect 4.2.1, which is pinned, and the
  * parity test in packages/cli fails if an upgrade drops it. There is no
  * public way to rewrite a schema's nodes.
  */

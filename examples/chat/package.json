@@ -14,9 +14,9 @@
   "dependencies": {
     "@brickkit/cli": "workspace:*",
     "@brickkit/core": "workspace:*",
-    "@effect/sql-sqlite-bun": "4.1.7",
+    "@effect/sql-sqlite-bun": "4.2.1",
     "drizzle-orm": "1.0.0-rc.6",
-    "effect": "4.1.7"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",
