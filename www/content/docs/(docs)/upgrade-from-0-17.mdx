@@ -100,3 +100,11 @@ Three things to check after the move:
 A listener that belongs to no service in particular, such as one that hears `*`, gets a service of its own: `Brick.Service("analytics")`. A plugin that added listeners to the app is now installed on a service, with `service.use(plugin())`.
 
 `events: { dispatch }` stays. An app that still passes `listeners` or `schedules` throws when you create it.
+
+## Export one app
+
+An app is a value now. Nothing connects or starts until something runs it, and the CLI takes the default export of the entry or the one named `app`. An entry that exports two different apps is an error.
+
+An app whose services list `uses` may leave out `layer`. Its type then carries what it needs, and [`Brick.layer(app)`](/docs/guides/add-brick-to-an-effect-app) runs it inside an Effect app that provides it. An app with a `layer` is checked as before.
+
+One check is new at run time: an app does not start when nothing provides a service in a `uses`. Before, the first call that needed the service answered 500.

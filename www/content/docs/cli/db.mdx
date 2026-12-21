@@ -122,26 +122,26 @@ Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no
 
 | Flag              | Default                   | Description                                                 |
 | :---------------- | :------------------------ | :---------------------------------------------------------- |
-| `[entry]`         | `entry` from the config   | The module that default-exports the app.                    |
+| `[entry]`         | `entry` from the config   | The module that exports the app.                            |
 | `--out <dir>`     | `drizzle`                 | The migrations folder. Each database writes to a subfolder. |
 | `--name <name>`   | `migration`               | The name part of the migration file.                        |
 | `--config <path>` | nearest `brick.config.ts` | The config file to read.                                    |
 
 `brick db migrate`:
 
-| Flag              | Default                   | Description                              |
-| :---------------- | :------------------------ | :--------------------------------------- |
-| `[entry]`         | `entry` from the config   | The module that default-exports the app. |
-| `--out <dir>`     | `drizzle`                 | The migrations folder to read.           |
-| `--config <path>` | nearest `brick.config.ts` | The config file to read.                 |
+| Flag              | Default                   | Description                      |
+| :---------------- | :------------------------ | :------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that exports the app. |
+| `--out <dir>`     | `drizzle`                 | The migrations folder to read.   |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.         |
 
 `brick db push`:
 
-| Flag              | Default                   | Description                              |
-| :---------------- | :------------------------ | :--------------------------------------- |
-| `[entry]`         | `entry` from the config   | The module that default-exports the app. |
-| `--force`         | off                       | Applies changes that lose data.          |
-| `--config <path>` | nearest `brick.config.ts` | The config file to read.                 |
+| Flag              | Default                   | Description                      |
+| :---------------- | :------------------------ | :------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that exports the app. |
+| `--force`         | off                       | Applies changes that lose data.  |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.         |
 
 ## Config keys
 

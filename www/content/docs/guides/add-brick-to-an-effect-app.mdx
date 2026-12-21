@@ -4,7 +4,7 @@ description: Serve Brick services beside your own HttpApi, on one router, with t
 snippets: checked
 ---
 
-You have an Effect app with services and an `HttpApi`, and you want Brick's actions, events, or schedules in it. `layer()` gives you a Brick app as one Effect `Layer`. Its routes join your `HttpRouter`, its callbacks use your services, and it starts and stops with your app.
+You have an Effect app with services and an `HttpApi`, and you want Brick's actions, events, or schedules in it. `Brick.layer(app)` runs a Brick app as one Effect `Layer`. Its routes join your `HttpRouter`, its callbacks use your services, and it starts and stops with your app.
 
 ```sh
 bun add @brickkit/core drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
@@ -97,24 +97,36 @@ shop.listener({
 });
 ```
 
+## Export the app
+
+Make the app without a `layer`, since your Effect app provides the services:
+
+```ts title="src/brick.ts"
+import * as Brick from "@brickkit/core";
+import { shop } from "./orders";
+
+export const app = Brick.App({ services: [shop] });
+```
+
+The type of `app` carries what it still needs, here `Mailer`. It has no `listen` or `fetch` until something provides that, and Brick refuses to start it otherwise. The CLI does not start it to read it, so `brick gen client src/brick.ts`, `brick info src/brick.ts`, and `brick db generate src/brick.ts` work on this same export.
+
 ## Add the layer to your app
 
-Merge the Brick layer with your own routes, then provide your services to both. This example serves the router with `Bun.serve`:
+Merge `Brick.layer(app)` with your own routes, then provide your services to both. This example serves the router with `Bun.serve`:
 
 ```ts title="src/main.ts"
 import * as Brick from "@brickkit/core";
-import { Effect, Layer } from "effect";
+import { Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
+import { app } from "./brick";
 import { HostApiLive, MailerLive } from "./host";
-import { database, shop } from "./orders";
+import { database } from "./orders";
 
 const TablesLive = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-const BrickLive = Brick.layer({ services: [shop] }).pipe(
-  Layer.provide(TablesLive),
-);
+const BrickLive = Brick.layer(app).pipe(Layer.provide(TablesLive));
 
 const AppLive = Layer.mergeAll(HostApiLive, BrickLive).pipe(
   Layer.provide(MailerLive),
@@ -152,7 +164,7 @@ Brick answers these paths, and every other path stays yours:
 
 Two routes with the same method and path fail the layer when it is built. If your `HttpApi` serves its own `/docs` or `/openapi.json`, pass `docs: false`, or move Brick's pages with `docsPath` and `openApiPath`.
 
-`layer()` takes the options of `Brick.App()`, except `layer`, `dashboard`, and `drainTimeoutMs`. In `events` it takes `dispatch` alone. The router does not serve the WebSockets of your services.
+The app keeps the options you gave `Brick.App()`. Two of its features listen on a port of their own, so your router does not serve them: the WebSockets of your services, and the `dashboard`.
 
 ## Share a database with your own code
 
@@ -210,16 +222,3 @@ const importOrder = (email: string) =>
 ```
 
 `run` keeps your fiber: it joins an open transaction, and it can be interrupted. A listener that `drain` runs sees the services of the fiber that called it.
-
-## Give the CLI an app to read
-
-`brick gen client`, `brick info`, and `brick db` load a file whose default export is a `Brick.App()` app. Export one with the same services. The CLI reads it and does not start it, so it needs no layer:
-
-```ts title="src/brick.ts"
-import * as Brick from "@brickkit/core";
-import { shop } from "./orders";
-
-const services: Brick.AnyService[] = [shop];
-
-export default Brick.App({ services });
-```

@@ -68,7 +68,7 @@ it("rejects invalid arguments/default exports and never overwrites the app entry
     await Bun.write(output, "existing contract\n");
     const result = await run(root, invalid, "--output", output);
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("default-export an app");
+    expect(result.stderr).toContain("export an app made with Brick.App()");
     expect(await Bun.file(output).text()).toBe("existing contract\n");
     expect((await run(root, invalid, "--output", invalid)).stderr).toContain(
       "must not overwrite",

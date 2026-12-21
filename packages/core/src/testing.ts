@@ -5,7 +5,7 @@ import type { LayerCheck, LayerOut } from "./app-requirements";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { ProcessRole } from "./role";
-import { App, type AppOptions } from "./server";
+import { createApp, type App, type AppOptions } from "./server";
 
 /**
  * An app under test, as a service: `yield* TestApp` gives the app and a `fetch`
@@ -84,13 +84,16 @@ export class TestApp extends Context.Service<
     return Layer.effectContext(
       Effect.gen(function* () {
         const given = options as AppOptions;
-        const app = App({
-          requestLogging: false,
-          ...given,
-          // A test replaces what reads the secrets with doubles; one it reaches still fails on `require()`.
-          secrets: { validate: false, ...given.secrets },
-          layer: Layer.provideMerge(given.layer ?? Layer.empty, clockAtNow()),
-        });
+        const { app } = createApp(
+          {
+            requestLogging: false,
+            ...given,
+            // A test replaces what reads the secrets with doubles; one it reaches still fails on `require()`.
+            secrets: { validate: false, ...given.secrets },
+            layer: Layer.provideMerge(given.layer ?? Layer.empty, clockAtNow()),
+          },
+          { test: true },
+        );
         yield* Effect.addFinalizer(() => Effect.promise(() => app.stop()));
         // The app's own error, not "An error occurred in Effect.tryPromise".
         yield* Effect.tryPromise({ try: () => app.start(), catch: (e) => e });

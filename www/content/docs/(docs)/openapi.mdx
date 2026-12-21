@@ -73,6 +73,6 @@ These routes are mounted at the root of the app, not under the `/api` prefix.
 
 ## `brick gen openapi` writes the document without a server
 
-`brick gen openapi src/app.ts --output openapi.json` imports the app's default export and writes the document. It does not start a server, so it works in CI.
+`brick gen openapi src/app.ts --output openapi.json` imports the app and writes the document. It does not start a server, so it works in CI.
 
 In code, `generateOpenApiSpec({ services, title, version, prefix })` returns the same document as a plain object. `app.openApiDocument()` returns the document of a built app, also when `docs` is `false`.

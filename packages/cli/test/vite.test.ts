@@ -77,7 +77,7 @@ service.action({
   output: Schema.String,
   execute: ({ input }) => Effect.succeed("page " + input.id),
 });
-export default Brick.App({ services: [service], requestLogging: false });
+export const app = Brick.App({ services: [service], requestLogging: false });
 `,
   );
   const server = await createServer({
@@ -125,7 +125,7 @@ it("rejects a default export that is no app and prevents browser imports of the 
         plugins: [brickClient({ entry: "bad.ts" })],
         server: { middlewareMode: true },
       }),
-    ).rejects.toThrow("default-export an app");
+    ).rejects.toThrow("export an app made with Brick.App()");
     await Bun.write(
       join(root, "good.ts"),
       `import * as Brick from "@brickkit/core";

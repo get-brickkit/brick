@@ -9,7 +9,7 @@ import { printBanner, serve } from "./serve";
 type DevApplicationOptions = Omit<WorkerOptions, "telemetry">;
 
 /**
- * The app `brick dev` runs: the entry's default-exported app. Its own dashboard
+ * The app `brick dev` runs: the app its entry exports. Its own dashboard
  * option is ignored: `brick dev` serves the dev dashboard.
  */
 export const devApplication = (options: DevApplicationOptions) =>
@@ -18,7 +18,7 @@ export const devApplication = (options: DevApplicationOptions) =>
     if (!isBrickApp(exported))
       return yield* Effect.fail(
         new Error(
-          "Brick: the entry module must default-export an app made with Brick.App().",
+          "Brick: the entry module must export an app made with Brick.App(), as its default export or as `app`.",
         ),
       );
     if (options.clientOutput) {

@@ -34,9 +34,9 @@ export default Brick.App({
 });
 ```
 
-## The app is the default export
+## The entry exports the app
 
-`brick dev src/app.ts`, `brick start`, `brick build`, `brick info`, and `brick gen` import the entry file and read its default export. Keep the file free of side effects: no `listen()` call, no top-level work. The CLI decides when to start the app and on which port.
+`brick dev src/app.ts`, `brick start`, `brick build`, `brick info`, and `brick gen` import the entry file and read the app it exports: its default export, or the one named `app`. Keep the file free of side effects: no `listen()` call, no top-level work. The CLI decides when to start the app and on which port.
 
 Without the CLI, start the server yourself:
 
@@ -49,7 +49,7 @@ console.log(`listening on ${server.url}`);
 process.on("SIGTERM", () => void app.stop().then(() => process.exit(0)));
 ```
 
-`app.fetch` is a plain `(request) => Promise<Response>` handler, so you can also mount the app in another server, such as `Bun.serve({ fetch: app.fetch })`. To run Brick inside an Effect app that has a router and services of its own, use `layer()` instead of `Brick.App()`. See [Add Brick to an Effect app](/docs/guides/add-brick-to-an-effect-app).
+`app.fetch` is a plain `(request) => Promise<Response>` handler, so you can also mount the app in another server, such as `Bun.serve({ fetch: app.fetch })`. To run Brick inside an Effect app that has a router and services of its own, pass the app to `Brick.layer(app)`. An app without a `layer` leaves the services it uses to that Effect app, and cannot start by itself. See [Add Brick to an Effect app](/docs/guides/add-brick-to-an-effect-app).
 
 ## The options say what the app holds
 
@@ -60,7 +60,7 @@ The options of `Brick.App()` fall into a few groups. Each has its own page:
 | `services`                                             | The services to serve. Without it, every service `Brick.Service` created.                                       |
 | `layer`                                                | The Effect layer that provides your own services. See [Layers and dependencies](/docs/layers-and-dependencies). |
 | `actions`                                              | The actions to check `layer` against at compile time.                                                           |
-| `events`                                               | Listeners, schedules and delivery. See [Events and listeners](/docs/events-and-listeners).                      |
+| `events`                                               | How events are delivered. See [Events and listeners](/docs/events-and-listeners).                               |
 | `role`                                                 | Whether this process serves HTTP, runs background work, or both. See [Process roles](/docs/process-roles).      |
 | `telemetry`, `dashboard`, `requestLogging`             | What the app records. See [Logging and tracing](/docs/logging-and-tracing).                                     |
 | `prefix`, `cors`, `endpoints`, `onResponse`, `onError` | How the app answers HTTP. See [Routes and HTTP](/docs/routes-and-http).                                         |

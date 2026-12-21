@@ -127,10 +127,10 @@ export interface ServiceOptions<
   readonly events?: TEvents;
   /**
    * The Effect services that the service's parts call: `uses: [Mailer, Stripe]`.
-   * A declaration for the compiler, which nothing reads at run time. An action, a
+   * An action, a
    * webhook, a listener or a schedule that needs a service not listed is a type
    * error that names it, and `Brick.App({ services, layer })` checks that the layer
-   * provides the listed ones. The database, what the middleware provides and
+   * provides the listed ones. An app without a `layer` leaves them to its host: see `Brick.layer`. The database, what the middleware provides and
    * Brick's own services are not listed. Without `uses`, actions and webhooks
    * are not checked, and listeners and schedules may need nothing.
    */
@@ -174,6 +174,8 @@ export interface Service<
   /** Whether it declared an event catalog, so it records only events from it. */
   readonly hasCatalog: boolean;
   readonly database: DatabaseHandle<any, any> | undefined;
+  /** The services its parts call, from `uses`. */
+  readonly uses: readonly AnyKey[];
   /** Its own key-value storage, if it has one; else the app's serves it. */
   readonly storage: KeyValueStorage | undefined;
   /** What runs before each of its calls, in order. */
@@ -712,6 +714,7 @@ export function Service<
   const service = {
     name,
     database,
+    uses: options.uses ?? [],
     storage: options.storage,
     middleware,
     hasContext: middleware.length > 0,

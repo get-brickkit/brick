@@ -73,7 +73,7 @@ brick gen openapi src/app.ts --output openapi.json
 brick info src/app.ts
 ```
 
-The entry module must default-export the `App` and must not call `.listen()` inside it. Keep the listener in a separate bootstrap file. The CLI reference is in `packages/cli/README.md`.
+The entry module must export the app, as its default export or as `app`, and must not call `.listen()` inside it. Keep the listener in a separate bootstrap file. The CLI reference is in `packages/cli/README.md`.
 
 ## Packages
 

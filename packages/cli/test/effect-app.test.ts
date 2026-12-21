@@ -14,7 +14,7 @@ import {
 } from "../src/dashboard-protocol";
 import { RunDetail, RunPage } from "../dashboard/workflows";
 import { Effect, Schema } from "effect";
-import { isBrickApp, requireBrickApp } from "../src/app-guard";
+import { exportedApp, isBrickApp, requireBrickApp } from "../src/app-guard";
 import { optionalDriversAtRunTime } from "../src/optional-drivers";
 import { generateClientContract } from "../src/client-contract";
 import { jsonToSocketSchema } from "../src/effect-schema";
@@ -86,6 +86,21 @@ describe("loading an Effect app", () => {
     expect(isBrickApp({})).toBe(false);
     expect(() => requireBrickApp({})).toThrow("made with Brick.App()");
     await app.stop();
+  });
+
+  it("is the default export of the entry, or the one named app", () => {
+    const app = Brick.App({ services: [] });
+    const other = Brick.App({ services: [] });
+    const hono = { fetch() {} };
+    expect(exportedApp({ default: app })).toBe(app);
+    expect(exportedApp({ app })).toBe(app);
+    expect(exportedApp({ default: app, app })).toBe(app);
+    expect(exportedApp({ default: hono, app })).toBe(app);
+    expect(exportedApp({ default: app, app: hono })).toBe(app);
+    expect(exportedApp({ default: hono })).toBe(hono);
+    expect(() => exportedApp({ default: app, app: other })).toThrow(
+      "exports two different apps, its default export and `app`",
+    );
   });
 
   it("brick info prints the architecture, sockets included", async () => {

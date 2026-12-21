@@ -135,7 +135,7 @@ const BrickConfigSpec: Spec = {
 
 /** The settings of `brick.config.ts`: every key is optional. */
 export interface BrickConfig {
-  /** App entry whose default export is the app (default `src/app.ts`). */
+  /** App entry, which exports the app as its default export or as `app` (default `src/app.ts`). */
   entry?: string;
   /** Folder scanned for definition files (default `src/services`). */
   services?: string;

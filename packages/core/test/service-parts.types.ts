@@ -336,7 +336,7 @@ Brick.App({
   layer: BillingLive,
 });
 // @ts-expect-error there is no layer, and `mailing` uses Mailer
-Brick.App({ services: [mailing] });
+Brick.App({ services: [mailing] }).listen(0);
 // What the middleware of a service with `uses` needs is checked too.
 Brick.App({
   services: [listed],

@@ -93,12 +93,14 @@ suite("a database without a URL", () => {
       ),
     );
     const { handler, dispose } = HttpRouter.toWebHandler(
-      Brick.layer({
-        services: [ordersService, callsService],
-        requestLogging: false,
-        docs: false,
-        events: { dispatch: { intervalMs: 20 } },
-      }).pipe(
+      Brick.layer(
+        Brick.App({
+          services: [ordersService, callsService],
+          requestLogging: false,
+          docs: false,
+          events: { dispatch: { intervalMs: 20 } },
+        }),
+      ).pipe(
         Layer.provide(
           Layer.effectDiscard(
             Effect.orDie(
@@ -139,8 +141,8 @@ suite("a database without a URL", () => {
   it("says what is missing when nothing provides the client", async () => {
     const service = Brick.Service("orders", { database: shop });
     const app = Brick.App({ services: [service], requestLogging: false });
-    await expect(app.start()).rejects.toThrow(
-      'the database "shop" has no URL, and nothing provides its Postgres client',
+    await expect((app as unknown as Brick.App).start()).rejects.toThrow(
+      'nothing provides the Postgres client of the database "shop"',
     );
   });
 });

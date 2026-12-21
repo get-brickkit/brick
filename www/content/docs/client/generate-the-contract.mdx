@@ -11,7 +11,7 @@ brick gen client src/app.ts
 # Client contract written to /path/to/project/_brick/contract.ts
 ```
 
-The entry must default-export the app that `Brick.App()` returns, without calling `listen()`. Pass `--output` to write the file somewhere else, for example into a frontend package:
+The entry must export the app that `Brick.App()` returns, without calling `listen()`. Pass `--output` to write the file somewhere else, for example into a frontend package:
 
 ```sh
 brick gen client src/app.ts --output web/src/contract.ts

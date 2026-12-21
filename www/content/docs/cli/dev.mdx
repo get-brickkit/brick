@@ -62,7 +62,7 @@ The dashboard port must differ from the API port. If the port is taken, `brick d
 
 | Flag                           | Default                              | Description                                                                                                             |
 | :----------------------------- | :----------------------------------- | :---------------------------------------------------------------------------------------------------------------------- |
-| `[entry]`                      | `entry` from the config              | The module that default-exports the app.                                                                                |
+| `[entry]`                      | `entry` from the config              | The module that exports the app.                                                                                        |
 | `--port <number>`              | `PORT`, then `dev.port`, then `4000` | The API port.                                                                                                           |
 | `--client <file>`              | `client.output`                      | Writes the client contract to this file before each start.                                                              |
 | `--frontend <command>`         | `dev.frontend`                       | Starts this command once, after the first contract is written. Needs `--client`.                                        |

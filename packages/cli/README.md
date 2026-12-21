@@ -24,7 +24,7 @@ export default Brick.App({
 
 `brick new` creates an app in a new folder: `bunx @brickkit/cli new my-app`.
 Every other command except `dev` and `start` takes a required `<entry>`: a module
-whose default export is a Brick app that does not call `.listen()`.
+that exports a Brick app, as its default export or as `app`, and does not call `.listen()`.
 
 ```sh
 brick new [name] [--yes] [--db sqlite|postgres] [--no-agent] [--no-install] [--no-git]
@@ -211,7 +211,7 @@ model provider.
 ### Monitoring dashboard for production
 
 `brick start` serves a read-only dashboard of the running app when the app,
-default-exported from the entry, sets the `dashboard` option:
+exported from the entry, sets the `dashboard` option:
 
 ```ts
 export default Brick.App({
@@ -283,7 +283,7 @@ routes keep their REST methods.
 
 ## Build
 
-Build a module whose default export is a Brick app into a runnable Bun server with:
+Build a module that exports a Brick app into a runnable Bun server with:
 
 ```sh
 brick build src/app.ts --outdir dist/brick
@@ -297,7 +297,7 @@ with its routes. Keep `.listen()` in a separate server bootstrap.
 ## Automatic typed client with Vite
 
 Add `brickClient` before your framework plugins. Its entry can be any module
-whose default export is a Brick app; construct the app without calling
+that exports a Brick app; construct the app without calling
 `.listen()` there:
 
 ```ts
@@ -372,7 +372,7 @@ for non-Vite tooling.
 
 ## Generate a typed client without Vite
 
-Use the standalone Bun CLI with any module whose default export is a Brick app:
+Use the standalone Bun CLI with any module that exports a Brick app:
 
 ```sh
 brick gen client src/app.ts
@@ -414,7 +414,7 @@ For a separate frontend tool, generate the contract before its compiler starts:
 brick dev src/app.ts --client frontend/src/contract.ts --frontend 'bun run --cwd frontend dev'
 ```
 
-The app entry must default-export a Brick app without calling `.listen()`.
+The app entry must export a Brick app without calling `.listen()`.
 Brick generates the initial contract, starts the frontend command once, and
 restarts the backend on edits. Imported local dependencies outside the entry's
 directory are watched too. Changes coalesce before restart; every restart evaluates

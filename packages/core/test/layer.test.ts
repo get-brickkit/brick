@@ -111,11 +111,13 @@ function makeHost() {
 
   const AppLive = Layer.mergeAll(
     HostApiLive,
-    Brick.layer({
-      services: [shop],
-      requestLogging: false,
-      events: { dispatch: { intervalMs: 20 } },
-    }),
+    Brick.layer(
+      Brick.App({
+        services: [shop],
+        requestLogging: false,
+        events: { dispatch: { intervalMs: 20 } },
+      }),
+    ),
   ).pipe(
     Layer.provideMerge(
       Layer.effectDiscard(Effect.orDie(Brick.syncSchema(database))).pipe(
@@ -201,7 +203,7 @@ describe("layer", () => {
       requestLogging: false,
     });
     const { handler, dispose } = serve(
-      Brick.layer({ services: [shop], requestLogging: false }).pipe(
+      Brick.layer(Brick.App({ services: [shop], requestLogging: false })).pipe(
         Layer.provide(Layer.succeed(Mailer)({ send: () => Effect.void })),
       ),
       Layer.mergeAll(
@@ -252,27 +254,29 @@ describe("layer", () => {
       execute: () => Effect.succeed("page"),
     });
     const { handler, dispose } = serve(
-      Brick.layer({
-        ...quiet,
-        services: [pages],
-        cors: "https://web.test",
-        endpoints: [
-          {
-            method: "GET",
-            path: "/files/:name",
-            handler: ({ params }) => Effect.succeed({ name: params.name }),
-          },
-          {
-            method: "GET",
-            path: "/broken",
-            handler: () => Effect.die(new Error("boom")),
-          },
-        ],
-        onError: ({ error }) =>
-          Effect.succeed(new Response(String(error), { status: 500 })),
-        onResponse: ({ headers }) =>
-          Effect.sync(() => headers.set("x-frame-options", "DENY")),
-      }),
+      Brick.layer(
+        Brick.App({
+          ...quiet,
+          services: [pages],
+          cors: "https://web.test",
+          endpoints: [
+            {
+              method: "GET",
+              path: "/files/:name",
+              handler: ({ params }) => Effect.succeed({ name: params.name }),
+            },
+            {
+              method: "GET",
+              path: "/broken",
+              handler: () => Effect.die(new Error("boom")),
+            },
+          ],
+          onError: ({ error }) =>
+            Effect.succeed(new Response(String(error), { status: 500 })),
+          onResponse: ({ headers }) =>
+            Effect.sync(() => headers.set("x-frame-options", "DENY")),
+        }),
+      ),
     );
     const origin = { origin: "https://web.test" };
     const file = await handler(get("/files/a", { headers: origin }));
@@ -301,7 +305,9 @@ describe("layer", () => {
           app = running.app;
         }),
       ).pipe(
-        Layer.provideMerge(Brick.layer({ ...quiet, cors: "https://web.test" })),
+        Layer.provideMerge(
+          Brick.layer(Brick.App({ ...quiet, cors: "https://web.test" })),
+        ),
       ),
     );
     expect((await handler(get("/late"))).status).toBe(404);
@@ -339,7 +345,7 @@ describe("layer", () => {
       execute: () => Effect.succeed("page"),
     });
     const { handler, dispose } = serve(
-      Brick.layer({ ...quiet, services: [pages], prefix: "/" }),
+      Brick.layer(Brick.App({ ...quiet, services: [pages], prefix: "/" })),
       HttpRouter.add("GET", "/hello", HttpServerResponse.text("host")),
     );
     expect(await (await handler(get("/pages/read"))).text()).toBe("page");
@@ -356,7 +362,7 @@ describe("layer", () => {
       execute: () => Effect.succeed("page"),
     });
     const { handler, dispose } = serve(
-      Brick.layer({ ...quiet, services: [pages], role: "worker" }),
+      Brick.layer(Brick.App({ ...quiet, services: [pages], role: "worker" })),
     );
     expect((await handler(get("/api/pages/read"))).status).toBe(404);
     await dispose();
@@ -376,7 +382,7 @@ describe("layer", () => {
       Effect.scoped(
         Effect.gen(function* () {
           const answer = yield* HttpRouter.toHttpEffect(
-            Brick.layer({ ...quiet, services: [pages] }),
+            Brick.layer(Brick.App({ ...quiet, services: [pages] })),
           );
           const from = (address: string) =>
             answer.pipe(
@@ -475,7 +481,7 @@ describe("the services of the host's fiber", () => {
         { global: true },
       );
       const { handler, dispose } = serve(
-        Brick.layer({ ...quiet, services: [pages], telemetry }).pipe(
+        Brick.layer(Brick.App({ ...quiet, services: [pages], telemetry })).pipe(
           Layer.provide(Layer.succeed(Connection)({ event: "build" })),
         ),
         PerRequest,
@@ -515,11 +521,13 @@ describe("the services of the host's fiber", () => {
     });
     return {
       jobs,
-      live: Brick.layer({
-        ...quiet,
-        services: [jobs],
-        events: { dispatch: { timer: false } },
-      }).pipe(
+      live: Brick.layer(
+        Brick.App({
+          ...quiet,
+          services: [jobs],
+          events: { dispatch: { timer: false } },
+        }),
+      ).pipe(
         Layer.provide(Layer.succeed(Connection)({ event: "build" })),
         Layer.provide(TablesLive),
         Layer.provide(HttpRouter.layer),
@@ -650,12 +658,14 @@ describe("the lifecycle of the layer", () => {
       log,
       jobs,
       TablesLive,
-      live: Brick.layer({
-        ...quiet,
-        services: [jobs],
-        plugins: [plugin()],
-        events: { dispatch: { intervalMs: 5 } },
-      }),
+      live: Brick.layer(
+        Brick.App({
+          ...quiet,
+          services: [jobs],
+          plugins: [plugin()],
+          events: { dispatch: { intervalMs: 5 } },
+        }),
+      ),
     };
   };
 
@@ -708,11 +718,13 @@ describe("RecordingHooks", () => {
       events: { made: Schema.Struct({}), ignored: Schema.Struct({}) },
     });
     jobs.listener({ name: "l", on: jobs.events.made, run: () => Effect.void });
-    const live = Brick.layer({
-      ...quiet,
-      services: [jobs],
-      events: { dispatch: { timer: false } },
-    }).pipe(
+    const live = Brick.layer(
+      Brick.App({
+        ...quiet,
+        services: [jobs],
+        events: { dispatch: { timer: false } },
+      }),
+    ).pipe(
       Layer.provide(Layer.succeed(RecordingHooks)(hooks(log))),
       Layer.provideMerge(
         Layer.effectDiscard(Effect.orDie(Brick.syncSchema(database))).pipe(

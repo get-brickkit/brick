@@ -100,14 +100,14 @@ const ShopClientLive = Layer.effect(database.Client)(PgClient.PgClient).pipe(
   ),
 );
 
-export const BrickLive = Brick.layer({ services: [shop] }).pipe(
-  Layer.provide(ShopClientLive),
-);
+export const app = Brick.App({ services: [shop] });
+
+export const BrickLive = Brick.layer(app).pipe(Layer.provide(ShopClientLive));
 ```
 
-`name` is required, because it ties the client to the database: two such databases use two clients. A layer that misses one is a type error. You configure the connection on your client, so the options in the table above do not apply.
+The name ties the client to the database: two such databases use two clients. A layer that misses one is a type error. You configure the connection on your client, so the options in the table above do not apply.
 
-[`layer()`](/docs/guides/add-brick-to-an-effect-app) serves such an app. An app from `Brick.App()` has no host to provide the client, so it fails to start. `brick db generate` works without a URL. `migrate` and `push` cannot connect, so apply the migrations with `migrateDatabase(database, folder)` in your app.
+[`Brick.layer(app)`](/docs/guides/add-brick-to-an-effect-app) serves such an app. To run it without a host, provide `database.Client` in the `layer` of `Brick.App()`. `brick db generate` works without a URL. `migrate` and `push` cannot connect, so apply the migrations with `migrateDatabase(database, folder)` in your app.
 
 ## Reach the database outside an action
 

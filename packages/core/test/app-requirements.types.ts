@@ -78,8 +78,10 @@ Brick.App({
   // @ts-expect-error Billing is not provided
   layer: MailerLive,
 });
+// Without a layer the app is a value, and cannot run by itself.
+const unmet = Brick.App({ services: [orders], actions: [ship] });
 // @ts-expect-error there is no layer, and ship needs Mailer
-Brick.App({ services: [orders], actions: [ship] });
+void unmet.start();
 Brick.App({
   services: [orders],
   actions: [outside],
@@ -145,8 +147,9 @@ assert<
     Billing
   >
 >();
+const unmetToo = Brick.App({ services: [orders], actions: [loose, cancel] });
 // @ts-expect-error Billing is missing, whatever `loose` needs
-Brick.App({ services: [orders], actions: [loose, cancel] });
+unmetToo.listen(0);
 
 // `runPromise` and `runFork` take what the layer, the databases and Brick provide.
 const app = Brick.App({ services: [orders], layer: MailerLive });

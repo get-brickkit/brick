@@ -82,7 +82,8 @@ const OUT_HELP =
   "Migrations folder (default drizzle, beside brick.config.ts); each database gets a subfolder named after it";
 
 const ENTRY_HELP = "Application entry file";
-const APP_ENTRY_HELP = "Application entry file (must default-export an app)";
+const APP_ENTRY_HELP =
+  "Application entry file (exports the app, as default or as app)";
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -496,7 +497,7 @@ const build = Command.make(
     if (build?.requestLogging === false)
       return yield* Effect.fail(
         new ConfigError(
-          "Brick: configure requestLogging in your default-exported Brick.App() app instead of build.requestLogging.",
+          "Brick: configure requestLogging in Brick.App() instead of build.requestLogging.",
         ),
       );
     const entry = yield* requireEntry(path, entryArg, project);
@@ -523,7 +524,7 @@ const build = Command.make(
     yield* exit(0);
   }),
 ).pipe(
-  Command.withDescription("Compile a default-exported app into a Bun server"),
+  Command.withDescription("Compile the app an entry exports into a Bun server"),
   layout({ args: "[entry]", options: true }),
 );
 

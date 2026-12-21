@@ -1,30 +1,15 @@
 import { Cause, Context, Effect, Layer, Scope, Tracer } from "effect";
 import { HttpRouter } from "effect/http";
-import type { AnyAction } from "./action";
-import type { Infrastructure, NeededFromHost } from "./app-requirements";
+import type { Infrastructure } from "./app-requirements";
 import { Events } from "./events/hub";
 import { Execution } from "./events/execution";
-import type { EventsOptions } from "./events/types";
-import { createApp, type App, type AppOptions, type HostedApp } from "./server";
-import type { AnyService } from "./service";
-
-/** What `layer` takes: the options of `Brick.App()`, less those the host stands for. */
-export interface LayerOptions<
-  TActions extends readonly AnyAction[] = readonly AnyAction[],
-  TServices extends readonly AnyService[] = readonly AnyService[],
-> extends Omit<
-  AppOptions<TActions, Layer.Layer<never>, TServices>,
-  "layer" | "events" | "dashboard" | "drainTimeoutMs"
-> {
-  /** How the app delivers the events its services record: see `dispatch` of `Brick.App()`. */
-  readonly events?: EventsOptions;
-}
+import { createApp, definedBy, type App, type HostedApp } from "./server";
 
 /** The Brick app that `layer` runs, for the code of the host beside it. */
 export class RunningApp extends Context.Service<
   RunningApp,
   {
-    /** The app, as `Brick.App()` returns it: `openApiDocument()`, `definition`, `events`. It starts and stops with the layer. */
+    /** The app that runs here, as `Brick.App()` returns one: `openApiDocument()`, `definition`, `events`. It starts and stops with the layer. */
     readonly app: App<never>;
     /**
      * Runs `effect` with the services Brick provides (the databases and the
@@ -48,43 +33,44 @@ export class RunningApp extends Context.Service<
 const withoutBuild = Context.omit(Scope.Scope, Tracer.ParentSpan);
 
 /**
- * Brick as a layer of your own Effect app. Its routes join your `HttpRouter`: the
+ * Runs an app inside your own Effect app, as a layer of it. Its routes join your `HttpRouter`: the
  * `prefix`, `/_brick/*`, `/_health` and the docs pages, while every other path
  * stays yours. Its callbacks see your services, and a layer that both sides use
  * is built once. The app starts when the layer is built and stops when its scope
  * closes. A start that fails fails the layer.
  *
- * The layer requires what the app needs of you, read from the services: the
+ * The layer requires what the app still needs, read from its services: the
  * `uses` of each, what their middleware needs, and the client of a database
- * without a URL. A service that lists no `uses` is not checked. A request runs in
+ * without a URL. A service that lists no `uses` is not checked. An app with a
+ * `layer` of its own needs only such a client. A request runs in
  * the fiber your server gives it, with that fiber's services.
  *
- * It takes the options of `Brick.App()`, except those your app stands for: `layer`
- * (provide your services with `Layer.provide`), `dashboard` and `drainTimeoutMs`.
- * The sockets of the services are not on your router: `RunningApp.app.listen` serves them.
+ * `app` itself stays as it was, so one exported app serves the CLI and your
+ * host. `RunningApp` is the one that runs here. The sockets of the services are
+ * not on your router: `RunningApp.app.listen` serves them. Nor is the app's `dashboard`,
+ * which `brick start` serves on a port of its own.
  *
+ * @param app - From `Brick.App()`, most often without a `layer`.
  * @example
  * import * as Brick from "@brickkit/core";
  *
- * const BrickLive = Brick.layer({ services: [orders] });
- * const AppLive = Layer.mergeAll(HostApiLive, BrickLive).pipe(Layer.provide(Mailer.layer));
+ * export const app = Brick.App({ services: [orders] });
+ *
+ * const AppLive = Layer.mergeAll(HostApiLive, Brick.layer(app)).pipe(Layer.provide(Mailer.layer));
  * Layer.launch(HttpRouter.serve(AppLive).pipe(Layer.provide(BunHttpServer.layer({ port: 3000 }))));
  */
-export const layer = <
-  const TActions extends readonly AnyAction[] = readonly AnyAction[],
-  const TServices extends readonly AnyService[] = readonly AnyService[],
->(
-  options: LayerOptions<TActions, TServices> = {},
+export const layer = <TNeeds>(
+  app: App<any, TNeeds>,
 ): Layer.Layer<
   RunningApp,
   Cause.UnknownError,
-  HttpRouter.HttpRouter | NeededFromHost<TServices, TActions>
+  HttpRouter.HttpRouter | TNeeds
 > =>
   Layer.effect(RunningApp)(
     Effect.gen(function* () {
       const router = yield* HttpRouter.HttpRouter;
       const context = withoutBuild(
-        yield* Effect.context<NeededFromHost<TServices, TActions>>(),
+        yield* Effect.context<TNeeds>(),
       ) as Context.Context<never>;
       const mount = (routes: HostedApp["mounts"]) =>
         router.addAll(
@@ -92,20 +78,27 @@ export const layer = <
             HttpRouter.route(method, path, answer),
           ),
         );
-      const { app, mounts, answer, services } = yield* Effect.acquireRelease(
+      const {
+        app: running,
+        mounts,
+        answer,
+        services,
+      } = yield* Effect.acquireRelease(
         Effect.sync(() =>
-          createApp(options as AppOptions, {
-            context,
-            memoMap: Context.getOrUndefined(context, Layer.CurrentMemoMap),
-            mount: (routes) => Effect.runSyncWith(context)(mount(routes)),
+          createApp(definedBy(app), {
+            host: {
+              context,
+              memoMap: Context.getOrUndefined(context, Layer.CurrentMemoMap),
+              mount: (routes) => Effect.runSyncWith(context)(mount(routes)),
+            },
           }),
         ),
         ({ app }) => Effect.promise(() => app.stop()),
       );
       yield* Effect.tryPromise({
         try: async () => {
-          await app.start();
-          await app.events?.start();
+          await running.start();
+          await running.events?.start();
         },
         catch: (cause) =>
           new Cause.UnknownError(
@@ -124,9 +117,9 @@ export const layer = <
           ),
         ) as Effect.Effect<A, E, Exclude<R, Infrastructure>>;
       return {
-        app,
+        app: running,
         run,
-        drain: app.events
+        drain: running.events
           ? run(Events.use((hub) => hub.drain))
           : Effect.succeed(0),
       };

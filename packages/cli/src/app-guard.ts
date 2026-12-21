@@ -18,12 +18,29 @@ export function isBrickApp(app: unknown): app is Brick.App {
   );
 }
 
+/**
+ * The app an entry module exports: its default export, else the one named `app`.
+ *
+ * @throws When it exports two different apps, as the default and as `app`.
+ */
+export function exportedApp(module: {
+  readonly default?: unknown;
+  readonly app?: unknown;
+}): unknown {
+  const { default: main, app } = module;
+  if (isBrickApp(main) && isBrickApp(app) && main !== app)
+    throw new Error(
+      "Brick: the entry module exports two different apps, its default export and `app`. Export one, or the same app as both.",
+    );
+  return isBrickApp(main) || !isBrickApp(app) ? main : app;
+}
+
 /** The architecture of an app, as `/_brick/services` serves it. */
 export const architectureOf = (app: Brick.App) =>
   app.architecture() as ArchitectureSchema;
 
 /**
- * Check that a module's default export is an app ready to be served.
+ * Check that what a module exports is an app ready to be served.
  *
  * @throws When it is not an app, or it already called `.listen()`: the entry
  * must only build the app, and leave listening to the server bootstrap.
@@ -31,7 +48,7 @@ export const architectureOf = (app: Brick.App) =>
 export function requireBrickApp(app: unknown): Brick.App {
   if (!isBrickApp(app))
     throw new Error(
-      "Brick: the entry module must default-export an app made with Brick.App().",
+      "Brick: the entry module must export an app made with Brick.App(), as its default export or as `app`.",
     );
   if (app.server)
     throw new Error(

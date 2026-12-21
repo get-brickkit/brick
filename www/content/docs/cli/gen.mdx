@@ -116,19 +116,19 @@ Without a config file, a bare `brick gen` prints `Unknown generator: (none). Ava
 
 `brick gen openapi`:
 
-| Flag              | Default                       | Description                              |
-| :---------------- | :---------------------------- | :--------------------------------------- |
-| `[entry]`         | `entry` from the config       | The module that default-exports the app. |
-| `--output <file>` | `openapi.output`, else stdout | Writes the document to this file.        |
-| `--config <path>` | nearest `brick.config.ts`     | The config file to read.                 |
+| Flag              | Default                       | Description                       |
+| :---------------- | :---------------------------- | :-------------------------------- |
+| `[entry]`         | `entry` from the config       | The module that exports the app.  |
+| `--output <file>` | `openapi.output`, else stdout | Writes the document to this file. |
+| `--config <path>` | nearest `brick.config.ts`     | The config file to read.          |
 
 `brick gen client`:
 
-| Flag              | Default                                         | Description                              |
-| :---------------- | :---------------------------------------------- | :--------------------------------------- |
-| `[entry]`         | `entry` from the config                         | The module that default-exports the app. |
-| `--output <file>` | `client.output`, else `<generated>/contract.ts` | Writes the contract to this file.        |
-| `--config <path>` | nearest `brick.config.ts`                       | The config file to read.                 |
+| Flag              | Default                                         | Description                       |
+| :---------------- | :---------------------------------------------- | :-------------------------------- |
+| `[entry]`         | `entry` from the config                         | The module that exports the app.  |
+| `--output <file>` | `client.output`, else `<generated>/contract.ts` | Writes the contract to this file. |
+| `--config <path>` | nearest `brick.config.ts`                       | The config file to read.          |
 
 `brick gen manifest` takes only `--config`.
 

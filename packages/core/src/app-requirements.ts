@@ -95,6 +95,22 @@ export type NeededFromHost<
   A extends readonly AnyAction[],
 > = Exclude<UsesOf<S> | RequirementsOf<A>, Infrastructure> | ClientsOf<S>;
 
+/** What an app without a `layer`, or whose layer leaves out a Postgres client, still needs before it can run. */
+export type StillNeeded<
+  S extends readonly AnyService[],
+  A extends readonly AnyAction[],
+  L,
+> = [L] extends [undefined]
+  ? NeededFromHost<S, A>
+  : Exclude<ClientsOf<S>, LayerOut<L>>;
+
+/** What a `layer` must provide. An app without one is not checked here: `StillNeeded` carries it. */
+export type AppCheck<
+  S extends readonly AnyService[],
+  A extends readonly AnyAction[],
+  L,
+> = [L] extends [undefined] ? unknown : LayerCheck<A, L> & UsesLayerCheck<S, L>;
+
 /** `LayerCheck` for the services' `uses`. */
 export type UsesLayerCheck<S extends readonly AnyService[], L> = [
   MissingUses<S, L>,

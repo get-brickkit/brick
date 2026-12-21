@@ -57,7 +57,7 @@ A `worker` process prints `🛠️ Worker: no HTTP, only the app's background wo
 
 | Flag                           | Default                                                | Description                                                                       |
 | :----------------------------- | :----------------------------------------------------- | :-------------------------------------------------------------------------------- |
-| `[entry]`                      | `entry` from the config                                | The module that default-exports the app.                                          |
+| `[entry]`                      | `entry` from the config                                | The module that exports the app.                                                  |
 | `--port <number>`              | `PORT`, then `4000`                                    | The HTTP port. `dev.port` in the config does not apply.                           |
 | `--role <api\|worker\|all>`    | `BRICK_ROLE`, then `role` in `Brick.App()`, then `all` | What this process does. Sets `BRICK_ROLE`.                                        |
 | `--dashboard-extension <file>` | `dashboard.extension`                                  | A dashboard extension module, or the `dashboard` folder that `brick build` wrote. |
