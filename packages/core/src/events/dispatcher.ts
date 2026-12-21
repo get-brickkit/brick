@@ -62,6 +62,12 @@ export interface Deliverable {
   readonly run: (delivery: EventDelivery) => Effect.Effect<void, unknown>;
 }
 
+/** An outbox row this process claimed. */
+type ClaimedRow = OutboxRow & {
+  /** Whether an earlier claim of it ran out: that attempt ended without an outcome. */
+  readonly takenOver: boolean;
+};
+
 export interface Dispatcher {
   /** Start looking for due deliveries on a timer. Does nothing if it already is, or `timer` is off. */
   readonly start: Effect.Effect<void>;
@@ -300,7 +306,7 @@ export function makeDispatcher(config: {
         const picked = [...taken.values()]
           .sort((a, b) => a.seq - b.seq)
           .slice(0, limit);
-        if (!picked.length) return [] as OutboxRow[];
+        if (!picked.length) return [] as ClaimedRow[];
         yield* query(
           tx
             .update(table)
@@ -321,13 +327,14 @@ export function makeDispatcher(config: {
           status: "claimed" as const,
           claimedAt: now,
           attempts: row.attempts + 1,
+          takenOver: row.status === "claimed",
         }));
       }),
     ).pipe(
       Effect.onExit((exit) =>
-        release(Exit.isSuccess(exit) ? (exit.value as OutboxRow[]) : []),
+        release(Exit.isSuccess(exit) ? (exit.value as ClaimedRow[]) : []),
       ),
-    ) as Effect.Effect<OutboxRow[]>;
+    ) as Effect.Effect<ClaimedRow[]>;
   };
 
   const purgeDelivered = Effect.flatMap(nowDate, (date) => {
@@ -427,14 +434,14 @@ export function makeDispatcher(config: {
         ),
     });
 
-  const deliver = (row: OutboxRow): Effect.Effect<void> => {
+  const deliver = (row: ClaimedRow): Effect.Effect<void> => {
     const listener = listenerOf(row.listener);
     if (!listener)
       return park(row, `No listener named '${row.listener}' is registered`);
     const maxAttempts = listener.maxAttempts ?? options.maxAttempts;
     // Attempts count at the claim. The last one ended without an outcome: its
     // process died, or it was interrupted, and would again for as long as it is claimed.
-    if (row.attempts > maxAttempts)
+    if (row.takenOver && row.attempts > maxAttempts)
       return park(
         // This claim runs nothing, so it is no attempt.
         { ...row, attempts: row.attempts - 1 },

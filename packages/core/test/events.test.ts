@@ -919,6 +919,34 @@ describe("delivering events", () => {
     expect((await ctx.rows())[0]).toMatchObject({ status: "delivered" });
   });
 
+  it("runs a waiting retry once more when a deploy lowers maxAttempts below its attempts", async () => {
+    let calls = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "flaky",
+          on: "item.create",
+          run: () =>
+            Effect.suspend(() => {
+              calls++;
+              return Effect.fail(new Error("still down"));
+            }),
+        },
+      ],
+      { maxAttempts: 2 },
+    );
+    await ctx.record();
+    // It failed five times under the old limit.
+    await ctx.run(ctx.db.update(outbox).set({ attempts: 5 }));
+    await ctx.hub.drain();
+    expect(calls).toBe(1);
+    expect((await ctx.rows())[0]).toMatchObject({
+      status: "dead",
+      attempts: 6,
+      lastError: "still down",
+    });
+  });
+
   it("takes over the stale claim of a capped listener, by that listener's own timeout", async () => {
     const calls: string[] = [];
     const ctx = await setup([
