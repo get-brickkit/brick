@@ -63,7 +63,7 @@ describe("Brick.Database options", () => {
       wal: false,
     });
     expect(sqlite.name).toBe("main");
-    expect(sqlite.connection).toEqual({
+    expect(Effect.runSync(sqlite.connection)).toEqual({
       engine: "sqlite",
       filename: "./a.db",
       foreignKeys: undefined,
@@ -75,7 +75,7 @@ describe("Brick.Database options", () => {
       max: 3,
     });
     expect(postgres.name).toBe("postgres");
-    expect(postgres.connection).toMatchObject({
+    expect(Effect.runSync(postgres.connection)).toMatchObject({
       engine: "postgres",
       url: "postgres://u:secret@h/db",
       max: 3,
@@ -210,7 +210,7 @@ describe("Brick.Database options", () => {
       prepare: false,
     });
     expect(database.engine).toBe("postgres");
-    expect(database.connection).toMatchObject({
+    expect(Effect.runSync(database.connection)).toMatchObject({
       statementTimeout: "30 seconds",
       applicationName: "my-app",
     });

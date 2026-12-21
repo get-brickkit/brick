@@ -252,10 +252,10 @@ test("recovers when an external dependency has invalid syntax on initial startup
 test("a worker whose app throws while it starts reports a startup error", async () => {
   const { directory, port } = await fixture();
   const entry = join(directory, "main.ts");
-  // Brick.App() resolves the secrets while the entry loads, and finds this one missing.
+  // The app checks its config when it starts, and finds this one missing.
   await writeFile(
     entry,
-    'import * as Brick from "@brickkit/core"; import { defineSecret } from "@brickkit/core"; defineSecret("STARTUP_REPORT_SECRET"); export default Brick.App({ services: [] });',
+    'import * as Brick from "@brickkit/core"; import { Config } from "effect"; const service = Brick.Service("s", { config: { key: Config.Redacted("STARTUP_REPORT_SECRET") } }); export default Brick.App({ services: [service] });',
   );
   const messages: { type: string; phase?: string }[] = [];
   const child = Bun.spawn(

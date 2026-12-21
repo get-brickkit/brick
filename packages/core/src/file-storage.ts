@@ -16,9 +16,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { Clock, Effect, Stream } from "effect";
+import { Clock, Config, Effect, Stream } from "effect";
 import { NotFound } from "./errors";
-import { SecretRef } from "./secrets";
+import { holdConfigs, configsOf, readSetting, type Setting } from "./config";
 import { StorageError } from "./storage-errors";
 
 /** What `put` returns: the id to keep, and what was stored. */
@@ -130,11 +130,13 @@ export interface FileDriver {
   ): Promise<string>;
 }
 
-type Setting = string | SecretRef<string>;
-
-/** Options of the `s3()` storage driver. Settings left out come from Bun's `S3_*` and `AWS_*` environment variables. */
+/**
+ * Options of the `s3()` storage driver. Settings left out come from Bun's `S3_*` and `AWS_*` environment variables.
+ * The bucket, the credentials, the region and the endpoint also take an Effect `Config`, read from the running app's
+ * `ConfigProvider` and checked when the app starts.
+ */
 export interface S3StorageOptions {
-  bucket?: string;
+  bucket?: Setting;
   /** Put in front of every key, such as `"files/"`. */
   prefix?: string;
   /** A directory: store files there instead of S3, for local development and tests. */
@@ -276,6 +278,11 @@ const normalType = (given: string) =>
       "application/octet-stream"
     : "application/octet-stream";
 
+/** The driver to call for each driver that a `Config` sets up: made once its settings are read, one per set of values. */
+const resolved = new WeakMap<object, Effect.Effect<FileDriver>>();
+const settled = (driver: FileDriver) =>
+  resolved.get(driver) ?? Effect.succeed(driver);
+
 const attempt = <T>(run: () => Promise<T>) =>
   Effect.tryPromise({
     try: run,
@@ -286,15 +293,15 @@ const attempt = <T>(run: () => Promise<T>) =>
   });
 
 function scoped(
-  driver: FileDriver,
+  given: FileDriver,
   tenant: string,
   ids: "uuid" | "key",
 ): ScopedFiles {
-  const folder = () => `${driver.prefix}${tenantKey(tenant, !!driver.local)}/`;
+  const folder = () => `${given.prefix}${tenantKey(tenant, !!given.local)}/`;
   const keyOf = (id: unknown) => {
     const name =
       ids === "key"
-        ? relativeKey(id, !!driver.local)
+        ? relativeKey(id, !!given.local)
         : typeof id === "string" && UUID.test(id)
           ? id
           : undefined;
@@ -316,114 +323,120 @@ function scoped(
       disposition?: "attachment" | "inline";
     },
   ) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      attempt(async () => {
-        const expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRY_MS;
-        if (!Number.isSafeInteger(expiresInMs) || expiresInMs <= 0)
-          throw new Error(
-            `File storage: expiresInMs must be a positive integer, got ${expiresInMs}`,
+    Effect.flatMap(
+      Effect.all([settled(given), Clock.currentTimeMillis]),
+      ([driver, now]) =>
+        attempt(async () => {
+          const expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRY_MS;
+          if (!Number.isSafeInteger(expiresInMs) || expiresInMs <= 0)
+            throw new Error(
+              `File storage: expiresInMs must be a positive integer, got ${expiresInMs}`,
+            );
+          if (expiresInMs > MAX_EXPIRY_MS)
+            throw new Error(
+              `File storage: expiresInMs must be at most 7 days (${MAX_EXPIRY_MS}), got ${expiresInMs}`,
+            );
+          return driver.sign(
+            key,
+            expiresInMs,
+            contentDisposition(
+              options.disposition ?? "attachment",
+              options.download,
+            ),
+            now,
           );
-        if (expiresInMs > MAX_EXPIRY_MS)
-          throw new Error(
-            `File storage: expiresInMs must be at most 7 days (${MAX_EXPIRY_MS}), got ${expiresInMs}`,
-          );
-        return driver.sign(
-          key,
-          expiresInMs,
-          contentDisposition(
-            options.disposition ?? "attachment",
-            options.download,
-          ),
-          now,
-        );
-      }),
+        }),
     );
   return Object.freeze({
     put: (file: Blob, options?: { contentType?: string; id?: string }) =>
-      attempt(async () => {
-        if (!(file instanceof Blob))
-          throw new TypeError("File storage: put needs a Blob or a File");
-        const id = options?.id ?? crypto.randomUUID();
-        const key = keyOf(id);
-        if (!key) throw invalid(id);
-        const contentType = normalType(options?.contentType || file.type);
-        await driver.write(key, file, contentType);
-        return { id, size: file.size, contentType };
-      }),
+      Effect.flatMap(settled(given), (driver) =>
+        attempt(async () => {
+          if (!(file instanceof Blob))
+            throw new TypeError("File storage: put needs a Blob or a File");
+          const id = options?.id ?? crypto.randomUUID();
+          const key = keyOf(id);
+          if (!key) throw invalid(id);
+          const contentType = normalType(options?.contentType || file.type);
+          await driver.write(key, file, contentType);
+          return { id, size: file.size, contentType };
+        }),
+      ),
     putStream: <E>(
       stream: Stream.Stream<Uint8Array, E>,
       options: { maxBytes: number; contentType?: string; id?: string },
     ) =>
-      Effect.flatMap(Effect.context<never>(), (context) =>
-        // Uninterruptible, but for the wait: an interrupted effect aborts the upload, and ends only when the driver has
-        // stopped, so a retry on the same id never overlaps the attempt it replaces.
-        Effect.uninterruptibleMask((restore) =>
-          Effect.suspend(() => {
-            const controller = new AbortController();
-            const done = (async () => {
-              const maxBytes = options?.maxBytes as number;
-              if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
-                throw new Error(
-                  `File storage: putStream needs maxBytes, a positive integer, got ${maxBytes}`,
-                );
-              if (!driver.writeStream)
-                throw new Error(
-                  "File storage: this driver cannot stream a write",
-                );
-              const id = options.id ?? crypto.randomUUID();
-              const key = keyOf(id);
-              if (!key) throw invalid(id);
-              const contentType = normalType(options.contentType ?? "");
-              let received = 0;
-              const size = await driver.writeStream(
-                key,
-                // Runs in the caller's fiber context: its spans, log annotations and `Clock`.
-                Stream.toAsyncIterableWith(
-                  stream.pipe(
-                    Stream.mapError((cause) => new SourceFailure(cause)),
-                    Stream.mapEffect((chunk) =>
-                      (received += chunk.byteLength) > maxBytes
-                        ? Effect.fail(
-                            new StorageError({
-                              message: `File storage: the stream is longer than maxBytes (${maxBytes} bytes)`,
-                            }),
-                          )
-                        : Effect.succeed(chunk),
+      Effect.flatMap(
+        Effect.all([settled(given), Effect.context<never>()]),
+        ([driver, context]) =>
+          // Uninterruptible, but for the wait: an interrupted effect aborts the upload, and ends only when the driver has
+          // stopped, so a retry on the same id never overlaps the attempt it replaces.
+          Effect.uninterruptibleMask((restore) =>
+            Effect.suspend(() => {
+              const controller = new AbortController();
+              const done = (async () => {
+                const maxBytes = options?.maxBytes as number;
+                if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
+                  throw new Error(
+                    `File storage: putStream needs maxBytes, a positive integer, got ${maxBytes}`,
+                  );
+                if (!driver.writeStream)
+                  throw new Error(
+                    "File storage: this driver cannot stream a write",
+                  );
+                const id = options.id ?? crypto.randomUUID();
+                const key = keyOf(id);
+                if (!key) throw invalid(id);
+                const contentType = normalType(options.contentType ?? "");
+                let received = 0;
+                const size = await driver.writeStream(
+                  key,
+                  // Runs in the caller's fiber context: its spans, log annotations and `Clock`.
+                  Stream.toAsyncIterableWith(
+                    stream.pipe(
+                      Stream.mapError((cause) => new SourceFailure(cause)),
+                      Stream.mapEffect((chunk) =>
+                        (received += chunk.byteLength) > maxBytes
+                          ? Effect.fail(
+                              new StorageError({
+                                message: `File storage: the stream is longer than maxBytes (${maxBytes} bytes)`,
+                              }),
+                            )
+                          : Effect.succeed(chunk),
+                      ),
                     ),
+                    context,
                   ),
-                  context,
-                ),
-                contentType,
-                controller.signal,
-              );
-              return { id, size, contentType };
-            })();
-            done.catch(() => {});
-            return restore(
-              Effect.tryPromise({
-                try: () => done,
-                catch: (error): StorageError | E =>
-                  error instanceof SourceFailure
-                    ? (error.cause as E)
-                    : error instanceof StorageError
-                      ? error
-                      : new StorageError({
-                          message:
-                            error instanceof Error
-                              ? error.message
-                              : String(error),
-                        }),
-              }),
-            ).pipe(
-              Effect.onInterrupt(() =>
-                Effect.promise(async () => {
-                  controller.abort();
-                  await done.catch(() => {});
+                  contentType,
+                  controller.signal,
+                );
+                return { id, size, contentType };
+              })();
+              done.catch(() => {});
+              return restore(
+                Effect.tryPromise({
+                  try: () => done,
+                  catch: (error): StorageError | E =>
+                    error instanceof SourceFailure
+                      ? (error.cause as E)
+                      : error instanceof StorageError
+                        ? error
+                        : new StorageError({
+                            message:
+                              error instanceof Error
+                                ? error.message
+                                : String(error),
+                          }),
                 }),
-              ),
-            );
-          }),
-        ),
+              ).pipe(
+                Effect.onInterrupt(() =>
+                  Effect.promise(async () => {
+                    controller.abort();
+                    await done.catch(() => {});
+                  }),
+                ),
+              );
+            }),
+          ),
       ),
     url: (
       id: string,
@@ -441,15 +454,19 @@ function scoped(
           );
     },
     get: (id: string) =>
-      attempt(async () => {
-        const key = keyOf(id);
-        return key ? driver.read(key) : undefined;
-      }),
+      Effect.flatMap(settled(given), (driver) =>
+        attempt(async () => {
+          const key = keyOf(id);
+          return key ? driver.read(key) : undefined;
+        }),
+      ),
     delete: (id: string) =>
-      attempt(async () => {
-        const key = keyOf(id);
-        if (key) await driver.remove(key);
-      }),
+      Effect.flatMap(settled(given), (driver) =>
+        attempt(async () => {
+          const key = keyOf(id);
+          if (key) await driver.remove(key);
+        }),
+      ),
   });
 }
 
@@ -472,7 +489,7 @@ export function fileStorage(driver: FileDriver): FileStorage {
     },
   });
   drivers.set(handle, driver);
-  return handle;
+  return holdConfigs(handle, configsOf(driver));
 }
 
 const warned = new WeakSet<FileDriver>();
@@ -509,7 +526,7 @@ export function localFileDirs(storages: readonly FileStorage[]): Set<string> {
  * With `local`, files are written under that directory instead.
  *
  * @param options - `bucket`, `prefix`, `local`, `publicUrl`, and the credentials and
- * `endpoint` Bun's client takes, each a string or a `SecretRef`; left out,
+ * `endpoint` Bun's client takes, each a string or a `Config`; left out,
  * Bun's `S3_*` and `AWS_*` environment variables apply.
  */
 export function s3(options: S3StorageOptions = {}): FileDriver {
@@ -527,10 +544,14 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
       prefix,
       options.publicUrl === undefined ? "" : originOf(options.publicUrl),
     );
+  if (SETTINGS.some((name) => Config.isConfig(options[name])))
+    return configured(options);
   let client: Bun.S3Client | undefined;
   // Read here, not at import; passed to the client, which reads the environment only at process start.
   const bucket = () =>
-    options.bucket || process.env.S3_BUCKET || process.env.AWS_BUCKET;
+    (options.bucket as string) ||
+    process.env.S3_BUCKET ||
+    process.env.AWS_BUCKET;
   // Without a bucket, Bun's client would take the key's first segment, the tenant, for one.
   const check = () => {
     if (!bucket())
@@ -541,18 +562,10 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
   const open = () => {
     if (client) return client;
     check();
-    const settings: Record<string, string> = { bucket: bucket()! };
-    for (const name of [
-      "accessKeyId",
-      "secretAccessKey",
-      "sessionToken",
-      "region",
-      "endpoint",
-    ] as const) {
-      const value = options[name];
-      if (value !== undefined)
-        settings[name] = value instanceof SecretRef ? value.require() : value;
-    }
+    const settings: Record<string, string> = {};
+    for (const name of SETTINGS)
+      if (options[name] !== undefined) settings[name] = options[name] as string;
+    settings.bucket = bucket()!;
     return (client = new Bun.S3Client(settings));
   };
   const presign = (
@@ -696,6 +709,50 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
           );
     },
   };
+}
+
+/** The settings of `s3()` that take a `Config`. */
+const SETTINGS = [
+  "bucket",
+  "accessKeyId",
+  "secretAccessKey",
+  "sessionToken",
+  "region",
+  "endpoint",
+] as const;
+
+/** `s3()` with a `Config` among its settings. Called by itself, outside an app, it reads the environment. */
+function configured(options: S3StorageOptions): FileDriver {
+  const made = new Map<string, FileDriver>();
+  const settle = Effect.gen(function* () {
+    const settings: Record<string, string> = {};
+    for (const name of SETTINGS)
+      if (options[name] !== undefined)
+        settings[name] = yield* readSetting(options[name]);
+    const key = JSON.stringify(settings);
+    const driver = made.get(key) ?? s3({ ...options, ...settings });
+    made.set(key, driver);
+    return driver;
+  }).pipe(Effect.orDie);
+  const now = () => Effect.runPromise(settle);
+  const driver: FileDriver = {
+    kind: "file",
+    prefix: options.prefix ?? "",
+    // A bucket in a `Config` is checked with the rest of the config, at start.
+    ...(!Config.isConfig(options.bucket) && {
+      check: s3({ bucket: options.bucket }).check!,
+    }),
+    write: async (...args) => (await now()).write(...args),
+    writeStream: async (...args) => (await now()).writeStream!(...args),
+    read: async (...args) => (await now()).read(...args),
+    remove: async (...args) => (await now()).remove(...args),
+    sign: async (...args) => (await now()).sign(...args),
+  };
+  resolved.set(driver, settle);
+  return holdConfigs(
+    driver,
+    SETTINGS.map((name) => options[name]),
+  );
 }
 
 function originOf(publicUrl: string): string {

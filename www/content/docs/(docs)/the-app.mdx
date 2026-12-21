@@ -65,11 +65,11 @@ The options of `Brick.App()` fall into a few groups. Each has its own page:
 | `telemetry`, `dashboard`, `requestLogging`             | What the app records. See [Logging and tracing](/docs/logging-and-tracing).                                     |
 | `prefix`, `cors`, `endpoints`, `onResponse`, `onError` | How the app answers HTTP. See [Routes and HTTP](/docs/routes-and-http).                                         |
 | `docs`, `title`, `version`, `description`              | The OpenAPI document and its pages. See [OpenAPI](/docs/openapi).                                               |
-| `storage`, `files`, `sockets`, `plugins`, `secrets`    | Rate-limit storage, file storage, socket delivery, plugins, and secret checks.                                  |
+| `storage`, `files`, `sockets`, `plugins`               | Rate-limit storage, file storage, socket delivery, and plugins.                                                 |
 
 ## The layer is built when the app starts
 
-`Brick.App()` checks the declarations and the secrets, and throws when one is wrong, but it opens nothing. `app.start()` builds the app's layer. It opens the databases, builds your services and starts any `background` work. `listen()`, `serve()`, `brick dev`, and `brick start` call it for you. A layer that fails to build fails the start, so an unreachable database stops the process at boot, not at the first request.
+`Brick.App()` checks the declarations, and throws when one is wrong, but it opens nothing. `app.start()` builds the app's layer and checks the [config](/docs/configuration-and-secrets). It opens the databases, builds your services and starts any `background` work. `listen()`, `serve()`, `brick dev`, and `brick start` call it for you. A layer that fails to build fails the start, so an unreachable database stops the process at boot, not at the first request.
 
 `app.stop()` runs the other way. It stops accepting connections, stops the plugins and event delivery, then releases the layer, which closes the databases. The CLI calls it on `SIGINT` and `SIGTERM`.
 

@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { handler } from "./handler";
+import { readable, type ConfigRecord } from "./config";
 import type {
   PluginInstallOptions,
   PluginInstance,
@@ -119,7 +120,7 @@ export function setupAppPlugins(
         }),
       );
     if (!manifest.app) continue;
-    const lifecycle = { options, secrets: manifest.secrets ?? {} };
+    const lifecycle = { options, config: readable(manifest.config) };
     // A plugin's start and stop pair up, so stop runs only after its start did.
     const own = { start: [] as Hook[], stop: [] as Hook[] };
     manifest.app({
@@ -141,6 +142,12 @@ export function setupAppPlugins(
     lifecycles.push({ start: run(own.start), stop: run(own.stop) });
   }
   return {
+    /** What the installed plugins read, for the check at start. */
+    configs: ordered.flatMap((plugin) =>
+      Object.values(
+        (internalsOf(plugin)!.manifest.config ?? {}) as ConfigRecord,
+      ),
+    ),
     lifecycles,
     middleware,
     plugins: listed,

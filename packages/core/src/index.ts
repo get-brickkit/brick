@@ -341,6 +341,7 @@ export {
 } from "./plugin-types";
 export {
   type PluginAppContext,
+  type PluginConfig,
   type PluginContext,
   type PluginFactory,
   type PluginInfo,
@@ -412,18 +413,7 @@ export {
   traceScheduleRun,
 } from "./telemetry";
 export { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
-export {
-  type SecretOptions,
-  type SecretSource,
-  type SecretValidator,
-  SecretRef,
-  defineSecret,
-  envSource,
-  listSecrets,
-  overrideSecret,
-  resetSecrets,
-  resolveSecrets,
-} from "./secrets";
+export { ConfigProblem, type Setting } from "./config";
 export {
   type Counter,
   type FrameworkStorage,

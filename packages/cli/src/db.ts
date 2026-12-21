@@ -60,7 +60,8 @@ interface DatabaseHandle {
   name: string;
   engine: "sqlite" | "postgres";
   tables: Record<string, unknown>;
-  connection: DatabaseConnection;
+  /** Reads a `Config` it was given from the environment. */
+  connection: Effect.Effect<DatabaseConnection>;
   /** Set on a database without a URL: the key its host provides the client under. */
   Client?: unknown;
 }
@@ -70,8 +71,8 @@ export interface AppDatabase {
   /** `Brick.Database`'s name, which is the folder of its migrations. */
   name: string;
   engine: "sqlite" | "postgres";
-  /** What `push` connects with, as `Brick.Database` was given it. */
-  connection: DatabaseConnection;
+  /** What `push` connects with. */
+  connection: Effect.Effect<DatabaseConnection>;
   /** The `Brick.Database` handle, which `migrate` applies the migrations through. */
   handle: Brick.AnyDatabaseHandle;
   tables: Table[];
@@ -258,7 +259,7 @@ async function withConnection<T>(
   entry: AppDatabase,
   use: (connection: Connection) => Promise<T>,
 ): Promise<T> {
-  const connection = await open(entry.connection);
+  const connection = await open(await Effect.runPromise(entry.connection));
   try {
     return await use(connection);
   } finally {

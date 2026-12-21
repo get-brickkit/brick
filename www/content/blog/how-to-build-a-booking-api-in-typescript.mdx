@@ -40,17 +40,20 @@ rm -rf src/services/todos drizzle
 The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there, and `.env.test` sets it to `:memory:` for tests. Add an admin key next to it. Whoever holds it creates and edits hosts and event types:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config, Schema } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The only place that reads the environment.
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 
-export const adminKey = defineSecret("ADMIN_KEY").validate(
-  (key) => key.length >= 32,
+export const adminKey = Config.schema(
+  Schema.Redacted(Schema.String.check(Schema.isMinLength(32))),
+  "ADMIN_KEY",
 );
 ```
 
-`ADMIN_KEY` has no default, so `bun dev` and `bun start` refuse to boot without it. Put a random one in `.env`, which the template keeps out of git, and a fixed one in `.env.test` for the tests:
+`ADMIN_KEY` has no default. The service lists it in `config` below, so `bun dev` and `bun start` refuse to boot without it. Put a random one in `.env`, which the template keeps out of git, and a fixed one in `.env.test` for the tests:
 
 ```sh
 echo "ADMIN_KEY=$(openssl rand -hex 32)" >> .env
@@ -138,7 +141,7 @@ Hosts and event types are the operator's data, so their endpoints need the admin
 ```ts title="src/services/scheduling/admin.ts"
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as Brick from "@brickkit/core";
-import { Context } from "effect";
+import { Context, Effect, Redacted } from "effect";
 import { adminKey } from "../../secrets";
 
 export class Admin extends Context.Service<Admin, { readonly id: string }>()(
@@ -153,7 +156,9 @@ export const admin = Brick.Middleware({
   resolve: function* ({ request }) {
     const header = request.headers.get("authorization") ?? "";
     const key = header.startsWith("Bearer ") ? header.slice(7) : "";
-    if (!timingSafeEqual(digest(key), digest(adminKey.require())))
+    // The service lists the key in its `config`, so the app has checked it.
+    const expected = Redacted.value(yield* Effect.orDie(adminKey));
+    if (!timingSafeEqual(digest(key), digest(expected)))
       return yield* new Brick.Unauthorized({
         message: "Send the admin key as a bearer token",
       });
@@ -167,19 +172,20 @@ A service is a named group of endpoints with its own database. The tables in `ta
 
 ```ts title="src/services/scheduling/scheduling.service.ts"
 import * as Brick from "@brickkit/core";
-import { databasePath } from "../../secrets";
+import { adminKey, databasePath } from "../../secrets";
 import { admin } from "./admin";
 import { eventTypes } from "./resources/event-type/event-type.table";
 import { hosts } from "./resources/host/host.table";
 import { bookings } from "./tables/booking.table";
 
 export const database = Brick.Database("main", {
-  sqlite: databasePath.require(),
+  sqlite: databasePath,
   tables: { hosts, eventTypes, bookings },
 });
 
 export const scheduling = Brick.Service("scheduling", {
   database,
+  config: { adminKey },
   middleware: [admin],
 });
 ```
@@ -646,7 +652,7 @@ The first test checks that host writes need the admin key, and that the email ne
 ```ts title="src/services/scheduling/resources/host/host.test.ts"
 import { expect, test } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
-import { Effect } from "effect";
+import { Effect, Redacted } from "effect";
 import { appOptions } from "../../../../app";
 import { adminKey } from "../../../../secrets";
 
@@ -667,7 +673,8 @@ test("host writes need the admin key, and the email is never read", () =>
 
     expect((yield* create()).status).toBe(401);
     expect((yield* create("Bearer wrong-key")).status).toBe(401);
-    const created = yield* create(`Bearer ${adminKey.require()}`);
+    const key = Redacted.value(yield* adminKey);
+    const created = yield* create(`Bearer ${key}`);
     expect(created.status).toBe(200);
     const body = yield* Effect.promise(() => created.json());
     expect(body).toEqual({ id: expect.any(String), name: "Ada" });

@@ -168,26 +168,26 @@ export const activity = Brick.Plugin({
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { defineSecret } from "@brickkit/core";
-import { Effect } from "effect";
+import { Config, Effect } from "effect";
 
 export const heartbeat = Brick.Plugin({
   name: "@acme/brick-heartbeat",
   brick: "^0.17.0",
-  secrets: { url: defineSecret("ACME_HEARTBEAT_URL") },
-  app: ({ on }) => {
-    on("start", ({ secrets }) =>
-      Effect.promise(() => fetch(secrets.url.require(), { method: "POST" })),
-    );
+  config: { url: Config.String("ACME_HEARTBEAT_URL") },
+  app: ({ on, config }) => {
+    on("start", function* () {
+      const url = yield* config.url;
+      yield* Effect.promise(() => fetch(url, { method: "POST" }));
+    });
   },
 });
 ```
 
 Starts run in install order and stops in reverse order. When a start fails, Brick stops the plugins that already started, and the app does not serve.
 
-## Secrets and services come from the app
+## Config and services come from the app
 
-`secrets` takes refs from `defineSecret`. Brick lists their names in `info.secrets`, and the app checks them at boot. A plugin never reads `process.env` itself.
+`config` takes Effect `Config` values. Every part receives them as `config`, and a handler reads one with `yield* config.url`. The value comes from the running app, so it is not there while the plugin installs. Brick lists the variables in `info.config`, and the app checks them at boot. A plugin never reads `process.env` itself.
 
 A plugin that needs a client, such as a mailer or a queue, declares a `Context.Service` and yields it in its actions, hooks, and handlers. The app provides it in its `layer`. The plugin does not build the client, so tests can provide a fake one.
 
@@ -197,7 +197,7 @@ A plugin that needs a client, such as a mailer or a queue, declares a `Context.S
 
 ## The factory describes itself
 
-`notes.info` holds the manifest's `name`, `description`, `brick`, `requires`, `options`, the secret names, and `capabilities`: the parts the plugin has, out of `tables`, `events`, `resource`, `service`, `app`, and `dashboard`. A script or a test reads it without installing the plugin.
+`notes.info` holds the manifest's `name`, `description`, `brick`, `requires`, `options`, `config` (the names of its variables), and `capabilities`: the parts the plugin has, out of `tables`, `events`, `resource`, `service`, `app`, and `dashboard`. A script or a test reads it without installing the plugin.
 
 ## Two lower-level helpers add only routes
 

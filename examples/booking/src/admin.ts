@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as Brick from "@brickkit/core";
-import { Context, Effect } from "effect";
+import { Context, Effect, Redacted } from "effect";
 import { adminKey } from "./secrets";
 
 export class Caller extends Context.Service<
@@ -14,12 +14,12 @@ const digest = (text: string) => createHash("sha256").update(text).digest();
 export const AdminKey = Brick.Middleware({
   provides: Caller,
   resolve: ({ request }) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
+      // The service lists the key in its `config`, so the app has checked it.
+      const key = Redacted.value(yield* Effect.orDie(adminKey));
       const given = request.headers.get("x-admin-key");
       return {
-        admin:
-          given !== null &&
-          timingSafeEqual(digest(given), digest(adminKey.require())),
+        admin: given !== null && timingSafeEqual(digest(given), digest(key)),
       };
     }),
 });

@@ -123,7 +123,7 @@ The tests build the app with `TestApp.layer`, swap the console `Email` for a rec
 | Part                                             | Docs                                                                                                                                      |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `billing.webhook`, `stripeSignature`, event ids  | [Webhooks](https://www.brickkit.dev/docs/webhooks), [Verify Stripe webhooks](https://www.brickkit.dev/docs/guides/verify-stripe-webhooks) |
-| `defineSecret`                                   | [Configuration and secrets](https://www.brickkit.dev/docs/configuration-and-secrets)                                                      |
+| Effect's `Config`                                | [Configuration and secrets](https://www.brickkit.dev/docs/configuration-and-secrets)                                                      |
 | Tables, upsert with `onConflictDoUpdate`         | [Database](https://www.brickkit.dev/docs/database)                                                                                        |
 | `billing.events`, `billing.listener`, the outbox | [Events and listeners](https://www.brickkit.dev/docs/events-and-listeners)                                                                |
 | `getSubscription`, `rateLimit`                   | [Services and actions](https://www.brickkit.dev/docs/services-and-actions), [Rate limits](https://www.brickkit.dev/docs/rate-limits)      |

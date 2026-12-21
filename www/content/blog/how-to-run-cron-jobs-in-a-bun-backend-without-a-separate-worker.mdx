@@ -33,13 +33,17 @@ The last line deletes the template's `todos` service and its migrations, because
 The template keeps the one place that reads the environment in `src/secrets.ts`. Add the folder the archive writes to:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The only place that reads the environment.
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 
 // Where old messages go before they are deleted.
-export const archiveDir = defineSecret("ARCHIVE_DIR").default("archive");
+export const archiveDir = Config.String("ARCHIVE_DIR").pipe(
+  Config.withDefault("archive"),
+);
 ```
 
 Tests use an in-memory database: Bun loads `.env.test` when it runs tests, and the template's file sets `DATABASE_PATH=:memory:`.
@@ -77,7 +81,7 @@ import { messages } from "./services/chat/tables/messages.table";
 import { schedules } from "./services/chat/tables/schedules.table";
 
 export const database = Brick.Database("main", {
-  sqlite: databasePath.require(),
+  sqlite: databasePath,
   tables: { messages, schedules },
 });
 
@@ -114,16 +118,15 @@ export class Archive extends Context.Service<
 
 // shortcut: one JSON file per key on local disk. Use S3 or a warehouse once
 // the app runs on more than one machine, or the disk is not backed up.
-export const ArchiveLive = Layer.sync(Archive)(() => {
-  const dir = archiveDir.require();
-  return {
+export const ArchiveLive = Layer.effect(Archive)(
+  Effect.map(archiveDir, (dir) => ({
     put: (key, rows) =>
       Effect.tryPromise({
         try: () => Bun.write(`${dir}/${key}.json`, JSON.stringify(rows)),
         catch: (error) => new ArchiveFailed({ message: String(error) }),
       }),
-  };
-});
+  })),
+);
 ```
 
 ## Write the schedule

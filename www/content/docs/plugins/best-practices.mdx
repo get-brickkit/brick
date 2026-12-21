@@ -30,7 +30,7 @@ Give the plugin its scoped npm name, such as `@acme/brick-notes`, and the same s
 
 Put every option in the `options` schema, with a default and a `description` annotation. Brick fills the defaults and names the plugin and the option in the error for a bad value. A directory reads the descriptions from `info.options`.
 
-Do not read options from `process.env`. Declare credentials in `secrets` with `defineSecret`, so the app checks them at boot.
+Do not read options from `process.env`. Declare credentials in `config` as Effect `Config` values, so the app checks them at boot.
 
 ## Keep setup synchronous, and connect in `on("start")`
 

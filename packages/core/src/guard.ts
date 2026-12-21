@@ -31,6 +31,8 @@ const REMOVED: Readonly<Record<string, string>> = {
     "`context` is gone: declare `middleware: [...]` on the service, which provides the caller as a service (see `Brick.Middleware`)",
   listeners:
     "`listeners` is gone: declare each one on its service, `service.listener({ name, on, run })`, and give Brick.App the service",
+  secrets:
+    "`secrets` is gone: a plugin lists Effect Config values in `config`, a service in its own `config`, and an app sets values with a ConfigProvider in its `layer`",
   schedules:
     "`schedules` is gone: declare each one on its service, `service.schedule({ name, cron, run })`, and give Brick.App the service",
   identity:

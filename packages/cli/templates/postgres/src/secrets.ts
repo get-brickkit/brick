@@ -1,4 +1,5 @@
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
-export const databaseUrl = defineSecret("DATABASE_URL").url();
+// Every environment variable of the app. A service lists the ones it reads in its
+// `config`, and the app checks them all when it starts.
+export const databaseUrl = Config.Redacted("DATABASE_URL");

@@ -16,8 +16,7 @@ Put the webhook in `src/app.ts`:
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
-import { defineSecret } from "@brickkit/core";
-import { Effect, Schema } from "effect";
+import { Config, Effect, Schema } from "effect";
 
 const StripeEvent = Schema.Struct({
   id: Schema.String,
@@ -30,7 +29,7 @@ const billing = Brick.Service("billing");
 billing.webhook({
   name: "stripe",
   verify: Brick.stripeSignature({
-    secret: defineSecret("STRIPE_WEBHOOK_SECRET"),
+    secret: Config.Redacted("STRIPE_WEBHOOK_SECRET"),
   }),
   input: StripeEvent,
   eventId: ({ input }) => Effect.succeed(input.id),

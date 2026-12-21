@@ -1,6 +1,5 @@
 import { inArray, lt } from "drizzle-orm";
 import { Clock, Effect } from "effect";
-import { retentionDays } from "../../../secrets";
 import { chat } from "../chat.service";
 import { messages } from "../tables/messages.table";
 
@@ -10,12 +9,9 @@ const BATCH_SIZE = 1000;
 export const pruneMessages = chat.schedule({
   name: "prune-messages",
   every: "1h",
-  run: function* ({ ctx: { db } }) {
+  run: function* ({ ctx: { db, config } }) {
     const now = yield* Clock.currentTimeMillis;
-    const expired = lt(
-      messages.postedAt,
-      now - retentionDays.require() * DAY_MS,
-    );
+    const expired = lt(messages.postedAt, now - config.retentionDays * DAY_MS);
     let total = 0;
     for (;;) {
       const deleted = yield* db

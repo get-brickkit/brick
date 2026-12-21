@@ -66,7 +66,7 @@ Agents trained on older code tend to write the 0.16 style: schemas from another 
 - Schemas come from effect/Schema. Callbacks are generators or return Effects: never async, never throw.
 - Errors are Schema.TaggedError classes listed in `errors: [...]`. Fail with `return yield* new NotFound({ message })`.
 - Read the caller with `yield* Actor`. Refuse a call in `guard`.
-- Log with `yield* Effect.log(...)`. Read configuration with defineSecret, not process.env.
+- Log with `yield* Effect.log(...)`. List configuration as Effect Config in the service's config and read ctx.config, not process.env.
 - Run `bunx tsc --noEmit` and `bun test` after each change.
 ```
 

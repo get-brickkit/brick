@@ -99,6 +99,7 @@ const RESERVED = new Set(
 /** Names that the files `brick add` writes import from elsewhere: a constant of the same name would shadow them. */
 const IMPORTED = [
   "Brick",
+  "Config",
   "Effect",
   "Schema",
   "TestApp",

@@ -641,16 +641,18 @@ The `LAST RUN` column is the check. The terminal running `brick dev` prints the 
 
 ## 7. Test the actions
 
-A test runs the app in process, with an in-memory database. First make the database path configurable. In `src/notes.ts`, read it with `defineSecret`, which falls back to `notes.sqlite`:
+A test runs the app in process, with an in-memory database. First make the database path configurable. In `src/notes.ts`, read it with an Effect `Config`, which falls back to `notes.sqlite`:
 
 ```ts title="src/notes.ts" nocheck="part of src/notes.ts, which the page does not show whole"
 export const database = Brick.Database("main", {
-  sqlite: defineSecret("DATABASE_PATH").default("notes.sqlite").require(),
+  sqlite: Config.String("DATABASE_PATH").pipe(
+    Config.withDefault("notes.sqlite"),
+  ),
   tables: { notes, outbox, schedules },
 });
 ```
 
-Add `defineSecret` to the import from `@brickkit/core`. Then create `src/notes.test.ts`:
+Add `Config` to the import from `effect`. Then create `src/notes.test.ts`:
 
 ```ts title="src/notes.test.ts"
 import { expect, test } from "bun:test";

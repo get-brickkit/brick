@@ -37,22 +37,20 @@ The last line deletes the template's `todos` service and its migrations, because
 The app needs two settings from the environment: where Redis is, and which proxies may tell it the client's address. Both are optional. This app has no database, so replace the template's `src/secrets.ts` with them:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config, Schema } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
+// The only place that reads the environment.
 
 // Empty counts in this process's memory. Set it when more than one process serves the app.
-export const redisUrl = defineSecret("REDIS_URL")
-  .default("")
-  .validate(
-    (url) =>
-      url === "" || /^rediss?:\/\//.test(url) || "must be a redis:// URL",
-  );
+export const redisUrl = Config.schema(
+  Schema.String.check(Schema.isPattern(/^rediss?:\/\//)),
+  "REDIS_URL",
+).pipe(Config.withDefault(""));
 
 // The addresses of your own proxies, comma separated. Empty trusts no header.
-export const trustedProxies = defineSecret("TRUSTED_PROXIES")
-  .default("")
-  .transform(
+export const trustedProxies = Config.String("TRUSTED_PROXIES").pipe(
+  Config.withDefault(""),
+  Config.map(
     (list) =>
       new Set(
         list
@@ -60,10 +58,11 @@ export const trustedProxies = defineSecret("TRUSTED_PROXIES")
           .map((ip) => ip.trim())
           .filter(Boolean),
       ),
-  );
+  ),
+);
 ```
 
-A typo such as `REDIS_URL=localhost:6379` stops the app at startup with `Invalid value for secret "REDIS_URL"`, instead of on the first limited call.
+A typo such as `REDIS_URL=localhost:6379` stops the app when it loads, instead of on the first limited call.
 
 ## Say who the caller is
 
@@ -211,12 +210,15 @@ The app picks the store from `REDIS_URL` and the client address from `TRUSTED_PR
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
 import "../_brick/services.gen";
 import { clientIpBehind } from "./client-ip";
 import { redisUrl, trustedProxies } from "./secrets";
 import { bookings } from "./services/bookings/bookings.service";
 
-const url = redisUrl.require();
+// The app is built from these two, so read them as the module loads.
+const url = Effect.runSync(redisUrl);
+const proxies = Effect.runSync(trustedProxies);
 
 export default Brick.App({
   services: [bookings],
@@ -224,7 +226,7 @@ export default Brick.App({
   storage: Brick.Storage({
     driver: url ? Brick.redis({ url }) : Brick.memory(),
   }),
-  clientIp: clientIpBehind(trustedProxies.require()),
+  clientIp: clientIpBehind(proxies),
 });
 ```
 
@@ -373,4 +375,4 @@ bun test
 
 - [Rate limits](/docs/rate-limits) covers every `per` option and the error body.
 - [Authentication](/docs/authentication) replaces the stand-in middleware with a real session lookup.
-- [Configuration and secrets](/docs/configuration-and-secrets) covers `defineSecret` and how tests override a value.
+- [Configuration and secrets](/docs/configuration-and-secrets) covers Effect `Config` and how tests set a value.

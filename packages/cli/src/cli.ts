@@ -995,5 +995,5 @@ execute = (args) =>
     Effect.provide(environment),
   );
 
-/** Run the `Brick.App` command line; fails with a `CliError` once it has printed it. */
+/** Run the `brick` command line; fails with a `CliError` once it has printed it. */
 export const runCli = (args: readonly string[]) => execute(normalizeArgv(args));

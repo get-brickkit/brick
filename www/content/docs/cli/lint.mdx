@@ -216,17 +216,21 @@ class Mailer extends Context.Service<
 
 ### no-env-outside-secrets
 
-In the `strict` preset. `process.env`, `Bun.env`, and `import.meta.env` are read only in a `secrets.ts` file and in config files. Read the rest through `defineSecret()`, which checks the value once at startup.
+In the `strict` preset. `process.env`, `Bun.env`, and `import.meta.env` are read only in a `secrets.ts` file and in config files. Declare the rest as Effect `Config` in the `config` of a service, which the app checks at startup.
 
 ```ts title="src/services/billing/actions/charge.action.ts"
-// Flagged: Read configuration through defineSecret() in secrets.ts, not from the environment directly.
+// Flagged: Read configuration with Effect's Config, such as Config.Redacted("STRIPE_KEY") in the service's `config`, not from the environment directly.
 const key = process.env.STRIPE_KEY;
 ```
 
-```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+```ts title="src/services/billing/billing.service.ts"
+import * as Brick from "@brickkit/core";
+import { Config } from "effect";
 
-export const stripeKey = defineSecret("STRIPE_KEY").require();
+// An action reads ctx.config.stripeKey.
+export const billing = Brick.Service("billing", {
+  config: { stripeKey: Config.Redacted("STRIPE_KEY") },
+});
 ```
 
 ## Correctness rules

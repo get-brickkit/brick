@@ -1,6 +1,7 @@
 import {
   Cause,
   Clock,
+  ConfigProvider,
   Context,
   Effect,
   Exit,
@@ -97,7 +98,16 @@ import { brickLogger } from "./logger";
 import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
 import { getGlobalRegistry } from "./registry";
 import { loggerOf, type RequestLoggingOptions } from "./request-logger";
-import { resolveSecrets, type SecretSource } from "./secrets";
+import {
+  AppConfig,
+  EarlyReads,
+  checkConfigs,
+  configNames,
+  configsOf,
+  withOtherProblems,
+  type AnyConfig,
+} from "./config";
+import { settleBroker } from "./socket-redis";
 import {
   Telemetry,
   instrumentFetch,
@@ -310,8 +320,6 @@ export interface AppOptions<
    * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
    */
   dashboard?: DashboardOptions;
-  /** Where `defineSecret` reads from, and whether `start()`, `listen()` and `serve()` check every secret first (default true). */
-  secrets?: { source?: SecretSource; validate?: boolean };
 }
 
 export interface ListeningServer {
@@ -712,6 +720,49 @@ export function App<
   return createApp(options as AppOptions).app as never;
 }
 
+/**
+ * The app's own layer, built before anything reads the app's config, as it may
+ * provide the `ConfigProvider`. What reads a `Config` while it is built, such as
+ * a workflow engine that opens its database, sees the provider around it and not
+ * one beside it, so an answer from the wrong one stops the start.
+ */
+const ownLayer = (
+  layer: Layer.Layer<never, any, never>,
+  infrastructure: Layer.Layer<never, any, never>,
+  configs: () => readonly AnyConfig[],
+): Layer.Layer<never, any, never> => {
+  const around =
+    "A ConfigProvider in the app's `layer` has to be provided around the whole of it, as Layer.provideMerge(layer, ConfigProvider.layer(...)): a layer beside it is built without it.";
+  const reads: NonNullable<Context.Service.Shape<typeof EarlyReads>> = [];
+  return Layer.effectDiscard(
+    Effect.gen(function* () {
+      const provider = yield* ConfigProvider.ConfigProvider;
+      const other = reads.filter((read) => read.provider !== provider);
+      if (other.length)
+        yield* Effect.fail(
+          new Error(
+            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. ${around}`,
+          ),
+        );
+    }),
+  ).pipe(
+    Layer.provideMerge(layer),
+    // Every problem at once, and not the first that a layer met.
+    Layer.catchCause((cause) =>
+      Layer.effectDiscard(
+        Effect.flatMap(
+          withOtherProblems(Cause.squash(cause), configs(), `. ${around}`),
+          (problem) =>
+            problem ? Effect.fail(problem) : Effect.failCause(cause),
+        ),
+      ),
+    ),
+    Layer.provide(
+      Layer.merge(infrastructure, Layer.succeed(EarlyReads)(reads)),
+    ),
+  );
+};
+
 /** The app behind `Brick.App()`. In a `host` it is the running one that `layer()` mounts; `test` leaves out what a test need not have. */
 export function createApp(
   options: AppOptions,
@@ -727,6 +778,7 @@ export function createApp(
     swaggerPath = "/swagger",
     requestLogging = true,
   } = options;
+  rejectRemoved("Brick.App()", options, ["secrets"]);
   const services: readonly AnyService[] =
     options.services ?? getGlobalRegistry().list();
   const role = resolveRole(options.role);
@@ -911,7 +963,6 @@ export function createApp(
   const databases = new Set(
     [...handles.values()].map((database) => database.layer),
   );
-  // The host, or the app's own layer, provides the client of these, so they open after it.
   const hosted = [...handles.values()].filter(
     (database) => "Client" in database,
   ) as unknown as HostedDatabase<string, any>[];
@@ -925,12 +976,30 @@ export function createApp(
   const broker = options.sockets?.broker ?? localBroker();
   // A logger the app's own layer provides replaces this one.
   const loggerLayer = Logger.layer([brickLogger]);
+  // These open after the app's layer: a host or that layer provides the client of the one, and the `ConfigProvider` of the other.
+  const waiting = [...handles.values()].filter(
+    (database) => "Client" in database || configsOf(database).length > 0,
+  );
+  /** Every `Config` the app was given, for the check at start. */
+  const configs = (): AnyConfig[] => [
+    ...services.flatMap((service) => [
+      ...Object.values(service.config),
+      ...service.listActions().flatMap(configsOf),
+    ]),
+    ...plugins.configs,
+    ...[
+      ...handles.values(),
+      ...storages,
+      ...(options.files ?? []),
+      broker,
+    ].flatMap(configsOf),
+  ];
   const infrastructure = [
     Layer.succeed(ProcessRole)(role),
     Layer.succeed(BackgroundScope)(backgroundScope),
     Layer.succeed(AppBroker)(broker),
     ...[...databases].filter(
-      (layer) => !hosted.some((database) => database.layer === layer),
+      (layer) => !waiting.some((database) => database.layer === layer),
     ),
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
@@ -954,7 +1023,7 @@ export function createApp(
   const provided: Layer.Layer<never, any, never> = options.layer
     ? Layer.mergeAll(
         logs,
-        Layer.provide(options.layer, infrastructureLayer),
+        ownLayer(options.layer, infrastructureLayer, () => configs()),
         ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
       )
     : infrastructureLayer;
@@ -989,17 +1058,28 @@ export function createApp(
   // Without a layer or a host, what is missing now stays missing: say so before the first request, not with a 500 on it.
   const missing =
     host || options.layer || test ? [] : missingFrom(Context.empty());
+  let checking = false;
   const checked = Layer.effectDiscard(
-    Effect.contextWith((context: Context.Context<never>) =>
-      Effect.try({
-        try: () => refuseMissing(test ? [] : missingFrom(context)),
-        catch: (error) => error,
-      }),
-    ),
-  ).pipe(Layer.provideMerge(provided));
-  const base: Layer.Layer<never, any, never> = hosted.length
+    Effect.gen(function* () {
+      const context = yield* Effect.context<never>();
+      if (!test)
+        yield* Effect.try({
+          try: () => refuseMissing(missingFrom(context)),
+          catch: (error) => error,
+        });
+      if (checking) yield* checkConfigs(configs());
+      yield* Effect.catch(settleBroker(broker), (problem) =>
+        Effect.sync(() =>
+          console.warn(
+            `[Brick] The Redis socket broker cannot connect, so events stay in this process: ${problem.message}`,
+          ),
+        ),
+      );
+    }),
+  ).pipe(Layer.provideMerge(AppConfig.layer), Layer.provideMerge(provided));
+  const base: Layer.Layer<never, any, never> = waiting.length
     ? (Layer.mergeAll(
-        ...(hosted.map((database) => database.layer) as unknown as [
+        ...(waiting.map((database) => database.layer) as unknown as [
           Layer.Layer<never, any, never>,
         ]),
       ).pipe(Layer.provideMerge(checked)) as Layer.Layer<never, any, never>)
@@ -1693,17 +1773,15 @@ export function createApp(
       throw error;
     }));
   // The layer first, so the app's background work starts at boot, then the plugins, and in a worker, which has no server to start for, event delivery.
-  // At start, not in Brick.App(): a test imports the app and calls it without the production secrets.
-  const checkSecrets = () => {
-    if (options.secrets?.validate !== false)
-      resolveSecrets({ source: options.secrets?.source });
-  };
+  // The config is checked at start, not in Brick.App(): a test imports the app and calls it without the production values.
   let starting: Promise<void> | undefined;
   const start = () =>
     (starting ??= (async () => {
       refuseMissing(missing);
-      checkSecrets();
+      checking = !test;
       await runtime.context();
+      // A call before the start built the layer without the check.
+      if (checking) await runtime.runPromise(checkConfigs(configs()));
       await plugged.start();
       if (role === "worker") await startEvents();
     })().catch((error) => {
@@ -1739,7 +1817,6 @@ export function createApp(
           "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
         );
       refuseMissing(missing);
-      checkSecrets();
       const ready = start();
       void server?.stop(true);
       server = Bun.serve({

@@ -1,14 +1,19 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Layer, ManagedRuntime, Schema } from "effect";
+import {
+  Config,
+  ConfigProvider,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+  Schema,
+} from "effect";
 import * as Brick from "../src";
-import { defineSecret, overrideSecret, resetSecrets } from "../src";
 import { createEvents } from "../src/events/hub";
 import { makeListener } from "../src/events/listener";
 import { OUTBOX_DDL } from "./events-helpers";
 import { get, track } from "./helpers";
-
-afterEach(resetSecrets);
 
 const pages = sqliteTable("dpp_pages", { id: text("id").primaryKey() });
 function host() {
@@ -196,36 +201,66 @@ describe("plugin events", () => {
   });
 });
 
-describe("plugin secrets", () => {
-  it("are listed in info, and passed to the setup and the lifecycle", async () => {
-    const key = defineSecret("ACME_MOD_KEY", { default: "dev" });
+describe("plugin config", () => {
+  const manifest = {
+    name: "@acme/brick-mod",
+    config: {
+      key: Config.Redacted("ACME_MOD_KEY"),
+      region: Config.String("ACME_REGION").pipe(Config.withDefault("eu")),
+    },
+  };
+  const provided = ConfigProvider.layer(
+    ConfigProvider.fromEnvRecord({ ACME_MOD_KEY: "prod" }),
+  );
+
+  it("is named in info, and read from the running app in the setup's handlers and the lifecycle", async () => {
     const seen: unknown[] = [];
     const plugin = Brick.Plugin({
-      name: "@acme/brick-mod",
-      secrets: { key },
-      resource: ({ secrets }) => {
-        seen.push(secrets.key.require());
-        return {};
-      },
-      app: ({ secrets, on }) => {
-        on("start", ({ secrets: started }) =>
-          Effect.sync(() => void seen.push(started.key.require())),
-        );
-        seen.push(secrets.key === key);
+      ...manifest,
+      resource: ({ config, routes }) => ({
+        region: routes.action({
+          name: "region",
+          method: "GET",
+          path: "/region",
+          output: Schema.String,
+          execute: function* () {
+            return `${yield* config.region}:${Redacted.value(yield* config.key)}`;
+          },
+        }),
+      }),
+      app: ({ on }) => {
+        on("start", function* ({ config }) {
+          seen.push(Redacted.value(yield* config.key));
+        });
       },
     });
     expect(plugin.info).toMatchObject({
       name: "@acme/brick-mod",
-      secrets: ["ACME_MOD_KEY"],
+      config: ["ACME_MOD_KEY", "ACME_REGION"],
       capabilities: ["resource", "app"],
     });
     const { service, page } = host();
-    overrideSecret("ACME_MOD_KEY", "prod");
     page.use(plugin());
-    const app = track(Brick.App({ services: [service], docs: false }));
-    expect(seen).toEqual(["prod", true]);
+    const app = track(
+      Brick.App({ services: [service], docs: false, layer: provided }),
+    );
     await app.start();
-    expect(seen).toEqual(["prod", true, "prod"]);
+    expect(seen).toEqual(["prod"]);
+    const response = await get(app, "/api/pages/page/region");
+    expect(await response.text()).toBe("eu:prod");
+  });
+
+  it("is checked when the app starts, and `secrets` is refused", async () => {
+    const plugin = Brick.Plugin({ ...manifest, app: () => {} });
+    const app = track(
+      Brick.App({ services: [], docs: false, plugins: [plugin()] }),
+    );
+    await expect(app.start()).rejects.toThrow(
+      "Missing required config: ACME_MOD_KEY.",
+    );
+    expect(() =>
+      Brick.Plugin({ name: "@acme/old", secrets: {}, app: () => {} } as never),
+    ).toThrow("lists Effect Config values in `config`");
   });
 });
 

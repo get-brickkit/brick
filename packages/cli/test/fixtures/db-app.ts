@@ -1,5 +1,5 @@
 import * as Brick from "@brickkit/core";
-import { Layer } from "effect";
+import { Config, Layer } from "effect";
 import {
   pgTable,
   text as pgText,
@@ -59,7 +59,9 @@ export function dbApp(env: Record<string, string | undefined>) {
   const database = url
     ? Brick.Database(name, { postgres: url, tables })
     : Brick.Database(name, {
-        sqlite: env.BRICK_DB_FILE ?? ":memory:",
+        sqlite: env.BRICK_DB_CONFIG
+          ? Config.String(env.BRICK_DB_CONFIG)
+          : (env.BRICK_DB_FILE ?? ":memory:"),
         tables,
       });
 

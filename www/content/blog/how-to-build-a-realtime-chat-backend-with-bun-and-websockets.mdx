@@ -44,10 +44,12 @@ rm -rf src/services/todos drizzle
 The template reads the database path in `src/secrets.ts`, and `.env.test` sets it to `:memory:` for tests:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The only place that reads the environment.
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 ```
 
 ## Know who is talking
@@ -197,7 +199,7 @@ import { messages } from "./tables/messages.table";
 import { outbox } from "./tables/outbox.table";
 
 export const database = Brick.Database("main", {
-  sqlite: databasePath.require(),
+  sqlite: databasePath,
   tables: { rooms, messages, outbox },
 });
 

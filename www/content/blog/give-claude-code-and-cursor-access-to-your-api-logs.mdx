@@ -67,10 +67,12 @@ That line is an instruction the agent can follow without asking you. `recommende
 The app is a waitlist with one table and one public action. The action lowercases the email before it saves it. The database path comes from `databasePath` in the template's `src/secrets.ts`, which stays as it is:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The only place that reads the environment.
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 ```
 
 ```ts title="src/services/waitlist/tables/signups.table.ts"
@@ -88,7 +90,7 @@ import { databasePath } from "../../secrets";
 import { signups } from "./tables/signups.table";
 
 export const database = Brick.Database("main", {
-  sqlite: databasePath.require(),
+  sqlite: databasePath,
   tables: { signups },
 });
 

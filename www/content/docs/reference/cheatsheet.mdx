@@ -189,10 +189,18 @@ auth.schedule({
 ## Read a secret
 
 ```ts
-import { defineSecret } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { Config, Effect, Redacted } from "effect";
 // ---cut---
-const stripeKey = defineSecret("STRIPE_SECRET_KEY");
-const key: string = stripeKey.require();
+const pay = Brick.Service("pay", {
+  config: { stripeKey: Config.Redacted("STRIPE_KEY") },
+});
+
+pay.action({
+  name: "check",
+  execute: ({ ctx }) =>
+    Effect.succeed({ live: Redacted.value(ctx.config.stripeKey) !== "" }),
+});
 ```
 
 ## Test an action

@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { Effect } from "effect";
+import { Config, Effect } from "effect";
 import * as Brick from "../src";
 import { track } from "./helpers";
 
@@ -173,6 +173,11 @@ function suite(name: string, driver: () => Brick.KeyValueDriver, skip = false) {
 
 suite("memory", Brick.memory);
 suite("redis", () => Brick.redis({ url }), !url);
+suite(
+  "redis, by a Config",
+  () => Brick.redis({ url: Config.succeed(url!) }),
+  !url,
+);
 
 describe("storageKey", () => {
   it("keeps short parts as JSON, and the key of a part apart from a neighbour that holds its separators", () => {

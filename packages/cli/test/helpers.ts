@@ -117,7 +117,7 @@ export async function ownFixture(name: string): Promise<string> {
   return entry;
 }
 
-/** Run `Brick.App` from source and wait for it to exit. */
+/** Run `brick` from source and wait for it to exit. */
 export async function runCli(
   args: string[],
   options: { cwd?: string; env?: Record<string, string | undefined> } = {},

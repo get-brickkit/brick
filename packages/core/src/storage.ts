@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Clock, Context, Effect, Layer, Option } from "effect";
+import { configsOf, holdConfigs, readSetting, type Setting } from "./config";
 import { fileStorage, type FileDriver, type FileStorage } from "./file-storage";
 import { StorageError, StorageUnavailableError } from "./storage-errors";
 
@@ -179,28 +180,75 @@ const driven = <T>(run: () => Promise<T>) =>
           }),
   });
 
-/** A driver call given the fiber's clock, so a `TestClock` moves `memory()`'s expiry. */
-const timed = <T>(run: (now: number) => Promise<T>) =>
-  Effect.flatMap(Clock.currentTimeMillis, (now) => driven(() => run(now)));
+/** The driver to call for each driver whose settings are a `Config`: made once they are read, one per value. */
+const resolved = new WeakMap<object, Effect.Effect<KeyValueDriver>>();
 
-function side(driver: KeyValueDriver, prefix: string) {
+/** `make` for a url that is a `Config`. Called by itself, outside an app, it reads the environment. */
+function configured(
+  url: Setting,
+  make: (url: string) => KeyValueDriver,
+): KeyValueDriver {
+  const made = new Map<string, KeyValueDriver>();
+  const settle = Effect.map(Effect.orDie(readSetting(url)), (text) => {
+    const driver = made.get(text) ?? make(text);
+    made.set(text, driver);
+    return driver;
+  });
+  const now = () => Effect.runPromise(settle);
+  const driver: KeyValueDriver = {
+    kind: "key-value",
+    get: async (...args) => (await now()).get(...args),
+    put: async (...args) => (await now()).put(...args),
+    putIfAbsent: async (...args) => (await now()).putIfAbsent(...args),
+    increment: async (...args) => (await now()).increment(...args),
+    delete: async (...args) => (await now()).delete(...args),
+    compareAndDelete: async (...args) =>
+      (await now()).compareAndDelete(...args),
+    close: async () => {
+      for (const open of made.values()) await open.close();
+    },
+  };
+  resolved.set(driver, settle);
+  return holdConfigs(driver, [url]);
+}
+
+/** A driver call given the fiber's clock, so a `TestClock` moves `memory()`'s expiry. */
+const timed = <T>(
+  given: KeyValueDriver,
+  run: (driver: KeyValueDriver, now: number) => Promise<T>,
+) =>
+  Effect.flatMap(resolved.get(given) ?? Effect.succeed(given), (driver) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      driven(() => run(driver, now)),
+    ),
+  );
+
+function side(given: KeyValueDriver, prefix: string) {
   return {
     kind: "key-value",
-    get: (key: string) => timed((now) => driver.get(prefix + key, now)),
+    get: (key: string) =>
+      timed(given, (driver, now) => driver.get(prefix + key, now)),
     put: (key: string, value: string, ttlMs?: number) =>
       Effect.andThen(checkTtl(ttlMs, false), () =>
-        timed((now) => driver.put(prefix + key, value, ttlMs, now)),
+        timed(given, (driver, now) =>
+          driver.put(prefix + key, value, ttlMs, now),
+        ),
       ),
     putIfAbsent: (key: string, value: string, ttlMs: number) =>
       Effect.andThen(checkTtl(ttlMs, true), () =>
-        timed((now) => driver.putIfAbsent(prefix + key, value, ttlMs, now)),
+        timed(given, (driver, now) =>
+          driver.putIfAbsent(prefix + key, value, ttlMs, now),
+        ),
       ),
     increment: (key: string, ttlMs: number) =>
       Effect.andThen(checkTtl(ttlMs, true), () =>
-        timed((now) => driver.increment(prefix + key, ttlMs, now)),
+        timed(given, (driver, now) =>
+          driver.increment(prefix + key, ttlMs, now),
+        ),
       ),
-    delete: (key: string) => driven(() => driver.delete(prefix + key)),
-    close: () => Effect.promise(() => driver.close()),
+    delete: (key: string) =>
+      timed(given, (driver) => driver.delete(prefix + key)),
+    close: () => Effect.promise(() => given.close()),
   } as const;
 }
 
@@ -215,7 +263,7 @@ function side(driver: KeyValueDriver, prefix: string) {
  * `delete` and `close`, each an Effect, and `layer`, which closes it with the
  * app. File: `in(tenant)`, which has `put`, `url`, `get` and `delete`.
  * @example
- * export const cache = Brick.Storage({ driver: redis({ url: process.env.REDIS_URL }) });
+ * export const cache = Brick.Storage({ driver: redis({ url: Config.Redacted("REDIS_URL") }) });
  * // in an action
  * yield* cache.put(`otp:${input.email}`, code, 5 * 60_000);
  */
@@ -237,17 +285,17 @@ export function Storage<D extends StorageDriver>(options: {
   frameworkSides.set(handle, {
     ...side(driver, BRICK_PREFIX),
     compareAndDelete: (key: string, expected: string) =>
-      timed((now) =>
+      timed(driver, (driver, now) =>
         driver.compareAndDelete(BRICK_PREFIX + key, expected, now),
       ),
   });
-  return handle as StorageOf<D>;
+  return holdConfigs(handle, configsOf(driver)) as StorageOf<D>;
 }
 
 /** Options of the `redis()` storage driver. */
 export interface RedisStorageOptions {
-  /** Defaults to `REDIS_URL`, then `redis://localhost:6379`. */
-  url?: string;
+  /** The address, or a `Config` of it, checked when the app starts. Defaults to `REDIS_URL`, then `redis://localhost:6379`. */
+  url?: Setting;
   /** Put in front of every key, Brick's own included, so two apps or environments can share one Redis database. */
   prefix?: string;
 }
@@ -285,12 +333,15 @@ type RedisClient = InstanceType<typeof Bun.RedisClient>;
  * `prefix`: put in front of every key, to share one Redis database between apps.
  */
 export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
+  const { url } = options;
+  if (url !== undefined && typeof url !== "string")
+    return configured(url, (text) => redis({ ...options, url: text }));
   const prefix = options.prefix ?? "";
   let client: RedisClient | undefined;
   const unavailable = (message: string, cause?: unknown) =>
     new StorageUnavailableError({ message, cause });
   const send = async (command: string, args: string[]): Promise<any> => {
-    const current = (client ??= new Bun.RedisClient(options.url));
+    const current = (client ??= new Bun.RedisClient(url));
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([

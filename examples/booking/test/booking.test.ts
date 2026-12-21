@@ -6,7 +6,6 @@ import { Clock, type Context, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { bookingApp } from "../src/booking-app";
 import { Email, EmailUnavailable, type Message } from "../src/email";
-import { adminKey } from "../src/secrets";
 import { book } from "../src/services/scheduling/actions/book.action";
 import { cancel } from "../src/services/scheduling/actions/cancel.action";
 import { database } from "../src/services/scheduling/scheduling.service";
@@ -97,7 +96,7 @@ const session = <E>(
       const tomorrow = startOfDay(yield* Clock.currentTimeMillis) + DAY;
       yield* TestClock.setTime(tomorrow + 8 * HOUR);
       const bookingDay = tomorrow + DAY;
-      const admin = client(fetch, { "x-admin-key": adminKey.require() });
+      const admin = client(fetch, { "x-admin-key": process.env.ADMIN_KEY! });
       const introCall = Effect.gen(function* () {
         const ada = yield* admin.post("/host", {
           name: "Ada",

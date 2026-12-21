@@ -14,6 +14,7 @@ import type {
 import type { EffectSQLiteBunDatabase } from "drizzle-orm/effect-sqlite-bun";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import type { PgClient } from "@effect/sql-pg/PgClient";
+import { holdConfigs, readSetting, type Setting } from "./config";
 import { customType } from "drizzle-orm/pg-core";
 import { pgTimestampTextFromUtcDate } from "drizzle-orm/pg-core/codecs";
 
@@ -41,12 +42,12 @@ export interface DatabaseHandle<
   /** Its name in the app, and the folder `brick db` keeps its migrations in. */
   readonly name: string;
   /**
-   * How `Brick.Database` was told to connect, for `brick db migrate` and `push`,
-   * which open a connection of their own. Not enumerable, so the URL's password
-   * does not travel with the handle into a log or a JSON body. The `url` of a
-   * database without one is empty.
+   * How `Brick.Database` was told to connect, with a `Config` it was given read:
+   * for `brick db push`, which opens a connection of its own. Not enumerable, so
+   * the URL's password does not travel with the handle into a log or a JSON body.
+   * The `url` of a database without one is empty.
    */
-  readonly connection: DatabaseConnection;
+  readonly connection: Effect.Effect<DatabaseConnection>;
   /** The service `ctx.db` is read from. Yield it to reach the same database outside an action. */
   readonly Database: Context.Service<DatabaseService<TDb>, TDb>;
   /** Opens the connection when first used and closes it with the app (`Brick.App`'s runtime). */
@@ -335,6 +336,10 @@ let databases = 0;
  * and Postgres `@effect/sql-pg`, loaded only for the engine in use. Nothing
  * connects until the layer is built, so defining one has no side effects.
  *
+ * `sqlite` and `postgres` take the text or an Effect `Config`:
+ * `postgres: Config.Redacted("DATABASE_URL")`. It is read when the app opens the
+ * database, from the app's `ConfigProvider`, and checked when the app starts.
+ *
  * With `engine: "postgres"` and no URL, the database runs on the Postgres client
  * its host provides under the handle's `Client`, which `layer()` then requires.
  *
@@ -345,14 +350,14 @@ export function Database<const TTables extends Record<string, unknown>>(
   name: string,
   config: {
     tables: TTables;
-    sqlite: string;
+    sqlite: Setting;
   } & SQLiteOptions,
 ): DatabaseHandle<EffectSQLiteBunDatabase<RelationsOf<TTables>>, TTables>;
 export function Database<const TTables extends Record<string, unknown>>(
   name: string,
   config: {
     tables: TTables;
-    postgres: string;
+    postgres: Setting;
   } & PostgresOptions,
 ): DatabaseHandle<EffectPgDatabase<RelationsOf<TTables>>, TTables>;
 export function Database<
@@ -368,8 +373,8 @@ export function Database<
 export function Database(
   name: string,
   config: { tables: Tables } & (
-    | ({ sqlite: string } & SQLiteOptions)
-    | ({ postgres: string } & PostgresOptions)
+    | ({ sqlite: Setting } & SQLiteOptions)
+    | ({ postgres: Setting } & PostgresOptions)
     | { engine: "postgres" }
   ),
 ): DatabaseHandle<any, any, any> {
@@ -393,48 +398,48 @@ export function Database(
         layer: Layer.effect(service)(openHosted(name, tables)),
       },
       "connection",
-      { value: { engine: config.engine, url: "" } },
+      { value: Effect.succeed({ engine: config.engine, url: "" }) },
     ) as unknown as DatabaseHandle<any, any, any>;
-  const open =
-    "sqlite" in config
-      ? createSQLiteDatabase({
-          filename: config.sqlite,
-          tables,
-          foreignKeys: config.foreignKeys,
-          wal: config.wal,
-        })
-      : createPostgresDatabase({
-          url: config.postgres,
-          tables,
-          ...postgresOptionsOf(config),
-        });
-  const connection: DatabaseConnection =
-    "sqlite" in config
-      ? {
-          engine: "sqlite",
-          filename: config.sqlite,
-          foreignKeys: config.foreignKeys,
-          wal: config.wal,
-        }
-      : {
-          engine: "postgres",
-          url: config.postgres,
-          ...postgresOptionsOf(config),
-        };
+  const given = "sqlite" in config ? config.sqlite : config.postgres;
+  // A `Config` that cannot be read is a mistake in the setup, not an error of the database.
+  const connection = Effect.map(
+    Effect.orDie(readSetting(given)),
+    (text): DatabaseConnection =>
+      "sqlite" in config
+        ? {
+            engine: "sqlite",
+            filename: text,
+            foreignKeys: config.foreignKeys,
+            wal: config.wal,
+          }
+        : { engine: "postgres", url: text, ...postgresOptionsOf(config) },
+  );
+  const open = Effect.flatMap(
+    connection,
+    (settings) =>
+      (settings.engine === "sqlite"
+        ? createSQLiteDatabase({ ...settings, tables })
+        : createPostgresDatabase({ ...settings, tables })) as Effect.Effect<
+        any,
+        SqlError,
+        Scope.Scope
+      >,
+  );
   return Object.defineProperty(
-    {
-      kind: "brick-database",
-      name,
-      tables,
-      engine: connection.engine,
-      Database: service,
-      layer: Layer.effect(service)(
-        open as Effect.Effect<any, SqlError, Scope.Scope>,
-      ),
-    },
+    holdConfigs(
+      {
+        kind: "brick-database",
+        name,
+        tables,
+        engine: "sqlite" in config ? "sqlite" : "postgres",
+        Database: service,
+        layer: Layer.effect(service)(open),
+      },
+      [given],
+    ),
     "connection",
     { value: connection },
-  ) as DatabaseHandle<any, any>;
+  ) as unknown as DatabaseHandle<any, any>;
 }
 
 const utcText = pgTimestampTextFromUtcDate(true);

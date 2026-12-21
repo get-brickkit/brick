@@ -1,3 +1,10 @@
+import { Effect } from "effect";
+import {
+  holdConfigs,
+  readSetting,
+  type ConfigProblem,
+  type Setting,
+} from "./config";
 import { splitSeq } from "./socket-protocol";
 import type { SocketBroker, SocketBrokerMessage } from "./socket-types";
 
@@ -13,11 +20,16 @@ function compareSocketSeq(a: string, b: string): number {
 type RedisClient = InstanceType<typeof Bun.RedisClient>;
 
 export interface RedisBrokerOptions {
-  /** Defaults to `REDIS_URL`, then `redis://localhost:6379`. */
-  url?: string;
+  /** The address, or a `Config` of it, checked when the app starts. Defaults to `REDIS_URL`, then `redis://localhost:6379`. */
+  url?: Setting;
   /** Emits held while Redis is unreachable; older ones are dropped. Default 1000. */
   queue?: number;
 }
+
+/** Tells a broker the address its `Config` holds, once an app that uses it runs. */
+const settle = new WeakMap<SocketBroker, Effect.Effect<void, ConfigProblem>>();
+export const settleBroker = (broker: SocketBroker) =>
+  settle.get(broker) ?? Effect.void;
 
 /** Exponential backoff from 500 ms to 30 s, with jitter so processes don't reconnect in step. */
 export function reconnectDelay(failures: number): number {
@@ -30,9 +42,12 @@ export const REDIS_WAIT_MS = 1000;
 
 /** One Redis connection that reconnects by itself and reports each fresh connection. */
 export function connection(
-  url: string | undefined,
+  /** A promise when the address is known only once the app runs. */
+  address: string | undefined | Promise<string>,
   connected: (redis: RedisClient) => void,
 ) {
+  let url = address;
+  let wanted = false;
   let redis: RedisClient | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -54,6 +69,10 @@ export function connection(
   };
   const start = () => {
     if (closed || redis || timer) return;
+    if (typeof url === "object") {
+      wanted = true;
+      return;
+    }
     // Bun's own reconnect keeps no subscriptions we can see; a fresh client resubscribes explicitly.
     const client = new Bun.RedisClient(url, {
       autoReconnect: false,
@@ -75,6 +94,11 @@ export function connection(
       },
     );
   };
+  if (typeof address === "object")
+    void address.then((text) => {
+      url = text;
+      if (wanted) start();
+    });
   return {
     get(): RedisClient | undefined {
       start();
@@ -172,13 +196,17 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
       if (pending.get(name) === done) pending.delete(name);
     });
   };
-  const publisher = connection(options.url, (redis) => {
+  const { url } = options;
+  const known = Promise.withResolvers<string>();
+  const address =
+    url === undefined || typeof url === "string" ? url : known.promise;
+  const publisher = connection(address, (redis) => {
     for (const work of queue.splice(0)) work(redis);
   });
-  const subscriber = connection(options.url, (redis) => {
+  const subscriber = connection(address, (redis) => {
     for (const name of listeners.keys()) subscribe(redis, name);
   });
-  return {
+  const broker: SocketBroker = {
     publish(message, replay) {
       const name = channel(message.topic);
       if (message.type !== "emit" || !replay)
@@ -275,4 +303,10 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
       subscriber.close();
     },
   };
+  if (typeof address === "object")
+    settle.set(
+      holdConfigs(broker, [url]),
+      Effect.map(readSetting(url!), known.resolve),
+    );
+  return broker;
 }

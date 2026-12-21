@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SQL } from "bun";
 import * as Brick from "@brickkit/core";
@@ -41,7 +42,7 @@ async function brick(
 }
 
 /**
- * `brick db <command>` on the fixture, in this process. Each `Brick.App` call starts
+ * `brick db <command>` on the fixture, in this process. Each `brick` call starts
  * a Bun process that loads effect, core and drizzle-kit, ~370 ms of CPU, so the
  * tests spawn the CLI only where they check the command line itself.
  */
@@ -338,6 +339,28 @@ describe("brick db on SQLite", () => {
     );
     expect(both.out).toContain("notes (sqlite): no schema changes");
     expect(both.out).toMatch(wrote(join(out, "billing")));
+  });
+
+  it("reads the address from a Config, and names the variable when it is missing", async () => {
+    const root = await tempRoot();
+    const out = join(root, "drizzle");
+    const file = join(root, "config.db");
+    const env = { BRICK_DB_CONFIG: "BRICK_TEST_DB_ADDRESS" };
+    // `generate` reads the tables alone.
+    expect((await brick(["generate", "--out", out], env)).code).toBe(0);
+    for (const command of [["migrate", "--out", out], ["push"]]) {
+      const missing = await brick(command, env);
+      expect(missing.code).toBe(1);
+      expect(missing.out).toContain(
+        "Missing required config: BRICK_TEST_DB_ADDRESS.",
+      );
+    }
+    const set = { ...env, BRICK_TEST_DB_ADDRESS: file };
+    expect((await brick(["migrate", "--out", out], set)).out).toContain(
+      "applied",
+    );
+    expect((await brick(["push"], set)).out).toContain("no schema changes");
+    expect(existsSync(file)).toBe(true);
   });
 
   it("names the folder after the database", async () => {

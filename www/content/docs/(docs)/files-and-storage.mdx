@@ -197,7 +197,7 @@ You can also stream from a source that is not a request, such as `Bun.file(path)
 
 ## Credentials come from Bun's S3 client
 
-`s3()` takes `bucket`, `prefix`, `local`, `publicUrl`, and the settings of Bun's built-in S3 client: `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`, and `endpoint`. Each is a string or a [`defineSecret`](/docs/configuration-and-secrets) reference. A setting you leave out comes from Bun's `S3_*` or `AWS_*` environment variables. `endpoint` points the client at R2 or MinIO.
+`s3()` takes `bucket`, `prefix`, `local`, `publicUrl`, and the settings of Bun's built-in S3 client: `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`, and `endpoint`. The bucket and Bun's settings each take a string or an Effect [`Config`](/docs/configuration-and-secrets). A setting you leave out comes from Bun's `S3_*` or `AWS_*` environment variables. `endpoint` points the client at R2 or MinIO.
 
 Nothing connects and no credential is read until the first call, so `brick info` and `brick gen` can import the app without them. Give the credentials `s3:ListBucket` as well as `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject`. Without `ListBucket`, S3 answers a missing file with 403 instead of 404, and `get` fails instead of returning `undefined`.
 

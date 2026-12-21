@@ -34,14 +34,18 @@ The files below follow the `layout` lint preset, which the template's `brick.con
 
 ## Declare where files go
 
-The app needs two settings: the database file, and the folder that holds uploads in development. Every environment value goes through `defineSecret` in `src/secrets.ts`. The template's file declares the database path. Add the folder:
+The app needs two settings: the database file, and the folder that holds uploads in development. `src/secrets.ts` declares every environment value with Effect's `Config`. The template's file declares the database path. Add the folder:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 // The directory files are written to in development and tests.
-export const filesDir = defineSecret("FILES_DIR").default("uploads");
+export const filesDir = Config.String("FILES_DIR").pipe(
+  Config.withDefault("uploads"),
+);
 ```
 
 ## Add the file storage
@@ -50,11 +54,12 @@ export const filesDir = defineSecret("FILES_DIR").default("uploads");
 
 ```ts title="src/files.ts"
 import * as Brick from "@brickkit/core";
-import { Context } from "effect";
+import { Context, Effect } from "effect";
 import { filesDir } from "./secrets";
 
 export const files = Brick.Storage({
-  driver: Brick.s3({ local: filesDir.require() }),
+  // The driver is picked as the module loads, so read the folder there.
+  driver: Brick.s3({ local: Effect.runSync(filesDir) }),
 });
 
 export class Files extends Context.Service<Files, Brick.FileStorage>()(
@@ -101,7 +106,7 @@ import { apiKeys } from "./tables/keys.table";
 import { documents } from "./tables/documents.table";
 
 export const database = Brick.Database("main", {
-  sqlite: databasePath.require(),
+  sqlite: databasePath,
   tables: { documents, apiKeys },
 });
 ```
@@ -424,26 +429,31 @@ After 15 minutes the same link answers `403 Invalid or expired link`. A link is 
 Add a bucket setting. When it's empty, files stay in the local folder:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 // The directory files are written to in development and tests.
-export const filesDir = defineSecret("FILES_DIR").default("uploads");
+export const filesDir = Config.String("FILES_DIR").pipe(
+  Config.withDefault("uploads"),
+);
 // Set in production: files go to this S3 bucket instead of FILES_DIR.
-export const s3Bucket = defineSecret("S3_BUCKET").default("");
+export const s3Bucket = Config.String("S3_BUCKET").pipe(Config.withDefault(""));
 ```
 
 ```ts title="src/files.ts"
 import * as Brick from "@brickkit/core";
-import { Context } from "effect";
+import { Context, Effect } from "effect";
 import { filesDir, s3Bucket } from "./secrets";
 
-const bucket = s3Bucket.require();
+// The driver is picked as the module loads, so read the bucket there.
+const bucket = Effect.runSync(s3Bucket);
 
 export const files = Brick.Storage({
   driver: bucket
     ? Brick.s3({ bucket })
-    : Brick.s3({ local: filesDir.require() }),
+    : Brick.s3({ local: Effect.runSync(filesDir) }),
 });
 
 export class Files extends Context.Service<Files, Brick.FileStorage>()(

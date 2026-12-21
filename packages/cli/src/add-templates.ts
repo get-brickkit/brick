@@ -295,14 +295,13 @@ ${guarded ? `  // Refuses every call, as the service has no middleware and a too
     service: Owner,
     secret: string,
   ) => `import * as Brick from "@brickkit/core";
-import { defineSecret } from "@brickkit/core";
-import { Effect, Schema } from "effect";
+import { Config, Effect, Schema } from "effect";
 import { ${service.id} } from "${service.from}";
 
 export const ${names.id} = ${service.id}.webhook({
   name: "${names.id}",
   verify: Brick.standardWebhooks({
-    secret: defineSecret("${secret}"),
+    secret: Config.Redacted("${secret}"),
   }),
   input: Schema.Struct({ type: Schema.String }),
   execute: function* ({ input, eventId }) {

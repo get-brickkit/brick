@@ -1,5 +1,5 @@
 import * as Brick from "@brickkit/core";
-import { databaseFile } from "../../secrets";
+import { databaseFile, retentionDays } from "../../secrets";
 import { chatEvents } from "./chat.events";
 import { chatter } from "./chatter";
 import { rooms } from "./resources/room/rooms.table";
@@ -8,12 +8,13 @@ import { outbox } from "./tables/outbox.table";
 import { schedules } from "./tables/schedules.table";
 
 export const database = Brick.Database("chat", {
-  sqlite: databaseFile.require(),
+  sqlite: databaseFile,
   tables: { rooms, messages, outbox, schedules },
 });
 
 export const chat = Brick.Service("chat", {
   database,
   middleware: [chatter],
+  config: { retentionDays },
   events: chatEvents,
 });

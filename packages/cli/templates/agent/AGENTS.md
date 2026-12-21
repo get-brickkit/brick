@@ -16,7 +16,7 @@ A Brick app: TypeScript on Bun and Effect. Read the Brick skill at `.agents/skil
 - Schemas come from `effect/Schema`. Callbacks are generator functions or return Effects: never `async`, never `throw`.
 - Errors are `Schema.TaggedError` classes listed in `errors: [...]`. Fail with `return yield* new NotFound({ message })`.
 - Read the caller with `yield* Actor`. Refuse a call in `guard`.
-- Log with `yield* Effect.log(...)`. Read configuration with `defineSecret` in `src/secrets.ts`, never `process.env`.
+- Log with `yield* Effect.log(...)`. Declare configuration with Effect's `Config` in `src/secrets.ts` and list it in the service's `config`, then read `ctx.config`. Never read `process.env`.
 - Put each definition in its own file, in the folder of its kind, as `src/services/<service>/` shows: `actions/get-summary.action.ts`, `listeners/log-completed.listener.ts`, `resources/todo/todo.resource.ts`. `bun run lint` checks it.
 - Put a test beside each action and command.
 

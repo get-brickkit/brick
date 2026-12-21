@@ -7,9 +7,15 @@ import {
   spyOn,
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { Context, Effect, Redacted, Schema } from "effect";
+import {
+  Config,
+  ConfigProvider,
+  Context,
+  Effect,
+  Redacted,
+  Schema,
+} from "effect";
 import * as Brick from "../src";
-import { defineSecret, overrideSecret, resetSecrets } from "../src";
 import { track } from "./helpers";
 
 afterEach(() => setSystemTime());
@@ -224,35 +230,46 @@ describe("hmacSignature", () => {
     ).toBe(401);
   });
 
-  it("reads a SecretRef at each delivery, so a rotated secret takes effect without a restart", async () => {
-    resetSecrets();
-    try {
-      const hook = defineSecret("WEBHOOK_TEST_SECRET");
-      overrideSecret("WEBHOOK_TEST_SECRET", "first");
-      const { service } = integrations({
-        verify: Brick.hmacSignature({
-          secret: [hook, "old-secret"],
-          header: "x-signature",
-        }),
-      });
-      const app = serve(service);
-      const as = (secret: string) =>
-        createHmac("sha256", secret).update(body).digest("hex");
-      const status = async (id: string, secret: string) =>
-        (
-          await post(app, body, {
-            "x-delivery": id,
-            "x-signature": as(secret),
-          })
-        ).status;
-      expect(await status("1", "first")).toBe(200);
-      expect(await status("2", "old-secret")).toBe(200);
-      overrideSecret("WEBHOOK_TEST_SECRET", "second");
-      expect(await status("3", "first")).toBe(401);
-      expect(await status("4", "second")).toBe(200);
-    } finally {
-      resetSecrets();
-    }
+  it("reads a Config from the app's provider, and answers 500 and names it when it is missing", async () => {
+    const { service } = integrations({
+      verify: Brick.hmacSignature({
+        secret: [Config.Redacted("WEBHOOK_TEST_SECRET"), "old-secret"],
+        header: "x-signature",
+      }),
+    });
+    const as = (secret: string) =>
+      createHmac("sha256", secret).update(body).digest("hex");
+    const status = async (app: Brick.App, id: string, secret: string) =>
+      (await post(app, body, { "x-delivery": id, "x-signature": as(secret) }))
+        .status;
+    const options = {
+      services: [service],
+      storage: Brick.Storage({ driver: Brick.memory() }),
+      requestLogging: false,
+    };
+    const app = track(
+      Brick.App({
+        ...options,
+        layer: ConfigProvider.layer(
+          ConfigProvider.fromEnvRecord({ WEBHOOK_TEST_SECRET: "first" }),
+        ),
+      }),
+    );
+    await app.start();
+    expect(await status(app, "1", "first")).toBe(200);
+    expect(await status(app, "2", "old-secret")).toBe(200);
+    expect(await status(app, "3", "other")).toBe(401);
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const unset = track(Brick.App(options));
+    // Not started, as in a test: a delivery is the first to miss it.
+    expect(await status(unset, "4", "first")).toBe(500);
+    expect(log.mock.calls.flat().map(String).join(" ")).toContain(
+      "Missing required config: WEBHOOK_TEST_SECRET",
+    );
+    log.mockRestore();
+    await expect(unset.start()).rejects.toThrow(
+      "Missing required config: WEBHOOK_TEST_SECRET.",
+    );
   });
 
   it("refuses everything when the secret is empty, never accepting an empty key", async () => {

@@ -4,7 +4,6 @@ import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
 import "../_brick/services.gen";
 import { Email, type EmailMessage, EmailUnavailable } from "../src/email";
-import { stripeWebhookSecret } from "../src/secrets";
 import { billing, Migrated } from "../src/services/billing/billing.service";
 
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
@@ -83,7 +82,7 @@ export const signedRequest = (event: unknown, delivery: Delivery = {}) => {
   const timestamp = delivery.timestamp ?? nowInSeconds();
   const signature = createHmac(
     "sha256",
-    delivery.secret ?? stripeWebhookSecret.require(),
+    delivery.secret ?? process.env.STRIPE_WEBHOOK_SECRET!,
   )
     .update(`${timestamp}.${body}`)
     .digest("hex");

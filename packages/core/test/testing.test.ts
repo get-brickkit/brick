@@ -1,8 +1,16 @@
-import { expect, it } from "bun:test";
-import { Context, Effect, Layer, Ref, Schema } from "effect";
+import { expect, it, spyOn } from "bun:test";
+import {
+  Config,
+  ConfigProvider,
+  Context,
+  Effect,
+  Layer,
+  Redacted,
+  Ref,
+  Schema,
+} from "effect";
 import { TestClock } from "effect/testing";
 import * as Brick from "../src";
-import { defineSecret, resetSecrets } from "../src";
 import { TestApp } from "../src/testing";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { effectTestApp } from "./helpers";
@@ -76,17 +84,37 @@ it("builds an app with a fetch that needs no port, and cleans it up", async () =
   ).rejects.toThrow();
 });
 
-it("starts without the app's secrets, which a test's doubles replace, unless asked to check them", async () => {
-  defineSecret("BRICK_TESTAPP_MISSING");
-  try {
-    const { cleanup } = await effectTestApp({ services: [] });
-    await cleanup();
-    await expect(
-      effectTestApp({ services: [], secrets: { validate: true } }),
-    ).rejects.toThrow("Missing required secrets: BRICK_TESTAPP_MISSING");
-  } finally {
-    resetSecrets();
-  }
+it("starts without the config its calls do not reach, and names the one a call does", async () => {
+  const pay = Brick.Service("pay", {
+    config: { key: Config.Redacted("TESTAPP_KEY"), unused: Config.Port("P") },
+  });
+  const charge = pay.action({
+    name: "charge",
+    execute: ({ ctx }) => Effect.succeed(Redacted.value(ctx.config.key)),
+  });
+  const plain = pay.action({ name: "plain", execute: () => Effect.succeed(1) });
+  const provided = ConfigProvider.layer(
+    ConfigProvider.fromEnvRecord({ TESTAPP_KEY: "sk_test" }),
+  );
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      expect(yield* plain.run()).toBe(1);
+      expect(yield* charge.run()).toBe("sk_test");
+    }).pipe(
+      Effect.provide(TestApp.layer({ services: [pay], layer: provided })),
+    ),
+  );
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  const error = await Effect.runPromise(
+    Effect.flip(charge.run()).pipe(
+      Effect.provide(TestApp.layer({ services: [pay] })),
+    ),
+  );
+  expect(error._tag).toBe("InternalServerError");
+  expect(log.mock.calls.flat().map(String).join(" ")).toContain(
+    "Missing required config: TESTAPP_KEY",
+  );
+  log.mockRestore();
 });
 
 it("runs an action in the test's own Effect, with a double for what the middleware provides", async () => {

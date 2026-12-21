@@ -30,7 +30,7 @@ import { coreCall } from "../../source-edit";
 import { version } from "../../../package.json";
 
 const MANIFEST_STEM = MANIFEST_FILE.replace(/\.ts$/, "");
-/** This release's range, for the `Brick.App` field example: `^0.12.0`. */
+/** This release's range, for the `brick` field example: `^0.12.0`. */
 const BRICK_RANGE = `^${version.split(".").slice(0, 2).join(".")}.0`;
 
 const rule = (
@@ -316,7 +316,7 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "no-env-outside-secrets": rule(
-    "process.env and Bun.env are read only through defineSecret or config files.",
+    "process.env and Bun.env are read only in secrets.ts and config files; other code reads Effect's Config.",
     (context) => {
       const info = fileInfo(context);
       if (
@@ -338,7 +338,7 @@ export const checkRules: Record<string, Rule> = {
             context.report({
               node,
               message:
-                "Read configuration through defineSecret() in secrets.ts, not from the environment directly.",
+                "Read configuration with Effect's Config, such as Config.Redacted(\"STRIPE_KEY\") in the service's `config`, not from the environment directly.",
             });
         },
       };

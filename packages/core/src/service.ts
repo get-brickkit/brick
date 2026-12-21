@@ -1,5 +1,5 @@
 import type { ErrorClasses } from "./errors";
-import { type Context, Effect } from "effect";
+import { Config, type Context, Effect } from "effect";
 import type { RunCheck, UsesCheck, WorkflowRunCheck } from "./app-requirements";
 import { type Handled, type Yielded } from "./handler";
 import {
@@ -22,6 +22,7 @@ import {
   type BaseContext,
   type CallContext,
 } from "./context";
+import { readRecord, type ConfigRecord } from "./config";
 import { rejectRemoved } from "./guard";
 import { resolveAll } from "./middleware";
 import type { DatabaseHandle, DatabaseService } from "./db";
@@ -73,17 +74,22 @@ import {
 import { setInternals } from "./service-internals";
 import { makeTool, type AnyTool, type Tool, type ToolOptions } from "./tool";
 
+type ConfigPart<TConfig> = [keyof TConfig] extends [never]
+  ? {}
+  : { config: { readonly [K in keyof TConfig]: Config.Success<TConfig[K]> } };
 type DbPart<TDb> = [TDb] extends [undefined] ? {} : { db: TDb };
 type DbRequirement<TDb> = [TDb] extends [undefined]
   ? never
   : DatabaseService<TDb>;
 
-/** The `ctx` of an action: the request fields, and `db` when the service has a database. */
-export type ServiceContext<TDb> = BaseContext & DbPart<TDb>;
+/** The `ctx` of an action: the request fields, `db` when the service has a database, and `config` when it lists one. */
+export type ServiceContext<TDb, TConfig = {}> = BaseContext &
+  DbPart<TDb> &
+  ConfigPart<TConfig>;
 
-/** What a listener or a schedule of a service receives beside its delivery or run: `ctx.db`, when the service has a database. */
+/** What a listener or a schedule of a service receives beside its delivery or run: `ctx.db` and `ctx.config`, when the service has them. */
 type PartContext<TCtx> = {
-  readonly ctx: Pick<TCtx, keyof TCtx & "db">;
+  readonly ctx: Pick<TCtx, keyof TCtx & ("db" | "config")>;
 };
 
 /** The payload of the events in a listener's `on`: `unknown` once one is a plain name. */
@@ -107,6 +113,7 @@ export interface ServiceOptions<
   TEvents = {},
   TUses = readonly AnyKey[],
   TClient = never,
+  TConfig = {},
 > {
   /** From `Brick.Database`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any, TClient>;
@@ -135,6 +142,16 @@ export interface ServiceOptions<
    * are not checked, and listeners and schedules may need nothing.
    */
   readonly uses?: TUses;
+  /**
+   * The configuration that the service's parts read, as Effect `Config` values:
+   * `config: { stripeKey: Config.Redacted("STRIPE_KEY") }`. Handlers, guards,
+   * listeners, schedules, webhooks and sockets read `ctx.config.stripeKey`, the
+   * value itself. Each is read once per running app, from the `ConfigProvider`
+   * of the app's `layer` or of its host: the environment, unless one says
+   * otherwise. An app that starts checks them all first, and names every one
+   * that is missing or wrong.
+   */
+  readonly config?: TConfig;
 }
 
 type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
@@ -174,6 +191,8 @@ export interface Service<
   /** Whether it declared an event catalog, so it records only events from it. */
   readonly hasCatalog: boolean;
   readonly database: DatabaseHandle<any, any> | undefined;
+  /** What its parts read from `ctx.config`, from `config`. */
+  readonly config: ConfigRecord;
   /** The services its parts call, from `uses`. */
   readonly uses: readonly AnyKey[];
   /** Its own key-value storage, if it has one; else the app's serves it. */
@@ -327,7 +346,7 @@ export interface Service<
    * `on`, whichever service records it, after the write that caused the event is
    * committed. An app that serves the service delivers to it: there is no list to
    * add it to. `run` receives the delivery and this service's `ctx.db`. `ctx` is
-   * not a request's: it has no `traceId`, which the delivery carries. What `run`
+   * not a request's: it has only `db` and `config`, and no `traceId`, which the delivery carries. What `run`
    * needs from the app's layer goes in the service's `uses`.
    *
    * Delivery is at least once. A listener that fails is retried later with a
@@ -589,12 +608,20 @@ export function Service<
   const TEvents extends Record<string, AnySchema> = {},
   const TUses extends readonly AnyKey[] = readonly AnyKey[],
   TClient = never,
+  TConfig extends ConfigRecord = {},
 >(
   name: TName,
-  options: ServiceOptions<TDb, TMiddleware, TEvents, TUses, TClient> = {},
+  options: ServiceOptions<
+    TDb,
+    TMiddleware,
+    TEvents,
+    TUses,
+    TClient,
+    TConfig
+  > = {},
 ): Service<
   TName,
-  ServiceContext<TDb>,
+  ServiceContext<TDb, TConfig>,
   DbRequirement<TDb>,
   TEvents,
   TMiddleware,
@@ -612,6 +639,13 @@ export function Service<
   rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
   // Its layer may need the host's client: `~client` says so, and nothing in a service builds it.
   const database = options.database as DatabaseHandle<TDb, any> | undefined;
+  const config: ConfigRecord = options.config ?? {};
+  for (const [key, value] of Object.entries(config))
+    if (!Config.isConfig(value))
+      throw new Error(
+        `Service "${name}": config.${key} is not an Effect Config, such as Config.Redacted("STRIPE_KEY") from effect.`,
+      );
+  const hasConfig = Object.keys(config).length > 0;
   const middleware = options.middleware ?? ([] as unknown as TMiddleware);
   const hasIdentity = middleware.some(({ identity }) => identity !== undefined);
   const touch = () => getGlobalRegistry().touch();
@@ -632,6 +666,7 @@ export function Service<
           const ctx: Record<string, any> = {
             ...baseContext(call),
             ...(database && { db }),
+            ...(hasConfig && { config: yield* readRecord(config) }),
           };
           carryClientRequest(ctx, call);
           resolved.add(ctx);
@@ -701,11 +736,13 @@ export function Service<
     const part = Object.freeze({
       ...made,
       run: (given: object) =>
-        database
-          ? Effect.flatMap(database.Database, (db) =>
-              made.run({ ...given, ctx: { db } }),
-            )
-          : made.run({ ...given, ctx: {} }),
+        Effect.gen(function* () {
+          const ctx = {
+            ...(database && { db: yield* database.Database }),
+            ...(hasConfig && { config: yield* readRecord(config) }),
+          };
+          return yield* made.run({ ...given, ctx });
+        }),
     });
     parts.set(part.name, part);
     touch();
@@ -714,6 +751,7 @@ export function Service<
   const service = {
     name,
     database,
+    config,
     uses: options.uses ?? [],
     storage: options.storage,
     middleware,

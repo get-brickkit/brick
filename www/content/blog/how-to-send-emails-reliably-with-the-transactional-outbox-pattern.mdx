@@ -39,10 +39,12 @@ The last line deletes the template's `todos` service and its migrations, because
 The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there, and the file stays as the template wrote it:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The only place that reads the environment.
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 ```
 
 Tests use an in-memory database: Bun loads `.env.test` when it runs tests, and the template's file sets `DATABASE_PATH=:memory:`.
@@ -114,7 +116,7 @@ import { orders } from "./services/orders/tables/orders.table";
 import { outbox } from "./services/orders/tables/outbox.table";
 
 export const database = Brick.Database("main", {
-  sqlite: databasePath.require(),
+  sqlite: databasePath,
   tables: { orders, outbox },
 });
 

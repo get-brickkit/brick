@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { Context, Effect, Schema } from "effect";
+import { Config, Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { heapStats } from "bun:jsc";
 import { connection, reconnectDelay } from "../src/socket-redis";
@@ -21,7 +21,7 @@ const Caller = Brick.Middleware({
 });
 
 /** One app with its own broker, as a separate process would have. */
-function process_() {
+function process_(address: Brick.Setting = url!) {
   const service = Brick.Service("chat", { middleware: [Caller] });
   const live = service.socket({
     name: "live",
@@ -39,7 +39,7 @@ function process_() {
       services: [service],
       docs: false,
       requestLogging: false,
-      sockets: { broker: Brick.redisBroker({ url: url! }) },
+      sockets: { broker: Brick.redisBroker({ url: address }) },
     }),
   );
   const port = app.listen(0).port;
@@ -57,7 +57,7 @@ async function connect(address: string, user: string) {
 describe.skipIf(!url)("redis broker", () => {
   it("delivers emits and kicks from one app to clients of another, once each", async () => {
     const a = process_();
-    const b = process_();
+    const b = process_(Config.succeed(url!));
     const near = await connect(a.url, "a");
     const far = await connect(b.url, "b");
     const room = `doc:${crypto.randomUUID()}`;

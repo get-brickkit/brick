@@ -51,7 +51,7 @@ my-app/
 ├── README.md
 ├── src/
 │   ├── app.ts                             # the one Brick.App() call, and the layer that migrates
-│   ├── secrets.ts                         # the only place that reads the environment
+│   ├── secrets.ts                         # the environment variables, as Effect Config
 │   └── services/todos/
 │       ├── todos.service.ts               # Brick.Service and Brick.Database
 │       ├── todos.events.ts                # the completed event
@@ -86,7 +86,7 @@ The tests run the app in process with `TestApp.layer`. `src/app.ts` exports its 
 
 ## Postgres adds a compose file
 
-With `--db postgres`, `src/secrets.ts` reads `DATABASE_URL` through `defineSecret`, `src/services/todos/todos.service.ts` passes it to `Brick.Database`, the tables use `drizzle-orm/pg-core`, and the project gets a `docker-compose.yml`:
+With `--db postgres`, `src/secrets.ts` declares `DATABASE_URL` as an Effect `Config`, `src/services/todos/todos.service.ts` passes it to `Brick.Database`, the tables use `drizzle-orm/pg-core`, and the project gets a `docker-compose.yml`:
 
 ```sh
 docker compose up -d

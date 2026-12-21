@@ -38,18 +38,20 @@ The template's `brick.config.ts` turns on the `layout` lint preset, so every fil
 
 ## Declare the secrets
 
-Every environment value goes through `defineSecret` in `src/secrets.ts`. The template's file declares `DATABASE_PATH`. Add the Stripe secret and the Redis URL. The app checks them all when it starts, so a deploy without the Stripe secret or the Redis URL fails at boot, not at the first webhook.
+`src/secrets.ts` declares every environment value with Effect's `Config`. The template's file declares `DATABASE_PATH`. Add the Stripe secret and the Redis URL. The app checks them all when it starts, so a deploy without the Stripe secret or the Redis URL fails at boot, not at the first webhook.
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
-export const stripeWebhookSecret = defineSecret("STRIPE_WEBHOOK_SECRET");
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
+export const stripeWebhookSecret = Config.Redacted("STRIPE_WEBHOOK_SECRET");
 // Where Brick remembers the Stripe event IDs it handled.
-export const redisUrl = defineSecret("REDIS_URL").url();
+export const redisUrl = Config.Redacted("REDIS_URL");
 ```
 
-Add both to `.env`, under the `DATABASE_PATH` line the template wrote. `brick lint` and `bun run db:generate` load the app, so they need the values too. Use the secret the Stripe CLI prints later; this one is for the curl test.
+Add both to `.env`, under the `DATABASE_PATH` line the template wrote. Use the secret the Stripe CLI prints later; this one is for the curl test.
 
 ```sh title=".env"
 DATABASE_PATH=app.db
@@ -81,7 +83,7 @@ import { databasePath } from "../../secrets";
 import { subscriptions } from "./tables/subscriptions.table";
 
 export const database = Brick.Database("main", {
-  sqlite: databasePath.require(),
+  sqlite: databasePath,
   tables: { subscriptions },
 });
 
@@ -284,7 +286,7 @@ export const appOptions = {
   services: [billing],
   layer: Migrated,
   // Remembers the Stripe event IDs for 7 days, across restarts and processes.
-  storage: Brick.Storage({ driver: Brick.redis({ url: redisUrl.require() }) }),
+  storage: Brick.Storage({ driver: Brick.redis({ url: redisUrl }) }),
 };
 
 export default Brick.App(appOptions);

@@ -52,12 +52,12 @@ Each field of the `Brick.Plugin` manifest adds one kind of thing to the host. Br
 | Manifest field | What it adds                                                                    |
 | -------------- | ------------------------------------------------------------------------------- |
 | `options`      | A `Schema` for the options. Its decoding defaults fill what the app leaves out. |
-| `secrets`      | Values from `defineSecret`, read when the plugin needs them.                    |
+| `config`       | Effect `Config` values, which its handlers read with `yield*`.                  |
 | `tables`       | Tables in the host database, named after the host.                              |
 | `events`       | Events in the host's catalog, named `<service>.<plugin>.<event>`.               |
 | `resource`     | Actions, routes and CRUD hooks on a resource.                                   |
-| `service`      | Actions, routes and CRUD hooks on a service.                                    |
-| `app`          | Start and stop handlers, middleware and event listeners for the whole app.      |
+| `service`      | Actions, routes, CRUD hooks, listeners and schedules on a service.              |
+| `app`          | Start and stop handlers and middleware for the whole app.                       |
 | `dashboard`    | A dashboard extension module.                                                   |
 
 Every callback is an Effect or a generator, like the rest of Brick. The setup parts themselves are synchronous. They run while the app is defined, before it serves a request.

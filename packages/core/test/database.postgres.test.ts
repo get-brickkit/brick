@@ -22,6 +22,7 @@ import {
 } from "drizzle-orm/pg-core";
 import {
   Cause,
+  Config,
   Duration,
   Effect,
   Exit,
@@ -60,6 +61,17 @@ async function using(
 suite("Brick.Database on Postgres", () => {
   it("connects, and runs queries as Effects", async () => {
     const database = Brick.Database("main", { postgres: url!, tables: {} });
+    const rows = await using(database, (db) =>
+      db.execute(sql`select 1 as one`),
+    );
+    expect(rows.rows).toEqual([{ one: 1 }]);
+  });
+
+  it("connects with a URL from a Config", async () => {
+    const database = Brick.Database("main", {
+      postgres: Config.succeed(Redacted.make(url!)),
+      tables: {},
+    });
     const rows = await using(database, (db) =>
       db.execute(sql`select 1 as one`),
     );

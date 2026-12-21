@@ -8,7 +8,7 @@ import { outbox } from "./tables/outbox.table";
 import { subscriptions } from "./tables/subscriptions.table";
 
 export const database = Brick.Database("billing", {
-  sqlite: databasePath.require(),
+  sqlite: databasePath,
   tables: { subscriptions, outbox },
 });
 

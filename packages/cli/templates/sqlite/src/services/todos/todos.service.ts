@@ -5,7 +5,7 @@ import { outbox } from "./tables/outbox.table";
 import { todoEvents } from "./todos.events";
 
 export const database = Brick.Database("main", {
-  sqlite: databasePath.require(),
+  sqlite: databasePath,
   tables: { todos, outbox },
 });
 

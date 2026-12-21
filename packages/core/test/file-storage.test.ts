@@ -13,10 +13,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Context, Effect, Fiber, Layer, Schema, Stream } from "effect";
+import {
+  Config,
+  ConfigProvider,
+  Context,
+  Effect,
+  Fiber,
+  Layer,
+  Schema,
+  Stream,
+} from "effect";
 import { TestClock } from "effect/testing";
 import * as Brick from "../src";
-import { defineSecret, resetSecrets } from "../src";
 import {
   S3_PART_SIZE,
   localFilesRoute,
@@ -805,33 +813,39 @@ function fakeS3(status?: number, failPart?: number, partDelayMs = 0) {
 }
 
 describe("the s3 driver, against a local stand-in", () => {
-  it("connects and reads credentials only on the first call", async () => {
+  it("connects and reads a Config only on a call, from the app it runs in", async () => {
     const fake = fakeS3();
     try {
       let reads = 0;
-      resetSecrets();
-      const secret = defineSecret("BRICK_TEST_S3_SECRET", {
-        default: "SK",
-      }).validate(() => {
-        reads++;
-      });
       const files = Brick.Storage({
         driver: Brick.s3({
-          bucket: "b",
+          bucket: Config.String("S3_TEST_BUCKET"),
           endpoint: fake.endpoint,
           accessKeyId: "AK",
-          secretAccessKey: secret,
+          secretAccessKey: Config.Redacted("S3_TEST_SECRET").pipe(
+            Config.map((secret) => (reads++, secret)),
+          ),
         }),
       });
       expect(fake.requests).toHaveLength(0);
       expect(reads).toBe(0);
+      const get = files.in("acme").get(crypto.randomUUID());
+      const withEnv = (env: Record<string, string>) =>
+        run(
+          Effect.provide(
+            get,
+            ConfigProvider.layer(ConfigProvider.fromEnvRecord(env)),
+          ),
+        );
       expect(
-        await run(files.in("acme").get(crypto.randomUUID())),
+        await withEnv({ S3_TEST_BUCKET: "b", S3_TEST_SECRET: "SK" }),
       ).toBeUndefined();
       expect(reads).toBe(1);
       expect(fake.requests).toHaveLength(1);
+      await expect(withEnv({ S3_TEST_BUCKET: "b" })).rejects.toThrow(
+        "Missing required config: S3_TEST_SECRET",
+      );
     } finally {
-      resetSecrets();
       fake.server.stop(true);
     }
   });
