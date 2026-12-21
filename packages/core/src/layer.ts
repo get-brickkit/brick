@@ -5,7 +5,12 @@ import type { Infrastructure, NeededFromHost } from "./app-requirements";
 import { Events } from "./events/hub";
 import { Execution } from "./events/execution";
 import type { EventsOptions } from "./events/types";
-import { createApp, type BrickApp, type BrickOptions } from "./server";
+import {
+  createApp,
+  type BrickApp,
+  type BrickOptions,
+  type HostedApp,
+} from "./server";
 import type { AnyService } from "./service";
 
 /** What `layer` takes: the options of `brick()`, less those the host stands for. */
@@ -86,11 +91,18 @@ export const layer = <
       const context = withoutBuild(
         yield* Effect.context<NeededFromHost<TServices, TActions>>(),
       ) as Context.Context<never>;
+      const mount = (routes: HostedApp["mounts"]) =>
+        router.addAll(
+          routes.map(({ method, path }) =>
+            HttpRouter.route(method, path, answer),
+          ),
+        );
       const { app, mounts, answer, services } = yield* Effect.acquireRelease(
         Effect.sync(() =>
           createApp(options as BrickOptions, {
             context,
             memoMap: Context.getOrUndefined(context, Layer.CurrentMemoMap),
+            mount: (routes) => Effect.runSyncWith(context)(mount(routes)),
           }),
         ),
         ({ app }) => Effect.promise(() => app.stop()),
@@ -106,11 +118,7 @@ export const layer = <
             `Brick: the app failed to start: ${cause instanceof Error ? cause.message : String(cause)}`,
           ),
       });
-      yield* router.addAll(
-        mounts.map(({ method, path }) =>
-          HttpRouter.route(method, path, answer),
-        ),
-      );
+      yield* mount(mounts);
       const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         Effect.flatMap(services, (given) =>
           Effect.provideContext(

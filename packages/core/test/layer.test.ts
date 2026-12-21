@@ -293,6 +293,44 @@ describe("layer", () => {
     await dispose();
   });
 
+  it("serves an endpoint added after the layer was built, wherever it lies", async () => {
+    let app: Brick.BrickApp<never> | undefined;
+    const { handler, dispose } = serve(
+      Layer.effectDiscard(
+        Effect.map(Brick.RunningApp, (running) => {
+          app = running.app;
+        }),
+      ).pipe(
+        Layer.provideMerge(Brick.layer({ ...quiet, cors: "https://web.test" })),
+      ),
+    );
+    expect((await handler(get("/late"))).status).toBe(404);
+    for (const method of ["GET", "POST"] as const)
+      for (const path of ["/late", "/api/late"])
+        app!.endpoint({ method, path, handler: () => Effect.succeed(method) });
+    for (const path of ["/late", "/api/late"]) {
+      const read = await handler(get(path));
+      expect([path, read.status, await read.text()]).toEqual([
+        path,
+        200,
+        "GET",
+      ]);
+      const written = await handler(post(path, {}));
+      expect([path, written.status]).toEqual([path, 200]);
+      const preflight = await handler(
+        new Request(`http://host${path}`, {
+          method: "OPTIONS",
+          headers: {
+            origin: "https://web.test",
+            "access-control-request-method": "GET",
+          },
+        }),
+      );
+      expect([path, preflight.status]).toEqual([path, 204]);
+    }
+    await dispose();
+  });
+
   it("takes no path of the host with the prefix /", async () => {
     const pages = Brick.defineService("pages");
     pages.action({

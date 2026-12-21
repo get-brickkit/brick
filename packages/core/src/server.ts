@@ -622,6 +622,8 @@ export interface Host {
   readonly context: Context.Context<never>;
   /** Where the host's layers are built, so the app finds the ones they share. */
   readonly memoMap: Layer.MemoMap | undefined;
+  /** Sends more routes of the host's router to the app: those of an endpoint that `app.endpoint()` adds. */
+  readonly mount: (routes: HostedApp["mounts"]) => void;
 }
 
 /** An app as `layer()` mounts it. */
@@ -1761,48 +1763,54 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
           `Brick: route '${def.method} ${def.path}' conflicts with a socket`,
         );
       if (mountEndpoint(def)) {
-        lateRoutes.push(endpointRoute(def));
+        const route = endpointRoute(def);
+        lateRoutes.push(route);
         stale = true;
+        if (role !== "worker") host?.mount(mounts.alone([route]));
       }
     },
     listEndpoints: () => [...endpointDefs],
     definition,
   };
+  const mounts = hostMounts(prefix, !!cors);
   return {
     app,
     answer: answerInFiber,
     services: Effect.orDie(callServices),
-    mounts: role === "worker" ? [] : mountsOf(allRoutes(), prefix, !!cors),
+    mounts:
+      role === "worker" ? [] : [...mounts.roots, ...mounts.alone(allRoutes())],
   };
 }
 
 /**
  * The routes a host's router needs for the app: everything under the prefix and
- * `/_brick`, whatever the method, so a preflight and a wrong path there get
- * Brick's answer, and each route that lies elsewhere by itself.
+ * `/_brick` (`roots`), whatever the method, so a preflight and a wrong path there
+ * get Brick's answer, and each route that lies elsewhere by itself (`alone`).
  */
-function mountsOf(
-  routes: readonly Pick<HttpRouter.Route, "method" | "path">[],
-  prefix: string,
-  preflights: boolean,
-): HostedApp["mounts"] {
+function hostMounts(prefix: string, preflights: boolean) {
   // A prefix of "/" would take every path of the host.
   const roots = [prefix.replace(/\/$/, ""), "/_brick"].filter(Boolean);
-  const alone = routes.filter(
-    ({ path }) =>
-      path !== "*" && !roots.some((root) => path.startsWith(`${root}/`)),
-  );
-  return [
-    ...roots.map((root) => ({
+  const preflighted = new Set<string>();
+  return {
+    roots: roots.map((root) => ({
       method: "*" as const,
       path: `${root}/*` as HttpRouter.PathInput,
     })),
-    ...alone.map(({ method, path }) => ({ method, path })),
-    ...(preflights
-      ? [...new Set(alone.map(({ path }) => path))].map((path) => ({
-          method: "OPTIONS" as const,
-          path,
-        }))
-      : []),
-  ];
+    alone: (
+      routes: readonly Pick<HttpRouter.Route, "method" | "path">[],
+    ): HostedApp["mounts"] =>
+      routes
+        .filter(
+          ({ path }) =>
+            path !== "*" && !roots.some((root) => path.startsWith(`${root}/`)),
+        )
+        .flatMap(({ method, path }) => {
+          if (!preflights || preflighted.has(path)) return [{ method, path }];
+          preflighted.add(path);
+          return [
+            { method, path },
+            { method: "OPTIONS" as const, path },
+          ];
+        }),
+  };
 }
