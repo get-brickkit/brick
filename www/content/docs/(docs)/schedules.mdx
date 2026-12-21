@@ -52,6 +52,8 @@ export default brick({
 
 Processes that share the table share the schedules. A process claims a due time by writing a lease on the row, and renews the lease while the run goes on. If the process dies, the lease runs out and another process takes the run over. A new run never starts while the last one is still going. Brick skips the due times that pass in the meantime.
 
+During a rolling deploy, two versions of the app can define a schedule differently. The version that started last sets the due times and runs them. The other version leaves them alone, and takes a due time over only when it is a minute late. A manual trigger runs in either version.
+
 The schedule's `name` is the key of its row. A renamed schedule gets a new row and starts with no history.
 
 ## `cron` fixes the time of day

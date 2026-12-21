@@ -6,6 +6,7 @@ import {
   isNull,
   lt,
   lte,
+  ne,
   or,
   sql,
 } from "drizzle-orm";
@@ -30,7 +31,7 @@ import {
   type ScheduleTable,
 } from "./table";
 
-/** A due time this late, on its first try, counts as missed for `catchUp: "skip"`. */
+/** A due time this late, on its first try, counts as missed for `catchUp: "skip"`, and one that another version of the app set is this version's to take. */
 const MISSED_AFTER_MS = 60_000;
 /** Runs kept per schedule. */
 const KEEP_RUNS = 20;
@@ -129,7 +130,8 @@ export function makeScheduler(config: {
   const gate = Semaphore.makeUnsafe(1);
   const syncGate = Semaphore.makeUnsafe(1);
   let worker: Fiber.Fiber<unknown> | undefined;
-  let synced = false;
+  /** The schedules whose row may still hold a definition from before this process started. */
+  const unsynced = new Set(byName.keys());
 
   /** Not held by a live claim. */
   const free = (now: Date) =>
@@ -181,8 +183,9 @@ export function makeScheduler(config: {
   });
 
   /**
-   * Set a schedule's row afresh, unless a live claim holds it. A claim whose
-   * process died is recorded first, as a failed run of its own due time.
+   * Set a schedule's row afresh, unless a live claim holds it, or a manual run
+   * waits in it and `values` is not one. A claim whose process died is recorded
+   * first, as a failed run of its own due time.
    *
    * @returns Whether the row was set.
    */
@@ -211,21 +214,34 @@ export function makeScheduler(config: {
               : {}),
           })
           // Unless its claim is live, or another process claimed it meanwhile.
-          .where(and(eq(table.name, name), unchanged(row.runId), free(now)))
+          .where(
+            and(
+              eq(table.name, name),
+              unchanged(row.runId),
+              free(now),
+              values.trigger === "manual"
+                ? undefined
+                : ne(table.trigger, "manual"),
+            ),
+          )
           .returning({ name: table.name }),
       );
       return updated.length > 0;
     });
 
-  /** Give each schedule its row, and work its next due time out again when what decides it changed (an edited cron expression). Once per scheduler. */
+  /** Give each schedule its row, and work its next due time out again when what decides it changed (an edited cron expression). Once per scheduler, as soon as no run holds the row. */
   const sync = syncGate.withPermits(1)(
     Effect.suspend(() => {
-      if (synced) return Effect.void;
+      if (!unsynced.size) return Effect.void;
       return Effect.gen(function* () {
         const now = yield* nowDate;
-        for (const schedule of byName.values()) {
+        for (const name of unsynced) {
+          const schedule = byName.get(name)!;
           const row = fresh(schedule, now);
-          if (!row) continue;
+          if (!row) {
+            unsynced.delete(name);
+            continue;
+          }
           yield* query(
             db
               .insert(table)
@@ -238,10 +254,12 @@ export function makeScheduler(config: {
               .from(table)
               .where(eq(table.name, schedule.name)),
           );
-          if (found && found.spec !== schedule.spec)
-            yield* reset(schedule.name, now, row);
+          if (
+            found?.spec === schedule.spec ||
+            (yield* reset(schedule.name, now, row))
+          )
+            unsynced.delete(name);
         }
-        synced = true;
       });
     }),
   );
@@ -410,12 +428,16 @@ export function makeScheduler(config: {
     yield* sync;
     const now = yield* nowDate;
     const due = yield* query<
-      Pick<ScheduleRow, "name" | "spec" | "trigger" | "runId" | "startedAt">[]
+      Pick<
+        ScheduleRow,
+        "name" | "spec" | "nextAt" | "trigger" | "runId" | "startedAt"
+      >[]
     >(
       db
         .select({
           name: table.name,
           spec: table.spec,
+          nextAt: table.nextAt,
           trigger: table.trigger,
           runId: table.runId,
           startedAt: table.startedAt,
@@ -434,11 +456,17 @@ export function makeScheduler(config: {
       const schedule = byName.get(candidate.name)!;
       if (inFlight.has(schedule.name)) continue;
       if (!schedule.enabled && candidate.trigger !== "manual") continue;
-      // Another version of the app wrote it (a rolling deploy): this
-      // process's definition decides when it is due.
-      if (candidate.spec !== schedule.spec) {
+      // Another version of the app set this due time (a rolling deploy) and
+      // runs it. Both resetting it would undo each other, and nobody would run
+      // it. Once it is overdue that version is gone, and this one decides. A
+      // manual run is for any version.
+      if (candidate.spec !== schedule.spec && candidate.trigger !== "manual") {
         const row = fresh(schedule, now);
-        if (row) yield* reset(schedule.name, now, row);
+        if (
+          row &&
+          now.getTime() - candidate.nextAt.getTime() >= MISSED_AFTER_MS
+        )
+          yield* reset(schedule.name, now, row);
         continue;
       }
       const runId = crypto.randomUUID();
