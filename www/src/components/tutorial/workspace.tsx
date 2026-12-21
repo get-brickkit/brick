@@ -170,15 +170,17 @@ export function Workspace({
                     type="button"
                     role="tab"
                     aria-selected={session.active === path}
+                    aria-label={
+                      session.error?.file === path
+                        ? `${path}, has an error`
+                        : undefined
+                    }
                     onClick={() => session.setActive(path)}
                     className="shrink-0 border-r px-3 py-2 font-mono text-xs text-muted-foreground aria-selected:bg-card aria-selected:text-foreground"
                   >
                     {path}
                     {session.error?.file === path && (
-                      <span
-                        aria-label="Has an error"
-                        className="ml-1.5 text-worse"
-                      >
+                      <span aria-hidden className="ml-1.5 text-worse">
                         •
                       </span>
                     )}
@@ -249,12 +251,19 @@ export function Workspace({
                   type="button"
                   role="tab"
                   aria-selected={bottom === name}
+                  aria-label={
+                    name === "console" && errorCount > 0
+                      ? `Console, ${errorCount} ${errorCount === 1 ? "error" : "errors"}`
+                      : undefined
+                  }
                   onClick={() => setBottom(name)}
-                  className="px-3 py-2 text-xs text-muted-foreground capitalize aria-selected:bg-card aria-selected:text-foreground"
+                  className="px-3 py-2 text-xs text-muted-foreground aria-selected:bg-card aria-selected:text-foreground"
                 >
-                  {name}
+                  {name === "request" ? "Request" : "Console"}
                   {name === "console" && errorCount > 0 && (
-                    <span className="ml-1.5 text-worse">{errorCount}</span>
+                    <span aria-hidden className="ml-1.5 text-worse">
+                      {errorCount}
+                    </span>
                   )}
                 </button>
               ))}
