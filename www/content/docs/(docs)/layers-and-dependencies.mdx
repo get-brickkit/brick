@@ -77,6 +77,8 @@ export default brick({
 
 The check is opt-in and has no effect at run time. Without `actions`, a missing service fails the first call that reads it, with a `500`.
 
+A service can also declare what it calls in [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls). `brick()` then checks the layer against each service in `services`, and you list no actions.
+
 Brick provides some services itself, so the layer never needs them: the databases, the app's `storage` and `events`, `ProcessRole`, `BackgroundScope`, and whatever the service's middleware provides.
 
 ## The middleware provides the caller
@@ -145,7 +147,7 @@ The second thing `execute` receives, `ctx`, holds the call itself rather than de
 | `requestId` | The request id, from the `x-request-id` header or a new one.                    |
 | `caller`    | The name of the calling service, for calls through `useService`.                |
 
-Code that runs outside an action, such as a schedule, reads the database as a service instead: `yield* database.Database`.
+A listener or a schedule of a service has a `ctx` too, which holds only `db`. Other code outside an action reads the database as a service instead: `yield* database.Database`.
 
 ## A test swaps the layer
 
