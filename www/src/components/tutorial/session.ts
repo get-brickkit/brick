@@ -139,13 +139,15 @@ export function useSession(lesson: Lesson) {
   const checkNow = async () => {
     setChecking(true);
     let mine: number | undefined;
+    const ran = latestFiles.current;
     try {
       // A fresh app every time, so requests from the request pane or an earlier run cannot change the outcome.
       if (!(await reload(latestFiles.current))) return;
       mine = generation.current;
       const outcome = await getRuntime().check(lesson.checks);
-      // An edit restarted the app meanwhile: these results are for code that is gone.
-      if (mine !== generation.current) return;
+      // The code changed meanwhile: these results are for code that is gone.
+      if (mine !== generation.current || !sameFiles(ran, latestFiles.current))
+        return;
       setResults(outcome);
       if (outcome.length > 0 && outcome.every((result) => result.ok)) {
         saveLesson(lesson.slug, { passed: true });

@@ -263,7 +263,8 @@ export function Workspace({
               <div className="h-full" hidden={bottom !== "request"}>
                 <RequestPane
                   routes={session.routes}
-                  ready={session.status === "ready"}
+                  // A request during a check run would change the app the checks read.
+                  ready={session.status === "ready" && !session.checking}
                   send={session.send}
                 />
               </div>

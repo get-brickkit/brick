@@ -125,7 +125,7 @@ async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
   const requireFrom =
     (from: string) =>
     (id: string): unknown => {
-      if (id in sandbox) return sandbox[id];
+      if (Object.hasOwn(sandbox, id)) return sandbox[id];
       if (!id.startsWith("."))
         throw new Error(`Cannot import "${id}" in the tutorial`);
       const base = resolveRelative(from, id);
@@ -232,7 +232,7 @@ async function check(source: string) {
       "checks.ts",
       transpile("checks.ts", source),
       (id) => {
-        if (id in sandbox) return sandbox[id];
+        if (Object.hasOwn(sandbox, id)) return sandbox[id];
         throw new Error(`Cannot import "${id}" in checks`);
       },
     );

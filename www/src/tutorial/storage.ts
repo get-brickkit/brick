@@ -16,7 +16,9 @@ export function readStored(): Stored {
     const parsed = JSON.parse(
       localStorage.getItem(key) ?? "null",
     ) as Stored | null;
-    return parsed && typeof parsed.lessons === "object"
+    return parsed &&
+      typeof parsed.lessons === "object" &&
+      parsed.lessons !== null
       ? parsed
       : { lessons: {} };
   } catch {
