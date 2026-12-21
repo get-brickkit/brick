@@ -67,6 +67,27 @@ const CASES: Record<string, Case[]> = {
       code: `orders.webhook({ name: "stripe", verify, input: Schema.Struct({}), execute: () => Effect.succeed({}) });\n`,
       errors: 1,
     },
+    {
+      file: `${S}/orders/listeners/notify.listener.ts`,
+      code: `orders.listener({ name: "notify", on: "x", run: () => Effect.void });\n`,
+      errors: 0,
+    },
+    {
+      file: `${S}/orders/schedules/prune.schedule.ts`,
+      code: `orders.schedule({ name: "prune", every: "1h", run: () => Effect.void });\n`,
+      errors: 0,
+    },
+    {
+      file: "src/parts.ts",
+      code: `orders.listener({ name: "notify", on: "x", run: () => Effect.void });\norders.schedule({ name: "prune", every: "1h", run() {} });\n`,
+      errors: 2,
+    },
+    {
+      // Another library's calls: neither has a `run`.
+      file: "src/queue.ts",
+      code: `queue.schedule({ name: "job", at: now });\nserver.listener({ port: 1 });\n`,
+      errors: 0,
+    },
   ],
   "kind-folders": [
     { file: `${S}/orders/orders.service.ts`, code: "export {};\n", errors: 0 },
@@ -222,6 +243,21 @@ const CASES: Record<string, Case[]> = {
       code: `export const eventTypes = sqliteTable("event_types", {});\n`,
       errors: 1,
     },
+    {
+      file: `${S}/orders/listeners/send-receipt.listener.ts`,
+      code: `orders.listener({ name: "sendReceipt", on: "x", run: () => Effect.void });\n`,
+      errors: 0,
+    },
+    {
+      file: `${S}/orders/listeners/receipt.listener.ts`,
+      code: `orders.listener({ name: "sendReceipt", on: "x", run: () => Effect.void });\n`,
+      errors: 1,
+    },
+    {
+      file: `${S}/orders/schedules/nightly.schedule.ts`,
+      code: `orders.schedule({ name: "prune", every: "1h", run: () => Effect.void });\n`,
+      errors: 1,
+    },
   ],
   "service-folder": [
     {
@@ -249,6 +285,22 @@ const CASES: Record<string, Case[]> = {
     {
       file: `${S}/orders/actions/charge.action.ts`,
       code: `import { billing } from "../../billing/billing.service";\nbilling.action({ name: "charge" });\n`,
+      errors: 1,
+    },
+    {
+      // The event may be another service's; the listener belongs to its own.
+      file: `${S}/orders/listeners/notify.listener.ts`,
+      code: `import { billing } from "../../billing/billing.service";\nimport { orders } from "../orders.service";\norders.listener({ name: "notify", on: billing.events.paid, run: () => Effect.void });\n`,
+      errors: 0,
+    },
+    {
+      file: `${S}/orders/listeners/charge.listener.ts`,
+      code: `import { billing } from "../../billing/billing.service";\nbilling.listener({ name: "charge", on: "x", run: () => Effect.void });\n`,
+      errors: 1,
+    },
+    {
+      file: `${S}/orders/schedules/charge.schedule.ts`,
+      code: `import { billing } from "../../billing/billing.service";\nbilling.schedule({ name: "charge", every: "1h", run: () => Effect.void });\n`,
       errors: 1,
     },
   ],
@@ -348,6 +400,16 @@ const CASES: Record<string, Case[]> = {
     {
       file: "src/b.ts",
       code: `defineListener({ name: "b", run: ({ ctx }) => ctx.db.insert(t).values({}) });\n`,
+      errors: 1,
+    },
+    {
+      file: "src/c.ts",
+      code: `orders.listener({ name: "c", on: "x", run: ({ deliveryId, ctx }) => ctx.db.insert(t).values({ id: deliveryId }) });\n`,
+      errors: 0,
+    },
+    {
+      file: "src/d.ts",
+      code: `orders.listener({ name: "d", on: "x", run: ({ ctx }) => ctx.db.insert(t).values({}) });\n`,
       errors: 1,
     },
   ],
@@ -598,6 +660,11 @@ const CASES: Record<string, Case[]> = {
     {
       file: "src/b.ts",
       code: `s.action({ name: "a", execute: () => console.log("x") });\n`,
+      errors: 1,
+    },
+    {
+      file: "src/c.ts",
+      code: `s.listener({ name: "a", on: "x", run: () => console.log("x") });\n`,
       errors: 1,
     },
   ],

@@ -242,6 +242,8 @@ const ATTACH_METHODS: Record<string, Definition["kind"]> = {
   tool: "tool",
   webhook: "webhook",
   socket: "socket",
+  listener: "listener",
+  schedule: "schedule",
   resource: "resource",
   command: "command",
 };
@@ -302,6 +304,12 @@ function attached(
   const name = stringValue(nameNode);
   // A resource needs its name and table; anything else called `.resource` is not one.
   if (kind === "resource" && name === undefined) return undefined;
+  // So does a listener or a schedule need its `run`: `queue.schedule({ ... })` of another library is neither.
+  if (
+    (kind === "listener" || kind === "schedule") &&
+    !getProperty(config, "run")
+  )
+    return undefined;
   return { kind, call, owner, config, name, nameNode };
 }
 
