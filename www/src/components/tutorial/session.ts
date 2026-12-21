@@ -37,11 +37,12 @@ export function useSession(lesson: Lesson) {
   const [results, setResults] = React.useState<readonly CheckResult[]>();
   const [checking, setChecking] = React.useState(false);
   const [passed, setPassed] = React.useState(false);
-  const [solutionShown, setSolutionShown] = React.useState(false);
 
   const runtime = React.useRef<TutorialRuntime | undefined>(undefined);
   const generation = React.useRef(0);
   const loaded = React.useRef<Files | undefined>(undefined);
+  // The files of the latest reload, still starting or done: an edit back to them needs no restart.
+  const requested = React.useRef<Files | undefined>(undefined);
   const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -53,6 +54,7 @@ export function useSession(lesson: Lesson) {
   const reload = React.useCallback(async (next: Files): Promise<boolean> => {
     clearTimeout(timer.current);
     const mine = ++generation.current;
+    requested.current = next;
     setStatus("starting");
     setError(undefined);
     setLogs([]);
@@ -111,7 +113,7 @@ export function useSession(lesson: Lesson) {
     saveLesson(lesson.slug, {
       files: sameFiles(files, lesson.start) ? undefined : files,
     });
-    if (loaded.current && sameFiles(loaded.current, files)) return;
+    if (requested.current && sameFiles(requested.current, files)) return;
     timer.current = setTimeout(
       () => void reload(files),
       loaded.current || status !== "starting" ? idleMs : 0,
@@ -179,18 +181,12 @@ export function useSession(lesson: Lesson) {
     results,
     checking,
     passed,
-    solutionShown,
+    solutionShown: sameFiles(files, lesson.solution),
     run: () => reload(latestFiles.current),
     check: checkNow,
     send: (...args: Parameters<TutorialRuntime["fetch"]>) =>
       getRuntime().fetch(...args),
-    reset: () => {
-      setSolutionShown(false);
-      replaceFiles(lesson.start);
-    },
-    showSolution: () => {
-      setSolutionShown(true);
-      replaceFiles(lesson.solution);
-    },
+    reset: () => replaceFiles(lesson.start),
+    showSolution: () => replaceFiles(lesson.solution),
   };
 }

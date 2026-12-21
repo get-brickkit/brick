@@ -129,8 +129,8 @@ async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
       if (!id.startsWith("."))
         throw new Error(`Cannot import "${id}" in the tutorial`);
       const base = resolveRelative(from, id);
-      const path = [base, `${base}.ts`, `${base}/index.ts`].find(
-        (candidate) => candidate in code,
+      const path = [base, `${base}.ts`, `${base}/index.ts`].find((candidate) =>
+        Object.hasOwn(code, candidate),
       );
       if (!path) throw new Error(`Cannot find "${id}" imported from ${from}`);
       const cached = cache.get(path);
@@ -139,7 +139,11 @@ async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
       const exports: Exports = {};
       cache.set(path, exports);
       const done = evaluate(path, code[path]!, requireFrom(path));
-      return Object.assign(exports, done);
+      // Every own property, so the hidden __esModule marker comes along and default imports work.
+      return Object.defineProperties(
+        exports,
+        Object.getOwnPropertyDescriptors(done),
+      );
     };
 
   let entry: Exports;

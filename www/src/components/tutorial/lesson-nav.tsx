@@ -85,7 +85,8 @@ export function LessonNav({
         </Popover>
       </div>
       <span className="label hidden sm:block">
-        {passed.size} of {lessons.length} done
+        {lessons.filter((lesson) => passed.has(lesson.slug)).length} of{" "}
+        {lessons.length} done
       </span>
       <div className="flex items-center gap-2">
         {previous ? (

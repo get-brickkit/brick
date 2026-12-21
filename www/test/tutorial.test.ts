@@ -101,3 +101,33 @@ describe.each(lessons.map((lesson) => [lesson.slug, lesson] as const))(
     }, 30_000);
   },
 );
+
+const withApp = (extra: string) =>
+  `import { brick } from "@brickkit/core";\n${extra}\nexport default brick({ services: [] });\n`;
+
+test("a default import between the learner's files gives the default export", async () => {
+  const { loaded } = await run(
+    {
+      "src/name.ts": `export default "notes";\n`,
+      "src/app.ts": withApp(
+        `import name from "./name";\nif (name !== "notes") throw new Error("got " + JSON.stringify(name));`,
+      ),
+    },
+    "",
+  );
+  expect(loaded.type === "error" ? loaded.message : "").toBe("");
+}, 30_000);
+
+test("an import outside the project is not found, even one named like an Object key", async () => {
+  const { loaded } = await run(
+    {
+      "src/app.ts": withApp(
+        `import * as x from "../../constructor";\nconsole.log(x);`,
+      ),
+    },
+    "",
+  );
+  expect(loaded.type === "error" ? loaded.message : "").toContain(
+    'Cannot find "../../constructor"',
+  );
+}, 30_000);

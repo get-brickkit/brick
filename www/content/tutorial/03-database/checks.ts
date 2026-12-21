@@ -34,6 +34,10 @@ export default checks([
   }),
   check("Each note keeps its own id", async (api) => {
     const reply = await api.get("/api/notes/list");
+    expect(reply).toHaveStatus(
+      200,
+      "GET /api/notes/list failed. Did you give the database to the service and Migrated to brick()?",
+    );
     const ids = new Set((reply.body as Note[]).map((note) => note.id));
     expect(ids.size >= 2).toBe(
       true,
