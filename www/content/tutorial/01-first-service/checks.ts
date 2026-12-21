@@ -21,7 +21,7 @@ export default checks([
   check("The service is named notes", async (api) => {
     expect((await services(api)).map((service) => service.name)).toEqual(
       ["notes"],
-      'The service has another name. Call defineService("notes").',
+      'The service has another name. Open src/notes.ts and call defineService("notes").',
     );
   }),
 ]);

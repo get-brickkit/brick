@@ -138,16 +138,21 @@ export function useSession(lesson: Lesson) {
 
   const checkNow = async () => {
     setChecking(true);
+    let mine: number | undefined;
     try {
       // A fresh app every time, so requests from the request pane or an earlier run cannot change the outcome.
       if (!(await reload(latestFiles.current))) return;
+      mine = generation.current;
       const outcome = await getRuntime().check(lesson.checks);
+      // An edit restarted the app meanwhile: these results are for code that is gone.
+      if (mine !== generation.current) return;
       setResults(outcome);
       if (outcome.length > 0 && outcome.every((result) => result.ok)) {
         saveLesson(lesson.slug, { passed: true });
         setPassed(true);
       }
     } catch (caught) {
+      if (mine !== undefined && mine !== generation.current) return;
       setResults([
         {
           title: "The checks could not run",

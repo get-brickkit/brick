@@ -165,6 +165,8 @@ async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
     await app.start();
     await app.events?.start();
   } catch (error) {
+    // Event delivery can fail after the app started: stop it, so nothing of it keeps running.
+    await app.stop().catch(() => {});
     throw new LearnerError(
       messageOf(error),
       "start",
