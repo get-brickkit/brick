@@ -25,6 +25,8 @@ export interface Api {
     body?: unknown,
     headers?: Readonly<Record<string, string>>,
   ): Promise<Reply>;
+  /** The lines the app wrote to the console since it started, oldest first. */
+  logs(): readonly string[];
 }
 
 export interface Check {

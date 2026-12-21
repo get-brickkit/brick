@@ -113,10 +113,14 @@ function resolveRelative(from: string, id: string): string {
 
 let current: RunningApp | undefined;
 let quiet = false;
+/** What the running app wrote to the console since it started, for checks to read. */
+let logLines: string[] = [];
+const maxLogLines = 500;
 
 async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
   await current?.stop();
   current = undefined;
+  logLines = [];
   const code: Record<string, string> = {};
   for (const [path, source] of Object.entries(files))
     code[path] = transpile(path, source);
@@ -264,6 +268,7 @@ async function check(source: string) {
     },
     get: (path, headers) => api.request("GET", path, undefined, headers),
     post: (path, body, headers) => api.request("POST", path, body, headers),
+    logs: () => [...logLines],
   };
   return checksLib.runChecks(list, api);
 }
@@ -273,11 +278,10 @@ for (const level of ["log", "info", "warn", "error"] as const) {
   console[level] = (...args: unknown[]) => {
     if (quiet) return;
     original(...args);
-    post({
-      type: "log",
-      level: level as LogLevel,
-      message: args.map(format).join(" "),
-    });
+    const message = args.map(format).join(" ");
+    logLines.push(message);
+    if (logLines.length > maxLogLines) logLines.shift();
+    post({ type: "log", level: level as LogLevel, message });
   };
 }
 
