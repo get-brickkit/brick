@@ -17,3 +17,15 @@ export function defineServiceElsewhere(name: string) {
   } finally {
   }
 }
+
+/** Defines a listener or a schedule on `service` from this file, so a test can collide across files. */
+export function definePartElsewhere(
+  service: any,
+  kind: "listener" | "schedule",
+  config: any,
+) {
+  try {
+    return service[kind](config);
+  } finally {
+  }
+}

@@ -1,10 +1,12 @@
 import type { Layer } from "effect";
+import type { WorkflowEngine } from "effect/workflow";
 import type { AnyAction } from "./action";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { Events } from "./events/hub";
 import type { Via, ViaOf } from "./middleware";
 import type { ProcessRole } from "./role";
+import type { AnyService } from "./service";
 import type { AppStorage } from "./storage";
 import type { Telemetry } from "./telemetry";
 
@@ -66,3 +68,57 @@ export type LayerCheck<A extends readonly AnyAction[], L> = [
         >;
       };
     };
+
+/** The services the services' `uses` name that neither the layer nor Brick provides. A service without `uses` names none. */
+export type MissingUses<S extends readonly AnyService[], L> = Exclude<
+  S[number] extends infer X
+    ? X extends { readonly "~uses"?: infer U }
+      ? NeededBy<Exclude<U, undefined>>
+      : never
+    : never,
+  LayerOut<L> | Infrastructure
+>;
+
+/** `LayerCheck` for the services' `uses`. */
+export type UsesLayerCheck<S extends readonly AnyService[], L> = [
+  MissingUses<S, L>,
+] extends [never]
+  ? unknown
+  : {
+      readonly layer: {
+        readonly "the layer does not provide a service in a service's `uses`": MissingUses<
+          S,
+          L
+        >;
+      };
+    };
+
+type Unlisted<R, TListed> =
+  IsAny<R> extends true
+    ? never
+    : unknown extends R
+      ? never
+      : Exclude<R, TListed | Infrastructure>;
+
+/**
+ * Intersected with a callback of a service's part: nothing when `TListed` and
+ * Brick cover what the callback needs (`R`), else a type that names what they
+ * do not. `any` in `TListed`, or an `R` that is not known, checks nothing.
+ */
+export type UsesCheck<R, TListed> = [Unlisted<R, TListed>] extends [never]
+  ? unknown
+  : {
+      readonly "add this to the service's `uses`": Unlisted<R, TListed>;
+    };
+
+/** `UsesCheck` for the `run` of a listener or a schedule, where no `uses` lists nothing. */
+export type RunCheck<R, TUses> = UsesCheck<
+  R,
+  IsAny<TUses> extends true ? never : TUses
+>;
+
+/** `RunCheck` for a workflow, whose run is given its `WorkflowInstance`. */
+export type WorkflowRunCheck<R, TUses> = RunCheck<
+  Exclude<R, WorkflowEngine.WorkflowInstance>,
+  TUses
+>;

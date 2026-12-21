@@ -15,7 +15,12 @@ import {
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
 import { handler } from "./handler";
-import type { Infrastructure, LayerCheck, LayerOut } from "./app-requirements";
+import type {
+  Infrastructure,
+  LayerCheck,
+  LayerOut,
+  UsesLayerCheck,
+} from "./app-requirements";
 import {
   exportArchitecture,
   type AppSocket,
@@ -142,9 +147,15 @@ export interface BrickOptions<
     any,
     never
   >,
+  TServices extends readonly AnyService[] = readonly AnyService[],
 > {
-  /** The services to serve. Default: every service `defineService` registered, from the global registry. */
-  services?: readonly AnyService[];
+  /**
+   * The services to serve, with their listeners and schedules. Default: every
+   * service `defineService` registered, from the global registry. The compiler
+   * checks `layer` against the `uses` of each service in a literal array; a list
+   * typed `AnyService[]` is not checked.
+   */
+  services?: TServices;
   /**
    * The actions the app runs, so the compiler checks `layer` against them: a
    * service they need that the layer does not provide is a type error that
@@ -236,9 +247,10 @@ export interface BrickOptions<
   /** Log `METHOD /path → status (Nms)` per request (default true). */
   requestLogging?: boolean | RequestLoggingOptions;
   /**
-   * Listeners, schedules and delivery. Events are recorded in the same
-   * transaction as the writes that cause them once a service's database holds
-   * an `outboxTable()`.
+   * The listeners and schedules that belong to no service, and delivery. Events
+   * are recorded in the same transaction as the writes that cause them once a
+   * service's database holds an `outboxTable()`. An app whose services declare
+   * listeners or schedules has events without this option, with the default settings.
    */
   events?: EventsOptions;
   /**
@@ -338,7 +350,7 @@ export interface BrickApp<ROut = any> {
   drain(timeoutMs?: number): Promise<void>;
   /** The raw socket routes of this app: connections open now and whether it is draining. */
   rawSockets(): RawSocketStats;
-  /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option. */
+  /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option, or listeners or schedules of a service or a plugin. */
   readonly events: AppEvents | undefined;
   /**
    * Run `effect` in the app's runtime, with the services its layer, databases,
@@ -614,8 +626,11 @@ export function brick<
     any,
     never
   >,
+  const TServices extends readonly AnyService[] = readonly AnyService[],
 >(
-  options: BrickOptions<TActions, TLayer> & LayerCheck<TActions, TLayer> = {},
+  options: BrickOptions<TActions, TLayer, TServices> &
+    LayerCheck<TActions, TLayer> &
+    UsesLayerCheck<TServices, TLayer> = {},
 ): BrickApp<LayerOut<TLayer>> {
   const {
     prefix = DEFAULT_PREFIX,
@@ -627,7 +642,8 @@ export function brick<
     swaggerPath = "/swagger",
     requestLogging = true,
   } = options;
-  const services = options.services ?? getGlobalRegistry().list();
+  const services: readonly AnyService[] =
+    options.services ?? getGlobalRegistry().list();
   const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
   // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
@@ -840,12 +856,25 @@ export function brick<
         ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
       )
     : infrastructureLayer;
-  const eventsOptions = plugins.listeners.length
-    ? {
-        ...options.events,
-        listeners: [...(options.events?.listeners ?? []), ...plugins.listeners],
-      }
-    : options.events;
+  // A part of a service that `events` lists too is one part, not two of the same name.
+  const { listeners = [], schedules = [] } = options.events ?? {};
+  const ownListeners = [
+    ...services
+      .flatMap((service) => service.listListeners())
+      .filter((listener) => !listeners.includes(listener)),
+    ...plugins.listeners,
+  ];
+  const ownSchedules = services
+    .flatMap((service) => service.listSchedules())
+    .filter((schedule) => !schedules.includes(schedule));
+  const eventsOptions =
+    options.events || ownListeners.length || ownSchedules.length
+      ? {
+          ...options.events,
+          listeners: [...listeners, ...ownListeners],
+          schedules: [...schedules, ...ownSchedules],
+        }
+      : undefined;
   if (!eventsOptions)
     for (const service of services) {
       const ref = Object.values(service.events).find((event) => event.plugin);
