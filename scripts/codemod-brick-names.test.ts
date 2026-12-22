@@ -151,6 +151,24 @@ export const last = defineDatabase({
 })`);
   expect(text).toContain("postgres: url, // from the environment");
   expect(text).toContain("// Its folder of migrations.");
+  expect(() => new Bun.Transpiler({ loader: "ts" }).scan(text)).not.toThrow();
+});
+
+test("leaves code that parses when it removes the only item, or the last", () => {
+  for (const config of [
+    '{ name: "a", }',
+    '{ name: "a" }',
+    '{ postgres: url, name: "a", }',
+    '{ postgres: url, /* its folder */ name: "a", }',
+    '{ postgres: url, /* its folder */ name: "a" /* , */, }',
+    '{ postgres: url, /* its folder */ name: "a" }',
+  ]) {
+    const { text } = one(`import { defineDatabase } from "@brickkit/core";
+export const db = defineDatabase(${config});
+`);
+    expect(text).toContain('Brick.Database("a", {');
+    expect(() => new Bun.Transpiler({ loader: "ts" }).scan(text)).not.toThrow();
+  }
 });
 
 test("uses the Config that a file imports from effect, in whichever import", () => {

@@ -653,6 +653,8 @@ export function codemod(
       !unit.text.slice(previous.getEnd(), start).includes("/")
     )
       start = previous.getEnd();
+    else if (items.hasTrailingComma)
+      unit.edits.push({ start: items.end - 1, end: items.end, text: "" });
     unit.edits.push({ start, end, text: "" });
   };
   /** The uses a pass has dealt with: converted, or left to a person. */
