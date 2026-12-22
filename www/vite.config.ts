@@ -21,6 +21,11 @@ const tutorialPages = tutorialPagePaths(
 );
 
 export default defineConfig({
+  define: {
+    "import.meta.env.VITE_BETA_SITE": JSON.stringify(
+      String(process.env.WORKERS_CI_BRANCH === "beta"),
+    ),
+  },
   server: {
     port: 3000,
   },

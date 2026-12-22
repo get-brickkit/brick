@@ -11,10 +11,12 @@ import appCss from "@/styles/app.css?url";
 import { RootProvider } from "@fumadocs/base-ui/provider/tanstack";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
+import { BetaNotice, isBetaSite } from "@/components/beta-notice";
 import { site } from "@/lib/site";
 import { marketingPages, socialMeta } from "@/lib/social";
 
 const shellMeta = [
+  ...(isBetaSite ? [{ name: "robots", content: "noindex" }] : []),
   { charSet: "utf-8" },
   { name: "viewport", content: "width=device-width, initial-scale=1" },
   {
@@ -100,15 +102,18 @@ function RootComponent() {
         <RootProvider>
           {isDocs ? (
             <div className="brick-site brick-docs-site flex min-h-svh flex-col">
+              {isBetaSite ? <BetaNotice /> : null}
               <Outlet />
             </div>
           ) : isTutorial ? (
             // The workspace fills the window, with no site header or footer.
             <div className="brick-site flex h-svh flex-col">
+              {isBetaSite ? <BetaNotice /> : null}
               <Outlet />
             </div>
           ) : (
             <div className="brick-site flex min-h-svh flex-col">
+              {isBetaSite ? <BetaNotice /> : null}
               <SiteHeader />
               <div className="frame flex flex-1 flex-col">
                 <Outlet />
