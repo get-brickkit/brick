@@ -441,6 +441,7 @@ export {
   LOCAL_FILES_ROUTE,
   s3,
 } from "./file-storage";
+export type { NeededFromHost } from "./app-requirements";
 export { Files, type FilesIn, type NamedFiles } from "./files";
 export {
   WORKFLOW_TABLE,

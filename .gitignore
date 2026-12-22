@@ -70,3 +70,7 @@ www/.doc-snippets/
 # Cloudflare
 .wrangler/
 .dev.vars
+
+# The local state of `packages/alchemy/proof`
+.alchemy/
+packages/alchemy/proof/.home-*/

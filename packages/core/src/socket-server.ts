@@ -176,9 +176,10 @@ export function mountSockets(options: {
   )
     throw new Error("Brick: the socket broker does not support replay");
   // A sequence is signed for its room, so a client resumes only a room it was sent that sequence in.
-  const key = secret ?? randomBytes(32);
+  // Made at the first use: a Worker may not draw random bytes while its module loads, where an app is defined.
+  let key: string | Buffer | undefined = secret;
   const signature = (topic: string, seq: string) =>
-    createHmac("sha256", key)
+    createHmac("sha256", (key ??= randomBytes(32)))
       .update(`${topic}\n${seq}`)
       .digest("base64url")
       .slice(0, SOCKET_SIGNATURE_LENGTH);

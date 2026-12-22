@@ -217,7 +217,7 @@ function relativeKey(id: unknown, local: boolean): string | undefined {
 }
 
 /** Stops iterating `source` when `signal` aborts, even while it waits for the next chunk. */
-async function* abortable(
+export async function* abortable(
   source: AsyncIterable<Uint8Array>,
   signal: AbortSignal | undefined,
 ): AsyncGenerator<Uint8Array> {
