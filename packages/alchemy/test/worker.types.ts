@@ -38,6 +38,7 @@ void BrickCloudflare.Worker("Shop", {
   layer,
   files: { receipts: bucket },
   recoverAfter: "5 minutes",
+  placement: { region: "aws:us-east-2" },
 });
 
 // @ts-expect-error the ledger has no connection

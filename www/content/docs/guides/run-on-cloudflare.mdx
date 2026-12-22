@@ -126,6 +126,8 @@ Hyperdrive caches reads for a minute by default. A page would then show old data
 
 Give Hyperdrive the direct address of the database, not the address of a pooler such as PgBouncer. Hyperdrive is the pooler.
 
+Cloudflare runs a Worker near the caller, and each query then travels to the database and back. When your database is in one region, add `placement` to the Worker, so that it runs beside the database: `placement: { region: "aws:us-east-2" }`. Cloudflare takes the regions of AWS, Google Cloud and Azure.
+
 The compiler checks the hand-over. A database that is missing or misspelled is an error that names it, and so is a service in a `uses` that `layer` does not provide.
 
 Put the Worker in a stack:

@@ -16,6 +16,7 @@ snippets: checked
 | `layer`        | `Layer`                                           | Provides the services in the `uses` of the app's services. Required when there are any.                                |
 | `files`        | an R2 bucket per name                             | Buckets that exist already, by the name given to `Brick.Files`. The others are created.                                |
 | `recoverAfter` | a Duration, at most 12 hours. Default: 15 minutes | How long after an event is recorded the queue looks for it again. See [Lost messages](#a-lost-message-loses-no-event). |
+| `placement`    | Cloudflare's placement. Default: near the caller  | Where the Worker runs, such as `{ region: "aws:us-east-2" }`. Give the region of the database.                         |
 
 ## What it creates
 
