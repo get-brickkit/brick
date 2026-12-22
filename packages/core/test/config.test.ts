@@ -265,7 +265,7 @@ describe("the check at start", () => {
       layer: Brick.workflowEngine(database),
     });
     expect(message).toStartWith(
-      "Missing required config: B_KEY, DATABASE_FILE. Set them in .env (local) or the environment (prod). A ConfigProvider in the app's `layer`",
+      "Missing required config: B_KEY, DATABASE_FILE. Set them in .env (local) or the environment (prod). If a ConfigProvider in the app's `layer`",
     );
   });
 

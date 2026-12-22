@@ -731,8 +731,8 @@ const ownLayer = (
   infrastructure: Layer.Layer<never, any, never>,
   configs: () => readonly AnyConfig[],
 ): Layer.Layer<never, any, never> => {
-  const around =
-    "A ConfigProvider in the app's `layer` has to be provided around the whole of it, as Layer.provideMerge(layer, ConfigProvider.layer(...)): a layer beside it is built without it.";
+  const how =
+    "around the whole of it, as Layer.provideMerge(layer, ConfigProvider.layer(...)): a layer beside it is built without it.";
   const reads: NonNullable<Context.Service.Shape<typeof EarlyReads>> = [];
   return Layer.effectDiscard(
     Effect.gen(function* () {
@@ -741,7 +741,7 @@ const ownLayer = (
       if (other.length)
         yield* Effect.fail(
           new Error(
-            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. ${around}`,
+            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. A ConfigProvider in the app's \`layer\` has to be provided ${how}`,
           ),
         );
     }),
@@ -751,7 +751,11 @@ const ownLayer = (
     Layer.catchCause((cause) =>
       Layer.effectDiscard(
         Effect.flatMap(
-          withOtherProblems(Cause.squash(cause), configs(), `. ${around}`),
+          withOtherProblems(
+            Cause.squash(cause),
+            configs(),
+            `. If a ConfigProvider in the app's \`layer\` has the value, provide it ${how}`,
+          ),
           (problem) =>
             problem ? Effect.fail(problem) : Effect.failCause(cause),
         ),
