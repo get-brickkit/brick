@@ -77,7 +77,9 @@ interface AddressSource {
     | null
     | undefined;
 }
-const sources = new WeakMap<Request, AddressSource>();
+/** On the request itself: a WeakMap entry for each request took a tenth of the CPU of a small action. */
+const SOURCE = Symbol("brick.addressSource");
+type Sourced = Request & { [SOURCE]?: AddressSource };
 
 const CLIENT_REQUEST = Symbol.for("brickkit.core.clientRequest");
 
@@ -90,7 +92,7 @@ export function carryClientRequest(to: object, from: object | undefined): void {
     (from as Record<symbol, Request | undefined> | undefined)?.[
       CLIENT_REQUEST
     ] ?? (from as { request?: Request } | undefined)?.request;
-  if (request && sources.has(request))
+  if (request && (request as Sourced)[SOURCE])
     (to as Record<symbol, Request>)[CLIENT_REQUEST] = request;
 }
 
@@ -99,7 +101,7 @@ export function markAddressSource(
   request: Request,
   source: AddressSource,
 ): void {
-  sources.set(request, source);
+  (request as Sourced)[SOURCE] = source;
 }
 
 /**
@@ -114,7 +116,7 @@ export function markAddressSource(
 export function clientAddress(ctx: { request?: Request }): string | undefined {
   const request =
     (ctx as Record<symbol, Request | undefined>)[CLIENT_REQUEST] ?? ctx.request;
-  const source = request && sources.get(request);
+  const source = request && (request as Sourced)[SOURCE];
   if (!request || !source) return undefined;
   const peer = source.server?.()?.requestIP(request)?.address ?? undefined;
   const ip: unknown = source.clientIp

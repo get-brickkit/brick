@@ -1908,6 +1908,7 @@ export function createApp(
       return yield* hooked(request, response);
     });
   const peer = () => server;
+  const source = { clientIp: options.clientIp, server: peer };
   // With nothing around the routes there is no Effect to run around them either.
   const bare =
     !cors && !plugins.middleware.length && !onError && !options.onResponse;
@@ -1920,7 +1921,7 @@ export function createApp(
           Effect.promise(async () => answerRoute(request)),
         ),
       );
-    markAddressSource(request, { clientIp: options.clientIp, server: peer });
+    markAddressSource(request, source);
     return answerRoute(request);
   };
   const fetch: Fetch = async (input, init) =>
