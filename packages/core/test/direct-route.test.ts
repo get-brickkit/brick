@@ -223,6 +223,51 @@ describe("an action answered without the router", () => {
   });
 });
 
+describe("the bare path of a wildcard", () => {
+  const app = (paths: Record<string, string>, endpoint?: string) => () => {
+    const things = Brick.Service("things");
+    for (const [name, path] of Object.entries(paths))
+      things.action({
+        name,
+        method: "GET",
+        path,
+        output: Schema.Struct({ name: Schema.String }),
+        execute: () => Effect.succeed({ name }),
+      });
+    return Brick.App({
+      services: [things],
+      endpoints: endpoint
+        ? [
+            {
+              // Not in the types, and plain JavaScript can give it.
+              method: "*" as "GET",
+              path: endpoint,
+              handler: () => Effect.succeed(new Response("endpoint")),
+            },
+          ]
+        : [],
+    });
+  };
+
+  it.each([
+    [
+      "the wildcard, before a parameter",
+      app({ all: "/files/*", one: "/:id" }),
+      "all",
+    ],
+    ["its own action", app({ all: "/files/*", own: "/files" }), "own"],
+    [
+      "its own action, beside an endpoint for every method",
+      app({ own: "/files" }, "/api/things/files/*"),
+      "own",
+    ],
+  ])("goes to %s, on every request", async (_name, make, name) => {
+    const { routed, direct } = await bothWays(make)(get("/api/things/files"));
+    expect(JSON.parse(routed.body)).toEqual({ name });
+    expect(direct).toEqual(routed);
+  });
+});
+
 it("answers 500 when the request logger throws, now or after a wait, as the router does", async () => {
   const ask = bothWays(() => {
     const slow = Brick.Service("slow");

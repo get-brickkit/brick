@@ -1798,23 +1798,26 @@ export function createApp(
   const matcher = () => {
     if (matcherLate === lateRoutes.length && matching) return matching;
     matcherLate = lateRoutes.length;
-    matching = FindMyWay.make<number>();
-    const taken = new Set<string>();
-    const on = (method: string, path: string, index: number) => {
-      if (method === "*") matching!.all(path as `/${string}`, index);
-      else matching!.on(method, path as `/${string}`, index);
-      taken.add(routeKey(method, path).toLowerCase());
-    };
+    const made = FindMyWay.make<number>();
     const others = [...builtIns, ...endpointRoutes, ...lateRoutes];
     for (const [index, { method, path }] of routes.entries())
-      on(method, path, index);
-    for (const { method, path } of others) on(method, path, -1);
-    // The router serves the bare prefix of a wildcard too, unless it has a route of its own.
-    for (const { method, path } of others) {
-      const bare = path.endsWith("/*") ? path.slice(0, -2) || "/" : undefined;
-      if (bare && !taken.has(routeKey(method, bare).toLowerCase()))
-        on(method, bare, -1);
+      made.on(method, path as `/${string}`, index);
+    for (const { method, path } of others)
+      if (method === "*") made.all(path as `/${string}`, -1);
+      else made.on(method, path as `/${string}`, -1);
+    // The router serves the bare prefix of a wildcard too. Whether that is this wildcard, another or neither, it decides.
+    const methods = new Set(routes.map(({ method }) => method));
+    for (const { method, path } of [...routes, ...others]) {
+      if (!path.endsWith("/*")) continue;
+      const bare = (path.slice(0, -2) || "/") as `/${string}`;
+      for (const one of method === "*" ? methods : [method])
+        try {
+          made.on(one, bare, -1);
+        } catch {
+          // It has a route of its own.
+        }
     }
+    matching = made;
     return matching;
   };
   /**
