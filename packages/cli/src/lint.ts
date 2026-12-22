@@ -362,7 +362,7 @@ async function declaredConfig(check: AppCheck, app: Brick.App, add: Add) {
       if (at === -1) continue;
       add(
         file,
-        `The app reads ${name}, but its check at startup does not know of it. List this Config in the \`config\` of the service or plugin that needs it.`,
+        `The app reads ${name}, but its check at startup does not know of it. List this Config in \`Brick.App({ config })\`, or in the \`config\` of the service or plugin that reads it.`,
         lineOf(source, at),
       );
       break;

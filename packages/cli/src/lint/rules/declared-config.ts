@@ -75,7 +75,7 @@ const LEAVES = /\breturn\b(?!\s+yield\s*\*\s*(new\b|[\w$.]+\.fail\b))/;
  */
 export const declaredConfig: Rule = defineRule(
   "problem",
-  "Every Config the app needs is in the `config` of a service or a plugin, or in an option of Brick, so the app checks it at startup.",
+  "Every Config the app needs is in the `config` of the app, a service or a plugin, or in an option of Brick, so the app checks it at startup.",
   (context) => {
     const listed = context.settings?.brick?.listedConfig;
     const scopes = context.sourceCode.scopeManager;

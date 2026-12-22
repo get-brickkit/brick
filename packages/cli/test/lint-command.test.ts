@@ -344,19 +344,24 @@ it("reports a Config the app needs and Brick is not given, where it is declared"
   const found = await lint(await project(MAIL_APP));
   expect(found.stderr).toBe("");
   expect(found.stdout).toBe(
-    "src/settings.ts:3:1  warning  The app reads LINT_MAIL_KEY, but its check at startup does not know of it. List this Config in the `config` of the service or plugin that needs it.  brick/declared-config\n\n✖ 1 problem (0 errors, 1 warning)\n",
+    "src/settings.ts:3:1  warning  The app reads LINT_MAIL_KEY, but its check at startup does not know of it. List this Config in `Brick.App({ config })`, or in the `config` of the service or plugin that reads it.  brick/declared-config\n\n✖ 1 problem (0 errors, 1 warning)\n",
   );
   expect(found.code).toBe(0);
 
-  const fixed = await lint(
-    await project({
-      ...MAIL_APP,
-      [`${S}/billing/billing.service.ts`]: MAIL_APP[
-        `${S}/billing/billing.service.ts`
-      ].replaceAll("{ region }", "{ region, mailKey }"),
-    }),
-  );
-  expect(fixed.stdout).toContain("No lint problems");
+  for (const [file, before, after] of [
+    [
+      "src/app.ts",
+      "layer: Mailer.layer",
+      "layer: Mailer.layer, config: { key: settings.mailKey }",
+    ],
+    [`${S}/billing/billing.service.ts`, "{ region }", "{ region, mailKey }"],
+  ] as const) {
+    const source = (MAIL_APP as Record<string, string>)[file]!;
+    const fixed = await lint(
+      await project({ ...MAIL_APP, [file]: source.replaceAll(before, after) }),
+    );
+    expect(fixed.stdout).toContain("No lint problems");
+  }
 });
 
 // The bundler would keep one side of each, and make a layer for some environments look like one for all.
