@@ -18,22 +18,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import {
-  type AnyDatabaseHandle,
-  buildFtsMatchQuery,
-  columnValue,
-  createPostgresDatabase,
-  createSQLiteDatabase,
-  defineDatabase,
-  ensureResourceIndexes,
-  ensureSQLiteFts,
-  generateSQLiteIndexDdl,
-  generateSQLiteTableDdl,
-  isDatabaseHandle,
-  migrateDatabase,
-  outboxTable,
-  syncSchema,
-} from "../src";
+import * as Brick from "../src";
 
 const dir = mkdtempSync(join(tmpdir(), "brick-database-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -49,44 +34,48 @@ const items = sqliteTable("items", {
 
 /** Runs `effect` on a fresh database handle's layer. */
 const on = <A, E>(
-  database: AnyDatabaseHandle,
+  database: Brick.AnyDatabaseHandle,
   effect: Effect.Effect<A, E, any>,
 ) =>
   Effect.runPromise(
     effect.pipe(Effect.provide(database.layer)) as Effect.Effect<A, E>,
   );
 
-describe("defineDatabase options", () => {
+describe("Brick.Database options", () => {
   it("is a handle, and nothing else is", () => {
-    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
-    expect(isDatabaseHandle(database)).toBe(true);
+    const database = Brick.Database("main", {
+      tables: { items },
+      sqlite: ":memory:",
+    });
+    expect(Brick.isDatabaseHandle(database)).toBe(true);
     expect(database.kind).toBe("brick-database");
-    expect(isDatabaseHandle(null)).toBe(false);
-    expect(isDatabaseHandle({ tables: {}, engine: "sqlite" })).toBe(false);
-    expect(isDatabaseHandle("brick-database")).toBe(false);
+    expect(Brick.isDatabaseHandle(null)).toBe(false);
+    expect(Brick.isDatabaseHandle({ tables: {}, engine: "sqlite" })).toBe(
+      false,
+    );
+    expect(Brick.isDatabaseHandle("brick-database")).toBe(false);
   });
 
   it("keeps its name and connection settings for brick db, out of sight", () => {
-    const sqlite = defineDatabase({
+    const sqlite = Brick.Database("main", {
       tables: { items },
       sqlite: "./a.db",
-      name: "main",
       wal: false,
     });
     expect(sqlite.name).toBe("main");
-    expect(sqlite.connection).toEqual({
+    expect(Effect.runSync(sqlite.connection)).toEqual({
       engine: "sqlite",
       filename: "./a.db",
       foreignKeys: undefined,
       wal: false,
     });
-    const postgres = defineDatabase({
+    const postgres = Brick.Database("postgres", {
       tables: { items },
       postgres: "postgres://u:secret@h/db",
       max: 3,
     });
-    expect(postgres.name).toBeUndefined();
-    expect(postgres.connection).toMatchObject({
+    expect(postgres.name).toBe("postgres");
+    expect(Effect.runSync(postgres.connection)).toMatchObject({
       engine: "postgres",
       url: "postgres://u:secret@h/db",
       max: 3,
@@ -95,9 +84,26 @@ describe("defineDatabase options", () => {
     expect(Object.keys(postgres)).not.toContain("connection");
   });
 
+  it("refuses a database without a name, and two of one name in an app", () => {
+    expect(() =>
+      // @ts-expect-error the config alone, as before 0.18
+      Brick.Database({ tables: { items }, sqlite: ":memory:" }),
+    ).toThrow("a database needs its name first");
+    const make = () =>
+      Brick.Database("main", { tables: { items }, sqlite: ":memory:" });
+    const shared = make();
+    const one = Brick.Service("one", { database: shared });
+    const two = Brick.Service("two", { database: shared });
+    const other = Brick.Service("other", { database: make() });
+    expect(() => Brick.App({ services: [one, two] })).not.toThrow();
+    expect(() => Brick.App({ services: [one, other] })).toThrow(
+      'two databases are named "main"',
+    );
+  });
+
   it("enforces foreign keys unless told not to", async () => {
     const tables = {};
-    const schema = (database: AnyDatabaseHandle) =>
+    const schema = (database: Brick.AnyDatabaseHandle) =>
       Effect.gen(function* () {
         const db: any = yield* database.Database;
         yield* db.run(sql`create table parent (id integer primary key)`);
@@ -110,12 +116,12 @@ describe("defineDatabase options", () => {
         );
         return { foreign_keys, inserted: insert._tag === "Success" };
       });
-    const enforced = defineDatabase({ tables, sqlite: ":memory:" });
+    const enforced = Brick.Database("enforced", { tables, sqlite: ":memory:" });
     expect(await on(enforced, schema(enforced))).toEqual({
       foreign_keys: 1,
       inserted: false,
     });
-    const lax = defineDatabase({
+    const lax = Brick.Database("lax", {
       tables,
       sqlite: ":memory:",
       foreignKeys: false,
@@ -129,7 +135,7 @@ describe("defineDatabase options", () => {
   it("makes the folders of the SQLite file, and uses the write-ahead log unless told not to", async () => {
     const file = join(dir, "made", "deeper", "app.db");
     expect(existsSync(join(dir, "made"))).toBe(false);
-    const journal = (database: AnyDatabaseHandle) =>
+    const journal = (database: Brick.AnyDatabaseHandle) =>
       on(
         database,
         Effect.gen(function* () {
@@ -138,13 +144,13 @@ describe("defineDatabase options", () => {
           return journal_mode;
         }),
       );
-    expect(await journal(defineDatabase({ tables: {}, sqlite: file }))).toBe(
-      "wal",
-    );
+    expect(
+      await journal(Brick.Database("main", { tables: {}, sqlite: file })),
+    ).toBe("wal");
     expect(existsSync(file)).toBe(true);
     expect(
       await journal(
-        defineDatabase({
+        Brick.Database("main", {
           tables: {},
           sqlite: join(dir, "plain", "app.db"),
           wal: false,
@@ -156,7 +162,7 @@ describe("defineDatabase options", () => {
   it("fails with a typed error when the file's folder cannot be made", async () => {
     const blocker = join(dir, "blocker");
     writeFileSync(blocker, "a file, not a folder");
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       tables: {},
       sqlite: join(blocker, "inside", "app.db"),
     });
@@ -172,8 +178,10 @@ describe("defineDatabase options", () => {
   it("opens a database on its own, until the scope closes", async () => {
     const program = Effect.scoped(
       Effect.gen(function* () {
-        const db: any = yield* createSQLiteDatabase({ tables: { items } });
-        yield* syncSchema([items], db);
+        const db: any = yield* Brick.createSQLiteDatabase({
+          tables: { items },
+        });
+        yield* Brick.syncSchema([items], db);
         yield* db.insert(items).values({ id: "a", title: "A" });
         expect(yield* db.query.items.findMany()).toHaveLength(1);
         return db;
@@ -188,7 +196,7 @@ describe("defineDatabase options", () => {
 
   it("types the connection options of Postgres, and connects lazily", () => {
     // Nothing connects until the layer is built, so a URL nobody answers is fine.
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       tables: {},
       postgres: "postgres://nobody@localhost:1/none",
       ssl: { rejectUnauthorized: false },
@@ -202,26 +210,29 @@ describe("defineDatabase options", () => {
       prepare: false,
     });
     expect(database.engine).toBe("postgres");
-    expect(database.connection).toMatchObject({
+    expect(Effect.runSync(database.connection)).toMatchObject({
       statementTimeout: "30 seconds",
       applicationName: "my-app",
     });
-    expect(typeof createPostgresDatabase).toBe("function");
+    expect(typeof Brick.createPostgresDatabase).toBe("function");
   });
 });
 
 describe("syncSchema on SQLite", () => {
   it("creates the missing tables from a handle, a record or a list, and keeps existing ones", async () => {
-    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const database = Brick.Database("main", {
+      tables: { items },
+      sqlite: ":memory:",
+    });
     await on(
       database,
       Effect.gen(function* () {
         const db: any = yield* database.Database;
-        yield* syncSchema(database);
+        yield* Brick.syncSchema(database);
         yield* db.insert(items).values({ id: "a", title: "A" });
-        yield* syncSchema(database);
-        yield* syncSchema({ items }, db);
-        yield* syncSchema([items], db);
+        yield* Brick.syncSchema(database);
+        yield* Brick.syncSchema({ items }, db);
+        yield* Brick.syncSchema([items], db);
         const rows = yield* db.select().from(items);
         expect(rows).toEqual([
           {
@@ -246,7 +257,7 @@ describe("syncSchema on SQLite", () => {
       since: integer("since", { mode: "timestamp" }).default(new Date(1000)),
       meta: text("meta", { mode: "json" }).default({ a: 1 }),
     });
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       tables: { stamped },
       sqlite: ":memory:",
     });
@@ -254,7 +265,7 @@ describe("syncSchema on SQLite", () => {
       database,
       Effect.gen(function* () {
         const db: any = yield* database.Database;
-        yield* syncSchema(database);
+        yield* Brick.syncSchema(database);
         yield* db.insert(stamped).values({ id: "a" });
         const [row] = yield* db.select().from(stamped);
         expect(row.at).toBeGreaterThan(0);
@@ -276,7 +287,7 @@ describe("syncSchema on SQLite", () => {
       execute: exec,
       transaction: (body: (tx: unknown) => unknown) => body({ execute: exec }),
     };
-    await Effect.runPromise(syncSchema({ mood, things }, pg) as any);
+    await Effect.runPromise(Brick.syncSchema({ mood, things }, pg) as any);
     expect(executed.some((s) => s.includes("CREATE TABLE"))).toBe(true);
 
     const sqlite = {
@@ -284,25 +295,31 @@ describe("syncSchema on SQLite", () => {
       run: () => Effect.void,
       transaction: (body: (tx: unknown) => unknown) => body(sqlite),
     };
-    await Effect.runPromise(syncSchema({ mood, items }, sqlite) as any);
+    await Effect.runPromise(Brick.syncSchema({ mood, items }, sqlite) as any);
   });
 
   it("makes the framework tables, and does nothing without tables", async () => {
-    const outbox = outboxTable("sqlite");
-    const database = defineDatabase({ tables: { outbox }, sqlite: ":memory:" });
+    const outbox = Brick.outboxTable("sqlite");
+    const database = Brick.Database("main", {
+      tables: { outbox },
+      sqlite: ":memory:",
+    });
     await on(
       database,
       Effect.gen(function* () {
         const db: any = yield* database.Database;
-        yield* syncSchema(database);
-        yield* syncSchema([], db);
+        yield* Brick.syncSchema(database);
+        yield* Brick.syncSchema([], db);
         expect(yield* db.select().from(outbox)).toEqual([]);
       }),
     );
   });
 
   it("warns, and goes on, when a table cannot be made", async () => {
-    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const database = Brick.Database("main", {
+      tables: { items },
+      sqlite: ":memory:",
+    });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       await on(
@@ -313,7 +330,7 @@ describe("syncSchema on SQLite", () => {
           Object.defineProperty(broken, Symbol.for("drizzle:Name"), {
             value: 'bad"name',
           });
-          yield* syncSchema([broken, items], db);
+          yield* Brick.syncSchema([broken, items], db);
           // The second table was still made.
           yield* db.insert(items).values({ id: "x", title: "X" });
         }),
@@ -329,7 +346,7 @@ describe("syncSchema on SQLite", () => {
 
 describe("DDL generators", () => {
   it("writes an idempotent CREATE TABLE from the columns", () => {
-    expect(generateSQLiteTableDdl(items)).toBe(
+    expect(Brick.generateSQLiteTableDdl(items)).toBe(
       `CREATE TABLE IF NOT EXISTS "items" (
   "id" TEXT PRIMARY KEY NOT NULL,
   "title" TEXT NOT NULL,
@@ -343,15 +360,17 @@ describe("DDL generators", () => {
       on: integer("on", { mode: "boolean" }).default(true),
       note: text("note").default("it's").unique(),
     });
-    expect(generateSQLiteTableDdl(flags)).toContain(`"on" INTEGER DEFAULT 1`);
-    expect(generateSQLiteTableDdl(flags)).toContain(
+    expect(Brick.generateSQLiteTableDdl(flags)).toContain(
+      `"on" INTEGER DEFAULT 1`,
+    );
+    expect(Brick.generateSQLiteTableDdl(flags)).toContain(
       `"note" TEXT UNIQUE DEFAULT 'it''s'`,
     );
   });
 
   it("writes the owner, sort and composite indexes, skipping what the table lacks", () => {
     expect(
-      generateSQLiteIndexDdl(items, {
+      Brick.generateSQLiteIndexDdl(items, {
         ownerField: "ownerId",
         sortFields: ["createdAt", "missing"],
       }),
@@ -360,7 +379,7 @@ describe("DDL generators", () => {
       `CREATE INDEX IF NOT EXISTS "idx_items_created_at" ON "items" ("created_at");`,
       `CREATE INDEX IF NOT EXISTS "idx_items_owner_id_created_at" ON "items" ("owner_id", "created_at");`,
     ]);
-    expect(generateSQLiteIndexDdl(items)).toEqual([
+    expect(Brick.generateSQLiteIndexDdl(items)).toEqual([
       `CREATE INDEX IF NOT EXISTS "idx_items_created_at" ON "items" ("created_at");`,
     ]);
   });
@@ -368,15 +387,18 @@ describe("DDL generators", () => {
 
 describe("ensureResourceIndexes", () => {
   it("creates the indexes of a SQLite table, and runs again without harm", async () => {
-    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const database = Brick.Database("main", {
+      tables: { items },
+      sqlite: ":memory:",
+    });
     await on(
       database,
       Effect.gen(function* () {
         const db: any = yield* database.Database;
-        yield* syncSchema(database);
+        yield* Brick.syncSchema(database);
         const opts = { ownerField: "ownerId", sortFields: ["createdAt"] };
-        yield* ensureResourceIndexes(db, items, opts);
-        yield* ensureResourceIndexes(db, items, opts);
+        yield* Brick.ensureResourceIndexes(db, items, opts);
+        yield* Brick.ensureResourceIndexes(db, items, opts);
         const found = yield* db.all(
           sql`select name from sqlite_master where type = 'index' and name like 'idx_items_%' order by name`,
         );
@@ -413,7 +435,7 @@ describe("ensureResourceIndexes", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       await Effect.runPromise(
-        ensureResourceIndexes(db, pages, {
+        Brick.ensureResourceIndexes(db, pages, {
           sortFields: ["createdAt"],
           searchFields: ["title"],
         }),
@@ -429,32 +451,35 @@ describe("ensureResourceIndexes", () => {
 
 describe("full-text search", () => {
   it("builds a MATCH query of prefix terms, or none", () => {
-    expect(buildFtsMatchQuery("red  chair")).toBe('"red"* AND "chair"*');
-    expect(buildFtsMatchQuery('say "hi"')).toBe('"say"* AND "hi"*');
-    expect(buildFtsMatchQuery(' "" ')).toBeNull();
-    expect(buildFtsMatchQuery("")).toBeNull();
+    expect(Brick.buildFtsMatchQuery("red  chair")).toBe('"red"* AND "chair"*');
+    expect(Brick.buildFtsMatchQuery('say "hi"')).toBe('"say"* AND "hi"*');
+    expect(Brick.buildFtsMatchQuery(' "" ')).toBeNull();
+    expect(Brick.buildFtsMatchQuery("")).toBeNull();
     expect(
-      buildFtsMatchQuery(Array(15).fill("a").join(" "))!.split(" AND "),
+      Brick.buildFtsMatchQuery(Array(15).fill("a").join(" "))!.split(" AND "),
     ).toHaveLength(10);
   });
 
   it("indexes the rows that exist and the ones written later, in step with the table", async () => {
-    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const database = Brick.Database("main", {
+      tables: { items },
+      sqlite: ":memory:",
+    });
     await on(
       database,
       Effect.gen(function* () {
         const db: any = yield* database.Database;
-        yield* syncSchema(database);
+        yield* Brick.syncSchema(database);
         yield* db
           .insert(items)
           .values({ id: "1", title: "Mechanical Keyboard" });
-        yield* ensureSQLiteFts(db, items, ["title", "category"]);
-        yield* ensureSQLiteFts(db, items, ["title", "category"]);
+        yield* Brick.ensureSQLiteFts(db, items, ["title", "category"]);
+        yield* Brick.ensureSQLiteFts(db, items, ["title", "category"]);
         yield* db.insert(items).values({ id: "2", title: "Ergonomic Chairs" });
         const search = (term: string) =>
           db
             .all(
-              sql`select id from items_fts where items_fts match ${buildFtsMatchQuery(term)} order by id`,
+              sql`select id from items_fts where items_fts match ${Brick.buildFtsMatchQuery(term)} order by id`,
             )
             .pipe(Effect.map((rows: any[]) => rows.map((row) => row.id)));
         expect(yield* search("keyb")).toEqual(["1"]);
@@ -473,15 +498,18 @@ describe("full-text search", () => {
   });
 
   it("does nothing for no columns, columns the table lacks, or a Postgres table", async () => {
-    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const database = Brick.Database("main", {
+      tables: { items },
+      sqlite: ":memory:",
+    });
     await on(
       database,
       Effect.gen(function* () {
         const db: any = yield* database.Database;
-        yield* syncSchema(database);
-        yield* ensureSQLiteFts(db, items, []);
-        yield* ensureSQLiteFts(db, items, ["nope"]);
-        yield* ensureSQLiteFts(
+        yield* Brick.syncSchema(database);
+        yield* Brick.ensureSQLiteFts(db, items, []);
+        yield* Brick.ensureSQLiteFts(db, items, ["nope"]);
+        yield* Brick.ensureSQLiteFts(
           db,
           pgTable("pg_things", { id: pgText("id").primaryKey() }),
           ["id"],
@@ -495,7 +523,10 @@ describe("full-text search", () => {
   });
 
   it("warns when full-text search can't be set up, instead of failing silently", async () => {
-    const database = defineDatabase({ tables: { items }, sqlite: ":memory:" });
+    const database = Brick.Database("main", {
+      tables: { items },
+      sqlite: ":memory:",
+    });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       await on(
@@ -503,7 +534,7 @@ describe("full-text search", () => {
         Effect.gen(function* () {
           const db: any = yield* database.Database;
           // The table was never created, so its triggers can't be.
-          yield* ensureSQLiteFts(db, items, ["title"]);
+          yield* Brick.ensureSQLiteFts(db, items, ["title"]);
         }),
       );
       expect(String(warn.mock.calls[0]?.[0])).toContain(
@@ -534,13 +565,13 @@ describe("migrateDatabase", () => {
         'INSERT INTO "pages" ("id", "title") VALUES (\'a\', \'First\');',
       ].join("\n--> statement-breakpoint\n"),
     });
-    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
+    const database = Brick.Database("main", { tables: {}, sqlite: ":memory:" });
     await on(
       database,
       Effect.gen(function* () {
         const db: any = yield* database.Database;
-        yield* migrateDatabase(database, migrations);
-        yield* migrateDatabase(database, migrations);
+        yield* Brick.migrateDatabase(database, migrations);
+        yield* Brick.migrateDatabase(database, migrations);
         expect(yield* db.all(sql`select * from pages`)).toEqual([
           { id: "a", title: "First" },
         ]);
@@ -568,14 +599,14 @@ describe("migrateDatabase", () => {
         "PRAGMA foreign_keys=ON;",
       ].join("\n--> statement-breakpoint\n"),
     };
-    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
+    const database = Brick.Database("main", { tables: {}, sqlite: ":memory:" });
     await on(
       database,
       Effect.gen(function* () {
         const db: any = yield* database.Database;
-        yield* migrateDatabase(database, folder("orphans", tables));
+        yield* Brick.migrateDatabase(database, folder("orphans", tables));
         const error = yield* Effect.flip(
-          migrateDatabase(database, folder("orphans", orphan)),
+          Brick.migrateDatabase(database, folder("orphans", orphan)),
         );
         expect(String(error)).toContain(
           "1 row(s) whose foreign key points at no row, such as comments rowid 1 -> notes",
@@ -604,13 +635,13 @@ describe("migrateDatabase", () => {
       join(path, "0000_pages.sql"),
       'CREATE TABLE "pages" ("id" text PRIMARY KEY);',
     );
-    const database = defineDatabase({ tables: {}, sqlite: ":memory:" });
+    const database = Brick.Database("main", { tables: {}, sqlite: ":memory:" });
     await on(
       database,
       Effect.gen(function* () {
         const db: any = yield* database.Database;
-        yield* migrateDatabase(database, path);
-        yield* migrateDatabase(database, path);
+        yield* Brick.migrateDatabase(database, path);
+        yield* Brick.migrateDatabase(database, path);
         expect(
           yield* db.all(sql`select name, created_at from __drizzle_migrations`),
         ).toEqual([
@@ -630,16 +661,16 @@ describe("columnValue", () => {
   const columns = (events as any)[Symbol.for("drizzle:Columns")];
 
   it("turns an ISO string into a Date and an integer string into a BigInt", () => {
-    expect(columnValue(columns.at, "2026-01-02T03:04:05.000Z")).toEqual(
+    expect(Brick.columnValue(columns.at, "2026-01-02T03:04:05.000Z")).toEqual(
       new Date("2026-01-02T03:04:05.000Z"),
     );
-    expect(columnValue(columns.big, "-12")).toBe(-12n);
-    expect(columnValue(columns.name, "text")).toBe("text");
-    expect(columnValue(columns.name, 5)).toBe(5);
+    expect(Brick.columnValue(columns.big, "-12")).toBe(-12n);
+    expect(Brick.columnValue(columns.name, "text")).toBe("text");
+    expect(Brick.columnValue(columns.name, 5)).toBe(5);
   });
 
   it("is undefined for a string the column cannot hold", () => {
-    expect(columnValue(columns.at, "not a date")).toBeUndefined();
-    expect(columnValue(columns.big, "1.5")).toBeUndefined();
+    expect(Brick.columnValue(columns.at, "not a date")).toBeUndefined();
+    expect(Brick.columnValue(columns.big, "1.5")).toBeUndefined();
   });
 });

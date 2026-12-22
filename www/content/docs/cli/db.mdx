@@ -4,7 +4,7 @@ description: How brick db generates, applies, and pushes schema changes for ever
 snippets: checked
 ---
 
-`brick db` manages the schema of your app's databases with drizzle-kit 1.0 rc. It loads the app, finds every table the app uses, and connects with the settings you gave `defineDatabase`. You need no `drizzle.config.ts`.
+`brick db` manages the schema of your app's databases with drizzle-kit 1.0 rc. It loads the app, finds every table the app uses, and connects with the settings you gave `Brick.Database`. You need no `drizzle.config.ts`.
 
 ```sh
 brick db generate src/app.ts --name init   # write a migration
@@ -22,7 +22,7 @@ uptime (sqlite): no schema changes
 
 `brick db` reads the tables from the loaded app, not from a schema file. For each database it collects:
 
-- The tables passed to `defineDatabase({ tables })`, including `outboxTable()`, `scheduleTable()`, and `auditTable()`.
+- The tables passed to `Brick.Database(name, { tables })`, including `outboxTable()`, `scheduleTable()`, and `auditTable()`.
 - The table of every resource and every `crud()` call.
 - The tables that plugins own.
 
@@ -30,7 +30,7 @@ A table you define but never hand to the app is not part of any database. Postgr
 
 ## Each database has its own migrations folder
 
-Migrations go under `drizzle/`, beside `brick.config.ts` or in the working folder when there is no config. Each database gets a subfolder named after `defineDatabase({ name })`, or after the first service that uses it when it has no name:
+Migrations go under `drizzle/`, beside `brick.config.ts` or in the working folder when there is no config. Each database gets a subfolder named after the first argument of `Brick.Database("uptime", { ... })`:
 
 ```text
 drizzle/
@@ -43,10 +43,10 @@ drizzle/
 			snapshot.json
 ```
 
-This is the layout of drizzle-kit 1.0. Each migration is a folder named after the time it was made, in UTC, and its name. The layout is the same for one database or several, so adding a second database never moves the first one's migrations. `brick db` refuses two handles with the same name, and a handle without a name that several services share, because the folder would then depend on service order:
+This is the layout of drizzle-kit 1.0. Each migration is a folder named after the time it was made, in UTC, and its name. The layout is the same for one database or several, so adding a second database never moves the first one's migrations. An app refuses two databases with the same name, because they would share a folder:
 
 ```text
-Brick: services share a database without a name, so its migrations folder would follow service order; give it `defineDatabase({ name })`.
+Brick: two databases are named "main". The name is the folder of a database's migrations, so give each Brick.Database(name, { ... }) its own, or share one between the services.
 ```
 
 ## generate writes a migration
@@ -79,7 +79,7 @@ Read the SQL before you commit it. drizzle-kit cannot tell a renamed table or co
 
 It applies the folder with `migrateDatabase` from the app's own `@brickkit/core`, which an app can also run at startup. Both read a folder the same way and keep the same record. See [Migrations](/docs/migrations).
 
-The connection comes from what `defineDatabase` was given: the SQLite file with its `foreignKeys` and `wal` settings, or the Postgres URL with `ssl`, `max`, and `prepare`. It uses the database driver the app runs with. An entry that reads `DATABASE_URL` reads it again when the CLI loads it, so set the variable for the command too.
+The connection comes from what `Brick.Database` was given: the SQLite file with its `foreignKeys` and `wal` settings, or the Postgres URL with `ssl`, `max`, and `prepare`. It uses the database driver the app runs with. An entry that reads `DATABASE_URL` reads it again when the CLI loads it, so set the variable for the command too.
 
 A database [without a URL](/docs/database#run-on-a-postgres-client-you-already-have) gives `migrate` and `push` nothing to connect to, so both stop with an error that names it. `generate` still writes its migrations.
 
@@ -122,26 +122,26 @@ Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no
 
 | Flag              | Default                   | Description                                                 |
 | :---------------- | :------------------------ | :---------------------------------------------------------- |
-| `[entry]`         | `entry` from the config   | The module that default-exports the app.                    |
+| `[entry]`         | `entry` from the config   | The module that exports the app.                            |
 | `--out <dir>`     | `drizzle`                 | The migrations folder. Each database writes to a subfolder. |
 | `--name <name>`   | `migration`               | The name part of the migration file.                        |
 | `--config <path>` | nearest `brick.config.ts` | The config file to read.                                    |
 
 `brick db migrate`:
 
-| Flag              | Default                   | Description                              |
-| :---------------- | :------------------------ | :--------------------------------------- |
-| `[entry]`         | `entry` from the config   | The module that default-exports the app. |
-| `--out <dir>`     | `drizzle`                 | The migrations folder to read.           |
-| `--config <path>` | nearest `brick.config.ts` | The config file to read.                 |
+| Flag              | Default                   | Description                      |
+| :---------------- | :------------------------ | :------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that exports the app. |
+| `--out <dir>`     | `drizzle`                 | The migrations folder to read.   |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.         |
 
 `brick db push`:
 
-| Flag              | Default                   | Description                              |
-| :---------------- | :------------------------ | :--------------------------------------- |
-| `[entry]`         | `entry` from the config   | The module that default-exports the app. |
-| `--force`         | off                       | Applies changes that lose data.          |
-| `--config <path>` | nearest `brick.config.ts` | The config file to read.                 |
+| Flag              | Default                   | Description                      |
+| :---------------- | :------------------------ | :------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that exports the app. |
+| `--force`         | off                       | Applies changes that lose data.  |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.         |
 
 ## Config keys
 

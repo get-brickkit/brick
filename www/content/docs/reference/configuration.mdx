@@ -1,10 +1,10 @@
 ---
 title: Configuration
-description: Every option of brick(), every key of brick.config.ts, and the environment variables Brick reads, with types and defaults.
+description: Every option of Brick.App(), every key of brick.config.ts, and the environment variables Brick reads, with types and defaults.
 snippets: checked
 ---
 
-A Brick app has two places for settings. `brick({...})` in the app's entry sets how the app runs. `brick.config.ts` sets what the `brick` CLI and the lint rules do. Every key in both is optional.
+A Brick app has two places for settings. `Brick.App({...})` in the app's entry sets how the app runs. `brick.config.ts` sets what the `brick` CLI and the lint rules do. Every key in both is optional.
 
 ```ts title="brick.config.ts"
 import { defineConfig } from "@brickkit/cli/config";
@@ -17,9 +17,9 @@ export default defineConfig({
 ```
 
 ```ts title="src/app.ts"
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 // ---cut---
-export default brick({
+export default Brick.App({
   prefix: "/api",
   title: "Orders API",
   cors: { origin: "https://app.example.com", credentials: true },
@@ -27,19 +27,19 @@ export default brick({
 });
 ```
 
-## `brick()` options
+## `Brick.App()` options
 
-The type is `BrickOptions`. Nested option types link to the [`@brickkit/core` API reference](/docs/reference/api/core).
+The type is `AppOptions`. Nested option types link to the [`@brickkit/core` API reference](/docs/reference/api/core).
 
 ### Services and layers
 
 | Option     | Type                                                          | Default                                  | Description                                                                                                                                                                       |
 | ---------- | ------------------------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `services` | [`AnyService[]`](/docs/reference/api/core#anyservice)         | Every service `defineService` registered | The services to serve.                                                                                                                                                            |
+| `services` | [`AnyService[]`](/docs/reference/api/core#anyservice)         | Every service `Brick.Service` registered | The services to serve.                                                                                                                                                            |
 | `actions`  | [`AnyAction[]`](/docs/reference/api/core#anyaction)           | None                                     | A literal list of the app's actions. With it, the compiler checks that `layer` provides every service the actions need. It changes nothing at run time.                           |
 | `layer`    | `Layer.Layer<never, any, never>`                              | None                                     | The Effect layer that provides the services the callbacks use. Brick builds it once at `start()`, `serve()`, or `listen()`, and releases it at stop.                              |
 | `role`     | [`Role`](/docs/reference/api/core#role)                       | `"all"`                                  | `"api"` serves HTTP and records events. `"worker"` runs listeners, schedules, workflows, and `background` work, and serves no HTTP. `"all"` does both. `BRICK_ROLE` overrides it. |
-| `plugins`  | [`PluginInstance[]`](/docs/reference/api/core#plugininstance) | None                                     | App-wide plugins from `definePlugin`, in install order.                                                                                                                           |
+| `plugins`  | [`PluginInstance[]`](/docs/reference/api/core#plugininstance) | None                                     | App-wide plugins from `Brick.Plugin`, in install order.                                                                                                                           |
 
 ### HTTP
 
@@ -70,13 +70,12 @@ The type is `BrickOptions`. Nested option types link to the [`@brickkit/core` AP
 
 ### Events, sockets, and storage
 
-| Option           | Type                                                          | Default                         | Description                                                                                                                                                                                                   |
-| ---------------- | ------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `events`         | [`EventsOptions`](/docs/reference/api/core#eventsoptions)     | None                            | Listeners and schedules of no service, and delivery settings. An app whose services have listeners or schedules has events without it. Recording an event needs an `outboxTable()` in the service's database. |
-| `sockets`        | [`SocketsOptions`](/docs/reference/api/core#socketsoptions)   | Local delivery                  | A broker that reaches other processes, such as `redisBroker()`, and the secret that signs replay sequences.                                                                                                   |
-| `drainTimeoutMs` | `number`                                                      | `30000`                         | How long `app.drain()` waits for open raw sockets before it closes them with 1001.                                                                                                                            |
-| `storage`        | [`KeyValueStorage`](/docs/reference/api/core#keyvaluestorage) | None                            | The app's key-value storage from `defineStorage`, for rate limits and webhook replay in services without their own `storage`.                                                                                 |
-| `secrets`        | `{ source?: SecretSource; validate?: boolean }`               | `process.env`, `validate: true` | Where `defineSecret` reads values, and whether every secret is checked at startup.                                                                                                                            |
+| Option           | Type                                                          | Default        | Description                                                                                                                                                                                          |
+| ---------------- | ------------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `events`         | [`EventsOptions`](/docs/reference/api/core#eventsoptions)     | None           | How this process delivers events and runs schedules. An app whose services have listeners or schedules has events without it. Recording an event needs an `outboxTable()` in the service's database. |
+| `sockets`        | [`SocketsOptions`](/docs/reference/api/core#socketsoptions)   | Local delivery | A broker that reaches other processes, such as `redisBroker()`, and the secret that signs replay sequences.                                                                                          |
+| `drainTimeoutMs` | `number`                                                      | `30000`        | How long `app.drain()` waits for open raw sockets before it closes them with 1001.                                                                                                                   |
+| `storage`        | [`KeyValueStorage`](/docs/reference/api/core#keyvaluestorage) | None           | The app's key-value storage from `Brick.Storage`, for rate limits and webhook replay in services without their own `storage`.                                                                        |
 
 ### Monitoring
 
@@ -89,29 +88,29 @@ The type is `BrickOptions`. Nested option types link to the [`@brickkit/core` AP
 
 The file default-exports `defineConfig({...})` from `@brickkit/cli/config`. The CLI uses the `brick.config.ts` in the working folder or the nearest parent, or the file `--config` names. Paths are relative to the folder that holds the file. The type is `BrickConfig`.
 
-| Key                          | Type                                                    | Default                     | Description                                                                                                           |
-| ---------------------------- | ------------------------------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `entry`                      | `string`                                                | `"src/app.ts"`              | The app entry. Its default export is the `BrickApp`.                                                                  |
-| `services`                   | `string`                                                | `"src/services"`            | The folder scanned for definition files.                                                                              |
-| `generated`                  | `string`                                                | `"_brick"`                  | The folder for `services.gen.ts` and the default client contract.                                                     |
-| `client.output`              | `string`                                                | `"<generated>/contract.ts"` | Where `brick gen client` and `brick dev` write the client contract.                                                   |
-| `openapi.output`             | `string`                                                | None                        | Where `brick gen` writes the OpenAPI document.                                                                        |
-| `dev.port`                   | `number`, 1 to 65535                                    | `4000`                      | The port of `brick dev`. `--port` and `PORT` take precedence.                                                         |
-| `dev.frontend`               | `string`                                                | None                        | A command `brick dev` starts once the client contract exists. Needs `client.output`.                                  |
-| `dev.dashboard`              | `false` or `{ port?, historyDays? }`                    | On                          | `false` turns off the `brick dev` dashboard.                                                                          |
-| `dev.dashboard.port`         | `number`, 1 to 65535                                    | `9400`                      | The port of the `brick dev` dashboard.                                                                                |
-| `dev.dashboard.historyDays`  | `number`, 0 or more                                     | `90`                        | Days of requests the dashboard keeps on disk. `0` keeps none.                                                         |
-| `build.outdir`               | `string`                                                | `"dist/brick"`              | Where `brick build` writes.                                                                                           |
-| `build.requestLogging`       | `boolean`                                               | `true`                      | Accepted only as `true`. `false` stops `brick build` with a `ConfigError`. Set `requestLogging` in `brick()` instead. |
-| `dashboard.extension`        | `string`                                                | None                        | A dashboard extension module whose default export is `defineDashboard(...)`.                                          |
-| `dashboard.theme.light`      | `Record<string, string>`                                | None                        | Dashboard theme tokens for light mode.                                                                                |
-| `dashboard.theme.dark`       | `Record<string, string>`                                | None                        | Dashboard theme tokens for dark mode.                                                                                 |
-| `dashboard.theme.radius`     | `string`                                                | None                        | A CSS length for the dashboard's corner radius.                                                                       |
-| `dashboard.theme.fonts.sans` | `string`                                                | None                        | A CSS `font-family` value for text.                                                                                   |
-| `dashboard.theme.fonts.mono` | `string`                                                | None                        | A CSS `font-family` value for code.                                                                                   |
-| `lint.presets`               | `("recommended" \| "layout" \| "strict" \| "plugin")[]` | None                        | The lint presets `brick lint` applies.                                                                                |
-| `lint.rules`                 | `Record<string, "error" \| "warn" \| "off">`            | None                        | A severity for each lint rule.                                                                                        |
-| `lint.ignore`                | `string[]`                                              | None                        | Glob patterns `brick lint` skips.                                                                                     |
+| Key                          | Type                                                    | Default                     | Description                                                                                                               |
+| ---------------------------- | ------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `entry`                      | `string`                                                | `"src/app.ts"`              | The app entry. It exports the app, as its default export or as `app`.                                                     |
+| `services`                   | `string`                                                | `"src/services"`            | The folder scanned for definition files.                                                                                  |
+| `generated`                  | `string`                                                | `"_brick"`                  | The folder for `services.gen.ts` and the default client contract.                                                         |
+| `client.output`              | `string`                                                | `"<generated>/contract.ts"` | Where `brick gen client` and `brick dev` write the client contract.                                                       |
+| `openapi.output`             | `string`                                                | None                        | Where `brick gen` writes the OpenAPI document.                                                                            |
+| `dev.port`                   | `number`, 1 to 65535                                    | `4000`                      | The port of `brick dev`. `--port` and `PORT` take precedence.                                                             |
+| `dev.frontend`               | `string`                                                | None                        | A command `brick dev` starts once the client contract exists. Needs `client.output`.                                      |
+| `dev.dashboard`              | `false` or `{ port?, historyDays? }`                    | On                          | `false` turns off the `brick dev` dashboard.                                                                              |
+| `dev.dashboard.port`         | `number`, 1 to 65535                                    | `9400`                      | The port of the `brick dev` dashboard.                                                                                    |
+| `dev.dashboard.historyDays`  | `number`, 0 or more                                     | `90`                        | Days of requests the dashboard keeps on disk. `0` keeps none.                                                             |
+| `build.outdir`               | `string`                                                | `"dist/brick"`              | Where `brick build` writes.                                                                                               |
+| `build.requestLogging`       | `boolean`                                               | `true`                      | Accepted only as `true`. `false` stops `brick build` with a `ConfigError`. Set `requestLogging` in `Brick.App()` instead. |
+| `dashboard.extension`        | `string`                                                | None                        | A dashboard extension module whose default export is `defineDashboard(...)`.                                              |
+| `dashboard.theme.light`      | `Record<string, string>`                                | None                        | Dashboard theme tokens for light mode.                                                                                    |
+| `dashboard.theme.dark`       | `Record<string, string>`                                | None                        | Dashboard theme tokens for dark mode.                                                                                     |
+| `dashboard.theme.radius`     | `string`                                                | None                        | A CSS length for the dashboard's corner radius.                                                                           |
+| `dashboard.theme.fonts.sans` | `string`                                                | None                        | A CSS `font-family` value for text.                                                                                       |
+| `dashboard.theme.fonts.mono` | `string`                                                | None                        | A CSS `font-family` value for code.                                                                                       |
+| `lint.presets`               | `("recommended" \| "layout" \| "strict" \| "plugin")[]` | None                        | The lint presets `brick lint` applies.                                                                                    |
+| `lint.rules`                 | `Record<string, "error" \| "warn" \| "off">`            | None                        | A severity for each lint rule.                                                                                            |
+| `lint.ignore`                | `string[]`                                              | None                        | Glob patterns `brick lint` skips.                                                                                         |
 
 The CLI validates the file when it loads it. An unknown key, a wrong type, or `dev.frontend` without `client.output` stops the command with a `ConfigError` that names the key, such as `brick.config.ts: dev.port must be a port number`.
 
@@ -131,9 +130,9 @@ A port outside 1 to 65535 stops the command with `Invalid port: <n>. Port must b
 | Variable                  | Read by                    | Effect                                                                                                                                               |
 | ------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PORT`                    | `brick dev`, `brick start` | The port, after `--port`.                                                                                                                            |
-| `BRICK_ROLE`              | `brick()`                  | The process role: `api`, `worker`, or `all`. It overrides the `role` option. `brick start --role` sets it. Any other value stops the app at startup. |
-| `BRICK_DASHBOARD_KEY`     | `brick()`                  | The key the dashboard signs identities with. `brick dev` and the Vite plugin set it. Without it, the key is random for each process.                 |
+| `BRICK_ROLE`              | `Brick.App()`              | The process role: `api`, `worker`, or `all`. It overrides the `role` option. `brick start --role` sets it. Any other value stops the app at startup. |
+| `BRICK_DASHBOARD_KEY`     | `Brick.App()`              | The key the dashboard signs identities with. `brick dev` and the Vite plugin set it. Without it, the key is random for each process.                 |
 | `S3_BUCKET`, `AWS_BUCKET` | `s3()`                     | The bucket when `s3()` gets no `bucket` option.                                                                                                      |
 | `NODE_ENV`                | `s3({ local })`            | With `production`, a storage that uses a local folder logs a warning once.                                                                           |
 
-`defineSecret` reads its values from `process.env` by default, which Bun fills from `.env`.
+An Effect `Config` reads from the environment by default, which Bun fills from `.env`. See [Configuration and secrets](/docs/configuration-and-secrets).

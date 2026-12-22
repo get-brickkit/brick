@@ -1,21 +1,16 @@
-import { expect, it } from "bun:test";
-import { Context, Effect, Layer, Ref, Schema } from "effect";
-import { TestClock } from "effect/testing";
+import { expect, it, spyOn } from "bun:test";
 import {
-  Forbidden,
-  background,
-  defineDatabase,
-  defineListener,
-  defineSchedule,
-  defineService,
-  emitEvent,
-  defineMiddleware,
-  outboxTable,
-  defineSecret,
-  resetSecrets,
-  scheduleTable,
-  Unauthorized,
-} from "../src";
+  Config,
+  ConfigProvider,
+  Context,
+  Effect,
+  Layer,
+  Redacted,
+  Ref,
+  Schema,
+} from "effect";
+import { TestClock } from "effect/testing";
+import * as Brick from "../src";
 import { TestApp } from "../src/testing";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { effectTestApp } from "./helpers";
@@ -27,16 +22,16 @@ const settle = Effect.yieldNow.pipe(Effect.repeat({ times: 3 }));
 
 /** An orders service whose middleware provides the caller, and an action that records who shipped what. */
 function orders() {
-  const service = defineService("orders", {
+  const service = Brick.Service("orders", {
     middleware: [
-      defineMiddleware({
+      Brick.Middleware({
         provides: Actor,
-        error: Unauthorized,
+        error: Brick.Unauthorized,
         resolve: ({ request }) => {
           const id = request.headers.get("x-user");
           return id
             ? Effect.succeed({ id })
-            : Effect.fail(new Unauthorized({ message: "Sign in" }));
+            : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
         },
       }),
     ],
@@ -47,7 +42,7 @@ function orders() {
     output: Schema.Struct({ tracking: Schema.String }),
     guard: function* () {
       if ((yield* Actor).id === "banned")
-        return yield* new Forbidden({ message: "No" });
+        return yield* new Brick.Forbidden({ message: "No" });
     },
     execute: function* ({ input }) {
       const actor = yield* Actor;
@@ -64,7 +59,7 @@ const SentLive = Layer.effect(Sent)(Ref.make<string[]>([]));
 const as = (id: string) => Layer.succeed(Actor)({ id });
 
 it("builds an app with a fetch that needs no port, and cleans it up", async () => {
-  const service = defineService("orders");
+  const service = Brick.Service("orders");
   service.action({
     name: "ship",
     input: Schema.Struct({ id: Schema.String }),
@@ -89,17 +84,37 @@ it("builds an app with a fetch that needs no port, and cleans it up", async () =
   ).rejects.toThrow();
 });
 
-it("starts without the app's secrets, which a test's doubles replace, unless asked to check them", async () => {
-  defineSecret("BRICK_TESTAPP_MISSING");
-  try {
-    const { cleanup } = await effectTestApp({ services: [] });
-    await cleanup();
-    await expect(
-      effectTestApp({ services: [], secrets: { validate: true } }),
-    ).rejects.toThrow("Missing required secrets: BRICK_TESTAPP_MISSING");
-  } finally {
-    resetSecrets();
-  }
+it("starts without the config its calls do not reach, and names the one a call does", async () => {
+  const pay = Brick.Service("pay", {
+    config: { key: Config.Redacted("TESTAPP_KEY"), unused: Config.Port("P") },
+  });
+  const charge = pay.action({
+    name: "charge",
+    execute: ({ ctx }) => Effect.succeed(Redacted.value(ctx.config.key)),
+  });
+  const plain = pay.action({ name: "plain", execute: () => Effect.succeed(1) });
+  const provided = ConfigProvider.layer(
+    ConfigProvider.fromEnvRecord({ TESTAPP_KEY: "sk_test" }),
+  );
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      expect(yield* plain.run()).toBe(1);
+      expect(yield* charge.run()).toBe("sk_test");
+    }).pipe(
+      Effect.provide(TestApp.layer({ services: [pay], layer: provided })),
+    ),
+  );
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  const error = await Effect.runPromise(
+    Effect.flip(charge.run()).pipe(
+      Effect.provide(TestApp.layer({ services: [pay] })),
+    ),
+  );
+  expect(error._tag).toBe("InternalServerError");
+  expect(log.mock.calls.flat().map(String).join(" ")).toContain(
+    "Missing required config: TESTAPP_KEY",
+  );
+  log.mockRestore();
 });
 
 it("runs an action in the test's own Effect, with a double for what the middleware provides", async () => {
@@ -158,7 +173,7 @@ it("shares its layer between run and fetch, and stops with the scope", async () 
 
 it("drives a background loop with the TestClock", async () => {
   let polls = 0;
-  const poller = background(
+  const poller = Brick.background(
     "test.poll",
     Effect.sync(() => void polls++),
     { every: "10 seconds" },
@@ -186,10 +201,10 @@ it("drives a background loop with the TestClock", async () => {
 
 /** A service over an in-memory database with the schedule and outbox tables, and the layer that creates them. */
 function eventsApp(name: string) {
-  const database = defineDatabase({
+  const database = Brick.Database("main", {
     tables: {
-      schedules: scheduleTable("sqlite"),
-      outbox: outboxTable("sqlite"),
+      schedules: Brick.scheduleTable("sqlite"),
+      outbox: Brick.outboxTable("sqlite"),
     },
     sqlite: ":memory:",
   });
@@ -198,13 +213,13 @@ function eventsApp(name: string) {
       Effect.andThen(db.run(SCHEDULES_DDL), db.run(OUTBOX_DDL)),
     ),
   ).pipe(Layer.provide(database.layer));
-  return { service: defineService(name, { database }), migrate };
+  return { service: Brick.Service(name, { database }), migrate };
 }
 
 it("drives a schedule with the TestClock", async () => {
   const { service, migrate } = eventsApp("clock_schedules");
   let runs = 0;
-  const tick = defineSchedule({
+  service.schedule({
     name: "tick",
     every: "1m",
     run: () => Effect.sync(() => void runs++),
@@ -226,7 +241,7 @@ it("drives a schedule with the TestClock", async () => {
         TestApp.layer({
           services: [service],
           layer: migrate,
-          events: { schedules: [tick], dispatch: { timer: false } },
+          events: { dispatch: { timer: false } },
         }),
       ),
     ),
@@ -236,7 +251,7 @@ it("drives a schedule with the TestClock", async () => {
 it("waits out an outbox retry on the TestClock", async () => {
   const { service, migrate } = eventsApp("clock_outbox");
   let attempts = 0;
-  const flaky = defineListener({
+  service.listener({
     name: "flaky",
     on: "mail.*",
     run: () =>
@@ -247,7 +262,9 @@ it("waits out an outbox retry on the TestClock", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
       const { app } = yield* TestApp;
-      yield* Effect.promise(() => app.runPromise(emitEvent("mail.queued", {})));
+      yield* Effect.promise(() =>
+        app.runPromise(Brick.emitEvent("mail.queued", {})),
+      );
       const drain = Effect.promise(() => app.events!.drain());
       yield* drain;
       expect(attempts).toBe(1);
@@ -262,7 +279,7 @@ it("waits out an outbox retry on the TestClock", async () => {
         TestApp.layer({
           services: [service],
           layer: migrate,
-          events: { listeners: [flaky], dispatch: { timer: false } },
+          events: { dispatch: { timer: false } },
         }),
       ),
     ),

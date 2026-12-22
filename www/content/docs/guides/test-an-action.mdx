@@ -13,14 +13,7 @@ You need a Brick app with a SQLite database. The [quickstart](/docs/quickstart) 
 The test needs the service, the action, the service that the middleware provides, and the services of the app's layer. Export them from the app. The database file comes from `DATABASE_FILE`, so a test can use an in-memory database.
 
 ```ts title="src/app.ts"
-import {
-  Unauthorized,
-  brick,
-  defineDatabase,
-  defineService,
-  defineMiddleware,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 
@@ -30,7 +23,7 @@ const orders = sqliteTable("orders", {
   placedBy: text("placed_by").notNull(),
 });
 
-const database = defineDatabase({
+const database = Brick.Database("shop", {
   sqlite: process.env.DATABASE_FILE ?? "./app.db",
   tables: { orders },
 });
@@ -46,17 +39,17 @@ export class Mailer extends Context.Service<
 >()("app/Mailer") {}
 
 // Reads the caller from a header. Replace it with your session lookup.
-const signedIn = defineMiddleware({
+const signedIn = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user-id");
     return id
       ? Effect.succeed({ id, email: `${id}@example.com` })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 
-export const shop = defineService("shop", { database, middleware: [signedIn] });
+export const shop = Brick.Service("shop", { database, middleware: [signedIn] });
 
 export const placeOrder = shop.action({
   name: "placeOrder",
@@ -74,7 +67,7 @@ export const placeOrder = shop.action({
 });
 
 // Creates the tables at startup. Use migrations in production.
-export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+export const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
@@ -82,7 +75,7 @@ const MailerLive = Layer.succeed(Mailer)({
   send: (to, subject) => Effect.log(`Mail to ${to}: ${subject}`),
 });
 
-export default brick({
+export default Brick.App({
   services: [shop],
   layer: Layer.mergeAll(migrated, MailerLive),
 });
@@ -102,7 +95,7 @@ Each test that builds the app opens its own connection, so each test starts with
 
 ## Write the tests
 
-`TestApp.layer` from `@brickkit/core/testing` takes the same options as `brick` and builds the app for one test. Pass a layer with the fake mailer in place of `MailerLive`. The app starts when the layer is built and stops when the test's Effect ends.
+`TestApp.layer` from `@brickkit/core/testing` takes the same options as `Brick.App()` and builds the app for one test. Pass a layer with the fake mailer in place of `MailerLive`. The app starts when the layer is built and stops when the test's Effect ends.
 
 ```ts title="test/shop.test.ts"
 import { expect, test } from "bun:test";

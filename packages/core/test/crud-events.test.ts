@@ -2,23 +2,8 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
-import {
-  Sensitive,
-  crud,
-  crudEventName,
-  crudEventSource,
-  defineDatabase,
-  defineEvents,
-  defineListener,
-  defineService,
-  emitEvent,
-  isCrudEvent,
-  defineMiddleware,
-  outboxTable,
-  Unauthorized,
-  type AnyMiddleware,
-  type EventDelivery,
-} from "../src";
+import * as Brick from "../src";
+import { makeListener } from "../src/events/listener";
 import type { AnySchema } from "../src/action";
 import { createEvents } from "../src/events/hub";
 import { OUTBOX_DDL } from "./events-helpers";
@@ -30,7 +15,7 @@ const people = sqliteTable("people", {
   owner: text("owner"),
   secret: text("secret"),
 });
-const outbox = outboxTable("sqlite");
+const outbox = Brick.outboxTable("sqlite");
 
 const runtimes: { dispose(): Promise<void> }[] = [];
 afterEach(async () => {
@@ -41,19 +26,19 @@ let serial = 0;
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
 /** Resolves the caller from the `x-user` header. */
-const Signed = defineMiddleware({
+const Signed = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user");
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 
 interface FixtureOptions {
-  middleware?: readonly AnyMiddleware[];
+  middleware?: readonly Brick.AnyMiddleware[];
   crud?: Record<string, unknown>;
   on?: string[];
   /** `false`: the app has no `events`. */
@@ -64,16 +49,16 @@ interface FixtureOptions {
 }
 
 function fixture(options: FixtureOptions = {}) {
-  const database = defineDatabase({
+  const database = Brick.Database("main", {
     tables: options.outbox === false ? { people } : { people, outbox },
     sqlite: ":memory:",
   });
-  const service = defineService(`crud_events_${++serial}`, {
+  const service = Brick.Service(`crud_events_${++serial}`, {
     database,
     ...(options.middleware ? { middleware: options.middleware } : {}),
     ...(options.catalog ? { events: options.catalog } : {}),
   });
-  const resource: any = crud(service, {
+  const resource: any = Brick.crud(service, {
     name: "person",
     table: people,
     id: people.id,
@@ -87,7 +72,7 @@ function fixture(options: FixtureOptions = {}) {
     },
     ...options.crud,
   } as any);
-  const seen: EventDelivery[] = [];
+  const seen: Brick.EventDelivery[] = [];
   const migrate = Layer.effectDiscard(
     Effect.flatMap(database.Database, (db: any) =>
       Effect.andThen(
@@ -105,7 +90,7 @@ function fixture(options: FixtureOptions = {}) {
       : createEvents(
           {
             listeners: [
-              defineListener({
+              makeListener({
                 name: "recorder",
                 on: options.on ?? ["person.*"],
                 run: (delivery) => Effect.sync(() => void seen.push(delivery)),
@@ -144,7 +129,7 @@ describe("sensitive fields", () => {
   }) => ({
     id: { read: true, filter: ["eq"] as const },
     name: { read: true, create: true, update: true },
-    secret: { ...secret, schema: Sensitive(Schema.String) },
+    secret: { ...secret, schema: Brick.Sensitive(Schema.String) },
   });
 
   it("refuses a sensitive field that reads would return", () => {
@@ -164,7 +149,7 @@ describe("sensitive fields", () => {
             name: { read: true, create: true },
             token: {
               read: true,
-              schema: Sensitive(Schema.String),
+              schema: Brick.Sensitive(Schema.String),
               resolve: ({ rows }: any) => Effect.succeed(rows.map(() => "x")),
             },
           },
@@ -411,7 +396,7 @@ describe("what does not emit", () => {
         hooks: {
           afterCreate: ({ row }: any) =>
             Effect.gen(function* () {
-              yield* emitEvent("person.welcomed", { name: row.name });
+              yield* Brick.emitEvent("person.welcomed", { name: row.name });
               if (row.name === "Bad")
                 return yield* Effect.die("after the event");
             }),
@@ -598,7 +583,7 @@ describe("the event catalog of a service", () => {
     const { service } = fixture({ catalog });
     expect(service.events.shipped.name).toBe(`${service.name}.shipped`);
     expect(service.hasCatalog).toBe(true);
-    const plain = defineService("plain");
+    const plain = Brick.Service("plain");
     expect(plain.hasCatalog).toBe(false);
     expect(plain.events).toEqual({});
   });
@@ -609,7 +594,7 @@ describe("the event catalog of a service", () => {
       on: ["*"],
     });
     const emit = (name: string | any, payload: unknown) =>
-      run(emitEvent(name, payload));
+      run(Brick.emitEvent(name, payload));
     await emit(service.events.shipped, { id: "o1" });
     await emit(`${service.name}.shipped`, { id: "o2" });
     await run(resource.create.run({ name: "Ada" }));
@@ -631,31 +616,28 @@ describe("the event catalog of a service", () => {
 
   it("lets a service without a catalog record any name", async () => {
     const { run, rows } = fixture({ on: ["*"] });
-    await run(emitEvent("anything.goes", { a: 1 }));
+    await run(Brick.emitEvent("anything.goes", { a: 1 }));
     expect(await rows()).toHaveLength(1);
   });
 
   it("refuses a catalog payload that marks a field Sensitive", () => {
     expect(() =>
-      defineService("secrets", {
-        events: { leaked: Schema.Struct({ token: Sensitive(Schema.String) }) },
+      Brick.Service("secrets", {
+        events: {
+          leaked: Schema.Struct({ token: Brick.Sensitive(Schema.String) }),
+        },
       }),
     ).toThrow("payload marks '/token' Sensitive");
-  });
-
-  it("keeps defineEvents for events declared away from a service", () => {
-    const orders = defineEvents("orders", { shipped: Schema.Struct({}) });
-    expect(orders.shipped.name).toBe("orders.shipped");
   });
 });
 
 describe("crud event names", () => {
   it("names the event, its source, and tells a CRUD event from another", () => {
-    expect(crudEventName("person", "update")).toBe("person.update");
-    expect(crudEventSource("people", "person")).toBe("people.person");
-    expect(isCrudEvent("person.create", ["person"])).toBe(true);
-    expect(isCrudEvent("person.rename", ["person"])).toBe(false);
-    expect(isCrudEvent("other.create", ["person"])).toBe(false);
-    expect(isCrudEvent("create", ["person"])).toBe(false);
+    expect(Brick.crudEventName("person", "update")).toBe("person.update");
+    expect(Brick.crudEventSource("people", "person")).toBe("people.person");
+    expect(Brick.isCrudEvent("person.create", ["person"])).toBe(true);
+    expect(Brick.isCrudEvent("person.rename", ["person"])).toBe(false);
+    expect(Brick.isCrudEvent("other.create", ["person"])).toBe(false);
+    expect(Brick.isCrudEvent("create", ["person"])).toBe(false);
   });
 });

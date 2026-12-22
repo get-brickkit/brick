@@ -56,7 +56,7 @@ export const decodeResult = (text: string) =>
 
 /**
  * The rows of the engine's state, which the dashboard reads for its Workflows
- * view. `workflowEngine` provides it beside the engine; `brick()` reads it from
+ * view. `workflowEngine` provides it beside the engine; `Brick.App()` reads it from
  * the app's runtime. The keys are the engine's own, so it is read with
  * `workflowRuns` only.
  */
@@ -166,7 +166,7 @@ export interface WorkflowEngineOptions {
  *
  * @example
  * const engine = workflowEngine(database, { retention: { doneDays: 3 } });
- * brick({ services, layer: Layer.mergeAll(engine, Layer.provide(OrderFlow.toLayer(run), engine)) });
+ * Brick.App({ services, layer: Layer.mergeAll(engine, Layer.provide(OrderFlow.toLayer(run), engine)) });
  */
 export function workflowEngine<TClient = never>(
   database: DatabaseHandle<any, any, TClient>,

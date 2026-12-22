@@ -10,7 +10,7 @@ import {
   resolve,
   sep,
 } from "node:path";
-import type { DocumentationOptions } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { bundleComponents } from "./dashboard-extension";
 import {
   decode,
@@ -238,7 +238,7 @@ function resolveInside(from: string, href: string): string | undefined {
  */
 export class DevDocs {
   readonly #root: string;
-  readonly #documentation: DocumentationOptions;
+  readonly #documentation: Brick.DocumentationOptions;
   readonly #base: string;
   readonly #fumadocs: Fumadocs;
   readonly #warn: (message: string) => void;
@@ -259,7 +259,7 @@ export class DevDocs {
 
   constructor(
     base: string,
-    documentation: DocumentationOptions,
+    documentation: Brick.DocumentationOptions,
     fumadocs: Fumadocs,
     warn: (message: string) => void,
   ) {
@@ -650,7 +650,7 @@ function simplify(tree: RawTree | undefined): DocsTree {
 /** Open a docs folder; says what is missing when it cannot be shown. */
 export async function openDocs(options: {
   base: string;
-  documentation: DocumentationOptions;
+  documentation: Brick.DocumentationOptions;
   warn: (message: string) => void;
 }): Promise<OpenedDocs> {
   const fumadocs = await loadFumadocs();
@@ -708,7 +708,7 @@ export class DocsHost {
    */
   configure(
     base: string,
-    documentation: DocumentationOptions | undefined,
+    documentation: Brick.DocumentationOptions | undefined,
   ): Promise<void> {
     this.#pending = this.#pending.then(() =>
       this.#configure(base, documentation),
@@ -718,7 +718,7 @@ export class DocsHost {
 
   async #configure(
     base: string,
-    documentation: DocumentationOptions | undefined,
+    documentation: Brick.DocumentationOptions | undefined,
   ): Promise<void> {
     const key = JSON.stringify([base, documentation ?? null]);
     if (key === this.#key) return;

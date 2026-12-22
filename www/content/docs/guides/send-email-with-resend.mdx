@@ -13,14 +13,8 @@ You need a Brick app and a Resend API key (it starts with `re_`). The [quickstar
 Code that calls the mailer depends on the `Mailer` service and its typed `MailError`. It does not depend on Resend. The `ResendMailer` layer is the one place that knows Resend's URL, its headers, and its answers.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineSecret,
-  defineService,
-  defineMiddleware,
-  Unauthorized,
-} from "@brickkit/core";
-import { Context, Data, Effect, Layer, Schema } from "effect";
+import * as Brick from "@brickkit/core";
+import { Config, Context, Data, Effect, Layer, Redacted, Schema } from "effect";
 
 export interface Email {
   readonly from: string;
@@ -39,59 +33,61 @@ export class Mailer extends Context.Service<
   { readonly send: (email: Email) => Effect.Effect<{ id: string }, MailError> }
 >()("app/Mailer") {}
 
-const resendKey = defineSecret("RESEND_API_KEY");
-const resendUrl = defineSecret("RESEND_BASE_URL").default(
-  "https://api.resend.com",
+const resendKey = Config.Redacted("RESEND_API_KEY");
+const resendUrl = Config.String("RESEND_BASE_URL").pipe(
+  Config.withDefault("https://api.resend.com"),
 );
 
-export const ResendMailer = Layer.sync(Mailer, () => {
-  const key = resendKey.require();
-  const baseUrl = resendUrl.require();
-  return {
-    send: (email) =>
-      Effect.gen(function* () {
-        const response = yield* Effect.tryPromise({
-          try: (signal) =>
-            fetch(`${baseUrl}/emails`, {
-              method: "POST",
-              headers: {
-                authorization: `Bearer ${key}`,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify(email),
-              signal,
-            }),
-          catch: (cause) =>
-            new MailError({ status: 0, message: String(cause) }),
-        }).pipe(
-          Effect.timeout("10 seconds"),
-          Effect.catchTag("TimeoutError", () =>
-            Effect.fail(
-              new MailError({
-                status: 0,
-                message: "Resend did not answer in 10s",
+export const ResendMailer = Layer.effect(Mailer)(
+  Effect.gen(function* () {
+    const key = Redacted.value(yield* resendKey);
+    const baseUrl = yield* resendUrl;
+    return {
+      send: (email) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.tryPromise({
+            try: (signal) =>
+              fetch(`${baseUrl}/emails`, {
+                method: "POST",
+                headers: {
+                  authorization: `Bearer ${key}`,
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify(email),
+                signal,
               }),
+            catch: (cause) =>
+              new MailError({ status: 0, message: String(cause) }),
+          }).pipe(
+            Effect.timeout("10 seconds"),
+            Effect.catchTag("TimeoutError", () =>
+              Effect.fail(
+                new MailError({
+                  status: 0,
+                  message: "Resend did not answer in 10s",
+                }),
+              ),
             ),
-          ),
-        );
-        const body = yield* Effect.tryPromise({
-          try: () =>
-            response.json() as Promise<{ id?: string; message?: string }>,
-          catch: () =>
-            new MailError({
-              status: response.status,
-              message: "Resend sent a body that is not JSON",
-            }),
-        });
-        if (!response.ok || !body.id)
-          return yield* new MailError({
-            status: response.status,
-            message: body.message ?? response.statusText,
+          );
+          const body = yield* Effect.tryPromise({
+            try: () =>
+              response.json() as Promise<{ id?: string; message?: string }>,
+            catch: () =>
+              new MailError({
+                status: response.status,
+                message: "Resend sent a body that is not JSON",
+              }),
           });
-        return { id: body.id };
-      }),
-  };
-});
+          if (!response.ok || !body.id)
+            return yield* new MailError({
+              status: response.status,
+              message: body.message ?? response.statusText,
+            });
+          return { id: body.id };
+        }),
+    };
+  }),
+);
 
 class MailNotSent extends Schema.TaggedError<MailNotSent>()(
   "MailNotSent",
@@ -104,15 +100,15 @@ export class Actor extends Context.Service<Actor, { readonly id: string }>()(
 ) {}
 
 // A demo token. A real app checks a session.
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer demo-token"
       ? Effect.succeed({ id: "demo" })
-      : Effect.fail(new Unauthorized({ message: "Sign in first" })),
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" })),
 });
 
-export const accounts = defineService("accounts", {
+export const accounts = Brick.Service("accounts", {
   middleware: [Authenticated],
 });
 
@@ -143,7 +139,7 @@ export const invite = accounts.action({
   },
 });
 
-export default brick({ services: [accounts], layer: ResendMailer });
+export default Brick.App({ services: [accounts], layer: ResendMailer });
 ```
 
 `ResendMailer` sends `POST /emails` with the key as a bearer token, as [Resend's API reference](https://resend.com/docs/api-reference/emails/send-email) describes. Resend answers `{ "id": "..." }` on success. On failure, it answers a 4xx or 5xx status with a `message`. The layer turns every way a call can go wrong into a `MailError`:
@@ -154,7 +150,7 @@ export default brick({ services: [accounts], layer: ResendMailer });
 
 The action maps `MailError` to `MailNotSent`, a declared error. The caller then gets a 502 with code `MAIL_NOT_SENT` and Resend's status in `details`, instead of a bare 500.
 
-`defineSecret("RESEND_API_KEY")` declares the key. The app checks every declared secret when it starts, so a missing key stops the app at boot, not at the first email. `RESEND_BASE_URL` defaults to `https://api.resend.com`. Set it to send to a local stand-in instead of Resend.
+`Config.Redacted("RESEND_API_KEY")` declares the key, and the layer reads it once when the app starts, so a missing key stops the app at boot, not at the first email. `RESEND_BASE_URL` defaults to `https://api.resend.com`. Set it to send to a local stand-in instead of Resend.
 
 ## Set the API key
 

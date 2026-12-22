@@ -1,10 +1,10 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Cause, Clock, Effect, Redacted } from "effect";
 import type { Handled, Yielded } from "./handler";
-import type { SecretRef } from "./secrets";
+import { holdConfigs, readSetting, type Setting } from "./config";
 import type { WebhookRequest, WebhookVerifier } from "./webhook";
 
-type SecretInput = string | Redacted.Redacted<string> | SecretRef<string>;
+type SecretInput = Setting | Redacted.Redacted<string>;
 /** What a secret lookup finds: one secret, several, or `undefined` for none (the delivery is refused). */
 type Found = SecretInput | readonly SecretInput[] | undefined;
 /**
@@ -21,27 +21,31 @@ type Found = SecretInput | readonly SecretInput[] | undefined;
 export type WebhookSecretLookup<R = never, Y extends Yielded = never> = (
   request: WebhookRequest,
 ) => Handled<Found, unknown, R, Y>;
-/** One secret, or several so a secret can be rotated: any one that verifies accepts. A `Redacted` keeps it out of logs; a `SecretRef` (from `defineSecret`) is read at each delivery. A function looks it up per delivery. */
+/** One secret, or several so a secret can be rotated: any one that verifies accepts. A `Redacted` keeps it out of logs. A `Config` such as `Config.Redacted("STRIPE_WEBHOOK_SECRET")` is read from the app's `ConfigProvider`, and checked when the app starts. A function looks it up per delivery. */
 export type WebhookSecret<R = never, Y extends Yielded = never> =
   | SecretInput
   | readonly SecretInput[]
   | WebhookSecretLookup<R, Y>;
 
-function valuesOf(secret: SecretInput | readonly SecretInput[]): string[] {
-  const list: readonly SecretInput[] = Array.isArray(secret)
-    ? secret
-    : [secret as SecretInput];
-  const values = list.map((item) =>
-    typeof item === "string"
-      ? item
-      : Redacted.isRedacted(item)
-        ? Redacted.value(item)
-        : item.require(),
+const listOf = (
+  secret: SecretInput | readonly SecretInput[],
+): readonly SecretInput[] =>
+  Array.isArray(secret) ? secret : [secret as SecretInput];
+
+const valuesOf = (secret: SecretInput | readonly SecretInput[]) =>
+  Effect.flatMap(
+    Effect.forEach(listOf(secret), (item) => readSetting(item)),
+    (values) =>
+      !values.length || values.some((value) => !value.trim())
+        ? Effect.die(new Error("A webhook secret is empty"))
+        : Effect.succeed(values),
   );
-  if (!values.length || values.some((value) => !value.trim()))
-    throw new Error("A webhook secret is empty");
-  return values;
-}
+
+/** Notes the `Config`s of a verifier's secrets, which the app checks when it starts. */
+const holding = <T extends object>(
+  secret: WebhookSecret<any, any>,
+  verify: T,
+): T => holdConfigs(verify, typeof secret === "function" ? [] : listOf(secret));
 
 /** A secret lookup failed (an Effect failure, a throw or a defect): the webhook answers 503. Carries the error's class or tag, never its message. */
 export class SecretLookupFailed extends Error {
@@ -58,7 +62,7 @@ const kindOf = (error: unknown): string =>
 
 /**
  * How a verifier gets its secrets for a delivery: `undefined` when a lookup
- * found none. A fixed secret is read at each delivery, as before. The lookup
+ * found none. A fixed secret fails with a `ConfigProblem` when its `Config` cannot be read. The lookup
  * runs in a `webhook.secret` span, and what fails inside it is replaced by a
  * `SecretLookupFailed` before the span ends, so no trace holds the lookup's
  * message, stack or cause.
@@ -68,8 +72,7 @@ function secretsOf<R, Y extends Yielded>(
 ): (
   request: WebhookRequest,
 ) => Effect.Effect<string[] | undefined, unknown, R | Effect.Services<Y>> {
-  if (typeof secret !== "function")
-    return () => Effect.sync(() => valuesOf(secret));
+  if (typeof secret !== "function") return () => valuesOf(secret);
   const lookup = secret as (request: WebhookRequest) => unknown;
   const traced = Effect.fn("webhook.secret")(function* (
     request: WebhookRequest,
@@ -80,8 +83,8 @@ function secretsOf<R, Y extends Yielded>(
       Effect.isEffect(result) ? result : Effect.gen(() => result as never)
     ) as Effect.Effect<Found, unknown, R | Effect.Services<Y>>;
     // Replaced inside the span, so the span records the class and nothing else.
-    return yield* Effect.map(effect, (found) =>
-      found == null ? undefined : valuesOf(found),
+    return yield* Effect.flatMap(effect, (found) =>
+      found == null ? Effect.succeed(undefined) : valuesOf(found),
     ).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
@@ -167,7 +170,10 @@ export function hmacSignature<R = never, Y extends Yielded = never>(
         expected,
       );
     });
-  return Object.assign(verify, { signsBody: true as const });
+  return holding(
+    options.secret,
+    Object.assign(verify, { signsBody: true as const }),
+  );
 }
 
 function keyOf(secret: string): Buffer {
@@ -242,10 +248,13 @@ export function standardWebhooks<R = never, Y extends Yielded = never>(
       }
       return ok ? { eventId: id } : false;
     });
-  return Object.assign(verify, {
-    suppliesEventId: true as const,
-    signsBody: true as const,
-  });
+  return holding(
+    options.secret,
+    Object.assign(verify, {
+      suppliesEventId: true as const,
+      signsBody: true as const,
+    }),
+  );
 }
 
 export interface StripeSignatureOptions<R = never, Y extends Yielded = never> {
@@ -298,7 +307,10 @@ export function stripeSignature<R = never, Y extends Yielded = never>(
         ok = matchesAnyWithoutShortCircuit(signature, expected) || ok;
       return ok;
     });
-  return Object.assign(verify, { signsBody: true as const });
+  return holding(
+    options.secret,
+    Object.assign(verify, { signsBody: true as const }),
+  );
 }
 
 export interface TwilioSignatureOptions<R = never, Y extends Yielded = never> {
@@ -328,7 +340,7 @@ export function twilioSignature<R = never, Y extends Yielded = never>(
   options: TwilioSignatureOptions<R, Y>,
 ): WebhookVerifier<R | Effect.Services<Y>> {
   const tokens = secretsOf(options.authToken);
-  return (request) =>
+  const verify: WebhookVerifier<R | Effect.Services<Y>> = (request) =>
     Effect.gen(function* () {
       const given = request.headers.get("x-twilio-signature");
       if (!given) return false;
@@ -372,4 +384,5 @@ export function twilioSignature<R = never, Y extends Yielded = never>(
         );
       });
     });
+  return holding(options.authToken, verify);
 }

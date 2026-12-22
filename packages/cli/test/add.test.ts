@@ -42,8 +42,7 @@ describe("brick add", () => {
         `import { shop } from "./services/shop/shop.service";`,
       );
       expect(entry).toContain("services: [orders, shop]");
-      expect(entry).toContain("listeners: [onCheckout]");
-      expect(entry).toContain("schedules: [sweepCarts]");
+      expect(entry).not.toContain("onCheckout");
       expect(read(root, "src/services/shop/shop.service.ts")).toContain(
         "tables: { cart: cartTable }",
       );
@@ -110,15 +109,15 @@ describe("brick add", () => {
     async () => {
       const root = await app();
       const app0 = read(root, "src/app.ts");
-      const result = await add(root, "listener", "send-receipt", "--dry-run");
+      const result = await add(root, "service", "billing", "--dry-run");
       expect(result.code).toBe(0);
       expect(result.stdout).toContain(
-        `would create ${S}/listeners/send-receipt.listener.ts`,
+        "would create src/services/billing/billing.service.ts",
       );
-      expect(result.stdout).toContain(`name: "send-receipt"`);
+      expect(result.stdout).toContain(`Brick.Service("billing")`);
       expect(result.stdout).toContain("would update src/app.ts");
-      expect(result.stdout).toContain("+ import { sendReceipt }");
-      expect(existsSync(join(root, `${S}/listeners`))).toBe(false);
+      expect(result.stdout).toContain("+ import { billing }");
+      expect(existsSync(join(root, "src/services/billing"))).toBe(false);
       expect(read(root, "src/app.ts")).toBe(app0);
     },
     60 * SECONDS,
@@ -127,13 +126,13 @@ describe("brick add", () => {
   it(
     "writes the file and prints the line to add when it cannot wire the app",
     async () => {
-      const odd = `import { brick } from "@brickkit/core";
+      const odd = `import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { orders } from "./services/orders/orders.service";
 
 const config = () => ({ services: [orders], requestLogging: false });
 
-export default brick(config());
+export default Brick.App(config());
 `;
       const root = await app({ "src/app.ts": odd });
       const result = await add(root, "service", "billing");
@@ -153,9 +152,9 @@ export default brick(config());
     "says what a kind still needs",
     async () => {
       const root = await app({
-        "src/services/orders/orders.service.ts": `import { defineService } from "@brickkit/core";
+        "src/services/orders/orders.service.ts": `import * as Brick from "@brickkit/core";
 
-export const orders = defineService("orders");
+export const orders = Brick.Service("orders");
 `,
       });
       const listener = await add(root, "listener", "send-receipt");
@@ -227,18 +226,18 @@ export const orders = defineService("orders");
     "leaves a todo test, and no lint warning, for a service with middleware",
     async () => {
       const root = await app({
-        [`${S}/orders.service.ts`]: `import { defineService, defineMiddleware } from "@brickkit/core";
+        [`${S}/orders.service.ts`]: `import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export class Actor extends Context.Service<Actor, { readonly id: string }>()("app/Actor") {}
 
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1" }),
   identity: (user) => ({ id: user.id }),
 });
 
-export const orders = defineService("orders", { middleware: [Authenticated] });
+export const orders = Brick.Service("orders", { middleware: [Authenticated] });
 `,
         // The middleware protects it: no public, so no rateLimit is due.
         [`${S}/actions/ping.action.ts`]: BASE[
@@ -266,14 +265,14 @@ export const orders = defineService("orders", { middleware: [Authenticated] });
     "writes a pg table for a Postgres service",
     async () => {
       const root = await app({
-        [`${S}/orders.service.ts`]: `import { defineDatabase, defineService } from "@brickkit/core";
+        [`${S}/orders.service.ts`]: `import * as Brick from "@brickkit/core";
 
-const database = defineDatabase({
+const database = Brick.Database("orders", {
   postgres: "postgres://localhost:5432/orders",
   tables: {},
 });
 
-export const orders = defineService("orders", { database });
+export const orders = Brick.Service("orders", { database });
 `,
         [`${S}/actions/ping.action.ts`]: null,
         [`${S}/actions/ping.test.ts`]: null,

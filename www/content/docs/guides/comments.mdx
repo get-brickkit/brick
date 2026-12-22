@@ -10,24 +10,15 @@ You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/doc
 
 ## Write the plugin and install it
 
-`definePlugin` takes typed `options`, a `tables` function for the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part creates the comment resource with `crud`, and registers `hooks` on the host's deletes.
+`Brick.Plugin` takes typed `options`, a `tables` function for the tables the plugin owns, and a `resource` part that runs when you install the plugin on a resource. The `resource` part creates the comment resource with `crud`, and registers `hooks` on the host's deletes.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  crud,
-  defineDatabase,
-  definePlugin,
-  defineService,
-  NotFound,
-  syncSchema,
-  type Service,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, Schema } from "effect";
 
-const comments = definePlugin({
+const comments = Brick.Plugin({
   name: "@acme/brick-comments",
   options: Schema.Struct({
     maxLength: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(
@@ -56,8 +47,8 @@ const comments = definePlugin({
     );
 
     // The plugin sees the host's context loosely typed. crud needs to know it has `db`.
-    const host = service as Service<string, { db: any }, never>;
-    const comment = crud(host, {
+    const host = service as Brick.Service<string, { db: any }, never>;
+    const comment = Brick.crud(host, {
       name: `${resource.name}Comment`,
       table,
       access: "public",
@@ -83,7 +74,9 @@ const comments = definePlugin({
             .where(eq(resource.id, data.targetId))
             .limit(1);
           if (!target)
-            return yield* new NotFound({ message: "Comment target not found" });
+            return yield* new Brick.NotFound({
+              message: "Comment target not found",
+            });
         },
       },
     });
@@ -98,14 +91,17 @@ const pages = sqliteTable("pages", {
   title: text("title").notNull(),
 });
 
-const database = defineDatabase({ sqlite: "./app.db", tables: { pages } });
-const site = defineService("site", { database });
+const database = Brick.Database("site", {
+  sqlite: "./app.db",
+  tables: { pages },
+});
+const site = Brick.Service("site", { database });
 
 site
   .resource({ name: "page", table: pages, id: pages.id })
   .use(comments({ maxLength: 500 }));
 
-crud(site, {
+Brick.crud(site, {
   name: "page",
   table: pages,
   access: "public",
@@ -116,11 +112,11 @@ crud(site, {
 });
 
 // Creates the tables at startup, page_comments too. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({ services: [site], layer: migrated });
+export default Brick.App({ services: [site], layer: migrated });
 ```
 
 On PostgreSQL, define `pages` with `drizzle-orm/pg-core`. The plugin's table builders follow the host database, so the plugin does not change.

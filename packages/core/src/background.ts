@@ -25,7 +25,7 @@ export interface BackgroundOptions {
 
 /**
  * The scope an app's background fibers run in, so `stop()` can end them before
- * the plugins and events stop. Outside `brick()`, a `background` layer runs in
+ * the plugins and events stop. Outside `Brick.App()`, a `background` layer runs in
  * the scope of the layer.
  *
  * @internal
@@ -81,7 +81,7 @@ const everyBeat = <E, R>(
 
 /**
  * Work that belongs to the app and not to a request: a poller, a consumer, a
- * cache warmer. A layer for brick({ layer }), so it starts when the app starts
+ * cache warmer. A layer for Brick.App({ layer }), so it starts when the app starts
  * (`start()`, `serve()`, `brick start`) and stops with it, with the services
  * of the app in reach.
  *
@@ -96,7 +96,7 @@ const everyBeat = <E, R>(
  *
  * @example
  * const Poller = background("org-research.poll", pollQueue, { every: "30 seconds" });
- * export default brick({ services, layer: Layer.mergeAll(WorkflowLive, Poller) });
+ * export default Brick.App({ services, layer: Layer.mergeAll(WorkflowLive, Poller) });
  */
 export const background = <E, R>(
   name: string,

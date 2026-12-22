@@ -1,11 +1,5 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import {
-  brick,
-  crud,
-  defineDatabase,
-  defineService,
-  resetGlobalRegistry,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema as S } from "effect";
 // The Effect package builds its tables with drizzle 1.0.
 import {
@@ -15,7 +9,7 @@ import {
 } from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
 
-beforeEach(resetGlobalRegistry);
+beforeEach(Brick.resetGlobalRegistry);
 
 /** An app file also types `useService` from `@brickkit/core`; leave that footer out. */
 const withoutServerTypes = (source: string) =>
@@ -26,7 +20,7 @@ const withoutServerTypes = (source: string) =>
 
 /** The contract of one action whose input is `schema`. */
 function contractOf(schema: any) {
-  const service = defineService("probe");
+  const service = Brick.Service("probe");
   service.action({
     name: "go",
     input: schema,
@@ -34,7 +28,7 @@ function contractOf(schema: any) {
   });
   return withoutServerTypes(
     generateClientContract(
-      brick({ services: [service], requestLogging: false }),
+      Brick.App({ services: [service], requestLogging: false }),
     ),
   );
 }
@@ -253,7 +247,7 @@ describe("the client types of an Effect app", () => {
       ),
     ).toContain('{ "a": string; } & { [key: string]: number }');
     const source = generateClientContract(
-      brick({ services: [defineService("probe")], requestLogging: false }),
+      Brick.App({ services: [Brick.Service("probe")], requestLogging: false }),
     );
     expect(source).toContain(
       'import type {} from "@brickkit/core";\n\ndeclare module "@brickkit/core"',
@@ -261,7 +255,7 @@ describe("the client types of an Effect app", () => {
   });
 
   it("type the output of a socket", () => {
-    const chat = defineService("chat");
+    const chat = Brick.Service("chat");
     chat.socket({
       name: "live",
       input: { say: S.Struct({ text: S.optional(S.String) }) },
@@ -269,7 +263,9 @@ describe("the client types of an Effect app", () => {
       handlers: { say: () => Effect.void },
     } as any);
     expect(
-      generateClientContract(brick({ services: [chat], requestLogging: false }))
+      generateClientContract(
+        Brick.App({ services: [chat], requestLogging: false }),
+      )
         .split("\n")
         .find((line) => line.includes('"live": BrickClientSocket<')),
     ).toBe(
@@ -285,10 +281,13 @@ describe("the client types of an Effect app", () => {
       rank: integer("rank").notNull().default(0),
       secret: text("secret"),
     });
-    const probe = defineService("probe", {
-      database: defineDatabase({ tables: { leads }, sqlite: ":memory:" }),
+    const probe = Brick.Service("probe", {
+      database: Brick.Database("probe", {
+        tables: { leads },
+        sqlite: ":memory:",
+      }),
     });
-    crud(probe, {
+    Brick.crud(probe, {
       name: "lead",
       table: leads,
       access: "public",
@@ -317,7 +316,7 @@ describe("the client types of an Effect app", () => {
     } as any);
     const actual = withoutServerTypes(
       generateClientContract(
-        brick({ services: [probe], requestLogging: false }),
+        Brick.App({ services: [probe], requestLogging: false }),
       ),
     );
     // Required columns, a nullable one, a scrubbed one and an optional `include` relation.
@@ -339,7 +338,7 @@ describe("the client types of an Effect app", () => {
   });
 
   it("type a socket payload that keeps the extra keys it receives as closed", () => {
-    const chat = defineService("chat");
+    const chat = Brick.Service("chat");
     const open = S.StructWithRest(S.Struct({ doctype: S.optional(S.String) }), [
       S.Record(S.String, S.Unknown),
     ]);
@@ -351,7 +350,7 @@ describe("the client types of an Effect app", () => {
     } as any);
     const actual = withoutServerTypes(
       generateClientContract(
-        brick({ services: [chat], requestLogging: false }),
+        Brick.App({ services: [chat], requestLogging: false }),
       ),
     );
     expect(actual).not.toContain("[key: string]");
@@ -366,8 +365,8 @@ describe("the client types of an Effect app", () => {
   });
 
   it("leaves the server types out of a browser-only file", () => {
-    const app = brick({
-      services: [defineService("probe")],
+    const app = Brick.App({
+      services: [Brick.Service("probe")],
       requestLogging: false,
     });
     const source = generateClientContract(app, { serverTypes: false });

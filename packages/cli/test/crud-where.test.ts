@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "bun:test";
 import { Effect, Layer } from "effect";
-import { brick, crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sql } from "../../core/node_modules/drizzle-orm";
 import {
   integer,
@@ -21,9 +21,12 @@ afterEach(async () => {
 });
 
 function app() {
-  const database = defineDatabase({ tables: { table }, sqlite: ":memory:" });
-  const service = defineService("content", { database });
-  crud(service, {
+  const database = Brick.Database("content", {
+    tables: { table },
+    sqlite: ":memory:",
+  });
+  const service = Brick.Service("content", { database });
+  Brick.crud(service, {
     name: "page",
     table,
     access: "public",
@@ -46,7 +49,7 @@ function app() {
       ),
     ),
   ).pipe(Layer.provide(database.layer));
-  const application = brick({
+  const application = Brick.App({
     services: [service],
     layer: migrate,
     requestLogging: false,

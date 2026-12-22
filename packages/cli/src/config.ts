@@ -70,7 +70,7 @@ const tokens: Spec = {
 /**
  * Project and tooling settings read by the `brick` CLI and its lint rules.
  * Paths are relative to the folder that holds `brick.config.ts`. Runtime
- * behaviour (prefix, docs, telemetry, events, sockets) stays in `brick()`.
+ * behaviour (prefix, docs, telemetry, events, sockets) stays in `Brick.App()`.
  */
 const BrickConfigSpec: Spec = {
   kind: "object",
@@ -135,7 +135,7 @@ const BrickConfigSpec: Spec = {
 
 /** The settings of `brick.config.ts`: every key is optional. */
 export interface BrickConfig {
-  /** App entry whose default export is the BrickApp (default `src/app.ts`). */
+  /** App entry, which exports the app as its default export or as `app` (default `src/app.ts`). */
   entry?: string;
   /** Folder scanned for definition files (default `src/services`). */
   services?: string;

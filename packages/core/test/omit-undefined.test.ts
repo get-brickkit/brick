@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
-import { defineEvents, encodePayload } from "../src/events/catalog";
+import { makeEvents, encodePayload } from "../src/events/catalog";
 import { omitUndefined } from "../src/omit-undefined";
 import { socketCodecs } from "../src/socket-schema";
 
@@ -41,7 +41,7 @@ describe("a socket message and an event payload", () => {
       ),
     ).toBe('{"event":"row","data":{"name":"a"}}');
 
-    const { row } = defineEvents("probe", { row: Row });
+    const { row } = makeEvents("probe", { row: Row });
     expect(
       await Effect.runPromise(
         encodePayload(row, { name: "a", domain: undefined }),

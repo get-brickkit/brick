@@ -7,7 +7,7 @@ author: Chandra Prakash
 snippets: checked
 ---
 
-To run cron jobs in a Bun backend without a separate worker, define them with Brick's `defineSchedule` and add a schedule table to your database. The same process that serves HTTP runs them. Run three copies of the app and each due time still runs once, because a process has to claim the schedule's row in the database before it runs.
+To run cron jobs in a Bun backend without a separate worker, define them with Brick's `service.schedule` and add a schedule table to your database. The same process that serves HTTP runs them. Run three copies of the app and each due time still runs once, because a process has to claim the schedule's row in the database before it runs.
 
 A `setInterval` in your server file runs once per instance. Scale to three instances and your nightly cleanup runs three times. Restart during a deploy and the run that was due is gone. That is the whole reason people reach for a separate worker and a queue. You don't need either for this.
 
@@ -33,13 +33,17 @@ The last line deletes the template's `todos` service and its migrations, because
 The template keeps the one place that reads the environment in `src/secrets.ts`. Add the folder the archive writes to:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The only place that reads the environment.
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 
 // Where old messages go before they are deleted.
-export const archiveDir = defineSecret("ARCHIVE_DIR").default("archive");
+export const archiveDir = Config.String("ARCHIVE_DIR").pipe(
+  Config.withDefault("archive"),
+);
 ```
 
 Tests use an in-memory database: Bun loads `.env.test` when it runs tests, and the template's file sets `DATABASE_PATH=:memory:`.
@@ -62,40 +66,32 @@ export const messages = sqliteTable("messages", {
 The schedule table is where Brick keeps each schedule's state: when it is next due, which process is running it, and its last runs. It is a normal Drizzle table named `brick_schedules`.
 
 ```ts title="src/services/chat/tables/schedules.table.ts"
-import { scheduleTable } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-export const schedules = scheduleTable("sqlite");
+export const schedules = Brick.scheduleTable("sqlite");
 ```
 
 Put both in the database, and apply its migrations when the app starts:
 
 ```ts title="src/database.ts"
-import { defineDatabase, migrateDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import { databasePath } from "./secrets";
 import { messages } from "./services/chat/tables/messages.table";
 import { schedules } from "./services/chat/tables/schedules.table";
 
-export const database = defineDatabase({
-  name: "main",
-  sqlite: databasePath.require(),
+export const database = Brick.Database("main", {
+  sqlite: databasePath,
   tables: { messages, schedules },
 });
 
 // Applies the migrations in drizzle/main when the app starts.
 export const migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 ```
 
-`name: "main"` is the folder the migrations go to, `drizzle/main`.
-
-```ts title="src/services/chat/chat.service.ts"
-import { defineService } from "@brickkit/core";
-import { database } from "../../database";
-
-export const chat = defineService("chat", { database });
-```
+`"main"` is the folder the migrations go to, `drizzle/main`.
 
 ## Add the archive
 
@@ -122,39 +118,46 @@ export class Archive extends Context.Service<
 
 // shortcut: one JSON file per key on local disk. Use S3 or a warehouse once
 // the app runs on more than one machine, or the disk is not backed up.
-export const ArchiveLive = Layer.sync(Archive)(() => {
-  const dir = archiveDir.require();
-  return {
+export const ArchiveLive = Layer.effect(Archive)(
+  Effect.map(archiveDir, (dir) => ({
     put: (key, rows) =>
       Effect.tryPromise({
         try: () => Bun.write(`${dir}/${key}.json`, JSON.stringify(rows)),
         catch: (error) => new ArchiveFailed({ message: String(error) }),
       }),
-  };
-});
+  })),
+);
 ```
 
 ## Write the schedule
 
+A schedule belongs to a service. `uses` lists what its schedules call, and the compiler checks that the app provides it:
+
+```ts title="src/services/chat/chat.service.ts"
+import * as Brick from "@brickkit/core";
+import { Archive } from "../../archive";
+import { database } from "../../database";
+
+export const chat = Brick.Service("chat", { database, uses: [Archive] });
+```
+
 ```ts title="src/services/chat/schedules/purge-old-messages.schedule.ts"
-import { defineSchedule } from "@brickkit/core";
 import { inArray, lt } from "drizzle-orm";
 import { Effect } from "effect";
 import { Archive } from "../../../archive";
-import { database } from "../../../database";
+import { chat } from "../chat.service";
 import { messages } from "../tables/messages.table";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const BATCH_SIZE = 1000;
 
-export const purgeOldMessages = defineSchedule({
+export const purgeOldMessages = chat.schedule({
   name: "purge-old-messages",
   cron: "0 3 * * *",
   timeZone: "UTC",
   maxAttempts: 5,
   backoff: "1m",
-  run: function* ({ slot, runKey, attempt }) {
-    const db = yield* database.Database;
+  run: function* ({ slot, runKey, attempt, ctx: { db } }) {
     const archive = yield* Archive;
     // Measured from the due time, not the clock, so a retry picks the same rows.
     const cutoff = new Date(new Date(slot).getTime() - RETENTION_MS);
@@ -213,21 +216,19 @@ import "../src/services/chat/tables/schedules.table";
 export {};
 ```
 
-Then pass the schedule to `brick()`:
+The app runs every schedule of its services:
 
 ```ts title="src/app.ts"
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { ArchiveLive } from "./archive";
 import { migrated } from "./database";
 import { chat } from "./services/chat/chat.service";
-import { purgeOldMessages } from "./services/chat/schedules/purge-old-messages.schedule";
 
-export default brick({
+export default Brick.App({
   services: [chat],
   layer: Layer.merge(migrated, ArchiveLive),
-  events: { schedules: [purgeOldMessages] },
 });
 ```
 
@@ -281,7 +282,7 @@ import { Archive, ArchiveFailed } from "../../../archive";
 import { database, migrated } from "../../../database";
 import { chat } from "../chat.service";
 import { messages } from "../tables/messages.table";
-import { purgeOldMessages } from "./purge-old-messages.schedule";
+import "./purge-old-messages.schedule";
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -304,7 +305,7 @@ const appWith = (archive: Layer.Layer<Archive>) =>
   TestApp.layer({
     services: [chat],
     layer: Layer.mergeAll(migrated, archive),
-    events: { schedules: [purgeOldMessages], dispatch: { timer: false } },
+    events: { dispatch: { timer: false } },
   });
 
 // 1,500 messages from 40 days ago, and one from today.

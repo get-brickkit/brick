@@ -1,19 +1,19 @@
-import { defineDatabase, defineService, syncSchema } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { desc } from "drizzle-orm";
 import { Layer, Schema } from "effect";
 import { notes } from "./schema";
 
-export const database = defineDatabase({
+export const database = Brick.Database("notes", {
   sqlite: ":memory:",
   tables: { notes },
 });
 
 // Creates the tables that do not exist yet when the app starts.
-export const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+export const Migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export const notesService = defineService("notes", { database });
+export const notesService = Brick.Service("notes", { database });
 
 export const create = notesService.action({
   name: "create",

@@ -5,7 +5,7 @@ description: What the brick command does, how it finds your app, and which comma
 snippets: checked
 ---
 
-`brick` is Brick's command line. It ships in `@brickkit/cli`, runs on Bun 1.2 or later, and works on one thing: the app that your entry file default-exports.
+`brick` is Brick's command line. It ships in `@brickkit/cli`, runs on Bun 1.2 or later, and works on one thing: the app that your entry file exports.
 
 ```sh
 bunx @brickkit/cli new my-app
@@ -13,13 +13,13 @@ cd my-app
 bun dev
 ```
 
-The entry is a module whose default export is the value `brick()` returns. It does not call `listen()`, because each command decides how to run the app:
+The entry is a module that exports the value `Brick.App()` returns, as its default export or as `app`. It does not call `listen()`, because each command decides how to run the app:
 
 ```ts title="src/app.ts"
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const greetings = defineService("greetings");
+const greetings = Brick.Service("greetings");
 
 greetings.action({
   name: "hello",
@@ -29,7 +29,7 @@ greetings.action({
   execute: ({ input }) => Effect.succeed({ message: `Hello, ${input.name}` }),
 });
 
-export default brick({ services: [greetings] });
+export default Brick.App({ services: [greetings] });
 ```
 
 ## One command per job

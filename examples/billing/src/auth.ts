@@ -1,4 +1,4 @@
-import { defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export class Actor extends Context.Service<
@@ -11,14 +11,14 @@ const demoTokens: Record<string, string> = {
   "grace-token": "cus_grace",
 };
 
-export const Authenticated = defineMiddleware({
+export const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const token = request.headers.get("authorization")?.replace("Bearer ", "");
     const customerId = token ? demoTokens[token] : undefined;
     return customerId
       ? Effect.succeed({ customerId })
-      : Effect.fail(new Unauthorized({ message: "Sign in first" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" }));
   },
   identity: (actor) => ({ id: actor.customerId }),
 });

@@ -1,11 +1,10 @@
-import { brick } from "@brickkit/core";
-import { purgeOldNotes, recordActivity } from "./jobs";
+import * as Brick from "@brickkit/core";
+import "./jobs";
 import { Migrated, notesService } from "./notes";
 
-export default brick({
+export default Brick.App({
   title: "Notes API",
   description: "Notes for signed-in users, with events and a nightly purge.",
   services: [notesService],
   layer: Migrated,
-  events: { listeners: [recordActivity], schedules: [purgeOldNotes] },
 });

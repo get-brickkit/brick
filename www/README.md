@@ -133,7 +133,7 @@ A lesson is a folder in `content/tutorial/NN-slug/`. The `NN` prefix orders it, 
 
 ```text
 lesson.md           frontmatter (title, description), the text, then "## Assignment"
-start/src/*.ts      the files the editor opens with; src/app.ts must export default brick(...)
+start/src/*.ts      the files the editor opens with; src/app.ts must export default Brick.App(...)
 solution/src/*.ts   the answer, with the same paths (it may add files)
 checks.ts           export default checks([check(title, async (api) => { ... })])
 ```
@@ -182,8 +182,8 @@ such as a dashboard screenshot; the page shows it instead of the service graph
 at the top and moves the graph further down. When `demo` is set, the page shows
 a "Live demo" button and the card is marked as live.
 
-`entry` is a module that exports a BrickApp (`default` or `app`), a
-`buildApp()` factory, or `defineService` services. It must not call `listen()`.
+`entry` is a module that exports a App (`default` or `app`), a
+`buildApp()` factory, or `Brick.Service` services. It must not call `listen()`.
 
 ## Document database schemas
 

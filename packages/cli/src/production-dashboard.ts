@@ -1,6 +1,6 @@
 import { Cause, Effect, Exit, Scope } from "effect";
 import { architectureOf } from "./app-guard";
-import type { BrickApp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import type { DashboardExtensionOptions } from "./dashboard-extension";
 import { dashboardHost } from "./dashboard-host";
 import { inspector as startInspector } from "./dev-inspector";
@@ -28,7 +28,7 @@ export interface ProductionDashboardOptions {
 }
 
 /**
- * Serve the monitoring dashboard an app asks for with `brick({ dashboard })`,
+ * Serve the monitoring dashboard an app asks for with `Brick.App({ dashboard })`,
  * in the process that serves the app, until the scope closes. It listens on a
  * port of its own, so it stays up when the app's routes do not answer, and its
  * `/_health` tells an uptime monitor whether the app does. From here on
@@ -47,7 +47,7 @@ export interface ProductionDashboardOptions {
  * fails instead: the app must not start unprotected.
  */
 export const productionDashboard = (
-  app: BrickApp,
+  app: Brick.App,
   options: ProductionDashboardOptions,
 ) =>
   Effect.gen(function* () {
@@ -90,7 +90,7 @@ export const productionDashboard = (
       port: config.port,
       host,
       mode: "production",
-      portHint: "Set dashboard.port in brick() to another.",
+      portHint: "Set dashboard.port in Brick.App() to another.",
       auth: config.auth,
       inspector: inspectorOn,
       mcp: config.mcp,
@@ -141,7 +141,7 @@ export const productionDashboard = (
 
 /** `productionDashboard` for a caller that stops it by hand. */
 export async function startProductionDashboard(
-  app: BrickApp,
+  app: Brick.App,
   options: ProductionDashboardOptions,
 ): Promise<ProductionDashboard | undefined> {
   return (await detach(productionDashboard(app, options))).value;

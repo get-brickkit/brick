@@ -1,0 +1,159 @@
+---
+title: Upgrade from 0.17
+description: Move an app from the define* functions of Brick 0.17 to the Brick.* names, with a codemod, a table of names, and what to do by hand.
+---
+
+The functions that make an app have new names, and you read all of them from one import. There are no aliases for the old names. The routes, the JSON and the framework's tables do not change, so your clients and your data stay as they are.
+
+```ts
+import * as Brick from "@brickkit/core";
+
+const orders = Brick.Service("orders");
+export default Brick.App({ services: [orders] });
+```
+
+## Run the codemod
+
+The Brick repository has a script that makes most of these changes. Commit your work first, then run it on your whole app at once, because it reads the names of databases and services from other files:
+
+```sh
+git clone --depth 1 https://github.com/get-brickkit/brick.git ../brick
+(cd ../brick && bun install)
+bun ../brick/scripts/codemod-brick-names.ts src test
+```
+
+It rewrites `.ts` and `.tsx` files, and the `ts` blocks of Markdown files. Where it is not certain, it changes nothing and prints the file, the line and what to do. A second run is safe. Run your formatter after it, then `tsc`. The rest of this page is what it does, and what it leaves to you.
+
+## Change the names
+
+| 0.17                                          | Now                                           |
+| --------------------------------------------- | --------------------------------------------- |
+| `brick({ ... })`                              | `Brick.App({ ... })`                          |
+| `defineService("orders", { ... })`            | `Brick.Service("orders", { ... })`            |
+| `defineDatabase({ name: "shop", ... })`       | `Brick.Database("shop", { ... })`             |
+| `defineMiddleware`                            | `Brick.Middleware`                            |
+| `defineStorage`                               | `Brick.Storage`                               |
+| `definePlugin`                                | `Brick.Plugin`                                |
+| `definePatch`                                 | `Brick.Patch`                                 |
+| `defineServicePlugin`, `defineResourcePlugin` | `Brick.ServicePlugin`, `Brick.ResourcePlugin` |
+| the types `BrickApp`, `BrickOptions`          | `Brick.App`, `Brick.AppOptions`               |
+
+Except for `Brick.Database`, each takes the arguments it took. `Patch.incomplete`, `emitEvent`, `crud`, `memory`, `redis`, `s3` and the other lowercase functions keep their names.
+
+## Name each database
+
+<Callout type="warn" title="The name is the folder of your migrations">
+  Give a database that had no name the name of the first service that used it.
+  With any other name, `brick db` looks in another folder, does not find your
+  migrations, and generates them again.
+</Callout>
+
+`Brick.Database` takes the name first, and the name is now required. `brick db` keeps the migrations of a database in `drizzle/<name>`. In 0.17 a database without a name used the name of the first service that used it:
+
+```ts
+// 0.17: the migrations are in drizzle/orders
+const database = defineDatabase({ postgres: url, tables });
+export const orders = defineService("orders", { database });
+
+// Now
+const database = Brick.Database("orders", { postgres: url, tables });
+export const orders = Brick.Service("orders", { database });
+```
+
+Two different databases of one app cannot have the same name. The app throws when you create it.
+
+## Move listeners and schedules onto a service
+
+Every action, tool, resource, listener and schedule now belongs to a service. These functions and options are gone:
+
+| 0.17                                                 | Now                                                           |
+| ---------------------------------------------------- | ------------------------------------------------------------- |
+| `defineListener({ ... })`, `events: { listeners }`   | `service.listener({ ... })`                                   |
+| `defineSchedule({ ... })`, `events: { schedules }`   | `service.schedule({ ... })`                                   |
+| `defineEvents("orders", { ... })`                    | the `events` option of `Brick.Service("orders", { ... })`     |
+| `defineAction({ ... })`, then `service.action(it)`   | `service.action({ ... })`                                     |
+| `defineTool({ ... })`, then `service.tool(it)`       | `service.tool({ ... })`                                       |
+| `service.action(tool)`, to serve a tool over HTTP    | `http: true` on the tool                                      |
+| `defineResource(service, { ... })`                   | `service.resource({ ... })`                                   |
+| `app: ({ listeners }) => listeners(...)` of a plugin | `service: ({ service }) => service.listener(...)` of a plugin |
+
+```ts
+// 0.17
+export const sendReceipt = defineListener({
+  name: "send-receipt",
+  on: orders.events.placed,
+  run: function* ({ payload }) {
+    yield* (yield* Mailer).send(payload.email);
+  },
+});
+export default brick({
+  services: [orders],
+  layer: MailerLive,
+  events: { listeners: [sendReceipt] },
+});
+
+// Now
+export const sendReceipt = orders.listener({
+  name: "send-receipt",
+  on: orders.events.placed,
+  run: function* ({ payload }) {
+    yield* (yield* Mailer).send(payload.email);
+  },
+});
+export default Brick.App({ services: [orders], layer: MailerLive });
+```
+
+Three things to check after the move:
+
+- **Keep the names.** The name of a listener is part of its rows in the outbox, and the name of a schedule is the key of its state. With the same names, pending deliveries and due times carry on.
+- **Import the file.** The app no longer names the listener, so a file that nothing imports does not run. `brick gen manifest` writes the imports for a project that uses the services folder.
+- **List what `run` calls.** A listener or a schedule may call only the services in its service's `uses`, here `uses: [Mailer]`. The compiler names what is missing.
+
+A listener that belongs to no service in particular, such as one that hears `*`, gets a service of its own: `Brick.Service("analytics")`. A plugin that added listeners to the app is now installed on a service, with `service.use(plugin())`.
+
+`events: { dispatch }` stays. An app that still passes `listeners` or `schedules` throws when you create it.
+
+## Replace secrets with `Config`
+
+`defineSecret` is gone. Brick reads Effect's own `Config`, and a service lists the ones it reads:
+
+```ts
+// 0.17
+export const stripeKey = defineSecret("STRIPE_KEY");
+const key = stripeKey.require();
+
+// Now
+export const stripeKey = Config.Redacted("STRIPE_KEY");
+export const orders = Brick.Service("orders", { config: { stripeKey } });
+// In a handler of the service
+const key = Redacted.value(ctx.config.stripeKey);
+```
+
+| 0.17                                               | Now                                                                                                        |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `defineSecret("KEY")`                              | `Config.Redacted("KEY")`, or `Config.String("KEY")` for a public value                                     |
+| `.default("app.db")`                               | `.pipe(Config.withDefault("app.db"))`                                                                      |
+| `.transform(Number)`                               | `Config.Finite("KEY")`, `Config.Int("KEY")` or `Config.Port("KEY")`                                        |
+| `.transform(fn)`                                   | `.pipe(Config.map(fn))`                                                                                    |
+| `.url()`                                           | `Config.URL("KEY")`, whose value is a `URL`                                                                |
+| `.validate(fn)`                                    | `Config.schema(Schema.String.check(...), "KEY")`                                                           |
+| `.require()` in a handler                          | `ctx.config`                                                                                               |
+| `.require()` in a layer                            | `yield*` the `Config`                                                                                      |
+| `.require()` in an option of Brick                 | the `Config` itself, as in `postgres: databaseUrl`                                                         |
+| `brick({ secrets: { source } })`                   | a `ConfigProvider` in the app's `layer`                                                                    |
+| `overrideSecret("KEY", "value")` in a test         | `ConfigProvider.layer(ConfigProvider.fromEnvRecord({ KEY: "value" }))` in the test's layer, or `.env.test` |
+| `definePlugin({ secrets })`, `plugin.info.secrets` | `Brick.Plugin({ config })`, `plugin.info.config`                                                           |
+
+[Configuration and secrets](/docs/configuration-and-secrets) lists the options that take a `Config`. Three things differ:
+
+- **The app checks what you list.** In 0.17 it checked every `defineSecret` of the modules it imported. Now it checks the `config` of its services and plugins, and each `Config` in an option of Brick. List a `Config` that only a layer or a middleware reads in the `config` of a service too, so that a missing value is in the one error at startup.
+- **An empty variable is a missing one.** In 0.17, `KEY=` in `.env` gave the empty string. Now it gives the default, or the error of a missing value.
+- **The check has no off switch.** `secrets: { validate: false }` is gone. `Brick.App()`, `brick gen`, `brick build` and `TestApp` need no values.
+
+## Export one app
+
+An app is a value now. Nothing connects or starts until something runs it, and the CLI takes the default export of the entry or the one named `app`. An entry that exports two different apps is an error.
+
+An app whose services list `uses` may leave out `layer`. Its type then carries what it needs, and [`Brick.layer(app)`](/docs/guides/add-brick-to-an-effect-app) runs it inside an Effect app that provides it. An app with a `layer` is checked as before.
+
+One check is new at run time: an app does not start when nothing provides a service in a `uses`. Before, the first call that needed the service answered 500.

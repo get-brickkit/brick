@@ -7,10 +7,10 @@ snippets: checked
 `rateLimit` on an action allows at most `max` calls per `windowMs` for each key. A call over the limit answers `RATE_LIMITED` (429) with a `Retry-After` header, and `execute` does not run.
 
 ```ts
-import { brick, defineService, defineStorage, redis } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const accounts = defineService("accounts");
+const accounts = Brick.Service("accounts");
 
 export const signIn = accounts.action({
   name: "signIn",
@@ -27,9 +27,9 @@ export const signIn = accounts.action({
   execute: () => Effect.succeed({ ok: true }),
 });
 
-export default brick({
+export default Brick.App({
   services: [accounts],
-  storage: defineStorage({ driver: redis() }),
+  storage: Brick.Storage({ driver: Brick.redis() }),
 });
 ```
 
@@ -40,18 +40,21 @@ Every limit in a list applies. Here a client gets 20 tries a minute from one add
 `crud` accepts the same option. One limit, or a list, applies to every operation of the resource, and each operation counts its own calls. A map from operation name limits only the operations it names:
 
 ```ts
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 const comments = sqliteTable("comments", {
   id: text("id").primaryKey(),
   body: text("body").notNull(),
 });
-const forum = defineService("forum", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { comments } }),
+const forum = Brick.Service("forum", {
+  database: Brick.Database("forum", {
+    sqlite: ":memory:",
+    tables: { comments },
+  }),
 });
 // ---cut---
-crud(forum, {
+Brick.crud(forum, {
   name: "comment",
   table: comments,
   access: "public",
@@ -90,10 +93,10 @@ A call refused with 503 carries `Retry-After: 1`. It is not logged and it does n
 In `"count"` mode a Redis outage never refuses a call. Use `"reject"` where a count that is too high does more harm than a refused call, such as a sign-in that guards against password guessing:
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const accounts = defineService("accounts");
+const accounts = Brick.Service("accounts");
 // ---cut---
 export const signIn = accounts.action({
   name: "signIn",
@@ -118,7 +121,7 @@ A [raw endpoint](/docs/routes-and-http#raw-endpoints-answer-what-an-action-canno
 A tracking pixel or a redirect often has to answer in its own format, even when it is limited. `onRateLimited` returns the `Response` to send in place of the 429:
 
 ```ts
-import { brick, defineStorage, memory } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 // ---cut---
 const GIF = Uint8Array.from(
@@ -126,9 +129,9 @@ const GIF = Uint8Array.from(
   (c) => c.charCodeAt(0),
 );
 
-export default brick({
+export default Brick.App({
   services: [],
-  storage: defineStorage({ driver: memory() }),
+  storage: Brick.Storage({ driver: Brick.memory() }),
   endpoints: [
     {
       method: "GET",
@@ -177,9 +180,9 @@ A function's input is the validated input, typed from the action's schema. Lower
 By default the address is the socket peer, which behind a load balancer is the balancer itself. Set `clientIp` on the app to read the header your proxy sets:
 
 ```ts
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 // ---cut---
-export default brick({
+export default Brick.App({
   services: [],
   clientIp: ({ request, peer }) => request.headers.get("x-real-ip") ?? peer,
 });

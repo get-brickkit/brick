@@ -7,19 +7,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Logger, Schema } from "effect";
-import {
-  auditTable,
-  brick,
-  crud,
-  defineDatabase,
-  defineService,
-  Forbidden,
-  hmacSignature,
-  defineMiddleware,
-  recordAudit,
-  setActionAudit,
-  type AnyService,
-} from "../src";
+import * as Brick from "../src";
 import { isInlineAudit } from "../src/audit";
 import { get, postJson, track } from "./helpers";
 
@@ -28,7 +16,7 @@ const notes = sqliteTable("notes", {
   body: text("body").notNull(),
   status: text("status").notNull().default("open"),
 });
-const auditLog = auditTable("sqlite");
+const auditLog = Brick.auditTable("sqlite");
 
 const AUDIT_DDL = `create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)`;
 const NOTES_DDL = `create table notes (id integer primary key autoincrement, body text not null, status text not null default 'open')`;
@@ -37,7 +25,7 @@ const NOTES_DDL = `create table notes (id integer primary key autoincrement, bod
 class Session extends Context.Service<Session, { id: string | null }>()(
   "test/Session",
 ) {}
-const Caller = defineMiddleware({
+const Caller = Brick.Middleware({
   provides: Session,
   resolve: ({ request }) =>
     Effect.succeed({ id: request.headers.get("x-session") }),
@@ -51,11 +39,11 @@ function fixture(options: { table?: boolean; identity?: boolean } = {}) {
   const sqlite = new Database(file);
   sqlite.run(NOTES_DDL);
   if (table) sqlite.run(AUDIT_DDL);
-  const database = defineDatabase({
+  const database = Brick.Database("notes", {
     tables: table ? { notes, auditLog } : { notes },
     sqlite: file,
   });
-  const service = defineService("notes", {
+  const service = Brick.Service("notes", {
     database,
     ...(identity && { middleware: [Caller] }),
   });
@@ -92,8 +80,8 @@ const spyLogs = () => {
   ]);
   return { lines, layer };
 };
-const serve = (...services: AnyService[]) =>
-  track(brick({ services, requestLogging: false, docs: false }));
+const serve = (...services: Brick.AnyService[]) =>
+  track(Brick.App({ services, requestLogging: false, docs: false }));
 const run = <A, E>(
   made: ReturnType<typeof fixture>,
   effect: Effect.Effect<A, E, any>,
@@ -232,7 +220,7 @@ describe("a plain action is recorded", () => {
       });
       made.service.action({
         name: "refused",
-        guard: () => Effect.fail(new Forbidden({ message: "Refused" })),
+        guard: () => Effect.fail(new Brick.Forbidden({ message: "Refused" })),
         execute: () => Effect.succeed(1),
       });
       made.service.action({
@@ -337,13 +325,13 @@ describe("a plain action is recorded", () => {
 
   it("fails the call, before it runs, when identity is not an actor", async () => {
     const made = fixture();
-    const BadIdentity = defineMiddleware({
+    const BadIdentity = Brick.Middleware({
       provides: Session,
       resolve: () => Effect.succeed({ id: "u1" }),
       identity: () => ({ id: 7 }) as never,
     });
     let ran = false;
-    const bad = defineService("bad", {
+    const bad = Brick.Service("bad", {
       database: made.database,
       middleware: [BadIdentity],
     });
@@ -413,7 +401,7 @@ describe("setActionAudit", () => {
     const made = fixture();
     const action = touch(made);
     expect(await count(made, "u1")).toBe(1);
-    setActionAudit(action, "none");
+    Brick.setActionAudit(action, "none");
     expect(await count(made, "u1")).toBe(1);
   });
 
@@ -425,7 +413,7 @@ describe("setActionAudit", () => {
       execute: ({ ctx }) => Effect.succeed(isInlineAudit(ctx)),
     });
     expect(await run(made, action.run(undefined, as("u1")))).toBe(false);
-    setActionAudit(action, "inline");
+    Brick.setActionAudit(action, "inline");
     expect(await run(made, action.run(undefined, as("u1")))).toBe(true);
     // The plugin writes the row in its own transaction: the stage adds none.
     expect(made.rows()).toEqual([]);
@@ -438,7 +426,7 @@ describe("setActionAudit", () => {
       audit: false,
       execute: () => Effect.succeed("ok"),
     });
-    setActionAudit(action, "inline");
+    Brick.setActionAudit(action, "inline");
     await run(made, action.run(undefined, as("u1")));
     expect(made.rows()).toEqual([]);
   });
@@ -457,7 +445,7 @@ describe("recordAudit", () => {
                 .update(notes)
                 .set({ status: "refunded" })
                 .where(eq(notes.id, input.id));
-              yield* recordAudit(
+              yield* Brick.recordAudit(
                 ctx,
                 {
                   resource: "note",
@@ -496,7 +484,7 @@ describe("recordAudit", () => {
           yield* ctx.db
             .transaction((tx) =>
               Effect.gen(function* () {
-                yield* recordAudit(
+                yield* Brick.recordAudit(
                   ctx,
                   { recordId: 1, meta: { forged: true } },
                   { tx },
@@ -529,13 +517,16 @@ describe("recordAudit", () => {
       name: "read",
       method: "GET",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { recordId: 1 }).pipe(Effect.as("x"), Effect.orDie),
+        Brick.recordAudit(ctx, { recordId: 1 }).pipe(
+          Effect.as("x"),
+          Effect.orDie,
+        ),
     });
     const named = made.service.action({
       name: "named",
       method: "GET",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { action: "export", recordId: 1 }).pipe(
+        Brick.recordAudit(ctx, { action: "export", recordId: 1 }).pipe(
           Effect.as("x"),
           Effect.orDie,
         ),
@@ -555,7 +546,10 @@ describe("recordAudit", () => {
     const act = plain.service.action({
       name: "act",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { action: "x" }).pipe(Effect.as(1), Effect.orDie),
+        Brick.recordAudit(ctx, { action: "x" }).pipe(
+          Effect.as(1),
+          Effect.orDie,
+        ),
     });
     const log2 = spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -573,7 +567,10 @@ describe("recordAudit", () => {
       name: "inner",
       method: "GET",
       execute: ({ ctx }) =>
-        recordAudit(ctx, { recordId: 1 }).pipe(Effect.as("x"), Effect.orDie),
+        Brick.recordAudit(ctx, { recordId: 1 }).pipe(
+          Effect.as("x"),
+          Effect.orDie,
+        ),
     });
     const outer = made.service.action({
       name: "outer",
@@ -633,14 +630,17 @@ describe("when a service records, and what it costs", () => {
 describe("webhooks", () => {
   it("records a handled delivery, and no row for a refused or failed one", async () => {
     const made = fixture();
-    const hooks = defineService("hooks", {
+    const hooks = Brick.Service("hooks", {
       database: made.database,
       middleware: [Caller],
     });
     let fail = false;
     hooks.webhook({
       name: "billing",
-      verify: hmacSignature({ secret: "test-only", header: "x-signature" }),
+      verify: Brick.hmacSignature({
+        secret: "test-only",
+        header: "x-signature",
+      }),
       replay: false,
       input: Schema.Struct({ id: Schema.String }),
       audit: { resource: "invoice", record: ({ input }) => input.id },
@@ -687,11 +687,11 @@ describe("crud and the audit log", () => {
     const sqlite = new Database(file);
     sqlite.run(NOTES_DDL);
     sqlite.run(AUDIT_DDL);
-    const database = defineDatabase({
+    const database = Brick.Database("crudnotes", {
       tables: { notes, auditLog },
       sqlite: file,
     });
-    const service = defineService("crudnotes", {
+    const service = Brick.Service("crudnotes", {
       database,
       middleware: [Caller],
     });
@@ -706,11 +706,11 @@ describe("crud and the audit log", () => {
       access: "public",
       fields: { seq: { read: true }, action: { read: true } },
     } as const;
-    expect(() => crud(service, options)).toThrow(/over the audit table/);
+    expect(() => Brick.crud(service, options)).toThrow(/over the audit table/);
     expect(() =>
-      crud(service, { ...options, operations: { bulkDelete: true } }),
+      Brick.crud(service, { ...options, operations: { bulkDelete: true } }),
     ).toThrow(/over the audit table/);
-    const reads = crud(service, {
+    const reads = Brick.crud(service, {
       ...options,
       operations: { create: false, update: false, delete: false },
     });
@@ -725,7 +725,7 @@ describe("crud and the audit log", () => {
 
   it("records a write with its resource and record, and a read not at all", async () => {
     const { sqlite, service } = crudFixture();
-    crud(service, {
+    Brick.crud(service, {
       name: "note",
       table: notes,
       access: "public",
@@ -760,7 +760,7 @@ describe("crud and the audit log", () => {
 describe("crud writes record their row in their own transaction", () => {
   const withCrud = () => {
     const made = fixture();
-    const api: any = crud(made.service, {
+    const api: any = Brick.crud(made.service, {
       name: "note",
       table: notes,
       // Behind the middleware, which is where the actor comes from.
@@ -875,7 +875,7 @@ describe("the committed-row check", () => {
       execute: ({ ctx }) =>
         Effect.gen(function* () {
           yield* ctx.db.transaction((tx) =>
-            recordAudit(ctx, { recordId: 1 }, { tx }),
+            Brick.recordAudit(ctx, { recordId: 1 }, { tx }),
           );
           // From here on, reads of the audit table fail.
           const real = ctx.db;

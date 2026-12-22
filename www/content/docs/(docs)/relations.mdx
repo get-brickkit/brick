@@ -7,7 +7,7 @@ snippets: checked
 A relation in Brick is a foreign key in your Drizzle tables. Brick adds no relation layer of its own. A CRUD resource returns related data through a computed field, and a custom action joins with Drizzle.
 
 ```ts title="src/blog.ts"
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const articles = sqliteTable("articles", {
@@ -27,21 +27,21 @@ export const comments = sqliteTable("comments", {
   body: text("body").notNull(),
 });
 
-const database = defineDatabase({
+const database = Brick.Database("blog", {
   sqlite: "./data/blog.db",
   tables: { articles, comments },
 });
-export const blog = defineService("blog", { database });
+export const blog = Brick.Service("blog", { database });
 ```
 
-SQLite enforces the foreign key because `defineDatabase` turns on `PRAGMA foreign_keys` by default. Deleting an article deletes its comments in the database, with no code in the app.
+SQLite enforces the foreign key because `Brick.Database` turns on `PRAGMA foreign_keys` by default. Deleting an article deletes its comments in the database, with no code in the app.
 
 ## Each table is its own resource
 
 Give each table its own `crud`. A client lists the comments of one article with a filter on the foreign key, which needs `filter: ["eq"]` on that field:
 
 ```ts
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 const comments = sqliteTable("comments", {
@@ -49,11 +49,14 @@ const comments = sqliteTable("comments", {
   articleId: text("article_id").notNull(),
   body: text("body").notNull(),
 });
-const blog = defineService("blog", {
-  database: defineDatabase({ sqlite: ":memory:", tables: { comments } }),
+const blog = Brick.Service("blog", {
+  database: Brick.Database("blog", {
+    sqlite: ":memory:",
+    tables: { comments },
+  }),
 });
 // ---cut---
-export const comment = crud(blog, {
+export const comment = Brick.crud(blog, {
   name: "comment",
   table: comments,
   access: "public",
@@ -72,7 +75,7 @@ The client then calls `api.blog.comment.list({ where: { field: "articleId", op: 
 A field with `resolve` and no column is computed for the rows a call returns. `resolve` receives all those rows at once and returns one value per row, in the same order, so a list of 50 articles costs one extra query, not 50:
 
 ```ts
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { count, inArray } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
@@ -85,14 +88,14 @@ const comments = sqliteTable("comments", {
   id: text("id").primaryKey(),
   articleId: text("article_id").notNull(),
 });
-const blog = defineService("blog", {
-  database: defineDatabase({
+const blog = Brick.Service("blog", {
+  database: Brick.Database("blog", {
     sqlite: ":memory:",
     tables: { articles, comments },
   }),
 });
 // ---cut---
-export const article = crud(blog, {
+export const article = Brick.crud(blog, {
   name: "article",
   table: articles,
   access: "public",
@@ -125,7 +128,7 @@ A computed field is read only when a call asks for it: `api.blog.article.get({ i
 When one action must return a parent and its children in a shape of your own, write an action and query with Drizzle:
 
 ```ts
-import { defineDatabase, defineService, NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Schema } from "effect";
@@ -139,8 +142,8 @@ const comments = sqliteTable("comments", {
   articleId: text("article_id").notNull(),
   body: text("body").notNull(),
 });
-const blog = defineService("blog", {
-  database: defineDatabase({
+const blog = Brick.Service("blog", {
+  database: Brick.Database("blog", {
     sqlite: ":memory:",
     tables: { articles, comments },
   }),
@@ -157,7 +160,8 @@ export const articleWithComments = blog.action({
       .select()
       .from(articles)
       .where(eq(articles.id, input.id));
-    if (!found) return yield* new NotFound({ message: "No such article" });
+    if (!found)
+      return yield* new Brick.NotFound({ message: "No such article" });
     const thread = yield* ctx.db
       .select({ id: comments.id, body: comments.body })
       .from(comments)

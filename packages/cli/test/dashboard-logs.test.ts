@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { trace } from "@opentelemetry/api";
 import { Effect, Schema } from "effect";
-import { brick, defineService, resetGlobalRegistry } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import {
   collectLogs,
   countLevels,
@@ -237,8 +237,8 @@ describe("from Effect.log to the dashboard", () => {
     const records: TelemetryRecord[] = [];
     // The same call the dev worker makes: it also turns log capture on.
     expect(installTracing((batch) => records.push(...batch))).toBe(true);
-    resetGlobalRegistry();
-    const users = defineService("users");
+    Brick.resetGlobalRegistry();
+    const users = Brick.Service("users");
     users.action({
       name: "create",
       method: "POST",
@@ -250,7 +250,7 @@ describe("from Effect.log to the dashboard", () => {
           return { ok: true };
         }),
     });
-    const app = brick({
+    const app = Brick.App({
       services: [users],
       requestLogging: false,
       telemetry: true,

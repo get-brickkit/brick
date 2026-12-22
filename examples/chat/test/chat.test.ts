@@ -5,7 +5,7 @@ import {
   createBrickClient,
   ValidationError,
 } from "@brickkit/core/client";
-import { defineStorage, memory, syncSchema } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { type Context, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
@@ -18,11 +18,11 @@ import { messages } from "../src/services/chat/tables/messages.table";
 const testApp = () =>
   TestApp.layer({
     ...options,
-    storage: defineStorage({ driver: memory() }),
-    layer: Layer.effectDiscard(syncSchema(database)).pipe(
+    storage: Brick.Storage({ driver: Brick.memory() }),
+    layer: Layer.effectDiscard(Brick.syncSchema(database)).pipe(
       Layer.provide(database.layer),
     ),
-    events: { ...options.events, dispatch: { timer: false } },
+    events: { dispatch: { timer: false } },
   });
 
 const unknownRoom = () => crypto.randomUUID();

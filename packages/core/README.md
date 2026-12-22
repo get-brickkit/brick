@@ -15,10 +15,10 @@ bun add @effect/sql-pg           # PostgreSQL
 ## Example
 
 ```ts
-import { brick, defineService, NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const pages = defineService("pages");
+const pages = Brick.Service("pages");
 
 pages.action({
   name: "get",
@@ -29,10 +29,10 @@ pages.action({
   execute: ({ input }) =>
     input.id === "home"
       ? Effect.succeed({ id: input.id, title: "Home" })
-      : Effect.fail(new NotFound({ message: "No such page" })),
+      : Effect.fail(new Brick.NotFound({ message: "No such page" })),
 });
 
-const app = brick({ services: [pages] });
+const app = Brick.App({ services: [pages] });
 app.listen(3000);
 ```
 
@@ -41,39 +41,34 @@ curl "localhost:3000/api/pages/get?id=home"
 # {"id":"home","title":"Home"}
 ```
 
-Every callback returns an Effect, and `brick({ layer })` gives them the services your app needs.
+Every callback returns an Effect, and `Brick.App({ layer })` gives them the services your app needs.
 
 Auth is a middleware. It resolves the caller from the request and provides it as an Effect service of your own, which actions read with `yield* Actor`. A `guard` fails to refuse a call, and `public: true` skips the middleware:
 
 ```ts
-import {
-  Forbidden,
-  Unauthorized,
-  defineService,
-  defineMiddleware,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string; admin: boolean }>()(
   "app/Actor",
 ) {}
 
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer admin"
       ? Effect.succeed({ id: "u1", admin: true })
-      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
   identity: (actor) => ({ id: actor.id }),
 });
 
-const admin = defineService("admin", { middleware: [Authenticated] });
+const admin = Brick.Service("admin", { middleware: [Authenticated] });
 
 admin.action({
   name: "purge",
   guard: function* () {
     if (!(yield* Actor).admin)
-      return yield* new Forbidden({ message: "Admins only" });
+      return yield* new Brick.Forbidden({ message: "Admins only" });
   },
   execute: () => Effect.succeed({ purged: true }),
 });

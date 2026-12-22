@@ -25,6 +25,7 @@ import {
   normalizeFailures,
 } from "./errors";
 import { requireStorage, storageKey } from "./storage";
+import { ConfigProblem, configsOf, holdConfigs } from "./config";
 import { recordWebhook } from "./telemetry";
 import { SecretLookupFailed } from "./webhook-verifiers";
 import type { AuditOptions } from "./audit";
@@ -311,6 +312,8 @@ export function createWebhook(
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.succeed(false);
         const error = Cause.squash(cause);
+        // The app has no secret to check with: its mistake, not a bad signature.
+        if (error instanceof ConfigProblem) return Effect.die(error);
         // A lookup that failed is not a bad signature: 503, so the provider retries.
         const lookup = error instanceof SecretLookupFailed;
         return Effect.logWarning(
@@ -516,7 +519,7 @@ export function createWebhook(
     );
   };
 
-  return {
+  const webhook = {
     ...base,
     webhook: {
       maxBodyBytes,
@@ -525,4 +528,5 @@ export function createWebhook(
     },
     deliver,
   } as AnyAction;
+  return holdConfigs(webhook, configsOf(verifyConfig));
 }

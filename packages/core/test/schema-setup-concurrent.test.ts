@@ -5,13 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cause, Effect, ManagedRuntime } from "effect";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import {
-  defineDatabase,
-  definePatch,
-  migrateDatabase,
-  runPatches,
-  syncSchema,
-} from "../src";
+import * as Brick from "../src";
 import { schemaSetup, type Step } from "./fixtures/schema-setup";
 import { requireDatabase, unique } from "./postgres";
 
@@ -138,13 +132,16 @@ describe("concurrent schema setup on SQLite", () => {
     const { file } = fresh();
     const name = `t_${unique()}`;
     const table = sqliteTable(name, { id: text("id").primaryKey() });
-    const database = defineDatabase({ sqlite: file, tables: { table } });
+    const database = Brick.Database("main", {
+      sqlite: file,
+      tables: { table },
+    });
     const folder = migrations(name);
-    const patch = definePatch({ name: "seed", run: () => Effect.void });
+    const patch = Brick.Patch({ name: "seed", run: () => Effect.void });
     const setup = Effect.all([
-      migrateDatabase(database, folder),
-      syncSchema(database),
-      runPatches(database, [patch]),
+      Brick.migrateDatabase(database, folder),
+      Brick.syncSchema(database),
+      Brick.runPatches(database, [patch]),
     ]);
     const runtime = ManagedRuntime.make(database.layer);
     try {

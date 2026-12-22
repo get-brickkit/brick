@@ -107,11 +107,11 @@ The limit counts in `memory()` storage, which fits one process. Use `redis()` wh
 The app counts by the socket peer, the address that connected to it. It does not read `x-real-ip`: a client that reaches the app directly could send any value there and never meet the limit. Behind a proxy the peer is the proxy, so every guest would share one limit. In that case, set `clientIp` to read the header, and only when the peer is a proxy you run:
 
 ```ts
-import type { ClientIp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 
 const trustedProxies = new Set(["10.0.0.1", "10.0.0.2"]);
 
-const clientIp: ClientIp = ({ request, peer }) =>
+const clientIp: Brick.ClientIp = ({ request, peer }) =>
   peer !== undefined && trustedProxies.has(peer)
     ? (request.headers.get("x-real-ip") ?? peer)
     : peer;

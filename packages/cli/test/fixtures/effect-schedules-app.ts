@@ -1,12 +1,6 @@
 import { Database } from "bun:sqlite";
 import { Effect } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineSchedule,
-  defineService,
-  scheduleTable,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
 // A schedule table in a file, which the app and the CLI's own processes share:
 // `EFFECT_SCHEDULES_DB` names it. The table is made here, as `brick db` is not run.
@@ -25,30 +19,29 @@ new Database(file).run(`create table if not exists brick_schedules (
   runs text not null
 )`);
 
-const database = defineDatabase({
-  tables: { schedules: scheduleTable("sqlite") },
+const database = Brick.Database("schedules_effect_cli", {
+  tables: { schedules: Brick.scheduleTable("sqlite") },
   sqlite: file,
 });
 
 export const ran: string[] = [];
 
-export default brick({
-  services: [defineService("schedules_effect_cli", { database })],
+const service = Brick.Service("schedules_effect_cli", { database });
+service.schedule({
+  name: "warm-cache",
+  every: "6h",
+  run: () => Effect.sync(() => void ran.push("warm-cache")),
+});
+service.schedule({
+  name: "report",
+  cron: "0 2 * * *",
+  timeZone: "Europe/Berlin",
+  enabled: false,
+  run: () => Effect.sync(() => void ran.push("report")),
+});
+export default Brick.App({
+  services: [service],
   events: {
-    schedules: [
-      defineSchedule({
-        name: "warm-cache",
-        every: "6h",
-        run: () => Effect.sync(() => void ran.push("warm-cache")),
-      }),
-      defineSchedule({
-        name: "report",
-        cron: "0 2 * * *",
-        timeZone: "Europe/Berlin",
-        enabled: false,
-        run: () => Effect.sync(() => void ran.push("report")),
-      }),
-    ],
     dispatch: { intervalMs: 20 },
   },
   requestLogging: false,

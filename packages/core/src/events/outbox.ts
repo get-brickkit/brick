@@ -106,10 +106,10 @@ export type OutboxTable = SQLiteOutboxTable | PostgresOutboxTable;
  * @param options - `name` to call the table something other than `brick_outbox`.
  * @returns A Drizzle table.
  * @example
- * import { defineDatabase, outboxTable } from "@brickkit/core";
+ * import * as Brick from "@brickkit/core";
  *
- * export const outbox = outboxTable("postgres");
- * export const database = defineDatabase({
+ * export const outbox = Brick.outboxTable("postgres");
+ * export const database = Brick.Database("shop", {
  *   postgres: process.env.DATABASE_URL!,
  *   tables: { users, outbox },
  * });

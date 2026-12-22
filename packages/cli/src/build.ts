@@ -1,6 +1,7 @@
+import { pathToFileURL } from "node:url";
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import type { RouteIR } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import type { BunPlugin } from "bun";
 import { loadBrickApp } from "./app-entry";
 import { optionalDriversAtRunTime } from "./optional-drivers";
@@ -13,7 +14,7 @@ import {
 } from "./dashboard-extension";
 
 export interface BuildApplicationOptions {
-  /** A module whose default export is a BrickApp, without starting a server. */
+  /** A module that exports an app, as its default export or as `app`, without starting a server. */
   entry: string;
   outdir?: string;
   port?: number;
@@ -49,12 +50,12 @@ interface BuildIR {
   readonly target: "bun-effect";
   readonly prefix: string;
   readonly services: readonly string[];
-  readonly routes: readonly RouteIR[];
+  readonly routes: readonly Brick.RouteIR[];
   readonly preparations: readonly never[];
   readonly diagnostics: readonly string[];
 }
 
-/** Bundle an exported BrickApp with the IR of its routes and its original configuration. */
+/** Bundle an exported app with the IR of its routes and its original configuration. */
 export async function buildApplication(options: BuildApplicationOptions) {
   const entry = resolve(options.entry);
   if (!(await Bun.file(entry).exists()))
@@ -72,6 +73,10 @@ export async function buildApplication(options: BuildApplicationOptions) {
   if (extension && !(await Bun.file(extension).exists()))
     throw new Error(`Brick build: dashboard extension not found: ${extension}`);
   const app = await loadBrickApp(entry);
+  const exported =
+    (await import(pathToFileURL(entry).href)).default === app
+      ? "default"
+      : "app";
   const ir: BuildIR = {
     version: 1,
     target: "bun-effect",
@@ -93,7 +98,7 @@ export async function buildApplication(options: BuildApplicationOptions) {
       : undefined;
     const theme = JSON.stringify(options.dashboard?.theme);
     const source = `import { fileURLToPath } from "node:url";
-import app from ${JSON.stringify(entry)};
+import { ${exported} as app } from ${JSON.stringify(entry)};
 import { resolvePort } from ${JSON.stringify(ownModule("config"))};
 import { serveApp, shutdownOnSignal } from ${JSON.stringify(ownModule("serve"))};
 export { app };

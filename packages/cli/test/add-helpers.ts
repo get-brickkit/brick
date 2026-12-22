@@ -19,29 +19,23 @@ import "../src/services/orders/actions/ping.action";
 export {};
 `,
   "brick.config.ts": `export default { lint: { presets: ["recommended", "layout"] } };\n`,
-  "src/app.ts": `import { brick } from "@brickkit/core";
+  "src/app.ts": `import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { orders } from "./services/orders/orders.service";
 
-export default brick({
+export default Brick.App({
   services: [orders],
-  events: { listeners: [] },
   requestLogging: false,
 });
 `,
-  "src/services/orders/orders.service.ts": `import {
-  defineDatabase,
-  defineService,
-  outboxTable,
-  scheduleTable,
-} from "@brickkit/core";
+  "src/services/orders/orders.service.ts": `import * as Brick from "@brickkit/core";
 
-const database = defineDatabase({
+const database = Brick.Database("orders", {
   sqlite: ":memory:",
-  tables: { outbox: outboxTable("sqlite"), schedules: scheduleTable("sqlite") },
+  tables: { outbox: Brick.outboxTable("sqlite"), schedules: Brick.scheduleTable("sqlite") },
 });
 
-export const orders = defineService("orders", { database });
+export const orders = Brick.Service("orders", { database });
 `,
   "src/services/orders/actions/ping.action.ts": `import { Effect, Schema } from "effect";
 import { orders } from "../orders.service";
@@ -70,8 +64,8 @@ it("pings", () =>
 `,
 };
 
-/** The `brick new` entry: the options are a constant, and `brick(appOptions)` takes it. */
-export const OPTIONS_ENTRY = `import { brick } from "@brickkit/core";
+/** The `brick new` entry: the options are a constant, and `Brick.App(appOptions)` takes it. */
+export const OPTIONS_ENTRY = `import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { orders } from "./services/orders/orders.service";
 
@@ -80,18 +74,17 @@ export const appOptions = {
   requestLogging: false,
 };
 
-export default brick(appOptions);
+export default Brick.App(appOptions);
 `;
 
 /** An app with a storage, so a public action gets a rate limit and lint has nothing to warn about. */
-export const STORAGE_ENTRY = `import { brick, defineStorage, memory } from "@brickkit/core";
+export const STORAGE_ENTRY = `import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { orders } from "./services/orders/orders.service";
 
-export default brick({
+export default Brick.App({
   services: [orders],
-  storage: defineStorage({ driver: memory() }),
-  events: { listeners: [] },
+  storage: Brick.Storage({ driver: Brick.memory() }),
   requestLogging: false,
 });
 `;
@@ -109,10 +102,10 @@ export const WITH_STORAGE: Record<string, string> = {
     "src/services/orders/actions/ping.test.ts"
   ]!.replace(
     `import { TestApp }`,
-    `import { defineStorage, memory } from "@brickkit/core";\nimport { TestApp }`,
+    `import * as Brick from "@brickkit/core";\nimport { TestApp }`,
   ).replace(
     "services: [orders] }",
-    "services: [orders], storage: defineStorage({ driver: memory() }) }",
+    "services: [orders], storage: Brick.Storage({ driver: Brick.memory() }) }",
   ),
 };
 

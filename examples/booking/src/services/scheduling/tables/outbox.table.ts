@@ -1,3 +1,3 @@
-import { outboxTable } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-export const outbox = outboxTable("sqlite");
+export const outbox = Brick.outboxTable("sqlite");

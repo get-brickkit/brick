@@ -1,17 +1,19 @@
 import { describe, expect, it } from "bun:test";
-import { brick, defineService } from "../src";
+import * as Brick from "../src";
 
 const token = "0123456789abcdef-secret";
 
-describe("brick({ dashboard })", () => {
-  const services = () => [defineService("pages", {})];
+describe("Brick.App({ dashboard })", () => {
+  const services = () => [Brick.Service("pages", {})];
 
   it("records the dashboard on the app definition, and turns telemetry on with it", () => {
     expect(
-      brick({ services: services() }).definition.dashboard,
+      Brick.App({ services: services() }).definition.dashboard,
     ).toBeUndefined();
-    expect(brick({ services: services() }).definition.telemetry).toBe(false);
-    const { definition } = brick({
+    expect(Brick.App({ services: services() }).definition.telemetry).toBe(
+      false,
+    );
+    const { definition } = Brick.App({
       services: services(),
       dashboard: {
         port: 9500,
@@ -34,7 +36,7 @@ describe("brick({ dashboard })", () => {
 
   it("keeps the secrets out of what logging the definition prints", () => {
     const authorize = () => true;
-    const { definition } = brick({
+    const { definition } = Brick.App({
       services: services(),
       dashboard: { auth: { token: [token], authorize } },
     });
@@ -49,11 +51,11 @@ describe("brick({ dashboard })", () => {
 
   it("accepts a single token or an authorize function alone", () => {
     expect(
-      brick({ services: services(), dashboard: { auth: { token } } }).definition
-        .dashboard?.auth?.token,
+      Brick.App({ services: services(), dashboard: { auth: { token } } })
+        .definition.dashboard?.auth?.token,
     ).toEqual([token]);
     expect(
-      brick({
+      Brick.App({
         services: services(),
         dashboard: { auth: { authorize: () => false } },
       }).definition.dashboard?.auth?.authorize,
@@ -62,7 +64,7 @@ describe("brick({ dashboard })", () => {
 
   it("refuses settings that cannot work", () => {
     const build = (dashboard: object) => () =>
-      brick({ services: services(), dashboard });
+      Brick.App({ services: services(), dashboard });
     expect(build({ port: 0 })).toThrow(
       /port must be an integer from 1 to 65535/,
     );
@@ -93,7 +95,7 @@ describe("brick({ dashboard })", () => {
   });
   it("keeps peers and their tokens, hidden like auth, and checks each", () => {
     const peer = { name: "india", url: "https://brick-in.example.com/", token };
-    const { definition } = brick({
+    const { definition } = Brick.App({
       services: services(),
       dashboard: {
         name: "us",
@@ -109,7 +111,7 @@ describe("brick({ dashboard })", () => {
     ]);
     expect(JSON.stringify(definition.dashboard)).not.toContain(token);
     const build = (dashboard: object) => () =>
-      brick({
+      Brick.App({
         services: services(),
         dashboard: { historyDays: 30, ...dashboard } as never,
       });

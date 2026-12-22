@@ -67,10 +67,12 @@ That line is an instruction the agent can follow without asking you. `recommende
 The app is a waitlist with one table and one public action. The action lowercases the email before it saves it. The database path comes from `databasePath` in the template's `src/secrets.ts`, which stays as it is:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The only place that reads the environment.
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 ```
 
 ```ts title="src/services/waitlist/tables/signups.table.ts"
@@ -83,17 +85,16 @@ export const signups = sqliteTable("signups", {
 ```
 
 ```ts title="src/services/waitlist/waitlist.service.ts"
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { databasePath } from "../../secrets";
 import { signups } from "./tables/signups.table";
 
-export const database = defineDatabase({
-  name: "main",
-  sqlite: databasePath.require(),
+export const database = Brick.Database("main", {
+  sqlite: databasePath,
   tables: { signups },
 });
 
-export const waitlist = defineService("waitlist", { database });
+export const waitlist = Brick.Service("waitlist", { database });
 ```
 
 ```ts title="src/services/waitlist/actions/join.action.ts"
@@ -135,14 +136,14 @@ export {};
 ```
 
 ```ts title="src/app.ts"
-import { brick, defineStorage, memory, migrateDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { database, waitlist } from "./services/waitlist/waitlist.service";
 
 // Applies the migrations in drizzle/main when the app starts.
 const Migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 
 export const appOptions = {
@@ -150,10 +151,10 @@ export const appOptions = {
   layer: Migrated,
   // shortcut: memory() counts the rate limit in one process and resets on restart.
   // With several processes, use redis() with a REDIS_URL from src/secrets.ts.
-  storage: defineStorage({ driver: memory() }),
+  storage: Brick.Storage({ driver: Brick.memory() }),
 };
 
-export default brick(appOptions);
+export default Brick.App(appOptions);
 ```
 
 Write the first migration from the table, then check the project:

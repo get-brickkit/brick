@@ -15,16 +15,7 @@ Declare the event's payload in `events` on the service. Brick names it `<service
 `emitEvent` inside `runInTransaction` commits the user row and the event together. If the insert fails, no event is recorded.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-  runInTransaction,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 
@@ -33,15 +24,28 @@ const users = sqliteTable("users", {
   email: text("email").notNull().unique(),
   name: text("name").notNull(),
 });
-const outbox = outboxTable("sqlite");
+const outbox = Brick.outboxTable("sqlite");
 
-const database = defineDatabase({
+const database = Brick.Database("accounts", {
   sqlite: "./app.db",
   tables: { users, outbox },
 });
 
-const accounts = defineService("accounts", {
+class Mailer extends Context.Service<
+  Mailer,
+  {
+    readonly send: (message: {
+      to: string;
+      subject: string;
+      text: string;
+      idempotencyKey: string;
+    }) => Effect.Effect<void>;
+  }
+>()("app/Mailer") {}
+
+const accounts = Brick.Service("accounts", {
   database,
+  uses: [Mailer],
   events: {
     signedUp: Schema.Struct({
       userId: Schema.String,
@@ -58,27 +62,18 @@ accounts.action({
   output: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input, ctx }) {
     const id = crypto.randomUUID();
-    yield* runInTransaction(ctx.db, (tx) =>
+    yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx.insert(users).values({ id, ...input });
-        yield* emitEvent(accounts.events.signedUp, { userId: id, ...input });
+        yield* Brick.emitEvent(accounts.events.signedUp, {
+          userId: id,
+          ...input,
+        });
       }),
     );
     return { id };
   },
 });
-
-class Mailer extends Context.Service<
-  Mailer,
-  {
-    readonly send: (message: {
-      to: string;
-      subject: string;
-      text: string;
-      idempotencyKey: string;
-    }) => Effect.Effect<void>;
-  }
->()("app/Mailer") {}
 
 // Logs each email. Replace it with a real provider in production.
 const consoleMailer = Layer.succeed(Mailer)({
@@ -88,7 +83,7 @@ const consoleMailer = Layer.succeed(Mailer)({
     ),
 });
 
-const welcomeEmail = defineListener({
+accounts.listener({
   name: "welcome-email",
   on: accounts.events.signedUp,
   run: function* ({ payload, deliveryId }) {
@@ -103,14 +98,13 @@ const welcomeEmail = defineListener({
 });
 
 // Creates the tables at startup. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({
+export default Brick.App({
   services: [accounts],
   layer: Layer.merge(migrated, consoleMailer),
-  events: { listeners: [welcomeEmail] },
 });
 ```
 
@@ -118,7 +112,7 @@ On PostgreSQL, call `outboxTable("postgres")` and define `users` with `drizzle-o
 
 ## Send the email from a listener
 
-The second half of the file defines the listener. `defineListener` takes a unique `name`, the event in `on`, and a `run` generator. Because `on` is the declared event, `payload` has the event's type.
+The second half of the file defines the listener. `service.listener` takes a unique `name`, the event in `on`, and a `run` generator. Because `on` is the declared event, `payload` has the event's type.
 
 `run` reads the mailer with `yield* Mailer`. `Mailer` is a `Context.Service`, and the app's `layer` provides the console version. To send through a real provider, provide a layer that calls its API instead, as [Send email with Resend](/docs/guides/send-email-with-resend) does. A test provides a fake in the same way.
 

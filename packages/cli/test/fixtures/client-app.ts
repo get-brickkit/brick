@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
 class Missing extends Schema.TaggedError<Missing>()(
   "Missing",
@@ -7,7 +7,7 @@ class Missing extends Schema.TaggedError<Missing>()(
   { httpApiStatus: 404 },
 ) {}
 
-export const records = defineService("records");
+export const records = Brick.Service("records");
 records.tool({
   name: "get_value",
   http: true,
@@ -39,7 +39,7 @@ records.tool({
   execute: () => Effect.succeed("__backend_only__"),
 });
 
-export const users = defineService("users");
+export const users = Brick.Service("users");
 users.tool({
   name: "profile.get",
   http: true,
@@ -66,12 +66,12 @@ users.tool({
   execute: () => Effect.succeed(true),
 });
 
-const unselected = defineService("unselected");
+const unselected = Brick.Service("unselected");
 unselected.action({
   name: "hidden",
   execute: () => Effect.succeed("__unselected__"),
 });
-export default brick({
+export default Brick.App({
   services: [records, users],
   prefix: "/v2",
   requestLogging: false,

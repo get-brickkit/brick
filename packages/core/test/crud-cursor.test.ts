@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import { crud, generateOpenApiSpec } from "../src";
+import * as Brick from "../src";
 import { sqliteFixture } from "./crud-helpers";
 
 const posts = sqliteTable("posts", {
@@ -29,7 +29,7 @@ function fixture(
   },
 ) {
   const base = sqliteFixture({ posts }, ddl);
-  const api: any = crud(base.service, {
+  const api: any = Brick.crud(base.service, {
     name: "post",
     table: posts,
     access: "public",
@@ -140,7 +140,7 @@ test("bad cursors are 400s", async () => {
 
 test("the OpenAPI document carries cursor and nextCursor", () => {
   const { service } = fixture();
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   const operation = spec.paths[`/api/${service.name}/post/query`].post;
   expect(
     operation.requestBody.content["application/json"].schema.properties,

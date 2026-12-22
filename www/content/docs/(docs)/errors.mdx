@@ -7,11 +7,11 @@ snippets: checked
 An error in Brick is a class. An action lists the classes it can fail with in `errors`, and the type checker holds `execute` to that list. The client, the OpenAPI document and in-process callers see the same list.
 
 ```ts
-import { defineService, NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
 const stock = new Map([["mug", 3]]);
-const shop = defineService("shop");
+const shop = Brick.Service("shop");
 // ---cut---
 class OutOfStock extends Schema.TaggedError<OutOfStock>()(
   "OutOfStock",
@@ -28,7 +28,7 @@ shop.action({
   execute: function* ({ input }) {
     const left = stock.get(input.sku);
     if (left === undefined)
-      return yield* new NotFound({ message: "No such item" });
+      return yield* new Brick.NotFound({ message: "No such item" });
     if (left < input.quantity)
       return yield* new OutOfStock({ message: "Sold out", sku: input.sku });
     return { reserved: input.quantity };
@@ -119,14 +119,14 @@ A defect is an error nobody planned for: a thrown exception, `Effect.die`, an `E
 }
 ```
 
-The message never reaches the client, so a database error cannot leak a table name or a connection string. The dashboard's **Errors** view lists each one with its trace. To send it to an error tracker as well, set the `onError` option of `brick()`.
+The message never reaches the client, so a database error cannot leak a table name or a connection string. The dashboard's **Errors** view lists each one with its trace. To send it to an error tracker as well, set the `onError` option of `Brick.App()`.
 
 ## Callers can handle each error
 
 `action.run` fails with the union of the declared and standard errors. An in-process caller handles one case by its tag, and the compiler checks the tag:
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
 class OutOfStock extends Schema.TaggedError<OutOfStock>()(
@@ -134,7 +134,7 @@ class OutOfStock extends Schema.TaggedError<OutOfStock>()(
   { message: Schema.String, sku: Schema.String },
   { httpApiStatus: 409 },
 ) {}
-const shop = defineService("shop");
+const shop = Brick.Service("shop");
 const reserve = shop.action({
   name: "reserve",
   public: true,

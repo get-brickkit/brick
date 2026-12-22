@@ -59,7 +59,7 @@ The client reads the method and path of each action from the contract. For `GET`
 | ----------- | ------------------ | ----------------------------------------------------------------------------------- |
 | `baseUrl`   | required           | The server origin. A trailing slash is removed.                                     |
 | `contract`  | none               | The generated routes. Without it, every call is `POST {prefix}/<service>/<action>`. |
-| `prefix`    | `"/api"`           | Used only for calls without a contract. Must match `brick({ prefix })`.             |
+| `prefix`    | `"/api"`           | Used only for calls without a contract. Must match `Brick.App({ prefix })`.         |
 | `headers`   | none               | An object, or a function that runs before each call and may return a promise.       |
 | `fetch`     | `globalThis.fetch` | The function that sends the request.                                                |
 | `signal`    | none               | An `AbortSignal` for every call.                                                    |

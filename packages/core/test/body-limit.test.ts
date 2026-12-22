@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
-import { brick, resetGlobalRegistry } from "../src";
+import * as Brick from "../src";
 import { track } from "./helpers";
 
 const LIMIT = 64 * 1024;
@@ -20,10 +20,10 @@ function streamed(chunks: number) {
 }
 
 function serve(maxBodyBytes: number | null = LIMIT) {
-  resetGlobalRegistry();
+  Brick.resetGlobalRegistry();
   const seen: { body: unknown; used: boolean; text: string }[] = [];
   const app = track(
-    brick({
+    Brick.App({
       services: [],
       requestLogging: false,
       endpoints: [

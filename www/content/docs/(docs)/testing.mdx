@@ -7,7 +7,7 @@ snippets: checked
 A Brick test is an Effect. `TestApp.layer` from `@brickkit/core/testing` builds the app as a layer: the services of your `layer`, the databases, and a `TestApp` service with a `fetch` that needs no port. The test runs actions directly, replaces services with doubles, and moves a test clock instead of waiting.
 
 ```ts
-import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Schema } from "effect";
 class Actor extends Context.Service<Actor, { readonly id: string }>()(
   "app/Actor",
@@ -16,16 +16,16 @@ class Carrier extends Context.Service<
   Carrier,
   { readonly book: (id: string) => Effect.Effect<string> }
 >()("app/Carrier") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user");
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
-const orders = defineService("orders", { middleware: [Authenticated] });
+const orders = Brick.Service("orders", { middleware: [Authenticated] });
 const ship = orders.action({
   name: "ship",
   input: Schema.Struct({ id: Schema.String }),
@@ -62,7 +62,7 @@ it("ships an order", () =>
 
 ## `TestApp.layer` starts the app and stops it
 
-`TestApp.layer(options)` takes the options of `brick()`. When the layer is built, Brick starts the app, so its `background` work runs. When the layer's scope closes at the end of the test, Brick stops the app and releases the layer and the databases. Request logging is off.
+`TestApp.layer(options)` takes the options of `Brick.App()`. When the layer is built, Brick starts the app, so its `background` work runs. When the layer's scope closes at the end of the test, Brick stops the app and releases the layer and the databases. Request logging is off.
 
 `action.run(input)` runs the whole call as HTTP would. It decodes the input, runs the rate limit and `guard`, runs `execute`, and checks the output. A failure arrives in the Effect's error channel with its tag, so `Effect.flip` turns a refused call into a value you can assert on.
 
@@ -71,15 +71,15 @@ it("ships an order", () =>
 `run` fails with the error itself, where an HTTP caller gets its JSON. The standard classes such as `NotFound` keep their status in a class annotation, so the instance has no `status` property. Pass the error to `toWireError` from `@brickkit/core` to read `status`, `code` and `details` as the wire sends them:
 
 ```ts
-import { defineService, NotFound, toWireError } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
-const orders = defineService("orders");
+const orders = Brick.Service("orders");
 const get = orders.action({
   name: "get",
   public: true,
   input: Schema.Struct({ id: Schema.String }),
   execute: function* () {
-    return yield* new NotFound({ message: "No such order" });
+    return yield* new Brick.NotFound({ message: "No such order" });
   },
 });
 // ---cut---
@@ -91,7 +91,7 @@ it("answers 404 for a missing order", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const error = yield* get.run({ id: "nope" }).pipe(Effect.flip);
-      expect(toWireError(error)).toMatchObject({
+      expect(Brick.toWireError(error)).toMatchObject({
         status: 404,
         code: "NOT_FOUND",
       });
@@ -108,11 +108,11 @@ A thrown value that is not a declared failure reaches the test as `InternalServe
 To test the middleware itself, send a request instead. `yield* TestApp` gives `{ app, fetch }`:
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { expect, it } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect } from "effect";
-const orders = defineService("orders");
+const orders = Brick.Service("orders");
 // ---cut---
 it("refuses a caller without a session", () =>
   Effect.runPromise(
@@ -142,7 +142,7 @@ import "../_brick/services.gen";
 
 A callback reads a service with `yield* Carrier`. In a test, give `TestApp.layer` a different layer for that service, such as `CarrierTest` above. The action code stays the same in production and in the test.
 
-For a database, use SQLite in memory: `defineDatabase({ tables, sqlite: ":memory:" })`, with `syncSchema(database)` in the test's layer to create the tables. Each test that builds its own layer gets a fresh database. To test against Postgres, see [Test against Postgres](/docs/guides/test-against-postgres).
+For a database, use SQLite in memory: `Brick.Database("test", { tables, sqlite: ":memory:" })`, with `syncSchema(database)` in the test's layer to create the tables. Each test that builds its own layer gets a fresh database. To test against Postgres, see [Test against Postgres](/docs/guides/test-against-postgres).
 
 ## One test clock runs the app and the test
 
@@ -155,29 +155,23 @@ In a test, nothing delivers events on its own, unless `BRICK_ROLE` is `worker`. 
 - `app.events.schedules.trigger(name)` makes one schedule due now.
 
 ```ts
-import {
-  defineDatabase,
-  defineSchedule,
-  defineService,
-  scheduleTable,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { expect, it } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
-const database = defineDatabase({
+const database = Brick.Database("jobs", {
   sqlite: ":memory:",
-  tables: { schedules: scheduleTable("sqlite") },
+  tables: { schedules: Brick.scheduleTable("sqlite") },
 });
-const service = defineService("jobs", { database });
-const migrate = Layer.effectDiscard(syncSchema(database)).pipe(
+const service = Brick.Service("jobs", { database });
+const migrate = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 // ---cut---
 it("runs the report every hour", () => {
   let runs = 0;
-  const report = defineSchedule({
+  const report = service.schedule({
     name: "report",
     every: "1h",
     run: () => Effect.sync(() => void runs++),
@@ -198,7 +192,7 @@ it("runs the report every hour", () => {
         TestApp.layer({
           services: [service],
           layer: migrate,
-          events: { schedules: [report], dispatch: { timer: false } },
+          events: { dispatch: { timer: false } },
         }),
       ),
     ),
@@ -210,7 +204,7 @@ Set `events: { dispatch: { timer: false } }` so only your `drain()` calls delive
 
 ## Let the compiler check the layer
 
-Pass the app's actions as a literal array, `actions: [ship, cancel]`, to `brick()` or `TestApp.layer`. A service that an action needs and the layer does not provide then becomes a type error that names the service. Without `actions`, a missing service is a 500 at run time.
+Pass the app's actions as a literal array, `actions: [ship, cancel]`, to `Brick.App()` or `TestApp.layer`. A service that an action needs and the layer does not provide then becomes a type error that names the service. Without `actions`, a missing service is a 500 at run time.
 
 ## Sockets need a real server
 

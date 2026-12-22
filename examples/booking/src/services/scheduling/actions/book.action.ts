@@ -1,15 +1,9 @@
-import {
-  BadRequest,
-  emitEvent,
-  NotFound,
-  runInTransaction,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { and, eq, gt, lt } from "drizzle-orm";
 import { Clock, Effect, Schema } from "effect";
 import { Booking, GuestEmail } from "../booking.schema";
 import { SlotTaken } from "../errors";
 import { eventTypes } from "../resources/event-type/event-type.table";
-import { events } from "../scheduling.events";
 import { scheduling } from "../scheduling.service";
 import { HORIZON, isSlot, MINUTE } from "../slots";
 import { bookings } from "../tables/booking.table";
@@ -34,7 +28,7 @@ export const book = scheduling.action({
       .where(eq(eventTypes.id, input.eventTypeId))
       .limit(1);
     if (!eventType)
-      return yield* new NotFound({ message: "No such event type" });
+      return yield* new Brick.NotFound({ message: "No such event type" });
 
     const now = yield* Clock.currentTimeMillis;
     const start = input.startsAt.getTime();
@@ -43,7 +37,7 @@ export const book = scheduling.action({
       start > now + HORIZON ||
       !isSlot(start, eventType.durationMinutes)
     )
-      return yield* new BadRequest({
+      return yield* new Brick.BadRequest({
         message: "That time is not one of the host's open slots",
       });
 
@@ -61,7 +55,7 @@ export const book = scheduling.action({
       startsAt: input.startsAt.toISOString(),
     });
 
-    return yield* runInTransaction(ctx.db, (tx) =>
+    return yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         const clash = yield* tx
           .select({ id: bookings.id })
@@ -80,7 +74,7 @@ export const book = scheduling.action({
           .insert(bookings)
           .values(booking)
           .pipe(Effect.catchIf(isUniqueViolation, () => Effect.fail(taken)));
-        yield* emitEvent(events.bookingCreated, {
+        yield* Brick.emitEvent(scheduling.events.bookingCreated, {
           bookingId: booking.id,
           startsAt: input.startsAt.toISOString(),
         });

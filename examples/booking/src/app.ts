@@ -1,6 +1,6 @@
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { bookingApp } from "./booking-app";
 import { consoleEmail } from "./email";
 
-export default brick(bookingApp(consoleEmail));
+export default Brick.App(bookingApp(consoleEmail));

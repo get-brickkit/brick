@@ -11,7 +11,7 @@ import {
   type EnvironmentModuleNode,
 } from "vite";
 import { dashboardKey, GLOBAL_SYMBOL } from "./protocol";
-import { requireBrickApp } from "./app-guard";
+import { exportedApp, requireBrickApp } from "./app-guard";
 import { startViteDashboard, type ViteDashboard } from "./dev-vite-dashboard";
 import type {
   DashboardExtensionOptions,
@@ -22,7 +22,7 @@ import { ModuleRunner } from "vite/module-runner";
 export type { DashboardTheme };
 
 export interface BrickClientPluginOptions {
-  /** Any module whose default export is a BrickApp; do not call listen() there. */
+  /** Any module that exports an app, as its default export or as `app`; do not call listen() there. */
   entry: string;
   /** Generated browser contract, relative to the Vite root (default _brick/contract.ts). */
   output?: string;
@@ -39,7 +39,7 @@ export interface BrickClientPluginOptions {
     | false;
 }
 
-/** Load a BrickApp through Vite's server module graph, including dependency HMR. */
+/** Load an app through Vite's server module graph, including dependency HMR. */
 export function brickClient(options: BrickClientPluginOptions): Plugin {
   const virtualId = "virtual:brick-app";
   const resolvedId = "\0" + virtualId;
@@ -122,7 +122,7 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
           }
         });
       }
-      const app = (await runner.import(entry)).default;
+      const app = exportedApp(await runner.import(entry));
       await writeAppContract(app, entry, output);
       dashboard?.architecture(requireBrickApp(app));
       dependencies.clear();
@@ -167,7 +167,7 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
           changedFiles.clear();
           invalidate(entry);
           try {
-            const app = (await currentRunner.import(entry)).default;
+            const app = exportedApp(await currentRunner.import(entry));
             await writeAppContract(app, entry, output);
             dashboard?.architecture(requireBrickApp(app));
           } finally {
@@ -209,7 +209,7 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
           if (!environment || !isRunnableDevEnvironment(environment))
             throw new Error("Brick: missing build-time SSR loader.");
           await writeAppContract(
-            (await environment.runner.import(entry)).default,
+            exportedApp(await environment.runner.import(entry)),
             entry,
             output,
           );
@@ -241,9 +241,9 @@ globalThis[Symbol.for(${JSON.stringify(GLOBAL_SYMBOL.dashboardKey)})] = ${JSON.s
       const reporter = dashboard
         ? `import ${JSON.stringify(reporterId)};\n`
         : "";
-      return `${reporter}import { requireBrickApp } from ${JSON.stringify(ownModule("app-guard"))};
-import app from ${JSON.stringify(entry)};
-export default requireBrickApp(app);
+      return `${reporter}import { exportedApp, requireBrickApp } from ${JSON.stringify(ownModule("app-guard"))};
+import * as entry from ${JSON.stringify(entry)};
+export default requireBrickApp(exportedApp(entry));
 `;
     },
   };

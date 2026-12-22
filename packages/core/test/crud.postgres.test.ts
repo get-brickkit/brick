@@ -11,7 +11,7 @@ import {
   timestamp,
 } from "drizzle-orm/pg-core";
 import { Context, Effect } from "effect";
-import { auditTable, crud, defineMiddleware } from "../src";
+import * as Brick from "../src";
 import { json } from "./crud-helpers";
 import {
   postgresFixture,
@@ -23,7 +23,7 @@ import {
 class Actor extends Context.Service<Actor, { id: string; tenant: string }>()(
   "test/Actor",
 ) {}
-const Signed = defineMiddleware({
+const Signed = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "u1", tenant: "acme" }),
   identity: (actor) => actor,
@@ -47,7 +47,7 @@ suite("crud on Postgres", () => {
   function fixture(options: Record<string, unknown> = {}) {
     const table = people();
     const base = postgresFixture(url!, { table });
-    const api: any = crud(base.service, {
+    const api: any = Brick.crud(base.service, {
       name: "person",
       table,
       id: table.id,
@@ -184,7 +184,7 @@ suite("cursor pagination on Postgres", () => {
       at: timestamp("at", { withTimezone: true, precision: 3 }).notNull(),
     });
     const f = postgresFixture(url!, { events });
-    const api: any = crud(f.service, {
+    const api: any = Brick.crud(f.service, {
       name: "event",
       table: events,
       id: events.id,
@@ -225,7 +225,7 @@ suite("cursor pagination on Postgres", () => {
       at: timestamp("at", { withTimezone: true }).notNull(),
     });
     const f = postgresFixture(url!, { micro });
-    const api: any = crud(f.service, {
+    const api: any = Brick.crud(f.service, {
       name: "event",
       table: micro,
       id: micro.id,
@@ -278,7 +278,7 @@ suite("crud transactions on Postgres", () => {
       note: text("note").notNull(),
     });
     const base = postgresFixture(url!, { people, notes });
-    const note: any = crud(base.service, {
+    const note: any = Brick.crud(base.service, {
       name: "note",
       table: notes,
       access: "public",
@@ -286,7 +286,7 @@ suite("crud transactions on Postgres", () => {
       hooks: { beforeCreate: () => Effect.void },
     } as any);
     const committed: unknown[] = [];
-    const person: any = crud(base.service, {
+    const person: any = Brick.crud(base.service, {
       name: "person",
       table: people,
       access: "public",
@@ -357,13 +357,13 @@ suite("crud writes are recorded on Postgres", () => {
       name: text("name").notNull().unique(),
       age: integer("age"),
     });
-    const auditLog = auditTable("postgres", { name: `audit_${suffix}` });
+    const auditLog = Brick.auditTable("postgres", { name: `audit_${suffix}` });
     const base = postgresFixture(
       url!,
       { people, auditLog },
       { middleware: [Signed] },
     );
-    const api: any = crud(base.service, {
+    const api: any = Brick.crud(base.service, {
       name: "person",
       table: people,
       access: { guard: () => Effect.void },

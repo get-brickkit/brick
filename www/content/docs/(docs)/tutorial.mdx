@@ -43,18 +43,18 @@ The project keeps its `package.json`, its packages and its `tsconfig.json`.
 Create `src/notes.ts` with an empty `notes` service:
 
 ```ts title="src/notes.ts"
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-export const notesService = defineService("notes");
+export const notesService = Brick.Service("notes");
 ```
 
 Replace `src/app.ts`, which serves it:
 
 ```ts title="src/app.ts"
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { notesService } from "./notes";
 
-export default brick({ services: [notesService] });
+export default Brick.App({ services: [notesService] });
 ```
 
 Start the dev server:
@@ -97,21 +97,21 @@ export const notes = sqliteTable("notes", {
 Replace `src/notes.ts`. It declares the database, gives it to the service and adds a `create` action:
 
 ```ts title="src/notes.ts"
-import { defineDatabase, defineService, syncSchema } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer, Schema } from "effect";
 import { notes } from "./schema";
 
-export const database = defineDatabase({
+export const database = Brick.Database("notes", {
   sqlite: "notes.sqlite",
   tables: { notes },
 });
 
 // Creates the tables that do not exist yet when the app starts.
-export const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+export const Migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export const notesService = defineService("notes", { database });
+export const notesService = Brick.Service("notes", { database });
 
 const Note = Schema.Struct({
   id: Schema.String,
@@ -137,10 +137,10 @@ export const create = notesService.action({
 Give `Migrated` to the app as its layer, so the table exists before the first request:
 
 ```ts title="src/app.ts"
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Migrated, notesService } from "./notes";
 
-export default brick({
+export default Brick.App({
   services: [notesService],
   layer: Migrated,
 });
@@ -189,7 +189,7 @@ export const get = notesService.action({
       .select()
       .from(notes)
       .where(eq(notes.id, input.id));
-    if (!note) return yield* new NotFound({ message: "No such note" });
+    if (!note) return yield* new Brick.NotFound({ message: "No such note" });
     return note;
   },
 });
@@ -198,12 +198,6 @@ export const get = notesService.action({
 Update the imports at the top of the file:
 
 ```ts title="src/notes.ts"
-import {
-  defineDatabase,
-  defineService,
-  NotFound,
-  syncSchema,
-} from "@brickkit/core";
 import { desc, eq } from "drizzle-orm";
 ```
 
@@ -231,7 +225,7 @@ The list holds your first note. The second call answers `404` with the message y
 Each note gets an owner, and each call must say who is calling. Create `src/auth.ts`:
 
 ```ts title="src/auth.ts"
-import { defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export class Actor extends Context.Service<Actor, { readonly id: string }>()(
@@ -244,14 +238,14 @@ const users: Record<string, string> = {
   "bob-token": "bob",
 };
 
-export const Authenticated = defineMiddleware({
+export const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const token = request.headers.get("authorization")?.replace("Bearer ", "");
     const id = token ? users[token] : undefined;
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in first" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" }));
   },
   identity: (actor) => ({ id: actor.id }),
 });
@@ -280,28 +274,23 @@ export const notes = sqliteTable("notes", {
 Replace `src/notes.ts`. The service lists the middleware, and each action reads the caller with `yield* Actor`:
 
 ```ts title="src/notes.ts"
-import {
-  defineDatabase,
-  defineService,
-  NotFound,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { and, desc, eq } from "drizzle-orm";
 import { Layer, Schema } from "effect";
 import { Actor, Authenticated } from "./auth";
 import { notes } from "./schema";
 
-export const database = defineDatabase({
+export const database = Brick.Database("notes", {
   sqlite: "notes.sqlite",
   tables: { notes },
 });
 
 // Creates the tables that do not exist yet when the app starts.
-export const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+export const Migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export const notesService = defineService("notes", {
+export const notesService = Brick.Service("notes", {
   database,
   middleware: [Authenticated],
 });
@@ -352,7 +341,7 @@ export const get = notesService.action({
       .select()
       .from(notes)
       .where(and(eq(notes.id, input.id), eq(notes.ownerId, actor.id)));
-    if (!note) return yield* new NotFound({ message: "No such note" });
+    if (!note) return yield* new Brick.NotFound({ message: "No such note" });
     return note;
   },
 });
@@ -401,7 +390,7 @@ An event lets other code react to a new note without slowing the request down. B
 Replace `src/schema.ts`. It adds the outbox table at the end:
 
 ```ts title="src/schema.ts"
-import { outboxTable } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const notes = sqliteTable("notes", {
@@ -416,36 +405,29 @@ export const notes = sqliteTable("notes", {
     .$defaultFn(() => new Date()),
 });
 
-export const outbox = outboxTable("sqlite");
+export const outbox = Brick.outboxTable("sqlite");
 ```
 
 Replace `src/notes.ts`. The database gets the outbox, the service declares the `created` event, and `create` inserts the note and emits the event inside one transaction, so both are saved or neither is:
 
 ```ts title="src/notes.ts"
-import {
-  defineDatabase,
-  defineService,
-  emitEvent,
-  NotFound,
-  runInTransaction,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { and, desc, eq } from "drizzle-orm";
 import { Effect, Layer, Schema } from "effect";
 import { Actor, Authenticated } from "./auth";
 import { notes, outbox } from "./schema";
 
-export const database = defineDatabase({
+export const database = Brick.Database("notes", {
   sqlite: "notes.sqlite",
   tables: { notes, outbox },
 });
 
 // Creates the tables that do not exist yet when the app starts.
-export const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+export const Migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export const notesService = defineService("notes", {
+export const notesService = Brick.Service("notes", {
   database,
   middleware: [Authenticated],
   events: {
@@ -466,13 +448,13 @@ export const create = notesService.action({
   output: Note,
   execute: function* ({ input, ctx }) {
     const actor = yield* Actor;
-    return yield* runInTransaction(ctx.db, (tx) =>
+    return yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         const [note] = yield* tx
           .insert(notes)
           .values({ ...input, ownerId: actor.id })
           .returning();
-        yield* emitEvent(notesService.events.created, {
+        yield* Brick.emitEvent(notesService.events.created, {
           id: note!.id,
           title: note!.title,
         });
@@ -507,7 +489,7 @@ export const get = notesService.action({
       .select()
       .from(notes)
       .where(and(eq(notes.id, input.id), eq(notes.ownerId, actor.id)));
-    if (!note) return yield* new NotFound({ message: "No such note" });
+    if (!note) return yield* new Brick.NotFound({ message: "No such note" });
     return note;
   },
 });
@@ -516,11 +498,10 @@ export const get = notesService.action({
 Create `src/jobs.ts` with a listener for the event:
 
 ```ts title="src/jobs.ts"
-import { defineListener } from "@brickkit/core";
 import { Effect } from "effect";
 import { notesService } from "./notes";
 
-export const logCreated = defineListener({
+export const logCreated = notesService.listener({
   name: "log-created",
   on: notesService.events.created,
   run: ({ payload }) => Effect.log(`Note created: ${payload.title}`),
@@ -530,14 +511,13 @@ export const logCreated = defineListener({
 Pass the listener to the app in `src/app.ts`:
 
 ```ts title="src/app.ts"
-import { brick } from "@brickkit/core";
-import { logCreated } from "./jobs";
+import * as Brick from "@brickkit/core";
+import "./jobs";
 import { Migrated, notesService } from "./notes";
 
-export default brick({
+export default Brick.App({
   services: [notesService],
   layer: Migrated,
-  events: { listeners: [logCreated] },
 });
 ```
 
@@ -573,7 +553,7 @@ A schedule runs an Effect at fixed times. Brick stores its state in a table, so 
 Replace `src/schema.ts`. It adds the schedule table beside the outbox:
 
 ```ts title="src/schema.ts"
-import { outboxTable, scheduleTable } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const notes = sqliteTable("notes", {
@@ -588,9 +568,9 @@ export const notes = sqliteTable("notes", {
     .$defaultFn(() => new Date()),
 });
 
-export const outbox = outboxTable("sqlite");
+export const outbox = Brick.outboxTable("sqlite");
 
-export const schedules = scheduleTable("sqlite");
+export const schedules = Brick.scheduleTable("sqlite");
 ```
 
 Add `schedules` to the tables in `src/notes.ts`, and to its import from `./schema`:
@@ -602,25 +582,23 @@ Add `schedules` to the tables in `src/notes.ts`, and to its import from `./schem
 Replace `src/jobs.ts`. It keeps the listener and adds a schedule that deletes the notes older than 30 days at 03:00 UTC every day:
 
 ```ts title="src/jobs.ts"
-import { defineListener, defineSchedule } from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { Effect } from "effect";
-import { database, notesService } from "./notes";
+import { notesService } from "./notes";
 import { notes } from "./schema";
 
-export const logCreated = defineListener({
+export const logCreated = notesService.listener({
   name: "log-created",
   on: notesService.events.created,
   run: ({ payload }) => Effect.log(`Note created: ${payload.title}`),
 });
 
-export const purgeOldNotes = defineSchedule({
+export const purgeOldNotes = notesService.schedule({
   name: "purge-old-notes",
   cron: "0 3 * * *",
-  run: function* () {
-    const db = yield* database.Database;
+  run: function* ({ ctx }) {
     const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const deleted = yield* db
+    const deleted = yield* ctx.db
       .delete(notes)
       .where(lt(notes.createdAt, cutoff))
       .returning();
@@ -629,19 +607,7 @@ export const purgeOldNotes = defineSchedule({
 });
 ```
 
-A schedule has no `ctx`, so it reads the database with `yield* database.Database`. Pass it to the app in `src/app.ts`:
-
-```ts title="src/app.ts"
-import { brick } from "@brickkit/core";
-import { logCreated, purgeOldNotes } from "./jobs";
-import { Migrated, notesService } from "./notes";
-
-export default brick({
-  services: [notesService],
-  layer: Migrated,
-  events: { listeners: [logCreated], schedules: [purgeOldNotes] },
-});
-```
+A schedule has no request, so its `ctx` holds only the service's database, as `ctx.db`. `src/app.ts` imports `./jobs` already, so the app runs the schedule with no other change.
 
 List the app's schedules:
 
@@ -675,16 +641,18 @@ The `LAST RUN` column is the check. The terminal running `brick dev` prints the 
 
 ## 7. Test the actions
 
-A test runs the app in process, with an in-memory database. First make the database path configurable. In `src/notes.ts`, read it with `defineSecret`, which falls back to `notes.sqlite`:
+A test runs the app in process, with an in-memory database. First make the database path configurable. In `src/notes.ts`, read it with an Effect `Config`, which falls back to `notes.sqlite`:
 
 ```ts title="src/notes.ts" nocheck="part of src/notes.ts, which the page does not show whole"
-export const database = defineDatabase({
-  sqlite: defineSecret("DATABASE_PATH").default("notes.sqlite").require(),
+export const database = Brick.Database("notes", {
+  sqlite: Config.String("DATABASE_PATH").pipe(
+    Config.withDefault("notes.sqlite"),
+  ),
   tables: { notes, outbox, schedules },
 });
 ```
 
-Add `defineSecret` to the import from `@brickkit/core`. Then create `src/notes.test.ts`:
+Add `Config` to the import from `effect`. Then create `src/notes.test.ts`:
 
 ```ts title="src/notes.test.ts"
 import { expect, test } from "bun:test";
@@ -697,7 +665,6 @@ import { create, get, list, Migrated, notesService } from "./notes";
 const app = TestApp.layer({
   services: [notesService],
   layer: Migrated,
-  events: { listeners: [logCreated] },
 });
 const as = (id: string) => Layer.succeed(Actor)({ id });
 

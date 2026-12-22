@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { freePort, waitFor } from "./helpers";
 
-it("rejects an entry that does not default-export a BrickApp", async () => {
+it("rejects an entry that exports no app", async () => {
   const root = resolve(import.meta.dir, "../../..");
   await mkdir(join(root, ".brick"), { recursive: true });
   const dir = await mkdtemp(join(root, ".brick/invalid-app-"));
@@ -28,7 +28,7 @@ it("rejects an entry that does not default-export a BrickApp", async () => {
     ]);
     expect(code).toBe(1);
     expect(stderr).toContain(
-      "must default-export a BrickApp created by brick()",
+      "must export an app made with Brick.App(), as its default export or as `app`",
     );
     expect(await Bun.file(join(dir, "dist/server.js")).exists()).toBe(false);
   } finally {
@@ -52,8 +52,8 @@ it("a built server serves the monitoring dashboard its app asks for, as brick st
     const appPort = freePort();
     await Bun.write(
       join(dir, "app.ts"),
-      `import { brick } from "@brickkit/core";
-export default brick({ services: [], dashboard: { port: ${dashboardPort}, auth: { token: "0123456789abcdef-secret" } } });
+      `import * as Brick from "@brickkit/core";
+export const app = Brick.App({ services: [], dashboard: { port: ${dashboardPort}, auth: { token: "0123456789abcdef-secret" } } });
 `,
     );
     const build = Bun.spawn(
@@ -113,10 +113,10 @@ it("a built server in the worker role starts its work and serves no HTTP, instea
     await Bun.write(
       join(dir, "app.ts"),
       `import { Effect } from "effect";
-import { background, brick } from "@brickkit/core";
-export default brick({
+import * as Brick from "@brickkit/core";
+export default Brick.App({
   services: [],
-  layer: background("tick", Effect.sync(() => console.log("worker tick")), { every: "50 millis" }),
+  layer: Brick.background("tick", Effect.sync(() => console.log("worker tick")), { every: "50 millis" }),
 });
 `,
     );

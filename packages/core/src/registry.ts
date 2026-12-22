@@ -6,7 +6,7 @@ import {
 import { claimName, definitionSite } from "./definition-site";
 import type { AnyService } from "./service";
 
-/** The services every `defineService` adds to, by name. */
+/** The services every `Brick.Service` adds to, by name. */
 export class ServiceRegistry {
   private _revision = 0;
   private services = new Map<string, AnyService>();
@@ -54,7 +54,7 @@ export class ServiceRegistry {
 let globalRegistry = new ServiceRegistry();
 
 /**
- * The registry every `defineService` adds to: `brick()` serves its services
+ * The registry every `Brick.Service` adds to: `Brick.App()` serves its services
  * when it is given none, and `useService` finds services by name in it.
  *
  * @returns The current global registry.

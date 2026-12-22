@@ -3,12 +3,8 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { Context, Effect, Fiber, ManagedRuntime, Scope } from "effect";
-import {
-  defineDatabase,
-  defineSchedule,
-  scheduleTable,
-  syncSchema,
-} from "../src";
+import * as Brick from "../src";
+import { makeSchedule } from "../src/schedules/schedule";
 import { makeScheduler } from "../src/schedules/scheduler";
 import { waitFor } from "./events-helpers";
 import { cleanupAfterAll, requireDatabase, useDatabase } from "./postgres";
@@ -23,8 +19,8 @@ afterEach(() => {
 describe.skipIf(!url)("schedules on Postgres", () => {
   it("reports a run by the database's clock, not the host's", async () => {
     const name = `schedules_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    const table = scheduleTable("postgres", { name });
-    const database = defineDatabase({
+    const table = Brick.scheduleTable("postgres", { name });
+    const database = Brick.Database("main", {
       postgres: url!,
       tables: { schedules: table },
     });
@@ -45,7 +41,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
         db,
         table,
         schedules: [
-          defineSchedule({ name: "job", every: "1h", run: () => Effect.void }),
+          makeSchedule({ name: "job", every: "1h", run: () => Effect.void }),
         ],
         runner: () => {
           running = true;
@@ -83,11 +79,11 @@ describe.skipIf(!url)("schedules on Postgres", () => {
   /** A schedule table of its own, and a database connection per "process". */
   async function setup(processes: number) {
     const name = `schedules_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
-    const table = scheduleTable("postgres", { name });
+    const table = Brick.scheduleTable("postgres", { name });
     cleanupAfterAll(`drop table if exists "${name}"`);
     const dbs = [];
     for (let index = 0; index < processes; index++) {
-      const database = defineDatabase({
+      const database = Brick.Database("main", {
         postgres: url!,
         tables: { table },
         max: 4,
@@ -97,7 +93,9 @@ describe.skipIf(!url)("schedules on Postgres", () => {
       dbs.push(await runtime.runPromise(database.Database));
     }
     const first = dbs[0] as any;
-    await Effect.runPromise(syncSchema([table], first) as Effect.Effect<void>);
+    await Effect.runPromise(
+      Brick.syncSchema([table], first) as Effect.Effect<void>,
+    );
     return { name, table, dbs: dbs as any[] };
   }
   const cleanup: (() => Promise<void>)[] = [];
@@ -106,7 +104,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
   });
 
   const options = { timer: false, intervalMs: 1000, claimTimeoutMs: 300 };
-  const every = defineSchedule({
+  const every = makeSchedule({
     name: "job",
     every: "1h",
     run: () => Effect.void,

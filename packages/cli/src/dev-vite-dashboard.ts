@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
 import { architectureOf } from "./app-guard";
-import type { ApiDocument, BrickApp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { openDashboard } from "./dashboard-host";
 import { ROUTES } from "./dashboard-protocol";
 import type { DashboardExtensionOptions } from "./dashboard-extension";
@@ -14,7 +14,7 @@ export interface ViteDashboard {
   /** Where the app reports its spans; see installDevReporter. */
   readonly ingestUrl: string;
   /** Record the architecture of the application module Vite loaded. */
-  architecture(app: BrickApp): void;
+  architecture(app: Brick.App): void;
   /** Where the dev server is reachable, once it is listening. */
   origin(url: string): void;
   stop(): void;
@@ -58,7 +58,7 @@ export async function startViteDashboard(options: {
 
   let stopped = false;
   let origin: string | undefined;
-  let documents: ApiDocument[] | undefined;
+  let documents: Brick.ApiDocument[] | undefined;
   let loads = 0;
   // The server starts listening after the app first loads, so the documents
   // are published again once its address is known.

@@ -6,7 +6,7 @@
  */
 import { Query } from "@effect/ui";
 import { Schema } from "effect";
-import type { ScheduleState as AppScheduleState } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 
 export const ScheduleRunRecord = Schema.Struct({
   slot: Schema.String,
@@ -45,7 +45,7 @@ type Mutable<T> =
 type Agree<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
 export const scheduleStateMatchesApp: Agree<
   Mutable<ScheduleState>,
-  AppScheduleState
+  Brick.ScheduleState
 > = true;
 
 /** The tag every schedule query carries; running one invalidates it. */

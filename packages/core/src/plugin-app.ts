@@ -1,12 +1,12 @@
 import { Effect } from "effect";
 import { handler } from "./handler";
+import { readable, type ConfigRecord } from "./config";
 import type {
   PluginInstallOptions,
   PluginInstance,
   PluginManifest,
 } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
-import type { EventListener } from "./events/types";
 
 export const INTERNALS = Symbol.for("brickkit.core.plugin.internals");
 interface Installation {
@@ -46,7 +46,7 @@ export interface PluginLifecycle {
 }
 
 /**
- * What `brick()` does with plugins: install those given in `plugins` on the
+ * What `Brick.App()` does with plugins: install those given in `plugins` on the
  * app, run every plugin's `app` part in install order, and return the
  * lifecycle and middleware they contributed.
  */
@@ -65,7 +65,7 @@ export function setupAppPlugins(
     const internals = internalsOf(plugin);
     if (!internals)
       throw new Error(
-        "brick({ plugins }) takes instances from definePlugin(), such as audit()",
+        "Brick.App({ plugins }) takes instances from Brick.Plugin(), such as audit()",
       );
     const { manifest } = internals;
     if (!manifest.app || manifest.tables || manifest.events)
@@ -77,7 +77,7 @@ export function setupAppPlugins(
     for (const required of manifest.requires ?? [])
       if (!onApp.has(required))
         throw new Error(
-          `${manifest.name} requires ${required}, installed in brick({ plugins }) before it`,
+          `${manifest.name} requires ${required}, installed in Brick.App({ plugins }) before it`,
         );
     if (onApp.has(manifest.name))
       throw new Error(`Plugin ${manifest.name} is installed on the app twice`);
@@ -97,7 +97,7 @@ export function setupAppPlugins(
           )
           .join(
             ", ",
-          )}, which runs its app part too; remove it from brick({ plugins })`,
+          )}, which runs its app part too; remove it from Brick.App({ plugins })`,
       );
     onApp.add(manifest.name);
     if (!internals.installs.some((item) => item.scope === "app"))
@@ -107,7 +107,6 @@ export function setupAppPlugins(
 
   const lifecycles: PluginLifecycle[] = [];
   const middleware: Hook[] = [];
-  const listeners: EventListener[] = [];
   const listed: InstalledPlugin[] = [];
   for (const plugin of ordered) {
     const { manifest, options, installs, dashboard } = internalsOf(plugin)!;
@@ -121,7 +120,7 @@ export function setupAppPlugins(
         }),
       );
     if (!manifest.app) continue;
-    const lifecycle = { options, secrets: manifest.secrets ?? {} };
+    const lifecycle = { options, config: readable(manifest.config) };
     // A plugin's start and stop pair up, so stop runs only after its start did.
     const own = { start: [] as Hook[], stop: [] as Hook[] };
     manifest.app({
@@ -135,9 +134,6 @@ export function setupAppPlugins(
       middleware(hook) {
         middleware.push(handler(`${manifest.name}.middleware`, hook));
       },
-      listeners(...items) {
-        listeners.push(...items);
-      },
     });
     const run = (hooks: Hook[]) =>
       Effect.forEach(hooks, (hook) => hook(lifecycle), {
@@ -146,9 +142,14 @@ export function setupAppPlugins(
     lifecycles.push({ start: run(own.start), stop: run(own.stop) });
   }
   return {
+    /** What the installed plugins read, for the check at start. */
+    configs: ordered.flatMap((plugin) =>
+      Object.values(
+        (internalsOf(plugin)!.manifest.config ?? {}) as ConfigRecord,
+      ),
+    ),
     lifecycles,
     middleware,
-    listeners,
     plugins: listed,
   };
 }

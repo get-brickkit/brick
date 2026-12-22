@@ -1,9 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import {
-  DASHBOARD_IDENTITY_HEADER,
-  dashboardUser,
-  signDashboardIdentity,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import {
   cpSync,
   existsSync,
@@ -491,27 +487,29 @@ describe("the dashboard server with an extension", () => {
           dashboard: { extension: entry },
         });
         try {
-          const forged = signDashboardIdentity({
+          const forged = Brick.signDashboardIdentity({
             user: { id: "root" },
           }).replace(/^./, "A");
           const response = await fetch(`${base}/app/api/queues`, {
             headers: {
               "x-session": "ada",
-              [DASHBOARD_IDENTITY_HEADER]: forged,
+              [Brick.DASHBOARD_IDENTITY_HEADER]: forged,
             },
           });
           expect(response.status).toBe(200);
           const sent = app.seen.at(-1)!;
-          expect(sent.headers.get(DASHBOARD_IDENTITY_HEADER)).not.toBe(forged);
-          expect(dashboardUser(sent)).toEqual({ id: "u1", name: "Ada" });
+          expect(sent.headers.get(Brick.DASHBOARD_IDENTITY_HEADER)).not.toBe(
+            forged,
+          );
+          expect(Brick.dashboardUser(sent)).toEqual({ id: "u1", name: "Ada" });
 
           await fetch(`${base}/app/api/queues`, {
             headers: { authorization: `Bearer ${token}` },
           });
           expect(
-            app.seen.at(-1)!.headers.get(DASHBOARD_IDENTITY_HEADER),
+            app.seen.at(-1)!.headers.get(Brick.DASHBOARD_IDENTITY_HEADER),
           ).toBeTruthy();
-          expect(dashboardUser(app.seen.at(-1)!)).toBeUndefined();
+          expect(Brick.dashboardUser(app.seen.at(-1)!)).toBeUndefined();
         } finally {
           dashboard.stop();
         }

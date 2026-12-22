@@ -2,20 +2,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { inspect } from "node:util";
 import { createBrickClient } from "../src/client";
 import { Context, Effect, Schema } from "effect";
-import {
-  Forbidden,
-  UploadedFile,
-  Unauthorized,
-  ValidationError,
-  brick,
-  createMcpHandler,
-  createMcpRegistry,
-  defineService,
-  hmacSignature,
-  defineMiddleware,
-  Sensitive,
-  resetGlobalRegistry as resetEffectRegistry,
-} from "../src";
+import * as Brick from "../src";
 import { recorded, recordedResponse } from "./recorded";
 import { effectTestApp, postJson, track } from "./helpers";
 import {
@@ -70,20 +57,20 @@ class Caller extends Context.Service<Caller, { id: string; role: string }>()(
   "test/Caller",
 ) {}
 /** The caller named by `authorization`, with the role of `x-role`; none is refused. */
-const SignedIn = defineMiddleware({
+const SignedIn = Brick.Middleware({
   provides: Caller,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     const id = request.headers.get("authorization");
     return id
       ? Effect.succeed({ id, role: request.headers.get("x-role") ?? "member" })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 
 function app() {
   // Only `secret` needs a caller; the rest are public, as they were when nothing refused an anonymous one.
-  const service = defineService("orders", { middleware: [SignedIn] });
+  const service = Brick.Service("orders", { middleware: [SignedIn] });
   service.action({
     name: "ship",
     public: true,
@@ -131,7 +118,9 @@ function app() {
     input: Schema.Struct({ id: Schema.String, verbose: Schema.Boolean }),
     execute: ({ input }) => Effect.succeed(input),
   });
-  const instance = track(brick({ services: [service], requestLogging: false }));
+  const instance = track(
+    Brick.App({ services: [service], requestLogging: false }),
+  );
   const client = createBrickClient<any>({
     baseUrl: "http://localhost",
     fetch: instance.fetch as typeof fetch,
@@ -219,13 +208,13 @@ it("answers core's typed client: declared, validation, auth and unexpected error
 });
 
 it("answers a declared error with fields and a brickCode in the JSON 0.16's declared error had", async () => {
-  resetEffectRegistry();
+  Brick.resetGlobalRegistry();
   class OutOfStock extends Schema.TaggedError<OutOfStock>()(
     "OutOfStock",
     { message: Schema.String, sku: Schema.String, left: Schema.Number },
     { httpApiStatus: 422, brickCode: "SOLD_OUT" },
   ) {}
-  const service = defineService("stock");
+  const service = Brick.Service("stock");
   service.action({
     name: "take",
     errors: [OutOfStock],
@@ -233,7 +222,7 @@ it("answers a declared error with fields and a brickCode in the JSON 0.16's decl
       Effect.fail(new OutOfStock({ message: "None left", sku: "a", left: 0 })),
   });
   const response = await postJson(
-    track(brick({ services: [service], requestLogging: false })),
+    track(Brick.App({ services: [service], requestLogging: false })),
     "/api/stock/take",
     {},
     { "x-request-id": "r1" },
@@ -265,12 +254,12 @@ it("echoes the trace and request ids the client sends", async () => {
 // The same HTTP surface as core 0.16 answered, recorded in `fixtures/wire`: what a browser or the typed client sees must not differ.
 describe("HTTP surface, against core", () => {
   function build() {
-    resetEffectRegistry();
-    const files = defineService("files");
+    Brick.resetGlobalRegistry();
+    const files = Brick.Service("files");
     files.action({
       name: "upload",
       input: Schema.Struct({
-        file: UploadedFile({ maxSize: 16 }),
+        file: Brick.UploadedFile({ maxSize: 16 }),
         copies: Schema.Number,
       }),
       output: Schema.Struct({ text: Schema.String }),
@@ -281,7 +270,7 @@ describe("HTTP surface, against core", () => {
         ),
     });
     return track(
-      brick({
+      Brick.App({
         ...httpOptions,
         services: [files],
         endpoints: [
@@ -411,8 +400,8 @@ describe("HTTP surface, against core", () => {
 // What a refused call answers: the middleware's 401 and a guard's 403, as core 0.16 answered an `authorize` that refused.
 describe("denied calls, against core", () => {
   function build() {
-    resetEffectRegistry();
-    const orders = defineService("orders", { middleware: [SignedIn] });
+    Brick.resetGlobalRegistry();
+    const orders = Brick.Service("orders", { middleware: [SignedIn] });
     orders.action({
       name: "secret",
       execute: () => Effect.succeed("classified"),
@@ -422,13 +411,13 @@ describe("denied calls, against core", () => {
       guard: function* () {
         const caller = yield* Caller;
         if (caller.role !== "admin")
-          return yield* new Forbidden({
+          return yield* new Brick.Forbidden({
             message: "Access denied for action 'admin'",
           });
       },
       execute: () => Effect.succeed("done"),
     });
-    return track(brick({ services: [orders], requestLogging: false }));
+    return track(Brick.App({ services: [orders], requestLogging: false }));
   }
 
   const request =
@@ -506,13 +495,13 @@ describe("denied calls, against core", () => {
 // A raw socket route as core 0.16 served it: what a telephony provider's client sees must not differ.
 describe("raw sockets, against core", () => {
   function build() {
-    resetEffectRegistry();
+    Brick.resetGlobalRegistry();
     class Token extends Context.Service<Token, { value: string }>()(
       "test/Token",
     ) {}
-    const effect = defineService("calls", {
+    const effect = Brick.Service("calls", {
       middleware: [
-        defineMiddleware({
+        Brick.Middleware({
           provides: Token,
           resolve: ({ request }) =>
             Effect.succeed({ value: request.headers.get("x-token") ?? "" }),
@@ -525,7 +514,7 @@ describe("raw sockets, against core", () => {
       guard: function* () {
         const token = yield* Token;
         if (token.value !== "ok")
-          return yield* new Forbidden({ message: "Bad token" });
+          return yield* new Brick.Forbidden({ message: "Bad token" });
       },
       message: ({ data, socket }) => Effect.asVoid(socket.send(`echo ${data}`)),
     });
@@ -548,7 +537,7 @@ describe("raw sockets, against core", () => {
       },
       message: ({ data, socket }) => Effect.asVoid(socket.send(`in ${data}`)),
     });
-    return brick({ ...socketOptions, services: [effect] });
+    return Brick.App({ ...socketOptions, services: [effect] });
   }
 
   it("answers the same frames, close codes and statuses", async () => {
@@ -595,8 +584,8 @@ describe("errors an action throws, against core", () => {
   const seen = seenError;
 
   function build() {
-    resetEffectRegistry();
-    const effect = defineService("errs");
+    Brick.resetGlobalRegistry();
+    const effect = Brick.Service("errs");
     for (const [kind, make] of Object.entries(kinds))
       for (const [form, run] of Object.entries(forms)) {
         effect.action({
@@ -607,12 +596,12 @@ describe("errors an action throws, against core", () => {
         effect.action({
           name: `${kind}-${form}-sensitive`,
           output: Schema.Struct({
-            secret: Schema.optionalKey(Sensitive(Schema.String)),
+            secret: Schema.optionalKey(Brick.Sensitive(Schema.String)),
           }),
           execute: () => run(make) as unknown as Effect.Effect<never>,
         });
       }
-    return track(brick({ services: [effect], requestLogging: false }));
+    return track(Brick.App({ services: [effect], requestLogging: false }));
   }
 
   it("answers every kind of undeclared thrown value as 0.16 did: a throw, a rejection, Effect.die and Effect.fail", async () => {
@@ -692,16 +681,16 @@ describe("errors an action throws, against core", () => {
   it("redacts a Sensitive input from the message of a declared error", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
-      resetEffectRegistry();
-      const service = defineService("leak");
+      Brick.resetGlobalRegistry();
+      const service = Brick.Service("leak");
       const errors = {
         validation: (token: string) =>
-          new ValidationError({
+          new Brick.ValidationError({
             message: `bad token ${token}`,
             errors: [{ path: "/token", message: "x" }],
           }),
         "validation-500": (token: string) =>
-          new ValidationError({
+          new Brick.ValidationError({
             message: `bad token ${token}`,
             status: 500,
             errors: [{ path: "/token", message: "x" }],
@@ -711,11 +700,11 @@ describe("errors an action throws, against core", () => {
       for (const [name, make] of Object.entries(errors))
         service.action({
           name,
-          input: Schema.Struct({ token: Sensitive(Schema.String) }),
+          input: Schema.Struct({ token: Brick.Sensitive(Schema.String) }),
           execute: ({ input }) => Effect.die(make(input.token)),
         });
       const effect = track(
-        brick({ services: [service], requestLogging: false }),
+        Brick.App({ services: [service], requestLogging: false }),
       );
       for (const name of Object.keys(errors)) {
         const response = await effect.handle(
@@ -765,8 +754,8 @@ describe("errors an action throws, against core", () => {
   it("answers an MCP tool call the same", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
-      resetEffectRegistry();
-      const effect = defineService("tools");
+      Brick.resetGlobalRegistry();
+      const effect = Brick.Service("tools");
       for (const [kind, make] of Object.entries(kinds))
         for (const [form, run] of Object.entries(forms))
           effect.tool({
@@ -775,8 +764,8 @@ describe("errors an action throws, against core", () => {
             input: Schema.Struct({}),
             execute: () => run(make) as unknown as Effect.Effect<never>,
           });
-      const effectHandler = createMcpHandler({
-        registry: createMcpRegistry({ services: [effect] }),
+      const effectHandler = Brick.createMcpHandler({
+        registry: Brick.createMcpRegistry({ services: [effect] }),
         serverInfo: { name: "t", version: "1" },
       });
       const call = (name: string) =>
@@ -810,9 +799,9 @@ describe("errors an action throws, against core", () => {
 
 describe("socket handler failures, against core", () => {
   it("answers a declared 5xx error with an error frame and logs the same lines as 0.16", async () => {
-    resetEffectRegistry();
+    Brick.resetGlobalRegistry();
     const down = () => new Down({ message: "Down" });
-    const effect = defineService("chat");
+    const effect = Brick.Service("chat");
     effect.socket({
       name: "live",
       input: { say: Schema.String },
@@ -823,7 +812,7 @@ describe("socket handler failures, against core", () => {
     });
     const fromCore = await recorded("wire/socket-failure");
     const fromEffect = await observeSocketFailure(
-      track(brick({ ...socketFailureOptions, services: [effect] })),
+      track(Brick.App({ ...socketFailureOptions, services: [effect] })),
     );
     expect(fromCore).toMatchObject({ code: "DOWN", status: 503, logged: 0 });
     expect(fromEffect).toEqual(fromCore);
@@ -1084,8 +1073,8 @@ describe("validation failures, against core", () => {
 
   /** One action asked the same thing: the answer 0.16 gave, as recorded, and the current one's. */
   async function ask({ name, effect, input, method, strict }: Case) {
-    resetEffectRegistry();
-    const service = defineService("probe");
+    Brick.resetGlobalRegistry();
+    const service = Brick.Service("probe");
     service.action({
       name: "go",
       method,
@@ -1148,8 +1137,8 @@ describe("validation failures, against core", () => {
 
   for (const [name, effect, value] of outputCases)
     it(`words ${name} in an output as core does`, async () => {
-      resetEffectRegistry();
-      const service = defineService("probe");
+      Brick.resetGlobalRegistry();
+      const service = Brick.Service("probe");
       const effectGo = service.action({
         name: "go",
         output: effect,
@@ -1166,7 +1155,7 @@ describe("validation failures, against core", () => {
     });
 
   it("keeps a message the schema sets itself", async () => {
-    const service = defineService("probe");
+    const service = Brick.Service("probe");
     service.action({
       name: "go",
       input: struct({
@@ -1194,7 +1183,7 @@ describe("validation failures, against core", () => {
   });
 
   it("reports a custom missing-key message once", async () => {
-    const service = defineService("probe");
+    const service = Brick.Service("probe");
     service.action({
       name: "go",
       input: struct({
@@ -1258,8 +1247,8 @@ describe("an extra key in a strict input, against core", () => {
     strict: boolean | "deep" | undefined,
     method?: "GET",
   ) {
-    resetEffectRegistry();
-    const service = defineService("probe");
+    Brick.resetGlobalRegistry();
+    const service = Brick.Service("probe");
     service.action({
       name: "go",
       method,
@@ -1398,8 +1387,8 @@ describe("an extra key in a strict input, against core", () => {
 
 describe("a body that is not JSON, against core", () => {
   const run = async (path: string) => {
-    resetEffectRegistry();
-    const service = defineService("probe");
+    Brick.resetGlobalRegistry();
+    const service = Brick.Service("probe");
     service.action({
       name: "go",
       strict: false,
@@ -1465,8 +1454,8 @@ describe("how a body is read, against core", () => {
     body: string | undefined,
     over: "handle" | "http" = "handle",
   ) {
-    resetEffectRegistry();
-    const service = defineService("probe");
+    Brick.resetGlobalRegistry();
+    const service = Brick.Service("probe");
     service.action({
       name: "go",
       strict: false,
@@ -1527,7 +1516,7 @@ describe("how a body is read, against core", () => {
     });
 
   it("applies a top-level input's decoding default when there is no body", async () => {
-    const service = defineService("probe");
+    const service = Brick.Service("probe");
     service.action({
       name: "dflt",
       input: Schema.String.pipe(
@@ -1565,8 +1554,8 @@ describe("how a body is read, against core", () => {
 
   for (const body of ["a=x&a=y", "a=x"])
     it(`reads the form ${body} for a list as core does`, async () => {
-      resetEffectRegistry();
-      const service = defineService("probe");
+      Brick.resetGlobalRegistry();
+      const service = Brick.Service("probe");
       service.action({
         name: "many",
         input: Schema.Struct({ a: Schema.Array(Schema.String) }),
@@ -1597,8 +1586,8 @@ describe("how a body is read, against core", () => {
 
 describe("TestApp fetch, against core", () => {
   it("routes a Request, a URL and a path the same, with and without an init", async () => {
-    resetEffectRegistry();
-    const service = defineService("probe");
+    Brick.resetGlobalRegistry();
+    const service = Brick.Service("probe");
     service.action({
       name: "echo",
       input: Schema.Struct({ id: Schema.String }),
@@ -1628,12 +1617,12 @@ describe("TestApp fetch, against core", () => {
 describe("onResponse and onError, against core", () => {
   /** An app with both hooks set: what an action, a failure and a plugin's middleware do. */
   function hooked() {
-    resetEffectRegistry();
+    Brick.resetGlobalRegistry();
     const reported: string[] = [];
     const options = hookOptions((request, error) =>
       reported.push(reportLine(request, error)),
     );
-    const service = defineService("hooks");
+    const service = Brick.Service("hooks");
     service.action({ name: "ok", execute: () => Effect.succeed({ ok: true }) });
     service.action({
       name: "boom",
@@ -1645,7 +1634,7 @@ describe("onResponse and onError, against core", () => {
       execute: () => Effect.succeed({}),
     });
     const effect = track(
-      brick({
+      Brick.App({
         ...options,
         onError: ({ error, request }) =>
           Effect.sync(() => void reported.push(reportLine(request, error))),
@@ -1715,8 +1704,8 @@ describe("an output key set to undefined, against core", () => {
 
   for (const [name, effect] of cases)
     it(`omits it for ${name}`, async () => {
-      resetEffectRegistry();
-      const service = defineService("probe");
+      Brick.resetGlobalRegistry();
+      const service = Brick.Service("probe");
       service.action({
         name: "go",
         output: effect,
@@ -1745,11 +1734,11 @@ describe("a body over its limit, against core", () => {
   ];
 
   async function ask(path: string, size: number, streamed: boolean) {
-    resetEffectRegistry();
-    const effectHooks = defineService("hooks");
+    Brick.resetGlobalRegistry();
+    const effectHooks = Brick.Service("hooks");
     effectHooks.webhook({
       name: "signed",
-      verify: hmacSignature({ secret: SECRET, header: "x-signature" }),
+      verify: Brick.hmacSignature({ secret: SECRET, header: "x-signature" }),
       input: Schema.Struct({ action: Schema.String }),
       maxBodyBytes: LIMIT,
       replay: false,

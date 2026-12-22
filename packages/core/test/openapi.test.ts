@@ -1,12 +1,6 @@
 import { expect, it } from "bun:test";
 import { Context, Effect, Schema } from "effect";
-import {
-  Forbidden,
-  Unauthorized,
-  defineService,
-  generateOpenApiSpec,
-  defineMiddleware,
-} from "../src";
+import * as Brick from "../src";
 
 class SlugExists extends Schema.TaggedError<SlugExists>()(
   "SlugExists",
@@ -40,7 +34,7 @@ class OtherFailure extends Schema.TaggedError<OtherFailure>()(
 ) {}
 
 it("generates a complete OpenAPI 3.1 document from the services", () => {
-  const pages = defineService("pages");
+  const pages = Brick.Service("pages");
   pages.action({
     name: "createPage",
     description: "Create a new page",
@@ -71,7 +65,7 @@ it("generates a complete OpenAPI 3.1 document from the services", () => {
     execute: ({ input }) => Effect.succeed({ id: input.id, title: "Test" }),
   });
 
-  const spec = generateOpenApiSpec({
+  const spec = Brick.generateOpenApiSpec({
     title: "Pages Publishing Mesh",
     version: "1.2.0",
     description: "Production API specification",
@@ -125,12 +119,12 @@ it("generates a complete OpenAPI 3.1 document from the services", () => {
 });
 
 it("handles actions without inputs, outputs or authorization", () => {
-  const system = defineService("system");
+  const system = Brick.Service("system");
   system.action({
     name: "ping",
     execute: () => Effect.succeed({ status: "ok" }),
   });
-  const spec = generateOpenApiSpec({ services: [system] });
+  const spec = Brick.generateOpenApiSpec({ services: [system] });
   const ping = spec.paths["/api/system/ping"].post;
   expect(ping.requestBody).toBeUndefined();
   expect(ping.security).toBeUndefined();
@@ -141,26 +135,26 @@ it("handles actions without inputs, outputs or authorization", () => {
 
 it("marks an action behind the middleware, or with a guard, as secured, and a public one as not", () => {
   class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-  const Authenticated = defineMiddleware({
+  const Authenticated = Brick.Middleware({
     provides: Actor,
-    error: Unauthorized,
+    error: Brick.Unauthorized,
     resolve: () => Effect.succeed({ id: "u" }),
   });
-  const secure = defineService("secure", { middleware: [Authenticated] });
+  const secure = Brick.Service("secure", { middleware: [Authenticated] });
   secure.action({ name: "behind", execute: () => Effect.succeed("ok") });
   secure.action({
     name: "open",
     public: true,
     execute: () => Effect.succeed("ok"),
   });
-  const plain = defineService("plain");
+  const plain = Brick.Service("plain");
   plain.action({
     name: "guarded",
     guard: () => Effect.void,
     execute: () => Effect.succeed("ok"),
   });
   plain.action({ name: "bare", execute: () => Effect.succeed("ok") });
-  const spec = generateOpenApiSpec({ services: [secure, plain] });
+  const spec = Brick.generateOpenApiSpec({ services: [secure, plain] });
   const security = (path: string) => spec.paths[path].post.security;
   expect(security("/api/secure/behind")).toEqual([{ bearerAuth: [] }]);
   expect(security("/api/secure/open")).toBeUndefined();
@@ -169,16 +163,16 @@ it("marks an action behind the middleware, or with a guard, as secured, and a pu
 });
 
 it("deduplicates declared and framework errors with the same code and status", () => {
-  const service = defineService("overrides");
+  const service = Brick.Service("overrides");
   service.action({
     name: "fail",
     input: Schema.Struct({ value: Schema.String }),
     output: Schema.String,
-    guard: () => Effect.fail(new Forbidden({ message: "no" })),
+    guard: () => Effect.fail(new Brick.Forbidden({ message: "no" })),
     errors: [Boom, Invalid, SignIn, NoPermission, OtherFailure],
     execute: () => Effect.succeed("ok"),
   });
-  const responses = generateOpenApiSpec({ services: [service] }).paths[
+  const responses = Brick.generateOpenApiSpec({ services: [service] }).paths[
     "/api/overrides/fail"
   ].post.responses;
   for (const [status, code] of [
@@ -207,7 +201,7 @@ it("moves named schemas to components and points refs at them", () => {
     id: Schema.String,
     amount: Schema.Int,
   }) {}
-  const service = defineService("deals");
+  const service = Brick.Service("deals");
   service.action({
     name: "create",
     input: Deal,
@@ -220,7 +214,7 @@ it("moves named schemas to components and points refs at them", () => {
     input: Deal,
     execute: () => Effect.void,
   });
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   expect(JSON.stringify(spec)).not.toContain("$defs");
   expect(spec.components.schemas.DealEncoded.properties.id).toEqual({
     type: "string",
@@ -238,7 +232,7 @@ it("moves named schemas to components and points refs at them", () => {
 });
 
 it("keeps two different schemas that share an identifier apart", () => {
-  const service = defineService("things");
+  const service = Brick.Service("things");
   service.action({
     name: "one",
     output: Schema.Struct({ a: Schema.String }).annotate({
@@ -253,7 +247,7 @@ it("keeps two different schemas that share an identifier apart", () => {
     }),
     execute: () => Effect.succeed({ b: 1 }),
   });
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   const shape = (name: string) =>
     spec.paths[`/api/things/${name}`].post.responses["200"].content[
       "application/json"
@@ -267,7 +261,7 @@ it("keeps two different schemas that share an identifier apart", () => {
 });
 
 it("does not let a schema called ErrorEnvelope replace the error envelope", () => {
-  const service = defineService("things");
+  const service = Brick.Service("things");
   service.action({
     name: "one",
     output: Schema.Struct({ a: Schema.String }).annotate({
@@ -275,7 +269,7 @@ it("does not let a schema called ErrorEnvelope replace the error envelope", () =
     }),
     execute: () => Effect.succeed({ a: "x" }),
   });
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   const ref = spec.paths["/api/things/one"].post.responses["200"].content[
     "application/json"
   ].schema.$ref as string;
@@ -286,7 +280,7 @@ it("does not let a schema called ErrorEnvelope replace the error envelope", () =
 });
 
 it("describes Schema.Json and Schema.MutableJson as a recursive JSON value, not as anything", () => {
-  const service = defineService("things");
+  const service = Brick.Service("things");
   const Input = Schema.Struct({
     data: Schema.Json,
     mutable: Schema.optional(Schema.MutableJson),
@@ -297,7 +291,7 @@ it("describes Schema.Json and Schema.MutableJson as a recursive JSON value, not 
     output: Schema.Json,
     execute: () => Effect.succeed(null),
   });
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   const operation = spec.paths["/api/things/one"].post;
   const schemas = spec.components.schemas;
   expect(schemas.Json).toEqual({
@@ -322,7 +316,7 @@ it("describes Schema.Json and Schema.MutableJson as a recursive JSON value, not 
 });
 
 it("closes a request body the way `strict` refuses extra keys", () => {
-  const service = defineService("orders");
+  const service = Brick.Service("orders");
   const Meta = Schema.Struct({ a: Schema.String });
   const Named = Schema.Struct({ title: Schema.String }).annotate({
     identifier: "NewOrder",
@@ -342,7 +336,7 @@ it("closes a request body the way `strict` refuses extra keys", () => {
     execute: () => Effect.void,
   });
   service.action({ name: "named", input: Named, execute: () => Effect.void });
-  const spec = generateOpenApiSpec({ services: [service] });
+  const spec = Brick.generateOpenApiSpec({ services: [service] });
   const body = (name: string) =>
     spec.paths[`/api/orders/${name}`].post.requestBody.content[
       "application/json"

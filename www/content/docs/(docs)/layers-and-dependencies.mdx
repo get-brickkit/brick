@@ -4,24 +4,19 @@ description: How actions get an API client, a mailer or the current user, and ho
 snippets: checked
 ---
 
-An action that needs something outside its input, such as a payment client, reads it with `yield*`. You declare the dependency as an Effect service, build it in a layer, and give the layer to `brick()`. A test gives the app another layer, and the action runs against the fake without a change.
+An action that needs something outside its input, such as a payment client, reads it with `yield*`. You declare the dependency as an Effect service, build it in a layer, and give the layer to `Brick.App()`. A test gives the app another layer, and the action runs against the fake without a change.
 
 ```ts
-import {
-  brick,
-  defineService,
-  defineMiddleware,
-  Unauthorized,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect, Layer, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) =>
     request.headers.get("authorization") === "Bearer demo-token"
       ? Effect.succeed({ id: "demo" })
-      : Effect.fail(new Unauthorized({ message: "Sign in first" })),
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" })),
 });
 // ---cut---
 class Mailer extends Context.Service<
@@ -33,7 +28,7 @@ const MailerLive = Layer.succeed(Mailer)({
   send: (to, text) => Effect.log(`mail to ${to}: ${text}`),
 });
 
-const accounts = defineService("accounts", { middleware: [Authenticated] });
+const accounts = Brick.Service("accounts", { middleware: [Authenticated] });
 
 const invite = accounts.action({
   name: "invite",
@@ -45,7 +40,7 @@ const invite = accounts.action({
   },
 });
 
-export default brick({
+export default Brick.App({
   services: [accounts],
   actions: [invite],
   layer: MailerLive,
@@ -64,10 +59,10 @@ Any callback can `yield*` a service from the layer: actions, guards, middleware,
 
 ## The compiler can check the layer
 
-An action's type records each service it reads. Give `brick()` the actions in a literal array, and a layer that misses one is a type error that names it:
+An action's type records each service it reads. Give `Brick.App()` the actions in a literal array, and a layer that misses one is a type error that names it:
 
 ```ts nocheck="shows the type error the compiler reports, on purpose"
-export default brick({
+export default Brick.App({
   services: [accounts],
   actions: [invite],
   layer: Layer.empty,
@@ -77,7 +72,7 @@ export default brick({
 
 The check is opt-in and has no effect at run time. Without `actions`, a missing service fails the first call that reads it, with a `500`.
 
-A service can also declare what it calls in [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls). `brick()` then checks the layer against each service in `services`, and you list no actions.
+A service can also declare what it calls in [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls). `Brick.App()` then checks the layer against each service in `services`, and you list no actions.
 
 Brick provides some services itself, so the layer never needs them: the databases, the app's `storage` and `events`, `ProcessRole`, `BackgroundScope`, and whatever the service's middleware provides.
 
@@ -86,24 +81,24 @@ Brick provides some services itself, so the layer never needs them: the database
 The current user is a dependency too, but it changes with every request. A middleware resolves it from the request and provides it as a service of your own, usually called `Actor`. Actions read it with `yield* Actor`, as they read `Mailer`:
 
 ```ts
-import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 declare const readSession: (
   request: Request,
-) => Effect.Effect<{ id: string; email: string }, Unauthorized>;
+) => Effect.Effect<{ id: string; email: string }, Brick.Unauthorized>;
 // ---cut---
 class Actor extends Context.Service<Actor, { id: string; email: string }>()(
   "app/Actor",
 ) {}
 
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => readSession(request),
   identity: (actor) => ({ id: actor.id, label: actor.email }),
 });
 
-const accounts = defineService("accounts", { middleware: [Authenticated] });
+const accounts = Brick.Service("accounts", { middleware: [Authenticated] });
 ```
 
 `resolve` runs once per call, before the guard. It fails with `Unauthorized` to refuse the call. `identity` tells the audit log and per-caller rate limits who the caller is. [Authentication](/docs/authentication) covers sign-in, and [Guards](/docs/guards) covers refusing a call.
@@ -113,15 +108,15 @@ const accounts = defineService("accounts", { middleware: [Authenticated] });
 `action.run` requires what the middleware provides, because no request exists to resolve it from. A listener, a schedule or a test provides it by hand:
 
 ```ts
-import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+  resolve: () => Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
 });
-const accounts = defineService("accounts", { middleware: [Authenticated] });
+const accounts = Brick.Service("accounts", { middleware: [Authenticated] });
 const deactivate = accounts.action({
   name: "deactivate",
   input: Schema.Struct({ id: Schema.String }),
@@ -133,7 +128,7 @@ const nightly = deactivate
   .pipe(Effect.provideService(Actor, { id: "system:cleanup" }));
 ```
 
-Never put an actor in `brick({ layer })`. It would make every request run as that user.
+Never put an actor in `Brick.App({ layer })`. It would make every request run as that user.
 
 ## `ctx` holds what describes the call
 
@@ -141,7 +136,7 @@ The second thing `execute` receives, `ctx`, holds the call itself rather than de
 
 | Field       | What it is                                                                      |
 | ----------- | ------------------------------------------------------------------------------- |
-| `db`        | The service's database, from `defineService(name, { database })`.               |
+| `db`        | The service's database, from `Brick.Service(name, { database })`.               |
 | `request`   | The HTTP request. In process, a placeholder request unless the caller gave one. |
 | `traceId`   | The trace id, from the `x-trace-id` header or a new one.                        |
 | `requestId` | The request id, from the `x-request-id` header or a new one.                    |
@@ -154,7 +149,7 @@ A listener or a schedule of a service has a `ctx` too, which holds only `db`. Ot
 `TestApp.layer` from `@brickkit/core/testing` builds the app with any layer you give it. Pass a fake in place of the live one:
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Context, Effect, Layer, Schema } from "effect";
 
@@ -162,7 +157,7 @@ class Mailer extends Context.Service<
   Mailer,
   { readonly send: (to: string, text: string) => Effect.Effect<void> }
 >()("app/Mailer") {}
-const accounts = defineService("accounts");
+const accounts = Brick.Service("accounts");
 const invite = accounts.action({
   name: "invite",
   public: true,

@@ -24,7 +24,7 @@ export default checks([
     const reply = await api.get("/api/notes/list");
     expect(reply).toHaveStatus(
       200,
-      "GET /api/notes/list failed. Did you give the database to the service and Migrated to brick()?",
+      "GET /api/notes/list failed. Did you give the database to the service and Migrated to Brick.App()?",
     );
     const titles = (reply.body as Note[]).map((note) => note.title);
     expect(titles.includes("Groceries") && titles.includes("Call mom")).toBe(
@@ -36,7 +36,7 @@ export default checks([
     const reply = await api.get("/api/notes/list");
     expect(reply).toHaveStatus(
       200,
-      "GET /api/notes/list failed. Did you give the database to the service and Migrated to brick()?",
+      "GET /api/notes/list failed. Did you give the database to the service and Migrated to Brick.App()?",
     );
     const ids = new Set((reply.body as Note[]).map((note) => note.id));
     expect(ids.size >= 2).toBe(

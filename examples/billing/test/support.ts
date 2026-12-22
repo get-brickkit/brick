@@ -1,12 +1,10 @@
 import { createHmac } from "node:crypto";
-import { defineStorage, memory } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
 import "../_brick/services.gen";
 import { Email, type EmailMessage, EmailUnavailable } from "../src/email";
-import { stripeWebhookSecret } from "../src/secrets";
 import { billing, Migrated } from "../src/services/billing/billing.service";
-import { sendDunningEmail } from "../src/services/billing/listeners/send-dunning-email.listener";
 
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -84,7 +82,7 @@ export const signedRequest = (event: unknown, delivery: Delivery = {}) => {
   const timestamp = delivery.timestamp ?? nowInSeconds();
   const signature = createHmac(
     "sha256",
-    delivery.secret ?? stripeWebhookSecret.require(),
+    delivery.secret ?? process.env.STRIPE_WEBHOOK_SECRET!,
   )
     .update(`${timestamp}.${body}`)
     .digest("hex");
@@ -135,8 +133,8 @@ export function billingApp(emailFailures = 0) {
   const layer = TestApp.layer({
     services: [billing],
     layer: Layer.merge(Migrated, RecordingEmail),
-    storage: defineStorage({ driver: memory() }),
-    events: { listeners: [sendDunningEmail], dispatch: { timer: false } },
+    storage: Brick.Storage({ driver: Brick.memory() }),
+    events: { dispatch: { timer: false } },
   });
   const run = (
     test: (app: BillingApp) => Effect.Effect<void, unknown, TestApp>,

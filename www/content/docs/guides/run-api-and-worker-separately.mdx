@@ -13,16 +13,7 @@ You need a Brick app on PostgreSQL with `@effect/sql-pg` installed. The [quickst
 Both processes load the same app and connect to the same database. The API writes each event to the outbox table. The worker reads the outbox and calls the listeners. Add `outboxTable("postgres")` to the database to hold the events. `runInTransaction` commits the order and its event together, or neither. [Run a transaction](/docs/guides/run-a-transaction) explains it.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-  runInTransaction,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Effect, Layer, Schema } from "effect";
 
@@ -31,12 +22,12 @@ const orders = pgTable("orders", {
   item: text("item").notNull(),
 });
 
-const database = defineDatabase({
+const database = Brick.Database("shop", {
   postgres: process.env.DATABASE_URL ?? "postgres://localhost:5432/shop",
-  tables: { orders, outbox: outboxTable("postgres") },
+  tables: { orders, outbox: Brick.outboxTable("postgres") },
 });
 
-const shop = defineService("shop", {
+const shop = Brick.Service("shop", {
   database,
   events: {
     orderPlaced: Schema.Struct({ id: Schema.String, item: Schema.String }),
@@ -50,10 +41,13 @@ shop.action({
   output: Schema.Struct({ id: Schema.String }),
   execute: function* ({ input, ctx }) {
     const id = crypto.randomUUID();
-    yield* runInTransaction(ctx.db, (tx) =>
+    yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx.insert(orders).values({ id, item: input.item });
-        yield* emitEvent(shop.events.orderPlaced, { id, item: input.item });
+        yield* Brick.emitEvent(shop.events.orderPlaced, {
+          id,
+          item: input.item,
+        });
       }),
     );
     yield* Effect.log(`Placed order ${id}`);
@@ -61,7 +55,7 @@ shop.action({
   },
 });
 
-const confirm = defineListener({
+const confirm = shop.listener({
   name: "send-confirmation",
   on: shop.events.orderPlaced,
   run: ({ payload }) =>
@@ -69,14 +63,13 @@ const confirm = defineListener({
 });
 
 // Creates the tables at startup. Use migrations in production.
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-export default brick({
+export default Brick.App({
   services: [shop],
   layer: migrated,
-  events: { listeners: [confirm] },
 });
 ```
 
@@ -107,7 +100,7 @@ brick worker src/app.ts
    Delivering events to 1 listener: send-confirmation
 ```
 
-The worker serves no HTTP. `brick start src/app.ts --role worker` runs the same work. You can also set the role with the `BRICK_ROLE` variable or `brick({ role })`.
+The worker serves no HTTP. `brick start src/app.ts --role worker` runs the same work. You can also set the role with the `BRICK_ROLE` variable or `Brick.App({ role })`.
 
 ## Place an order
 

@@ -1,9 +1,9 @@
-import { crud } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { writesNeedAdminKey } from "../../../../admin";
 import { scheduling } from "../../scheduling.service";
 import { hosts } from "./host.table";
 
-export const host = crud(scheduling, {
+export const host = Brick.crud(scheduling, {
   name: "host",
   table: hosts,
   access: { guard: writesNeedAdminKey },

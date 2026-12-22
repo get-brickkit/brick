@@ -59,7 +59,7 @@ Every key is optional. Paths are relative to the folder that holds `brick.config
 | `dev.frontend`         | none               | `dev --frontend`                                       | `brick dev`. Needs `client.output`.                                                |
 | `dev.dashboard`        | on, port `9400`    | `--dashboard-port`, `--history-days`, `--no-dashboard` | `brick dev`. `{ port, historyDays }`, or `false` to turn the dashboard off.        |
 | `build.outdir`         | `dist/brick`       | `build --outdir`                                       | `brick build`                                                                      |
-| `build.requestLogging` | `true`             | none                                                   | `brick build`. Only `true` is accepted. Set `requestLogging` in `brick()`.         |
+| `build.requestLogging` | `true`             | none                                                   | `brick build`. Only `true` is accepted. Set `requestLogging` in `Brick.App()`.     |
 | `dashboard.extension`  | none               | `--dashboard-extension`                                | `brick dev`, `brick start`, `brick build`                                          |
 | `dashboard.theme`      | the built-in theme | none                                                   | the dashboard: `light` and `dark` token maps, `radius`, `fonts.sans`, `fonts.mono` |
 | `lint.presets`         | `["recommended"]`  | none                                                   | `brick lint` and the ESLint and oxlint plugins                                     |
@@ -89,8 +89,8 @@ brick.config.ts: lint.rules: Brick: brick/no-cross-service-tables is always an e
 
 `@brickkit/cli/config` loads only the types and these checks, not the dev server or the bundler. `@brickkit/cli` exports `defineConfig` too.
 
-## Runtime settings stay in brick()
+## Runtime settings stay in Brick.App()
 
-The config file holds tooling settings only. What the app does at run time is an option of `brick()` in the entry: `prefix`, `docs`, `telemetry`, `events`, `role`, `dashboard` for production, and the socket broker. That way the app behaves the same under `brick dev`, `brick start`, a built server, and a test that imports it.
+The config file holds tooling settings only. What the app does at run time is an option of `Brick.App()` in the entry: `prefix`, `docs`, `telemetry`, `events`, `role`, `dashboard` for production, and the socket broker. That way the app behaves the same under `brick dev`, `brick start`, a built server, and a test that imports it.
 
-Secrets never go in `brick.config.ts`. Read them with `defineSecret()`. The [`no-env-outside-secrets`](/docs/cli/lint#no-env-outside-secrets) lint rule reports a direct read of `process.env` outside `secrets.ts` and config files.
+Secrets never go in `brick.config.ts`. Declare them with an Effect `Config`, in the `config` of a service. The [`no-env-outside-secrets`](/docs/cli/lint#no-env-outside-secrets) lint rule reports a direct read of `process.env` outside `secrets.ts` and config files.

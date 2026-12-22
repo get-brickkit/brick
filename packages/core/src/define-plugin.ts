@@ -1,6 +1,6 @@
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Schema, SchemaIssue } from "effect";
+import { type Config, type Effect, Schema, SchemaIssue } from "effect";
 import { getTableName, type Table } from "drizzle-orm";
 import type { EffectSQLiteBunDatabase } from "drizzle-orm/effect-sqlite-bun";
 import type { AnySchema } from "./action";
@@ -8,7 +8,6 @@ import type { BaseContext } from "./context";
 import { handler, type AnyHandled } from "./handler";
 import type { EventRef, EventRefs } from "./events/catalog";
 import { isOutboxTable } from "./events/outbox";
-import type { EventListener } from "./events/types";
 import { INTERNALS, type Internals } from "./plugin-app";
 import {
   addHostHooks,
@@ -21,32 +20,37 @@ import {
   setPluginOwner,
   type PluginTableBuilders,
 } from "./plugin-tables";
-import { hasPlugin } from "./plugin";
+import { hasPlugin, type ResourcePlugin, type ServicePlugin } from "./plugin";
 import {
   PLUGIN_COMMIT,
   PLUGIN_KIND,
   type PluginRouteRegistrar,
-  type ResourcePlugin,
-  type ServicePlugin,
 } from "./plugin-types";
 import type { AnyResource, Resource } from "./resource";
 import { definitionSite } from "./definition-site";
-import type { SecretRef } from "./secrets";
+import { configNames, readable, type ConfigRecord } from "./config";
+import { rejectRemoved } from "./guard";
 import { sensitivePointer } from "./sensitive";
 import type { AnyService, Service } from "./service";
 import { internalsOf } from "./service-internals";
 import { brickVersion, satisfiesRange } from "./version";
 
 /*
- * definePlugin: one plugin with a manifest Brick checks (name, supported Brick
- * versions, required plugins, typed options, secrets) and a place for each
+ * Brick.Plugin: one plugin with a manifest Brick checks (name, supported Brick
+ * versions, required plugins, typed options, config) and a place for each
  * capability: owned tables, catalog events, host CRUD hooks, routes, and an
  * app part with start/stop lifecycle and middleware. Installing on a service or resource reuses
  * `installPlugin`, so route registration, collision checks and rollback are the
  * same as for the other two kinds.
  */
 
-type Secrets = Record<string, SecretRef<any>>;
+/**
+ * The config of a plugin, as its parts receive it: `yield*` one where it is
+ * needed. It is read from the running app, so it is an Effect and not a value.
+ */
+export type PluginConfig<S> = {
+  readonly [K in keyof S]: Effect.Effect<Config.Success<S[K]>>;
+};
 type Events = Record<string, AnySchema>;
 type OptionsOf<O> = O extends AnySchema ? O["Type"] : {};
 type OptionsInput<O> = O extends AnySchema ? Partial<O["Encoded"]> : {};
@@ -67,14 +71,17 @@ export type PluginContext = BaseContext & PluginServiceContext;
 export interface PluginSetupContext<O, S, T, E extends Events> {
   /** The validated options, defaults filled in. */
   options: O;
-  /** The declared secrets, to read when they are needed. */
-  secrets: S;
+  /** The declared config: `yield* config.apiKey` in a handler. */
+  config: PluginConfig<S>;
   /** The tables this plugin owns, by the keys `tables` returned. */
   tables: T;
-  /** The plugin's events, as `emitEvent` and `defineListener` take them. */
+  /** The plugin's events, as `emitEvent` and `service.listener` take them. */
   events: EventRefs<E>;
-  /** The host service. */
-  service: Service<string, PluginServiceContext, never>;
+  /**
+   * The host service: `service.listener` and `service.schedule` add to it. What
+   * they need is not checked against the host's `uses`: `unknown` lists everything.
+   */
+  service: Service<string, PluginServiceContext, never, any, any, unknown>;
   routes: PluginRouteRegistrar<PluginContext>;
   /** The host's CRUD writes: on a service, those of all its resources. */
   hooks: PluginHooks<PluginContext>;
@@ -83,7 +90,7 @@ export interface PluginSetupContext<O, S, T, E extends Events> {
 /** The lifecycle context of `on("start")` and `on("stop")`. */
 export interface PluginLifecycleContext<O, S> {
   options: O;
-  secrets: S;
+  config: PluginConfig<S>;
 }
 
 type AppHook = AnyHandled<void>;
@@ -91,7 +98,7 @@ type AppHook = AnyHandled<void>;
 /** What `app` receives: the app-wide part of a plugin. */
 export interface PluginAppContext<O, S> {
   options: O;
-  secrets: S;
+  config: PluginConfig<S>;
   /**
    * Run when the app starts (`app.start()`, which `listen` calls) in install
    * order, and when it stops in reverse order.
@@ -110,13 +117,11 @@ export interface PluginAppContext<O, S> {
       set: { status?: number | string; headers: Record<string, string> };
     }) => AnyHandled<unknown>,
   ): void;
-  /** Event listeners to add to the app's `events`. */
-  listeners(...listeners: EventListener[]): void;
 }
 
 export interface PluginManifest<
   O extends AnySchema | undefined = undefined,
-  S extends Secrets = {},
+  S extends ConfigRecord = {},
   T extends Record<string, Table> = {},
   E extends Events = {},
   RA extends object = {},
@@ -131,8 +136,8 @@ export interface PluginManifest<
   requires?: readonly string[];
   /** A Schema for the options; its decoding defaults fill what the user leaves out. */
   options?: O;
-  /** Secrets it reads, from `defineSecret`. */
-  secrets?: S;
+  /** What it reads from the environment, as Effect `Config` values. An app that starts checks them with its own. */
+  config?: S;
   /**
    * Tables it owns. They are created for the host database's engine, named
    * `<host>_<table>` (or with the install's `prefix`), and join its `tables`.
@@ -151,14 +156,14 @@ export interface PluginManifest<
     context: PluginSetupContext<OptionsOf<O>, S, T, E>,
   ) => SA & (SA extends PromiseLike<unknown> ? never : unknown);
   /**
-   * The app-wide part: lifecycle, middleware and listeners. Runs once per plugin instance
-   * when `brick()` creates the app, whether the plugin was installed with
-   * `brick({ plugins })`, `service.use()` or `resource.use()`.
+   * The app-wide part: lifecycle and middleware. Runs once per plugin instance
+   * when `Brick.App()` creates the app, whether the plugin was installed with
+   * `Brick.App({ plugins })`, `service.use()` or `resource.use()`.
    */
   app?: (context: PluginAppContext<OptionsOf<O>, S>) => void;
   /**
    * A dashboard extension module (`defineDashboard`), relative to the file
-   * that calls `definePlugin`. The dashboard merges it with the app's own.
+   * that calls `Brick.Plugin`. The dashboard merges it with the app's own.
    */
   dashboard?: string;
 }
@@ -176,8 +181,8 @@ export interface PluginInfo {
   readonly brick?: string | undefined;
   readonly requires: readonly string[];
   readonly options?: AnySchema | undefined;
-  /** The names of the secrets it declares. */
-  readonly secrets: readonly string[];
+  /** The names of the variables its `config` reads. One that a `Config` picks by the value of another is not listed. */
+  readonly config: readonly string[];
   readonly capabilities: readonly (
     | "tables"
     | "events"
@@ -190,14 +195,14 @@ export interface PluginInfo {
 
 let installCount = 0;
 
-/** A plugin ready to install: `resource.use(p)`, `service.use(p)` or `brick({ plugins: [p] })`. */
+/** A plugin ready to install: `resource.use(p)`, `service.use(p)` or `Brick.App({ plugins: [p] })`. */
 export type PluginInstance<
   RA extends object = {},
   SA = unknown,
 > = ResourcePlugin<any, any, RA> &
   ServicePlugin<any, SA> & { readonly info: PluginInfo };
 
-/** `definePlugin`'s result: call it with options to get an instance. */
+/** `Brick.Plugin`'s result: call it with options to get an instance. */
 export type PluginFactory<
   O extends AnySchema | undefined,
   RA extends object,
@@ -219,10 +224,10 @@ const snake = (value: string) =>
 /**
  * Define a plugin: a manifest Brick checks, plus the capabilities the plugin
  * brings. Install its instances with `resource.use()`, `service.use()` or
- * `brick({ plugins })`; scope comes from where it is installed.
+ * `Brick.App({ plugins })`; scope comes from where it is installed.
  *
  * @param manifest - `name`, `brick` (semver range), `requires`, `options`
- * (Schema), `secrets`, `tables`, `events`, the `resource`, `service`
+ * (Schema), `config`, `tables`, `events`, the `resource`, `service`
  * and `app` parts, and a `dashboard` extension.
  * @returns A factory: `comments({ maxLength: 500 })` validates the options and
  * the Brick version and returns an instance to install.
@@ -230,7 +235,7 @@ const snake = (value: string) =>
  * option is invalid; when installed, when a required plugin is missing or the
  * host does not suit the plugin.
  * @example
- * export const audit = definePlugin({
+ * export const audit = Brick.Plugin({
  *   name: "@acme/brick-audit",
  *   requires: ["@brickkit/core/crud"],
  *   options: Schema.Struct({
@@ -248,15 +253,16 @@ const snake = (value: string) =>
  *
  * page.use(audit());
  */
-export function definePlugin<
+export function Plugin<
   O extends AnySchema | undefined = undefined,
-  S extends Secrets = {},
+  S extends ConfigRecord = {},
   T extends Record<string, Table> = {},
   const E extends Events = {},
   RA extends object = {},
   SA = unknown,
 >(manifest: PluginManifest<O, S, T, E, RA, SA>): PluginFactory<O, RA, SA> {
   const { name } = manifest;
+  rejectRemoved(`Plugin "${name}"`, manifest, ["secrets"]);
   if (!name || name.trim() !== name)
     throw new Error(
       "Plugin and route names must be nonempty and have no surrounding whitespace",
@@ -299,9 +305,9 @@ export function definePlugin<
     brick: manifest.brick,
     requires: Object.freeze([...(manifest.requires ?? [])]),
     options: manifest.options,
-    secrets: Object.freeze(
-      Object.values(manifest.secrets ?? {}).map((secret) => secret.name),
-    ),
+    config: Object.freeze([
+      ...new Set(Object.values(manifest.config ?? {}).flatMap(configNames)),
+    ]),
     capabilities: Object.freeze(
       (
         ["tables", "events", "resource", "service", "app", "dashboard"] as const
@@ -324,7 +330,6 @@ export function definePlugin<
         `${name} supports Brick ${manifest.brick}; this app runs ${version}`,
       );
     const options = checkOptions(name, manifest.options, input);
-    const secrets = (manifest.secrets ?? {}) as S;
     const internals: Internals = {
       manifest,
       options,
@@ -351,7 +356,7 @@ export function definePlugin<
               ? "use resource.use()"
               : manifest.service
                 ? "use service.use()"
-                : "add it to brick({ plugins })"
+                : "add it to Brick.App({ plugins })"
           }`,
         );
       for (const required of manifest.requires ?? [])
@@ -443,7 +448,7 @@ export function definePlugin<
       };
       const api = part({
         options: options as never,
-        secrets,
+        config: readable(manifest.config) as PluginConfig<S>,
         tables,
         events: events as EventRefs<E>,
         service: service as never,

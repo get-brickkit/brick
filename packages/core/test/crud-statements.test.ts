@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import { crud } from "../src";
+import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const events = sqliteTable("events", {
@@ -32,7 +32,12 @@ afterEach(() => spies.splice(0).forEach((spy) => spy.mockRestore()));
 /** Counts the statements prepared by drizzle, on the app's database. */
 async function setup(access: any = "public") {
   const f = sqliteFixture({ events }, ddl);
-  crud(f.service, { name: "event", table: events, access, fields } as any);
+  Brick.crud(f.service, {
+    name: "event",
+    table: events,
+    access,
+    fields,
+  } as any);
   const app = f.app();
   const base = `/api/${f.service.name}/event`;
   const proto = await f.db((db) =>

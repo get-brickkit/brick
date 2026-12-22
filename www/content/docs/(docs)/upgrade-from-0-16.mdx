@@ -1,8 +1,9 @@
 ---
 title: Upgrade from 0.16
 description: Move an app from 0.16's classic @brickkit/core or its @brickkit/effect package to Brick 0.17, area by area, with before and after code.
-snippets: checked
 ---
+
+This page takes an app from 0.16 to 0.17, and its code uses the 0.17 names. When the app runs on 0.17, [Upgrade from 0.17](/docs/upgrade-from-0-17) takes it to the current version.
 
 Brick 0.17 is Effect only, and the `@brickkit/effect` package of 0.16 is now `@brickkit/core`. The classic API (Elysia, TypeBox `t`, Promise callbacks, `@brickkit/crud`, Workflow SDK worlds) is gone, with no shims and no aliases. An action in 0.17 looks like this:
 
@@ -47,7 +48,7 @@ Your app is already on Effect, `effect/Schema` and drizzle-orm 1.0. Replace the 
 
 ```sh
 bun remove @brickkit/effect
-bun add @brickkit/core @brickkit/cli
+bun add @brickkit/core@0.17.1 @brickkit/cli@0.17.1
 ```
 
 These changes landed after 0.16.0 and break 0.16.0 code. Each links to its before and after.
@@ -86,7 +87,7 @@ The 0.17 server answers as 0.16 did. Brick's test suite records what 0.16 answer
 `effect` must be 4.x and `drizzle-orm` exactly `1.0.0-rc.6`.
 
 ```sh
-bun add @brickkit/core @brickkit/cli effect@4.2.1 drizzle-orm@1.0.0-rc.6
+bun add @brickkit/core@0.17.1 @brickkit/cli@0.17.1 effect@4.2.1 drizzle-orm@1.0.0-rc.6
 bun add @effect/sql-sqlite-bun@4.2.1   # SQLite on Bun
 bun add @effect/sql-pg@4.2.1           # PostgreSQL
 bun remove @brickkit/crud elysia @sinclair/typebox

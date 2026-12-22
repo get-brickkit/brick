@@ -7,25 +7,24 @@ snippets: checked
 `service.socket()` declares a WebSocket route with typed events in both directions. The client sends the events in `input`, the server sends the events in `output`, and each payload is checked against its `effect/Schema`. The service's middleware decides who connects, and rooms decide who receives what.
 
 ```ts
-import { defineMiddleware, Unauthorized } from "@brickkit/core";
 import { Context } from "effect";
 class Actor extends Context.Service<Actor, { readonly id: string }>()(
   "app/Actor",
 ) {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user");
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 // ---cut---
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const chat = defineService("chat", { middleware: [Authenticated] });
+const chat = Brick.Service("chat", { middleware: [Authenticated] });
 
 const Message = Schema.Struct({
   room: Schema.String,
@@ -60,7 +59,7 @@ chat.action({
   },
 });
 
-export default brick({ services: [chat] });
+export default Brick.App({ services: [chat] });
 ```
 
 The socket is served at `GET /api/chat/live`. In the browser, `api.chat.live.connect()` from the [typed client](/docs/client/sockets) opens it, and `join("room:42")` asks to join a room.
@@ -97,10 +96,10 @@ One connection can be in 100 rooms at once. Change the limit with `maxRooms`.
 `socket.id` names one connection and stays the same in every callback that sees it. `socket.rooms` is the set of rooms the connection is in, read each time. Both are on the `socket` of a handler, `open`, `join`, `leave` and `close`, and neither goes to the client. Together they are enough to keep a presence list:
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const chat = defineService("chat");
+const chat = Brick.Service("chat");
 const present = new Map<string, Set<string>>();
 
 chat.socket({
@@ -135,11 +134,7 @@ chat.socket({
 An emit inside a transaction should not reach clients when the transaction rolls back. Pass the transaction to `emit`:
 
 ```ts
-import {
-  defineDatabase,
-  defineService,
-  runInTransaction,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 const messages = sqliteTable("messages", {
@@ -147,8 +142,11 @@ const messages = sqliteTable("messages", {
   room: text("room").notNull(),
   text: text("text").notNull(),
 });
-const database = defineDatabase({ sqlite: ":memory:", tables: { messages } });
-const chat = defineService("chat", { database });
+const database = Brick.Database("chat", {
+  sqlite: ":memory:",
+  tables: { messages },
+});
+const chat = Brick.Service("chat", { database });
 const Row = Schema.Struct({
   id: Schema.String,
   room: Schema.String,
@@ -166,7 +164,7 @@ chat.action({
   public: true,
   input: Row,
   execute: ({ input, ctx }) =>
-    runInTransaction(ctx.db, (tx) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx.insert(messages).values(input);
         yield* live.emit(`room:${input.room}`, "message", input, {
@@ -187,19 +185,19 @@ Declare the errors that a handler may fail with in `errors`, as an action does. 
 
 With `replay: { keep, maxAgeMs }`, Brick keeps the last `keep` emits of each room for `maxAgeMs`. A client that reconnects receives the emits it missed in its rooms. When the history no longer covers the gap, the client's `onGap` runs, and the client should fetch the current state again.
 
-Replay positions are signed with a secret. By default the secret is random per process. Set `brick({ sockets: { secret } })` to the same value on every process, so a client can reconnect to another process or after a restart.
+Replay positions are signed with a secret. By default the secret is random per process. Set `Brick.App({ sockets: { secret } })` to the same value on every process, so a client can reconnect to another process or after a restart.
 
 ## Several processes need a shared broker
 
 `emit` and `kick` go through a broker. The default, `localBroker()`, reaches only the connections of the running app in the current process. With more than one process, set `redisBroker()` so an emit on one process reaches clients connected to all of them:
 
 ```ts
-import { brick, redisBroker } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 // ---cut---
-export default brick({
+export default Brick.App({
   services: [],
   sockets: {
-    broker: redisBroker({ url: process.env.REDIS_URL }),
+    broker: Brick.redisBroker({ url: process.env.REDIS_URL }),
     secret: process.env.SOCKET_SECRET,
   },
 });

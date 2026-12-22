@@ -79,7 +79,7 @@ export interface BrickClientOptions {
   baseUrl: string;
   /**
    * Route prefix the server was mounted with (default `"/api"`).
-   * Must match the `prefix` passed to `brick({ prefix })`.
+   * Must match the `prefix` passed to `Brick.App({ prefix })`.
    */
   prefix?: string;
   /**

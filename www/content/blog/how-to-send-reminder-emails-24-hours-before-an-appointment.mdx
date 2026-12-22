@@ -43,10 +43,12 @@ rm -rf src/services/todos drizzle
 The template reads the database path in `src/secrets.ts`, and `.env.test` sets it to `:memory:` for tests:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
+// The only place that reads the environment.
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
 ```
 
 ## Add the bookings table and the outbox
@@ -67,9 +69,9 @@ export const bookings = sqliteTable("booking", {
 Events need an outbox table. `emitEvent` writes the event there, in the same transaction as the booking. If the transaction rolls back, the event is gone too, so no reminder is ever scheduled for a booking that was never saved.
 
 ```ts title="src/services/scheduling/tables/outbox.table.ts"
-import { outboxTable } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-export const outbox = outboxTable("sqlite");
+export const outbox = Brick.outboxTable("sqlite");
 ```
 
 ## Declare the bookingCreated event
@@ -87,22 +89,21 @@ export const schedulingEvents = {
 };
 ```
 
-The service owns the database and the event catalog. `name: "main"` is the migrations folder, `drizzle/main`:
+The service owns the database and the event catalog. `"main"` is the migrations folder, `drizzle/main`:
 
 ```ts title="src/services/scheduling/scheduling.service.ts"
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { databasePath } from "../../secrets";
 import { schedulingEvents } from "./scheduling.events";
 import { bookings } from "./tables/booking.table";
 import { outbox } from "./tables/outbox.table";
 
-export const database = defineDatabase({
-  name: "main",
-  sqlite: databasePath.require(),
+export const database = Brick.Database("main", {
+  sqlite: databasePath,
   tables: { bookings, outbox },
 });
 
-export const scheduling = defineService("scheduling", {
+export const scheduling = Brick.Service("scheduling", {
   database,
   events: schedulingEvents,
 });
@@ -131,7 +132,7 @@ export const Booking = Schema.Struct({
 `book` refuses a time in the past or more than 90 days away, then inserts the booking and emits `bookingCreated` in one transaction. The time comes from `Clock`, not `Date.now()`, so the test can set it:
 
 ```ts title="src/services/scheduling/actions/book.action.ts"
-import { BadRequest, emitEvent, runInTransaction } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Clock, Effect, Schema } from "effect";
 import { Booking, GuestEmail } from "../booking.schema";
 import { scheduling } from "../scheduling.service";
@@ -151,11 +152,11 @@ export const book = scheduling.action({
     const now = yield* Clock.currentTimeMillis;
     const start = input.startsAt.getTime();
     if (start <= now || start > now + HORIZON_MS)
-      return yield* new BadRequest({
+      return yield* new Brick.BadRequest({
         message: "Pick a time in the next 90 days",
       });
 
-    return yield* runInTransaction(ctx.db, (tx) =>
+    return yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         const [booking] = yield* tx
           .insert(bookings)
@@ -166,7 +167,7 @@ export const book = scheduling.action({
             status: "confirmed",
           })
           .returning();
-        yield* emitEvent(scheduling.events.bookingCreated, {
+        yield* Brick.emitEvent(scheduling.events.bookingCreated, {
           bookingId: booking.id,
           startsAt: booking.startsAt.toISOString(),
         });
@@ -180,7 +181,7 @@ export const book = scheduling.action({
 `cancel` flips a confirmed booking to `cancelled` in one `UPDATE`. A booking that does not exist, or is already cancelled, answers `404`:
 
 ```ts title="src/services/scheduling/actions/cancel.action.ts"
-import { NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { and, eq } from "drizzle-orm";
 import { Schema } from "effect";
 import { Booking } from "../booking.schema";
@@ -203,7 +204,7 @@ export const cancel = scheduling.action({
       .where(and(eq(bookings.id, input.id), eq(bookings.status, "confirmed")))
       .returning();
     if (!booking)
-      return yield* new NotFound({
+      return yield* new Brick.NotFound({
         message: "No confirmed booking with that id",
       });
     return booking;
@@ -246,10 +247,32 @@ For production, write a second layer for the same `Email` class that calls Resen
 
 ## Write the reminder workflow
 
+First, tell the service what its listeners call. `uses` lists the email service and the workflow engine, and the compiler checks that the app provides both:
+
+```ts title="src/services/scheduling/scheduling.service.ts"
+import * as Brick from "@brickkit/core";
+import { Email } from "../../email";
+import { databasePath } from "../../secrets";
+import { schedulingEvents } from "./scheduling.events";
+import { bookings } from "./tables/booking.table";
+import { outbox } from "./tables/outbox.table";
+
+export const database = Brick.Database("main", {
+  sqlite: databasePath,
+  tables: { bookings, outbox },
+});
+
+export const scheduling = Brick.Service("scheduling", {
+  database,
+  events: schedulingEvents,
+  uses: [Email, Brick.WorkflowEngine.WorkflowEngine],
+});
+```
+
 This is the whole feature:
 
 ```ts title="src/services/scheduling/listeners/send-reminder.listener.ts"
-import { Activity, defineListener, DurableClock } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 import { Email } from "../../../email";
@@ -286,18 +309,18 @@ const remind = (bookingId: string) =>
     Effect.mapError((cause) => new ReminderFailed({ message: cause.message })),
   );
 
-export const sendReminder = defineListener({
+export const sendReminder = scheduling.listener({
   name: "send-reminder",
   on: scheduling.events.bookingCreated,
   workflow: true,
   run: function* ({ payload }) {
     const now = yield* Clock.currentTimeMillis;
     const wait = Date.parse(payload.startsAt) - DAY - now;
-    yield* DurableClock.sleep({
+    yield* Brick.DurableClock.sleep({
       name: "until-reminder",
       duration: Duration.millis(Math.max(0, wait)),
     });
-    yield* Activity.make({
+    yield* Brick.Activity.make({
       name: "send-reminder",
       error: ReminderFailed,
       execute: remind(payload.bookingId),
@@ -306,7 +329,7 @@ export const sendReminder = defineListener({
 });
 ```
 
-`defineListener` runs `run` for every `bookingCreated` event. `workflow: true` makes that run a durable workflow, which changes three things.
+The listener runs `run` for every `bookingCreated` event. `workflow: true` makes that run a durable workflow, which changes three things.
 
 First, the wait. `DurableClock.sleep` saves the wake time in the `brick_workflow_state` table and suspends the run. Nothing sits in memory for a day. When the process restarts, the engine finds the run and sleeps only what is left. A sleep of 60 seconds or less stays in memory, so this only matters for long waits, which is the point here.
 
@@ -344,32 +367,24 @@ export {};
 Replace `src/app.ts`. The app's layer provides the migrations, the email service and the workflow engine. `Migrated` is exported so the test can build the same app with a different email service:
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineStorage,
-  memory,
-  migrateDatabase,
-  workflowEngine,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { consoleEmail } from "./email";
-import { sendReminder } from "./services/scheduling/listeners/send-reminder.listener";
 import { database, scheduling } from "./services/scheduling/scheduling.service";
 
 // Applies the migrations in drizzle/main when the app starts.
 export const Migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 
 export const appOptions = {
   services: [scheduling],
-  layer: Layer.mergeAll(Migrated, consoleEmail, workflowEngine(database)),
-  storage: defineStorage({ driver: memory() }),
-  events: { listeners: [sendReminder] },
+  layer: Layer.mergeAll(Migrated, consoleEmail, Brick.workflowEngine(database)),
+  storage: Brick.Storage({ driver: Brick.memory() }),
 };
 
-export default brick(appOptions);
+export default Brick.App(appOptions);
 ```
 
 Write the migration, then check the types and the lint rules:
@@ -425,7 +440,7 @@ The test lives next to the listener:
 
 ```ts title="src/services/scheduling/listeners/send-reminder.test.ts"
 import { beforeEach, expect, test } from "bun:test";
-import { workflowEngine } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Clock, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
@@ -453,8 +468,8 @@ const recorder = Layer.succeed(Email)({
 
 const testApp = TestApp.layer({
   ...appOptions,
-  layer: Layer.mergeAll(Migrated, recorder, workflowEngine(database)),
-  events: { ...appOptions.events, dispatch: { timer: false } },
+  layer: Layer.mergeAll(Migrated, recorder, Brick.workflowEngine(database)),
+  events: { dispatch: { timer: false } },
 });
 
 // Delivers the events in the outbox, which starts the reminder workflows.

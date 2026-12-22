@@ -4,10 +4,10 @@ description: How a service gets a SQLite or Postgres database, and how its queri
 snippets: checked
 ---
 
-A service reads and writes one database, declared with `defineDatabase`. The tables are ordinary Drizzle tables, and every query is an Effect that you `yield*`.
+A service reads and writes one database, declared with `Brick.Database`. The tables are ordinary Drizzle tables, and every query is an Effect that you `yield*`.
 
 ```ts title="src/orders.ts"
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Schema } from "effect";
@@ -18,11 +18,11 @@ export const orders = sqliteTable("orders", {
   total: integer("total").notNull(),
 });
 
-export const database = defineDatabase({
+export const database = Brick.Database("orders", {
   sqlite: "./data/app.db",
   tables: { orders },
 });
-export const ordersService = defineService("orders", { database });
+export const ordersService = Brick.Service("orders", { database });
 
 export const getOrder = ordersService.action({
   name: "getOrder",
@@ -48,18 +48,17 @@ A query can fail with a database error. You do not declare it in the action's `e
 
 ## One handle per database
 
-`defineDatabase` returns a handle. Nothing connects when you call it. The connection opens when the app builds its layer, and closes when the app stops.
+`Brick.Database` returns a handle. Nothing connects when you call it. The connection opens when the app builds its layer, and closes when the app stops.
 
 ```ts
-import { defineDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 
 const users = pgTable("users", { id: text("id").primaryKey() });
 // ---cut---
-export const database = defineDatabase({
+export const database = Brick.Database("accounts", {
   postgres: process.env.DATABASE_URL!,
   tables: { users },
-  name: "accounts",
   max: 10,
   ssl: true,
   statementTimeout: "30 seconds",
@@ -82,19 +81,18 @@ Brick loads only the driver of the engine in use, so install only that one. Dura
 An app that runs inside your own Effect app can use a Postgres client that you open. Declare the database with `engine: "postgres"` and no URL. The handle then has a `Client` key, and its layer requires a `PgClient` under that key:
 
 ```ts
-import { defineDatabase, defineService, layer } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Layer, Redacted } from "effect";
 
 const orders = pgTable("orders", { id: text("id").primaryKey() });
 
-export const database = defineDatabase({
-  name: "shop",
+export const database = Brick.Database("shop", {
   engine: "postgres",
   tables: { orders },
 });
-const shop = defineService("shop", { database });
+const shop = Brick.Service("shop", { database });
 
 const ShopClientLive = Layer.effect(database.Client)(PgClient.PgClient).pipe(
   Layer.provide(
@@ -102,21 +100,21 @@ const ShopClientLive = Layer.effect(database.Client)(PgClient.PgClient).pipe(
   ),
 );
 
-export const BrickLive = layer({ services: [shop] }).pipe(
-  Layer.provide(ShopClientLive),
-);
+export const app = Brick.App({ services: [shop] });
+
+export const BrickLive = Brick.layer(app).pipe(Layer.provide(ShopClientLive));
 ```
 
-`name` is required, because it ties the client to the database: two such databases use two clients. A layer that misses one is a type error. You configure the connection on your client, so the options in the table above do not apply.
+The name ties the client to the database: two such databases use two clients. A layer that misses one is a type error. You configure the connection on your client, so the options in the table above do not apply.
 
-[`layer()`](/docs/guides/add-brick-to-an-effect-app) serves such an app. An app from `brick()` has no host to provide the client, so it fails to start. `brick db generate` works without a URL. `migrate` and `push` cannot connect, so apply the migrations with `migrateDatabase(database, folder)` in your app.
+[`Brick.layer(app)`](/docs/guides/add-brick-to-an-effect-app) serves such an app. To run it without a host, provide `database.Client` in the `layer` of `Brick.App()`. `brick db generate` works without a URL. `migrate` and `push` cannot connect, so apply the migrations with `migrateDatabase(database, folder)` in your app.
 
 ## Reach the database outside an action
 
 The handle carries a `Database` service. `ctx.db` reads it inside an action, and any other Effect reads it with `yield*`. A listener, a schedule, a layer, or a helper that an action calls all work this way:
 
 ```ts
-import { defineDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 
@@ -124,7 +122,10 @@ const orders = sqliteTable("orders", {
   id: text("id").primaryKey(),
   total: integer("total").notNull(),
 });
-const database = defineDatabase({ sqlite: ":memory:", tables: { orders } });
+const database = Brick.Database("main", {
+  sqlite: ":memory:",
+  tables: { orders },
+});
 // ---cut---
 const countOrders = Effect.gen(function* () {
   const db = yield* database.Database;
@@ -140,12 +141,7 @@ The app provides `database.Database` for every database its services use. Code o
 `runInTransaction(ctx.db, (tx) => ...)` commits everything the callback writes, or nothing when the callback fails. A transaction opened inside it joins as a savepoint. `onTransactionCommit` queues work for after the commit:
 
 ```ts
-import {
-  defineDatabase,
-  defineService,
-  onTransactionCommit,
-  runInTransaction,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 
@@ -153,18 +149,21 @@ const accounts = sqliteTable("accounts", {
   id: text("id").primaryKey(),
   balance: integer("balance").notNull(),
 });
-const database = defineDatabase({ sqlite: ":memory:", tables: { accounts } });
-const bank = defineService("bank", { database });
+const database = Brick.Database("bank", {
+  sqlite: ":memory:",
+  tables: { accounts },
+});
+const bank = Brick.Service("bank", { database });
 // ---cut---
 bank.action({
   name: "open",
   public: true,
   input: Schema.Struct({ id: Schema.String }),
   execute: ({ input, ctx }) =>
-    runInTransaction(ctx.db, (tx) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx.insert(accounts).values({ id: input.id, balance: 0 });
-        yield* onTransactionCommit(Effect.log(`opened ${input.id}`));
+        yield* Brick.onTransactionCommit(Effect.log(`opened ${input.id}`));
         return { id: input.id };
       }),
     ),
@@ -191,17 +190,20 @@ Some features keep their state in a table that you add to `tables`. Brick makes 
 `syncSchema(database)` creates the declared tables that do not exist yet. It never changes a table that exists, and Brick never calls it for you. Use it for an in-memory test database or a first local run:
 
 ```ts
-import { brick, defineDatabase, syncSchema } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Layer } from "effect";
 
 const notes = sqliteTable("notes", { id: text("id").primaryKey() });
 // ---cut---
-const database = defineDatabase({ sqlite: ":memory:", tables: { notes } });
+const database = Brick.Database("main", {
+  sqlite: ":memory:",
+  tables: { notes },
+});
 
-export default brick({
+export default Brick.App({
   services: [],
-  layer: Layer.effectDiscard(syncSchema(database)).pipe(
+  layer: Layer.effectDiscard(Brick.syncSchema(database)).pipe(
     Layer.provide(database.layer),
   ),
 });

@@ -1,19 +1,7 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { Effect } from "effect";
-import {
-  StorageError,
-  StorageUnavailableError,
-  brick,
-  defineService,
-  defineStorage,
-  frameworkStorage,
-  memory,
-  redis,
-  storageKey,
-  type KeyValueDriver,
-  type KeyValueStorage,
-} from "../src";
+import { Config, Effect } from "effect";
+import * as Brick from "../src";
 import { track } from "./helpers";
 
 const url = process.env.REDIS_URL;
@@ -25,11 +13,12 @@ const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const fails = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.runPromise(Effect.flip(effect));
 
-const brickSide = (storage: KeyValueStorage) => frameworkStorage(storage)!;
+const brickSide = (storage: Brick.KeyValueStorage) =>
+  Brick.frameworkStorage(storage)!;
 
-function suite(name: string, driver: () => KeyValueDriver, skip = false) {
+function suite(name: string, driver: () => Brick.KeyValueDriver, skip = false) {
   describe.skipIf(skip)(`${name} storage`, () => {
-    const storage = defineStorage({ driver: driver() });
+    const storage = Brick.Storage({ driver: driver() });
     const key = (label: string) => `${label}:${crypto.randomUUID()}`;
     afterAll(() => run(storage.close()));
 
@@ -111,7 +100,7 @@ function suite(name: string, driver: () => KeyValueDriver, skip = false) {
         const k = key("not-counter");
         await run(storage.put(k, value, 1000));
         const error = await fails(storage.increment(k, 1000));
-        expect(error).toBeInstanceOf(StorageError);
+        expect(error).toBeInstanceOf(Brick.StorageError);
         expect(error.message).toBe(
           `Storage: "app:${k}" does not hold a counter`,
         );
@@ -182,41 +171,50 @@ function suite(name: string, driver: () => KeyValueDriver, skip = false) {
   });
 }
 
-suite("memory", memory);
-suite("redis", () => redis({ url }), !url);
+suite("memory", Brick.memory);
+suite("redis", () => Brick.redis({ url }), !url);
+suite(
+  "redis, by a Config",
+  () => Brick.redis({ url: Config.succeed(url!) }),
+  !url,
+);
 
 describe("storageKey", () => {
   it("keeps short parts as JSON, and the key of a part apart from a neighbour that holds its separators", () => {
-    expect(storageKey("rate-limit", ["svc", 1, "a\nb"])).toBe(
+    expect(Brick.storageKey("rate-limit", ["svc", 1, "a\nb"])).toBe(
       'rate-limit:["svc",1,"a\\nb"]',
     );
-    expect(storageKey("f", ["a,b"])).not.toBe(storageKey("f", ["a", "b"]));
+    expect(Brick.storageKey("f", ["a,b"])).not.toBe(
+      Brick.storageKey("f", ["a", "b"]),
+    );
   });
 
   it("hashes a part over 128 characters into a form no literal part has", () => {
     const long = "x".repeat(129);
     const digest = createHash("sha256").update(long).digest("hex");
-    expect(storageKey("f", [long])).toBe(`f:[{"sha256":"${digest}"}]`);
-    expect(storageKey("f", ["x".repeat(128)])).toBe(`f:["${"x".repeat(128)}"]`);
+    expect(Brick.storageKey("f", [long])).toBe(`f:[{"sha256":"${digest}"}]`);
+    expect(Brick.storageKey("f", ["x".repeat(128)])).toBe(
+      `f:["${"x".repeat(128)}"]`,
+    );
   });
 });
 
-describe("defineStorage", () => {
+describe("Brick.Storage", () => {
   it("refuses something that is not a driver", () => {
-    expect(() => defineStorage({ driver: {} as never })).toThrow(
-      "defineStorage needs a driver",
+    expect(() => Brick.Storage({ driver: {} as never })).toThrow(
+      "Brick.Storage needs a driver",
     );
   });
 
   it("closes the storage when the app stops", async () => {
     let closed = 0;
-    const driver = memory();
-    const storage = defineStorage({
+    const driver = Brick.memory();
+    const storage = Brick.Storage({
       driver: { ...driver, close: async () => void closed++ },
     });
-    const kv = defineService("kv");
+    const kv = Brick.Service("kv");
     kv.action({ name: "ping", execute: () => Effect.void });
-    const app = brick({
+    const app = Brick.App({
       services: [kv],
       layer: storage.layer,
       requestLogging: false,
@@ -230,8 +228,8 @@ describe("defineStorage", () => {
   });
 
   it("keeps a handle usable inside an action", async () => {
-    const storage = defineStorage({ driver: memory() });
-    const otp = defineService("otp");
+    const storage = Brick.Storage({ driver: Brick.memory() });
+    const otp = Brick.Service("otp");
     otp.action({
       name: "issue",
       execute: () =>
@@ -240,7 +238,7 @@ describe("defineStorage", () => {
           return yield* storage.get("otp:ada");
         }).pipe(Effect.orDie),
     });
-    const app = track(brick({ services: [otp], requestLogging: false }));
+    const app = track(Brick.App({ services: [otp], requestLogging: false }));
     const response = await app.handle(
       new Request("http://localhost/api/otp/issue", { method: "POST" }),
     );
@@ -259,8 +257,8 @@ describe("redis driver", () => {
       }
     };
     try {
-      const storage = defineStorage({
-        driver: redis({ url: "redis://127.0.0.1:1" }),
+      const storage = Brick.Storage({
+        driver: Brick.redis({ url: "redis://127.0.0.1:1" }),
       });
       expect(made).toBe(0);
       await Effect.runPromise(Effect.ignore(storage.get("k")));
@@ -272,17 +270,17 @@ describe("redis driver", () => {
   });
 
   it("fails with StorageUnavailableError when Redis is unreachable", async () => {
-    const storage = defineStorage({
-      driver: redis({ url: "redis://127.0.0.1:1" }),
+    const storage = Brick.Storage({
+      driver: Brick.redis({ url: "redis://127.0.0.1:1" }),
     });
     try {
       const started = Date.now();
       const error = await fails(storage.increment("k", 1000));
-      expect(error).toBeInstanceOf(StorageUnavailableError);
+      expect(error).toBeInstanceOf(Brick.StorageUnavailableError);
       expect(error._tag).toBe("StorageUnavailableError");
       expect(Date.now() - started).toBeLessThan(1500);
       expect(await fails(storage.get("k"))).toBeInstanceOf(
-        StorageUnavailableError,
+        Brick.StorageUnavailableError,
       );
     } finally {
       await run(storage.close());
@@ -290,13 +288,13 @@ describe("redis driver", () => {
   });
 
   it("fails with StorageUnavailableError when closed while a call waits to connect", async () => {
-    const storage = defineStorage({
-      driver: redis({ url: "redis://127.0.0.1:1" }),
+    const storage = Brick.Storage({
+      driver: Brick.redis({ url: "redis://127.0.0.1:1" }),
     });
     const pending = fails(storage.get("k"));
     await Bun.sleep(20);
     await run(storage.close());
-    expect(await pending).toBeInstanceOf(StorageUnavailableError);
+    expect(await pending).toBeInstanceOf(Brick.StorageUnavailableError);
   });
 
   it("times out a command Redis doesn't answer, and reconnects for the next", async () => {
@@ -312,16 +310,16 @@ describe("redis driver", () => {
         },
       },
     });
-    const storage = defineStorage({
-      driver: redis({ url: `redis://127.0.0.1:${frozen.port}` }),
+    const storage = Brick.Storage({
+      driver: Brick.redis({ url: `redis://127.0.0.1:${frozen.port}` }),
     });
     try {
       const started = Date.now();
       const error = await fails(storage.get("k"));
-      expect(error).toBeInstanceOf(StorageUnavailableError);
+      expect(error).toBeInstanceOf(Brick.StorageUnavailableError);
       expect(Date.now() - started).toBeLessThan(1500);
       expect(await fails(storage.put("k", "v"))).toBeInstanceOf(
-        StorageUnavailableError,
+        Brick.StorageUnavailableError,
       );
       expect(connections).toBe(2);
     } finally {
@@ -333,8 +331,8 @@ describe("redis driver", () => {
 
 describe.skipIf(!url)("redis driver, prefix", () => {
   it("keeps two prefixes on one database apart, Brick's keys included", async () => {
-    const a = defineStorage({ driver: redis({ url, prefix: "a:" }) });
-    const b = defineStorage({ driver: redis({ url, prefix: "b:" }) });
+    const a = Brick.Storage({ driver: Brick.redis({ url, prefix: "a:" }) });
+    const b = Brick.Storage({ driver: Brick.redis({ url, prefix: "b:" }) });
     const k = `prefixed:${crypto.randomUUID()}`;
     try {
       await run(a.put(k, "a", 5000));

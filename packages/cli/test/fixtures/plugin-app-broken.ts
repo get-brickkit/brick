@@ -1,13 +1,13 @@
-import { brick, definePlugin, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
 // A plugin whose dashboard extension does not build.
-const broken = definePlugin({
+const broken = Brick.Plugin({
   name: "@acme/brick-broken",
   dashboard: "./plugin-dashboard/broken.ts",
   app: () => {},
 });
-export default brick({
-  services: [defineService("broken-plugin-host")],
+export default Brick.App({
+  services: [Brick.Service("broken-plugin-host")],
   requestLogging: false,
   plugins: [broken()],
 });

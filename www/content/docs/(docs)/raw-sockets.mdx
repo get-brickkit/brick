@@ -11,7 +11,7 @@ import { Effect } from "effect";
 const verifyDeviceToken = (token: string) =>
   Effect.succeed(token.startsWith("dev_") ? token.slice(4) : undefined);
 // ---cut---
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 
 const Frame = Schema.Union([
@@ -19,7 +19,7 @@ const Frame = Schema.Union([
   Schema.Struct({ type: Schema.Literal("reading"), value: Schema.Number }),
 ]);
 
-const devices = defineService("devices");
+const devices = Brick.Service("devices");
 
 devices.rawSocket({
   name: "stream",
@@ -43,7 +43,7 @@ devices.rawSocket({
   },
 });
 
-export default brick({ services: [devices] });
+export default Brick.App({ services: [devices] });
 ```
 
 The route is `/api/devices/stream`. A raw socket is not part of the contract or the OpenAPI document. `app.rawSockets()` lists the routes and their open connections.
@@ -90,4 +90,4 @@ By default, Brick refuses an upgrade that carries an `Origin` header with `403`,
 
 ## Draining closes connections on deploy
 
-`app.drain()` stops new upgrades with `503` and waits for open raw sockets to close. After `drainTimeoutMs` (30 seconds by default, set in `brick()`), Brick closes the rest with `1001`. `app.stop()` and `brick start`'s shutdown on `SIGTERM` drain first, so a media stream gets time to finish its call before the process exits. Typed `brick.v1` sockets are not drained. They close when the server stops.
+`app.drain()` stops new upgrades with `503` and waits for open raw sockets to close. After `drainTimeoutMs` (30 seconds by default, set in `Brick.App()`), Brick closes the rest with `1001`. `app.stop()` and `brick start`'s shutdown on `SIGTERM` drain first, so a media stream gets time to finish its call before the process exits. Typed `brick.v1` sockets are not drained. They close when the server stops.

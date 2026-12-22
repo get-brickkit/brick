@@ -51,7 +51,7 @@ type When =
       timeZone?: never;
     };
 
-/** What `defineSchedule` takes. `TExtra` is what `run` receives beside the run, `TRun` what it returns, and the checks what else its type must be. */
+/** What `service.schedule` takes. `TExtra` is what `run` receives beside the run, `TRun` what it returns, and the checks what else its type must be. */
 export type ScheduleConfig<
   TExtra = unknown,
   TRun = AnyHandled<void>,
@@ -96,7 +96,7 @@ export type ScheduleConfig<
       }
   );
 
-/** A schedule, made by `defineSchedule`. */
+/** A schedule, made by `service.schedule`. */
 export interface Schedule {
   readonly name: string;
   readonly cron?: CronExpression;
@@ -116,37 +116,12 @@ export interface Schedule {
 }
 
 /**
- * Define a schedule: an Effect that runs at set times, in one process among all
- * those that run the app. Pass it to `brick({ events: { schedules } })`. A
- * schedule that belongs to a service is declared with `service.schedule`
- * instead, which needs no such list.
+ * Makes the schedule that `service.schedule` keeps.
  *
- * It runs either on a `cron` expression, at fixed wall-clock times in a time
- * zone, or `every` so long, counted from the end of the last run (a run that
- * used up its tries counts too).
- * State lives in the app's `scheduleTable()`, so a due time runs once however
- * many processes there are, and a restart or deploy carries on where it
- * stopped. A due time counts as done only once its run succeeds: a run that
- * fails is retried with a growing delay, and one whose process died is taken
- * over by another process. A run is never started while the last one is still
- * running; due times that pass in the meantime are skipped.
- *
- * @param config - `name`, `cron` (and `timeZone`) or `every`, `run`, and
- * optionally `catchUp`, `maxAttempts`, `backoff`, `jitter` and `enabled`.
- * @returns The schedule.
  * @throws When the name is empty or contains `:`, the cron expression or time
  * zone is invalid, or the schedule has both or neither of `cron` and `every`.
- * @example
- * const backup = defineSchedule({
- *   name: "db-backup",
- *   cron: "0 *\/6 * * *",
- *   timeZone: "Europe/Berlin",
- *   run: () => Backups.use((backups) => backups.run()),
- * });
- *
- * export default brick({ services, layer, events: { schedules: [backup] } });
  */
-export function defineSchedule(config: ScheduleConfig): Schedule {
+export function makeSchedule(config: ScheduleConfig): Schedule {
   const { name } = config;
   if (typeof name !== "string" || !name)
     throw new Error("A schedule needs a name");

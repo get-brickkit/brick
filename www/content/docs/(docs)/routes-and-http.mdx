@@ -7,10 +7,10 @@ snippets: checked
 You never write a route table. Each route comes from where a definition sits: the app's prefix, the service name, the resource name and the action name, each in kebab case. A frontend developer can guess the URL from the code, and the typed client uses the same path.
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const orders = defineService("orders");
+const orders = Brick.Service("orders");
 
 // POST /api/orders/get-summary
 orders.action({
@@ -45,7 +45,7 @@ For the service `orders` and its resource `order`, the routes are:
 | Record action `archive`      | `POST /api/orders/order/:id/archive`                   | `api.orders.order.archive({ id })` |
 | Socket `live`                | `GET /api/orders/live`, upgraded to a WebSocket        | `api.orders.live.connect()`        |
 
-`/api` is the default prefix. `brick({ prefix: "/v1" })` changes it for every action.
+`/api` is the default prefix. `Brick.App({ prefix: "/v1" })` changes it for every action.
 
 ## A method decides where the input comes from
 
@@ -59,19 +59,19 @@ Path parameters join the input by name, as strings. Decode a number with `Schema
 
 ## Two names cannot share a URL segment
 
-`brick()` throws when two actions of one service have names with the same kebab case, such as `getSummary` and `GetSummary`. A resource action named after a CRUD route, such as `query`, `count`, or `findOne`, throws when you define it. Both errors name the segment and the service.
+`Brick.App()` throws when two actions of one service have names with the same kebab case, such as `getSummary` and `GetSummary`. A resource action named after a CRUD route, such as `query`, `count`, or `findOne`, throws when you define it. Both errors name the segment and the service.
 
-`brick()` also throws when two actions claim the same method and path, such as two `GET` actions with `path: "/:id"` and `path: "/:orderId"`. Parameter names do not make two routes different. The error names both actions and the route.
+`Brick.App()` also throws when two actions claim the same method and path, such as two `GET` actions with `path: "/:id"` and `path: "/:orderId"`. Parameter names do not make two routes different. The error names both actions and the route.
 
 ## Raw endpoints answer what an action cannot
 
 An action takes JSON and returns JSON. For a redirect, an HTML page, or a webhook from a provider Brick has no verifier for, mount a raw endpoint. It sits outside the prefix, and its handler returns a `Response`, text or JSON:
 
 ```ts
-import { brick } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 // ---cut---
-export default brick({
+export default Brick.App({
   endpoints: [
     {
       method: "GET",
@@ -89,7 +89,7 @@ A raw endpoint has no schemas and no middleware. It does not appear in the typed
 
 ## HTTP options apply to every response
 
-A few `brick()` options shape every answer the app sends:
+A few `Brick.App()` options shape every answer the app sends:
 
 - **`cors`** allows browser calls from other origins. `cors: "https://app.example.com"` allows one origin, a list allows several, and `{ origin, credentials: true }` allows cookies. Origins are compared exactly, and preflight requests are answered.
 - **`onResponse`** runs last on every response, so it is the place for security headers.

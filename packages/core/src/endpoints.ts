@@ -56,7 +56,7 @@ export type EndpointRateLimit = Omit<
 
 /**
  * A plain route beside the actions: a page, a redirect, a webhook receiver for
- * a provider Brick has no verifier for. Mount it with `brick({ endpoints })` or
+ * a provider Brick has no verifier for. Mount it with `Brick.App({ endpoints })` or
  * `app.endpoint()`. Its handler returns an Effect, or a generator that yields them, which may need the services
  * of the app's `layer`; a failure becomes the same error JSON as an action's.
  */

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import { crud, generateOpenApiSpec, Unauthorized } from "../src";
+import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 import { defineActionElsewhere } from "./fixtures/define-elsewhere";
 
@@ -18,7 +18,7 @@ test("mounts CRUD routes and read helpers without GET collection or PUT aliases"
   const f = sqliteFixture({ notes }, [
     "create table rest_notes (id text primary key, title text not null)",
   ]);
-  crud(f.service, {
+  Brick.crud(f.service, {
     name: "note",
     table: notes,
     access: "public",
@@ -67,13 +67,13 @@ test("errors answer as core's do: validation, conflict, not found and denied", a
   const f = sqliteFixture({ notes }, [
     "create table rest_notes (id text primary key, title text not null)",
   ]);
-  crud(f.service, {
+  Brick.crud(f.service, {
     name: "note",
     table: notes,
     access: {
       guard: ({ operation }) =>
         operation === "delete"
-          ? Effect.fail(new Unauthorized({ message: "Sign in" }))
+          ? Effect.fail(new Brick.Unauthorized({ message: "Sign in" }))
           : Effect.void,
     },
     fields: {
@@ -121,7 +121,7 @@ test("numeric ids arrive as path strings and are read as numbers", async () => {
   const f = sqliteFixture({ pages }, [
     "create table crud_public_pages (id integer primary key autoincrement, title text)",
   ]);
-  crud(f.service, {
+  Brick.crud(f.service, {
     name: "page",
     table: pages,
     access: "public",
@@ -148,7 +148,7 @@ test("numeric ids arrive as path strings and are read as numbers", async () => {
 
 test("crud actions export under public names", () => {
   const f = sqliteFixture({ pages }, []);
-  const api: any = crud(f.service, {
+  const api: any = Brick.crud(f.service, {
     name: "page",
     table: pages,
     access: "public",
@@ -171,7 +171,10 @@ test("crud actions export under public names", () => {
   ]);
   expect(api.list.name).toBe("page.list");
   expect(api.list.serviceName).toBe(f.service.name);
-  const spec = generateOpenApiSpec({ services: [f.service], prefix: "/api" });
+  const spec = Brick.generateOpenApiSpec({
+    services: [f.service],
+    prefix: "/api",
+  });
   expect(Object.keys(spec.paths).sort()).toEqual(
     ["", "/count", "/exists", "/find-one", "/query", "/{id}"].map(
       (path) => `/api/${f.service.name}/page${path}`,
@@ -195,13 +198,13 @@ test("a resource name is kebab-cased in its routes, and a name repeated in the s
     access: "public",
     fields: { id: { read: true } },
   } as const;
-  crud(f.service, options);
+  Brick.crud(f.service, options);
   expect(
     f.service.getAction("blogPage.list") &&
-      Object.keys(generateOpenApiSpec({ services: [f.service] }).paths),
+      Object.keys(Brick.generateOpenApiSpec({ services: [f.service] }).paths),
   ).toContain(`/api/${f.service.name}/blog-page/query`);
   // The same file again replaces it (a reload); another file may not take the name.
-  expect(() => crud(f.service, options)).not.toThrow();
+  expect(() => Brick.crud(f.service, options)).not.toThrow();
   expect(() =>
     defineActionElsewhere(f.service, {
       name: "blogPage.list",
@@ -213,7 +216,7 @@ test("a resource name is kebab-cased in its routes, and a name repeated in the s
 test("operations: false declares nothing", () => {
   const f = sqliteFixture({ pages }, []);
   expect(
-    crud(f.service, {
+    Brick.crud(f.service, {
       name: "page",
       table: pages,
       access: "public",

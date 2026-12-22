@@ -9,6 +9,7 @@ import type {
   PluginActionChecks,
 } from "./action";
 import type { PluginInstance } from "./define-plugin";
+import type { ResourcePlugin } from "./plugin";
 import type { AnyHandled, Yielded } from "./handler";
 import type { AnyResource } from "./resource";
 import type { AnyService, Service } from "./service";
@@ -154,29 +155,12 @@ export const PLUGIN_KIND: unique symbol = Symbol.for(
   "brickkit.core.plugin.kind",
 );
 /**
- * The setup context's slot where a `definePlugin` setup hands over what to do
+ * The setup context's slot where a `Brick.Plugin` setup hands over what to do
  * once its install succeeds; a failed install drops it.
  */
 export const PLUGIN_COMMIT: unique symbol = Symbol.for(
   "brickkit.core.plugin.commit",
 );
-export interface ServicePlugin<S extends AnyService, A> {
-  readonly [PLUGIN_KIND]: "service" | "plugin";
-  readonly name: string;
-  readonly routes?: PluginRoutes<"app" | "service"> | undefined;
-  readonly setup: (context: ServicePluginContext<S>) => A;
-}
-export interface ResourcePlugin<
-  S extends AnyService,
-  R extends AnyResource,
-  A extends object,
-> {
-  readonly [PLUGIN_KIND]: "resource" | "plugin";
-  readonly name: string;
-  readonly routes?: PluginRoutes | undefined;
-  readonly setup: (context: ResourcePluginContext<S, R>) => A;
-}
-
 /** A plugin as `app.definition.plugins` lists it. */
 export interface InstalledPlugin {
   readonly name: string;

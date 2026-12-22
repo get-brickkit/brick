@@ -1,20 +1,13 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
-import {
-  DASHBOARD_IDENTITY_HEADER,
-  DASHBOARD_MCP_ROUTE,
-  brick,
-  defineService,
-  signDashboardIdentity,
-  signDashboardMcp,
-} from "../src";
+import * as Brick from "../src";
 import { postJson, track } from "./helpers";
 
 const changes: (string | undefined)[] = [];
 beforeEach(() => void changes.splice(0));
 
 function setup() {
-  const service = defineService("billing");
+  const service = Brick.Service("billing");
   service.tool({
     name: "find_order",
     description: "Look an order up",
@@ -42,7 +35,7 @@ function setup() {
     dashboard: true,
     execute: () => Effect.succeed("pong"),
   });
-  return track(brick({ services: [service], requestLogging: false }));
+  return track(Brick.App({ services: [service], requestLogging: false }));
 }
 
 type App = ReturnType<typeof setup>;
@@ -51,18 +44,19 @@ const post = (app: App, path: string, signature?: string, body?: unknown) =>
     app,
     path,
     body ?? {},
-    signature ? { [DASHBOARD_IDENTITY_HEADER]: signature } : {},
+    signature ? { [Brick.DASHBOARD_IDENTITY_HEADER]: signature } : {},
   );
 const rpc = (app: App, method: string, params?: unknown, signature?: string) =>
-  post(app, DASHBOARD_MCP_ROUTE, signature, {
+  post(app, Brick.DASHBOARD_MCP_ROUTE, signature, {
     jsonrpc: "2.0",
     id: 1,
     method,
     params,
   });
 
-const reader = signDashboardMcp({ write: false });
-const writer = (id = "u1") => signDashboardMcp({ user: { id }, write: true });
+const reader = Brick.signDashboardMcp({ write: false });
+const writer = (id = "u1") =>
+  Brick.signDashboardMcp({ user: { id }, write: true });
 
 describe("the app's MCP for the dashboard", () => {
   it("answers only a request the dashboard's MCP signed for it", async () => {
@@ -74,7 +68,7 @@ describe("the app's MCP for the dashboard", () => {
 
   it("does not take a signature the /app proxy made", async () => {
     const app = setup();
-    const viaApp = signDashboardIdentity({ user: { id: "u1" } });
+    const viaApp = Brick.signDashboardIdentity({ user: { id: "u1" } });
     expect((await rpc(app, "tools/list", {}, viaApp)).status).toBe(401);
     const call = await rpc(
       app,
@@ -90,7 +84,7 @@ describe("the app's MCP for the dashboard", () => {
     const app = setup();
     const ping = (signature: string) =>
       post(app, "/api/billing/ping", signature).then((r) => r.status);
-    expect(await ping(signDashboardIdentity({}))).toBe(200);
+    expect(await ping(Brick.signDashboardIdentity({}))).toBe(200);
     expect(await ping(writer())).toBe(401);
     expect(await ping(reader)).toBe(401);
   });
@@ -148,39 +142,39 @@ describe("the app's MCP for the dashboard", () => {
         ).json()
       ).result.content[0].text;
     expect(await call(writer("u1"))).toBe("u1");
-    expect(await call(signDashboardMcp({ write: true }))).toBe("nobody");
+    expect(await call(Brick.signDashboardMcp({ write: true }))).toBe("nobody");
     expect(changes).toEqual(["u1", undefined]);
   });
 
   it("refuses a dashboard tool the dashboard's MCP already has a tool for", () => {
-    const service = defineService("clash");
+    const service = Brick.Service("clash");
     service.tool({
       name: "summary",
       dashboard: true,
       execute: () => Effect.succeed("x"),
     });
-    expect(() => brick({ services: [service] })).toThrow(
+    expect(() => Brick.App({ services: [service] })).toThrow(
       /'summary' is marked dashboard: true/,
     );
-    const other = defineService("fine");
+    const other = Brick.Service("fine");
     other.tool({ name: "summary", execute: () => Effect.succeed("x") });
-    expect(() => brick({ services: [other] })).not.toThrow();
+    expect(() => Brick.App({ services: [other] })).not.toThrow();
   });
 
   it("names both services when two mark a tool of the same name", () => {
-    const billing = defineService("billing");
+    const billing = Brick.Service("billing");
     billing.tool({
       name: "lookup",
       dashboard: true,
       execute: () => Effect.succeed("b"),
     });
-    const orders = defineService("orders");
+    const orders = Brick.Service("orders");
     orders.tool({
       name: "lookup",
       dashboard: true,
       execute: () => Effect.succeed("o"),
     });
-    expect(() => brick({ services: [billing, orders] })).toThrow(
+    expect(() => Brick.App({ services: [billing, orders] })).toThrow(
       /'billing' and 'orders' both have a tool 'lookup'/,
     );
   });
@@ -190,10 +184,12 @@ describe("the app's MCP for the dashboard", () => {
     expect(() =>
       app.endpoint({
         method: "POST",
-        path: DASHBOARD_MCP_ROUTE,
+        path: Brick.DASHBOARD_MCP_ROUTE,
         handler: () => Effect.succeed("mine"),
       }),
-    ).toThrow(`'POST ${DASHBOARD_MCP_ROUTE}' is the dashboard's MCP endpoint`);
+    ).toThrow(
+      `'POST ${Brick.DASHBOARD_MCP_ROUTE}' is the dashboard's MCP endpoint`,
+    );
     // The router still builds.
     expect((await rpc(app, "tools/list", {}, reader)).status).toBe(200);
   });

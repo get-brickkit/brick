@@ -38,7 +38,7 @@ export const requireEngine = (
   Context.getOption(context, WorkflowEngine.WorkflowEngine)._tag === "None"
     ? Effect.die(
         new Error(
-          `${kind === "Listener" ? "Event listener" : "Schedule"} '${name}' runs a workflow, so the app's layer needs a workflow engine: add workflowEngine(database) to \`brick({ layer })\`.`,
+          `${kind === "Listener" ? "Event listener" : "Schedule"} '${name}' runs a workflow, so the app's layer needs a workflow engine: add workflowEngine(database) to \`Brick.App({ layer })\`.`,
         ),
       )
     : Effect.void;

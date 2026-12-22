@@ -2,44 +2,30 @@ import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
-import {
-  Forbidden,
-  Sensitive,
-  Unauthorized,
-  brick,
-  crud,
-  defineDatabase,
-  defineListener,
-  definePatch,
-  definePlugin,
-  defineSchedule,
-  defineService,
-  getHostHooks,
-  defineMiddleware,
-  spanStore,
-  type PluginHookArgs,
-} from "../src";
+import * as Brick from "../src";
+import { makeListener } from "../src/events/listener";
+import { makeSchedule } from "../src/schedules/schedule";
 import { json } from "./crud-helpers";
 import { get, postJson, track } from "./helpers";
 import { openSocket } from "./socket-helpers";
 
-beforeEach(() => spanStore.clear());
+beforeEach(() => Brick.spanStore.clear());
 
-const spanNames = () => spanStore.spans().map((span) => span.name);
+const spanNames = () => Brick.spanStore.spans().map((span) => span.name);
 const run = <A>(effect: Effect.Effect<A, any, any>) =>
   Effect.runPromise(effect as Effect.Effect<A>);
 
 class Actor extends Context.Service<Actor, { name: string }>()(
   "test/MoreActor",
 ) {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     const name = request.headers.get("x-user");
     return name
       ? Effect.succeed({ name })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 
@@ -56,26 +42,29 @@ const ddl = [
 describe("CRUD and resource actions", () => {
   // The Effect forms of these callbacks are covered by crud.test.ts and resource-actions.test.ts.
   function shop() {
-    const handle = defineDatabase({ tables: { orders }, sqlite: ":memory:" });
+    const handle = Brick.Database("orderBilling", {
+      tables: { orders },
+      sqlite: ":memory:",
+    });
     const migrate = Layer.effectDiscard(
       Effect.flatMap(handle.Database, (db: any) =>
         Effect.forEach(ddl, (statement) => db.run(sql.raw(statement))),
       ),
     ).pipe(Layer.provide(handle.layer)) as Layer.Layer<never, any, never>;
-    const service = defineService("orderBilling", {
+    const service = Brick.Service("orderBilling", {
       database: handle,
       middleware: [Authenticated],
     });
     const order: any = service.resource({ name: "order", table: orders });
     const seen: string[] = [];
-    crud(service, {
+    Brick.crud(service, {
       name: "order",
       table: orders,
       access: {
         guard: function* () {
           const actor = yield* Actor;
           if (actor.name === "mallory")
-            return yield* new Forbidden({ message: "no mallory" });
+            return yield* new Brick.Forbidden({ message: "no mallory" });
         },
         scope: function* ({ operation }) {
           const actor = yield* Actor;
@@ -123,7 +112,7 @@ describe("CRUD and resource actions", () => {
       guard: function* () {
         const actor = yield* Actor;
         if (actor.name === "mallory")
-          return yield* new Forbidden({ message: "no mallory" });
+          return yield* new Brick.Forbidden({ message: "no mallory" });
       },
       access: {
         scope: function* () {
@@ -140,7 +129,7 @@ describe("CRUD and resource actions", () => {
       guard: function* () {
         const actor = yield* Actor;
         if (actor.name === "mallory")
-          return yield* new Forbidden({ message: "no mallory" });
+          return yield* new Brick.Forbidden({ message: "no mallory" });
       },
       access: {
         scope: function* () {
@@ -151,7 +140,7 @@ describe("CRUD and resource actions", () => {
       decide: () => ({ set: { status: "closed" } }),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         layer: migrate,
         docs: false,
@@ -248,7 +237,7 @@ describe("events, schedules and patches", () => {
 
   it("runs a generator listener and schedule as an Effect", async () => {
     const calls: string[] = [];
-    const listener = defineListener({
+    const listener = makeListener({
       name: "welcome",
       on: "user.create",
       run: function* ({ payload, deliveryId }) {
@@ -256,7 +245,7 @@ describe("events, schedules and patches", () => {
         calls.push(`listener ${deliveryId} ${JSON.stringify(payload)}`);
       },
     });
-    const schedule = defineSchedule({
+    const schedule = makeSchedule({
       name: "report",
       every: "1h",
       run: function* ({ runKey }) {
@@ -279,7 +268,7 @@ describe("events, schedules and patches", () => {
 
   it("runs a generator patch as an Effect", async () => {
     const seen: unknown[] = [];
-    const patch = definePatch({
+    const patch = Brick.Patch({
       name: "2026-12-07 generator",
       run: function* (db) {
         yield* Effect.void;
@@ -295,7 +284,7 @@ describe("events, schedules and patches", () => {
 describe("plugins, endpoints and app hooks", () => {
   it("runs generator plugin hooks, endpoints and lifecycle hooks", async () => {
     const calls: string[] = [];
-    const hooked = definePlugin({
+    const hooked = Brick.Plugin({
       name: "@acme/hooked",
       resource: ({ hooks }) => {
         hooks.afterCreate(function* ({ row }) {
@@ -305,7 +294,7 @@ describe("plugins, endpoints and app hooks", () => {
         return {};
       },
     });
-    const served = definePlugin({
+    const served = Brick.Plugin({
       name: "@acme/served",
       service: ({ routes }) => {
         routes.endpoint({
@@ -337,22 +326,25 @@ describe("plugins, endpoints and app hooks", () => {
       },
     });
     const pages = sqliteTable("gen_pages", { id: text("id").primaryKey() });
-    const database = defineDatabase({ tables: { pages }, sqlite: ":memory:" });
-    const service = defineService("pages", { database });
+    const database = Brick.Database("pages", {
+      tables: { pages },
+      sqlite: ":memory:",
+    });
+    const service = Brick.Service("pages", { database });
     const page = service.resource({ name: "page", table: pages, id: pages.id });
     page.use(hooked());
     service.use(served());
     const app = track(
-      brick({ services: [service], requestLogging: false, docs: false }),
+      Brick.App({ services: [service], requestLogging: false, docs: false }),
     );
-    const [hook] = getHostHooks(page)!.afterCreate!;
+    const [hook] = Brick.getHostHooks(page)!.afterCreate!;
     await run(
       hook!({
         ctx: {},
         tx: {},
         resource: page,
         row: { id: 1 },
-      } as PluginHookArgs["afterCreate"]),
+      } as Brick.PluginHookArgs["afterCreate"]),
     );
     expect((await get(app, "/blocked")).status).toBe(418);
     expect(await (await postJson(app, "/api/pages/hook")).json()).toEqual({
@@ -366,7 +358,7 @@ describe("plugins, endpoints and app hooks", () => {
   it("runs a generator endpoint, onResponse and onError", async () => {
     const seen: string[] = [];
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         onResponse: function* ({ headers }) {
@@ -407,13 +399,13 @@ describe("plugins, endpoints and app hooks", () => {
 
 describe("reveal", () => {
   it("runs a generator reveal for each sensitive field", async () => {
-    const service = defineService("vault");
+    const service = Brick.Service("vault");
     service.action({
       name: "read",
       input: Schema.Struct({ allow: Schema.Boolean }),
       output: Schema.Struct({
         name: Schema.String,
-        secret: Schema.optional(Sensitive(Schema.String)),
+        secret: Schema.optional(Brick.Sensitive(Schema.String)),
       }),
       reveal: function* ({ input }) {
         yield* Effect.void;
@@ -421,7 +413,9 @@ describe("reveal", () => {
       },
       execute: () => Effect.succeed({ name: "n", secret: "s" }),
     });
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     expect(
       await (await postJson(app, "/api/vault/read", { allow: true })).json(),
     ).toEqual({ name: "n", secret: "s" });
@@ -433,7 +427,7 @@ describe("reveal", () => {
 
 describe("raw sockets", () => {
   it("runs generator callbacks", async () => {
-    const service = defineService("calls");
+    const service = Brick.Service("calls");
     const events: string[] = [];
     service.rawSocket({
       name: "feed",
@@ -460,7 +454,7 @@ describe("raw sockets", () => {
       },
     });
     const app = track(
-      brick({ services: [service], requestLogging: false, docs: false }),
+      Brick.App({ services: [service], requestLogging: false, docs: false }),
     );
     app.listen(0);
     const ws = await openSocket(

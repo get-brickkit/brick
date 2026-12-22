@@ -1,14 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Cause, Context, Effect, Exit, Schema } from "effect";
-import {
-  Unauthorized,
-  brick,
-  defineService,
-  defineServicePlugin,
-  defineMiddleware,
-  spanStore,
-  useService,
-} from "../src";
+import * as Brick from "../src";
 import { createRpcEnvelope } from "../src/rpc";
 import { markAddressSource, clientAddress } from "../src/rate-limit";
 import { postJson, track } from "./helpers";
@@ -17,17 +9,17 @@ const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) =>
     request.headers.get("authorization")
       ? Effect.succeed({ id: "u1" })
-      : Effect.fail(new Unauthorized({ message: "Sign in" })),
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
 });
 
 function billingService() {
-  const billing = defineService("billing", { middleware: [Authenticated] });
+  const billing = Brick.Service("billing", { middleware: [Authenticated] });
   const charge = billing.action({
     name: "charge",
     public: true,
@@ -51,7 +43,7 @@ function billingService() {
 describe("useService", () => {
   it("calls another service's actions in-process, as the caller", async () => {
     const { billing, charge } = billingService();
-    const client = useService<{ charge: typeof charge }>(billing, {
+    const client = Brick.useService<{ charge: typeof charge }>(billing, {
       from: "orders",
     });
     expect(await run(client.charge({ cents: 5 }))).toEqual({
@@ -61,14 +53,16 @@ describe("useService", () => {
     // Without `from` there is no caller.
     expect(
       await run(
-        useService<{ charge: typeof charge }>(billing).charge({ cents: 1 }),
+        Brick.useService<{ charge: typeof charge }>(billing).charge({
+          cents: 1,
+        }),
       ),
     ).toMatchObject({ caller: null });
   });
 
   it("cannot be made to name another caller", async () => {
     const { billing, charge } = billingService();
-    const client = useService<{ charge: typeof charge }>(billing, {
+    const client = Brick.useService<{ charge: typeof charge }>(billing, {
       from: "orders",
       context: { caller: "admin" },
     });
@@ -79,7 +73,7 @@ describe("useService", () => {
 
   it("carries the caller's actor, and runs the target's own middleware", async () => {
     const { billing, locked } = billingService();
-    const client = useService<{ locked: typeof locked }>(billing, {
+    const client = Brick.useService<{ locked: typeof locked }>(billing, {
       from: "orders",
     });
     const denied = await run(Effect.flip(client.locked()));
@@ -101,17 +95,17 @@ describe("useService", () => {
 
   it("gives a service that shares the caller's Actor the caller's actor, without resolving it again", async () => {
     const { billing, locked } = billingService();
-    const orders = defineService("orders", { middleware: [Authenticated] });
+    const orders = Brick.Service("orders", { middleware: [Authenticated] });
     orders.action({
       name: "place",
       execute: function* () {
-        return yield* useService<{ locked: typeof locked }>(billing, {
+        return yield* Brick.useService<{ locked: typeof locked }>(billing, {
           from: "orders",
         }).locked();
       },
     });
     const app = track(
-      brick({ services: [billing, orders], requestLogging: false }),
+      Brick.App({ services: [billing, orders], requestLogging: false }),
     );
     // Billing's middleware would refuse a request-less call: it succeeds because it takes the actor orders resolved.
     const response = await postJson(
@@ -127,7 +121,7 @@ describe("useService", () => {
 
   it("gives the target's own validation, with the errors of the call", async () => {
     const { billing, charge } = billingService();
-    const client = useService<{ charge: typeof charge }>(billing);
+    const client = Brick.useService<{ charge: typeof charge }>(billing);
     const exit = await Effect.runPromiseExit(
       (client.charge as (input: unknown) => Effect.Effect<unknown, unknown>)({
         cents: "five",
@@ -138,7 +132,7 @@ describe("useService", () => {
 
   it("is a defect to call a service that is not registered, or an action it has not got", async () => {
     const { billing } = billingService();
-    const client = useService(billing, { from: "orders" });
+    const client = Brick.useService(billing, { from: "orders" });
     const defect = async (effect: Effect.Effect<unknown, unknown>) => {
       const exit = await Effect.runPromiseExit(effect);
       return Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : "";
@@ -146,26 +140,26 @@ describe("useService", () => {
     expect(await defect(client.refund({}))).toContain(
       "Action 'refund' does not exist on service 'billing'",
     );
-    expect(await defect(useService({ name: "nothing" }).anything())).toContain(
-      "Service 'nothing' is not registered",
-    );
+    expect(
+      await defect(Brick.useService({ name: "nothing" }).anything()),
+    ).toContain("Service 'nothing' is not registered");
   });
 
   it("is not a promise", async () => {
     const { billing } = billingService();
-    const client = useService(billing);
+    const client = Brick.useService(billing);
     expect(await Promise.resolve(client)).toBe(client);
   });
 
   it("calls an action from inside another service's action, over HTTP", async () => {
     const { billing, charge } = billingService();
-    const orders = defineService("orders");
+    const orders = Brick.Service("orders");
     orders.action({
       name: "place",
       output: Schema.Struct({ caller: Schema.NullOr(Schema.String) }),
       execute: () =>
         Effect.map(
-          useService<{ charge: typeof charge }>(billing, {
+          Brick.useService<{ charge: typeof charge }>(billing, {
             from: "orders",
           }).charge({
             cents: 3,
@@ -174,7 +168,7 @@ describe("useService", () => {
         ),
     });
     const app = track(
-      brick({ services: [billing, orders], requestLogging: false }),
+      Brick.App({ services: [billing, orders], requestLogging: false }),
     );
     expect(await (await postJson(app, "/api/orders/place", {})).json()).toEqual(
       {
@@ -184,8 +178,8 @@ describe("useService", () => {
   });
 
   it("finds a plugin's action by the path the typed client uses", async () => {
-    const service = defineService("pages");
-    const greeting = defineServicePlugin({
+    const service = Brick.Service("pages");
+    const greeting = Brick.ServicePlugin({
       name: "greeting",
       setup({ routes }) {
         return {
@@ -200,19 +194,21 @@ describe("useService", () => {
       },
     });
     service.use(greeting);
-    expect(await run(useService(service).hello())).toBe("hello");
+    expect(await run(Brick.useService(service).hello())).toBe("hello");
   });
 
   it("shows as an rpc span inside a traced call", async () => {
     const { billing, charge } = billingService();
-    const orders = defineService("orders");
+    const orders = Brick.Service("orders");
     orders.action({
       name: "place",
       execute: () =>
-        useService<{ charge: typeof charge }>(billing).charge({ cents: 1 }),
+        Brick.useService<{ charge: typeof charge }>(billing).charge({
+          cents: 1,
+        }),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [billing, orders],
         requestLogging: false,
         telemetry: true,
@@ -220,7 +216,7 @@ describe("useService", () => {
     );
     const response = await postJson(app, "/api/orders/place", {});
     const traceId = response.headers.get("x-trace-id")!;
-    const names = spanStore
+    const names = Brick.spanStore
       .spans()
       .filter((span) => span.traceId === traceId)
       .map((span) => span.name);

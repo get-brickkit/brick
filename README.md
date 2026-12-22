@@ -21,7 +21,7 @@
 
 # Brick
 
-Brick is a TypeScript backend framework on Bun and [Effect](https://effect.website). You define services with validated actions, mount them with `brick()`, and get an HTTP server with OpenAPI output and a typed client. Every callback returns an Effect, schemas are `effect/Schema`, and the database is Drizzle's Effect driver.
+Brick is a TypeScript backend framework on Bun and [Effect](https://effect.website). You define services with validated actions, mount them with `Brick.App()`, and get an HTTP server with OpenAPI output and a typed client. Every callback returns an Effect, schemas are `effect/Schema`, and the database is Drizzle's Effect driver.
 
 ## Install
 
@@ -43,10 +43,10 @@ bunx @brickkit/cli new my-app
 Define a service, mount it, and start the server.
 
 ```ts
-import { brick, defineService, NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const pages = defineService("pages");
+const pages = Brick.Service("pages");
 
 pages.action({
   name: "get",
@@ -57,10 +57,10 @@ pages.action({
   execute: ({ input }) =>
     input.id === "home"
       ? Effect.succeed({ id: input.id, title: "Home" })
-      : Effect.fail(new NotFound({ message: "No such page" })),
+      : Effect.fail(new Brick.NotFound({ message: "No such page" })),
 });
 
-const app = brick({ services: [pages] });
+const app = Brick.App({ services: [pages] });
 app.listen(4000);
 ```
 
@@ -73,14 +73,14 @@ brick gen openapi src/app.ts --output openapi.json
 brick info src/app.ts
 ```
 
-The entry module must default-export the `BrickApp` and must not call `.listen()` inside it. Keep the listener in a separate bootstrap file. The CLI reference is in `packages/cli/README.md`.
+The entry module must export the app, as its default export or as `app`, and must not call `.listen()` inside it. Keep the listener in a separate bootstrap file. The CLI reference is in `packages/cli/README.md`.
 
 ## Packages
 
-| Package          | Directory        | What it holds                                                                                                                                                                     |
-| ---------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@brickkit/core` | `packages/core/` | Services, actions, CRUD, events, schedules, workflows, sockets, the `brick()` server and testing helpers. The browser client is at `@brickkit/core/client` and `/tanstack-query`. |
-| `@brickkit/cli`  | `packages/cli/`  | The `brick` binary: `dev`, `start`, `build`, `worker`, `gen`, `lint`, `db` and `info`, plus the Vite client plugin and the dev dashboard.                                         |
+| Package          | Directory        | What it holds                                                                                                                                                                         |
+| ---------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@brickkit/core` | `packages/core/` | Services, actions, CRUD, events, schedules, workflows, sockets, the `Brick.App()` server and testing helpers. The browser client is at `@brickkit/core/client` and `/tanstack-query`. |
+| `@brickkit/cli`  | `packages/cli/`  | The `brick` binary: `dev`, `start`, `build`, `worker`, `gen`, `lint`, `db` and `info`, plus the Vite client plugin and the dev dashboard.                                             |
 
 The docs site is in `www/`, with content in `www/content/docs`. Example apps are in `examples/`.
 

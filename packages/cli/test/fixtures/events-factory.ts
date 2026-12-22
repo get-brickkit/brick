@@ -3,14 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
 const OUTBOX_DDL = `create table if not exists brick_outbox (
   seq integer primary key autoincrement,
@@ -42,8 +35,8 @@ export function eventsDatabase() {
   const file = join(directory, "events.sqlite");
   const raw = new Database(file);
   raw.run(OUTBOX_DDL);
-  const database = defineDatabase({
-    tables: { outbox: outboxTable("sqlite") },
+  const database = Brick.Database("main", {
+    tables: { outbox: Brick.outboxTable("sqlite") },
     sqlite: file,
   });
   /** A delivery that was pending (or had died) before the app booted. */
@@ -86,7 +79,7 @@ export function createEventsApp(
   dispatch: boolean | { intervalMs: number } = { intervalMs: 50 },
 ) {
   const { database, seedPending: seed } = eventsDatabase();
-  const service = defineService(serviceName, { database });
+  const service = Brick.Service(serviceName, { database });
   service.action({
     name: "note",
     method: "POST",
@@ -94,7 +87,7 @@ export function createEventsApp(
     output: Schema.Struct({ id: Schema.Number }),
     execute: ({ input }) =>
       Effect.gen(function* () {
-        yield* emitEvent("note.create", {
+        yield* Brick.emitEvent("note.create", {
           id: 1,
           row: { id: 1, body: input.body },
         });
@@ -109,16 +102,14 @@ export function createEventsApp(
       name: "note.create",
       payload: { seeded: true },
     });
-  const app = brick({
+  service.listener({
+    name: "collector",
+    on: "note.create",
+    run: ({ payload }) => Effect.sync(() => void received.push(payload)),
+  });
+  const app = Brick.App({
     services: [service],
     events: {
-      listeners: [
-        defineListener({
-          name: "collector",
-          on: "note.create",
-          run: ({ payload }) => Effect.sync(() => void received.push(payload)),
-        }),
-      ],
       dispatch,
     },
     requestLogging: false,

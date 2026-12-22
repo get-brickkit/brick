@@ -8,25 +8,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "../../core/node_modules/drizzle-orm";
 import { Effect, Schema } from "effect";
-import {
-  defineService,
-  defineDatabase,
-  defineResourcePlugin,
-  defineServicePlugin,
-  resetGlobalRegistry,
-  brick,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { generateClientContract } from "../src/client-contract";
 
-beforeEach(resetGlobalRegistry);
+beforeEach(Brick.resetGlobalRegistry);
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
 
 it("serves configured plugin routes and keeps hidden actions local", async () => {
-  const service = defineService("discussion");
+  const service = Brick.Service("discussion");
   const api = service.use(
-    defineServicePlugin({
+    Brick.ServicePlugin({
       name: "example/comments",
       routes: {
         list: false,
@@ -63,7 +56,7 @@ it("serves configured plugin routes and keeps hidden actions local", async () =>
       },
     }),
   );
-  const app = brick({
+  const app = Brick.App({
     services: [service],
     prefix: "/v2",
     requestLogging: false,
@@ -103,9 +96,9 @@ it("serves configured plugin routes and keeps hidden actions local", async () =>
 });
 
 it("disabling every plugin route also disables raw endpoints", async () => {
-  const service = defineService("private");
+  const service = Brick.Service("private");
   const api = service.use(
-    defineServicePlugin({
+    Brick.ServicePlugin({
       name: "example/private",
       routes: false,
       setup({ routes }) {
@@ -125,7 +118,7 @@ it("disabling every plugin route also disables raw endpoints", async () => {
       },
     }),
   );
-  const app = brick({ services: [service], requestLogging: false });
+  const app = Brick.App({ services: [service], requestLogging: false });
   expect(await run(api.value.run({}))).toBe(42);
   const spec = await (
     await app.handle(new Request("http://localhost/openapi.json"))
@@ -136,7 +129,7 @@ it("disabling every plugin route also disables raw endpoints", async () => {
 });
 
 it("rejects plugin routes that collide with ordinary actions or endpoints", () => {
-  const service = defineService("discussion");
+  const service = Brick.Service("discussion");
   service.action({
     name: "ordinary",
     method: "GET",
@@ -144,7 +137,7 @@ it("rejects plugin routes that collide with ordinary actions or endpoints", () =
     execute: () => Effect.succeed(1),
   });
   service.use(
-    defineServicePlugin({
+    Brick.ServicePlugin({
       name: "example/conflict",
       setup({ routes }) {
         return {
@@ -159,7 +152,7 @@ it("rejects plugin routes that collide with ordinary actions or endpoints", () =
       },
     }),
   );
-  expect(() => brick({ services: [service] })).toThrow(
+  expect(() => Brick.App({ services: [service] })).toThrow(
     "duplicate plugin route",
   );
 });
@@ -168,13 +161,13 @@ it("puts independently configured resource plugins in their browser namespaces",
   const pages = sqliteTable("plugin_pages", { id: text("id").primaryKey() });
   const posts = sqliteTable("plugin_posts", { id: text("id").primaryKey() });
   const dir = mkdtempSync(join(tmpdir(), "brick-plugins-"));
-  const database = defineDatabase({
+  const database = Brick.Database("content", {
     tables: { pages, posts },
     sqlite: join(dir, "app.db"),
   });
-  const service = defineService("content", { database });
+  const service = Brick.Service("content", { database });
   const comments = (count: number) =>
-    defineResourcePlugin({
+    Brick.ResourcePlugin({
       name: "example/comments",
       setup({ routes }) {
         return {
@@ -192,7 +185,7 @@ it("puts independently configured resource plugins in their browser namespaces",
     });
   service.resource({ name: "page", table: pages }).use(comments(3));
   service.resource({ name: "post", table: posts }).use(comments(7));
-  const app = brick({ services: [service], requestLogging: false });
+  const app = Brick.App({ services: [service], requestLogging: false });
   for (const [resource, count] of [
     ["page", 3],
     ["post", 7],
@@ -228,9 +221,9 @@ it("puts independently configured resource plugins in their browser namespaces",
 });
 
 it("rejects raw plugin endpoint collisions during startup and later registration", () => {
-  const service = defineService("discussion");
+  const service = Brick.Service("discussion");
   service.use(
-    defineServicePlugin({
+    Brick.ServicePlugin({
       name: "example/endpoint",
       setup({ routes }) {
         routes.endpoint({
@@ -244,7 +237,7 @@ it("rejects raw plugin endpoint collisions during startup and later registration
     }),
   );
   expect(() =>
-    brick({
+    Brick.App({
       services: [service],
       endpoints: [
         {
@@ -255,7 +248,7 @@ it("rejects raw plugin endpoint collisions during startup and later registration
       ],
     }),
   ).toThrow("duplicate plugin route");
-  const app = brick({ services: [service], requestLogging: false });
+  const app = Brick.App({ services: [service], requestLogging: false });
   expect(() =>
     app.endpoint({
       method: "GET",

@@ -226,7 +226,7 @@ export const layoutRules: Record<string, Rule> = {
   ),
 
   "service-folder": rule(
-    "One defineService per *.service.ts, inside services/<name>/, where the folder name is the service name.",
+    "One Brick.Service per *.service.ts, inside services/<name>/, where the folder name is the service name.",
     (context) => {
       const info = fileInfo(context);
       if (info.exempt || info.kind !== "service") return {};
@@ -235,7 +235,7 @@ export const layoutRules: Record<string, Rule> = {
         if (services.length === 0)
           context.report({
             node: program,
-            message: `${info.base} has no defineService(); a *.service.ts file defines exactly one.`,
+            message: `${info.base} has no Brick.Service(); a *.service.ts file defines exactly one.`,
           });
         for (const extra of services.slice(1))
           context.report({

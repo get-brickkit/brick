@@ -10,25 +10,25 @@ Reference pages list facts for lookup: names, types, defaults, codes, and format
 | [Cheatsheet](/docs/reference/cheatsheet)       | The most-used calls, each in a block that compiles.                                                         |
 | [Error catalog](/docs/reference/errors)        | Every error class and code, its status, and the JSON body of a failed call.                                 |
 | [Wire format](/docs/reference/wire-format)     | Routes, request input, responses, headers, socket frames, close codes, and the built-in `/_brick/*` routes. |
-| [Configuration](/docs/reference/configuration) | Every `brick()` option, every `brick.config.ts` key, and the environment variables.                         |
+| [Configuration](/docs/reference/configuration) | Every `Brick.App()` option, every `brick.config.ts` key, and the environment variables.                     |
 | [CLI commands](/docs/reference/cli)            | Every `brick` command, argument, and option.                                                                |
 | [Glossary](/docs/reference/glossary)           | The terms the docs use, with the API that implements each.                                                  |
 | [API reference](/docs/reference/api)           | Every export of each entry point, with its signature, parameters, and JSDoc.                                |
 
 ## API reference entry points
 
-| Import                                                                               | Contents                                                                                          |
-| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| [`@brickkit/core`](/docs/reference/api/core)                                         | Services, actions, CRUD, resources, databases, events, schedules, sockets, errors, and `brick()`. |
-| [`@brickkit/core/client`](/docs/reference/api/core-client)                           | The typed browser client.                                                                         |
-| [`@brickkit/core/tanstack-query`](/docs/reference/api/core-tanstack-query)           | TanStack Query options and keys for the client's actions.                                         |
-| [`@brickkit/core/host`](/docs/reference/api/core-host)                               | What a platform adapter needs of an app that runs as a layer.                                     |
-| [`@brickkit/core/testing`](/docs/reference/api/core-testing)                         | `TestApp`, an app for each test as a layer.                                                       |
-| [`@brickkit/cli`](/docs/reference/api/cli)                                           | The dev and production servers, contract generation, and the OpenAPI pages.                       |
-| [`@brickkit/cli/config`](/docs/reference/api/cli-config)                             | `defineConfig` and the `brick.config.ts` types.                                                   |
-| [`@brickkit/cli/vite`](/docs/reference/api/cli-vite)                                 | The Vite plugin that generates the client contract.                                               |
-| [`@brickkit/cli/dashboard`](/docs/reference/api/cli-dashboard)                       | `defineDashboard`, the UI kit, and the data hooks for a dashboard extension.                      |
-| [`@brickkit/cli/production-dashboard`](/docs/reference/api/cli-production-dashboard) | The production dashboard server.                                                                  |
-| [`@brickkit/cli/dev-reporter`](/docs/reference/api/cli-dev-reporter)                 | Reports a worker process's requests to the dashboard.                                             |
-| [`@brickkit/cli/lint/eslint`](/docs/reference/api/cli-lint-eslint)                   | The Brick lint rules as an ESLint plugin.                                                         |
-| [`@brickkit/cli/lint/oxlint`](/docs/reference/api/cli-lint-oxlint)                   | The Brick lint rules as an oxlint plugin.                                                         |
+| Import                                                                               | Contents                                                                                              |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| [`@brickkit/core`](/docs/reference/api/core)                                         | Services, actions, CRUD, resources, databases, events, schedules, sockets, errors, and `Brick.App()`. |
+| [`@brickkit/core/client`](/docs/reference/api/core-client)                           | The typed browser client.                                                                             |
+| [`@brickkit/core/tanstack-query`](/docs/reference/api/core-tanstack-query)           | TanStack Query options and keys for the client's actions.                                             |
+| [`@brickkit/core/host`](/docs/reference/api/core-host)                               | What a platform adapter needs of an app that runs as a layer.                                         |
+| [`@brickkit/core/testing`](/docs/reference/api/core-testing)                         | `TestApp`, an app for each test as a layer.                                                           |
+| [`@brickkit/cli`](/docs/reference/api/cli)                                           | The dev and production servers, contract generation, and the OpenAPI pages.                           |
+| [`@brickkit/cli/config`](/docs/reference/api/cli-config)                             | `defineConfig` and the `brick.config.ts` types.                                                       |
+| [`@brickkit/cli/vite`](/docs/reference/api/cli-vite)                                 | The Vite plugin that generates the client contract.                                                   |
+| [`@brickkit/cli/dashboard`](/docs/reference/api/cli-dashboard)                       | `defineDashboard`, the UI kit, and the data hooks for a dashboard extension.                          |
+| [`@brickkit/cli/production-dashboard`](/docs/reference/api/cli-production-dashboard) | The production dashboard server.                                                                      |
+| [`@brickkit/cli/dev-reporter`](/docs/reference/api/cli-dev-reporter)                 | Reports a worker process's requests to the dashboard.                                                 |
+| [`@brickkit/cli/lint/eslint`](/docs/reference/api/cli-lint-eslint)                   | The Brick lint rules as an ESLint plugin.                                                             |
+| [`@brickkit/cli/lint/oxlint`](/docs/reference/api/cli-lint-oxlint)                   | The Brick lint rules as an oxlint plugin.                                                             |

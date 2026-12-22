@@ -1,4 +1,4 @@
-import type { DashboardPeer } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import {
   HISTORY_SYNC_PAGE_SIZE,
   historyUrl,
@@ -26,7 +26,7 @@ export interface PeerSync {
  * on the next run, from where its cursor stopped.
  */
 export function startPeerSync(options: {
-  peers: readonly DashboardPeer[];
+  peers: readonly Brick.DashboardPeer[];
   history: DevHistory;
   everyMs: number;
   /** Told each peer's status whenever one changes. */
@@ -43,7 +43,7 @@ export function startPeerSync(options: {
   const changed = () => options.onChange?.(status());
   let running: Promise<void> | undefined;
 
-  async function copy(peer: DashboardPeer): Promise<void> {
+  async function copy(peer: Brick.DashboardPeer): Promise<void> {
     // Not before what this history keeps anyway.
     const oldest = { ms: now() - history.days * DAY_MS, id: "" };
     const kept = history.peerCursor(peer.name);

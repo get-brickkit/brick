@@ -1,8 +1,8 @@
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 import { Mailer } from "./mailer";
 
-export const notesService = defineService("notes");
+export const notesService = Brick.Service("notes");
 
 export const share = notesService.action({
   name: "share",

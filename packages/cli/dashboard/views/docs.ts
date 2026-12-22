@@ -27,7 +27,7 @@ export const DocsView = Html.component({
       return Empty(
         h,
         "No documentation",
-        "Set documentation: './docs' in brick() to show a folder of pages here",
+        "Set documentation: './docs' in Brick.App() to show a folder of pages here",
       );
     if (docs.status === "missing")
       return Empty(

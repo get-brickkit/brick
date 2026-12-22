@@ -1,27 +1,22 @@
-import {
-  crud,
-  defineDatabase,
-  defineService,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 import { Actor, Authenticated } from "./auth";
 import { activity, notes } from "./schema";
 
 // Add the outbox table to the tables.
-export const database = defineDatabase({
+export const database = Brick.Database("notes", {
   sqlite: ":memory:",
   tables: { notes, activity },
 });
 
 // Creates the tables that do not exist yet when the app starts.
-export const Migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+export const Migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
 // Declare the created event here: an id and a title, both strings.
-export const notesService = defineService("notes", {
+export const notesService = Brick.Service("notes", {
   database,
   middleware: [Authenticated],
 });
@@ -35,7 +30,7 @@ export const feed = notesService.action({
   },
 });
 
-export const note = crud(notesService, {
+export const note = Brick.crud(notesService, {
   name: "note",
   table: notes,
   access: {

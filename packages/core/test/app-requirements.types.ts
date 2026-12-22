@@ -1,19 +1,8 @@
-// Compile-time checks for `brick({ actions })` and the typed `runPromise`: `bun run typecheck` fails when one regresses.
+// Compile-time checks for `Brick.App({ actions })` and the typed `runPromise`: `bun run typecheck` fails when one regresses.
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer } from "effect";
 import type { MissingFromLayer } from "../src/app-requirements";
-import {
-  brick,
-  defineAction,
-  defineDatabase,
-  defineService,
-  Unauthorized,
-  defineMiddleware,
-  migrateDatabase,
-  runInTransaction,
-  type AnyAction,
-  type AnyService,
-} from "../src";
+import * as Brick from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -34,16 +23,19 @@ class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 const BillingLive = Layer.succeed(Billing)({ charge: Effect.void });
 
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: () => Effect.succeed({ id: "u" }),
 });
 
 const notes = sqliteTable("notes", { body: text("body") });
-const database = defineDatabase({ tables: { notes }, sqlite: ":memory:" });
+const database = Brick.Database("orders", {
+  tables: { notes },
+  sqlite: ":memory:",
+});
 
-const orders = defineService("orders", {
+const orders = Brick.Service("orders", {
   middleware: [Authenticated],
   database,
 });
@@ -66,29 +58,31 @@ const ping = orders.action({
   public: true,
   execute: () => Effect.void,
 });
-const outside = defineAction({
+const outside = Brick.Service("outside").action({
   name: "outside",
   execute: () => Effect.flatMap(Mailer, (mailer) => mailer.send("x")),
 });
 
 // A layer that provides what the actions need passes. The middleware's Actor and the database need no layer.
-brick({
+Brick.App({
   services: [orders],
   actions: [ship, cancel, ping],
   layer: Layer.mergeAll(MailerLive, BillingLive),
 });
-brick({ services: [orders], actions: [ping] });
+Brick.App({ services: [orders], actions: [ping] });
 
 // A service the layer lacks is a type error that names it.
-brick({
+Brick.App({
   services: [orders],
   actions: [ship, cancel],
   // @ts-expect-error Billing is not provided
   layer: MailerLive,
 });
+// Without a layer the app is a value, and cannot run by itself.
+const unmet = Brick.App({ services: [orders], actions: [ship] });
 // @ts-expect-error there is no layer, and ship needs Mailer
-brick({ services: [orders], actions: [ship] });
-brick({
+void unmet.start();
+Brick.App({
   services: [orders],
   actions: [outside],
   // @ts-expect-error Billing is not what the action needs, and Mailer is missing
@@ -96,30 +90,34 @@ brick({
 });
 
 // Nothing is checked without `actions`, or with a list that is not typed.
-brick({ services: [orders], layer: MailerLive });
-brick({ services: [orders] });
-brick({ services: [orders], actions: [] as AnyAction[] });
+Brick.App({ services: [orders], layer: MailerLive });
+Brick.App({ services: [orders] });
+Brick.App({ services: [orders], actions: [] as Brick.AnyAction[] });
 
 // The check reads each action's own requirements: `services` is not needed to excuse the middleware's Actor.
-brick({ actions: [ship], layer: MailerLive });
-brick({
-  services: [orders] as AnyService[],
+Brick.App({ actions: [ship], layer: MailerLive });
+Brick.App({
+  services: [orders] as Brick.AnyService[],
   actions: [ship],
   layer: MailerLive,
 });
 
 // A service the action's own service has no middleware for is not excused: Actor is missing, not provided.
-const bare = defineService("bare");
+const bare = Brick.Service("bare");
 const leak = bare.action({
   name: "leak",
   execute: function* () {
     yield* Actor;
   },
 });
-// @ts-expect-error nothing provides Actor to `leak`, though `orders`' middleware provides it to its own actions
-brick({ services: [orders, bare], actions: [ship, leak], layer: MailerLive });
+Brick.App({
+  services: [orders, bare],
+  actions: [ship, leak],
+  // @ts-expect-error nothing provides Actor to `leak`, though `orders`' middleware provides it to its own actions
+  layer: MailerLive,
+});
 // @ts-expect-error the same without `services`
-brick({ actions: [leak], layer: MailerLive });
+Brick.App({ actions: [leak], layer: MailerLive });
 assert<
   Equal<MissingFromLayer<[typeof ship, typeof leak], typeof MailerLive>, Actor>
 >();
@@ -128,15 +126,15 @@ assert<
 const write = orders.action({
   name: "write",
   execute: function* ({ ctx }) {
-    yield* runInTransaction(ctx.db, (tx) =>
+    yield* Brick.runInTransaction(ctx.db, (tx) =>
       tx.insert(notes).values({ body: "x" }),
     );
   },
 });
-brick({ services: [orders], actions: [write, ping] });
-void brick({ services: [orders], actions: [write] }).runPromise(
+Brick.App({ services: [orders], actions: [write, ping] });
+void Brick.App({ services: [orders], actions: [write] }).runPromise(
   Effect.flatMap(database.Database, (db) =>
-    runInTransaction(db, (tx) => tx.insert(notes).values({ body: "y" })),
+    Brick.runInTransaction(db, (tx) => tx.insert(notes).values({ body: "y" })),
   ),
 );
 
@@ -149,21 +147,22 @@ assert<
     Billing
   >
 >();
+const unmetToo = Brick.App({ services: [orders], actions: [loose, cancel] });
 // @ts-expect-error Billing is missing, whatever `loose` needs
-brick({ services: [orders], actions: [loose, cancel] });
+unmetToo.listen(0);
 
 // `runPromise` and `runFork` take what the layer, the databases and Brick provide.
-const app = brick({ services: [orders], layer: MailerLive });
+const app = Brick.App({ services: [orders], layer: MailerLive });
 void app.runPromise(Mailer.use((mailer) => mailer.send("a")));
 void app.runPromise(database.Database);
 // @ts-expect-error Billing is not in the app's layer
 void app.runPromise(Billing.use((billing) => billing.charge));
 // @ts-expect-error an app without a layer provides no Mailer
-void brick({ services: [orders] }).runFork(Mailer.use((m) => m.send("a")));
+void Brick.App({ services: [orders] }).runFork(Mailer.use((m) => m.send("a")));
 
 // Migrating in the app's layer: the database's own layer provides what `migrateDatabase` needs.
 const migrated = Layer.effectDiscard(
-  migrateDatabase(database, "./drizzle/orders"),
+  Brick.migrateDatabase(database, "./drizzle/orders"),
 ).pipe(Layer.provide(database.layer));
 assert<Equal<Layer.Services<typeof migrated>, never>>();
-brick({ services: [orders], layer: migrated });
+Brick.App({ services: [orders], layer: migrated });

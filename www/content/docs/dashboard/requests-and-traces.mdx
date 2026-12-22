@@ -7,7 +7,7 @@ snippets: checked
 The Requests view is a log of every HTTP request your app served. Open a row and the dashboard shows the trace of that request: the action that handled it, each SQL statement, each outbound `fetch`, and the log lines, on one timeline. This action makes a trace with all four kinds of span:
 
 ```ts title="src/orders.ts"
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 
@@ -15,9 +15,12 @@ const orders = sqliteTable("orders", {
   id: text("id").primaryKey(),
   status: text("status").notNull(),
 });
-const database = defineDatabase({ tables: { orders }, sqlite: "app.sqlite" });
+const database = Brick.Database("shop", {
+  tables: { orders },
+  sqlite: "app.sqlite",
+});
 // ---cut---
-export const shop = defineService("shop", { database });
+export const shop = Brick.Service("shop", { database });
 
 shop.action({
   name: "place",

@@ -12,7 +12,7 @@ export interface LandingSnippet {
 /** The first screen: one complete app. */
 export const heroSnippet: LandingSnippet = {
   file: "src/app.ts",
-  code: `import { brick, defineService } from "@brickkit/core";
+  code: `import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 
 class OutOfStock extends Schema.TaggedError<OutOfStock>()(
@@ -22,7 +22,7 @@ class OutOfStock extends Schema.TaggedError<OutOfStock>()(
 ) {}
 
 const stock = new Map([["mug", 3]]);
-const shop = defineService("shop");
+const shop = Brick.Service("shop");
 
 shop.action({
   name: "reserve",
@@ -36,26 +36,12 @@ shop.action({
   },
 });
 
-export default brick({ services: [shop] });`,
+export default Brick.App({ services: [shop] });`,
 };
 
 // The orders table and the service that owns it, hidden where a section is
 // about something else.
-const ordersSetup = `import {
-  Activity,
-  brick,
-  defineDatabase,
-  defineListener,
-  defineSchedule,
-  defineService,
-  DurableClock,
-  emitEvent,
-  outboxTable,
-  runInTransaction,
-  scheduleTable,
-  syncSchema,
-  workflowEngine,
-} from "@brickkit/core";
+const ordersSetup = `import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -74,16 +60,17 @@ export class Mailer extends Context.Service<
 
 const shippedSetup = `${ordersSetup}
 
-export const database = defineDatabase({
+export const database = Brick.Database("shop", {
   sqlite: "./shop.db",
   tables: {
     orders,
-    outbox: outboxTable("sqlite"),
-    schedules: scheduleTable("sqlite"),
+    outbox: Brick.outboxTable("sqlite"),
+    schedules: Brick.scheduleTable("sqlite"),
   },
 });
-export const shop = defineService("shop", {
+export const shop = Brick.Service("shop", {
   database,
+  uses: [Mailer, Brick.WorkflowEngine.WorkflowEngine],
   events: {
     shipped: Schema.Struct({ id: Schema.String, email: Schema.String }),
   },
@@ -93,18 +80,18 @@ export const ship = shop.action({
   name: "ship",
   input: Schema.Struct({ id: Schema.String, email: Schema.String }),
   execute: ({ input, ctx }) =>
-    runInTransaction(ctx.db, (tx) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx
           .update(orders)
           .set({ status: "shipped" })
           .where(eq(orders.id, input.id));
-        yield* emitEvent(shop.events.shipped, input);
+        yield* Brick.emitEvent(shop.events.shipped, input);
       }),
     ),
 });
 
-export const sendReceipt = defineListener({
+export const sendReceipt = shop.listener({
   name: "send-receipt",
   on: shop.events.shipped,
   run: function* ({ payload }) {
@@ -115,10 +102,10 @@ export const sendReceipt = defineListener({
 
 export const quoteSnippet: LandingSnippet = {
   file: "src/shop.ts",
-  setup: `import { defineService, NotFound } from "@brickkit/core";
+  setup: `import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 
-export const shop = defineService("shop");`,
+export const shop = Brick.Service("shop");`,
   code: `const prices = new Map([["mug", 1200], ["poster", 800]]);
 
 export const quote = shop.action({
@@ -131,7 +118,7 @@ export const quote = shop.action({
   execute: function* ({ input }) {
     const price = prices.get(input.sku);
     if (price === undefined)
-      return yield* new NotFound({ message: "No such item" });
+      return yield* new Brick.NotFound({ message: "No such item" });
     return { total: price * input.quantity };
   },
 });`,
@@ -170,7 +157,7 @@ export const quoteClientSnippet: LandingSnippet = {
 
 export const crudSnippet: LandingSnippet = {
   file: "src/orders.ts",
-  setup: `import { crud, defineDatabase, defineService } from "@brickkit/core";
+  setup: `import * as Brick from "@brickkit/core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";`,
   code: `export const orders = sqliteTable("orders", {
   id: text("id").primaryKey(),
@@ -179,10 +166,10 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";`,
   status: text("status").notNull().default("paid"),
 });
 
-const database = defineDatabase({ sqlite: "./shop.db", tables: { orders } });
-export const shop = defineService("shop", { database });
+const database = Brick.Database("shop", { sqlite: "./shop.db", tables: { orders } });
+export const shop = Brick.Service("shop", { database });
 
-export const order = crud(shop, {
+export const order = Brick.crud(shop, {
   name: "order",
   table: orders,
   access: "public",
@@ -197,7 +184,7 @@ export const order = crud(shop, {
 
 export const errorSnippet: LandingSnippet = {
   file: "src/ship.ts",
-  setup: `import { defineDatabase, defineService, NotFound } from "@brickkit/core";
+  setup: `import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Schema } from "effect";
@@ -208,8 +195,8 @@ export const orders = sqliteTable("orders", {
   total: integer("total").notNull(),
   status: text("status").notNull().default("paid"),
 });
-const database = defineDatabase({ sqlite: "./shop.db", tables: { orders } });
-export const shop = defineService("shop", { database });`,
+const database = Brick.Database("shop", { sqlite: "./shop.db", tables: { orders } });
+export const shop = Brick.Service("shop", { database });`,
   code: `class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
   "AlreadyShipped",
   { message: Schema.String, orderId: Schema.String },
@@ -226,7 +213,7 @@ export const ship = shop.action({
       .select()
       .from(orders)
       .where(eq(orders.id, input.id));
-    if (!order) return yield* new NotFound({ message: "No such order" });
+    if (!order) return yield* new Brick.NotFound({ message: "No such order" });
     if (order.status === "shipped")
       return yield* new AlreadyShipped({
         message: "Already shipped",
@@ -259,13 +246,14 @@ export const outboxSnippet: LandingSnippet = {
   file: "src/ship.ts",
   setup: `${ordersSetup}
 `,
-  code: `const database = defineDatabase({
+  code: `const database = Brick.Database("shop", {
   sqlite: "./shop.db",
-  tables: { orders, outbox: outboxTable("sqlite") },
+  tables: { orders, outbox: Brick.outboxTable("sqlite") },
 });
 
-export const shop = defineService("shop", {
+export const shop = Brick.Service("shop", {
   database,
+  uses: [Mailer],
   events: {
     shipped: Schema.Struct({ id: Schema.String, email: Schema.String }),
   },
@@ -275,18 +263,18 @@ export const ship = shop.action({
   name: "ship",
   input: Schema.Struct({ id: Schema.String, email: Schema.String }),
   execute: ({ input, ctx }) =>
-    runInTransaction(ctx.db, (tx) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx
           .update(orders)
           .set({ status: "shipped" })
           .where(eq(orders.id, input.id));
-        yield* emitEvent(shop.events.shipped, input);
+        yield* Brick.emitEvent(shop.events.shipped, input);
       }),
     ),
 });
 
-export const sendReceipt = defineListener({
+export const sendReceipt = shop.listener({
   name: "send-receipt",
   on: shop.events.shipped,
   run: function* ({ payload }) {
@@ -301,53 +289,47 @@ export const workflowSnippet: LandingSnippet = {
   setup: `${shippedSetup}
 
 const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });`,
-  code: `export const followUp = defineListener({
+  code: `export const followUp = shop.listener({
   name: "follow-up",
   on: shop.events.shipped,
   workflow: true,
   run: function* ({ payload }) {
-    yield* Activity.make({
+    yield* Brick.Activity.make({
       name: "thanks",
       execute: Mailer.use((m) => m.send(payload.email, "Thank you")),
     });
-    yield* DurableClock.sleep({
+    yield* Brick.DurableClock.sleep({
       name: "wait-3-days",
       duration: "3 days",
     });
-    yield* Activity.make({
+    yield* Brick.Activity.make({
       name: "review",
       execute: Mailer.use((m) => m.send(payload.email, "How is it?")),
     });
   },
 });
 
-export const cancelUnpaid = defineSchedule({
+export const cancelUnpaid = shop.schedule({
   name: "cancel-unpaid",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
-  run: function* () {
-    const db = yield* database.Database;
-    yield* db
+  run: function* ({ ctx }) {
+    yield* ctx.db
       .update(orders)
       .set({ status: "cancelled" })
       .where(eq(orders.status, "unpaid"));
   },
 });
 
-export default brick({
+export default Brick.App({
   services: [shop],
-  layer: Layer.mergeAll(MailerLive, workflowEngine(database)),
-  events: { listeners: [sendReceipt, followUp], schedules: [cancelUnpaid] },
+  layer: Layer.mergeAll(MailerLive, Brick.workflowEngine(database)),
 });`,
 };
 
 export const socketSnippet: LandingSnippet = {
   file: "src/live.ts",
-  setup: `import {
-  defineDatabase,
-  defineService,
-  runInTransaction,
-} from "@brickkit/core";
+  setup: `import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
@@ -358,8 +340,8 @@ export const orders = sqliteTable("orders", {
   total: integer("total").notNull(),
   status: text("status").notNull().default("paid"),
 });
-const database = defineDatabase({ sqlite: "./shop.db", tables: { orders } });
-export const shop = defineService("shop", { database });`,
+const database = Brick.Database("shop", { sqlite: "./shop.db", tables: { orders } });
+export const shop = Brick.Service("shop", { database });`,
   code: `export const live = shop.socket({
   name: "live",
   input: {},
@@ -374,7 +356,7 @@ export const ship = shop.action({
   name: "ship",
   input: Schema.Struct({ id: Schema.String }),
   execute: ({ input, ctx }) =>
-    runInTransaction(ctx.db, (tx) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         yield* tx
           .update(orders)
@@ -430,7 +412,7 @@ const FlakyMailer = Layer.succeed(Mailer)({
       : Effect.sync(() => void sent.push(text)),
 });
 
-const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
@@ -451,7 +433,7 @@ test("a failed receipt is sent again after one second", () =>
         TestApp.layer({
           services: [shop],
           layer: Layer.mergeAll(migrated, FlakyMailer),
-          events: { listeners: [sendReceipt], dispatch: { timer: false } },
+          events: { dispatch: { timer: false } },
         }),
       ),
     ),

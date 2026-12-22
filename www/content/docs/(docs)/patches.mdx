@@ -7,7 +7,7 @@ snippets: checked
 A patch is a named data change that runs once per database: a backfill, the records a feature needs, a one-off fix. `runPatches` records each patch it ran in the `brick_patches` table and skips it from then on.
 
 ```ts title="src/patches/backfill-slugs.ts"
-import { definePatch } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { isNull, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
@@ -17,7 +17,7 @@ const pages = sqliteTable("pages", {
   slug: text("slug"),
 });
 // ---cut---
-export const backfillSlugs = definePatch({
+export const backfillSlugs = Brick.Patch({
   name: "2026-12-07 backfill page slugs",
   run: (tx) =>
     tx
@@ -49,23 +49,26 @@ If the change is in a table's definition, it is a [migration](/docs/migrations).
 Pass the patches in the order they run. The list is plain code with no folder scan, so a bundled app runs it unchanged:
 
 ```ts title="src/migrate.ts"
-import { definePatch, defineDatabase, runPatches } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 
 const pages = sqliteTable("pages", { id: text("id").primaryKey() });
-const database = defineDatabase({ sqlite: "./data/app.db", tables: { pages } });
-const backfillSlugs = definePatch({
+const database = Brick.Database("main", {
+  sqlite: "./data/app.db",
+  tables: { pages },
+});
+const backfillSlugs = Brick.Patch({
   name: "2026-12-07 backfill page slugs",
   run: () => Effect.void,
 });
-const installRoles = definePatch({
+const installRoles = Brick.Patch({
   name: "2026-12-08 install roles",
   run: () => Effect.void,
 });
 // ---cut---
 const program = Effect.gen(function* () {
-  const ran = yield* runPatches(database, [backfillSlugs, installRoles], {
+  const ran = yield* Brick.runPatches(database, [backfillSlugs, installRoles], {
     retired: ["2026-11-01 fix null emails"],
   });
   yield* Effect.log(
@@ -85,7 +88,7 @@ const program = Effect.gen(function* () {
 - **Postgres lifts `statement_timeout`** for the patch, so a slow backfill is not cut short.
 
 ```ts
-import { definePatch, onTransactionCommit, Patch } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 
@@ -93,13 +96,13 @@ const pages = sqliteTable("pages", { id: text("id").primaryKey() });
 declare const sheetIsReady: Effect.Effect<boolean>;
 declare const sheetRows: { id: string }[];
 // ---cut---
-export const syncSheet = definePatch({
+export const syncSheet = Brick.Patch({
   name: "2026-12-07 sync pages from the sheet",
   run: function* (tx) {
     if (!(yield* sheetIsReady))
-      return Patch.incomplete("the sheet is not published yet");
+      return Brick.Patch.incomplete("the sheet is not published yet");
     yield* tx.insert(pages).values(sheetRows);
-    yield* onTransactionCommit(Effect.log("pages synced"));
+    yield* Brick.onTransactionCommit(Effect.log("pages synced"));
   },
 });
 ```

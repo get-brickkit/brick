@@ -2,17 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
-import {
-  crud,
-  definePlugin,
-  Forbidden,
-  defineMiddleware,
-  Sensitive,
-  Unauthorized,
-  type AnyMiddleware,
-  type CrudAccess,
-  type CrudHooks,
-} from "../src";
+import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const records = sqliteTable("records", {
@@ -30,14 +20,14 @@ const recordsDdl = `create table records (
   active integer default 1
 )`;
 
-function fixture<const F extends Parameters<typeof crud>[1]["fields"]>(
+function fixture<const F extends Parameters<typeof Brick.crud>[1]["fields"]>(
   fields: F,
   extra: {
-    access?: "public" | CrudAccess<F, any>;
+    access?: "public" | Brick.CrudAccess<F, any>;
     operations?: Record<string, boolean> | false;
-    hooks?: CrudHooks<any>;
+    hooks?: Brick.CrudHooks<any>;
     seed?: string[];
-    middleware?: readonly AnyMiddleware[];
+    middleware?: readonly Brick.AnyMiddleware[];
   } = {},
 ) {
   const { seed = [], middleware, ...options } = extra;
@@ -46,7 +36,7 @@ function fixture<const F extends Parameters<typeof crud>[1]["fields"]>(
     [recordsDdl, ...seed],
     middleware && { middleware },
   );
-  const api = crud(base.service, {
+  const api = Brick.crud(base.service, {
     name: "record",
     table: records,
     id: records.id,
@@ -59,7 +49,7 @@ function fixture<const F extends Parameters<typeof crud>[1]["fields"]>(
 
 /** A guard that refuses the call. */
 const refuse = (message = "Not allowed") =>
-  Effect.fail(new Forbidden({ message }));
+  Effect.fail(new Brick.Forbidden({ message }));
 
 const defaultFields = {
   id: { read: true, filter: ["eq", "in"] },
@@ -432,14 +422,14 @@ test("guard receives validated inputs for each operation", async () => {
 class Actor extends Context.Service<Actor, { id: string; role: string }>()(
   "test/Actor",
 ) {}
-const Signed = defineMiddleware({
+const Signed = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user");
     return id
       ? Effect.succeed({ id, role: request.headers.get("x-role") ?? "guest" })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 const asUser = (id: string, role = "guest") => ({
@@ -485,7 +475,7 @@ test("scope and guard read the service's actor", async () => {
         guard: function* () {
           const actor = yield* Actor;
           if (actor.role !== "member")
-            return yield* new Forbidden({ message: "Members only" });
+            return yield* new Brick.Forbidden({ message: "Members only" });
         },
         // Each caller sees the rows named after them.
         scope: function* () {
@@ -532,7 +522,7 @@ test("derived read fields batch scoped parents over HTTP", async () => {
         guard: () =>
           allowed
             ? Effect.void
-            : Effect.fail(new Unauthorized({ message: "Sign in" })),
+            : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
         scope: () => Effect.succeed(eq(records.active, true)),
       },
       operations: { create: false, update: false, delete: false },
@@ -611,7 +601,7 @@ test("a value its column can't hold is a bad request, also past a custom schema"
   const base = sqliteFixture({ events }, [
     "create table events (id integer primary key autoincrement, at integer not null)",
   ]);
-  const r: any = crud(base.service, {
+  const r: any = Brick.crud(base.service, {
     name: "event",
     table: events,
     access: "public",
@@ -638,7 +628,7 @@ test("create takes columns named like query options as row data", async () => {
   const base = sqliteFixture({ notes }, [
     'create table notes (id integer primary key autoincrement, "where" text, "select" text)',
   ]);
-  const r: any = crud(base.service, {
+  const r: any = Brick.crud(base.service, {
     name: "note",
     table: notes,
     access: "public",
@@ -660,7 +650,7 @@ test("runs the hooks of plugins on the resource and the service after crud's own
     Effect.sync(() => void seen.push(label));
   const resource = fx.service.resource({ name: "record", table: records });
   resource.use(
-    definePlugin({
+    Brick.Plugin({
       name: "@acme/on-resource",
       resource: ({ hooks }) => {
         hooks.beforeCreate(hook("resource:before"));
@@ -671,7 +661,7 @@ test("runs the hooks of plugins on the resource and the service after crud's own
     })(),
   );
   fx.service.use(
-    definePlugin({
+    Brick.Plugin({
       name: "@acme/on-service",
       service: ({ hooks }) => {
         hooks.afterCreate(hook("service:after"));
@@ -681,7 +671,7 @@ test("runs the hooks of plugins on the resource and the service after crud's own
       },
     })(),
   );
-  const api = crud(fx.service, {
+  const api = Brick.crud(fx.service, {
     name: "record",
     table: records,
     access: "public",
@@ -712,7 +702,7 @@ test("runs every afterCommit hook when an earlier one fails, and gives service h
   const fx = sqliteFixture({ records }, [recordsDdl]);
   const seen: unknown[] = [];
   fx.service.use(
-    definePlugin({
+    Brick.Plugin({
       name: "@acme/commits",
       service: ({ hooks }) => {
         hooks.afterCreate(({ resource }) =>
@@ -729,7 +719,7 @@ test("runs every afterCommit hook when an earlier one fails, and gives service h
       },
     })(),
   );
-  const api = crud(fx.service, {
+  const api = Brick.crud(fx.service, {
     name: "record",
     table: records,
     access: "public",
@@ -748,7 +738,7 @@ test("refuses filters and sorting on a Sensitive field, which would tell its val
   const { service } = sqliteFixture({ records }, [recordsDdl]);
   for (const policy of [{ filter: ["eq"] }, { sort: true }] as const)
     expect(() =>
-      crud(service, {
+      Brick.crud(service, {
         name: "record",
         table: records,
         access: "public",
@@ -756,7 +746,7 @@ test("refuses filters and sorting on a Sensitive field, which would tell its val
           id: { read: true },
           private: {
             create: true,
-            schema: Sensitive(Schema.String),
+            schema: Brick.Sensitive(Schema.String),
             ...policy,
           },
         },
@@ -766,13 +756,13 @@ test("refuses filters and sorting on a Sensitive field, which would tell its val
     );
   // Writing it is fine.
   expect(() =>
-    crud(service, {
+    Brick.crud(service, {
       name: "record",
       table: records,
       access: "public",
       fields: {
         id: { read: true },
-        private: { create: true, schema: Sensitive(Schema.String) },
+        private: { create: true, schema: Brick.Sensitive(Schema.String) },
       },
     }),
   ).not.toThrow();
@@ -780,7 +770,7 @@ test("refuses filters and sorting on a Sensitive field, which would tell its val
 
 test("a plugin that requires @brickkit/core/crud installs on a resource once crud() ran", () => {
   const fx = sqliteFixture({ records }, [recordsDdl]);
-  const needsCrud = definePlugin({
+  const needsCrud = Brick.Plugin({
     name: "@acme/needs-crud",
     requires: ["@brickkit/core/crud"],
     resource: () => ({ ok: true }),
@@ -789,7 +779,7 @@ test("a plugin that requires @brickkit/core/crud installs on a resource once cru
   expect(() => resource.use(needsCrud())).toThrow(
     '@acme/needs-crud requires @brickkit/core/crud, installed on resource "record" before it',
   );
-  crud(fx.service, {
+  Brick.crud(fx.service, {
     name: "record",
     table: records,
     access: "public",

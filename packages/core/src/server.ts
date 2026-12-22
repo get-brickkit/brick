@@ -1,6 +1,7 @@
 import {
   Cause,
   Clock,
+  ConfigProvider,
   Context,
   Effect,
   Exit,
@@ -23,10 +24,10 @@ import {
 import { invalid, type AnyAction, type Wire } from "./action";
 import { handler } from "./handler";
 import type {
+  AppCheck,
   Infrastructure,
-  LayerCheck,
   LayerOut,
-  UsesLayerCheck,
+  StillNeeded,
 } from "./app-requirements";
 import {
   exportArchitecture,
@@ -97,8 +98,18 @@ import { brickLogger } from "./logger";
 import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
 import { getGlobalRegistry } from "./registry";
 import { loggerOf, type RequestLoggingOptions } from "./request-logger";
-import { resolveSecrets, type SecretSource } from "./secrets";
 import {
+  AppConfig,
+  EarlyReads,
+  checkConfigs,
+  configNames,
+  configsOf,
+  withOtherProblems,
+  type AnyConfig,
+} from "./config";
+import { settleBroker } from "./socket-redis";
+import {
+  Telemetry,
   instrumentFetch,
   recordResponse,
   cliListeners,
@@ -119,7 +130,9 @@ import {
   type PluginEndpoint,
 } from "./plugin";
 import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
+import { rejectRemoved } from "./guard";
 import { checkRecordAccess } from "./resource";
+import type { AnyDatabaseHandle, HostedDatabase } from "./db";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
 import {
@@ -133,6 +146,7 @@ import type { AnyService } from "./service";
 import type { AnyTool } from "./tool";
 import {
   createEvents,
+  Events,
   type AppEvents,
   type EventsDefinition,
 } from "./events/hub";
@@ -147,9 +161,9 @@ import { AppBroker, localBroker, socketPath } from "./socket";
 
 export type { RequestLoggingOptions };
 
-export interface BrickOptions<
+export interface AppOptions<
   TActions extends readonly AnyAction[] = readonly AnyAction[],
-  TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
+  TLayer extends Layer.Layer<never, any, never> | undefined = Layer.Layer<
     never,
     any,
     never
@@ -158,7 +172,7 @@ export interface BrickOptions<
 > {
   /**
    * The services to serve, with their listeners and schedules. Default: every
-   * service `defineService` registered, from the global registry. The compiler
+   * service `Brick.Service` registered, from the global registry. The compiler
    * checks `layer` against the `uses` of each service in a literal array; a list
    * typed `AnyService[]` is not checked.
    */
@@ -180,6 +194,10 @@ export interface BrickOptions<
    * `serve()`, `listen()`), or on the first call of an app that never started,
    * and released when the app stops. A layer that fails to build fails `start()`.
    * Work that belongs to the app, such as a poller, goes in it as `background(...)`.
+   *
+   * Leave it out when an Effect app of yours provides the services instead: the
+   * type of the app then carries what it still needs, and `Brick.layer(app)`
+   * requires it. Such an app has no `fetch`, `listen`, `serve` or `start` of its own.
    */
   layer?: TLayer;
   /**
@@ -254,7 +272,7 @@ export interface BrickOptions<
   /** Log `METHOD /path → status (Nms)` per request (default true). */
   requestLogging?: boolean | RequestLoggingOptions;
   /**
-   * The listeners and schedules that belong to no service, and delivery. Events
+   * How this process delivers events and runs schedules. Events
    * are recorded in the same transaction as the writes that cause them once a
    * service's database holds an `outboxTable()`. An app whose services declare
    * listeners or schedules has events without this option, with the default settings.
@@ -280,13 +298,13 @@ export interface BrickOptions<
    */
   drainTimeoutMs?: number;
   /**
-   * The key-value storage of the app, from `defineStorage`: where `rateLimit`
+   * The key-value storage of the app, from `Brick.Storage`: where `rateLimit`
    * and webhook replay count, for the services that have no `storage` of their own.
    * The app closes it when it stops.
    */
   storage?: KeyValueStorage;
   /**
-   * App-wide plugins from `definePlugin`, in install order: their `app` part
+   * App-wide plugins from `Brick.Plugin`, in install order: their `app` part
    * adds start/stop lifecycle and middleware. Plugins installed with
    * `service.use()` or `resource.use()` run their `app` part too.
    */
@@ -302,8 +320,6 @@ export interface BrickOptions<
    * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
    */
   dashboard?: DashboardOptions;
-  /** Where `defineSecret` reads from, and whether `start()`, `listen()` and `serve()` check every secret first (default true). */
-  secrets?: { source?: SecretSource; validate?: boolean };
 }
 
 export interface ListeningServer {
@@ -311,18 +327,31 @@ export interface ListeningServer {
   readonly url: URL;
 }
 
-/** The app `brick` returns: a fetch handler, a server, and a description of what it serves. */
-export interface BrickApp<ROut = any> {
+type Fetch = (
+  input: Request | string | URL,
+  init?: RequestInit,
+) => Promise<Response>;
+
+/** What an app that needs nothing more can do by itself. One that does has no such method, and the compiler names what it needs. */
+type Standalone<TNeeds, F> = [TNeeds] extends [never]
+  ? F
+  : {
+      readonly "the app needs these services: provide them in its `layer`, or run it with Brick.layer(app)": TNeeds;
+    };
+
+/**
+ * The app `Brick.App` returns: a fetch handler, a server, and a description of
+ * what it serves. It is a value: nothing connects or starts until it runs, so
+ * the CLI and an Effect app of yours can both take it. `TNeeds` is what it still
+ * needs of that Effect app, which `Brick.layer(app)` requires.
+ */
+export interface App<ROut = any, TNeeds = never> {
+  /** Only for the type. */
+  readonly "~needs"?: TNeeds;
   /** A plain fetch handler: `Bun.serve({ fetch: app.fetch })`. */
-  readonly fetch: (
-    input: Request | string | URL,
-    init?: RequestInit,
-  ) => Promise<Response>;
+  readonly fetch: Standalone<TNeeds, Fetch>;
   /** `fetch` under the name 0.16's app had. */
-  readonly handle: (
-    input: Request | string | URL,
-    init?: RequestInit,
-  ) => Promise<Response>;
+  readonly handle: Standalone<TNeeds, Fetch>;
   /** What this process does: the `role` option, or `BRICK_ROLE`. */
   readonly role: Role;
   /**
@@ -333,13 +362,13 @@ export interface BrickApp<ROut = any> {
    *
    * @throws In the `worker` role, which serves no HTTP: use `serve`.
    */
-  listen(port: number): ListeningServer;
+  readonly listen: Standalone<TNeeds, (port: number) => ListeningServer>;
   /**
    * Build the app's layer, so its `background` work starts, then start the
    * plugins in install order, once. A layer that fails, or a plugin that fails
    * (which stops those before it), rejects.
    */
-  start(): Promise<void>;
+  readonly start: Standalone<TNeeds, () => Promise<void>>;
   /**
    * Drain, then stop the server, then the plugins in reverse order, then
    * release the layer and the databases. `force` skips the drain and closes
@@ -357,7 +386,7 @@ export interface BrickApp<ROut = any> {
   drain(timeoutMs?: number): Promise<void>;
   /** The raw socket routes of this app: connections open now and whether it is draining. */
   rawSockets(): RawSocketStats;
-  /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option, or listeners or schedules of a service or a plugin. */
+  /** Drive delivery by hand: `drain()`, `start()`, `stop()`. `undefined` without the `events` option, or listeners or schedules of a service. */
   readonly events: AppEvents | undefined;
   /**
    * Run `effect` in the app's runtime, with the services its layer, databases,
@@ -385,7 +414,10 @@ export interface BrickApp<ROut = any> {
    * starts delivering events and running schedules instead): what `brick start`
    * calls.
    */
-  serve(options: { port: number }): Promise<BrickApp>;
+  readonly serve: Standalone<
+    TNeeds,
+    (options: { port: number }) => Promise<App>
+  >;
   /** Stop for good: what the CLI calls at SIGINT and SIGTERM. `force` is passed to `stop()`. */
   shutdown(force?: boolean): Promise<void>;
   /** The OpenAPI document `/openapi.json` serves (also when `docs` is false). */
@@ -616,7 +648,7 @@ function cachedJson(
   };
 }
 
-/** What `layer()` gives the app it builds: the Effect app around it. */
+/** What `layer()` gives the app it runs: the Effect app around it. */
 export interface Host {
   /** The host's services, without the scope they were built in. */
   readonly context: Context.Context<never>;
@@ -628,7 +660,7 @@ export interface Host {
 
 /** An app as `layer()` mounts it. */
 export interface HostedApp {
-  readonly app: BrickApp<never>;
+  readonly app: App<never>;
   /** The routes the host's router must send to `answer`. Its other paths stay the host's. */
   readonly mounts: readonly {
     readonly method: HttpMethod.HttpMethod | "*";
@@ -644,34 +676,102 @@ export interface HostedApp {
   readonly services: Effect.Effect<Context.Context<never>>;
 }
 
+/** What each app was made from, so `layer()` can run it in a host. Shared by name with another copy of the package. */
+const DEFINED = Symbol.for("brickkit.core.app.defined");
+
+/** The options of an app, with the endpoints it was given since. */
+export function definedBy(app: App<any, any>): AppOptions {
+  const options = (app as { [DEFINED]?: () => AppOptions })[DEFINED];
+  if (!options)
+    throw new Error(
+      "Brick.layer takes an app made with Brick.App(): Brick.layer(Brick.App({ services: [orders] })).",
+    );
+  return options();
+}
+
+/** Services that Brick provides only when an option or a part asks for them, so `uses` may name one that is not there. */
+const OWN_SERVICES: readonly string[] = [
+  Events.key,
+  AppStorage.key,
+  Telemetry.key,
+];
+
 /**
- * Create the app: a fetch handler that serves every service's actions, plus
+ * Create the app: a value that serves every service's actions, plus
  * `/_health`, an OpenAPI document at `/openapi.json` and Scalar at `/docs`.
  * Routes, success bodies and error JSON are the ones 0.16 answered, so
  * `@brickkit/core/client` works against it.
  *
+ * It opens no connection and starts no work: `brick dev`, `brick start`, `serve`
+ * and `listen` run it, and so does `Brick.layer(app)` in an Effect app of yours.
+ *
  * @throws When two services share a name, or two actions share a URL segment.
  * @example
- * export default brick({ services: [pages], layer: Mailer.layer });
+ * export const app = Brick.App({ services: [pages], layer: Mailer.layer });
  */
-export function brick<
+export function App<
   const TActions extends readonly AnyAction[] = readonly AnyAction[],
-  TLayer extends Layer.Layer<never, any, never> = Layer.Layer<
-    never,
-    any,
-    never
-  >,
+  TLayer extends Layer.Layer<never, any, never> | undefined = undefined,
   const TServices extends readonly AnyService[] = readonly AnyService[],
 >(
-  options: BrickOptions<TActions, TLayer, TServices> &
-    LayerCheck<TActions, TLayer> &
-    UsesLayerCheck<TServices, TLayer> = {},
-): BrickApp<LayerOut<TLayer>> {
-  return createApp(options).app;
+  options: AppOptions<TActions, TLayer, TServices> &
+    AppCheck<TServices, TActions, TLayer> = {} as never,
+): App<LayerOut<TLayer>, StillNeeded<TServices, TActions, TLayer>> {
+  return createApp(options as AppOptions).app as never;
 }
 
-/** The app behind `brick()`, and behind `layer()` when it has a `host`. */
-export function createApp(options: BrickOptions, host?: Host): HostedApp {
+/**
+ * The app's own layer, built before anything reads the app's config, as it may
+ * provide the `ConfigProvider`. What reads a `Config` while it is built, such as
+ * a workflow engine that opens its database, sees the provider around it and not
+ * one beside it, so an answer from the wrong one stops the start.
+ */
+const ownLayer = (
+  layer: Layer.Layer<never, any, never>,
+  infrastructure: Layer.Layer<never, any, never>,
+  configs: () => readonly AnyConfig[],
+): Layer.Layer<never, any, never> => {
+  const how =
+    "around the whole of it, as Layer.provideMerge(layer, ConfigProvider.layer(...)): a layer beside it is built without it.";
+  const reads: NonNullable<Context.Service.Shape<typeof EarlyReads>> = [];
+  return Layer.effectDiscard(
+    Effect.gen(function* () {
+      const provider = yield* ConfigProvider.ConfigProvider;
+      const other = reads.filter((read) => read.provider !== provider);
+      if (other.length)
+        yield* Effect.fail(
+          new Error(
+            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. A ConfigProvider in the app's \`layer\` has to be provided ${how}`,
+          ),
+        );
+    }),
+  ).pipe(
+    Layer.provideMerge(layer),
+    // Every problem at once, and not the first that a layer met.
+    Layer.catchCause((cause) =>
+      Layer.effectDiscard(
+        Effect.flatMap(
+          withOtherProblems(
+            Cause.squash(cause),
+            configs(),
+            `. If a ConfigProvider in the app's \`layer\` has the value, provide it ${how}`,
+          ),
+          (problem) =>
+            problem ? Effect.fail(problem) : Effect.failCause(cause),
+        ),
+      ),
+    ),
+    Layer.provide(
+      Layer.merge(infrastructure, Layer.succeed(EarlyReads)(reads)),
+    ),
+  );
+};
+
+/** The app behind `Brick.App()`. In a `host` it is the running one that `layer()` mounts; `test` leaves out what a test need not have. */
+export function createApp(
+  options: AppOptions,
+  { host, test = false }: { host?: Host; test?: boolean } = {},
+): HostedApp {
   const {
     prefix = DEFAULT_PREFIX,
     title = OPENAPI_DEFAULTS.title,
@@ -682,6 +782,7 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
     swaggerPath = "/swagger",
     requestLogging = true,
   } = options;
+  rejectRemoved("Brick.App()", options, ["secrets"]);
   const services: readonly AnyService[] =
     options.services ?? getGlobalRegistry().list();
   const role = resolveRole(options.role);
@@ -853,12 +954,22 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
   });
 
   // The app's databases: its services', and those the endpoints given at startup name.
+  const handles = new Map<string, AnyDatabaseHandle>();
+  for (const { database } of [...services, ...(options.endpoints ?? [])]) {
+    if (!database) continue;
+    const other = handles.get(database.name);
+    if (other && other !== database)
+      throw new DuplicateNameError(
+        `Brick: two databases are named "${database.name}". The name is the folder of a database's migrations, so give each Brick.Database(name, { ... }) its own, or share one between the services.`,
+      );
+    handles.set(database.name, database);
+  }
   const databases = new Set(
-    [
-      ...services.map((service) => service.database),
-      ...(options.endpoints ?? []).map((endpoint) => endpoint.database),
-    ].flatMap((database) => (database ? [database.layer] : [])),
+    [...handles.values()].map((database) => database.layer),
   );
+  const hosted = [...handles.values()].filter(
+    (database) => "Client" in database,
+  ) as unknown as HostedDatabase<string, any>[];
   const storages = new Set([
     ...(options.storage ? [options.storage] : []),
     ...services.flatMap((service) =>
@@ -869,11 +980,31 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
   const broker = options.sockets?.broker ?? localBroker();
   // A logger the app's own layer provides replaces this one.
   const loggerLayer = Logger.layer([brickLogger]);
+  // These open after the app's layer: a host or that layer provides the client of the one, and the `ConfigProvider` of the other.
+  const waiting = [...handles.values()].filter(
+    (database) => "Client" in database || configsOf(database).length > 0,
+  );
+  /** Every `Config` the app was given, for the check at start. */
+  const configs = (): AnyConfig[] => [
+    ...services.flatMap((service) => [
+      ...Object.values(service.config),
+      ...service.listActions().flatMap(configsOf),
+    ]),
+    ...plugins.configs,
+    ...[
+      ...handles.values(),
+      ...storages,
+      ...(options.files ?? []),
+      broker,
+    ].flatMap(configsOf),
+  ];
   const infrastructure = [
     Layer.succeed(ProcessRole)(role),
     Layer.succeed(BackgroundScope)(backgroundScope),
     Layer.succeed(AppBroker)(broker),
-    ...databases,
+    ...[...databases].filter(
+      (layer) => !waiting.some((database) => database.layer === layer),
+    ),
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
     ...(telemetry
@@ -887,43 +1018,93 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
       : []),
   ];
   // A host's logs go where the host sends them.
+  const logs = host ? Layer.empty : loggerLayer;
   const infrastructureLayer = Layer.mergeAll(
-    host ? Layer.empty : loggerLayer,
+    logs,
     ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
   );
   // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does. Merged between the logger and the rest, as before: it may replace the logger, and never the services Brick provides.
-  const base: Layer.Layer<never, any, never> = options.layer
+  const provided: Layer.Layer<never, any, never> = options.layer
     ? Layer.mergeAll(
-        loggerLayer,
-        Layer.provide(options.layer, infrastructureLayer),
+        logs,
+        ownLayer(options.layer, infrastructureLayer, () => configs()),
         ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
       )
     : infrastructureLayer;
-  // A part of a service that `events` lists too is one part, not two of the same name.
-  const { listeners = [], schedules = [] } = options.events ?? {};
-  const ownListeners = [
-    ...services
-      .flatMap((service) => service.listListeners())
-      .filter((listener) => !listeners.includes(listener)),
-    ...plugins.listeners,
-  ];
-  const ownSchedules = services
-    .flatMap((service) => service.listSchedules())
-    .filter((schedule) => !schedules.includes(schedule));
+  /** What the services say they need, and `context` does not have. */
+  const missingFrom = (context: Context.Context<never>): string[] => {
+    const has = (key: Context.Key<any, any>) =>
+      Option.isSome(Context.getOption(context, key as never));
+    const users = new Map<string, string[]>();
+    for (const service of services)
+      for (const key of service.uses)
+        if (!OWN_SERVICES.includes(key.key) && !has(key))
+          users.set(key.key, [...(users.get(key.key) ?? []), service.name]);
+    return [
+      ...[...users].map(
+        ([key, names]) => `${key} (in the \`uses\` of ${names.join(", ")})`,
+      ),
+      ...hosted
+        .filter((database) => !has(database.Client))
+        .map(({ name }) => `the Postgres client of the database "${name}"`),
+    ];
+  };
+  const refuseMissing = (missing: readonly string[]) => {
+    if (missing.length)
+      throw new Error(
+        `Brick: the app cannot run, as nothing provides ${missing.join(", ")}. ${
+          host
+            ? "Provide it to Brick.layer(app) with Layer.provide."
+            : "Give Brick.App a `layer` that does, or run the app with Brick.layer(app) in an Effect app that does."
+        }`,
+      );
+  };
+  // Without a layer or a host, what is missing now stays missing: say so before the first request, not with a 500 on it.
+  const missing =
+    host || options.layer || test ? [] : missingFrom(Context.empty());
+  let checking = false;
+  const checked = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const context = yield* Effect.context<never>();
+      if (!test)
+        yield* Effect.try({
+          try: () => refuseMissing(missingFrom(context)),
+          catch: (error) => error,
+        });
+      if (checking) yield* checkConfigs(configs());
+      yield* Effect.catch(settleBroker(broker), (problem) =>
+        Effect.sync(() =>
+          console.warn(
+            `[Brick] The Redis socket broker cannot connect, so events stay in this process: ${problem.message}`,
+          ),
+        ),
+      );
+    }),
+  ).pipe(Layer.provideMerge(AppConfig.layer), Layer.provideMerge(provided));
+  const base: Layer.Layer<never, any, never> = waiting.length
+    ? (Layer.mergeAll(
+        ...(waiting.map((database) => database.layer) as unknown as [
+          Layer.Layer<never, any, never>,
+        ]),
+      ).pipe(Layer.provideMerge(checked)) as Layer.Layer<never, any, never>)
+    : checked;
+  if (options.events)
+    rejectRemoved("Brick.App({ events })", options.events, [
+      "listeners",
+      "schedules",
+    ]);
+  const listeners = services.flatMap((service) => service.listListeners());
+  const schedules = services.flatMap((service) => service.listSchedules());
   const eventsOptions =
-    options.events || ownListeners.length || ownSchedules.length
-      ? {
-          ...options.events,
-          listeners: [...listeners, ...ownListeners],
-          schedules: [...schedules, ...ownSchedules],
-        }
+    options.events || listeners.length || schedules.length
+      ? { ...options.events, listeners, schedules }
       : undefined;
   if (!eventsOptions)
     for (const service of services) {
       const ref = Object.values(service.events).find((event) => event.plugin);
       if (ref)
         throw new Error(
-          `${ref.plugin} emits events on service "${service.name}", so the app needs events: brick({ events: { ... } })`,
+          `${ref.plugin} emits events on service "${service.name}", so the app needs events: Brick.App({ events: { ... } })`,
         );
     }
   const events =
@@ -1481,7 +1662,7 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
       }
       return yield* hooked(request, response);
     });
-  const fetch: BrickApp["fetch"] = async (input, init) => {
+  const fetch: Fetch = async (input, init) => {
     const request =
       input instanceof Request && init === undefined
         ? input
@@ -1596,16 +1777,15 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
       throw error;
     }));
   // The layer first, so the app's background work starts at boot, then the plugins, and in a worker, which has no server to start for, event delivery.
-  // At start, not in brick(): a test imports the app and calls it without the production secrets.
-  const checkSecrets = () => {
-    if (options.secrets?.validate !== false)
-      resolveSecrets({ source: options.secrets?.source });
-  };
+  // The config is checked at start, not in Brick.App(): a test imports the app and calls it without the production values.
   let starting: Promise<void> | undefined;
   const start = () =>
     (starting ??= (async () => {
-      checkSecrets();
+      refuseMissing(missing);
+      checking = !test;
       await runtime.context();
+      // A call before the start built the layer without the check.
+      if (checking) await runtime.runPromise(checkConfigs(configs()));
       await plugged.start();
       if (role === "worker") await startEvents();
     })().catch((error) => {
@@ -1619,7 +1799,8 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
     ...(plugins.lifecycles.length ? ["plugin start hooks"] : []),
   ];
   let warned = !unstarted.length;
-  const mounted: BrickApp["fetch"] = (input, init) => {
+  const mounted: Fetch = async (input, init) => {
+    refuseMissing(missing);
     if (!warned && !starting) {
       warned = true;
       console.warn(
@@ -1628,7 +1809,8 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
     }
     return fetch(input, init);
   };
-  const app: BrickApp<never> = {
+  const added: EndpointDefinition[] = [];
+  const app: App<never> = {
     fetch: mounted,
     handle: mounted,
     role,
@@ -1638,7 +1820,7 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
         throw new Error(
           "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
         );
-      checkSecrets();
+      refuseMissing(missing);
       const ready = start();
       void server?.stop(true);
       server = Bun.serve({
@@ -1752,7 +1934,7 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
       if (routeKey(def.method, def.path) === mcpKey) throw mcpRouteTaken();
       if (def.database && !databases.has(def.database.layer))
         throw new Error(
-          `Brick: the endpoint '${def.method} ${def.path}' names a database the app does not hold: give it to a service, or pass the endpoint in brick({ endpoints }).`,
+          `Brick: the endpoint '${def.method} ${def.path}' names a database the app does not hold: give it to a service, or pass the endpoint in Brick.App({ endpoints }).`,
         );
       if (
         def.method === "GET" &&
@@ -1762,7 +1944,9 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
         throw new DuplicateNameError(
           `Brick: route '${def.method} ${def.path}' conflicts with a socket`,
         );
-      if (mountEndpoint(def)) {
+      const served = mountEndpoint(def);
+      added.push(def);
+      if (served) {
         const route = endpointRoute(def);
         lateRoutes.push(route);
         stale = true;
@@ -1772,6 +1956,12 @@ export function createApp(options: BrickOptions, host?: Host): HostedApp {
     listEndpoints: () => [...endpointDefs],
     definition,
   };
+  Object.defineProperty(app, DEFINED, {
+    value: (): AppOptions => ({
+      ...options,
+      endpoints: [...(options.endpoints ?? []), ...added],
+    }),
+  });
   const mounts = hostMounts(prefix, !!cors);
   return {
     app,

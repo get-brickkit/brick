@@ -4,7 +4,7 @@ import { omittingUndefined } from "../omit-undefined";
 import { sensitivePointer } from "../sensitive";
 
 /**
- * One declared event. Pass it to `defineListener({ on })` for a typed payload,
+ * One declared event. Pass it to `service.listener({ on })` for a typed payload,
  * or to `emitEvent` for a checked one.
  */
 export interface EventRef<TPayload = unknown> {
@@ -12,7 +12,7 @@ export interface EventRef<TPayload = unknown> {
   readonly name: string;
   readonly service: string;
   readonly schema: AnySchema;
-  /** The plugin that declared it, for events a `definePlugin` adds. */
+  /** The plugin that declared it, for events a `Brick.Plugin` adds. */
   readonly plugin?: string;
   /** Type-level only: the payload this event carries. */
   readonly __payload?: TPayload;
@@ -34,20 +34,11 @@ export function isEventRef(value: unknown): value is EventRef {
 }
 
 /**
- * Declare the events a service emits, with the schema of each payload.
- * Listeners that take one of them get a typed payload, and `emitEvent` checks
- * the payload against its schema.
+ * The events of a service's `events` option, by their short name.
  *
- * @param service - The service the events belong to: their names are `<service>.<event>`.
- * @param catalog - A payload schema per event, named like `shipped` or `itemAdded`.
  * @throws When an event name is not a plain name, a payload is not a schema, or it marks a field `Sensitive`.
- * @example
- * const events = defineEvents("orders", {
- *   shipped: Schema.Struct({ id: Schema.String, trackingId: Schema.String }),
- * });
- * // events.shipped.name === "orders.shipped"
  */
-export function defineEvents<const C extends Record<string, AnySchema>>(
+export function makeEvents<const C extends Record<string, AnySchema>>(
   service: string,
   catalog: C,
 ): EventRefs<C> {

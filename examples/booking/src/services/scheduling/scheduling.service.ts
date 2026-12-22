@@ -1,18 +1,23 @@
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { AdminKey } from "../../admin";
-import { databaseFile } from "../../secrets";
+import { Email } from "../../email";
+import { adminKey, databaseFile } from "../../secrets";
 import { eventTypes } from "./resources/event-type/event-type.table";
 import { hosts } from "./resources/host/host.table";
+import { schedulingEvents } from "./scheduling.events";
 import { auditLines } from "./tables/audit-line.table";
 import { bookings } from "./tables/booking.table";
 import { outbox } from "./tables/outbox.table";
 
-export const database = defineDatabase({
-  sqlite: databaseFile.require(),
+export const database = Brick.Database("scheduling", {
+  sqlite: databaseFile,
   tables: { hosts, eventTypes, bookings, auditLines, outbox },
 });
 
-export const scheduling = defineService("scheduling", {
+export const scheduling = Brick.Service("scheduling", {
   database,
   middleware: [AdminKey],
+  config: { adminKey },
+  events: schedulingEvents,
+  uses: [Email, Brick.WorkflowEngine.WorkflowEngine],
 });

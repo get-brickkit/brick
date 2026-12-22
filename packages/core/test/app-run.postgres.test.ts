@@ -1,18 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
 import { Effect, Layer } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  emitEvent,
-  outboxTable,
-  runInTransaction,
-  syncSchema,
-  type BrickApp,
-  type EventDelivery,
-} from "../src";
+import * as Brick from "../src";
 import { sync, waitFor } from "./events-helpers";
 import {
   cleanupAfterAll,
@@ -33,28 +22,27 @@ suite("app.runPromise on Postgres", () => {
       label: text("label").notNull(),
       count: integer("count").notNull().default(0),
     });
-    const outbox = outboxTable("postgres", { name: `outbox_${suffix}` });
+    const outbox = Brick.outboxTable("postgres", { name: `outbox_${suffix}` });
     cleanupAfterAll(
       `drop table if exists "items_${suffix}", "outbox_${suffix}"`,
     );
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       postgres: url!,
       tables: { items, outbox },
     });
-    const heard: EventDelivery[] = [];
-    const app: BrickApp = brick({
-      services: [defineService(`app_run_pg_${suffix}`, { database })],
-      layer: Layer.effectDiscard(syncSchema(database)).pipe(
+    const heard: Brick.EventDelivery[] = [];
+    const service = Brick.Service(`app_run_pg_${suffix}`, { database });
+    service.listener({
+      name: "heard",
+      on: "mail.*",
+      run: (delivery) => sync(() => heard.push(delivery)),
+    });
+    const app: Brick.App = Brick.App({
+      services: [service],
+      layer: Layer.effectDiscard(Brick.syncSchema(database)).pipe(
         Layer.provide(database.layer),
       ) as Layer.Layer<never, any, never>,
       events: {
-        listeners: [
-          defineListener({
-            name: "heard",
-            on: "mail.*",
-            run: (delivery) => sync(() => heard.push(delivery)),
-          }),
-        ],
         dispatch: { timer: false },
       },
       requestLogging: false,
@@ -63,10 +51,10 @@ suite("app.runPromise on Postgres", () => {
     const write = (label: string, fail: boolean) =>
       app.runPromise(
         Effect.flatMap(database.Database, (db: any) =>
-          runInTransaction(db, (tx) =>
+          Brick.runInTransaction(db, (tx) =>
             Effect.gen(function* () {
               yield* tx.insert(items).values({ label });
-              yield* emitEvent("mail.queued", { label });
+              yield* Brick.emitEvent("mail.queued", { label });
               if (fail) return yield* Effect.fail(new Error("boom"));
             }),
           ),

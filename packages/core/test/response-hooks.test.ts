@@ -1,14 +1,14 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema } from "effect";
-import { brick, defineService, definePlugin, type BrickApp } from "../src";
+import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 
 const ORIGIN = "https://app.example.com";
 
-type Options = Partial<Parameters<typeof brick>[0]>;
+type Options = Partial<Parameters<typeof Brick.App>[0]>;
 
 function app(options: Options = {}) {
-  const service = defineService("s");
+  const service = Brick.Service("s");
   service.action({ name: "ok", execute: () => Effect.succeed({ ok: true }) });
   service.action({
     name: "boom",
@@ -19,7 +19,7 @@ function app(options: Options = {}) {
     input: Schema.Struct({ a: Schema.String }),
     execute: () => Effect.succeed({}),
   });
-  const plugin = definePlugin({
+  const plugin = Brick.Plugin({
     name: "@acme/mw",
     app: ({ middleware }) => {
       middleware(({ request, set }) =>
@@ -34,7 +34,7 @@ function app(options: Options = {}) {
     },
   });
   return track(
-    brick({
+    Brick.App({
       services: [service],
       requestLogging: false,
       cors: { origin: [ORIGIN] },
@@ -65,10 +65,10 @@ function app(options: Options = {}) {
 }
 
 const quiet = () => spyOn(console, "error").mockImplementation(() => {});
-const send = (server: BrickApp, path: string, init?: RequestInit) =>
+const send = (server: Brick.App, path: string, init?: RequestInit) =>
   server.handle(new Request(`http://localhost${path}`, init));
 
-describe("brick({ onResponse })", () => {
+describe("Brick.App({ onResponse })", () => {
   it("sets headers on every kind of response, and keeps the trace headers", async () => {
     const log = quiet();
     try {
@@ -182,7 +182,7 @@ describe("brick({ onResponse })", () => {
   });
 });
 
-describe("brick({ onError })", () => {
+describe("Brick.App({ onError })", () => {
   it("gets the error and the request of each 5xx, and nothing else", async () => {
     const log = quiet();
     try {

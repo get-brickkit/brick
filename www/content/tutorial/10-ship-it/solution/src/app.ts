@@ -1,12 +1,11 @@
-import { brick, defineStorage, memory } from "@brickkit/core";
-import { purgeOldNotes, recordActivity } from "./jobs";
+import * as Brick from "@brickkit/core";
+import "./jobs";
 import { Migrated, notesService } from "./notes";
 
-export default brick({
+export default Brick.App({
   title: "Notes API",
   description: "Notes for signed-in users, with events and a nightly purge.",
   services: [notesService],
-  storage: defineStorage({ driver: memory() }),
+  storage: Brick.Storage({ driver: Brick.memory() }),
   layer: Migrated,
-  events: { listeners: [recordActivity], schedules: [purgeOldNotes] },
 });

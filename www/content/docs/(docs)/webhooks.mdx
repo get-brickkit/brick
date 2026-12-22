@@ -7,21 +7,16 @@ snippets: checked
 `service.webhook` declares a route that a provider such as Stripe or Twilio calls. Brick verifies the raw body against the provider's signature before anything else runs, then drops a delivery it has already handled.
 
 ```ts title="src/billing.ts"
-import {
-  brick,
-  defineSecret,
-  defineService,
-  defineStorage,
-  redis,
-  standardWebhooks,
-} from "@brickkit/core";
-import { Effect, Schema } from "effect";
+import * as Brick from "@brickkit/core";
+import { Config, Effect, Schema } from "effect";
 
-const billing = defineService("billing");
+const billing = Brick.Service("billing");
 
 export const paymentEvents = billing.webhook({
   name: "paymentEvents",
-  verify: standardWebhooks({ secret: defineSecret("BILLING_WEBHOOK_SECRET") }),
+  verify: Brick.standardWebhooks({
+    secret: Config.Redacted("BILLING_WEBHOOK_SECRET"),
+  }),
   input: Schema.Struct({
     type: Schema.String,
     data: Schema.Struct({ invoiceId: Schema.String }),
@@ -31,9 +26,9 @@ export const paymentEvents = billing.webhook({
   },
 });
 
-export default brick({
+export default Brick.App({
   services: [billing],
-  storage: defineStorage({ driver: redis() }),
+  storage: Brick.Storage({ driver: Brick.redis() }),
 });
 ```
 
@@ -44,15 +39,17 @@ The route is `POST /api/billing/payment-events`, the same scheme as an action. T
 `path` moves the route within the service: `path: "/stripe"` serves `POST /api/billing/stripe`. It cannot leave `/api/billing`. `absolutePath` serves the webhook at exactly the path you give, under neither the app prefix nor the service:
 
 ```ts
-import { defineService, stripeSignature, defineSecret } from "@brickkit/core";
-import { Effect, Schema } from "effect";
+import * as Brick from "@brickkit/core";
+import { Config, Effect, Schema } from "effect";
 
-const billing = defineService("billing");
+const billing = Brick.Service("billing");
 // ---cut---
 billing.webhook({
   name: "stripeEvents",
   absolutePath: "/webhooks/stripe",
-  verify: stripeSignature({ secret: defineSecret("STRIPE_WEBHOOK_SECRET") }),
+  verify: Brick.stripeSignature({
+    secret: Config.Redacted("STRIPE_WEBHOOK_SECRET"),
+  }),
   input: Schema.Struct({ id: Schema.String, type: Schema.String }),
   eventId: ({ input }) => Effect.succeed(input.id),
   execute: ({ input }) => Effect.log(input.type),
@@ -94,7 +91,7 @@ Brick checks each delivery in this order, and each check has its own answer:
 | `stripeSignature({ secret, toleranceMs? })`                         | Stripe's `Stripe-Signature` header, `t=...,v1=...`, over the timestamp and the raw body. Rejects a timestamp more than 5 minutes off the Effect `Clock`.       | Give `eventId`     |
 | `twilioSignature({ authToken, url })`                               | Twilio's `X-Twilio-Signature` over the URL and the form parameters, or the body's hash for JSON.                                                               | Give `eventId`     |
 
-Every secret is a string, a `Redacted`, a `defineSecret` reference read at each delivery, or a function that looks it up (see [A secret per tenant](#a-secret-per-tenant)). A list of secrets accepts any one of them, so you can rotate a secret without dropped deliveries. Twilio signs the public URL, which the server cannot know behind a proxy, so `url` says what it is. [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) sets up `stripeSignature` end to end.
+Every secret is a string, a `Redacted`, an Effect `Config` that the app reads once and checks at startup, or a function that looks it up (see [A secret per tenant](#a-secret-per-tenant)). A list of secrets accepts any one of them, so you can rotate a secret without dropped deliveries. Twilio signs the public URL, which the server cannot know behind a proxy, so `url` says what it is. [Verify Stripe webhooks](/docs/guides/verify-stripe-webhooks) sets up `stripeSignature` end to end.
 
 A verifier of your own is a function of `{ rawBody, headers, url, method, params }` that returns an Effect, or a generator, and either may use the app's services, which the app's `layer` must provide. It returns `true` to accept, `false` or a failure to refuse, or `{ eventId }` to accept and name the event.
 
@@ -104,19 +101,19 @@ When each tenant has its own secret, pass a function as `secret` (or `authToken`
 
 ```ts
 import { Context, Effect, Redacted, Schema } from "effect";
-import { defineService, stripeSignature } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
 class Tenants extends Context.Service<
   Tenants,
   { secretOf(tenant: string): Effect.Effect<string | undefined> }
 >()("app/Tenants") {}
 
-const crm = defineService("crm");
+const crm = Brick.Service("crm");
 // ---cut---
 crm.webhook({
   name: "stripe",
   absolutePath: "/webhooks/stripe/:tenant",
-  verify: stripeSignature({
+  verify: Brick.stripeSignature({
     secret: function* ({ params }) {
       const secret = yield* (yield* Tenants).secretOf(params.tenant ?? "");
       return secret === undefined ? undefined : Redacted.make(secret);
@@ -139,15 +136,15 @@ The lookup runs before the signature is checked, on a request nobody has authent
 `execute` receives `rawBody`, a `Uint8Array` of the body exactly as it arrived, the bytes `verify` checked. Use it to forward or archive a delivery as the provider sent it:
 
 ```ts
-import { defineSecret, defineService, hmacSignature } from "@brickkit/core";
-import { Effect, Schema } from "effect";
+import * as Brick from "@brickkit/core";
+import { Config, Effect, Schema } from "effect";
 
-const repos = defineService("repos");
+const repos = Brick.Service("repos");
 // ---cut---
 repos.webhook({
   name: "archive",
-  verify: hmacSignature({
-    secret: defineSecret("REPOS_WEBHOOK_SECRET"),
+  verify: Brick.hmacSignature({
+    secret: Config.Redacted("REPOS_WEBHOOK_SECRET"),
     header: "x-signature",
   }),
   replay: false,
@@ -187,15 +184,15 @@ Providers retry, so the same event can arrive twice. Brick claims each event id 
 Without a verifier that supplies the id, give the webhook an `eventId`:
 
 ```ts
-import { defineSecret, defineService, hmacSignature } from "@brickkit/core";
-import { Effect, Schema } from "effect";
+import * as Brick from "@brickkit/core";
+import { Config, Effect, Schema } from "effect";
 
-const repos = defineService("repos");
+const repos = Brick.Service("repos");
 // ---cut---
 repos.webhook({
   name: "push",
-  verify: hmacSignature({
-    secret: defineSecret("GITHUB_WEBHOOK_SECRET"),
+  verify: Brick.hmacSignature({
+    secret: Config.Redacted("GITHUB_WEBHOOK_SECRET"),
     header: "x-hub-signature-256",
     prefix: "sha256=",
   }),

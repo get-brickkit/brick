@@ -1,32 +1,24 @@
 import { Effect } from "effect";
-import {
-  brick,
-  defineListener,
-  defineService,
-  emitEvent,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
 
 const { database } = eventsDatabase();
 
-const app = brick({
-  services: [defineService("dev_failing_stop", { database })],
-  events: {
-    listeners: [
-      defineListener({
-        name: "collector",
-        on: "failing",
-        run: () => Effect.void,
-      }),
-    ],
-  },
+const service = Brick.Service("dev_failing_stop", { database });
+service.listener({
+  name: "collector",
+  on: "failing",
+  run: () => Effect.void,
+});
+const app = Brick.App({
+  services: [service],
   requestLogging: false,
   docs: false,
 });
 
 // The commit starts the hub while this entry is still loading, as in
 // events-dev-loading, and a hub that cannot stop joins it.
-await app.runPromise(emitEvent("failing", {}));
+await app.runPromise(Brick.emitEvent("failing", {}));
 (
   (globalThis as Record<symbol, unknown>)[
     Symbol.for("brickkit.events.started")

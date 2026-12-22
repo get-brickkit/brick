@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
-import { brick, defineService } from "../src";
+import * as Brick from "../src";
 import {
   ActionExecutionError,
   BrickServerError,
@@ -347,7 +347,7 @@ describe("createBrickClient", () => {
   });
 
   it("calls an action's custom path where the server mounts it, from the app's own contract", async () => {
-    const service = defineService("customRecords");
+    const service = Brick.Service("customRecords");
     service.action({
       name: "lookup",
       method: "GET",
@@ -357,7 +357,7 @@ describe("createBrickClient", () => {
         Effect.succeed({ value: `${input.id}:${input.field}` }),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         prefix: "/v2",
         docs: false,
@@ -386,7 +386,7 @@ describe("createBrickClient", () => {
   });
 
   it("calls an action whose input fields are all optional with no input", async () => {
-    const service = defineService("pages");
+    const service = Brick.Service("pages");
     const input = Schema.Struct({ limit: Schema.optional(Schema.Number) });
     for (const method of ["GET", "POST"] as const)
       service.action({
@@ -395,7 +395,9 @@ describe("createBrickClient", () => {
         input,
         execute: ({ input }) => Effect.succeed(input),
       });
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     const api = createBrickClient<{
       pages: {
         get: BrickClientAction<{ limit?: number }, { limit?: number }>;

@@ -28,14 +28,21 @@ const REMOVED: Readonly<Record<string, string>> = {
   authorize:
     "`authorize` is gone: use `guard`, which fails to refuse the call (yield* new Forbidden()) instead of returning a boolean",
   context:
-    "`context` is gone: declare `middleware: [...]` on the service, which provides the caller as a service (see `defineMiddleware`)",
+    "`context` is gone: declare `middleware: [...]` on the service, which provides the caller as a service (see `Brick.Middleware`)",
+  listeners:
+    "`listeners` is gone: declare each one on its service, `service.listener({ name, on, run })`, and give Brick.App the service",
+  secrets:
+    "`secrets` is gone: a plugin lists Effect Config values in `config`, a service in its own `config`, and an app sets values with a ConfigProvider in its `layer`",
+  schedules:
+    "`schedules` is gone: declare each one on its service, `service.schedule({ name, cron, run })`, and give Brick.App the service",
   identity:
-    "`identity` is gone from the service: declare it on the middleware, `defineMiddleware({ provides, resolve, identity })`",
+    "`identity` is gone from the service: declare it on the middleware, `Brick.Middleware({ provides, resolve, identity })`",
 };
 
 /**
- * Refuses an option 0.17 removed, where it would otherwise be ignored and
- * leave a call open that its author meant to protect.
+ * Refuses an option an earlier version took, where it would otherwise be
+ * ignored: a call left open that its author meant to protect, or a listener
+ * that never runs.
  *
  * @throws When `config` still has one of `keys`.
  */

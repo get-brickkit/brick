@@ -31,7 +31,7 @@ export {
   type SQLiteOptions,
   createPostgresDatabase,
   createSQLiteDatabase,
-  defineDatabase,
+  Database,
   isDatabaseHandle,
   timestamptzText,
 } from "./db";
@@ -68,7 +68,6 @@ export {
   toErrorResponse,
   toWireError,
 } from "./errors";
-export { defineAction } from "./standalone";
 export {
   type ActionAccessInfo,
   type ActionAccessPolicy,
@@ -124,11 +123,10 @@ export { type FileOptions, UploadedFile, UploadedFiles } from "./file-schema";
 export { type Identity, CurrentIdentity } from "./actor";
 export {
   type AnyMiddleware,
-  type Middleware,
   type Needed,
   type NoneOf,
   type Provided,
-  defineMiddleware,
+  Middleware,
 } from "./middleware";
 export {
   type AuditOptions,
@@ -168,10 +166,9 @@ export type { OpenApiOptions } from "./openapi";
 export { DEFAULT_PREFIX, kebabCase, type RouteIR } from "./routes";
 export {
   type AnyService,
-  type Service,
   type ServiceContext,
   type ServiceOptions,
-  defineService,
+  Service,
 } from "./service";
 export {
   type BrickSocketHandle,
@@ -200,20 +197,14 @@ export type {
 export { SocketDenied, localBroker } from "./socket";
 export { redisBroker, type RedisBrokerOptions } from "./socket-redis";
 export type { SocketsOptions } from "./socket-server";
-export {
-  type BrickApp,
-  type BrickOptions,
-  type ListeningServer,
-  brick,
-} from "./server";
-export { type LayerOptions, RunningApp, layer } from "./layer";
+export { type AppOptions, type ListeningServer, App } from "./server";
+export { RunningApp, layer } from "./layer";
 export {
   type CrudEventOperation,
   type EventRef,
   type EventRefs,
   crudEventName,
   crudEventSource,
-  defineEvents,
   isCrudEvent,
 } from "./events/catalog";
 export { type BackgroundOptions, background } from "./background";
@@ -230,7 +221,6 @@ export {
   stopAllEvents,
 } from "./events/hub";
 export type { DeadDelivery, OutboxCounts } from "./events/dispatcher";
-export { defineListener } from "./events/listener";
 export {
   type OutboxRow,
   type OutboxStatus,
@@ -242,7 +232,6 @@ export {
   type PatchIncomplete,
   type RunPatchesOptions,
   Patch,
-  definePatch,
   runPatches,
 } from "./patches/patches";
 export {
@@ -268,7 +257,6 @@ export {
   type ScheduleConfig,
   type ScheduleRun,
   type WorkflowScheduleRun,
-  defineSchedule,
 } from "./schedules/schedule";
 export type { ScheduleState } from "./schedules/scheduler";
 export {
@@ -298,9 +286,7 @@ export {
   type AnyTool,
   type Tool,
   type ToolAnnotations,
-  type ToolContext,
   type ToolOptions,
-  defineTool,
   isTool,
 } from "./tool";
 export {
@@ -329,14 +315,13 @@ export {
   type ResourceConfig,
   type ResourceIdentity,
   type ResourceTypeOptions,
-  defineResource,
   idSchema,
   loadRecord,
 } from "./resource";
 export {
   type PluginEndpoint,
-  defineResourcePlugin,
-  defineServicePlugin,
+  ResourcePlugin,
+  ServicePlugin,
   getPluginActionRoute,
   getPluginEndpoints,
 } from "./plugin";
@@ -349,15 +334,14 @@ export {
   type PluginRouteScope,
   type PluginRoutes,
   type RequirementOf,
-  type ResourcePlugin,
   type ResourcePluginAPI,
   type ResourcePluginContext,
   type ResourcePluginTypes,
-  type ServicePlugin,
   type ServicePluginContext,
 } from "./plugin-types";
 export {
   type PluginAppContext,
+  type PluginConfig,
   type PluginContext,
   type PluginFactory,
   type PluginInfo,
@@ -367,7 +351,7 @@ export {
   type PluginManifest,
   type PluginServiceContext,
   type PluginSetupContext,
-  definePlugin,
+  Plugin,
 } from "./define-plugin";
 export {
   type HookResult,
@@ -429,18 +413,7 @@ export {
   traceScheduleRun,
 } from "./telemetry";
 export { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
-export {
-  type SecretOptions,
-  type SecretSource,
-  type SecretValidator,
-  SecretRef,
-  defineSecret,
-  envSource,
-  listSecrets,
-  overrideSecret,
-  resetSecrets,
-  resolveSecrets,
-} from "./secrets";
+export { ConfigProblem, type Setting } from "./config";
 export {
   type Counter,
   type FrameworkStorage,
@@ -452,7 +425,7 @@ export {
   type StorageOf,
   StorageError,
   StorageUnavailableError,
-  defineStorage,
+  Storage,
   frameworkStorage,
   memory,
   redis,

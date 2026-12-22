@@ -1,19 +1,19 @@
 import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
-import { brick, defineService, type CorsOptions } from "../src";
+import * as Brick from "../src";
 import { track } from "./helpers";
 
 const APP = "https://app.example.com";
 const EVIL = "https://evil.example.com";
 
-function app(cors: CorsOptions) {
-  const users = defineService("users");
+function app(cors: Brick.CorsOptions) {
+  const users = Brick.Service("users");
   users.action({
     name: "me",
     execute: () => Effect.succeed({ ok: true }),
   });
   return track(
-    brick({ services: [users], docs: false, requestLogging: false, cors }),
+    Brick.App({ services: [users], docs: false, requestLogging: false, cors }),
   );
 }
 
@@ -38,7 +38,7 @@ const preflight = (server: ReturnType<typeof app>, origin: string) =>
     },
   });
 
-describe("brick({ cors })", () => {
+describe("Brick.App({ cors })", () => {
   it("allows a listed origin, with credentials, and varies on Origin", async () => {
     const server = app({ origin: [APP], credentials: true });
     const response = await call(server, APP);
@@ -61,7 +61,7 @@ describe("brick({ cors })", () => {
       { origin: (origin: string) => origin === APP, credentials: true },
       // A prefix or suffix of an allowed origin is a different origin.
       { origin: "https://app.example.co", credentials: true },
-    ] satisfies CorsOptions[]) {
+    ] satisfies Brick.CorsOptions[]) {
       const server = app(cors);
       for (const origin of [EVIL, `${APP}.evil.com`, "null"]) {
         const response = await call(server, origin);

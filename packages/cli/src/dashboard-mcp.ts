@@ -1,8 +1,4 @@
-import type {
-  DashboardIdentity,
-  DashboardMcpCaller,
-  McpToolDefinition,
-} from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import {
   createMcpHandler,
   UnknownToolError,
@@ -276,7 +272,7 @@ function traceAnswer(trace: TraceSummary): string {
   return withoutSpans(answer, trace);
 }
 
-const TOOLS: McpToolDefinition[] = [
+const TOOLS: Brick.McpToolDefinition[] = [
   {
     name: "summary",
     description:
@@ -600,18 +596,18 @@ const CALL_TIMEOUT_MS = 30_000;
 const BUILT_IN = new Set(DASHBOARD_TOOL_NAMES);
 
 /** MCP defaults `readOnlyHint` to false, so a tool is a write tool unless it says otherwise. */
-const writes = (tool: McpToolDefinition) =>
+const writes = (tool: Brick.McpToolDefinition) =>
   tool.annotations?.readOnlyHint !== true;
 
 interface AppTools {
-  tools: McpToolDefinition[];
+  tools: Brick.McpToolDefinition[];
   failed?: string;
 }
 
 /** Signed with the MCP scope, which `/app` never signs: neither signature works on the other's route. */
 async function askApp(
   appUrl: string,
-  caller: DashboardMcpCaller,
+  caller: Brick.DashboardMcpCaller,
   method: string,
   params: unknown,
   timeoutMs: number,
@@ -634,7 +630,7 @@ async function askApp(
       content?: { text?: string }[];
       structuredContent?: unknown;
       isError?: boolean;
-      tools?: McpToolDefinition[];
+      tools?: Brick.McpToolDefinition[];
     };
     error?: { code?: number; message: string };
   };
@@ -644,7 +640,7 @@ function withAppTools(
   base: McpRegistry,
   app: AppTools | undefined,
   caller: {
-    identity: DashboardIdentity;
+    identity: Brick.DashboardIdentity;
     appUrl: string | undefined;
     mayChange: boolean;
   },
@@ -700,9 +696,9 @@ function withAppTools(
 export function createDashboardMcp(
   options: Parameters<typeof createDashboardMcpRegistry>[0] & {
     appUrl: () => string | undefined;
-    mayChange: (identity: DashboardIdentity) => boolean;
+    mayChange: (identity: Brick.DashboardIdentity) => boolean;
   },
-): (request: Request, identity: DashboardIdentity) => Promise<Response> {
+): (request: Request, identity: Brick.DashboardIdentity) => Promise<Response> {
   const base = createDashboardMcpRegistry(options);
   return async (request, identity) => {
     const rpc = (await request

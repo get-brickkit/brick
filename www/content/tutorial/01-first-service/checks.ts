@@ -15,13 +15,13 @@ export default checks([
   check("A service is mounted in src/app.ts", async (api) => {
     expect((await services(api)).length > 0).toBe(
       true,
-      "GET /_brick/services lists no service. Did you pass notesService to brick()?",
+      "GET /_brick/services lists no service. Did you pass notesService to Brick.App()?",
     );
   }),
   check("The service is named notes", async (api) => {
     expect((await services(api)).map((service) => service.name)).toEqual(
       ["notes"],
-      'The service has another name. Open src/notes.ts and call defineService("notes").',
+      'The service has another name. Open src/notes.ts and call Brick.Service("notes").',
     );
   }),
 ]);

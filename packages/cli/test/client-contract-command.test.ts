@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import {
   TEMPORARY_FILE_PREFIX,
   writeAppContract,
@@ -68,7 +68,7 @@ it("rejects invalid arguments/default exports and never overwrites the app entry
     await Bun.write(output, "existing contract\n");
     const result = await run(root, invalid, "--output", output);
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("default-export a BrickApp");
+    expect(result.stderr).toContain("export an app made with Brick.App()");
     expect(await Bun.file(output).text()).toBe("existing contract\n");
     expect((await run(root, invalid, "--output", invalid)).stderr).toContain(
       "must not overwrite",
@@ -155,8 +155,8 @@ it("types useService from @brickkit/core only in a file whose package has effect
   // Outside the repo, so no `node_modules` above the files resolves the package.
   const root = await mkdtemp(join(tmpdir(), "brick-contract-"));
   try {
-    const app = brick({
-      services: [defineService("probe")],
+    const app = Brick.App({
+      services: [Brick.Service("probe")],
       requestLogging: false,
     });
     await Bun.write(join(root, "app/node_modules/effect/package.json"), "{}");

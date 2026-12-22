@@ -7,17 +7,20 @@ snippets: checked
 `@brickkit/core` ships one plugin: the CRUD routes that `crud()` adds to a table. Their owner is `@brickkit/core/crud`. OpenAPI marks each route with `x-brick-plugin: "@brickkit/core/crud"`, and the dashboard labels each action with it.
 
 ```ts
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 const products = sqliteTable("products", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
 });
-const database = defineDatabase({ sqlite: "app.db", tables: { products } });
-const catalog = defineService("catalog", { database });
+const database = Brick.Database("catalog", {
+  sqlite: "app.db",
+  tables: { products },
+});
+const catalog = Brick.Service("catalog", { database });
 
-export const product = crud(catalog, {
+export const product = Brick.crud(catalog, {
   name: "product",
   table: products,
   access: "public",
@@ -39,13 +42,13 @@ The `routes` option changes only the HTTP side. In the example above, `delete: f
 
 ## Other plugins hook into CRUD writes
 
-The `hooks` that `definePlugin` gives a plugin run on CRUD writes. On a resource, a plugin sees that resource's writes. On a service, it sees the writes of every resource in the service. This is how a plugin adds behavior to `crud()` without wrapping it:
+The `hooks` that `Brick.Plugin` gives a plugin run on CRUD writes. On a resource, a plugin sees that resource's writes. On a service, it sees the writes of every resource in the service. This is how a plugin adds behavior to `crud()` without wrapping it:
 
 ```ts
-import { definePlugin } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 
-export const logWrites = definePlugin({
+export const logWrites = Brick.Plugin({
   name: "@acme/brick-log-writes",
   service: ({ hooks }) => {
     hooks.afterCommit(({ operation, id }) =>

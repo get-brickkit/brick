@@ -36,7 +36,8 @@ import { runInTransaction } from "./events/transaction";
 import { columnValue, idSchema as columnIdSchema } from "./crud/codec";
 import { DuplicateNameError, NotFound } from "./errors";
 import { installPlugin, segmentClaimant } from "./plugin";
-import type { ResourcePlugin, ResourcePluginAPI } from "./plugin-types";
+import type { ResourcePlugin } from "./plugin";
+import type { ResourcePluginAPI } from "./plugin-types";
 import type { RateLimits } from "./rate-limit";
 import { kebabCase } from "./routes";
 import type { Reveal } from "./sensitive";
@@ -842,8 +843,8 @@ function defineCommand(
   return Object.assign(action, { decide }) as AnyAction;
 }
 
-/** Declares a resource on `service`, which is what `service.resource` does. */
-export function defineResource<
+/** Makes the resource that `service.resource` keeps. */
+export function makeResource<
   TTable = any,
   TCtx = any,
   const O extends ResourceTypeOptions = ResourceTypeOptions,

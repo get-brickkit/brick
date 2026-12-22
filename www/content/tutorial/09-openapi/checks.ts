@@ -22,14 +22,14 @@ export default checks([
     const { info } = await document(api);
     expect(info.title === "Brick API" || info.title === "").toBe(
       false,
-      "The title is still the default. Set title in brick({ ... }).",
+      "The title is still the default. Set title in Brick.App({ ... }).",
     );
   }),
   check("The document has a description", async (api) => {
     const { info } = await document(api);
     expect(Boolean(info.description?.trim())).toBe(
       true,
-      "Set description in brick({ ... }).",
+      "Set description in Brick.App({ ... }).",
     );
   }),
   check("The feed action has a description", async (api) => {

@@ -1,7 +1,7 @@
 // Compile-time checks of record actions and commands. `bun run typecheck` runs them.
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
-import { defineService } from "../src";
+import * as Brick from "../src";
 
 const orders = sqliteTable("typed_orders", {
   id: text("id").primaryKey(),
@@ -19,7 +19,7 @@ class NotPaid extends Schema.TaggedError<NotPaid>()(
   { httpApiStatus: 409 },
 ) {}
 
-const service = defineService("typed", {
+const service = Brick.Service("typed", {
   events: { shipped: Schema.Struct({ id: Schema.String }) },
 });
 const order = service.resource({

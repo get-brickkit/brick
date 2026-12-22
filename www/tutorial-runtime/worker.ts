@@ -164,7 +164,7 @@ async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
   const app = entry.default as RunningApp | undefined;
   if (typeof app?.fetch !== "function")
     throw new LearnerError(
-      "src/app.ts must `export default brick(...)`.",
+      "src/app.ts must `export default Brick.App(...)`.",
       "evaluate",
       "src/app.ts",
     );

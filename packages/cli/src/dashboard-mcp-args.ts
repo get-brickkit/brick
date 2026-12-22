@@ -1,4 +1,4 @@
-import type { McpToolDefinition } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import type { DevDocs } from "./dev-docs";
 import type { DevHistory } from "./dev-history";
 import type { DevTelemetryStore } from "./dev-telemetry-store";
@@ -24,7 +24,7 @@ export interface McpSources {
 
 /** A tool the dashboard offers, listed only while the data it reads exists. */
 export interface BuiltInTool {
-  definition: McpToolDefinition;
+  definition: Brick.McpToolDefinition;
   run(args: Args): string | Promise<string>;
   available?(): boolean;
 }

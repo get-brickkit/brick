@@ -1,4 +1,3 @@
-import { defineEvents } from "@brickkit/core";
 import { Schema } from "effect";
 
 const BookingEvent = Schema.Struct({
@@ -6,7 +5,7 @@ const BookingEvent = Schema.Struct({
   startsAt: Schema.String,
 });
 
-export const events = defineEvents("scheduling", {
+export const schedulingEvents = {
   bookingCreated: BookingEvent,
   bookingCancelled: BookingEvent,
-});
+};

@@ -1,9 +1,10 @@
-import { defineSecret } from "@brickkit/core";
+import { Config, Schema } from "effect";
 
-export const stripeWebhookSecret = defineSecret(
+export const stripeWebhookSecret = Config.schema(
+  Schema.Redacted(Schema.String.check(Schema.isStartingWith("whsec_"))),
   "STRIPE_WEBHOOK_SECRET",
-).validate((secret) => secret.startsWith("whsec_") || "must start with whsec_");
+);
 
-export const databasePath = defineSecret("DATABASE_PATH").default(
-  ".data/billing.sqlite",
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault(".data/billing.sqlite"),
 );

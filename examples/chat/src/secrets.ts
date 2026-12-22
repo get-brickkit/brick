@@ -1,9 +1,10 @@
-import { defineSecret } from "@brickkit/core";
+import { Config, Schema } from "effect";
 
-export const databaseFile =
-  defineSecret("CHAT_DATABASE").default(".data/chat.sqlite");
+export const databaseFile = Config.String("CHAT_DATABASE").pipe(
+  Config.withDefault(".data/chat.sqlite"),
+);
 
-export const retentionDays = defineSecret("CHAT_RETENTION_DAYS")
-  .default("30")
-  .transform(Number)
-  .validate((days) => Number.isInteger(days) && days > 0);
+export const retentionDays = Config.schema(
+  Schema.Int.check(Schema.isGreaterThan(0)),
+  "CHAT_RETENTION_DAYS",
+).pipe(Config.withDefault(30));

@@ -3,16 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Layer } from "effect";
-import {
-  ProcessRole,
-  background,
-  brick,
-  defineDatabase,
-  defineListener,
-  defineSchedule,
-  defineService,
-  scheduleTable,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
 
 // A process of its own: it prints the role its background work sees, the
@@ -41,39 +32,35 @@ new Database(file).run(`create table brick_schedules (
   last_success_at integer,
   runs text not null
 )`);
-const schedules = defineDatabase({
-  tables: { schedules: scheduleTable("sqlite") },
+const schedules = Brick.Database("worker_role_schedules", {
+  tables: { schedules: Brick.scheduleTable("sqlite") },
   sqlite: file,
 });
 
-export default brick({
-  services: [
-    defineService("worker_role_events", { database: events.database }),
-    defineService("worker_role_schedules", { database: schedules }),
-  ],
-  layer: background(
+const recorder = Brick.Service("worker_role_events", {
+  database: events.database,
+});
+recorder.listener({
+  name: "printer",
+  on: "note.create",
+  run: () => Effect.sync(() => console.log("delivered: evt_role")),
+});
+const ticker = Brick.Service("worker_role_schedules", { database: schedules });
+ticker.schedule({
+  name: "tick",
+  every: "1h",
+  run: () => Effect.sync(() => console.log("scheduled: tick")),
+});
+
+export default Brick.App({
+  services: [recorder, ticker],
+  layer: Brick.background(
     "print-role",
     Effect.gen(function* () {
-      console.log(`role: ${yield* ProcessRole}`);
+      console.log(`role: ${yield* Brick.ProcessRole}`);
     }),
   ) as Layer.Layer<never, any, never>,
-  events: {
-    listeners: [
-      defineListener({
-        name: "printer",
-        on: "note.create",
-        run: () => Effect.sync(() => console.log("delivered: evt_role")),
-      }),
-    ],
-    schedules: [
-      defineSchedule({
-        name: "tick",
-        every: "1h",
-        run: () => Effect.sync(() => console.log("scheduled: tick")),
-      }),
-    ],
-    dispatch: { intervalMs: 20 },
-  },
+  events: { dispatch: { intervalMs: 20 } },
   requestLogging: false,
   docs: false,
 });

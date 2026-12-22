@@ -1,22 +1,18 @@
 import { expect, it } from "bun:test";
 import { createBrickClient } from "../src/client";
 import { Effect, Schema } from "effect";
-import {
-  UploadedFile,
-  UploadedFiles,
-  brick,
-  defineService,
-  defineTool,
-} from "../src";
+import * as Brick from "../src";
 import { track } from "./helpers";
 
 function filesApp() {
-  const service = defineService("files");
+  const service = Brick.Service("files");
   service.action({
     name: "upload",
     input: Schema.Struct({
-      file: UploadedFile({ maxSize: 16 }),
-      attachments: Schema.optional(UploadedFiles({ maxSize: 16, maxItems: 4 })),
+      file: Brick.UploadedFile({ maxSize: 16 }),
+      attachments: Schema.optional(
+        Brick.UploadedFiles({ maxSize: 16, maxItems: 4 }),
+      ),
       folder: Schema.optional(Schema.String),
       copies: Schema.Number,
     }),
@@ -30,7 +26,7 @@ function filesApp() {
         };
       }),
   });
-  return track(brick({ services: [service], requestLogging: false }));
+  return track(Brick.App({ services: [service], requestLogging: false }));
 }
 
 const send = (app: ReturnType<typeof filesApp>, body: BodyInit | FormData) =>
@@ -177,11 +173,11 @@ it("takes a form from the typed client of core, as FormData", async () => {
 });
 
 it("decodes object and typed array fields sent beside a file", async () => {
-  const service = defineService("tagged");
+  const service = Brick.Service("tagged");
   service.action({
     name: "tag",
     input: Schema.Struct({
-      file: UploadedFile(),
+      file: Brick.UploadedFile(),
       meta: Schema.fromJsonString(Schema.Struct({ label: Schema.String })),
       sizes: Schema.Array(Schema.Number),
     }),
@@ -192,7 +188,7 @@ it("decodes object and typed array fields sent beside a file", async () => {
         total: input.sizes.reduce((sum, size) => sum + size, 0),
       }),
   });
-  const app = track(brick({ services: [service], requestLogging: false }));
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   const form = new FormData();
   form.append("file", new File(["x"], "x.txt"));
   form.append("meta", JSON.stringify({ label: "inbox" }));
@@ -207,14 +203,16 @@ it("decodes object and typed array fields sent beside a file", async () => {
 });
 
 it("accepts only the content types listed", async () => {
-  const service = defineService("images");
+  const service = Brick.Service("images");
   service.action({
     name: "put",
-    input: Schema.Struct({ image: UploadedFile({ accept: ["image/*"] }) }),
+    input: Schema.Struct({
+      image: Brick.UploadedFile({ accept: ["image/*"] }),
+    }),
     output: Schema.String,
     execute: ({ input }) => Effect.succeed(input.image.type),
   });
-  const app = track(brick({ services: [service], requestLogging: false }));
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   const send = (name: string) => {
     const form = new FormData();
     form.append("image", new File(["x"], name));
@@ -245,14 +243,14 @@ it("describes file fields as binary multipart in OpenAPI", () => {
 });
 
 it("takes a tuple field: it is no file, in routes and in OpenAPI", async () => {
-  const service = defineService("tuples");
+  const service = Brick.Service("tuples");
   service.action({
     name: "pin",
     input: Schema.Struct({ at: Schema.Tuple([Schema.Number, Schema.Number]) }),
     output: Schema.Struct({ sum: Schema.Number }),
     execute: ({ input }) => Effect.succeed({ sum: input.at[0] + input.at[1] }),
   });
-  const app = track(brick({ services: [service], requestLogging: false }));
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   const response = await app.handle(
     new Request("http://localhost/api/tuples/pin", {
       method: "POST",
@@ -266,9 +264,9 @@ it("takes a tuple field: it is no file, in routes and in OpenAPI", async () => {
 
 it("keeps file input out of MCP: a tool cannot take files", () => {
   expect(() =>
-    defineTool({
+    Brick.Service("uploads").tool({
       name: "upload",
-      input: Schema.Struct({ file: UploadedFile() }),
+      input: Schema.Struct({ file: Brick.UploadedFile() }),
       execute: () => Effect.succeed("ok"),
     }),
   ).toThrow(/file fields/);

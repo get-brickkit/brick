@@ -1,7 +1,7 @@
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 
-export const notesService = defineService("notes");
+export const notesService = Brick.Service("notes");
 
 // Declare TooManyPinned here: a Schema.TaggedError with the status 409.
 

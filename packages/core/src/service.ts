@@ -1,5 +1,5 @@
 import type { ErrorClasses } from "./errors";
-import { type Context, Effect } from "effect";
+import { Config, type Context, Effect } from "effect";
 import type { RunCheck, UsesCheck, WorkflowRunCheck } from "./app-requirements";
 import { type Handled, type Yielded } from "./handler";
 import {
@@ -22,24 +22,24 @@ import {
   type BaseContext,
   type CallContext,
 } from "./context";
+import { readRecord, type ConfigRecord } from "./config";
 import { rejectRemoved } from "./guard";
 import { resolveAll } from "./middleware";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { carryClientRequest } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
-import { bindAction, isStandalone } from "./standalone";
 import { DuplicateNameError } from "./errors";
 import { claimName, definitionSite } from "./definition-site";
 import { auditTableOf, bindAuditTarget, type AuditOptions } from "./audit";
-import { defineEvents, type EventRef, type EventRefs } from "./events/catalog";
+import { makeEvents, type EventRef, type EventRefs } from "./events/catalog";
 import {
-  defineListener,
+  makeListener,
   type ListenerConfig,
   type PayloadOf,
 } from "./events/listener";
 import type { EventListener } from "./events/types";
 import {
-  defineSchedule,
+  makeSchedule,
   type Schedule,
   type ScheduleConfig,
 } from "./schedules/schedule";
@@ -62,10 +62,9 @@ import type {
   SocketPayloads,
   SocketSchemas,
 } from "./socket-types";
-import { installPlugin } from "./plugin";
-import type { ServicePlugin } from "./plugin-types";
+import { installPlugin, type ServicePlugin } from "./plugin";
 import {
-  defineResource,
+  makeResource,
   type AnyResource,
   type Resource,
   type ResourceConfig,
@@ -73,25 +72,24 @@ import {
   type ResourceTypeOptions,
 } from "./resource";
 import { setInternals } from "./service-internals";
-import {
-  defineTool,
-  isTool,
-  type AnyTool,
-  type Tool,
-  type ToolOptions,
-} from "./tool";
+import { makeTool, type AnyTool, type Tool, type ToolOptions } from "./tool";
 
+type ConfigPart<TConfig> = [keyof TConfig] extends [never]
+  ? {}
+  : { config: { readonly [K in keyof TConfig]: Config.Success<TConfig[K]> } };
 type DbPart<TDb> = [TDb] extends [undefined] ? {} : { db: TDb };
 type DbRequirement<TDb> = [TDb] extends [undefined]
   ? never
   : DatabaseService<TDb>;
 
-/** The `ctx` of an action: the request fields, and `db` when the service has a database. */
-export type ServiceContext<TDb> = BaseContext & DbPart<TDb>;
+/** The `ctx` of an action: the request fields, `db` when the service has a database, and `config` when it lists one. */
+export type ServiceContext<TDb, TConfig = {}> = BaseContext &
+  DbPart<TDb> &
+  ConfigPart<TConfig>;
 
-/** What a listener or a schedule of a service receives beside its delivery or run: `ctx.db`, when the service has a database. */
+/** What a listener or a schedule of a service receives beside its delivery or run: `ctx.db` and `ctx.config`, when the service has them. */
 type PartContext<TCtx> = {
-  readonly ctx: Pick<TCtx, keyof TCtx & "db">;
+  readonly ctx: Pick<TCtx, keyof TCtx & ("db" | "config")>;
 };
 
 /** The payload of the events in a listener's `on`: `unknown` once one is a plain name. */
@@ -115,16 +113,17 @@ export interface ServiceOptions<
   TEvents = {},
   TUses = readonly AnyKey[],
   TClient = never,
+  TConfig = {},
 > {
-  /** From `defineDatabase`. `ctx.db` is its database. */
+  /** From `Brick.Database`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any, TClient>;
-  /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `defineStorage`. */
+  /** Where rate limits and webhook replay keep their counts, instead of the app's `storage`. From `Brick.Storage`. */
   readonly storage?: KeyValueStorage;
   /**
    * What runs once per call, in order, after the input is checked: each
    * resolves a value from the request, such as the caller, and provides it as a
    * service to the guard and the handler. An action skips them with
-   * `public: true`. See `defineMiddleware`.
+   * `public: true`. See `Brick.Middleware`.
    */
   readonly middleware?: TMiddleware;
   /**
@@ -135,14 +134,24 @@ export interface ServiceOptions<
   readonly events?: TEvents;
   /**
    * The Effect services that the service's parts call: `uses: [Mailer, Stripe]`.
-   * A declaration for the compiler, which nothing reads at run time. An action, a
+   * An action, a
    * webhook, a listener or a schedule that needs a service not listed is a type
-   * error that names it, and `brick({ services, layer })` checks that the layer
-   * provides the listed ones. The database, what the middleware provides and
+   * error that names it, and `Brick.App({ services, layer })` checks that the layer
+   * provides the listed ones. An app without a `layer` leaves them to its host: see `Brick.layer`. The database, what the middleware provides and
    * Brick's own services are not listed. Without `uses`, actions and webhooks
    * are not checked, and listeners and schedules may need nothing.
    */
   readonly uses?: TUses;
+  /**
+   * The configuration that the service's parts read, as Effect `Config` values:
+   * `config: { stripeKey: Config.Redacted("STRIPE_KEY") }`. Handlers, guards,
+   * listeners, schedules, webhooks and sockets read `ctx.config.stripeKey`, the
+   * value itself. Each is read once per running app, from the `ConfigProvider`
+   * of the app's `layer` or of its host: the environment, unless one says
+   * otherwise. An app that starts checks them all first, and names every one
+   * that is missing or wrong.
+   */
+  readonly config?: TConfig;
 }
 
 type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
@@ -177,11 +186,15 @@ export interface Service<
   /** The Postgres client its database needs of the host, when it has no URL. Only for the type. */
   readonly "~client"?: TClient;
   readonly name: TName;
-  /** The declared events: `service.events.<name>`, for `defineListener({ on })` and `emitEvent`. */
+  /** The declared events: `service.events.<name>`, for `service.listener({ on })` and `emitEvent`. */
   readonly events: EventRefs<TEvents>;
   /** Whether it declared an event catalog, so it records only events from it. */
   readonly hasCatalog: boolean;
   readonly database: DatabaseHandle<any, any> | undefined;
+  /** What its parts read from `ctx.config`, from `config`. */
+  readonly config: ConfigRecord;
+  /** The services its parts call, from `uses`. */
+  readonly uses: readonly AnyKey[];
   /** Its own key-value storage, if it has one; else the app's serves it. */
   readonly storage: KeyValueStorage | undefined;
   /** What runs before each of its calls, in order. */
@@ -190,8 +203,6 @@ export interface Service<
   readonly hasContext: boolean;
   /** Whether a middleware declares an `identity`. */
   readonly hasIdentity: boolean;
-  /** Register an action made elsewhere, such as a tool, to serve it over HTTP too. */
-  action(action: AnyAction): this;
   /**
    * Declare an action on the service. Its `input` and `output` come from the
    * schemas, its error classes from `errors`, and `ctx` from the service. It
@@ -331,14 +342,38 @@ export interface Service<
     R | V | Effect.Services<G> | Effect.Services<VG> | TRequirement
   >;
   /**
-   * Declare a listener of the service: it runs for each event in `on`, whichever
-   * service records it, with this service's `ctx.db`. It takes what
-   * `defineListener` takes, and an app that serves the service delivers to it:
-   * there is no list to add it to. `ctx` is not a request's: it has no
-   * `traceId`, which the delivery carries. What `run` needs from the app's layer goes in the
-   * service's `uses`. The payload is typed by a declared event, and `unknown`
-   * for an event name.
+   * Declare a listener of the service: an Effect that runs for each event in
+   * `on`, whichever service records it, after the write that caused the event is
+   * committed. An app that serves the service delivers to it: there is no list to
+   * add it to. `run` receives the delivery and this service's `ctx.db`. `ctx` is
+   * not a request's: it has only `db` and `config`, and no `traceId`, which the delivery carries. What `run`
+   * needs from the app's layer goes in the service's `uses`.
    *
+   * Delivery is at least once. A listener that fails is retried later with a
+   * growing delay, then parked as dead, so it can run again for the same event:
+   * use `deliveryId` to make its work idempotent.
+   *
+   * With `workflow: true`, `run` is a durable workflow on the app's
+   * `WorkflowEngine` (put `workflowEngine(database)` in the app's `layer`): it
+   * receives the delivery without `attempt`, may use `Activity`, `DurableClock`
+   * and `DurableDeferred`, and a restart resumes it where it stopped. A delivery
+   * counts as done once its run has started, and starts one run however often it
+   * is tried: the run is named after the delivery id. The workflow retries its
+   * own steps, so a failure of `run` is logged and does not retry the delivery.
+   *
+   * A listener can declare `errors`, as an action does, and fail with them.
+   * `retry(error)` then picks `"retry"` or `"dead"` from the error, which it
+   * tells apart by `_tag`; anything not declared arrives as `{ _tag: "UnknownFailure", message, cause }`.
+   *
+   * @param config - `name` (unique in the app; it is part of each delivery's id), `on` (a
+   * declared event such as `orders.events.shipped`, which types the payload, or an event
+   * name, whose payload is `unknown`; or a list of either; a trailing `*` matches a prefix, as in
+   * `user.*`, and `*` alone every event), `run` (an Effect, or a generator that yields them), and optionally
+   * `maxAttempts`, `concurrency` (most deliveries running at once in this process; a delivery
+   * past its claim timeout is interrupted), `claimTimeout` (how long a delivery
+   * may run before another dispatcher claims it again; a Duration, default 60
+   * seconds), `errors` and `retry`. A `workflow: true` listener takes neither
+   * `concurrency` nor `claimTimeout`.
    * @example
    * export const addToReport = reports.listener({
    *   name: "add-to-report",
@@ -369,11 +404,23 @@ export interface Service<
   ): EventListener<EventPayload<TOn>>;
   listListeners(): EventListener[];
   /**
-   * Declare a schedule of the service: it runs on a `cron` or an interval, with
-   * this service's `ctx.db`. It takes what `defineSchedule` takes, and an app
-   * that serves the service runs it: there is no list to add it to. What `run`
-   * needs from the app's layer goes in the service's `uses`.
+   * Declare a schedule of the service: an Effect that runs at set times, in one
+   * process among all those that run the app. An app that serves the service runs
+   * it: there is no list to add it to. `run` receives the run and this service's
+   * `ctx.db`. What it needs from the app's layer goes in the service's `uses`.
    *
+   * It runs either on a `cron` expression, at fixed wall-clock times in a time
+   * zone, or `every` so long, counted from the end of the last run (a run that
+   * used up its tries counts too).
+   * State lives in the app's `scheduleTable()`, so a due time runs once however
+   * many processes there are, and a restart or deploy carries on where it
+   * stopped. A due time counts as done only once its run succeeds: a run that
+   * fails is retried with a growing delay, and one whose process died is taken
+   * over by another process. A run is never started while the last one is still
+   * running; due times that pass in the meantime are skipped.
+   *
+   * @param config - `name` (unique in the app), `cron` (and `timeZone`) or `every`, `run`, and
+   * optionally `catchUp`, `maxAttempts`, `backoff`, `jitter`, `enabled` and `workflow`.
    * @example
    * export const prune = reports.schedule({
    *   name: "prune-reports",
@@ -428,8 +475,10 @@ export interface Service<
   ): RawSocketHandle;
   listRawSockets(): RegisteredRawSocket[];
   /**
-   * Declare a tool: an action that AI agents call through MCP. It is not an
-   * HTTP route unless `http` is set or the tool is registered with `action`.
+   * Declare a tool: an action that AI agents call through MCP. It takes what
+   * `action` takes, plus `title`, `annotations` and `http`. Its `input` is an
+   * object schema, since MCP passes arguments by name. It is not an HTTP route
+   * unless `http` is set.
    */
   tool<
     TInput extends AnySchema | undefined = undefined,
@@ -507,8 +556,6 @@ export interface Service<
     A,
     R | RG | Effect.Services<G | GG> | TRequirement
   >;
-  /** Register a tool made with `defineTool`. */
-  tool(tool: AnyTool): this;
   getTool(name: string): AnyTool | undefined;
   listTools(): AnyTool[];
   /** Declare a resource: a table and its entity, which plugins extend with `use`. */
@@ -542,7 +589,7 @@ export type AnyService = Service<string, any, any, any, any, any, any>;
  * (`/api/<name>/<action>`).
  *
  * @example
- * const pages = defineService("pages", { database, middleware: [Authenticated] });
+ * const pages = Brick.Service("pages", { database, middleware: [Authenticated] });
  * export const getPage = pages.action({
  *   name: "get",
  *   method: "GET",
@@ -554,19 +601,27 @@ export type AnyService = Service<string, any, any, any, any, any, any>;
  *   },
  * });
  */
-export function defineService<
+export function Service<
   const TName extends string,
   TDb = undefined,
   const TMiddleware extends readonly AnyMiddleware[] = readonly [],
   const TEvents extends Record<string, AnySchema> = {},
   const TUses extends readonly AnyKey[] = readonly AnyKey[],
   TClient = never,
+  TConfig extends ConfigRecord = {},
 >(
   name: TName,
-  options: ServiceOptions<TDb, TMiddleware, TEvents, TUses, TClient> = {},
+  options: ServiceOptions<
+    TDb,
+    TMiddleware,
+    TEvents,
+    TUses,
+    TClient,
+    TConfig
+  > = {},
 ): Service<
   TName,
-  ServiceContext<TDb>,
+  ServiceContext<TDb, TConfig>,
   DbRequirement<TDb>,
   TEvents,
   TMiddleware,
@@ -584,17 +639,24 @@ export function defineService<
   rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
   // Its layer may need the host's client: `~client` says so, and nothing in a service builds it.
   const database = options.database as DatabaseHandle<TDb, any> | undefined;
+  const config: ConfigRecord = options.config ?? {};
+  for (const [key, value] of Object.entries(config))
+    if (!Config.isConfig(value))
+      throw new Error(
+        `Service "${name}": config.${key} is not an Effect Config, such as Config.Redacted("STRIPE_KEY") from effect.`,
+      );
+  const hasConfig = Object.keys(config).length > 0;
   const middleware = options.middleware ?? ([] as unknown as TMiddleware);
   const hasIdentity = middleware.some(({ identity }) => identity !== undefined);
   const touch = () => getGlobalRegistry().touch();
-  let events: Readonly<Record<string, EventRef>> = defineEvents(
+  let events: Readonly<Record<string, EventRef>> = makeEvents(
     name,
     options.events ?? {},
   );
   const auditTable = auditTableOf(database);
   if (auditTable && !hasIdentity)
     throw new Error(
-      `Service "${name}": its database holds an audit table, but no middleware of the service declares an identity, so the log would not say who. Add identity: (actor) => ({ id: actor.id }) to the middleware in defineService("${name}", { middleware: [...] }).`,
+      `Service "${name}": its database holds an audit table, but no middleware of the service declares an identity, so the log would not say who. Add identity: (actor) => ({ id: actor.id }) to the middleware in Brick.Service("${name}", { middleware: [...] }).`,
     );
   const resolveContext = (call?: CallContext) =>
     call && resolved.has(call)
@@ -604,6 +666,7 @@ export function defineService<
           const ctx: Record<string, any> = {
             ...baseContext(call),
             ...(database && { db }),
+            ...(hasConfig && { config: yield* readRecord(config) }),
           };
           carryClientRequest(ctx, call);
           resolved.add(ctx);
@@ -636,16 +699,18 @@ export function defineService<
       site,
     );
   };
-  const register = (
-    config: { name: string },
-    create: (host: any, config: any) => AnyAction,
-  ) => {
-    const site = definitionSite();
-    const action = create(service, config);
-    place(action, site);
-    actions.set(config.name, action);
+  const keep = <T extends AnyAction>(action: T): T => {
+    place(action, definitionSite());
+    actions.set(action.name, action);
     touch();
     return action;
+  };
+  /** 0.17 also took an action or a tool made elsewhere, whose checks would now run twice, or not at all. */
+  const refuseMade = (kind: "action" | "tool", config: any) => {
+    if (typeof config?.run === "function")
+      throw new Error(
+        `Service "${name}": service.${kind} takes a config, not ${config.name ? `'${config.name}', which` : "something that"} is made already. Declare it here: service.${kind}({ name, input, execute }).`,
+      );
   };
   // As `sites`: a listener, a schedule and an action may share a name.
   const listenerSites: typeof sites = new Map();
@@ -671,11 +736,13 @@ export function defineService<
     const part = Object.freeze({
       ...made,
       run: (given: object) =>
-        database
-          ? Effect.flatMap(database.Database, (db) =>
-              made.run({ ...given, ctx: { db } }),
-            )
-          : made.run({ ...given, ctx: {} }),
+        Effect.gen(function* () {
+          const ctx = {
+            ...(database && { db: yield* database.Database }),
+            ...(hasConfig && { config: yield* readRecord(config) }),
+          };
+          return yield* made.run({ ...given, ctx });
+        }),
     });
     parts.set(part.name, part);
     touch();
@@ -684,6 +751,8 @@ export function defineService<
   const service = {
     name,
     database,
+    config,
+    uses: options.uses ?? [],
     storage: options.storage,
     middleware,
     hasContext: middleware.length > 0,
@@ -693,23 +762,15 @@ export function defineService<
     },
     hasCatalog: options.events !== undefined,
     action(config: any) {
-      const existing = typeof config.run === "function";
-      const site = definitionSite();
-      const action = existing ? config : createAction(service, config);
-      // Bind first: an action another service holds must not leave its name claimed here.
-      if (isStandalone(action))
-        bindAction(action, service, isTool(action) ? "Tool" : "Action");
-      place(action, site);
-      actions.set(config.name, action);
-      touch();
-      return existing ? service : action;
+      refuseMade("action", config);
+      return keep(createAction(service, config));
     },
-    webhook: (config: any) => register(config, createWebhook),
+    webhook: (config: any) => keep(createWebhook(service, config)),
     listener: (config: any) =>
-      attach("listener", listeners, listenerSites, defineListener(config)),
+      attach("listener", listeners, listenerSites, makeListener(config)),
     listListeners: () => [...listeners.values()],
     schedule: (config: any) =>
-      attach("schedule", schedules, scheduleSites, defineSchedule(config)),
+      attach("schedule", schedules, scheduleSites, makeSchedule(config)),
     listSchedules: () => [...schedules.values()],
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
@@ -759,18 +820,16 @@ export function defineService<
     },
     listRawSockets: () => [...rawSockets.values()],
     tool(config: any) {
-      const existing = isTool(config);
-      const tool: AnyTool = existing ? config : defineTool(config);
-      const previous = tools.get(tool.name);
-      if (previous && previous !== tool)
+      refuseMade("tool", config);
+      const tool = makeTool(service, config);
+      if (tools.has(tool.name))
         throw new DuplicateNameError(
           `Brick: duplicate tool "${tool.name}" in service "${name}"`,
         );
-      bindAction(tool, service, "Tool");
-      if (tool.config.http) service.action(tool);
+      if (tool.config.http) keep(tool);
       tools.set(tool.name, tool);
       touch();
-      return existing ? service : tool;
+      return tool;
     },
     getTool: (toolName: string) => tools.get(toolName),
     listTools: () => [...tools.values()],
@@ -779,7 +838,7 @@ export function defineService<
         throw new DuplicateNameError(
           `Brick: duplicate resource "${config.name}" in service "${name}"`,
         );
-      const resource = defineResource(service as any, config);
+      const resource = makeResource(service as any, config);
       resources.set(config.name, resource);
       touch();
       return resource;

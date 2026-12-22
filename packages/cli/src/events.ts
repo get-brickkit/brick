@@ -1,10 +1,10 @@
-import type { DeadDelivery } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { loadBrickApp } from "./app-entry";
 import { ConfigError } from "./config";
 
 /** The dead deliveries as a plain table: delivery id, attempts, when, last error. */
 export function formatDeadDeliveries(
-  dead: DeadDelivery[],
+  dead: Brick.DeadDelivery[],
   total: number,
 ): string {
   if (!dead.length) return "No dead deliveries.";
@@ -49,7 +49,7 @@ export async function runEventsCommand(
   const events = app.events;
   if (!events)
     throw new ConfigError(
-      "Brick: this app has no events. Add them with brick({ events: { listeners } }).",
+      "Brick: this app has no events. Declare a listener with service.listener({ name, on, run }).",
     );
   if (options.retry === undefined)
     return formatDeadDeliveries(

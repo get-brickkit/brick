@@ -9,7 +9,7 @@ The calls you write most often, grouped by task. Every block compiles against `@
 ## Declare a database and a service
 
 ```ts
-import { brick, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const orders = sqliteTable("orders", {
@@ -17,23 +17,29 @@ export const orders = sqliteTable("orders", {
   status: text("status").notNull(),
 });
 
-const database = defineDatabase({ tables: { orders }, sqlite: "./app.db" });
-export const ordersService = defineService("orders", { database });
+const database = Brick.Database("orders", {
+  tables: { orders },
+  sqlite: "./app.db",
+});
+export const ordersService = Brick.Service("orders", { database });
 
-export default brick({ services: [ordersService] });
+export default Brick.App({ services: [ordersService] });
 ```
 
 ## Add an action
 
 ```ts
-import { defineDatabase, defineService, NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 const orders = sqliteTable("orders", {
   id: text("id").primaryKey(),
   status: text("status").notNull(),
 });
-const ordersService = defineService("orders", {
-  database: defineDatabase({ tables: { orders }, sqlite: ":memory:" }),
+const ordersService = Brick.Service("orders", {
+  database: Brick.Database("orders", {
+    tables: { orders },
+    sqlite: ":memory:",
+  }),
 });
 // ---cut---
 import { eq } from "drizzle-orm";
@@ -57,7 +63,7 @@ export const ship = ordersService.action({
       .select()
       .from(orders)
       .where(eq(orders.id, input.id));
-    if (!order) return yield* new NotFound({ message: "No such order" });
+    if (!order) return yield* new Brick.NotFound({ message: "No such order" });
     if (order.status === "shipped")
       return yield* new AlreadyShipped({ message: "Already shipped" });
     yield* ctx.db
@@ -72,12 +78,7 @@ export const ship = ordersService.action({
 ## Authenticate and guard
 
 ```ts
-import {
-  defineService,
-  Forbidden,
-  defineMiddleware,
-  Unauthorized,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 // ---cut---
 interface User {
@@ -86,25 +87,26 @@ interface User {
 }
 class Actor extends Context.Service<Actor, User>()("app/Actor") {}
 
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user-id");
     return id
       ? Effect.succeed({ id, admin: false })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
   identity: (user) => ({ id: user.id }),
 });
 
-const admin = defineService("admin", { middleware: [Authenticated] });
+const admin = Brick.Service("admin", { middleware: [Authenticated] });
 
 export const purge = admin.action({
   name: "purge",
   input: Schema.Struct({}),
   guard: function* () {
     const actor = yield* Actor;
-    if (!actor.admin) return yield* new Forbidden({ message: "Admins only" });
+    if (!actor.admin)
+      return yield* new Brick.Forbidden({ message: "Admins only" });
   },
   execute: () => Effect.succeed({ purged: true }),
 });
@@ -113,18 +115,18 @@ export const purge = admin.action({
 ## Generate CRUD actions
 
 ```ts
-import { crud, defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 const pages = sqliteTable("pages", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
 });
-const pagesService = defineService("pages", {
-  database: defineDatabase({ tables: { pages }, sqlite: ":memory:" }),
+const pagesService = Brick.Service("pages", {
+  database: Brick.Database("pages", { tables: { pages }, sqlite: ":memory:" }),
 });
 // ---cut---
 // POST /api/pages/page/query, GET|PATCH|DELETE /api/pages/page/:id, POST /api/pages/page
-crud(pagesService, {
+Brick.crud(pagesService, {
   name: "page",
   table: pages,
   id: pages.id,
@@ -139,10 +141,10 @@ crud(pagesService, {
 ## Emit and listen to events
 
 ```ts
-import { defineListener, defineService, emitEvent } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 // ---cut---
-const billing = defineService("billing", {
+const billing = Brick.Service("billing", {
   events: { paid: Schema.Struct({ invoiceId: Schema.String }) },
 });
 
@@ -151,11 +153,11 @@ export const pay = billing.action({
   public: true,
   input: Schema.Struct({ invoiceId: Schema.String }),
   execute: function* ({ input }) {
-    yield* emitEvent(billing.events.paid, { invoiceId: input.invoiceId });
+    yield* Brick.emitEvent(billing.events.paid, { invoiceId: input.invoiceId });
   },
 });
 
-export const receipt = defineListener({
+export const receipt = billing.listener({
   name: "send-receipt",
   on: billing.events.paid,
   run: (delivery) => Effect.log("paid", delivery.payload.invoiceId),
@@ -165,34 +167,48 @@ export const receipt = defineListener({
 ## Run on a schedule
 
 ```ts
-import { brick, defineSchedule } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 // ---cut---
-const cleanup = defineSchedule({
+const auth = Brick.Service("auth", {
+  // One database of the app holds the table.
+  database: Brick.Database("auth", {
+    sqlite: ":memory:",
+    tables: { schedules: Brick.scheduleTable("sqlite") },
+  }),
+});
+
+auth.schedule({
   name: "nightly-cleanup",
   cron: "0 3 * * *",
   timeZone: "UTC",
   run: () => Effect.log("cleaning up"),
 });
-
-export default brick({ events: { schedules: [cleanup] } });
 ```
 
 ## Read a secret
 
 ```ts
-import { defineSecret } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { Config, Effect, Redacted } from "effect";
 // ---cut---
-const stripeKey = defineSecret("STRIPE_SECRET_KEY");
-const key: string = stripeKey.require();
+const pay = Brick.Service("pay", {
+  config: { stripeKey: Config.Redacted("STRIPE_KEY") },
+});
+
+pay.action({
+  name: "check",
+  execute: ({ ctx }) =>
+    Effect.succeed({ live: Redacted.value(ctx.config.stripeKey) !== "" }),
+});
 ```
 
 ## Test an action
 
 ```ts
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
-const svc = defineService("math", {});
+const svc = Brick.Service("math", {});
 const add = svc.action({
   name: "add",
   public: true,

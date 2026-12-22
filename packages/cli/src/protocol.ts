@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import type { DashboardIdentity, DashboardMcpCaller } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 
 // What the CLI shares with a running app by name: the `Symbol.for` keys, the
 // header the dashboard signs, the route of its MCP endpoint. `@brickkit/core`
@@ -54,7 +54,7 @@ const sign = (claims: object, now: number): string => {
 
 /** The header value for an identity: `<base64url(json)>.<hmac>`. */
 export function signDashboardIdentity(
-  identity: DashboardIdentity,
+  identity: Brick.DashboardIdentity,
   now = Date.now(),
 ): string {
   return sign({ user: identity.user }, now);
@@ -62,7 +62,7 @@ export function signDashboardIdentity(
 
 /** The header value for a call the dashboard's `/mcp` forwards to the app: scoped to the MCP route. */
 export function signDashboardMcp(
-  caller: DashboardMcpCaller,
+  caller: Brick.DashboardMcpCaller,
   now = Date.now(),
 ): string {
   return sign({ user: caller.user, scope: "mcp", write: caller.write }, now);

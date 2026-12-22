@@ -31,7 +31,7 @@ curl localhost:4000/api/todos/get-summary
 
 ```text
 brick.config.ts                         lint presets and paths
-src/app.ts                              the one brick() call
+src/app.ts                              the one Brick.App() call
 src/secrets.ts                          the only place that reads the environment
 src/services/todos/
   todos.service.ts                      the service and its database

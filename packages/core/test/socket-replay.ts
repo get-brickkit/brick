@@ -1,7 +1,7 @@
 import { expect, spyOn } from "bun:test";
 import { createBrickClient } from "../src/client";
 import { Effect, Schema } from "effect";
-import { defineService, type SocketBroker } from "../src";
+import * as Brick from "../src";
 import { chatContract, run, start, waitFor } from "./socket-helpers";
 
 /**
@@ -9,13 +9,13 @@ import { chatContract, run, start, waitFor } from "./socket-helpers";
  * `MAXLEN ~`, which keeps short streams whole.
  */
 export async function replayScenario(
-  broker?: SocketBroker,
+  broker?: Brick.SocketBroker,
   exactTrim = !broker,
 ) {
   // Unique rooms: another suite replays on the same Redis at the same time.
   const id = crypto.randomUUID();
   const user = `user:${id}`;
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   const live = service.socket({
     name: "live",
     input: { crash: Schema.Null },

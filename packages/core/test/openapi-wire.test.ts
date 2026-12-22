@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import { crud, defineService, generateOpenApiSpec } from "../src";
+import * as Brick from "../src";
 import { recorded } from "./recorded";
 import { sqliteFixture } from "./crud-helpers";
 import { grouping } from "./openapi-grouping";
@@ -19,7 +19,7 @@ test("OpenAPI groups a resource's routes under `service · resource` and marks t
     name: "article",
     table: articles,
   });
-  crud(f.service, {
+  Brick.crud(f.service, {
     name: "article",
     table: articles,
     access: "public",
@@ -36,13 +36,13 @@ test("OpenAPI groups a resource's routes under `service · resource` and marks t
     method: "GET",
     execute: () => Effect.succeed("pong"),
   });
-  const other = defineService("other");
+  const other = Brick.Service("other");
   other.action({ name: "ping", execute: () => Effect.succeed("pong") });
 
   const ours = grouping(
     JSON.parse(
       JSON.stringify(
-        generateOpenApiSpec({ services: [f.service, other] }),
+        Brick.generateOpenApiSpec({ services: [f.service, other] }),
       ).replaceAll(f.service.name, "shop"),
     ),
   );

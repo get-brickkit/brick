@@ -13,7 +13,7 @@ export interface PatchIncomplete {
   readonly reason: string;
 }
 
-/** A named, run-once data change, made by `definePatch`. */
+/** A named, run-once data change, made by `Brick.Patch`. */
 export interface Patch<R = never> {
   readonly name: string;
   /** Whether `runPatches` wraps `run` in a transaction (the default). */
@@ -21,26 +21,10 @@ export interface Patch<R = never> {
   readonly run: (db: any) => Effect.Effect<unknown, unknown, R>;
 }
 
-const incomplete = (reason: string): PatchIncomplete => ({
-  _tag: "PatchIncomplete",
-  reason,
-});
-
 const isIncomplete = (value: unknown): value is PatchIncomplete =>
   typeof value === "object" &&
   value !== null &&
   (value as { _tag?: unknown })._tag === "PatchIncomplete";
-
-/** Helpers for what a patch's `run` returns. */
-export const Patch = {
-  /**
-   * Return it from `run` when the patch cannot finish yet, such as a backfill
-   * that waits for another service. Nothing is recorded, so the patch runs
-   * again on the next `runPatches`. What the patch wrote before returning is
-   * kept, and the run goes on to the next patch.
-   */
-  incomplete,
-};
 
 /**
  * Define a patch: a named data change that runs once per database, after the
@@ -54,12 +38,12 @@ export const Patch = {
  *
  * @param patch - `name`; `run`; `transaction: false` when `run` opens its own transactions, as `create index concurrently` or a long batched backfill needs.
  * @example
- * export const backfillSlugs = definePatch({
+ * export const backfillSlugs = Brick.Patch({
  *   name: "2026-12-07 backfill page slugs",
  *   run: (tx) => tx.update(pages).set({ slug: sql`lower(title)` }).where(isNull(pages.slug)),
  * });
  */
-export function definePatch<R = never, G extends Yielded = never>(patch: {
+export function Patch<R = never, G extends Yielded = never>(patch: {
   name: string;
   /** An Effect, or a generator that yields them. */
   run: (db: any) => Handled<unknown, unknown, R, G>;
@@ -70,7 +54,7 @@ export function definePatch<R = never, G extends Yielded = never>(patch: {
   // `db` is `any`, so a query on it is `any`, which would make R `unknown`: no layer provides that.
   if (!patch.name || patch.name !== patch.name.trim())
     throw new Error(
-      `definePatch: the name ${JSON.stringify(patch.name)} must be non-empty, with no space around it`,
+      `Brick.Patch: the name ${JSON.stringify(patch.name)} must be non-empty, with no space around it`,
     );
   return {
     transaction: true,
@@ -78,6 +62,16 @@ export function definePatch<R = never, G extends Yielded = never>(patch: {
     run: handler(`patch ${patch.name}`, patch.run),
   } as Patch<never>;
 }
+/**
+ * Return it from `run` when the patch cannot finish yet, such as a backfill
+ * that waits for another service. Nothing is recorded, so the patch runs
+ * again on the next `runPatches`. What the patch wrote before returning is
+ * kept, and the run goes on to the next patch.
+ */
+Patch.incomplete = (reason: string): PatchIncomplete => ({
+  _tag: "PatchIncomplete",
+  reason,
+});
 
 export interface RunPatchesOptions {
   /** Names of applied patches that are no longer in the list, on purpose. Any other applied name missing from the list fails the run. */
@@ -212,7 +206,7 @@ const apply = (
  * The list is explicit and ordered, with no scan of the filesystem, so it works
  * from a bundle.
  *
- * @param database - A handle from `defineDatabase`. Its patch table (`patchTable`), or `brick_patches`, is created when missing.
+ * @param database - A handle from `Brick.Database`. Its patch table (`patchTable`), or `brick_patches`, is created when missing.
  * @param patches - The patches, in the order they run.
  * @param options - `retired` and `dryRun`.
  * @returns The names that ran, or with `dryRun` the names that would.

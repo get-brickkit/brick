@@ -1,4 +1,4 @@
-// The source `brick add` writes for each kind, in the 0.17 API. Each template
+// The source `brick add` writes for each kind, in Brick's current API. Each template
 // takes the names it needs and returns the files of one definition.
 
 export type Dialect = "sqlite" | "postgres";
@@ -19,7 +19,7 @@ export interface Names {
 /** The test app of a stub test: with a storage when the action's rateLimit needs one to count in. */
 const testApp = (service: Owner, limited: boolean) =>
   limited
-    ? `TestApp.layer({ services: [${service.id}], storage: defineStorage({ driver: memory() }) })`
+    ? `TestApp.layer({ services: [${service.id}], storage: Brick.Storage({ driver: Brick.memory() }) })`
     : `TestApp.layer({ services: [${service.id}] })`;
 
 /** A stub test of a service-level action: it runs the action in a test app. */
@@ -30,7 +30,7 @@ export function actionTest(
   limited: boolean,
 ): string {
   return `import { expect, it } from "bun:test";
-${limited ? `import { defineStorage, memory } from "@brickkit/core";\n` : ""}import { TestApp } from "@brickkit/core/testing";
+${limited ? `import * as Brick from "@brickkit/core";\n` : ""}import { TestApp } from "@brickkit/core/testing";
 import { Effect } from "effect";
 import { ${service.id} } from "${service.from}";
 import { ${names.id} } from "./${stem}.action";
@@ -70,18 +70,18 @@ const open = (isOpen: boolean) => (isOpen ? PUBLIC : "");
 export const templates = {
   service: (names: Names, options: { sqlite: boolean }) =>
     options.sqlite
-      ? `import { defineDatabase, defineService } from "@brickkit/core";
+      ? `import * as Brick from "@brickkit/core";
 
-const database = defineDatabase({
+const database = Brick.Database("${names.name}", {
   sqlite: "./data/${names.name}.db",
   tables: {},
 });
 
-export const ${names.id} = defineService("${names.name}", { database });
+export const ${names.id} = Brick.Service("${names.name}", { database });
 `
-      : `import { defineService } from "@brickkit/core";
+      : `import * as Brick from "@brickkit/core";
 
-export const ${names.id} = defineService("${names.name}");
+export const ${names.id} = Brick.Service("${names.name}");
 `,
 
   action: (
@@ -126,7 +126,7 @@ ${limit(limited)}  input: Schema.Struct({}),
     limited: boolean,
     missing: string,
   ) => `import { expect, it } from "bun:test";
-import { ${limited ? "defineStorage, memory, " : ""}syncSchema } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect } from "effect";
 import { ${service.id} } from "${service.from}";
@@ -135,7 +135,7 @@ import { ${names.id} } from "./${stem}.action";
 it("${names.id} answers 404 for a row that does not exist", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      yield* syncSchema(${service.id}.database!);
+      yield* Brick.syncSchema(${service.id}.database!);
       expect((yield* ${names.id}.run({ id: ${missing} }).pipe(Effect.flip))._tag).toBe("NotFound");
     }).pipe(Effect.provide(${testApp(service, limited)})),
   ));
@@ -144,7 +144,7 @@ it("${names.id} answers 404 for a row that does not exist", () =>
   command: (
     names: Names,
     resource: Owner,
-  ) => `import { Forbidden } from "@brickkit/core";
+  ) => `import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 import { ${resource.id} } from "${resource.from}";
 
@@ -152,7 +152,7 @@ export const ${names.id} = ${resource.id}.command("${names.id}", {
   input: Schema.Struct({}),
   output: Schema.Struct({ id: Schema.Union([Schema.String, Schema.Number]) }),
   // Refuses every call, as crud does until it has an access. Replace the guard with a check of the caller.
-  guard: () => Effect.fail(new Forbidden({ message: "${names.id} needs a guard" })),
+  guard: () => Effect.fail(new Brick.Forbidden({ message: "${names.id} needs a guard" })),
   // Any row loads once the guard passes; use { scope } to limit rows per caller.
   access: "public",
   // Return a declared error to reject, or the changes to make: { set: { column: value } }.
@@ -176,7 +176,7 @@ it("${names.id} changes nothing yet", () => {
     names: Names,
     service: Owner,
     table: Owner,
-  ) => `import { crud } from "@brickkit/core";
+  ) => `import * as Brick from "@brickkit/core";
 import { ${service.id} } from "${service.from}";
 import { ${table.id} } from "${table.from}";
 
@@ -186,7 +186,7 @@ export const ${names.id} = ${service.id}.resource({
 });
 
 // Denies every call until access names a guard and a scope, or is "public".
-crud(${service.id}, {
+Brick.crud(${service.id}, {
   name: "${names.name}",
   table: ${table.id},
   access: {},
@@ -214,11 +214,12 @@ export const ${names.id}Table = ${pg ? "pgTable" : "sqliteTable"}("${names.id}",
 
   listener: (
     names: Names,
+    service: Owner,
     on: string,
-  ) => `import { defineListener } from "@brickkit/core";
-import { Effect } from "effect";
+  ) => `import { Effect } from "effect";
+import { ${service.id} } from "${service.from}";
 
-export const ${names.id} = defineListener({
+export const ${names.id} = ${service.id}.listener({
   name: "${names.name}",
   on: "${on}",
   // Delivery is at least once: key any write by delivery.deliveryId.
@@ -226,10 +227,10 @@ export const ${names.id} = defineListener({
 });
 `,
 
-  schedule: (names: Names) => `import { defineSchedule } from "@brickkit/core";
-import { Effect } from "effect";
+  schedule: (names: Names, service: Owner) => `import { Effect } from "effect";
+import { ${service.id} } from "${service.from}";
 
-export const ${names.id} = defineSchedule({
+export const ${names.id} = ${service.id}.schedule({
   name: "${names.name}",
   cron: "0 3 * * *",
   timeZone: "UTC",
@@ -237,18 +238,16 @@ export const ${names.id} = defineSchedule({
 });
 `,
 
-  workflow: (
-    names: Names,
-  ) => `import { Activity, Workflow } from "@brickkit/core";
+  workflow: (names: Names) => `import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-export const ${names.id} = Workflow.make("${names.id}", {
+export const ${names.id} = Brick.Workflow.make("${names.id}", {
   payload: { id: Schema.String },
   idempotencyKey: ({ id }) => id,
 });
 
 export const ${names.id}Live = ${names.id}.toLayer(({ id }) =>
-  Activity.make({
+  Brick.Activity.make({
     name: "${names.name}",
     execute: Effect.log("${names.id}", id),
   }),
@@ -279,13 +278,13 @@ export const ${names.id} = ${service.id}.socket({
     names: Names,
     service: Owner,
     guarded: boolean,
-  ) => `import { ${guarded ? 'Forbidden } from "@brickkit/core";\nimport { Effect' : "Effect"}, Schema } from "effect";
+  ) => `${guarded ? 'import * as Brick from "@brickkit/core";\n' : ""}import { Effect, Schema } from "effect";
 import { ${service.id} } from "${service.from}";
 
 export const ${names.id} = ${service.id}.tool({
   name: "${names.id}",
   description: "Say what ${names.id} does, for the agent that reads this.",
-${guarded ? `  // Refuses every call, as the service has no middleware and a tool takes no rateLimit. Replace it with a check of the caller.\n  guard: () => Effect.fail(new Forbidden({ message: "${names.id} needs a guard" })),\n` : ""}  input: Schema.Struct({}),
+${guarded ? `  // Refuses every call, as the service has no middleware and a tool takes no rateLimit. Replace it with a check of the caller.\n  guard: () => Effect.fail(new Brick.Forbidden({ message: "${names.id} needs a guard" })),\n` : ""}  input: Schema.Struct({}),
   output: Schema.Struct({ ok: Schema.Boolean }),
   execute: () => Effect.succeed({ ok: true }),
 });
@@ -295,14 +294,14 @@ ${guarded ? `  // Refuses every call, as the service has no middleware and a too
     names: Names,
     service: Owner,
     secret: string,
-  ) => `import { defineSecret, standardWebhooks } from "@brickkit/core";
-import { Effect, Schema } from "effect";
+  ) => `import * as Brick from "@brickkit/core";
+import { Config, Effect, Schema } from "effect";
 import { ${service.id} } from "${service.from}";
 
 export const ${names.id} = ${service.id}.webhook({
   name: "${names.id}",
-  verify: standardWebhooks({
-    secret: defineSecret("${secret}"),
+  verify: Brick.standardWebhooks({
+    secret: Config.Redacted("${secret}"),
   }),
   input: Schema.Struct({ type: Schema.String }),
   execute: function* ({ input, eventId }) {

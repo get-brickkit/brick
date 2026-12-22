@@ -6,16 +6,7 @@ import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
-import {
-  auditTable,
-  brick,
-  crud,
-  defineDatabase,
-  defineListener,
-  defineService,
-  defineMiddleware,
-  outboxTable,
-} from "../src";
+import * as Brick from "../src";
 import { recorded } from "./recorded";
 import { json } from "./crud-helpers";
 import { track } from "./helpers";
@@ -32,7 +23,7 @@ import {
 class Actor extends Context.Service<Actor, { user: string | null }>()(
   "test/Actor",
 ) {}
-const Caller = defineMiddleware({
+const Caller = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) =>
     Effect.succeed({ user: request.headers.get("x-user") }),
@@ -61,20 +52,20 @@ function effectApp() {
     owner: text("owner").notNull(),
     status: text("status").notNull(),
   });
-  const database = defineDatabase({
+  const database = Brick.Database("shop", {
     tables: {
       orders,
-      outbox: outboxTable("sqlite"),
-      audit: auditTable("sqlite"),
+      outbox: Brick.outboxTable("sqlite"),
+      audit: Brick.auditTable("sqlite"),
     },
     sqlite: file,
   });
-  const service = defineService("shop", {
+  const service = Brick.Service("shop", {
     database,
     middleware: [Caller],
     events: { shipped: Schema.Struct({ id: Schema.Number }) },
   });
-  crud(service, {
+  Brick.crud(service, {
     name: "order",
     table: orders,
     access: { guard: () => Effect.void },
@@ -104,13 +95,11 @@ function effectApp() {
         ? new NotPaid({ message: "Only paid orders can ship" })
         : { set: { status: "shipped" }, emit: { shipped: { id: row.id } } },
   });
+  service.listener({ name: "all", on: "*", run: () => Effect.void });
   const app = track(
-    brick({
+    Brick.App({
       services: [service],
       events: {
-        listeners: [
-          defineListener({ name: "all", on: "*", run: () => Effect.void }),
-        ],
         dispatch: { timer: false },
       },
       docs: false,

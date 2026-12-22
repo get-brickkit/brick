@@ -1,5 +1,5 @@
 // What `crud-wire.test.ts` asks of the app: the inputs the frozen 0.16 answers in `fixtures/wire/crud.json` were recorded with.
-import { Forbidden, InternalServerError, ValidationError } from "../src";
+import * as Brick from "../src";
 
 export const fields = {
   id: { read: true, filter: ["eq", "in", "gt"], sort: true },
@@ -103,14 +103,14 @@ export async function readAnswer(response: Response) {
 
 /** A hook that throws or fails on the second item. A standard error is prefixed with the item; anything else passes through. */
 export const hookErrors = (): Record<string, () => unknown> => ({
-  core: () => new Forbidden({ message: "nope" }),
+  core: () => new Brick.Forbidden({ message: "nope" }),
   validation: () =>
-    new ValidationError({
+    new Brick.ValidationError({
       message: "Bad input",
       errors: [{ path: "/a", message: "required" }],
     }),
   "core-500-cause": () =>
-    Object.assign(new InternalServerError({ message: "db failed" }), {
+    Object.assign(new Brick.InternalServerError({ message: "db failed" }), {
       cause: new Error("ROOT CAUSE"),
     }),
   plain: () => new Error("private"),

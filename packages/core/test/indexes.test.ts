@@ -3,14 +3,7 @@ import { sql } from "drizzle-orm";
 import { pgTable, text as pgText } from "drizzle-orm/pg-core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
-import {
-  Sensitive,
-  defineDatabase,
-  defineResource,
-  defineService,
-  ensureResourceIndexes,
-  hasSensitive,
-} from "../src";
+import * as Brick from "../src";
 
 const pages = sqliteTable("pages", {
   id: text("id").primaryKey(),
@@ -20,7 +13,10 @@ const pages = sqliteTable("pages", {
 });
 
 it("creates the owner, sort and composite indexes, again without harm", async () => {
-  const database = defineDatabase({ tables: { pages }, sqlite: ":memory:" });
+  const database = Brick.Database("main", {
+    tables: { pages },
+    sqlite: ":memory:",
+  });
   const indexes = await Effect.runPromise(
     Effect.gen(function* () {
       const db: any = yield* database.Database;
@@ -28,8 +24,8 @@ it("creates the owner, sort and composite indexes, again without harm", async ()
         sql`create table pages (id text primary key, user_id text not null, title text, created_at integer not null)`,
       );
       const options = { ownerField: "userId", sortFields: ["createdAt"] };
-      yield* ensureResourceIndexes(db, pages, options);
-      yield* ensureResourceIndexes(db, pages, options);
+      yield* Brick.ensureResourceIndexes(db, pages, options);
+      yield* Brick.ensureResourceIndexes(db, pages, options);
       const rows: { name: string }[] = yield* db.all(
         sql`select name from sqlite_master where type = 'index' and name like 'idx_%' order by name`,
       );
@@ -44,15 +40,18 @@ it("creates the owner, sort and composite indexes, again without harm", async ()
 });
 
 it("skips fields the table has no column for, and does nothing without a database", async () => {
-  const database = defineDatabase({ tables: { pages }, sqlite: ":memory:" });
+  const database = Brick.Database("main", {
+    tables: { pages },
+    sqlite: ":memory:",
+  });
   await Effect.runPromise(
     Effect.gen(function* () {
       const db: any = yield* database.Database;
-      yield* ensureResourceIndexes(db, pages, {
+      yield* Brick.ensureResourceIndexes(db, pages, {
         ownerField: "nobody",
         sortFields: ["nothing"],
       });
-      yield* ensureResourceIndexes(undefined, pages);
+      yield* Brick.ensureResourceIndexes(undefined, pages);
       const rows: unknown[] = yield* db.all(
         sql`select name from sqlite_master where type = 'index' and name like 'idx_%'`,
       );
@@ -87,7 +86,7 @@ it("creates Postgres indexes one after another, the extension first, and warns o
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   try {
     await Effect.runPromise(
-      ensureResourceIndexes(db, table, {
+      Brick.ensureResourceIndexes(db, table, {
         sortFields: ["createdAt"],
         searchFields: ["title"],
       }),
@@ -101,23 +100,23 @@ it("creates Postgres indexes one after another, the extension first, and warns o
 });
 
 it("hasSensitive finds a marked value anywhere in a schema", () => {
-  expect(hasSensitive(Schema.String)).toBe(false);
-  expect(hasSensitive(Sensitive(Schema.String))).toBe(true);
+  expect(Brick.hasSensitive(Schema.String)).toBe(false);
+  expect(Brick.hasSensitive(Brick.Sensitive(Schema.String))).toBe(true);
   expect(
-    hasSensitive(Schema.Struct({ a: Schema.Array(Sensitive(Schema.String)) })),
+    Brick.hasSensitive(
+      Schema.Struct({ a: Schema.Array(Brick.Sensitive(Schema.String)) }),
+    ),
   ).toBe(true);
-  expect(hasSensitive(Schema.Struct({ a: Schema.String }))).toBe(false);
-  expect(hasSensitive(undefined)).toBe(false);
+  expect(Brick.hasSensitive(Schema.Struct({ a: Schema.String }))).toBe(false);
+  expect(Brick.hasSensitive(undefined)).toBe(false);
 });
 
-it("defineResource is what service.resource calls", () => {
-  const service = defineService("declared");
-  const resource = defineResource(service, { name: "page", table: pages });
+it("names a resource by its id column, and refuses a name with a slash", () => {
+  const service = Brick.Service("declared");
+  const resource = service.resource({ name: "page", table: pages });
   expect(resource.idField).toBe("id");
   expect(resource.serviceName).toBe("declared");
-  // It does not register the resource: the service does.
-  expect(service.getResource("page")).toBeUndefined();
-  expect(() => defineResource(service, { name: "a/b", table: pages })).toThrow(
+  expect(() => service.resource({ name: "a/b", table: pages })).toThrow(
     "Invalid resource name",
   );
 });

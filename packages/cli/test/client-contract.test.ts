@@ -1,20 +1,13 @@
 import { beforeEach, expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import {
-  brick,
-  defineService,
-  hmacSignature,
-  resetGlobalRegistry,
-  UploadedFile,
-  UploadedFiles,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Schema } from "effect";
 import { generateClientContract } from "../src/client-contract";
 import { tempProject } from "./helpers";
 
-beforeEach(resetGlobalRegistry);
+beforeEach(Brick.resetGlobalRegistry);
 
 const root = resolve(import.meta.dir, "../../..");
 
@@ -66,7 +59,7 @@ async function checkContractTypes(
  * `service.action`: a schema Effect never writes itself, such as references the
  * document cannot resolve and ones that need escaping.
  */
-function withOutputs<T extends ReturnType<typeof brick>>(
+function withOutputs<T extends ReturnType<typeof Brick.App>>(
   app: T,
   outputs: Record<string, unknown>,
 ): T {
@@ -106,7 +99,8 @@ it("generates a typed browser contract from two services without an action list"
     expect(bundle.success).toBe(true);
     const browserSource = await bundle.outputs[0]!.text();
     expect(browserSource).not.toContain("__backend_only__");
-    expect(browserSource).not.toContain("defineService");
+    // The bundler drops the namespace, so look for the function it would call.
+    expect(browserSource).not.toMatch(/function Service\b/);
     expect(browserSource).not.toContain("bun:sqlite");
 
     await checkTypes(
@@ -137,15 +131,15 @@ api.users.missing();
 
 // The contract also types useService on the server.
 import type { Effect } from "effect";
-import { defineService, useService, type BrickError } from "@brickkit/core";
-const records = useService(defineService("records"), { from: "users" });
-const viaService: Effect.Effect<string, BrickError | Error> = records.get_value({ doctype: "CRMDeal", fields: [] });
+import * as Brick from "@brickkit/core";
+const records = Brick.useService(Brick.Service("records"), { from: "users" });
+const viaService: Effect.Effect<string, Brick.BrickError | Error> = records.get_value({ doctype: "CRMDeal", fields: [] });
 // @ts-expect-error A renamed action is a compile error.
 records.getValue({ doctype: "CRMDeal", fields: [] });
 // @ts-expect-error So is a changed input.
 records.search({ term: 42 });
-const users = useService(defineService("users"));
-const nested: Effect.Effect<{ id: string; roles: ("admin" | "member")[] }, BrickError | Error> = users.profile.get({ id: "u1" });
+const users = Brick.useService(Brick.Service("users"));
+const nested: Effect.Effect<{ id: string; roles: ("admin" | "member")[] }, Brick.BrickError | Error> = users.profile.get({ id: "u1" });
 `,
     );
 
@@ -178,7 +172,7 @@ const nested: Effect.Effect<{ id: string; roles: ("admin" | "member")[] }, Brick
 }, 120_000);
 
 it("rejects ambiguous namespaces and unsupported schemas instead of silently weakening types", () => {
-  const service = defineService("records");
+  const service = Brick.Service("records");
   service.action({ name: "lookup", execute: () => Effect.succeed("ok") });
   service.action({
     name: "lookup.detail",
@@ -186,17 +180,17 @@ it("rejects ambiguous namespaces and unsupported schemas instead of silently wea
   });
   expect(() =>
     generateClientContract(
-      brick({ services: [service], requestLogging: false }),
+      Brick.App({ services: [service], requestLogging: false }),
     ),
   ).toThrow("namespace collision");
-  const unsupported = defineService("unsupported");
+  const unsupported = Brick.Service("unsupported");
   unsupported.action({
     name: "ref",
     input: Schema.String,
     execute: () => Effect.succeed("ok"),
   });
   const app = withOutputs(
-    brick({ services: [unsupported], requestLogging: false }),
+    Brick.App({ services: [unsupported], requestLogging: false }),
     { "unsupported.ref": { $ref: "Missing" } },
   );
   expect(() => generateClientContract(app)).toThrow(
@@ -206,7 +200,7 @@ it("rejects ambiguous namespaces and unsupported schemas instead of silently wea
 
 it("resolves recursive schemas and local references without weakening client types", async () => {
   const json = Schema.Json;
-  const service = defineService("crm");
+  const service = Brick.Service("crm");
   service.action({
     name: "crm_get_fields_layout",
     input: Schema.Struct({ filters: json }),
@@ -248,7 +242,7 @@ it("resolves recursive schemas and local references without weakening client typ
   });
   // Forward references, mutual recursion, and escaped JSON Pointer segments.
   const app = withOutputs(
-    brick({ services: [service], requestLogging: false }),
+    Brick.App({ services: [service], requestLogging: false }),
     {
       "crm.local": {
         $ref: "#/$defs/a~1b~0c",
@@ -304,14 +298,14 @@ async function check() {
 }, 120_000);
 
 it("reports missing local reference targets with the action name", () => {
-  const service = defineService("refs");
+  const service = Brick.Service("refs");
   service.action({
     name: "missing",
     output: Schema.String,
     execute: () => Effect.succeed("ok"),
   });
   const app = withOutputs(
-    brick({ services: [service], requestLogging: false }),
+    Brick.App({ services: [service], requestLogging: false }),
     { "refs.missing": { $ref: "#/$defs/Missing", $defs: {} } },
   );
   expect(() => generateClientContract(app)).toThrow(
@@ -346,7 +340,7 @@ it("shares profitable transport shapes across actions while preserving exact fil
     ]);
     return Schema.Union([scalar, Schema.Tuple([operator, operand])]);
   };
-  const service = defineService("filters");
+  const service = Brick.Service("filters");
   for (let i = 0; i < 12; i++) {
     service.action({
       name: `query${i}`,
@@ -365,7 +359,7 @@ it("shares profitable transport shapes across actions while preserving exact fil
       execute: () => Effect.succeed([]),
     });
   }
-  const app = brick({ services: [service], requestLogging: false });
+  const app = Brick.App({ services: [service], requestLogging: false });
   const source = generateClientContract(app);
   expect(generateClientContract(app)).toBe(source);
   expect(source.match(/"not like"/g)).toHaveLength(1);
@@ -381,7 +375,7 @@ it("shares profitable transport shapes across actions while preserving exact fil
   });
   expect(
     generateClientContract(
-      brick({ services: [service], requestLogging: false }),
+      Brick.App({ services: [service], requestLogging: false }),
     ),
   ).toContain(JSON.stringify(odd));
   await checkContractTypes(
@@ -406,7 +400,7 @@ type Output = Assert<Equal<InferActionOutput<AppContract["filters"]["query11"]>,
 }, 120_000);
 
 it("keeps small fragments inline and generated alias names stable as unrelated actions are added", () => {
-  const service = defineService("small");
+  const service = Brick.Service("small");
   service.action({
     name: "one",
     input: Schema.Struct({
@@ -418,7 +412,7 @@ it("keeps small fragments inline and generated alias names stable as unrelated a
   });
   const generate = () =>
     generateClientContract(
-      brick({ services: [service], requestLogging: false }),
+      Brick.App({ services: [service], requestLogging: false }),
     );
   expect(generate()).not.toContain("export type BrickSchema_");
   const large = Schema.Struct(
@@ -442,7 +436,7 @@ it("keeps small fragments inline and generated alias names stable as unrelated a
 });
 
 it("does not share identical reference spellings from different document scopes", () => {
-  const service = defineService("scopes");
+  const service = Brick.Service("scopes");
   const outputs: Record<string, unknown> = {};
   for (const [name, type] of [
     ["text", "string"],
@@ -466,7 +460,10 @@ it("does not share identical reference spellings from different document scopes"
     };
   }
   const source = generateClientContract(
-    withOutputs(brick({ services: [service], requestLogging: false }), outputs),
+    withOutputs(
+      Brick.App({ services: [service], requestLogging: false }),
+      outputs,
+    ),
   );
   // An alias is named after its entry in `$defs`.
   expect(source).toContain("export type BrickValue = string;");
@@ -476,12 +473,12 @@ it("does not share identical reference spellings from different document scopes"
 });
 
 it("types file input fields as Blob, and the client uploads them", async () => {
-  const files = defineService("files");
+  const files = Brick.Service("files");
   files.action({
     name: "upload",
     input: Schema.Struct({
-      file: UploadedFile(),
-      attachments: Schema.optional(UploadedFiles({ maxItems: 3 })),
+      file: Brick.UploadedFile(),
+      attachments: Schema.optional(Brick.UploadedFiles({ maxItems: 3 })),
       name: Schema.String,
     }),
     output: Schema.Struct({
@@ -496,7 +493,7 @@ it("types file input fields as Blob, and the client uploads them", async () => {
         ),
       }),
   });
-  const app = brick({ services: [files], requestLogging: false });
+  const app = Brick.App({ services: [files], requestLogging: false });
   const source = generateClientContract(app);
   expect(source).toContain('"file": Blob;');
   expect(source).toContain('"attachments"?: Array<Blob>;');
@@ -539,17 +536,17 @@ api.files.upload({ file: "a.txt", name: "a" });
 });
 
 it("leaves webhooks out of the browser contract and the useService types", () => {
-  const service = defineService("billing");
+  const service = Brick.Service("billing");
   service.action({ name: "charge", execute: () => Effect.succeed("ok") });
   service.webhook({
     name: "payments",
     replay: false,
-    verify: hmacSignature({ secret: "secret", header: "x-signature" }),
+    verify: Brick.hmacSignature({ secret: "secret", header: "x-signature" }),
     input: Schema.Struct({ type: Schema.String }),
     execute: () => Effect.void,
   });
   const source = generateClientContract(
-    brick({ services: [service], requestLogging: false }),
+    Brick.App({ services: [service], requestLogging: false }),
   );
   expect(source).toContain('"charge"');
   expect(source).not.toContain("payments");

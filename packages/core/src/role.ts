@@ -9,7 +9,7 @@ export const ROLES = ["api", "worker", "all"] as const;
  */
 export type Role = (typeof ROLES)[number];
 
-/** The role the running app has, as a service. Absent outside `brick()`, which means `all`. */
+/** The role the running app has, as a service. Absent outside `Brick.App()`, which means `all`. */
 export class ProcessRole extends Context.Service<ProcessRole, Role>()(
   "@brickkit/core/ProcessRole",
 ) {}

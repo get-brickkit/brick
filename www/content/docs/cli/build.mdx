@@ -56,7 +56,7 @@ Run: bun /work/uptime/dist/brick/server.js
 
 ## The built server runs the app as it was written
 
-`server.js` serves the app with the options you gave `brick()`: prefix, docs, request logging, events, and the production dashboard. The build flags cannot change those.
+`server.js` serves the app with the options you gave `Brick.App()`: prefix, docs, request logging, events, and the production dashboard. The build flags cannot change those.
 
 The built server picks its port from `PORT`, then from `--port` at build time, then `4000`. It reads `BRICK_ROLE` as `brick start` does, so one bundle can run as the API and as the worker:
 
@@ -71,7 +71,7 @@ A worker prints `Brick compiled worker running, serving no HTTP`. On `SIGINT` or
 
 The bundle includes the database driver your app has installed, `@effect/sql-sqlite-bun` or `@effect/sql-pg`. The other driver stays an import that never runs, so you do not need it installed.
 
-The production dashboard is the one part that stays outside. Its pages ship as files with `@brickkit/cli`, so a built server whose app passes `dashboard` to `brick()` imports `@brickkit/cli/production-dashboard` at run time. Install `@brickkit/cli` next to `server.js` in that case. Without a dashboard, the bundle needs nothing installed.
+The production dashboard is the one part that stays outside. Its pages ship as files with `@brickkit/cli`, so a built server whose app passes `dashboard` to `Brick.App()` imports `@brickkit/cli/production-dashboard` at run time. Install `@brickkit/cli` next to `server.js` in that case. Without a dashboard, the bundle needs nothing installed.
 
 `brick build` imports the entry to read its routes, so the entry must load without side effects such as opening a port. Before the build, it rewrites `<generated>/services.gen.ts` when the project has a config file.
 
@@ -79,7 +79,7 @@ The production dashboard is the one part that stays outside. Its pages ship as f
 
 | Flag                           | Default                      | Description                                                      |
 | :----------------------------- | :--------------------------- | :--------------------------------------------------------------- |
-| `[entry]`                      | `entry` from the config      | The module that default-exports the app.                         |
+| `[entry]`                      | `entry` from the config      | The module that exports the app.                                 |
 | `--outdir <dir>`               | `build.outdir`, `dist/brick` | The output folder.                                               |
 | `--port <number>`              | `4000`                       | The port the built server uses when `PORT` is not set.           |
 | `--dashboard-extension <file>` | `dashboard.extension`        | A dashboard extension module to build into `<outdir>/dashboard`. |
@@ -87,7 +87,7 @@ The production dashboard is the one part that stays outside. Its pages ship as f
 
 ## Config keys
 
-`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build: set `requestLogging` in `brick()` instead.
+`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build: set `requestLogging` in `Brick.App()` instead.
 
 ## Exit codes
 

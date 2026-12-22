@@ -26,7 +26,7 @@ class Billing extends Context.Service<Billing, { id: string }>()(
 class Actor extends Context.Service<Actor, { id: string }>()(
   "types/layer/Actor",
 ) {}
-const Authenticated = Brick.defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: () => Sessions,
 });
@@ -34,43 +34,42 @@ const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 const SessionsLive = Layer.succeed(Sessions)({ id: "u" });
 
 const orders = pgTable("orders", { id: text("id").primaryKey() });
-const shopDb = Brick.defineDatabase({
-  name: "shop",
+const shopDb = Brick.Database("shop", {
   engine: "postgres",
   tables: { orders },
 });
-const urlDb = Brick.defineDatabase({
+const urlDb = Brick.Database("plain", {
   postgres: "postgres://x",
   tables: { orders },
 });
 declare const client: PgClient;
 
-const plain = Brick.defineService("plain", { database: urlDb });
-const shop = Brick.defineService("shop", {
+const plain = Brick.Service("plain", { database: urlDb });
+const shop = Brick.Service("shop", {
   database: shopDb,
   uses: [Mailer],
   middleware: [Authenticated],
   events: { made: Schema.Struct({ id: Schema.String }) },
 });
 /** No `uses`, and a database that needs its client all the same. */
-const bare = Brick.defineService("bare", { database: shopDb });
+const bare = Brick.Service("bare", { database: shopDb });
 
 // ── what each service adds ─────────────────────────────────────────────
-const nothing = Brick.layer({ services: [plain] });
+const nothing = Brick.layer(Brick.App({ services: [plain] }));
 assert<
   Equal<
     typeof nothing,
     Layer.Layer<Brick.RunningApp, Cause.UnknownError, HttpRouter.HttpRouter>
   >
 >();
-const all = Brick.layer({ services: [plain, shop] });
+const all = Brick.layer(Brick.App({ services: [plain, shop] }));
 assert<
   Equal<
     Needs<typeof all>,
     HttpRouter.HttpRouter | Mailer | Sessions | Brick.PostgresClient<"shop">
   >
 >();
-const hosted = Brick.layer({ services: [bare] });
+const hosted = Brick.layer(Brick.App({ services: [bare] }));
 assert<
   Equal<
     Needs<typeof hosted>,
@@ -78,11 +77,15 @@ assert<
   >
 >();
 // A list that is not typed asks for nothing it can name.
-const untyped = Brick.layer({ services: [shop] as Brick.AnyService[] });
+const untyped = Brick.layer(
+  Brick.App({ services: [shop] as Brick.AnyService[] }),
+);
 assert<Equal<Needs<typeof untyped>, HttpRouter.HttpRouter>>();
-// What the listed actions of a service without `uses` need, as in brick().
+// What the listed actions of a service without `uses` need, as in Brick.App().
 const charge = plain.action({ name: "charge", execute: () => Billing });
-const checked = Brick.layer({ services: [plain], actions: [charge] });
+const checked = Brick.layer(
+  Brick.App({ services: [plain], actions: [charge] }),
+);
 assert<Equal<Needs<typeof checked>, HttpRouter.HttpRouter | Billing>>();
 
 // ── a host that provides it all, and hosts that do not ─────────────────
@@ -97,21 +100,66 @@ start(all.pipe(Layer.provide([SessionsLive, ClientLive])));
 start(all.pipe(Layer.provide([MailerLive, ClientLive])));
 // @ts-expect-error nothing provides the client of `shop`
 start(all.pipe(Layer.provide([MailerLive, SessionsLive])));
-const otherDb = Brick.defineDatabase({
-  name: "other",
+const otherDb = Brick.Database("other", {
   engine: "postgres",
   tables: { orders },
 });
 // @ts-expect-error the client of another database is not the client of `shop`
 start(hosted.pipe(Layer.provide(Layer.succeed(otherDb.Client)(client))));
 
-// ── options the host stands for ────────────────────────────────────────
-// @ts-expect-error a host provides its services with Layer.provide
-Brick.layer({ services: [plain], layer: MailerLive });
-// @ts-expect-error the dashboard listens on a port of its own
-Brick.layer({ services: [plain], dashboard: { port: 1 } });
-// @ts-expect-error every listener belongs to a service
-Brick.layer({ services: [plain], events: { listeners: [] } });
+// ── an app that still needs something, and one that does not ───────────
+const waiting = Brick.App({ services: [plain, shop] });
+assert<
+  Equal<
+    typeof waiting,
+    Brick.App<never, Mailer | Sessions | Brick.PostgresClient<"shop">>
+  >
+>();
+// @ts-expect-error it needs Mailer, among others
+void waiting.fetch("/");
+// @ts-expect-error
+void waiting.handle("/");
+// @ts-expect-error
+waiting.listen(0);
+// @ts-expect-error
+void waiting.serve({ port: 0 });
+// @ts-expect-error
+void waiting.start();
+// @ts-expect-error an app that still needs a service is not one that runs
+const runs: Brick.App = waiting;
+void runs;
+// What does not run it is there: the CLI reads the app through these.
+void waiting.openApiDocument();
+void waiting.definition.services;
+
+const whole = Brick.App({ services: [plain], layer: MailerLive });
+void whole.fetch("/");
+assert<Equal<typeof whole, Brick.App<Mailer, never>>>();
+assert<
+  Equal<Needs<ReturnType<typeof Brick.layer<never>>>, HttpRouter.HttpRouter>
+>();
+const wholeLayer = Brick.layer(whole);
+assert<Equal<Needs<typeof wholeLayer>, HttpRouter.HttpRouter>>();
+// Its own layer may leave the client of a database to the host.
+const mailed = Brick.App({
+  services: [shop],
+  layer: Layer.merge(MailerLive, SessionsLive),
+});
+const mailedLayer = Brick.layer(mailed);
+assert<
+  Equal<
+    Needs<typeof mailedLayer>,
+    HttpRouter.HttpRouter | Brick.PostgresClient<"shop">
+  >
+>();
+Brick.App({
+  services: [shop],
+  layer: Layer.mergeAll(
+    MailerLive,
+    SessionsLive,
+    Layer.succeed(shopDb.Client)(client),
+  ),
+}).listen(0);
 
 // ── the running app ────────────────────────────────────────────────────
 const program = Effect.gen(function* () {
@@ -128,12 +176,12 @@ assert<Equal<Needs<typeof shopDb.layer>, Brick.PostgresClient<"shop">>>();
 assert<Equal<typeof shopDb.name, "shop">>();
 Brick.syncSchema(shopDb);
 Brick.migrateDatabase(shopDb, "./drizzle");
-// @ts-expect-error a database without a URL needs a name, which tells its client apart
-Brick.defineDatabase({ engine: "postgres", tables: { orders } });
+// @ts-expect-error a database needs a name
+Brick.Database({ engine: "postgres", tables: { orders } });
 // @ts-expect-error only Postgres runs on a client of the host
-Brick.defineDatabase({ name: "x", engine: "sqlite", tables: { orders } });
+Brick.Database("x", { engine: "sqlite", tables: { orders } });
 // The CLI reads the app of a service whose database has no URL.
-Brick.brick({ services: [bare] });
+Brick.App({ services: [bare] });
 // Its services take `crud` and plugins like any other.
 Brick.crud(shop, {
   name: "order",

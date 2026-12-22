@@ -8,22 +8,12 @@ Test two things that wait for time to pass: a schedule that runs at 03:00 every 
 
 You need a Brick app with a SQLite database. [Test an action](/docs/guides/test-an-action) shows the test setup this guide builds on.
 
-## Export the schedule and the listener
+## Declare the schedule and the listener
 
-The app below deletes expired sessions at 03:00 Berlin time and sends a welcome email when someone signs up. The test passes the schedule and the listener to `TestApp.layer`, so export them with the tables and the `Mailer` service.
+The app below deletes expired sessions at 03:00 Berlin time and sends a welcome email when someone signs up. Both are declared on the `accounts` service, so `TestApp.layer` runs them with it. Export the service, the tables, and the `Mailer`.
 
 ```ts title="src/app.ts"
-import {
-  brick,
-  defineDatabase,
-  defineListener,
-  defineSchedule,
-  defineService,
-  emitEvent,
-  outboxTable,
-  scheduleTable,
-  syncSchema,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -34,12 +24,12 @@ export const sessions = sqliteTable("sessions", {
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-export const database = defineDatabase({
+export const database = Brick.Database("accounts", {
   sqlite: process.env.DATABASE_FILE ?? "./app.db",
   tables: {
     sessions,
-    schedules: scheduleTable("sqlite"),
-    outbox: outboxTable("sqlite"),
+    schedules: Brick.scheduleTable("sqlite"),
+    outbox: Brick.outboxTable("sqlite"),
   },
 });
 
@@ -48,8 +38,9 @@ export class Mailer extends Context.Service<
   { send: (to: string, subject: string) => Effect.Effect<void, Error> }
 >()("app/Mailer") {}
 
-export const accounts = defineService("accounts", {
+export const accounts = Brick.Service("accounts", {
   database,
+  uses: [Mailer],
   events: { signedUp: Schema.Struct({ email: Schema.String }) },
 });
 
@@ -59,12 +50,12 @@ export const signUp = accounts.action({
   input: Schema.Struct({ email: Schema.String }),
   output: Schema.Struct({ email: Schema.String }),
   execute: function* ({ input }) {
-    yield* emitEvent(accounts.events.signedUp, { email: input.email });
+    yield* Brick.emitEvent(accounts.events.signedUp, { email: input.email });
     return { email: input.email };
   },
 });
 
-export const welcome = defineListener({
+export const welcome = accounts.listener({
   name: "welcome-email",
   on: accounts.events.signedUp,
   run: function* ({ payload }) {
@@ -72,18 +63,19 @@ export const welcome = defineListener({
   },
 });
 
-export const cleanup = defineSchedule({
+export const cleanup = accounts.schedule({
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
-  run: function* ({ slot }) {
-    const db = yield* database.Database;
-    yield* db.delete(sessions).where(lt(sessions.expiresAt, new Date(slot)));
+  run: function* ({ slot, ctx }) {
+    yield* ctx.db
+      .delete(sessions)
+      .where(lt(sessions.expiresAt, new Date(slot)));
   },
 });
 
 // Creates the tables at startup. Use migrations in production.
-export const migrated = Layer.effectDiscard(syncSchema(database)).pipe(
+export const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
@@ -91,10 +83,9 @@ const MailerLive = Layer.succeed(Mailer)({
   send: (to, subject) => Effect.log(`Mail to ${to}: ${subject}`),
 });
 
-export default brick({
+export default Brick.App({
   services: [accounts],
   layer: Layer.mergeAll(migrated, MailerLive),
-  events: { listeners: [welcome], schedules: [cleanup] },
 });
 ```
 
@@ -120,12 +111,10 @@ import { TestClock } from "effect/testing";
 import {
   Mailer,
   accounts,
-  cleanup,
   database,
   migrated,
   sessions,
   signUp,
-  welcome,
 } from "../src/app";
 
 // A mailer that fails its first send, then records each mail.
@@ -144,8 +133,6 @@ const app = TestApp.layer({
   services: [accounts],
   layer: Layer.mergeAll(migrated, FlakyMailer),
   events: {
-    listeners: [welcome],
-    schedules: [cleanup],
     dispatch: { timer: false },
   },
 });

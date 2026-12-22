@@ -26,15 +26,15 @@ test.each(["src", "dist"])(
     const directory = await tempProject("dev-reload");
     const port = freePort();
     const service = (value: string) => `import { Effect } from "effect";
-import { defineService } from "@brickkit/core";
-export const svc = defineService("rt");
+import * as Brick from "@brickkit/core";
+export const svc = Brick.Service("rt");
 svc.action({ name: "hi", execute: () => Effect.succeed({ v: "${value}" }) });`;
     await writeFile(join(directory, "svc.ts"), service("ONE"));
     await writeFile(
       join(directory, "main.ts"),
-      `import { brick } from "@brickkit/core";
+      `import * as Brick from "@brickkit/core";
 import { svc } from "./svc";
-export default brick({ services: [svc], prefix: "/custom", requestLogging: false });`,
+export default Brick.App({ services: [svc], prefix: "/custom", requestLogging: false });`,
     );
     const child = Bun.spawn(
       [

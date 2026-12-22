@@ -7,34 +7,34 @@ snippets: checked
 The Workflows view lists the runs of your app's workflow engine, newest first, and opens each run with its payload, its activities, and its clocks. It appears when the app's layer has a `workflowEngine`. This listener runs as a workflow:
 
 ```ts
-import {
-  Activity,
-  DurableClock,
-  defineDatabase,
-  defineListener,
-  outboxTable,
-  workflowEngine,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const database = defineDatabase({
-  tables: { outbox: outboxTable("sqlite") },
+const database = Brick.Database("main", {
+  tables: { outbox: Brick.outboxTable("sqlite") },
   sqlite: "app.sqlite",
 });
-export const layer = workflowEngine(database);
+export const layer = Brick.workflowEngine(database);
+const shop = Brick.Service("shop", {
+  database,
+  uses: [Brick.WorkflowEngine.WorkflowEngine],
+});
 // ---cut---
-const fulfil = defineListener({
+shop.listener({
   name: "fulfil",
   on: "shop.placed",
   workflow: true,
   run: function* () {
-    yield* Activity.make({
+    yield* Brick.Activity.make({
       name: "reserve",
       success: Schema.String,
       execute: Effect.succeed("reserved"),
     });
-    yield* DurableClock.sleep({ name: "cooldown", duration: "10 minutes" });
-    yield* Activity.make({ name: "charge", execute: Effect.void });
+    yield* Brick.DurableClock.sleep({
+      name: "cooldown",
+      duration: "10 minutes",
+    });
+    yield* Brick.Activity.make({ name: "charge", execute: Effect.void });
   },
 });
 ```

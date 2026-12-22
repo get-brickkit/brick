@@ -1,6 +1,6 @@
 // Type-level tests for useService typed from the generated contract. Checked by tsc (`bun run typecheck`), not run.
 import { Effect, Schema } from "effect";
-import { defineService, useService, type StandardError } from "../src";
+import * as Brick from "../src";
 
 /** What `_brick/contract.ts` writes for an action: `BrickClientAction<Input, Output, Errors>`. */
 interface ContractAction<I, O> {
@@ -28,11 +28,11 @@ declare module "../src/rpc" {
   interface BrickServices extends Contract {}
 }
 
-const billing = defineService("contract_billing");
-const client = useService(billing, { from: "orders" });
+const billing = Brick.Service("contract_billing");
+const client = Brick.useService(billing, { from: "orders" });
 
 // Typed from the service's name: no actions are named.
-const receipt: Effect.Effect<{ receipt: string }, StandardError> =
+const receipt: Effect.Effect<{ receipt: string }, Brick.StandardError> =
   client.charge({ cents: 5 });
 void receipt;
 void client.charge({ cents: 5 }, { caller: "x" });
@@ -48,8 +48,8 @@ void client.live;
 void client.invoice.close();
 
 // A service the contract does not describe stays untyped.
-const other = defineService("contract_unlisted");
-void useService(other).anything({ goes: true });
+const other = Brick.Service("contract_unlisted");
+void Brick.useService(other).anything({ goes: true });
 
 // Naming the actions still works, with or without the contract.
 const charge = billing.action({
@@ -58,7 +58,7 @@ const charge = billing.action({
   output: Schema.Struct({ receipt: Schema.String }),
   execute: () => Effect.succeed({ receipt: "r" }),
 });
-const named = useService<{ charge: typeof charge }>(billing);
+const named = Brick.useService<{ charge: typeof charge }>(billing);
 void named.charge({ cents: 1 });
 // @ts-expect-error: cents is a number
 void named.charge({ cents: "1" });

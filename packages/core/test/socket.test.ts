@@ -5,19 +5,7 @@ import {
   type BrickClientSocket,
 } from "../src/client";
 import { Context, Effect, Layer, Schema } from "effect";
-import {
-  BrickError,
-  Forbidden,
-  Unauthorized,
-  brick,
-  defineService,
-  localBroker,
-  defineMiddleware,
-  runInTransaction,
-  type Service,
-  type SocketBroker,
-  type SocketBrokerMessage,
-} from "../src";
+import * as Brick from "../src";
 import { defineServiceSocket } from "../src/socket";
 import type { SocketSession } from "../src/socket-types";
 import { track } from "./helpers";
@@ -42,7 +30,7 @@ class Actor extends Context.Service<Actor, { id: string }>()(
 ) {}
 
 /** Resolves the caller from the `x-user` header: anyone, `anon` without one. */
-const AnyCaller = defineMiddleware({
+const AnyCaller = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) =>
     Effect.succeed({ id: request.headers.get("x-user") ?? "anon" }),
@@ -55,11 +43,11 @@ class TooLong extends Schema.TaggedError<TooLong>()(
 ) {}
 
 const contract = chatContract<{ say: string }>("/v2/chat/live");
-const startOne = (service: Service<any, any, any>) =>
+const startOne = (service: Brick.Service<any, any, any>) =>
   start({ services: [service] });
 
 function echo() {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -84,7 +72,7 @@ it("round trips through a real listener", async () => {
 });
 
 it("decodes input and encodes output through their Schemas", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { when: Schema.Date },
@@ -102,7 +90,7 @@ it("decodes input and encodes output through their Schemas", async () => {
 });
 
 it("sends a declared handler error to the client and keeps the connection open", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -161,7 +149,7 @@ it("sends a declared handler error to the client and keeps the connection open",
 });
 
 it("answers a declared error, failed or thrown", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -208,7 +196,7 @@ it("answers a declared error, failed or thrown", async () => {
 });
 
 it("closes on an error code the socket does not declare, and logs it", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -217,10 +205,10 @@ it("closes on an error code the socket does not declare, and logs it", async () 
     handlers: {
       say: ({ input }) =>
         input === "standard"
-          ? Effect.fail(new Forbidden())
+          ? Effect.fail(new Brick.Forbidden())
           : // As a nested action's own code would arrive.
             Effect.fail(
-              new BrickError({
+              new Brick.BrickError({
                 code: "HTTP_ERROR",
                 message: "Upstream failed",
                 status: 502,
@@ -251,7 +239,7 @@ it("closes on an error code the socket does not declare, and logs it", async () 
 });
 
 it("closes on a defect in a handler, and keeps it out of the client", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -279,7 +267,7 @@ it("closes on a defect in a handler, and keeps it out of the client", async () =
 });
 
 it("rejects the client's join when deciding it fails with an error", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: {},
@@ -287,7 +275,7 @@ it("rejects the client's join when deciding it fails with an error", async () =>
     allowMissingOrigin: true,
     join: () =>
       Effect.fail(
-        new BrickError({
+        new Brick.BrickError({
           code: "FORBIDDEN",
           message: "No access",
           status: 403,
@@ -309,7 +297,7 @@ it("rejects the client's join when deciding it fails with an error", async () =>
 });
 
 it("lets handlers use the services of the app's layer", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -334,15 +322,15 @@ it("lets handlers use the services of the app's layer", async () => {
 it("resolves the middleware again before every message and refuses once it fails", async () => {
   let active = true;
   let handled = 0;
-  const Session = defineMiddleware({
+  const Session = Brick.Middleware({
     provides: Actor,
-    error: Unauthorized,
+    error: Brick.Unauthorized,
     resolve: ({ request }) =>
       active && request.headers.get("cookie") === "session=yes"
         ? Effect.succeed({ id: "a" })
-        : Effect.fail(new Unauthorized({ message: "Sign in" })),
+        : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
   });
-  const service = defineService("chat", { middleware: [Session] });
+  const service = Brick.Service("chat", { middleware: [Session] });
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -372,7 +360,7 @@ it("resolves the middleware again before every message and refuses once it fails
 it("lets a failing guard deny the upgrade and a later message", async () => {
   const banned = new Set(["bad"]);
   let handled = 0;
-  const service = defineService("chat", { middleware: [AnyCaller] });
+  const service = Brick.Service("chat", { middleware: [AnyCaller] });
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -381,7 +369,7 @@ it("lets a failing guard deny the upgrade and a later message", async () => {
     guard: function* () {
       const actor = yield* Actor;
       if (banned.has(actor.id))
-        return yield* new Forbidden({ message: "Banned" });
+        return yield* new Brick.Forbidden({ message: "Banned" });
     },
     handlers: {
       say: function* ({ input, socket }) {
@@ -404,9 +392,9 @@ it("lets a failing guard deny the upgrade and a later message", async () => {
 });
 
 it("answers 500 when the middleware dies, and logs it", async () => {
-  const service = defineService("chat", {
+  const service = Brick.Service("chat", {
     middleware: [
-      defineMiddleware({
+      Brick.Middleware({
         provides: Actor,
         resolve: () => Effect.die(new Error("broken context")),
       }),
@@ -429,7 +417,7 @@ it("answers 500 when the middleware dies, and logs it", async () => {
 });
 
 it("checks same-origin, configured origins, and missing origins separately", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: {},
@@ -451,7 +439,7 @@ it("checks same-origin, configured origins, and missing origins separately", asy
 });
 
 it("refuses a client without an Origin when the socket sets allowMissingOrigin: false", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: {},
@@ -469,7 +457,7 @@ it("refuses a client without an Origin when the socket sets allowMissingOrigin: 
 });
 
 it("accepts same-origin browsers behind a TLS-terminating proxy", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({ name: "live", input: {}, output: {}, handlers: {} });
   const url = startOne(service) + "/v2/chat/live";
   expect(await upgradeStatus(url, { origin: "https://chat.example.com" })).toBe(
@@ -507,7 +495,7 @@ for (const [payload, code] of [
 it("serializes async handlers and cleans up once", async () => {
   const seen: number[] = [];
   let cleanups = 0;
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.Number },
@@ -527,7 +515,7 @@ it("serializes async handlers and cleans up once", async () => {
       }),
   });
   const app = track(
-    brick({ services: [service], docs: false, requestLogging: false }),
+    Brick.App({ services: [service], docs: false, requestLogging: false }),
   );
   const ws = await open(`http://localhost:${app.listen(0).port}/api/chat/live`);
   const result = message(ws);
@@ -543,7 +531,7 @@ it("serializes async handlers and cleans up once", async () => {
 
 it("runs the close hook of connections still open when the app stops", async () => {
   let cleanups = 0;
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: {},
@@ -555,7 +543,7 @@ it("runs the close hook of connections still open when the app stops", async () 
         cleanups++;
       }),
   });
-  const app = brick({
+  const app = Brick.App({
     services: [service],
     docs: false,
     requestLogging: false,
@@ -567,7 +555,7 @@ it("runs the close hook of connections still open when the app stops", async () 
 
 it("bounds pending messages while a handler is blocked", async () => {
   const gate = Promise.withResolvers<void>();
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.Number },
@@ -584,7 +572,7 @@ it("bounds pending messages while a handler is blocked", async () => {
 });
 
 it("rejects conflicting routes and declarations", () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   const config = { name: "live", input: {}, output: {}, handlers: {} };
   service.socket(config);
   expect(() => service.socket(config)).toThrow(
@@ -592,13 +580,13 @@ it("rejects conflicting routes and declarations", () => {
   );
   // An explicit path is relative to the service: `/api/chat/live` again.
   service.socket({ ...config, name: "other", path: "/live" });
-  expect(() => brick({ services: [service] })).toThrow(
+  expect(() => Brick.App({ services: [service] })).toThrow(
     "duplicate socket route",
   );
 });
 
 it("rejects HTTP route conflicts and dynamic socket paths", () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   expect(() =>
     service.socket({
       name: "bad",
@@ -615,7 +603,7 @@ it("rejects HTTP route conflicts and dynamic socket paths", () => {
     method: "GET",
     execute: () => Effect.void,
   });
-  expect(() => brick({ services: [service], prefix: "/v2" })).toThrow(
+  expect(() => Brick.App({ services: [service], prefix: "/v2" })).toThrow(
     "conflicts with a socket",
   );
 });
@@ -627,9 +615,9 @@ it("does not start a handler when the middleware resolves after closure", async 
   let resolutions = 0;
   let handled = 0;
   let cleanups = 0;
-  const service = defineService("chat", {
+  const service = Brick.Service("chat", {
     middleware: [
-      defineMiddleware({
+      Brick.Middleware({
         provides: Actor,
         resolve: () =>
           Effect.gen(function* () {
@@ -681,7 +669,7 @@ it("closes oversized native frames", async () => {
 });
 
 it("lets a handler emit to rooms through its socket", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -699,7 +687,7 @@ it("lets a handler emit to rooms through its socket", async () => {
 });
 
 function roomsApp(maxRooms?: number) {
-  const service = defineService("chat", { middleware: [AnyCaller] });
+  const service = Brick.Service("chat", { middleware: [AnyCaller] });
   const live = service.socket({
     name: "live",
     input: {},
@@ -814,7 +802,7 @@ it("validates emits at the call site and reserves $ event names", async () => {
   await expect(run(live.kick("doc:1", { also: "nope" }))).rejects.toThrow(
     "Invalid socket room",
   );
-  const service = defineService("other");
+  const service = Brick.Service("other");
   expect(() =>
     service.socket({
       name: "live",
@@ -835,7 +823,7 @@ it("validates emits at the call site and reserves $ event names", async () => {
 });
 
 it("refuses output its JSON codec cannot encode", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   const live = service.socket({
     name: "live",
     input: {},
@@ -849,9 +837,9 @@ it("refuses output its JSON codec cannot encode", async () => {
 
 function tokenApp() {
   const seen: { auth: string | null; protocol: string | null }[] = [];
-  const Token = defineMiddleware({
+  const Token = Brick.Middleware({
     provides: Actor,
-    error: Unauthorized,
+    error: Brick.Unauthorized,
     resolve: ({ request }) =>
       Effect.suspend(() => {
         seen.push({
@@ -861,10 +849,10 @@ function tokenApp() {
         const id = request.headers.get("authorization")?.slice(7);
         return id
           ? Effect.succeed({ id })
-          : Effect.fail(new Unauthorized({ message: "Sign in" }));
+          : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
       }),
   });
-  const service = defineService("chat", { middleware: [Token] });
+  const service = Brick.Service("chat", { middleware: [Token] });
   const live = service.socket({
     name: "live",
     input: { say: Schema.String, crash: Schema.Null },
@@ -1011,7 +999,7 @@ it("replays what a reconnecting client missed and reports gaps", () =>
   replayScenario());
 
 it("delivers an emit published while a joining client's history is read", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   const live = service.socket({
     name: "live",
     input: {},
@@ -1021,9 +1009,9 @@ it("delivers an emit published while a joining client's history is read", async 
     join: () => Effect.succeed(true),
     handlers: {},
   });
-  const inner = localBroker();
+  const inner = Brick.localBroker();
   let emitOnce: (() => Promise<unknown>) | undefined;
-  const broker: SocketBroker = {
+  const broker: Brick.SocketBroker = {
     ...inner,
     // Emits after the snapshot is taken, before the client is subscribed.
     async history(topic, since, replay) {
@@ -1051,9 +1039,9 @@ it("delivers an emit published while a joining client's history is read", async 
 });
 
 it("reports a gap to a client whose room expired and was then recreated", async () => {
-  const broker = localBroker();
+  const broker = Brick.localBroker();
   const replay = { keep: 10, maxAgeMs: 20 };
-  const message = (n: number): SocketBrokerMessage => ({
+  const message = (n: number): Brick.SocketBrokerMessage => ({
     type: "emit",
     topic: "room",
     frame: String(n),
@@ -1070,14 +1058,14 @@ it("reports a gap to a client whose room expired and was then recreated", async 
 });
 
 it("checks replay settings and broker support", () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   const config = { name: "live", input: {}, output: {}, handlers: {} };
   expect(() =>
     service.socket({ ...config, replay: { keep: 0, maxAgeMs: 1000 } }),
   ).toThrow("replay");
   service.socket({ ...config, replay: { keep: 10, maxAgeMs: 1000 } });
   expect(() =>
-    brick({
+    Brick.App({
       services: [service],
       sockets: { broker: { publish() {}, subscribe: () => () => {} } },
     }),
@@ -1085,7 +1073,7 @@ it("checks replay settings and broker support", () => {
 });
 
 it("doesn't replay a room's messages from before the client could join it", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   let allowed = false;
   const live = service.socket({
     name: "live",
@@ -1145,7 +1133,7 @@ it("doesn't replay a room's messages from before the client could join it", asyn
 
 it("signs replay sequences, and refuses an empty secret", async () => {
   const build = () => {
-    const service = defineService("chat");
+    const service = Brick.Service("chat");
     const live = service.socket({
       name: "live",
       input: {},
@@ -1172,7 +1160,7 @@ it("signs replay sequences, and refuses an empty secret", async () => {
 });
 
 it("refuses a replayed emit that its room and sequence would push past the frame limit", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   const live = service.socket({
     name: "live",
     input: {},
@@ -1199,7 +1187,7 @@ it("refuses a replayed emit that its room and sequence would push past the frame
 
 it("emits { after: tx } when the transaction commits, and drops it when it rolls back", async () => {
   const sent: unknown[] = [];
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   const live = service.socket({
     name: "live",
     input: {},
@@ -1207,7 +1195,7 @@ it("emits { after: tx } when the transaction commits, and drops it when it rolls
     handlers: {},
   });
   track(
-    brick({
+    Brick.App({
       services: [service],
       requestLogging: false,
       sockets: {
@@ -1222,7 +1210,7 @@ it("emits { after: tx } when the transaction commits, and drops it when it rolls
     transaction: (fn: (tx: object) => Effect.Effect<unknown>) => fn({}),
   };
   await run(
-    runInTransaction(db, (tx) =>
+    Brick.runInTransaction(db, (tx) =>
       Effect.gen(function* () {
         yield* live.emit("doc:1", "message", "committed", { after: tx });
         expect(sent).toHaveLength(0);
@@ -1232,7 +1220,7 @@ it("emits { after: tx } when the transaction commits, and drops it when it rolls
   expect(sent).toHaveLength(1);
   await run(
     Effect.flip(
-      runInTransaction(db, (tx) =>
+      Brick.runInTransaction(db, (tx) =>
         live
           .emit("doc:1", "message", "rolled back", { after: tx })
           .pipe(Effect.andThen(Effect.fail("boom"))),
@@ -1252,7 +1240,7 @@ it("denies a guard that succeeds with a verdict, as an old authorize returned on
   const error = spyOn(console, "error").mockImplementation(() => {});
   try {
     for (const verdict of [false, true, null, 0, ""]) {
-      const service = defineService("chat");
+      const service = Brick.Service("chat");
       service.socket({
         name: "live",
         input: {},
@@ -1273,7 +1261,7 @@ it("denies a guard that succeeds with a verdict, as an old authorize returned on
 
 it("denies the upgrade and a later message for a refusal the middleware declared with a 401", async () => {
   let active = true;
-  const Session = defineMiddleware({
+  const Session = Brick.Middleware({
     provides: Actor,
     error: SessionExpired,
     resolve: () =>
@@ -1281,7 +1269,7 @@ it("denies the upgrade and a later message for a refusal the middleware declared
         ? Effect.succeed({ id: "a" })
         : Effect.fail(new SessionExpired({ message: "Session expired" })),
   });
-  const service = defineService("chat", { middleware: [Session] });
+  const service = Brick.Service("chat", { middleware: [Session] });
   service.socket({
     name: "live",
     input: { say: Schema.String },
@@ -1299,12 +1287,12 @@ it("denies the upgrade and a later message for a refusal the middleware declared
 });
 
 it("opens a public socket without the service's middleware", async () => {
-  const Never = defineMiddleware({
+  const Never = Brick.Middleware({
     provides: Actor,
-    error: Unauthorized,
-    resolve: () => Effect.fail(new Unauthorized({ message: "Sign in" })),
+    error: Brick.Unauthorized,
+    resolve: () => Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
   });
-  const service = defineService("chat", { middleware: [Never] });
+  const service = Brick.Service("chat", { middleware: [Never] });
   service.socket({
     name: "live",
     public: true,
@@ -1331,7 +1319,7 @@ it("opens a public socket without the service's middleware", async () => {
 it("gives a handler a stable socket id and the rooms of the connection, and calls leave", async () => {
   const log: string[] = [];
   const ids = new Set<string>();
-  const service = defineService("presence", { middleware: [AnyCaller] });
+  const service = Brick.Service("presence", { middleware: [AnyCaller] });
   const live = service.socket({
     name: "live",
     input: { ping: Schema.String },
@@ -1399,7 +1387,7 @@ it("gives a handler a stable socket id and the rooms of the connection, and call
 it("calls leave for a room whose join finished after the connection closed", async () => {
   const log: string[] = [];
   const present = new Set<string>();
-  const service = defineService("presence", { middleware: [AnyCaller] });
+  const service = Brick.Service("presence", { middleware: [AnyCaller] });
   service.socket({
     name: "live",
     input: { ping: Schema.String },
@@ -1436,7 +1424,7 @@ it("calls leave for a room whose join finished after the connection closed", asy
 
 it("queues the leave of a kick behind the messages the connection sent", async () => {
   const log: string[] = [];
-  const service = defineService("presence", { middleware: [AnyCaller] });
+  const service = Brick.Service("presence", { middleware: [AnyCaller] });
   const live = service.socket({
     name: "live",
     input: { slow: Schema.String },
@@ -1497,7 +1485,7 @@ it("gives a session a leave only when the socket declares one", async () => {
 });
 
 it("emits and kicks only in the running app when two apps serve the service", async () => {
-  const service = defineService("chat");
+  const service = Brick.Service("chat");
   const live = service.socket({
     name: "live",
     input: { say: Schema.String, kick: Schema.String },

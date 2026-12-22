@@ -3,20 +3,7 @@ import { getTableName, sql } from "drizzle-orm";
 import { getTableConfig as pgTableConfig } from "drizzle-orm/pg-core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
-import {
-  brick,
-  defineDatabase,
-  definePlugin,
-  defineListener,
-  defineService,
-  emitEvent,
-  getHostHooks,
-  outboxTable,
-  scheduleTable,
-  satisfiesRange,
-  type BrickApp,
-  type PluginHookArgs,
-} from "../src";
+import * as Brick from "../src";
 import { version } from "../package.json";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { get, postJson, track } from "./helpers";
@@ -29,17 +16,18 @@ const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
 
 const pages = sqliteTable("dp_pages", { id: text("id").primaryKey() });
-const sqlite = () => defineDatabase({ tables: { pages }, sqlite: ":memory:" });
+const sqlite = () =>
+  Brick.Database("sqlite", { tables: { pages }, sqlite: ":memory:" });
 function host(engine: "sqlite" | "postgres" = "sqlite") {
   // Postgres is only built here, never connected; typed as SQLite for brevity.
   const database =
     engine === "sqlite"
       ? sqlite()
-      : (defineDatabase({
+      : (Brick.Database("main", {
           tables: { pages },
           postgres: "postgres://unused",
         }) as unknown as ReturnType<typeof sqlite>);
-  const service = defineService("pages", { database });
+  const service = Brick.Service("pages", { database });
   const page = service.resource({ name: "page", table: pages, id: pages.id });
   return { database, service, page };
 }
@@ -47,7 +35,7 @@ function host(engine: "sqlite" | "postgres" = "sqlite") {
 const withDefault = <S extends Schema.Top>(schema: S, value: S["Type"]) =>
   schema.pipe(Schema.withDecodingDefault(Effect.succeed(value)));
 
-const notes = definePlugin({
+const notes = Brick.Plugin({
   name: "@acme/brick-notes",
   brick: ">=0.10.0",
   options: Schema.Struct({
@@ -101,13 +89,13 @@ describe("satisfiesRange", () => {
     ["0.12.5", ">0.12.4", true],
     ["0.12.4", ">0.12.4", false],
   ])("%s in %s is %s", (version, range, expected) => {
-    expect(satisfiesRange(version, range)).toBe(expected);
+    expect(Brick.satisfiesRange(version, range)).toBe(expected);
   });
 });
 
-describe("definePlugin manifest", () => {
+describe("Brick.Plugin manifest", () => {
   it("rejects an unsupported Brick version, naming both", () => {
-    const old = definePlugin({
+    const old = Brick.Plugin({
       name: "@acme/brick-old",
       brick: "^0.0.1",
       resource: () => ({}),
@@ -128,15 +116,15 @@ describe("definePlugin manifest", () => {
     expect(() => notes({ access: "everyone" })).toThrow(
       /@acme\/brick-notes: option "access"/,
     );
-    const none = definePlugin({ name: "@acme/none", resource: () => ({}) });
+    const none = Brick.Plugin({ name: "@acme/none", resource: () => ({}) });
     expect(() => (none as any)({ extra: 1 })).toThrow(
       "@acme/none takes no options",
     );
   });
 
   it("checks requires on the same host", () => {
-    const base = definePlugin({ name: "@acme/base", resource: () => ({}) });
-    const needsBase = definePlugin({
+    const base = Brick.Plugin({ name: "@acme/base", resource: () => ({}) });
+    const needsBase = Brick.Plugin({
       name: "@acme/needs-base",
       requires: ["@acme/base"],
       resource: () => ({ ok: true }),
@@ -159,16 +147,18 @@ describe("definePlugin manifest", () => {
     expect(() => service.use(notes() as never)).toThrow(
       "@acme/brick-notes cannot be installed on a service; use resource.use()",
     );
-    expect(() => brick({ services: [service], plugins: [notes()] })).toThrow(
+    expect(() =>
+      Brick.App({ services: [service], plugins: [notes()] }),
+    ).toThrow(
       "@acme/brick-notes cannot be installed on the app; use resource.use()",
     );
-    expect(() => definePlugin({ name: "@acme/empty" })).toThrow(
+    expect(() => Brick.Plugin({ name: "@acme/empty" })).toThrow(
       'Plugin "@acme/empty" needs a resource, service or app part to install',
     );
   });
 
   it("lists its capabilities for the directory and lint", () => {
-    const listed = definePlugin({
+    const listed = Brick.Plugin({
       name: "@acme/brick-mod",
       description: "A mod",
       brick: "^0.16.0",
@@ -216,7 +206,7 @@ describe("plugin tables", () => {
         }).pipe(Effect.orDie),
     });
     const app = track(
-      brick({ services: [service], layer: migrate, requestLogging: false }),
+      Brick.App({ services: [service], layer: migrate, requestLogging: false }),
     );
     expect(await (await postJson(app, "/api/pages/write")).text()).toBe(
       "1700000000000",
@@ -242,7 +232,7 @@ describe("plugin tables", () => {
   it("drops the tables of an install whose host setup fails", () => {
     const { database, service, page } = host();
     const before = Object.keys(database.tables);
-    const failing = definePlugin({
+    const failing = Brick.Plugin({
       name: "@acme/failing",
       service: () => {
         page.use(notes());
@@ -265,7 +255,7 @@ describe("plugin tables", () => {
   });
 
   it("needs a host database", () => {
-    const bare = defineService("bare");
+    const bare = Brick.Service("bare");
     const thing = bare.resource({ name: "thing", table: pages, id: pages.id });
     expect(() => thing.use(notes())).toThrow(
       '@acme/brick-notes owns tables, so service "bare" needs a database',
@@ -276,7 +266,7 @@ describe("plugin tables", () => {
 describe("plugin hooks", () => {
   it("stores a plugin's hooks on its host, and they can use the app's services", async () => {
     const seen: string[] = [];
-    const audit = definePlugin({
+    const audit = Brick.Plugin({
       name: "@acme/brick-audit",
       resource: ({ hooks }) => {
         hooks.afterCreate(({ row }) =>
@@ -289,21 +279,21 @@ describe("plugin hooks", () => {
       },
     });
     const { page, service } = host();
-    expect(getHostHooks(page)).toBeUndefined();
+    expect(Brick.getHostHooks(page)).toBeUndefined();
     page.use(audit());
-    const [hook] = getHostHooks(page)!.afterCreate!;
+    const [hook] = Brick.getHostHooks(page)!.afterCreate!;
     await run(
       hook!({
         ctx: {},
         tx: {},
         resource: page,
         row: { id: 1 },
-      } as PluginHookArgs["afterCreate"]).pipe(
+      } as Brick.PluginHookArgs["afterCreate"]).pipe(
         Effect.provideService(Labeller, { label: "audit" }),
       ),
     );
     expect(seen).toEqual(["audit:1"]);
-    expect(getHostHooks(service)).toBeUndefined();
+    expect(Brick.getHostHooks(service)).toBeUndefined();
   });
 });
 
@@ -311,7 +301,7 @@ describe("app part and lifecycle", () => {
   it("starts in install order, stops in reverse, with middleware", async () => {
     const calls: string[] = [];
     const lifecycle = (name: string) =>
-      definePlugin({
+      Brick.Plugin({
         name,
         options: Schema.Struct({
           label: Schema.String.pipe(
@@ -333,7 +323,7 @@ describe("app part and lifecycle", () => {
         resource: () => ({}),
       });
     const first = lifecycle("@acme/first");
-    const blocker = definePlugin({
+    const blocker = Brick.Plugin({
       name: "@acme/blocker",
       app: ({ middleware }) => {
         middleware(({ request }) =>
@@ -361,7 +351,7 @@ describe("app part and lifecycle", () => {
     const { service, page } = host();
     page.use(first());
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         requestLogging: false,
         plugins: [lifecycle("@acme/second")(), blocker()],
@@ -396,8 +386,8 @@ describe("app part and lifecycle", () => {
     ]);
   });
 
-  it("refuses a plugin passed to brick() that a resource already installed", () => {
-    const audit = definePlugin({
+  it("refuses a plugin passed to Brick.App() that a resource already installed", () => {
+    const audit = Brick.Plugin({
       name: "@acme/audit",
       app: () => {},
       resource: () => ({}),
@@ -407,29 +397,33 @@ describe("app part and lifecycle", () => {
     page.use(instance);
     for (const again of [instance, audit()])
       expect(() =>
-        brick({ services: [service], requestLogging: false, plugins: [again] }),
+        Brick.App({
+          services: [service],
+          requestLogging: false,
+          plugins: [again],
+        }),
       ).toThrow(
-        `Plugin @acme/audit is already installed with ${service.name}.${page.name}.use(), which runs its app part too; remove it from brick({ plugins })`,
+        `Plugin @acme/audit is already installed with ${service.name}.${page.name}.use(), which runs its app part too; remove it from Brick.App({ plugins })`,
       );
-    const onApp = definePlugin({ name: "@acme/app", app: () => {} });
-    expect(() => brick({ services: [], plugins: [onApp(), onApp()] })).toThrow(
-      "Plugin @acme/app is installed on the app twice",
-    );
-    expect(() => brick({ services: [], plugins: [{} as never] })).toThrow(
-      "brick({ plugins }) takes instances from definePlugin()",
+    const onApp = Brick.Plugin({ name: "@acme/app", app: () => {} });
+    expect(() =>
+      Brick.App({ services: [], plugins: [onApp(), onApp()] }),
+    ).toThrow("Plugin @acme/app is installed on the app twice");
+    expect(() => Brick.App({ services: [], plugins: [{} as never] })).toThrow(
+      "Brick.App({ plugins }) takes instances from Brick.Plugin()",
     );
   });
 
   it("a failed start stops what started and rethrows", async () => {
     const calls: string[] = [];
-    const ok = definePlugin({
+    const ok = Brick.Plugin({
       name: "@acme/ok",
       app: ({ on }) => {
         on("start", () => Effect.sync(() => void calls.push("start ok")));
         on("stop", () => Effect.sync(() => void calls.push("stop ok")));
       },
     });
-    const broken = definePlugin({
+    const broken = Brick.Plugin({
       name: "@acme/broken",
       requires: ["@acme/ok"],
       app: ({ on }) => {
@@ -437,11 +431,13 @@ describe("app part and lifecycle", () => {
         on("stop", () => Effect.sync(() => void calls.push("stop broken")));
       },
     });
-    expect(() => brick({ services: [], plugins: [broken(), ok()] })).toThrow(
-      "@acme/broken requires @acme/ok, installed in brick({ plugins }) before it",
+    expect(() =>
+      Brick.App({ services: [], plugins: [broken(), ok()] }),
+    ).toThrow(
+      "@acme/broken requires @acme/ok, installed in Brick.App({ plugins }) before it",
     );
     const app = track(
-      brick({
+      Brick.App({
         services: [],
         requestLogging: false,
         plugins: [ok(), broken()],
@@ -452,13 +448,13 @@ describe("app part and lifecycle", () => {
   });
 
   it("listen refuses to serve when a plugin fails to start", async () => {
-    const broken = definePlugin({
+    const broken = Brick.Plugin({
       name: "@acme/broken",
       app: ({ on }) =>
         on("start", () => Effect.fail(new Error("no connection"))),
     });
     const logged = spyOn(console, "error").mockImplementation(() => {});
-    const app = brick({
+    const app = Brick.App({
       services: [],
       requestLogging: false,
       plugins: [broken()],
@@ -478,7 +474,7 @@ describe("app part and lifecycle", () => {
 
   it("listen serves once the plugins have started", async () => {
     const calls: string[] = [];
-    const slow = definePlugin({
+    const slow = Brick.Plugin({
       name: "@acme/slow",
       app: ({ on }) => {
         on(
@@ -491,7 +487,7 @@ describe("app part and lifecycle", () => {
         on("stop", () => Effect.sync(() => void calls.push("stopped")));
       },
     });
-    const app = brick({
+    const app = Brick.App({
       services: [],
       requestLogging: false,
       plugins: [slow()],
@@ -509,7 +505,7 @@ describe("app part and lifecycle", () => {
 
   it("warns once when app.fetch serves an app nothing started", async () => {
     const calls: string[] = [];
-    const hooked = definePlugin({
+    const hooked = Brick.Plugin({
       name: "@acme/hooked",
       app: ({ on }) => {
         on("start", () => Effect.sync(() => void calls.push("started")));
@@ -518,7 +514,7 @@ describe("app part and lifecycle", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       const mounted = track(
-        brick({ services: [], requestLogging: false, plugins: [hooked()] }),
+        Brick.App({ services: [], requestLogging: false, plugins: [hooked()] }),
       );
       await mounted.fetch("http://localhost/_health");
       await mounted.fetch("http://localhost/_health");
@@ -529,7 +525,7 @@ describe("app part and lifecycle", () => {
         ],
       ]);
       const started = track(
-        brick({ services: [], requestLogging: false, plugins: [hooked()] }),
+        Brick.App({ services: [], requestLogging: false, plugins: [hooked()] }),
       );
       await started.start();
       await started.fetch("http://localhost/_health");
@@ -540,7 +536,7 @@ describe("app part and lifecycle", () => {
   });
 
   const brokenPlugin = (calls: string[] = []) =>
-    definePlugin({
+    Brick.Plugin({
       name: "@acme/broken",
       app: ({ on }) => {
         on("start", () => Effect.fail(new Error("no connection")));
@@ -549,7 +545,7 @@ describe("app part and lifecycle", () => {
     });
 
   it("serve rejects, and serves nothing, when a plugin fails to start", async () => {
-    const app = brick({
+    const app = Brick.App({
       services: [],
       requestLogging: false,
       plugins: [brokenPlugin()()],
@@ -565,7 +561,7 @@ describe("app part and lifecycle", () => {
   it("holds a socket upgrade until the plugins have started", async () => {
     let started = false;
     let seenAtUpgrade: boolean | undefined;
-    const slow = definePlugin({
+    const slow = Brick.Plugin({
       name: "@acme/slow",
       app: ({ on }) =>
         on(
@@ -576,7 +572,7 @@ describe("app part and lifecycle", () => {
           }),
         ),
     });
-    const service = defineService("chat");
+    const service = Brick.Service("chat");
     service.socket({
       name: "live",
       input: {},
@@ -589,7 +585,7 @@ describe("app part and lifecycle", () => {
         }),
     });
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         docs: false,
         requestLogging: false,
@@ -610,7 +606,7 @@ describe("app part and lifecycle", () => {
       Effect.addFinalizer(() => Effect.sync(() => void (released = true))),
     );
     const logged = spyOn(console, "error").mockImplementation(() => {});
-    const app = brick({
+    const app = Brick.App({
       services: [],
       requestLogging: false,
       layer,
@@ -630,7 +626,7 @@ describe("app part and lifecycle", () => {
 
   it("stops the plugins even when a socket dispose fails", async () => {
     const calls: string[] = [];
-    const service = defineService("chat");
+    const service = Brick.Service("chat");
     service.socket({
       name: "live",
       input: {},
@@ -638,14 +634,14 @@ describe("app part and lifecycle", () => {
       allowMissingOrigin: true,
       handlers: {},
     });
-    const plugin = definePlugin({
+    const plugin = Brick.Plugin({
       name: "@acme/ok",
       app: ({ on }) => {
         on("start", () => Effect.void);
         on("stop", () => Effect.sync(() => void calls.push("stop")));
       },
     });
-    const app = brick({
+    const app = Brick.App({
       services: [service],
       docs: false,
       requestLogging: false,
@@ -664,7 +660,7 @@ describe("app part and lifecycle", () => {
   });
 
   it("a second listen call stops the server the first opened", async () => {
-    const app = track(brick({ services: [], requestLogging: false }));
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     const first = app.listen(0);
     app.listen(0);
     await app.stop();
@@ -679,13 +675,13 @@ describe("plugin services", () => {
   const mailer = (from: string) =>
     Layer.succeed(Mailer, { send: (to) => `${from}:${to}` });
   const post = async (
-    app: Pick<BrickApp, "handle">,
+    app: Pick<Brick.App, "handle">,
     path: string,
     body: unknown = {},
   ) => (await postJson(app, path, body)).json();
 
   const started: string[] = [];
-  const notify = definePlugin({
+  const notify = Brick.Plugin({
     name: "@acme/brick-notify",
     service: ({ service }) => {
       service.action({
@@ -724,10 +720,10 @@ describe("plugin services", () => {
   });
 
   it("gives the plugin's actions the services of the app's layer", async () => {
-    const service = defineService("mail");
+    const service = Brick.Service("mail");
     service.use(notify());
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         layer: mailer("app"),
         requestLogging: false,
@@ -746,7 +742,7 @@ describe("plugin services", () => {
     const { service, page } = host();
     page.use(notify());
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
         layer: mailer("res"),
         requestLogging: false,
@@ -762,20 +758,17 @@ describe("plugin services", () => {
   });
 
   it("names event delivery in the warning when app.fetch serves an unstarted app with events", async () => {
-    const database = defineDatabase({
-      tables: { outbox: outboxTable("sqlite") },
+    const database = Brick.Database("delivering", {
+      tables: { outbox: Brick.outboxTable("sqlite") },
       sqlite: ":memory:",
     });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
+      const service = Brick.Service("delivering", { database });
+      service.listener({ name: "noop", on: "*", run: () => Effect.void });
       const app = track(
-        brick({
-          services: [defineService("delivering", { database })],
-          events: {
-            listeners: [
-              defineListener({ name: "noop", on: "*", run: () => Effect.void }),
-            ],
-          },
+        Brick.App({
+          services: [service],
           requestLogging: false,
         }),
       );
@@ -790,11 +783,11 @@ describe("plugin services", () => {
     }
   });
 
-  it("reaches a plugin's listener", async () => {
-    const database = defineDatabase({
+  it("reaches the listeners and schedules a plugin adds to its host service", async () => {
+    const database = Brick.Database("listened", {
       tables: {
-        outbox: outboxTable("sqlite"),
-        schedules: scheduleTable("sqlite"),
+        outbox: Brick.outboxTable("sqlite"),
+        schedules: Brick.scheduleTable("sqlite"),
       },
       sqlite: ":memory:",
     });
@@ -803,42 +796,49 @@ describe("plugin services", () => {
         Effect.andThen(db.run(OUTBOX_DDL), db.run(SCHEDULES_DDL)),
       ),
     ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
-    const service = defineService("listened", { database });
+    const service = Brick.Service("listened", { database });
     const seen: string[] = [];
-    const listening = definePlugin({
+    const listening = Brick.Plugin({
       name: "@acme/brick-listening",
-      app: ({ listeners }) => {
-        listeners(
-          defineListener({
-            name: "mailed",
-            on: "*",
-            run: function* () {
-              seen.push((yield* Mailer).send("listener"));
-            },
-          }),
-        );
+      service: ({ service }) => {
+        service.listener({
+          name: "mailed",
+          on: "*",
+          run: function* () {
+            seen.push((yield* Mailer).send("listener"));
+          },
+        });
+        service.schedule({
+          name: "digest",
+          every: "1h",
+          run: function* ({ ctx }) {
+            expect(ctx.db).toBeDefined();
+            seen.push((yield* Mailer).send("schedule"));
+          },
+        });
       },
     });
+    service.use(listening());
     const app = track(
-      brick({
+      Brick.App({
         services: [service],
-        plugins: [listening()],
         layer: Layer.mergeAll(mailer("app"), migrate),
         events: { dispatch: { timer: false } },
         requestLogging: false,
         docs: false,
       }),
     );
-    await app.runPromise(emitEvent("listened.ping", {}));
+    await app.runPromise(Brick.emitEvent("listened.ping", {}));
     await app.events!.drain();
-    expect(seen).toEqual(["app:listener"]);
+    await app.events!.schedules!.drain();
+    expect(seen).toEqual(["app:listener", "app:schedule"]);
   });
 
   it("fails a call when the app does not provide the service", async () => {
-    const service = defineService("unprovided");
+    const service = Brick.Service("unprovided");
     service.use(notify());
     const app = track(
-      brick({ services: [service], requestLogging: false, docs: false }),
+      Brick.App({ services: [service], requestLogging: false, docs: false }),
     );
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {

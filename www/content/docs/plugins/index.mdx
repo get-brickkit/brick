@@ -5,14 +5,14 @@ description: What a Brick plugin is, where it installs, and what one plugin can 
 snippets: checked
 ---
 
-A plugin packages a feature so that one call installs it. You write it once with `definePlugin`, and an app adds it to a resource, a service, or the whole app with `use()`.
+A plugin packages a feature so that one call installs it. You write it once with `Brick.Plugin`, and an app adds it to a resource, a service, or the whole app with `use()`.
 
 ```ts
-import { defineDatabase, definePlugin, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 
-export const stamp = definePlugin({
+export const stamp = Brick.Plugin({
   name: "@acme/brick-stamp",
   brick: "^0.17.0",
   resource: ({ hooks }) => {
@@ -22,8 +22,11 @@ export const stamp = definePlugin({
 });
 
 const pages = sqliteTable("pages", { id: text("id").primaryKey() });
-const database = defineDatabase({ sqlite: ":memory:", tables: { pages } });
-const cms = defineService("cms", { database });
+const database = Brick.Database("cms", {
+  sqlite: ":memory:",
+  tables: { pages },
+});
+const cms = Brick.Service("cms", { database });
 
 cms.resource({ name: "page", table: pages }).use(stamp());
 ```
@@ -34,27 +37,27 @@ cms.resource({ name: "page", table: pages }).use(stamp());
 
 One plugin can have a part for each kind of host. The part that runs depends on the `use()` call, not on the plugin.
 
-| Install with                | Part that runs | What the part sees                                    |
-| --------------------------- | -------------- | ----------------------------------------------------- |
-| `resource.use(plugin())`    | `resource`     | One resource: its table, its CRUD writes, its routes. |
-| `service.use(plugin())`     | `service`      | A service and the CRUD writes of all its resources.   |
-| `brick({ plugins: [...] })` | `app` only     | The app: start and stop, middleware, listeners.       |
+| Install with                    | Part that runs | What the part sees                                    |
+| ------------------------------- | -------------- | ----------------------------------------------------- |
+| `resource.use(plugin())`        | `resource`     | One resource: its table, its CRUD writes, its routes. |
+| `service.use(plugin())`         | `service`      | A service and the CRUD writes of all its resources.   |
+| `Brick.App({ plugins: [...] })` | `app` only     | The app: start and stop, middleware, listeners.       |
 
-The `app` part also runs for an instance that you install on a resource or a service, once per instance, when `brick()` creates the app. A plugin with tables or events cannot go in `brick({ plugins })`, because it needs a host database and a host event catalog.
+The `app` part also runs for an instance that you install on a resource or a service, once per instance, when `Brick.App()` creates the app. A plugin with tables or events cannot go in `Brick.App({ plugins })`, because it needs a host database and a host event catalog.
 
 ## One plugin can bring several things
 
-Each field of the `definePlugin` manifest adds one kind of thing to the host. Brick checks the manifest when you call the factory and when you install the instance.
+Each field of the `Brick.Plugin` manifest adds one kind of thing to the host. Brick checks the manifest when you call the factory and when you install the instance.
 
 | Manifest field | What it adds                                                                    |
 | -------------- | ------------------------------------------------------------------------------- |
 | `options`      | A `Schema` for the options. Its decoding defaults fill what the app leaves out. |
-| `secrets`      | Values from `defineSecret`, read when the plugin needs them.                    |
+| `config`       | Effect `Config` values, which its handlers read with `yield*`.                  |
 | `tables`       | Tables in the host database, named after the host.                              |
 | `events`       | Events in the host's catalog, named `<service>.<plugin>.<event>`.               |
 | `resource`     | Actions, routes and CRUD hooks on a resource.                                   |
-| `service`      | Actions, routes and CRUD hooks on a service.                                    |
-| `app`          | Start and stop handlers, middleware and event listeners for the whole app.      |
+| `service`      | Actions, routes, CRUD hooks, listeners and schedules on a service.              |
+| `app`          | Start and stop handlers and middleware for the whole app.                       |
 | `dashboard`    | A dashboard extension module.                                                   |
 
 Every callback is an Effect or a generator, like the rest of Brick. The setup parts themselves are synchronous. They run while the app is defined, before it serves a request.

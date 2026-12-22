@@ -5,19 +5,7 @@ import { join } from "node:path";
 import { expect, it, spyOn } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
-import {
-  CurrentIdentity,
-  Forbidden,
-  Unauthorized,
-  auditTable,
-  brick,
-  crud,
-  defineDatabase,
-  defineServicePlugin,
-  defineService,
-  hmacSignature,
-  defineMiddleware,
-} from "../src";
+import * as Brick from "../src";
 import { resolveAll } from "../src/middleware";
 import { get, postJson, track } from "./helpers";
 
@@ -41,27 +29,27 @@ const as = (who: string, extra: Record<string, string> = {}) => ({
 });
 
 let resolved = 0;
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     resolved++;
     const actor = people[token(request)];
     return actor
       ? Effect.succeed(actor)
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
   identity: (actor) => ({ id: actor.id }),
 });
 // The same service tag as `Authenticated`, but stricter: only an admin gets through.
-const AdminOnly = defineMiddleware({
+const AdminOnly = Brick.Middleware({
   provides: Actor,
-  error: [Unauthorized, Forbidden],
+  error: [Brick.Unauthorized, Brick.Forbidden],
   resolve: function* ({ request }) {
     const actor = people[token(request)];
-    if (!actor) return yield* new Unauthorized({ message: "Sign in" });
+    if (!actor) return yield* new Brick.Unauthorized({ message: "Sign in" });
     if (actor.role !== "admin")
-      return yield* new Forbidden({ message: "Admins only" });
+      return yield* new Brick.Forbidden({ message: "Admins only" });
     return actor;
   },
   identity: (actor) => ({ id: actor.id }),
@@ -78,7 +66,7 @@ const quietly = async <A>(run: () => Promise<A>): Promise<A> => {
 
 it("dies, as a 500, on any guard verdict but nothing, and never runs the handler", async () => {
   let ran = 0;
-  const service = defineService("verdicts", { middleware: [Authenticated] });
+  const service = Brick.Service("verdicts", { middleware: [Authenticated] });
   const verdicts = [false, true, null, 0, "", "no"];
   for (const [index, verdict] of verdicts.entries())
     service.action({
@@ -91,7 +79,9 @@ it("dies, as a 500, on any guard verdict but nothing, and never runs the handler
     guard: () => Effect.void,
     execute: () => Effect.succeed("ok"),
   });
-  const server = track(brick({ services: [service], requestLogging: false }));
+  const server = track(
+    Brick.App({ services: [service], requestLogging: false }),
+  );
   await quietly(async () => {
     for (const index of verdicts.keys())
       expect(
@@ -125,22 +115,24 @@ const sqliteFile = () => {
 
 it("denies a CRUD guard that returns false, on one row and on each item of a batch, and writes nothing", async () => {
   const { file, count } = sqliteFile();
-  const database = defineDatabase({
-    tables: { notes, auditLog: auditTable("sqlite") },
+  const database = Brick.Database("notes", {
+    tables: { notes, auditLog: Brick.auditTable("sqlite") },
     sqlite: file,
   });
-  const service = defineService("notes", {
+  const service = Brick.Service("notes", {
     database,
     middleware: [Authenticated],
   });
-  crud(service, {
+  Brick.crud(service, {
     name: "note",
     table: notes,
     fields: { id: { read: true }, body: { read: true, create: true } },
     operations: { bulkCreate: true },
     access: { guard: (() => Effect.succeed(false)) as never },
   });
-  const server = track(brick({ services: [service], requestLogging: false }));
+  const server = track(
+    Brick.App({ services: [service], requestLogging: false }),
+  );
   await quietly(async () => {
     const one = await postJson(
       server,
@@ -161,12 +153,12 @@ it("denies a CRUD guard that returns false, on one row and on each item of a bat
 });
 
 it("runs the target's stricter middleware for a call from another service that provided the same tag, and skips only its own", async () => {
-  const strict = defineService("strict", { middleware: [AdminOnly] });
+  const strict = Brick.Service("strict", { middleware: [AdminOnly] });
   const secret = strict.action({
     name: "secret",
     execute: () => Effect.succeed("secret"),
   });
-  const lenient = defineService("lenient", { middleware: [Authenticated] });
+  const lenient = Brick.Service("lenient", { middleware: [Authenticated] });
   lenient.action({
     name: "via",
     execute: ({ ctx }) => secret.run(undefined, ctx),
@@ -180,7 +172,7 @@ it("runs the target's stricter middleware for a call from another service that p
     execute: ({ ctx }) => sibling.run(undefined, ctx),
   });
   const server = track(
-    brick({ services: [strict, lenient], requestLogging: false }),
+    Brick.App({ services: [strict, lenient], requestLogging: false }),
   );
   // Bob passes `Authenticated`, and would carry its Actor into the stricter service.
   const refused = await postJson(server, "/api/lenient/via", {}, as("bob"));
@@ -196,7 +188,7 @@ it("runs the target's stricter middleware for a call from another service that p
 });
 
 it("keeps an actor the caller provided by hand, whatever middleware the target has", async () => {
-  const strict = defineService("hand", { middleware: [AdminOnly] });
+  const strict = Brick.Service("hand", { middleware: [AdminOnly] });
   const secret = strict.action({
     name: "secret",
     execute: function* () {
@@ -211,14 +203,13 @@ it("keeps an actor the caller provided by hand, whatever middleware the target h
 });
 
 it("counts calls the middleware refuses, in rate limits per ip and per function, and counts per actor after it", async () => {
-  const service = defineService("limits", {
+  const service = Brick.Service("limits", {
     middleware: [Authenticated],
     storage: undefined,
   });
-  const { defineStorage, memory } = await import("../src");
-  const keyed = defineService("keyed", {
+  const keyed = Brick.Service("keyed", {
     middleware: [Authenticated],
-    storage: defineStorage({ driver: memory() }),
+    storage: Brick.Storage({ driver: Brick.memory() }),
   });
   keyed.action({
     name: "by-key",
@@ -241,7 +232,7 @@ it("counts calls the middleware refuses, in rate limits per ip and per function,
   });
   void service;
   const server = track(
-    brick({
+    Brick.App({
       services: [keyed],
       requestLogging: false,
       clientIp: () => "203.0.113.9",
@@ -263,12 +254,12 @@ it("counts calls the middleware refuses, in rate limits per ip and per function,
 
 it("throws at definition for an option 0.17 removed, instead of ignoring it", () => {
   expect(() =>
-    defineService("old", { context: () => ({ user: null }) } as never),
+    Brick.Service("old", { context: () => ({ user: null }) } as never),
   ).toThrow(/`context` is gone: declare `middleware/);
-  expect(() => defineService("old", { identity: () => null } as never)).toThrow(
+  expect(() => Brick.Service("old", { identity: () => null } as never)).toThrow(
     /`identity` is gone from the service: declare it on the middleware/,
   );
-  const service = defineService("old", { middleware: [Authenticated] });
+  const service = Brick.Service("old", { middleware: [Authenticated] });
   const authorize = () => Effect.succeed(true);
   expect(() =>
     service.action({
@@ -280,7 +271,7 @@ it("throws at definition for an option 0.17 removed, instead of ignoring it", ()
   expect(() =>
     service.webhook({
       name: "w",
-      verify: hmacSignature({ secret: "s", header: "x-signature" }),
+      verify: Brick.hmacSignature({ secret: "s", header: "x-signature" }),
       input: Schema.Struct({ id: Schema.String }),
       authorize,
       execute: () => Effect.void,
@@ -310,7 +301,7 @@ it("throws at definition for an option 0.17 removed, instead of ignoring it", ()
     } as never),
   ).toThrow(/`authorize` is gone/);
   expect(() =>
-    crud(service as never, {
+    Brick.crud(service as never, {
       name: "item",
       table: notes,
       fields: { id: { read: true } },
@@ -329,7 +320,7 @@ it("resolves only what the middleware provides, with the identity, and nothing e
   expect(Context.getOption(provided, Actor)._tag).toBe("Some");
   expect(Context.getOption(provided, Other)._tag).toBe("None");
   const identity = Effect.gen(function* () {
-    return yield* CurrentIdentity;
+    return yield* Brick.CurrentIdentity;
   });
   expect(
     await Effect.runPromise(Effect.provideContext(identity, provided)),
@@ -337,43 +328,47 @@ it("resolves only what the middleware provides, with the identity, and nothing e
 });
 
 it("keeps an earlier middleware's identity when a later one has none", async () => {
-  const Labelled = defineMiddleware({
+  const Labelled = Brick.Middleware({
     provides: Tag,
     resolve: () => Effect.succeed("tag"),
     identity: () => null,
   });
-  const service = defineService("ident", {
+  const service = Brick.Service("ident", {
     middleware: [Authenticated, Labelled],
   });
   service.action({
     name: "who",
     execute: function* () {
-      return `${(yield* CurrentIdentity)?.id}:${yield* Tag}`;
+      return `${(yield* Brick.CurrentIdentity)?.id}:${yield* Tag}`;
     },
   });
-  const server = track(brick({ services: [service], requestLogging: false }));
+  const server = track(
+    Brick.App({ services: [service], requestLogging: false }),
+  );
   expect(
     await (await postJson(server, "/api/ident/who", {}, as("alice"))).text(),
   ).toBe("alice:tag");
 });
 
 it("gives a public action no identity, even when an authenticated call runs it in-process", async () => {
-  const service = defineService("pub", { middleware: [Authenticated] });
+  const service = Brick.Service("pub", { middleware: [Authenticated] });
   const peek = service.action({
     name: "peek",
     public: true,
     execute: function* () {
-      return (yield* CurrentIdentity)?.id ?? "none";
+      return (yield* Brick.CurrentIdentity)?.id ?? "none";
     },
   });
   service.action({
     name: "outer",
     execute: function* ({ ctx }) {
-      const mine = (yield* CurrentIdentity)?.id;
+      const mine = (yield* Brick.CurrentIdentity)?.id;
       return `${mine}:${yield* peek.run(undefined, ctx)}`;
     },
   });
-  const server = track(brick({ services: [service], requestLogging: false }));
+  const server = track(
+    Brick.App({ services: [service], requestLogging: false }),
+  );
   expect(
     await (await postJson(server, "/api/pub/outer", {}, as("alice"))).text(),
   ).toBe("alice:none");
@@ -381,11 +376,11 @@ it("gives a public action no identity, even when an authenticated call runs it i
 
 it("records the dashboard user as the audit actor of a public write tool", async () => {
   const { file } = sqliteFile();
-  const database = defineDatabase({
-    tables: { notes, auditLog: auditTable("sqlite") },
+  const database = Brick.Database("tools", {
+    tables: { notes, auditLog: Brick.auditTable("sqlite") },
     sqlite: file,
   });
-  const service = defineService("tools", {
+  const service = Brick.Service("tools", {
     database,
     middleware: [Authenticated],
   });
@@ -406,9 +401,9 @@ it("records the dashboard user as the audit actor of a public write tool", async
 });
 
 it("lets a plugin endpoint opt out of the middleware with public", async () => {
-  const service = defineService("plug", { middleware: [Authenticated] });
+  const service = Brick.Service("plug", { middleware: [Authenticated] });
   service.use(
-    defineServicePlugin({
+    Brick.ServicePlugin({
       name: "ends",
       setup: ({ routes }) => {
         routes.endpoint({
@@ -427,7 +422,9 @@ it("lets a plugin endpoint opt out of the middleware with public", async () => {
       },
     }),
   );
-  const server = track(brick({ services: [service], requestLogging: false }));
+  const server = track(
+    Brick.App({ services: [service], requestLogging: false }),
+  );
   expect((await get(server, "/api/plug/closed")).status).toBe(401);
   const open = await get(server, "/api/plug/open");
   expect(await open.text()).toBe("open");

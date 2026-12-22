@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, Schema } from "effect";
-import { brick, defineDatabase, defineService, NotFound } from "../src";
+import * as Brick from "../src";
 import { effectTestApp, postJson, track } from "./helpers";
 
 const notes = sqliteTable("notes", {
@@ -10,7 +10,10 @@ const notes = sqliteTable("notes", {
   body: text("body").notNull(),
 });
 
-const database = defineDatabase({ tables: { notes }, sqlite: ":memory:" });
+const database = Brick.Database("notes", {
+  tables: { notes },
+  sqlite: ":memory:",
+});
 
 const migrate = Layer.effectDiscard(
   Effect.flatMap(database.Database, (db) =>
@@ -21,7 +24,7 @@ const migrate = Layer.effectDiscard(
 ).pipe(Layer.provide(database.layer));
 
 function notesService() {
-  const service = defineService("notes", { database });
+  const service = Brick.Service("notes", { database });
   const add = service.action({
     name: "add",
     input: Schema.Struct({ body: Schema.String }),
@@ -44,7 +47,7 @@ function notesService() {
           .from(notes)
           .where(eq(notes.id, input.id))
           .pipe(Effect.orDie);
-        return row ?? (yield* new NotFound({ message: "No such note" }));
+        return row ?? (yield* new Brick.NotFound({ message: "No such note" }));
       }),
   });
   return { service, add, read };
@@ -53,7 +56,7 @@ function notesService() {
 it("reads and writes a drizzle table through ctx.db", async () => {
   const { service } = notesService();
   const app = track(
-    brick({ services: [service], layer: migrate, requestLogging: false }),
+    Brick.App({ services: [service], layer: migrate, requestLogging: false }),
   );
   const created = await postJson(app, "/api/notes/add", { body: "hello" });
   expect(created.status).toBe(200);

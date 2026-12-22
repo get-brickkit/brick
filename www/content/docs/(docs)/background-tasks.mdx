@@ -14,7 +14,7 @@ class Inbox extends Context.Service<
 >()("app/Inbox") {}
 const InboxLive = Layer.succeed(Inbox)({ fetchNew: Effect.succeed(0) });
 // ---cut---
-import { background, brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Layer } from "effect";
 
 const pollInbox = Effect.gen(function* () {
@@ -23,12 +23,12 @@ const pollInbox = Effect.gen(function* () {
   yield* Effect.log(`Fetched ${count} messages`);
 });
 
-const InboxPoller = background("inbox.poll", pollInbox, {
+const InboxPoller = Brick.background("inbox.poll", pollInbox, {
   every: "30 seconds",
 });
 
-export default brick({
-  services: [defineService("mail")],
+export default Brick.App({
+  services: [Brick.Service("mail")],
   layer: InboxPoller.pipe(Layer.provideMerge(InboxLive)),
 });
 ```

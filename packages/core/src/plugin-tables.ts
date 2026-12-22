@@ -19,7 +19,7 @@ const OWNER = Symbol.for("brickkit.core.plugin.owner");
 export function setPluginOwner(table: object, plugin: string): void {
   Object.defineProperty(table, OWNER, { value: plugin });
 }
-/** The plugin that owns a table, for tables a `definePlugin` contributed. */
+/** The plugin that owns a table, for tables a `Brick.Plugin` contributed. */
 export function pluginOwner(table: unknown): string | undefined {
   return table && typeof table === "object"
     ? (table as Record<symbol, string | undefined>)[OWNER]

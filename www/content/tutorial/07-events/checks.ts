@@ -37,7 +37,7 @@ export default checks([
     silent = !heard;
     expect(heard).toBe(
       true,
-      'GET /api/notes/feed never showed "Note created: Groceries". Is the listener in brick({ events: { listeners } })?',
+      'GET /api/notes/feed never showed "Note created: Groceries". Does src/app.ts import "./jobs", which declares the listener?',
     );
   }),
   check("Each note gets its own entry", async (api) => {

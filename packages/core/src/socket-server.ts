@@ -32,7 +32,7 @@ import type {
   SocketWire,
 } from "./socket-types";
 
-/** `brick({ sockets })`. */
+/** `Brick.App({ sockets })`. */
 export interface SocketsOptions {
   /** Carries emits and kicks between processes (default: `localBroker()`, this process only). */
   broker?: SocketBroker;

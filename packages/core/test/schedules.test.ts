@@ -7,19 +7,8 @@ import {
   spyOn,
 } from "bun:test";
 import { Context, Clock, Effect, Layer, ManagedRuntime, Scope } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineSchedule,
-  defineService,
-  DuplicateNameError,
-  Events,
-  scheduleTable,
-  spanStore,
-  telemetryLayer,
-  type ScheduleConfig,
-  type ScheduleRun,
-} from "../src";
+import * as Brick from "../src";
+import { makeSchedule } from "../src/schedules/schedule";
 import { CurrentCall } from "../src/context";
 import { createEvents } from "../src/events/hub";
 import { makeScheduler, type Scheduler } from "../src/schedules/scheduler";
@@ -38,21 +27,21 @@ const at = (iso: string) => {
   return date;
 };
 
-const table = scheduleTable("sqlite");
+const table = Brick.scheduleTable("sqlite");
 
-/** The schedules of an app over a database of their own, built the way `brick` builds them. */
-async function setup(configs: ScheduleConfig[], telemetry = false) {
-  const database = defineDatabase({
+/** The schedules of an app over a database of their own, built the way `Brick.App` builds them. */
+async function setup(configs: Brick.ScheduleConfig[], telemetry = false) {
+  const database = Brick.Database("main", {
     tables: { schedules: table },
     sqlite: ":memory:",
   });
   const migrate = Layer.effectDiscard(
     Effect.flatMap(database.Database, (db) => db.run(SCHEDULES_DDL)),
   ).pipe(Layer.provide(database.layer));
-  const service = defineService(`schedules_test_${++serial}`, { database });
+  const service = Brick.Service(`schedules_test_${++serial}`, { database });
   const events = createEvents(
     {
-      schedules: configs.map(defineSchedule),
+      schedules: configs.map(makeSchedule),
       dispatch: { timer: false },
     },
     [service],
@@ -65,7 +54,7 @@ async function setup(configs: ScheduleConfig[], telemetry = false) {
           Layer.mergeAll(
             database.layer,
             migrate,
-            ...(telemetry ? [telemetryLayer] : []),
+            ...(telemetry ? [Brick.telemetryLayer] : []),
           ),
         ),
       ),
@@ -84,7 +73,7 @@ async function setup(configs: ScheduleConfig[], telemetry = false) {
     list: Schedule[],
     runner: (
       schedule: Schedule,
-      run: ScheduleRun,
+      run: Brick.ScheduleRun,
     ) => Effect.Effect<void, unknown>,
     options: { timer: boolean; intervalMs?: number } = { timer: false },
     over: any = db,
@@ -133,16 +122,19 @@ function beforeFirstClaim(db: any, before: Effect.Effect<unknown>): any {
 
 /** A run handler that records what it was given. */
 function recorder() {
-  const calls: ScheduleRun[] = [];
-  return { calls, run: (run: ScheduleRun) => sync(() => calls.push(run)) };
+  const calls: Brick.ScheduleRun[] = [];
+  return {
+    calls,
+    run: (run: Brick.ScheduleRun) => sync(() => calls.push(run)),
+  };
 }
 
 const noop = () => Effect.void;
 
-describe("defineSchedule", () => {
+describe("makeSchedule", () => {
   const run = noop;
   it("refuses bad declarations", () => {
-    const bad: [Partial<ScheduleConfig>, string][] = [
+    const bad: [Partial<Brick.ScheduleConfig>, string][] = [
       [{ name: "", every: "1h", run }, "needs a name"],
       [{ name: "a:b", every: "1h", run }, "must not contain ':'"],
       [{ name: "a", run }, "cron expression or an interval"],
@@ -156,11 +148,13 @@ describe("defineSchedule", () => {
       [{ name: "a", every: "1h", catchUp: "all" as any, run }, "catchUp"],
     ];
     for (const [config, message] of bad)
-      expect(() => defineSchedule(config as ScheduleConfig)).toThrow(message);
+      expect(() => makeSchedule(config as Brick.ScheduleConfig)).toThrow(
+        message,
+      );
   });
 
   it("takes zero jitter and zero backoff", () => {
-    const schedule = defineSchedule({
+    const schedule = makeSchedule({
       name: "a",
       every: "1h",
       jitter: 0,
@@ -168,7 +162,7 @@ describe("defineSchedule", () => {
       run,
     });
     expect([schedule.jitterMs, schedule.backoffMs]).toEqual([0, 0]);
-    const text = defineSchedule({
+    const text = makeSchedule({
       name: "b",
       every: "1h",
       jitter: "0m",
@@ -177,39 +171,42 @@ describe("defineSchedule", () => {
     });
     expect([text.jitterMs, text.backoffMs]).toEqual([0, 0]);
     expect(() =>
-      defineSchedule({ name: "c", every: "100000000000d", run }),
+      makeSchedule({ name: "c", every: "100000000000d", run }),
     ).toThrow("not a duration");
   });
 
   it("needs one schedule table and unique names", () => {
-    const schedule = defineSchedule({ name: "a", every: "1h", run });
-    const service = defineService(`schedules_none_${++serial}`, {
-      database: defineDatabase({ tables: {}, sqlite: ":memory:" }),
+    const schedule = { name: "a", every: "1h", run } as const;
+    const service = Brick.Service(`schedules_none_${++serial}`, {
+      database: Brick.Database("service", { tables: {}, sqlite: ":memory:" }),
     });
-    expect(() =>
-      brick({ services: [service], events: { schedules: [schedule] } }),
-    ).toThrow("no service database holds one");
-    expect(() =>
-      brick({
-        services: [service],
-        events: { schedules: [schedule, schedule] },
-      }),
-    ).toThrow(DuplicateNameError);
-    const other = defineService(`schedules_two_${++serial}`, {
-      database: defineDatabase({
-        tables: { s: scheduleTable("sqlite", { name: "other_schedules" }) },
+    service.schedule(schedule);
+    expect(() => Brick.App({ services: [service] })).toThrow(
+      "no service database holds one",
+    );
+    const again = Brick.Service(`schedules_again_${++serial}`);
+    again.schedule(schedule);
+    expect(() => Brick.App({ services: [service, again] })).toThrow(
+      Brick.DuplicateNameError,
+    );
+    const other = Brick.Service(`schedules_two_${++serial}`, {
+      database: Brick.Database("other", {
+        tables: {
+          s: Brick.scheduleTable("sqlite", { name: "other_schedules" }),
+        },
         sqlite: ":memory:",
       }),
     });
-    const first = defineService(`schedules_one_${++serial}`, {
-      database: defineDatabase({
+    const first = Brick.Service(`schedules_one_${++serial}`, {
+      database: Brick.Database("first", {
         tables: { s: table },
         sqlite: ":memory:",
       }),
     });
-    expect(() =>
-      brick({ services: [first, other], events: { schedules: [schedule] } }),
-    ).toThrow("several databases hold one");
+    first.schedule(schedule);
+    expect(() => Brick.App({ services: [first, other] })).toThrow(
+      "several databases hold one",
+    );
   });
 });
 
@@ -217,17 +214,18 @@ describe("schedules", () => {
   it("runs nothing until the app's events start", async () => {
     const { calls, run } = recorder();
     const { row } = await setup([{ name: "tick", every: "1h", run }]);
-    // brick() and the declarations wrote nothing and ran nothing.
+    // Brick.App() and the declarations wrote nothing and ran nothing.
     expect(await row("tick")).toBeUndefined();
     expect(calls).toHaveLength(0);
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       tables: { schedules: table },
       sqlite: ":memory:",
     });
-    const app = brick({
-      services: [defineService(`schedules_test_${++serial}`, { database })],
+    const service = Brick.Service(`schedules_test_${++serial}`, { database });
+    service.schedule({ name: "tick", every: "1h", run });
+    const app = Brick.App({
+      services: [service],
       events: {
-        schedules: [defineSchedule({ name: "tick", every: "1h", run })],
         dispatch: { timer: false },
       },
       requestLogging: false,
@@ -488,7 +486,7 @@ describe("schedules", () => {
       },
     ]);
     await runtime.runPromise(
-      Events.use((hub) => hub.scheduler!.drain).pipe(
+      Brick.Events.use((hub) => hub.scheduler!.drain).pipe(
         Effect.provideService(CurrentCall, {
           traceId: "tr_request",
           requestId: "req_request",
@@ -526,13 +524,15 @@ describe("schedules", () => {
   });
 
   it("traces a run as a root span when telemetry is on", async () => {
-    spanStore.clear();
+    Brick.spanStore.clear();
     const traced = await setup(
       [{ name: "report", every: "1h", run: () => Effect.void }],
       true,
     );
     await traced.schedules.drain();
-    const span = spanStore.spans().find((s) => s.name === "schedule report");
+    const span = Brick.spanStore
+      .spans()
+      .find((s) => s.name === "schedule report");
     expect(span?.parentSpanId).toBeUndefined();
     expect(span?.attributes).toMatchObject({
       "brick.schedule": "report",
@@ -545,12 +545,12 @@ describe("schedules", () => {
     // A rolling deploy changes 03:00 to 04:00 while the old process runs 03:00.
     at("2026-01-01T02:00:00Z");
     const { process } = await setup([]);
-    const old = defineSchedule({
+    const old = makeSchedule({
       name: "job",
       cron: "0 3 * * *",
       run: noop,
     });
-    const changed = defineSchedule({
+    const changed = makeSchedule({
       name: "job",
       cron: "0 4 * * *",
       run: noop,
@@ -602,8 +602,8 @@ describe("schedules", () => {
     at("2026-01-01T00:00:00Z");
     const { calls, run } = recorder();
     const { db, process, setRow, row } = await setup([]);
-    const schedule = defineSchedule({ name: "report", cron: "0 0 * * *", run });
-    const runner = (_s: Schedule, r: ScheduleRun) => run(r);
+    const schedule = makeSchedule({ name: "report", cron: "0 0 * * *", run });
+    const runner = (_s: Schedule, r: Brick.ScheduleRun) => run(r);
     const other = process([schedule], runner);
     await Effect.runPromise(other.drain);
     // A process claimed today's run and died.
@@ -710,7 +710,7 @@ describe("schedules", () => {
     expect((await first.schedules.list())[0]!.nextRunAt).toBe(
       "2026-01-02T00:00:00.000Z",
     );
-    const changed = defineSchedule({
+    const changed = makeSchedule({
       name: "job",
       cron: "0 * * * *",
       run: noop,
@@ -726,7 +726,7 @@ describe("schedules", () => {
     at("2026-01-01T00:00:00Z");
     const ran: string[] = [];
     const { process } = await setup([]);
-    const schedule = defineSchedule({ name: "once", every: "1h", run: noop });
+    const schedule = makeSchedule({ name: "once", every: "1h", run: noop });
     const make = (id: string) =>
       process([schedule], () => sync(() => ran.push(id)));
     const [a, b] = [make("a"), make("b")];
@@ -737,7 +737,7 @@ describe("schedules", () => {
   it("keeps polling after a tick fails", async () => {
     const ran: number[] = [];
     const { db, process } = await setup([]);
-    const schedule = defineSchedule({ name: "tick", every: "1h", run: noop });
+    const schedule = makeSchedule({ name: "tick", every: "1h", run: noop });
     // The first write of a tick dies, as a bug in a driver would.
     let broken = false;
     const flaky = new Proxy(db, {
@@ -769,18 +769,19 @@ describe("schedules", () => {
 
   it("starts and stops with the app's events", async () => {
     const { calls, run } = recorder();
-    const database = defineDatabase({
+    const database = Brick.Database("main", {
       tables: { schedules: table },
       sqlite: ":memory:",
     });
     const migrate = Layer.effectDiscard(
       Effect.flatMap(database.Database, (db) => db.run(SCHEDULES_DDL)),
     ).pipe(Layer.provide(database.layer));
-    const app = brick({
-      services: [defineService(`schedules_test_${++serial}`, { database })],
+    const service = Brick.Service(`schedules_test_${++serial}`, { database });
+    service.schedule({ name: "tick", every: "1h", run });
+    const app = Brick.App({
+      services: [service],
       layer: migrate,
       events: {
-        schedules: [defineSchedule({ name: "tick", every: "1h", run })],
         dispatch: { intervalMs: 10 },
       },
       requestLogging: false,
@@ -813,7 +814,7 @@ describe("schedules", () => {
     const seen: unknown[] = [];
     const { process } = await setup([]);
     const scheduler = process(
-      [defineSchedule({ name: "tick", every: "1h", run: noop })],
+      [makeSchedule({ name: "tick", every: "1h", run: noop })],
       () =>
         Effect.flatMap(Clock.clockWith(Effect.succeed), (clock) =>
           sync(() => seen.push(clock)),

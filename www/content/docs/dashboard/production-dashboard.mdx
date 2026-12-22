@@ -7,11 +7,11 @@ snippets: checked
 `brick start` serves a dashboard of the running app when the app asks for one with the `dashboard` option. It has the Overview, Requests, Logs, Errors, and Reloads views of development, on a port of its own, behind a sign-in you choose.
 
 ```ts title="src/app.ts"
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 
-const shop = defineService("shop");
+const shop = Brick.Service("shop");
 // ---cut---
-export default brick({
+export default Brick.App({
   services: [shop],
   dashboard: {
     port: 9400,
@@ -21,7 +21,7 @@ export default brick({
 });
 ```
 
-The app must be the default export of the entry. Setting `dashboard` turns on `telemetry`, since the dashboard shows what is traced. `brick dev` ignores this option and keeps its own dashboard.
+The entry must export the app. Setting `dashboard` turns on `telemetry`, since the dashboard shows what is traced. `brick dev` ignores this option and keeps its own dashboard.
 
 ## It runs beside the app, on its own port
 
@@ -41,14 +41,14 @@ An app that you start without the CLI can serve the same dashboard. `startProduc
 A request gets in when it carries a valid `token`, or when `authorize` lets it in. If `authorize` throws or takes longer than five seconds, the request is refused with 503, so a broken check never lets anyone in.
 
 ```ts
-import type { DashboardOptions } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 
 interface Session {
   user: { id: string; name: string; role: string };
 }
 declare function getSession(headers: Headers): Promise<Session | null>;
 // ---cut---
-const dashboard: DashboardOptions = {
+const dashboard: Brick.DashboardOptions = {
   host: "0.0.0.0",
   auth: {
     token: process.env.DASHBOARD_TOKEN, // for monitors
@@ -96,9 +96,9 @@ One dashboard can show the requests of several instances of the app. Give each i
 The Schedules view has **Run now**, and the Workflows view shows each run's payload and results. `inspector` turns both views on or off. By default they are on in a process that dispatches events and off in a process that only records them (`events: { dispatch: false }`), because another process runs the schedules and workflows.
 
 ```ts
-import type { DashboardOptions } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 // ---cut---
-const dashboard: DashboardOptions = {
+const dashboard: Brick.DashboardOptions = {
   host: "0.0.0.0",
   inspector: true,
   auth: { token: process.env.DASHBOARD_TOKEN },
@@ -116,9 +116,9 @@ The app serves the runs and the schedules to the dashboard on a loopback port, w
 `/mcp` is off in production. Turn it on with `mcp: true`:
 
 ```ts
-import type { DashboardOptions } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 // ---cut---
-const dashboard: DashboardOptions = {
+const dashboard: Brick.DashboardOptions = {
   host: "0.0.0.0",
   mcp: true,
   auth: { token: process.env.DASHBOARD_TOKEN },
@@ -135,13 +135,13 @@ claude mcp add --transport http brick-prod https://dashboard.example.com/mcp \
 The dashboard's own tools only read. Your tools marked `dashboard: true` come with `mcp: true`. A read tool is for anyone the dashboard lets in. A write tool is for a signed-in user only, so give an agent that may write its own key and let `authorize` turn the key into a user:
 
 ```ts
-import type { DashboardOptions } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 
 declare function findAgentByKey(
   key: string,
 ): Promise<{ id: string; name: string } | undefined>;
 // ---cut---
-const dashboard: DashboardOptions = {
+const dashboard: Brick.DashboardOptions = {
   host: "0.0.0.0",
   mcp: true,
   auth: {

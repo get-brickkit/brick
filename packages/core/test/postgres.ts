@@ -2,15 +2,7 @@ import { afterAll, afterEach } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import {
-  brick,
-  type AnyMiddleware,
-  defineDatabase,
-  defineService,
-  syncSchema,
-  type BrickApp,
-  toWireError,
-} from "../src";
+import * as Brick from "../src";
 import { asFailure } from "../src/errors";
 
 /**
@@ -40,7 +32,7 @@ export function cleanupAfterAll(...statements: string[]): void {
 async function dropEverything() {
   const url = process.env.TEST_DATABASE_URL;
   if (!url || drops.length === 0) return;
-  const admin = defineDatabase({ postgres: url, tables: {} });
+  const admin = Brick.Database("admin", { postgres: url, tables: {} });
   const runtime = ManagedRuntime.make(admin.layer);
   try {
     const db: any = await runtime.runPromise(admin.Database);
@@ -57,7 +49,7 @@ async function dropEverything() {
 }
 
 const runtimes: { dispose(): Promise<void> }[] = [];
-const apps: BrickApp[] = [];
+const apps: Brick.App[] = [];
 
 async function disposeFixtures() {
   for (const app of apps.splice(0)) await app.stop();
@@ -83,14 +75,18 @@ export function useDatabase(): void {
 export function postgresFixture<const TTables extends Record<string, unknown>>(
   url: string,
   tables: TTables,
-  options: { middleware?: readonly AnyMiddleware[]; max?: number } = {},
+  options: { middleware?: readonly Brick.AnyMiddleware[]; max?: number } = {},
 ) {
-  const database = defineDatabase({ postgres: url, tables, max: options.max });
-  const service = defineService(`pg_${unique()}`, {
+  const database = Brick.Database("main", {
+    postgres: url,
+    tables,
+    max: options.max,
+  });
+  const service = Brick.Service(`pg_${unique()}`, {
     database,
     ...(options.middleware && { middleware: options.middleware }),
   });
-  const migrate = Layer.effectDiscard(syncSchema(database)).pipe(
+  const migrate = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
     Layer.provide(database.layer),
   );
   const runtime = ManagedRuntime.make(Layer.merge(database.layer, migrate));
@@ -111,13 +107,16 @@ export function postgresFixture<const TTables extends Record<string, unknown>>(
       run(Effect.flip(effect)).then((failure) => {
         const known = asFailure(failure);
         return known
-          ? { ...toWireError(known), _tag: (known as { _tag: string })._tag }
+          ? {
+              ...Brick.toWireError(known),
+              _tag: (known as { _tag: string })._tag,
+            }
           : failure;
       }),
     db: (use: (db: any) => Effect.Effect<any, any, any>): Promise<any> =>
       run(Effect.flatMap(database.Database, use)),
-    app(): BrickApp {
-      const app = brick({
+    app(): Brick.App {
+      const app = Brick.App({
         services: [service],
         layer: migrate,
         docs: false,

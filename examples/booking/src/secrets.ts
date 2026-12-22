@@ -1,7 +1,7 @@
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-export const databaseFile = defineSecret("DATABASE_FILE").default(
-  ".data/booking.sqlite",
+export const databaseFile = Config.String("DATABASE_FILE").pipe(
+  Config.withDefault(".data/booking.sqlite"),
 );
 
-export const adminKey = defineSecret("ADMIN_KEY");
+export const adminKey = Config.Redacted("ADMIN_KEY");

@@ -1,4 +1,4 @@
-import { emitEvent, runInTransaction } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Clock, Effect, Schema } from "effect";
 import { chat } from "../chat.service";
@@ -29,7 +29,7 @@ export const postMessage = chat.action({
         roomId: input.roomId,
       });
     const postedAt = yield* Clock.currentTimeMillis;
-    return yield* runInTransaction(ctx.db, (tx) =>
+    return yield* Brick.runInTransaction(ctx.db, (tx) =>
       Effect.gen(function* () {
         const [message] = yield* tx
           .insert(messages)
@@ -40,7 +40,7 @@ export const postMessage = chat.action({
             postedAt,
           })
           .returning();
-        yield* emitEvent(chat.events.messagePosted, message);
+        yield* Brick.emitEvent(chat.events.messagePosted, message);
         return message;
       }),
     );

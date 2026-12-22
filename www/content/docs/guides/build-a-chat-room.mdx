@@ -13,10 +13,10 @@ You need a Brick app. The [quickstart](/docs/quickstart) sets one up. Sockets ne
 `service.socket` takes the events the client sends in `input` and the events the server sends in `output`, each with a Schema. Every input event needs a handler.
 
 ```ts title="src/app.ts"
-import { brick, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-const chat = defineService("chat");
+const chat = Brick.Service("chat");
 
 const Message = Schema.Struct({
   room: Schema.String,
@@ -35,7 +35,7 @@ chat.socket({
   },
 });
 
-export default brick({ services: [chat] });
+export default Brick.App({ services: [chat] });
 ```
 
 The socket serves `GET /api/chat/live`. Its options do the following:

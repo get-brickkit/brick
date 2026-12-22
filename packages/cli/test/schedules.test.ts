@@ -9,7 +9,7 @@ import {
 } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { BrickApp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { startWorker } from "../src/runner";
 import { formatSchedules, runSchedulesCommand } from "../src/schedules";
 import { tempProject, waitFor } from "./helpers";
@@ -26,7 +26,7 @@ afterAll(async () => {
   delete process.env.EFFECT_SCHEDULES_DB;
   await rm(root, { recursive: true, force: true });
 });
-const apps: BrickApp[] = [];
+const apps: Brick.App[] = [];
 const signals = ["SIGINT", "SIGTERM"] as const;
 let before = signals.map((signal) => process.listeners(signal));
 

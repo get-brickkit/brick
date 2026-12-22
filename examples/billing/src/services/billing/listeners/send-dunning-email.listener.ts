@@ -1,8 +1,7 @@
-import { defineListener } from "@brickkit/core";
 import { Email, EmailUnavailable } from "../../../email";
 import { billing } from "../billing.service";
 
-export const sendDunningEmail = defineListener({
+export const sendDunningEmail = billing.listener({
   name: "send-dunning-email",
   on: billing.events.paymentFailed,
   errors: [EmailUnavailable],

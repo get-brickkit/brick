@@ -1,32 +1,28 @@
 import { beforeEach, expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineResourcePlugin,
-  defineService,
-  generateOpenApiSpec,
-  resetGlobalRegistry,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import {
   sqliteTable,
   text,
 } from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
 
-beforeEach(resetGlobalRegistry);
+beforeEach(Brick.resetGlobalRegistry);
 
 it("plugin client contract, OpenAPI and IR use public names (issue #27)", async () => {
   const pages = sqliteTable("contract_public_pages", {
     id: text("id").primaryKey(),
   });
-  const service = defineService("pages", {
-    database: defineDatabase({ tables: { pages }, sqlite: ":memory:" }),
+  const service = Brick.Service("pages", {
+    database: Brick.Database("pages", {
+      tables: { pages },
+      sqlite: ":memory:",
+    }),
   });
   const resource: any = service
     .resource({ name: "page", table: pages, id: pages.id })
     .use(
-      defineResourcePlugin({
+      Brick.ResourcePlugin({
         name: "@brickkit/core/crud",
         setup({ routes }) {
           const list = routes.action({
@@ -42,7 +38,7 @@ it("plugin client contract, OpenAPI and IR use public names (issue #27)", async 
     );
   expect(resource.list.name).toBe("page.list");
 
-  const app = brick({ services: [service], requestLogging: false });
+  const app = Brick.App({ services: [service], requestLogging: false });
   try {
     const source = generateClientContract(app);
     const serialized = source.match(
@@ -61,7 +57,10 @@ it("plugin client contract, OpenAPI and IR use public names (issue #27)", async 
     );
     expect(namesInContract).not.toContain("@brickkit/core/crud");
 
-    const spec = generateOpenApiSpec({ services: [service], prefix: "/api" });
+    const spec = Brick.generateOpenApiSpec({
+      services: [service],
+      prefix: "/api",
+    });
     const ops = Object.values(spec.paths).flatMap((p) =>
       Object.values(p as Record<string, unknown>),
     ) as any[];

@@ -1,19 +1,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
-import {
-  brick,
-  defineDatabase,
-  defineResourcePlugin,
-  defineService,
-  defineServicePlugin,
-  generateOpenApiSpec,
-  getPluginActionRoute,
-  getPluginEndpoints,
-  defineMiddleware,
-  type ResourcePluginContext,
-  type ServicePluginContext,
-} from "../src";
+import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
@@ -25,19 +13,19 @@ const pages = sqliteTable("plugin_pages", {
   title: text("title").notNull(),
 });
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-const Alice = defineMiddleware({
+const Alice = Brick.Middleware({
   provides: Actor,
   resolve: () => Effect.succeed({ id: "alice" }),
 });
 function makeHost() {
-  return defineService("pages", { middleware: [Alice] });
+  return Brick.Service("pages", { middleware: [Alice] });
 }
 function greeting(
   routes?:
     | false
     | { hello?: false | { path?: string; scope?: "app" | "service" } },
 ) {
-  return defineServicePlugin({
+  return Brick.ServicePlugin({
     name: "greeting",
     routes,
     setup({ routes }) {
@@ -58,14 +46,14 @@ function greeting(
 describe("plugin installation", () => {
   it("allows a parent to catch a failed dependency and return a successful dependency API", async () => {
     const service = makeHost();
-    const broken = defineServicePlugin({
+    const broken = Brick.ServicePlugin({
       name: "broken",
       setup() {
         throw new Error("broken");
       },
     });
     const child = greeting();
-    const parent = defineServicePlugin({
+    const parent = Brick.ServicePlugin({
       name: "parent",
       setup({ service }) {
         try {
@@ -79,14 +67,14 @@ describe("plugin installation", () => {
       message: "Hello Ada",
     });
     expect(service.use(parent)).toBe(api);
-    expect(getPluginActionRoute(api.child.hello)).toMatchObject({
+    expect(Brick.getPluginActionRoute(api.child.hello)).toMatchObject({
       clientPath: ["pages", "hello"],
     });
   });
 
   it("rejects undeclared action path parameters", () => {
     const service = makeHost();
-    const incompatible = defineServicePlugin({
+    const incompatible = Brick.ServicePlugin({
       name: "path",
       routes: { get: { path: "/:other" } },
       setup({ routes }) {
@@ -120,7 +108,7 @@ describe("plugin installation", () => {
     const service = makeHost();
     const first = service.resource({ name: "page", table: pages });
     const second = service.resource({ name: "post", table: pages });
-    const plugin = defineResourcePlugin({
+    const plugin = Brick.ResourcePlugin({
       name: "labels",
       setup({ resource, routes }) {
         const label = routes.action({
@@ -139,7 +127,7 @@ describe("plugin installation", () => {
     expect(first.use(plugin)).toBe(page);
     expect(await run(page.labels.label.run())).toBe("page");
     expect(await run(post.labels.label.run())).toBe("post");
-    expect(getPluginActionRoute(page.labels.label, "/v2")).toEqual({
+    expect(Brick.getPluginActionRoute(page.labels.label, "/v2")).toEqual({
       method: "GET",
       path: "/v2/pages/page/label",
       clientPath: ["pages", "page", "labels", "label"],
@@ -152,22 +140,24 @@ describe("plugin installation", () => {
   it("keeps disabled routes callable locally and applies prefix-aware overrides", async () => {
     const service = makeHost();
     const local = service.use(greeting(false));
-    expect(getPluginActionRoute(local.hello)).toBe(false);
+    expect(Brick.getPluginActionRoute(local.hello)).toBe(false);
     expect(await run(local.hello.run({ name: "Ada" }))).toEqual({
       message: "Hello Ada",
     });
     expect(
-      JSON.stringify(generateOpenApiSpec({ services: [service] })),
+      JSON.stringify(Brick.generateOpenApiSpec({ services: [service] })),
     ).not.toContain("greeting");
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     expect((await get(app, "/api/pages/hello?name=Ada")).status).toBe(404);
     expect(app.definition.routes).toEqual([]);
 
-    const other = defineService("other");
+    const other = Brick.Service("other");
     const api = other.use(
       greeting({ hello: { scope: "app", path: "/welcome" } }),
     );
-    expect(getPluginActionRoute(api.hello, "/v3")).toEqual({
+    expect(Brick.getPluginActionRoute(api.hello, "/v3")).toEqual({
       method: "GET",
       path: "/v3/welcome",
       clientPath: ["other", "hello"],
@@ -175,7 +165,7 @@ describe("plugin installation", () => {
       resource: undefined,
     });
     const served = track(
-      brick({ services: [other], prefix: "/v3", requestLogging: false }),
+      Brick.App({ services: [other], prefix: "/v3", requestLogging: false }),
     );
     expect(await (await get(served, "/v3/welcome?name=Ada")).json()).toEqual({
       message: "Hello Ada",
@@ -190,7 +180,7 @@ describe("plugin installation", () => {
     expect((api.hello as unknown as Meta)[ACTION_META]?.route?.enabled).toBe(
       true,
     );
-    const disabled = defineService("muted").use(greeting({ hello: false }));
+    const disabled = Brick.Service("muted").use(greeting({ hello: false }));
     expect(
       (disabled.hello as unknown as Meta)[ACTION_META]?.route?.enabled,
     ).toBe(false);
@@ -200,12 +190,12 @@ describe("plugin installation", () => {
     const service = makeHost();
     const resource = service.resource({ name: "page", table: pages });
     const baseline = service.listActions();
-    const label = defineResourcePlugin({
+    const label = Brick.ResourcePlugin({
       name: "label",
       setup: () => ({ labels: "ok" }),
     });
     const dependency = greeting();
-    const broken = defineServicePlugin({
+    const broken = Brick.ServicePlugin({
       name: "broken",
       setup({ service, routes }) {
         service.use(dependency);
@@ -222,14 +212,14 @@ describe("plugin installation", () => {
     expect(() => service.use(broken)).toThrow("failed setup");
     expect(service.listActions()).toEqual(baseline);
     expect("labels" in resource).toBe(false);
-    expect(getPluginEndpoints(service)).toEqual([]);
+    expect(Brick.getPluginEndpoints(service)).toEqual([]);
     expect(service.use(dependency).hello).toBeDefined();
     expect(resource.use(label).labels).toBe("ok");
   });
 
   it("rolls back a socket a failed plugin setup declared", () => {
     const service = makeHost();
-    const broken = defineServicePlugin({
+    const broken = Brick.ServicePlugin({
       name: "broken-socket",
       setup({ service }): void {
         service.socket({
@@ -254,14 +244,14 @@ describe("plugin installation", () => {
       path: "/hello",
       execute: () => Effect.succeed("host"),
     });
-    expect(() => brick({ services: [service] })).toThrow(
+    expect(() => Brick.App({ services: [service] })).toThrow(
       "duplicate plugin route",
     );
   });
 
   it("rejects cycles, contribution collisions, duplicate route names and unknown overrides", () => {
     const service = makeHost();
-    const cyclic = defineServicePlugin({
+    const cyclic = Brick.ServicePlugin({
       name: "cycle",
       setup({ service }): void {
         service.use(cyclic);
@@ -271,13 +261,13 @@ describe("plugin installation", () => {
     const resource = service.resource({ name: "page", table: pages });
     expect(() =>
       resource.use(
-        defineResourcePlugin({
+        Brick.ResourcePlugin({
           name: "invalid",
           setup: () => ({ name: "replace" }),
         }),
       ),
     ).toThrow("collides");
-    const duplicate = defineServicePlugin({
+    const duplicate = Brick.ServicePlugin({
       name: "duplicate",
       setup({ routes }) {
         routes.endpoint({
@@ -300,7 +290,7 @@ describe("plugin installation", () => {
     ).toThrow("Invalid plugin route path");
     expect(() =>
       service.use(
-        defineServicePlugin({
+        Brick.ServicePlugin({
           name: "unknown",
           routes: { missing: false },
           setup: () => ({}),
@@ -308,7 +298,7 @@ describe("plugin installation", () => {
       ),
     ).toThrow("unknown route");
     expect(() =>
-      defineServicePlugin({ name: " padded", setup: () => ({}) }),
+      Brick.ServicePlugin({ name: " padded", setup: () => ({}) }),
     ).toThrow("whitespace");
   });
 
@@ -320,7 +310,7 @@ describe("plugin installation", () => {
     );
     expect(() =>
       service.use(
-        defineServicePlugin({
+        Brick.ServicePlugin({
           name: "scoped",
           setup: ({ routes }) =>
             routes.endpoint({
@@ -339,11 +329,11 @@ describe("plugin installation", () => {
     const service = makeHost();
     let saved:
       | Parameters<
-          Parameters<typeof defineServicePlugin>[0]["setup"]
+          Parameters<typeof Brick.ServicePlugin>[0]["setup"]
         >[0]["routes"]
       | undefined;
     service.use(
-      defineServicePlugin({
+      Brick.ServicePlugin({
         name: "raw",
         setup({ routes }) {
           saved = routes;
@@ -358,7 +348,9 @@ describe("plugin installation", () => {
         },
       }),
     );
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     const response = await get(app, "/api/pages/who");
     expect(await response.text()).toBe("alice");
     expect(response.headers.get("x-trace-id")).toStartWith("tr_");
@@ -375,7 +367,7 @@ describe("plugin installation", () => {
   it("answers endpoints with the request's params, query, body and headers, and what they set", async () => {
     const service = makeHost();
     service.use(
-      defineServicePlugin({
+      Brick.ServicePlugin({
         name: "echo",
         setup({ routes }) {
           routes.endpoint({
@@ -417,7 +409,9 @@ describe("plugin installation", () => {
         },
       }),
     );
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     const echoed = await postJson(
       app,
       "/api/pages/echo/7?q=1",
@@ -463,7 +457,7 @@ describe("plugin installation", () => {
       execute: () => Effect.succeed("action"),
     });
     service.use(
-      defineServicePlugin({
+      Brick.ServicePlugin({
         name: "raw",
         setup: ({ routes }) =>
           routes.endpoint({
@@ -474,7 +468,7 @@ describe("plugin installation", () => {
           }),
       }),
     );
-    expect(() => brick({ services: [service] })).toThrow(
+    expect(() => Brick.App({ services: [service] })).toThrow(
       "duplicate plugin route 'GET /api/pages/who'",
     );
   });
@@ -483,7 +477,7 @@ describe("plugin installation", () => {
     const service = makeHost();
     const page = service.resource({ name: "page", table: pages });
     page.use(
-      defineResourcePlugin({
+      Brick.ResourcePlugin({
         name: "read",
         setup: ({ routes, resource }) => ({
           read: routes.action({
@@ -498,7 +492,9 @@ describe("plugin installation", () => {
         }),
       }),
     );
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     expect(app.definition.routes).toEqual([
       expect.objectContaining({
         method: "GET",
@@ -516,7 +512,7 @@ describe("plugin installation", () => {
   it("checks plugin input before decoding it, and the runtime output instead of the published one", async () => {
     const service = makeHost();
     const api = service.use(
-      defineServicePlugin({
+      Brick.ServicePlugin({
         name: "checked",
         setup: ({ routes }) => ({
           find: routes.action({
@@ -546,10 +542,12 @@ describe("plugin installation", () => {
       status: 400,
       errors: [{ path: "depth", message: "too deep" }],
     });
-    const app = track(brick({ services: [service], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
     const response = await postJson(app, "/api/pages/find", { depth: 9 });
     expect(response.status).toBe(400);
-    const spec = generateOpenApiSpec({ services: [service] });
+    const spec = Brick.generateOpenApiSpec({ services: [service] });
     expect(
       JSON.stringify(spec.paths["/api/pages/find"].post.responses["200"]),
     ).not.toContain("extra");
@@ -559,7 +557,7 @@ describe("plugin installation", () => {
     const service = makeHost();
     const resource = service.resource({ name: "page", table: pages });
     const api = resource.use(
-      defineResourcePlugin({
+      Brick.ResourcePlugin({
         name: "@brickkit/core/crud",
         setup({ routes }) {
           const list = routes.action({
@@ -589,11 +587,11 @@ describe("plugin installation", () => {
         .map((action) => action.name)
         .sort(),
     ).toEqual(["page.get", "page.list"]);
-    expect(getPluginActionRoute(api.list)).toMatchObject({
+    expect(Brick.getPluginActionRoute(api.list)).toMatchObject({
       plugin: "@brickkit/core/crud",
       resource: "page",
     });
-    const spec = generateOpenApiSpec({ services: [service] });
+    const spec = Brick.generateOpenApiSpec({ services: [service] });
     const operations = Object.values(spec.paths).flatMap((path) =>
       Object.values(path as Record<string, any>),
     ) as any[];
@@ -604,8 +602,8 @@ describe("plugin installation", () => {
       expect(operation["x-brick-plugin"]).toBe("@brickkit/core/crud");
     }
     expect(JSON.stringify(operations)).toContain("page.list");
-    const hello = defineService("hello_host").use(
-      defineServicePlugin({
+    const hello = Brick.Service("hello_host").use(
+      Brick.ServicePlugin({
         name: "@brickkit/greeting",
         setup: ({ routes }) => ({
           hello: routes.action({
@@ -626,9 +624,9 @@ describe("plugin installation", () => {
 function checkPluginTypes() {
   const service = makeHost();
   type TypedService = typeof service;
-  const plugin = defineServicePlugin({
+  const plugin = Brick.ServicePlugin({
     name: "typed",
-    setup({ routes }: ServicePluginContext<TypedService>) {
+    setup({ routes }: Brick.ServicePluginContext<TypedService>) {
       const who = routes.action({
         name: "who",
         method: "GET",
@@ -659,12 +657,12 @@ function checkPluginTypes() {
   const resource = service.resource({ name: "page", table: pages });
   type TypedResource = typeof resource;
   const labeled = resource.use(
-    defineResourcePlugin({
+    Brick.ResourcePlugin({
       name: "typed-label",
       setup({
         resource,
         routes,
-      }: ResourcePluginContext<TypedService, TypedResource>) {
+      }: Brick.ResourcePluginContext<TypedService, TypedResource>) {
         const table: typeof pages = resource.table;
         void table;
         const count = routes.action({
@@ -684,13 +682,18 @@ function checkPluginTypes() {
   void labeled.table.missing;
   // @ts-expect-error Contributions are inferred precisely.
   labeled.labels.missing();
-  const plainService = defineService("plain", {
-    database: defineDatabase({ tables: { pages }, sqlite: ":memory:" }),
+  const plainService = Brick.Service("plain", {
+    database: Brick.Database("plain", {
+      tables: { pages },
+      sqlite: ":memory:",
+    }),
   });
   const plainResource = plainService.resource({ name: "plain", table: pages });
-  const requiresUser = defineResourcePlugin({
+  const requiresUser = Brick.ResourcePlugin({
     name: "requires-user",
-    setup({ service }: ResourcePluginContext<TypedService, TypedResource>) {
+    setup({
+      service,
+    }: Brick.ResourcePluginContext<TypedService, TypedResource>) {
       return {
         reveal: () => service.resolveContext().pipe(Effect.map(() => "id")),
       };
@@ -701,12 +704,12 @@ function checkPluginTypes() {
   plainResource.use(requiresUser);
   // @ts-expect-error Service plugins preserve required service context too.
   plainService.use(plugin);
-  defineServicePlugin({
+  Brick.ServicePlugin({
     name: "async",
     // @ts-expect-error Setup registers declarations synchronously.
     setup: async () => ({}),
   });
-  defineResourcePlugin({
+  Brick.ResourcePlugin({
     name: "async-resource",
     // @ts-expect-error Resource setup is synchronous too.
     setup: async () => ({}),

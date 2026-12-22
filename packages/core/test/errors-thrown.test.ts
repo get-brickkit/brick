@@ -1,31 +1,21 @@
 import { expect, it } from "bun:test";
 import { Context, Effect, Schema } from "effect";
-import {
-  BrickError,
-  NotFound,
-  brick,
-  defineMiddleware,
-  defineService,
-  defineStorage,
-  memory,
-  resetGlobalRegistry,
-  toWireError,
-} from "../src";
+import * as Brick from "../src";
 import { postJson, track } from "./helpers";
 
 class Lookalike extends Error {
   status = 409;
   code = "LOOKALIKE";
 }
-class Declined extends BrickError {
+class Declined extends Brick.BrickError {
   constructor(message: string) {
     super({ code: "DECLINED", status: 402, message });
   }
 }
 
 function fixture() {
-  resetGlobalRegistry();
-  const service = defineService("thrown");
+  Brick.resetGlobalRegistry();
+  const service = Brick.Service("thrown");
   const lookalike = service.action({
     name: "lookalike",
     public: true,
@@ -46,7 +36,7 @@ function fixture() {
     name: "missing",
     public: true,
     execute: function* () {
-      return yield* new NotFound({ message: "No such order" });
+      return yield* new Brick.NotFound({ message: "No such order" });
     },
   });
   return {
@@ -54,7 +44,7 @@ function fixture() {
     lookalike,
     declined,
     missing,
-    app: track(brick({ services: [service], requestLogging: false })),
+    app: track(Brick.App({ services: [service], requestLogging: false })),
   };
 }
 
@@ -71,24 +61,27 @@ it("answers 500 for a thrown error that only carries a status, and keeps the sta
 it("fails run with the error itself, and toWireError reads the status the wire sends", async () => {
   const { missing, lookalike } = fixture();
   const error = await Effect.runPromise(Effect.flip(missing.run({} as never)));
-  expect(error).toBeInstanceOf(NotFound);
+  expect(error).toBeInstanceOf(Brick.NotFound);
   expect((error as { status?: number }).status).toBeUndefined();
-  expect(toWireError(error)).toMatchObject({ status: 404, code: "NOT_FOUND" });
+  expect(Brick.toWireError(error)).toMatchObject({
+    status: 404,
+    code: "NOT_FOUND",
+  });
   const thrown = await Effect.runPromise(
     Effect.flip(lookalike.run({} as never)),
   );
-  expect(toWireError(thrown)).toMatchObject({
+  expect(Brick.toWireError(thrown)).toMatchObject({
     status: 500,
     code: "INTERNAL_SERVER_ERROR",
   });
 });
 
 it("lets a middleware resolve undefined, and counts that caller by IP", async () => {
-  resetGlobalRegistry();
+  Brick.resetGlobalRegistry();
   class Actor extends Context.Service<Actor, { id: string } | undefined>()(
     "test/OptionalActor",
   ) {}
-  const Optional = defineMiddleware({
+  const Optional = Brick.Middleware({
     provides: Actor,
     resolve: ({ request }) => {
       const id = request.headers.get("x-user");
@@ -96,7 +89,7 @@ it("lets a middleware resolve undefined, and counts that caller by IP", async ()
     },
     identity: (actor) => actor && { id: actor.id },
   });
-  const service = defineService("optional", { middleware: [Optional] });
+  const service = Brick.Service("optional", { middleware: [Optional] });
   service.action({
     name: "who",
     output: Schema.String,
@@ -107,10 +100,10 @@ it("lets a middleware resolve undefined, and counts that caller by IP", async ()
     },
   });
   const app = track(
-    brick({
+    Brick.App({
       services: [service],
       requestLogging: false,
-      storage: defineStorage({ driver: memory() }),
+      storage: Brick.Storage({ driver: Brick.memory() }),
     }),
   );
   const guest = await postJson(app, "/api/optional/who");

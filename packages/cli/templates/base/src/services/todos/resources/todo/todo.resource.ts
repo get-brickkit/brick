@@ -1,4 +1,4 @@
-import { crud } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 import { todosService } from "../../todos.service";
 import { todos } from "./todos.table";
@@ -13,7 +13,7 @@ const Title = Schema.String.check(
 
 // `crud` adds list, get, create, update and delete to the resource.
 // Each field opts in to what callers may do with it.
-export const todoCrud = crud(todosService, {
+export const todoCrud = Brick.crud(todosService, {
   name: "todo",
   table: todos,
   // Anyone can create, edit and delete todos, 60 calls a minute per IP for each operation.

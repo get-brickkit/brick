@@ -1,5 +1,5 @@
 import type { Attributes } from "@opentelemetry/api";
-import type { ApiDocument } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import {
   ATTR,
   LIVE_LIMITS,
@@ -73,7 +73,7 @@ export class DevTelemetryStore {
   #api: ApiSnapshot | null = null;
   #docs: DocsSnapshot | null = null;
   #inspector: { port: number; token: string; workflows: boolean } | undefined;
-  #apiDocuments: ApiDocument[] = [];
+  #apiDocuments: Brick.ApiDocument[] = [];
   #sequence = 0;
   #generation = 0;
 
@@ -190,7 +190,7 @@ export class DevTelemetryStore {
   }
 
   /** Replace the OpenAPI documents with the ones from the latest start. */
-  setApiDocuments(documents: ApiDocument[], appUrl?: string): void {
+  setApiDocuments(documents: Brick.ApiDocument[], appUrl?: string): void {
     this.#apiDocuments = documents;
     this.#api = {
       revision: (this.#api?.revision ?? 0) + 1,
@@ -245,7 +245,7 @@ export class DevTelemetryStore {
   }
 
   /** The documents themselves; the snapshot carries only their names. */
-  apiDocuments(): ApiDocument[] {
+  apiDocuments(): Brick.ApiDocument[] {
     return this.#apiDocuments;
   }
 

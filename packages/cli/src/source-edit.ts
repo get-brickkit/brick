@@ -266,9 +266,11 @@ function optionsOf(source: string, call: string): number | undefined {
   if (calls.length !== 1) return undefined;
   const masked = code(source);
   const rest = masked.slice(calls[0]!);
-  const literal = /^\s*\(\s*\{/.exec(rest);
+  // `Brick.Database(name, { ... })` takes its options second.
+  const lead = String.raw`^\s*\(\s*(?:(?:["'\x60][^"'\x60]*["'\x60]|[\w$.]+)\s*,\s*)?`;
+  const literal = new RegExp(`${lead}\\{`).exec(rest);
   if (literal) return calls[0]! + literal[0].length - 1;
-  const name = /^\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/.exec(rest)?.[1];
+  const name = new RegExp(`${lead}([A-Za-z_$][\\w$]*)\\s*\\)`).exec(rest)?.[1];
   if (!name) return undefined;
   const declaration = new RegExp(
     `\\b(?:const|let|var)\\s+${name.replace(/\$/g, "\\$")}\\s*(?::[^=;]+?)?=\\s*\\{`,
@@ -397,6 +399,29 @@ export function importOf(
     if (entry && binding) return { name: binding.imported, from: entry.from };
   }
   return undefined;
+}
+
+/** What `source` calls `name` of `@brickkit/core`: `Brick.Service`, `Service`, or the names it gives them. */
+export function coreNames(source: string, name: string): string[] {
+  return importsOf(source).flatMap(({ text }) => {
+    const entry = parseImport(text);
+    if (entry?.from !== "@brickkit/core") return [];
+    return entry.bindings.flatMap(({ imported, local }) =>
+      imported === "*"
+        ? [`${local}.${name}`]
+        : imported === name
+          ? [local]
+          : [],
+    );
+  });
+}
+
+/** The source of a pattern that matches each of `coreNames`, or nothing when there is none. */
+export function coreCall(source: string, name: string): string {
+  const names = coreNames(source, name);
+  return names.length
+    ? `(?<![\\w$.])(?:${names.map((found) => found.replace(/[.$]/g, "\\$&")).join("|")})`
+    : "(?!)";
 }
 
 /** The code between the parentheses of each call to `call` in `source`. */

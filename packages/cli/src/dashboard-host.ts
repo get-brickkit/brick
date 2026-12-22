@@ -1,4 +1,4 @@
-import type { DashboardPeer } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { Cause, Effect, Exit, Scope } from "effect";
 import {
   ConfigError,
@@ -30,7 +30,7 @@ export type DashboardHostOptions = Omit<
   /** How this instance's rows are tagged once it copies peers. Default `"local"`. */
   instance?: string;
   /** Other instances whose history is copied into this one's (`dashboard.peers`). */
-  peers?: readonly DashboardPeer[];
+  peers?: readonly Brick.DashboardPeer[];
   /** Minutes between copies. Default 5. */
   peerSyncMinutes?: number;
   /** Default 9400. */

@@ -56,7 +56,7 @@ function makeHost() {
     id: text("id").primaryKey(),
     email: text("email").notNull(),
   });
-  const database = Brick.defineDatabase({
+  const database = Brick.Database("shop", {
     sqlite: ":memory:",
     tables: { orders, outbox: Brick.outboxTable("sqlite") },
   });
@@ -83,7 +83,7 @@ function makeHost() {
     ),
   );
 
-  const shop = Brick.defineService("shop", {
+  const shop = Brick.Service("shop", {
     database,
     uses: [Mailer],
     events: { ordered: Schema.Struct({ email: Schema.String }) },
@@ -111,11 +111,13 @@ function makeHost() {
 
   const AppLive = Layer.mergeAll(
     HostApiLive,
-    Brick.layer({
-      services: [shop],
-      requestLogging: false,
-      events: { dispatch: { intervalMs: 20 } },
-    }),
+    Brick.layer(
+      Brick.App({
+        services: [shop],
+        requestLogging: false,
+        events: { dispatch: { intervalMs: 20 } },
+      }),
+    ),
   ).pipe(
     Layer.provideMerge(
       Layer.effectDiscard(Effect.orDie(Brick.syncSchema(database))).pipe(
@@ -193,15 +195,15 @@ describe("layer", () => {
     );
   });
 
-  it("answers its own paths as brick() does, and leaves the others to the host", async () => {
+  it("answers its own paths as Brick.App() does, and leaves the others to the host", async () => {
     const { shop } = makeHost();
-    const alone = Brick.brick({
+    const alone = Brick.App({
       services: [shop],
       layer: Layer.succeed(Mailer)({ send: () => Effect.void }),
       requestLogging: false,
     });
     const { handler, dispose } = serve(
-      Brick.layer({ services: [shop], requestLogging: false }).pipe(
+      Brick.layer(Brick.App({ services: [shop], requestLogging: false })).pipe(
         Layer.provide(Layer.succeed(Mailer)({ send: () => Effect.void })),
       ),
       Layer.mergeAll(
@@ -245,34 +247,36 @@ describe("layer", () => {
   });
 
   it("mounts endpoints outside the prefix, preflights and the app's hooks", async () => {
-    const pages = Brick.defineService("pages");
+    const pages = Brick.Service("pages");
     pages.action({
       name: "read",
       method: "GET",
       execute: () => Effect.succeed("page"),
     });
     const { handler, dispose } = serve(
-      Brick.layer({
-        ...quiet,
-        services: [pages],
-        cors: "https://web.test",
-        endpoints: [
-          {
-            method: "GET",
-            path: "/files/:name",
-            handler: ({ params }) => Effect.succeed({ name: params.name }),
-          },
-          {
-            method: "GET",
-            path: "/broken",
-            handler: () => Effect.die(new Error("boom")),
-          },
-        ],
-        onError: ({ error }) =>
-          Effect.succeed(new Response(String(error), { status: 500 })),
-        onResponse: ({ headers }) =>
-          Effect.sync(() => headers.set("x-frame-options", "DENY")),
-      }),
+      Brick.layer(
+        Brick.App({
+          ...quiet,
+          services: [pages],
+          cors: "https://web.test",
+          endpoints: [
+            {
+              method: "GET",
+              path: "/files/:name",
+              handler: ({ params }) => Effect.succeed({ name: params.name }),
+            },
+            {
+              method: "GET",
+              path: "/broken",
+              handler: () => Effect.die(new Error("boom")),
+            },
+          ],
+          onError: ({ error }) =>
+            Effect.succeed(new Response(String(error), { status: 500 })),
+          onResponse: ({ headers }) =>
+            Effect.sync(() => headers.set("x-frame-options", "DENY")),
+        }),
+      ),
     );
     const origin = { origin: "https://web.test" };
     const file = await handler(get("/files/a", { headers: origin }));
@@ -294,14 +298,16 @@ describe("layer", () => {
   });
 
   it("serves an endpoint added after the layer was built, wherever it lies", async () => {
-    let app: Brick.BrickApp<never> | undefined;
+    let app: Brick.App<never> | undefined;
     const { handler, dispose } = serve(
       Layer.effectDiscard(
         Effect.map(Brick.RunningApp, (running) => {
           app = running.app;
         }),
       ).pipe(
-        Layer.provideMerge(Brick.layer({ ...quiet, cors: "https://web.test" })),
+        Layer.provideMerge(
+          Brick.layer(Brick.App({ ...quiet, cors: "https://web.test" })),
+        ),
       ),
     );
     expect((await handler(get("/late"))).status).toBe(404);
@@ -332,14 +338,14 @@ describe("layer", () => {
   });
 
   it("takes no path of the host with the prefix /", async () => {
-    const pages = Brick.defineService("pages");
+    const pages = Brick.Service("pages");
     pages.action({
       name: "read",
       method: "GET",
       execute: () => Effect.succeed("page"),
     });
     const { handler, dispose } = serve(
-      Brick.layer({ ...quiet, services: [pages], prefix: "/" }),
+      Brick.layer(Brick.App({ ...quiet, services: [pages], prefix: "/" })),
       HttpRouter.add("GET", "/hello", HttpServerResponse.text("host")),
     );
     expect(await (await handler(get("/pages/read"))).text()).toBe("page");
@@ -349,22 +355,22 @@ describe("layer", () => {
   });
 
   it("serves no routes in the worker role", async () => {
-    const pages = Brick.defineService("pages");
+    const pages = Brick.Service("pages");
     pages.action({
       name: "read",
       method: "GET",
       execute: () => Effect.succeed("page"),
     });
     const { handler, dispose } = serve(
-      Brick.layer({ ...quiet, services: [pages], role: "worker" }),
+      Brick.layer(Brick.App({ ...quiet, services: [pages], role: "worker" })),
     );
     expect((await handler(get("/api/pages/read"))).status).toBe(404);
     await dispose();
   });
 
   it("counts a rate limit per client address of the host's request", async () => {
-    const pages = Brick.defineService("pages", {
-      storage: Brick.defineStorage({ driver: Brick.memory() }),
+    const pages = Brick.Service("pages", {
+      storage: Brick.Storage({ driver: Brick.memory() }),
     });
     pages.action({
       name: "read",
@@ -376,7 +382,7 @@ describe("layer", () => {
       Effect.scoped(
         Effect.gen(function* () {
           const answer = yield* HttpRouter.toHttpEffect(
-            Brick.layer({ ...quiet, services: [pages] }),
+            Brick.layer(Brick.App({ ...quiet, services: [pages] })),
           );
           const from = (address: string) =>
             answer.pipe(
@@ -409,7 +415,7 @@ class Connection extends Context.Service<
 describe("the services of the host's fiber", () => {
   const log: string[] = [];
   const db = () => {
-    const database = Brick.defineDatabase({
+    const database = Brick.Database("main", {
       sqlite: ":memory:",
       tables: {
         outbox: Brick.outboxTable("sqlite"),
@@ -436,7 +442,7 @@ describe("the services of the host's fiber", () => {
     "handles a request with the request's services, in its scope (telemetry %p)",
     async (telemetry) => {
       log.length = 0;
-      const pages = Brick.defineService("pages", { uses: [Connection] });
+      const pages = Brick.Service("pages", { uses: [Connection] });
       pages.action({
         name: "read",
         method: "GET",
@@ -475,7 +481,7 @@ describe("the services of the host's fiber", () => {
         { global: true },
       );
       const { handler, dispose } = serve(
-        Brick.layer({ ...quiet, services: [pages], telemetry }).pipe(
+        Brick.layer(Brick.App({ ...quiet, services: [pages], telemetry })).pipe(
           Layer.provide(Layer.succeed(Connection)({ event: "build" })),
         ),
         PerRequest,
@@ -498,7 +504,7 @@ describe("the services of the host's fiber", () => {
   const makeWorker = () => {
     log.length = 0;
     const { database, TablesLive } = db();
-    const jobs = Brick.defineService("jobs", {
+    const jobs = Brick.Service("jobs", {
       database,
       uses: [Connection],
       events: { made: Schema.Struct({}) },
@@ -515,11 +521,13 @@ describe("the services of the host's fiber", () => {
     });
     return {
       jobs,
-      live: Brick.layer({
-        ...quiet,
-        services: [jobs],
-        events: { dispatch: { timer: false } },
-      }).pipe(
+      live: Brick.layer(
+        Brick.App({
+          ...quiet,
+          services: [jobs],
+          events: { dispatch: { timer: false } },
+        }),
+      ).pipe(
         Layer.provide(Layer.succeed(Connection)({ event: "build" })),
         Layer.provide(TablesLive),
         Layer.provide(HttpRouter.layer),
@@ -577,9 +585,9 @@ describe("the services of the host's fiber", () => {
     ]);
   });
 
-  it("does the same in an app of brick()", async () => {
+  it("does the same in an app of Brick.App()", async () => {
     const { jobs } = makeWorker();
-    const app = Brick.brick({
+    const app = Brick.App({
       ...quiet,
       services: [jobs],
       layer: Layer.merge(
@@ -616,11 +624,11 @@ describe("the services of the host's fiber", () => {
 describe("the lifecycle of the layer", () => {
   const makeApp = (options: { fail?: boolean } = {}) => {
     const log: string[] = [];
-    const database = Brick.defineDatabase({
+    const database = Brick.Database("jobs", {
       sqlite: ":memory:",
       tables: { outbox: Brick.outboxTable("sqlite") },
     });
-    const jobs = Brick.defineService("jobs", {
+    const jobs = Brick.Service("jobs", {
       database,
       events: { made: Schema.Struct({ n: Schema.Number }) },
     });
@@ -630,7 +638,7 @@ describe("the lifecycle of the layer", () => {
       run: ({ payload }) =>
         Effect.sync(() => void log.push(`got ${payload.n}`)),
     });
-    const plugin = Brick.definePlugin({
+    const plugin = Brick.Plugin({
       name: "lifecycle",
       app: (app) => {
         app.on("start", () =>
@@ -650,12 +658,14 @@ describe("the lifecycle of the layer", () => {
       log,
       jobs,
       TablesLive,
-      live: Brick.layer({
-        ...quiet,
-        services: [jobs],
-        plugins: [plugin()],
-        events: { dispatch: { intervalMs: 5 } },
-      }),
+      live: Brick.layer(
+        Brick.App({
+          ...quiet,
+          services: [jobs],
+          plugins: [plugin()],
+          events: { dispatch: { intervalMs: 5 } },
+        }),
+      ),
     };
   };
 
@@ -699,20 +709,22 @@ describe("RecordingHooks", () => {
   const makeQueue = (hooks: (log: string[]) => RecordingHooks) => {
     const log: string[] = [];
     const rows = sqliteTable("rows", { id: text("id").primaryKey() });
-    const database = Brick.defineDatabase({
+    const database = Brick.Database("jobs", {
       sqlite: ":memory:",
       tables: { rows, outbox: Brick.outboxTable("sqlite") },
     });
-    const jobs = Brick.defineService("jobs", {
+    const jobs = Brick.Service("jobs", {
       database,
       events: { made: Schema.Struct({}), ignored: Schema.Struct({}) },
     });
     jobs.listener({ name: "l", on: jobs.events.made, run: () => Effect.void });
-    const live = Brick.layer({
-      ...quiet,
-      services: [jobs],
-      events: { dispatch: { timer: false } },
-    }).pipe(
+    const live = Brick.layer(
+      Brick.App({
+        ...quiet,
+        services: [jobs],
+        events: { dispatch: { timer: false } },
+      }),
+    ).pipe(
       Layer.provide(Layer.succeed(RecordingHooks)(hooks(log))),
       Layer.provideMerge(
         Layer.effectDiscard(Effect.orDie(Brick.syncSchema(database))).pipe(

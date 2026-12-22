@@ -1,4 +1,4 @@
-import { crud } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 import { chat } from "../../chat.service";
 import { allowChatter } from "../../chatter";
@@ -10,7 +10,7 @@ const RoomName = Schema.String.check(
   Schema.isTrimmed(),
 );
 
-export const room = crud(chat, {
+export const room = Brick.crud(chat, {
   name: "room",
   table: rooms,
   access: { guard: () => allowChatter },

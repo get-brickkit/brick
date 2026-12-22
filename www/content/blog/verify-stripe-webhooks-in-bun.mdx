@@ -38,18 +38,20 @@ The template's `brick.config.ts` turns on the `layout` lint preset, so every fil
 
 ## Declare the secrets
 
-Every environment value goes through `defineSecret` in `src/secrets.ts`. The template's file declares `DATABASE_PATH`. Add the Stripe secret and the Redis URL. The app checks them all when it starts, so a deploy without the Stripe secret or the Redis URL fails at boot, not at the first webhook.
+`src/secrets.ts` declares every environment value with Effect's `Config`. The template's file declares `DATABASE_PATH`. Add the Stripe secret and the Redis URL. The app checks them all when it starts, so a deploy without the Stripe secret or the Redis URL fails at boot, not at the first webhook.
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config } from "effect";
 
-export const databasePath = defineSecret("DATABASE_PATH").default("app.db");
-export const stripeWebhookSecret = defineSecret("STRIPE_WEBHOOK_SECRET");
+export const databasePath = Config.String("DATABASE_PATH").pipe(
+  Config.withDefault("app.db"),
+);
+export const stripeWebhookSecret = Config.Redacted("STRIPE_WEBHOOK_SECRET");
 // Where Brick remembers the Stripe event IDs it handled.
-export const redisUrl = defineSecret("REDIS_URL").url();
+export const redisUrl = Config.Redacted("REDIS_URL");
 ```
 
-Add both to `.env`, under the `DATABASE_PATH` line the template wrote. `brick lint` and `bun run db:generate` load the app, so they need the values too. Use the secret the Stripe CLI prints later; this one is for the curl test.
+Add both to `.env`, under the `DATABASE_PATH` line the template wrote. Use the secret the Stripe CLI prints later; this one is for the curl test.
 
 ```sh title=".env"
 DATABASE_PATH=app.db
@@ -76,27 +78,26 @@ export const subscriptions = sqliteTable("subscriptions", {
 ```
 
 ```ts title="src/services/billing/billing.service.ts"
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { databasePath } from "../../secrets";
 import { subscriptions } from "./tables/subscriptions.table";
 
-export const database = defineDatabase({
-  name: "main",
-  sqlite: databasePath.require(),
+export const database = Brick.Database("main", {
+  sqlite: databasePath,
   tables: { subscriptions },
 });
 
-export const billing = defineService("billing", { database });
+export const billing = Brick.Service("billing", { database });
 ```
 
-`name: "main"` is the folder the migrations go to, `drizzle/main`.
+`"main"` is the folder the migrations go to, `drizzle/main`.
 
 ## Write the webhook
 
 This is the whole thing. Read it once, then I'll go through the parts that matter.
 
 ```ts title="src/services/billing/webhooks/stripe.webhook.ts"
-import { stripeSignature } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { lte, ne, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { stripeWebhookSecret } from "../../../secrets";
@@ -149,7 +150,7 @@ const read = <S extends Schema.Top>(
 
 export const stripe = billing.webhook({
   name: "stripe",
-  verify: stripeSignature({ secret: stripeWebhookSecret }),
+  verify: Brick.stripeSignature({ secret: stripeWebhookSecret }),
   input: StripeEvent,
   eventId: ({ input }) => Effect.succeed(input.id),
   execute: function* ({ input, ctx }) {
@@ -270,7 +271,7 @@ export {};
 The entry applies the migrations, then builds the app. The `storage` is where Brick remembers event IDs. Use `redis()`, so the IDs survive a restart and every process sees the same ones. `memory()` keeps them in one process and loses them when it restarts, so a retry that arrives after a deploy would run again.
 
 ```ts title="src/app.ts"
-import { brick, defineStorage, migrateDatabase, redis } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
 import { redisUrl } from "./secrets";
@@ -278,17 +279,17 @@ import { billing, database } from "./services/billing/billing.service";
 
 // Applies the migrations in drizzle/main when the app starts.
 const Migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 
 export const appOptions = {
   services: [billing],
   layer: Migrated,
   // Remembers the Stripe event IDs for 7 days, across restarts and processes.
-  storage: defineStorage({ driver: redis({ url: redisUrl.require() }) }),
+  storage: Brick.Storage({ driver: Brick.redis({ url: redisUrl }) }),
 };
 
-export default brick(appOptions);
+export default Brick.App(appOptions);
 ```
 
 Write the first migration from the table, then check the project:
@@ -376,7 +377,7 @@ REDIS_URL=redis://localhost:6379
 ```ts title="src/services/billing/webhooks/stripe.test.ts"
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { defineStorage, memory } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { eq } from "drizzle-orm";
 import { Clock, Effect } from "effect";
@@ -388,7 +389,7 @@ import { subscriptions } from "../tables/subscriptions.table";
 // Each test gets an empty memory() storage in place of Redis.
 const testApp = TestApp.layer({
   ...appOptions,
-  storage: defineStorage({ driver: memory() }),
+  storage: Brick.Storage({ driver: Brick.memory() }),
 });
 
 // The same secret as STRIPE_WEBHOOK_SECRET in .env.test.

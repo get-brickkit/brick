@@ -1,4 +1,4 @@
-import type { McpToolDefinition } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 
 // The dashboard's MCP endpoint, as `createMcpHandler` of `@brickkit/core`
 // serves the app's, kept here so the CLI loads no app package (see
@@ -6,7 +6,7 @@ import type { McpToolDefinition } from "@brickkit/core";
 
 /** The tools the dashboard's MCP endpoint lists and calls. */
 export interface McpRegistry {
-  listTools(): McpToolDefinition[];
+  listTools(): Brick.McpToolDefinition[];
   callTool(name: string, args?: Record<string, unknown>): Promise<unknown>;
 }
 

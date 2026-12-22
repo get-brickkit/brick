@@ -1,12 +1,11 @@
-import { brick, defineStorage, memory, migrateDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
-import { logCompleted } from "./services/todos/listeners/log-completed.listener";
 import { database, todosService } from "./services/todos/todos.service";
 
 // Applies the migrations in drizzle/main when the app starts.
 const Migrated = Layer.effectDiscard(
-  migrateDatabase(database, "drizzle/main"),
+  Brick.migrateDatabase(database, "drizzle/main"),
 ).pipe(Layer.provide(database.layer));
 
 // Tests build the same app with TestApp.layer(appOptions).
@@ -14,8 +13,7 @@ export const appOptions = {
   services: [todosService],
   layer: Migrated,
   // Counts the rate limits. Use redis() when several processes serve the app.
-  storage: defineStorage({ driver: memory() }),
-  events: { listeners: [logCompleted] },
+  storage: Brick.Storage({ driver: Brick.memory() }),
 };
 
-export default brick(appOptions);
+export default Brick.App(appOptions);

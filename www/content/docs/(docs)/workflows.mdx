@@ -19,29 +19,21 @@ class Mailer extends Context.Service<
 >()("app/Mailer") {}
 const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 // ---cut---
-import {
-  Activity,
-  DurableClock,
-  brick,
-  defineDatabase,
-  defineListener,
-  defineService,
-  outboxTable,
-  workflowEngine,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Layer, Schema } from "effect";
 
-const database = defineDatabase({
+const database = Brick.Database("accounts", {
   sqlite: "./app.db",
-  tables: { users, outbox: outboxTable("sqlite") },
+  tables: { users, outbox: Brick.outboxTable("sqlite") },
 });
-const accounts = defineService("accounts", {
+const accounts = Brick.Service("accounts", {
   database,
+  uses: [Mailer, Brick.WorkflowEngine.WorkflowEngine],
   events: { signedUp: Schema.Struct({ email: Schema.String }) },
 });
 
 const sendEmail = (to: string, template: string) =>
-  Activity.make({
+  Brick.Activity.make({
     name: `send-${template}`,
     execute: Effect.gen(function* () {
       const mailer = yield* Mailer;
@@ -49,28 +41,30 @@ const sendEmail = (to: string, template: string) =>
     }),
   });
 
-const onboarding = defineListener({
+accounts.listener({
   name: "onboarding",
   on: accounts.events.signedUp,
   workflow: true,
   run: ({ payload }) =>
     Effect.gen(function* () {
       yield* sendEmail(payload.email, "welcome");
-      yield* DurableClock.sleep({ name: "wait-3-days", duration: "3 days" });
+      yield* Brick.DurableClock.sleep({
+        name: "wait-3-days",
+        duration: "3 days",
+      });
       yield* sendEmail(payload.email, "tips");
     }),
 });
 
-export default brick({
+export default Brick.App({
   services: [accounts],
-  layer: Layer.mergeAll(MailerLive, workflowEngine(database)),
-  events: { listeners: [onboarding] },
+  layer: Layer.mergeAll(MailerLive, Brick.workflowEngine(database)),
 });
 ```
 
 ## The engine lives in your database
 
-Brick runs the `effect/workflow` engine. `workflowEngine(database)` is a layer that provides the `WorkflowEngine` service. Put it in `brick({ layer })`. It creates the `brick_workflow_state` table on first use and saves what a restart needs:
+Brick runs the `effect/workflow` engine. `workflowEngine(database)` is a layer that provides the `WorkflowEngine` service. Put it in `Brick.App({ layer })`. It creates the `brick_workflow_state` table on first use and saves what a restart needs:
 
 - Each run with its payload, and its result once it ends.
 - The result of each activity attempt that finished.
@@ -88,7 +82,7 @@ The engine is the only workflow runtime in Brick.
 An activity's `execute` may fail only with what its `error` schema declares, and an activity without `error` may not fail at all. A query that fails with the driver's `EffectDrizzleQueryError` is therefore a type error. Map it to an error of your own, a `Schema.TaggedError`, and declare it as the activity's `error`:
 
 ```ts
-import { Activity, defineDatabase } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 
@@ -96,14 +90,17 @@ const users = sqliteTable("users", {
   id: text("id").primaryKey(),
   email: text("email").notNull(),
 });
-const database = defineDatabase({ sqlite: ":memory:", tables: { users } });
+const database = Brick.Database("main", {
+  sqlite: ":memory:",
+  tables: { users },
+});
 // ---cut---
 class LookupFailed extends Schema.TaggedError<LookupFailed>()("LookupFailed", {
   message: Schema.String,
 }) {}
 
 const loadEmail = (id: string) =>
-  Activity.make({
+  Brick.Activity.make({
     name: `load-email-${id}`,
     success: Schema.String,
     error: LookupFailed,
@@ -117,7 +114,7 @@ const loadEmail = (id: string) =>
   });
 ```
 
-The activity still needs the `database.Database` service in its context, which `brick({ layer })` provides. The workflow can then handle `LookupFailed` with `Effect.catchTag`.
+The activity still needs the `database.Database` service in its context, which `Brick.App({ layer })` provides. The workflow can then handle `LookupFailed` with `Effect.catchTag`.
 
 Code between activities runs again on every replay. Keep side effects inside activities, and keep the code around them deterministic. An activity that was running when the process died runs again. To make it idempotent, pass the run's id or the event's `deliveryId` to the provider as an idempotency key.
 
@@ -128,18 +125,23 @@ Code between activities runs again on every replay. Keep side effects inside act
 `DurableDeferred` waits for something outside the run, such as an approval. The run creates a token with `DurableDeferred.token(deferred)` and sends it somewhere. The run then suspends on `DurableDeferred.await(deferred)` until code elsewhere completes the deferred with that token:
 
 ```ts
-import { defineService, DurableDeferred } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
-const refunds = defineService("refunds");
+const refunds = Brick.Service("refunds");
 // ---cut---
-const approval = DurableDeferred.make("approval", { success: Schema.Boolean });
+const approval = Brick.DurableDeferred.make("approval", {
+  success: Schema.Boolean,
+});
 
 refunds.action({
   name: "approve",
   public: true,
-  input: Schema.Struct({ token: DurableDeferred.Token }),
+  input: Schema.Struct({ token: Brick.DurableDeferred.Token }),
   execute: ({ input }) =>
-    DurableDeferred.succeed(approval, { token: input.token, value: true }),
+    Brick.DurableDeferred.succeed(approval, {
+      token: input.token,
+      value: true,
+    }),
 });
 ```
 
@@ -154,30 +156,23 @@ Inside the run, `const approved = yield* DurableDeferred.await(approval)` return
 **A workflow of your own.** `Workflow.make` declares a workflow with a payload schema and an idempotency key. Its `toLayer` registers the handler with the engine, and `execute` starts a run from any Effect that has the engine:
 
 ```ts
-import {
-  Activity,
-  Workflow,
-  brick,
-  defineDatabase,
-  defineService,
-  workflowEngine,
-} from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Effect, Layer, Schema } from "effect";
-const database = defineDatabase({ sqlite: "./app.db", tables: {} });
+const database = Brick.Database("orders", { sqlite: "./app.db", tables: {} });
 // ---cut---
-const Refund = Workflow.make("Refund", {
+const Refund = Brick.Workflow.make("Refund", {
   payload: { orderId: Schema.String },
   idempotencyKey: ({ orderId }) => orderId,
 });
 
 const RefundLive = Refund.toLayer(({ orderId }) =>
-  Activity.make({
+  Brick.Activity.make({
     name: "return-funds",
     execute: Effect.log(`Refunding ${orderId}`),
   }),
 );
 
-const orders = defineService("orders", { database });
+const orders = Brick.Service("orders", { database });
 orders.action({
   name: "refund",
   public: true,
@@ -187,8 +182,8 @@ orders.action({
   },
 });
 
-const engine = workflowEngine(database);
-export default brick({
+const engine = Brick.workflowEngine(database);
+export default Brick.App({
   services: [orders],
   layer: Layer.mergeAll(engine, Layer.provide(RefundLive, engine)),
 });

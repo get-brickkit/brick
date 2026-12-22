@@ -1,13 +1,7 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
-import {
-  crud,
-  definePlugin,
-  defineService,
-  recordAudit,
-  type StandardError,
-} from "../src";
+import * as Brick from "../src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -16,7 +10,7 @@ type Equal<A, B> =
 const assert = <_T extends true>() => {};
 
 // A plugin takes no deps: its services come from the app's layer.
-export const plain = definePlugin({
+export const plain = Brick.Plugin({
   name: "@acme/brick-plain",
   service: ({ service, ...setup }) => {
     // @ts-expect-error the setup has no deps
@@ -29,9 +23,9 @@ export const plain = definePlugin({
 });
 
 // @ts-expect-error a manifest declares no deps
-definePlugin({ name: "@acme/brick-deps", deps: {}, app: () => {} });
+Brick.Plugin({ name: "@acme/brick-deps", deps: {}, app: () => {} });
 
-const orders = defineService("orders", {});
+const orders = Brick.Service("orders", {});
 orders.use(plain());
 orders.use(plain({}, { prefix: "p_" }));
 // @ts-expect-error installing takes no deps
@@ -43,7 +37,7 @@ orders.use(plain({}, { deps: {} }));
 const items = sqliteTable("plugin_types_items", {
   id: text("id").primaryKey(),
 });
-export const typed = definePlugin({
+export const typed = Brick.Plugin({
   name: "@acme/brick-typed",
   tables: ({ table, text }) => ({
     notes: table("notes", { id: text("id").primaryKey() }),
@@ -58,15 +52,17 @@ export const typed = definePlugin({
       execute: ({ ctx }) =>
         Effect.gen(function* () {
           const rows = yield* ctx.db.select().from(tables.notes);
-          yield* recordAudit(ctx, { resource: "note" });
+          yield* Brick.recordAudit(ctx, { resource: "note" });
           return { n: rows.length };
         }),
     });
-    assert<Equal<Effect.Error<ReturnType<typeof count.run>>, StandardError>>();
+    assert<
+      Equal<Effect.Error<ReturnType<typeof count.run>>, Brick.StandardError>
+    >();
     return { count };
   },
   service: ({ service }) =>
-    crud(service, {
+    Brick.crud(service, {
       name: "item",
       table: items,
       access: "public",

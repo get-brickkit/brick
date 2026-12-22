@@ -1,15 +1,13 @@
 import type { ErrorClasses } from "./errors";
-import type { Effect } from "effect";
-import type { Yielded } from "./handler";
 import {
+  createAction,
   type Action,
-  type ActionConfig,
-  type ActionContext,
+  type ActionHost,
+  type AnyActionConfig,
   type AnySchema,
 } from "./action";
 import { fileFields } from "./file-schema";
 import { isObjectSchema } from "./routes";
-import { standaloneAction } from "./standalone";
 
 /** What a tool tells MCP clients about itself. */
 export interface ToolAnnotations {
@@ -29,9 +27,6 @@ export interface ToolOptions {
   readonly http?: boolean;
 }
 
-/** The `ctx` of a tool defined outside a service, until a service takes it. */
-export type ToolContext = ActionContext;
-
 /** A tool: an action that AI agents can call through MCP. */
 export type Tool<
   TInput extends AnySchema | undefined = any,
@@ -48,51 +43,27 @@ export type Tool<
 export type AnyTool = Tool<any, any, any, any, any>;
 
 /**
- * Define a tool: an action that AI agents can call through MCP. It takes the
- * same configuration as `service.action` (schemas, `guard`, `errors`), plus
- * `title`, `annotations` and `http`. It is not an HTTP route unless `http` is
- * set. Register it with `service.tool(tool)`.
+ * Makes the tool that `service.tool` keeps.
  *
  * @throws When `input` is not an object schema, since MCP passes arguments by name.
- * @example
- * export const echo = defineTool({
- *   name: "echo",
- *   description: "Returns the message it is given.",
- *   input: Schema.Struct({ message: Schema.String }),
- *   output: Schema.String,
- *   execute: ({ input }) => Effect.succeed(`Echo: ${input.message}`),
- * });
  */
-export function defineTool<
-  TInput extends AnySchema | undefined = undefined,
-  TOutput extends AnySchema | undefined = undefined,
-  const TErrors extends ErrorClasses = readonly [],
-  TCtx = ToolContext,
-  A = never,
-  E = never,
-  R = never,
-  G extends Yielded = never,
-  EG = never,
-  RG = never,
-  GG extends Yielded = never,
->(
-  config: ActionConfig<TInput, TOutput, TErrors, TCtx, A, E, R, G, EG, RG, GG> &
-    ToolOptions,
-): Tool<TInput, TOutput, TErrors, A, R | RG | Effect.Services<G | GG>>;
-export function defineTool(config: any): AnyTool {
+export function makeTool(
+  host: ActionHost,
+  config: AnyActionConfig & ToolOptions,
+): AnyTool {
   if (config.input && !isObjectSchema(config.input))
     throw new Error(`Tool '${config.name}' input must be an object schema`);
   if (config.input && fileFields(config.input).length)
     throw new Error(
       `Tool '${config.name}' input has file fields; MCP carries JSON only, so take uploads in an action`,
     );
-  const tool = standaloneAction(config);
+  const tool = createAction(host, config);
   Object.defineProperty(tool, "kind", { value: "tool" });
   return tool as AnyTool;
 }
 
 /**
- * Whether a value was made with `defineTool`, as opposed to `service.action`.
+ * Whether a value was made with `service.tool`, as opposed to `service.action`.
  *
  * @returns `true` for a tool, narrowing its type.
  */

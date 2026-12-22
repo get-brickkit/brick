@@ -3,7 +3,7 @@ import type {
   BrickClientAction,
   BrickClientSocket,
 } from "@brickkit/core/client";
-import type { BrickApp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { jsonToSocketSchema } from "./effect-schema";
 
 interface ContractAction {
@@ -52,7 +52,7 @@ export interface ClientContractSource {
 }
 
 /** The contract of an app, which holds JSON Schemas. */
-function contractSource(app: BrickApp) {
+function contractSource(app: Brick.App) {
   const { actions, sockets } = app.clientContract();
   return {
     services: app.definition.services.map((service) => ({
@@ -96,7 +96,7 @@ function withoutFreeRest(node: any): any {
  * server entry's types need it: `serverTypes: false` writes the contract alone.
  */
 export function generateClientContract(
-  app: BrickApp,
+  app: Brick.App,
   options: { serverTypes?: boolean } = {},
 ): string {
   const source = contractSource(app);

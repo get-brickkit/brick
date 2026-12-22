@@ -6,25 +6,9 @@ import { expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Data, Effect, Layer, ManagedRuntime, Schema } from "effect";
-import {
-  CurrentIdentity,
-  Events,
-  Forbidden,
-  Unauthorized,
-  auditTable,
-  brick,
-  crud,
-  defineDatabase,
-  defineListener,
-  defineSchedule,
-  defineStorage,
-  defineService,
-  memory,
-  defineMiddleware,
-  outboxTable,
-  scheduleTable,
-  workflowEngine,
-} from "../src";
+import * as Brick from "../src";
+import { makeListener } from "../src/events/listener";
+import { makeSchedule } from "../src/schedules/schedule";
 import { createEvents } from "../src/events/hub";
 import {
   OUTBOX_DDL,
@@ -54,15 +38,15 @@ const token = (request: Request) =>
   request.headers.get("authorization")?.replace("Bearer ", "") ?? "";
 
 let resolved = 0;
-const Authenticated = defineMiddleware({
+const Authenticated = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     resolved++;
     const actor = people[token(request)];
     return actor
       ? Effect.succeed(actor)
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
   identity: (actor) => ({
     id: actor.id,
@@ -71,7 +55,7 @@ const Authenticated = defineMiddleware({
   }),
 });
 // Another middleware reads what the first provided: a value derived from the request.
-const TeamFromHeader = defineMiddleware({
+const TeamFromHeader = Brick.Middleware({
   provides: ActiveTeam,
   resolve: function* ({ request }) {
     const actor = yield* Actor;
@@ -90,13 +74,13 @@ const systemLayer = Layer.succeed(Actor)({
   role: "admin",
 });
 
-const docs = defineService("docs", { middleware: [Authenticated] });
+const docs = Brick.Service("docs", { middleware: [Authenticated] });
 const whoami = docs.action({
   name: "whoami",
   output: Schema.Struct({ id: Schema.String, identity: Schema.String }),
   execute: function* () {
     const actor = yield* Actor;
-    const identity = yield* CurrentIdentity;
+    const identity = yield* Brick.CurrentIdentity;
     return { id: actor.id, identity: `${identity?.id}@${identity?.tenant}` };
   },
 });
@@ -105,7 +89,7 @@ docs.action({
   guard: function* () {
     const actor = yield* Actor;
     if (actor.role !== "admin")
-      return yield* new Forbidden({ message: "Admins only" });
+      return yield* new Brick.Forbidden({ message: "Admins only" });
   },
   execute: () => Effect.succeed("removed"),
 });
@@ -114,7 +98,7 @@ docs.action({
   public: true,
   execute: () => Effect.succeed("pong"),
 });
-const app = () => track(brick({ services: [docs], requestLogging: false }));
+const app = () => track(Brick.App({ services: [docs], requestLogging: false }));
 
 it("answers 401 when the middleware fails, and runs it once per call", async () => {
   const server = app();
@@ -157,7 +141,7 @@ it("answers 403 when a guard fails, and lets a public action skip the middleware
 });
 
 it("lets a later middleware read what an earlier one provided", async () => {
-  const team = defineService("team", {
+  const team = Brick.Service("team", {
     middleware: [Authenticated, TeamFromHeader],
   });
   team.action({
@@ -167,7 +151,7 @@ it("lets a later middleware read what an earlier one provided", async () => {
       return `${(yield* Actor).id}:${active.id}`;
     },
   });
-  const server = track(brick({ services: [team], requestLogging: false }));
+  const server = track(Brick.App({ services: [team], requestLogging: false }));
   const response = await postJson(
     server,
     "/api/team/current",
@@ -187,12 +171,12 @@ it("takes the actor of an in-process call from the caller, and resolves it from 
   // Nothing provided: the middleware resolves from the request, and a request-less call is refused.
   const unprovided = whoami.run() as Effect.Effect<unknown, unknown>;
   expect(await Effect.runPromise(Effect.flip(unprovided))).toBeInstanceOf(
-    Unauthorized,
+    Brick.Unauthorized,
   );
 });
 
 it("refuses a guard that returns false, as an old authorize did, instead of letting the call through", async () => {
-  const strict = defineService("strict", { middleware: [Authenticated] });
+  const strict = Brick.Service("strict", { middleware: [Authenticated] });
   strict.action({
     name: "old",
     guard: (() => Effect.succeed(false)) as never,
@@ -201,7 +185,7 @@ it("refuses a guard that returns false, as an old authorize did, instead of lett
   const error = spyOn(console, "error").mockImplementation(() => {});
   try {
     const response = await postJson(
-      track(brick({ services: [strict], requestLogging: false })),
+      track(Brick.App({ services: [strict], requestLogging: false })),
       "/api/strict/old",
       {},
       as("alice"),
@@ -213,7 +197,7 @@ it("refuses a guard that returns false, as an old authorize did, instead of lett
 });
 
 it("type: a public action cannot read the actor, and run needs it", () => {
-  const typed = defineService("typed", { middleware: [Authenticated] });
+  const typed = Brick.Service("typed", { middleware: [Authenticated] });
   // @ts-expect-error a public action skips the middleware, so it has no Actor
   typed.action({
     name: "no",
@@ -257,16 +241,16 @@ it("feeds the identity to the audit log and per-actor rate limits, and CRUD acce
   sqlite.run(
     "create table notes (id integer primary key autoincrement, body text not null, team_id text not null)",
   );
-  const database = defineDatabase({
-    tables: { notes, auditLog: auditTable("sqlite") },
+  const database = Brick.Database("notes", {
+    tables: { notes, auditLog: Brick.auditTable("sqlite") },
     sqlite: file,
   });
-  const service = defineService("notes", {
+  const service = Brick.Service("notes", {
     database,
-    storage: defineStorage({ driver: memory() }),
+    storage: Brick.Storage({ driver: Brick.memory() }),
     middleware: [Authenticated],
   });
-  const api = crud(service, {
+  const api = Brick.crud(service, {
     name: "note",
     table: notes,
     fields: {
@@ -298,7 +282,9 @@ it("feeds the identity to the audit log and per-actor rate limits, and CRUD acce
     },
   });
   expect(post.name).toBe("post");
-  const server = track(brick({ services: [service], requestLogging: false }));
+  const server = track(
+    Brick.App({ services: [service], requestLogging: false }),
+  );
   const send = (who: string) =>
     postJson(server, "/api/notes/post", { body: "hi" }, as(who));
   expect((await send("alice")).status).toBe(200);
@@ -329,14 +315,14 @@ const eqTeam = (teamId: string) => eq(notes.teamId, teamId);
 
 it("runs an action in-process from a listener, a schedule and a workflow, with the system actor the app's layer provides", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "actor-system-")), "db.sqlite");
-  const database = defineDatabase({
+  const database = Brick.Database("jobs", {
     tables: {
-      outbox: outboxTable("sqlite"),
-      schedules: scheduleTable("sqlite"),
+      outbox: Brick.outboxTable("sqlite"),
+      schedules: Brick.scheduleTable("sqlite"),
     },
     sqlite: file,
   });
-  const jobs = defineService("jobs", { database, middleware: [Authenticated] });
+  const jobs = Brick.Service("jobs", { database, middleware: [Authenticated] });
   const seen: string[] = [];
   const note = jobs.action({
     name: "note",
@@ -349,12 +335,12 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
     {
       dispatch: { timer: false, maxBackoffMs: 1 },
       listeners: [
-        defineListener({
+        makeListener({
           name: "plain",
           on: "item.create",
           run: () => note.run({ from: "listener" }),
         }),
-        defineListener({
+        makeListener({
           name: "flow",
           on: "item.create",
           workflow: true,
@@ -362,7 +348,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
         }),
       ],
       schedules: [
-        defineSchedule({
+        makeSchedule({
           name: "nightly",
           every: "1h",
           run: () => note.run({ from: "schedule" }),
@@ -383,7 +369,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
           Layer.mergeAll(
             database.layer,
             migrate,
-            workflowEngine(database),
+            Brick.workflowEngine(database),
             systemLayer,
           ),
         ),
@@ -393,7 +379,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
   const hub = events.bind(runtime);
   const db: any = await runtime.runPromise(database.Database as never);
   await runtime.runPromise(
-    Events.use((events) =>
+    Brick.Events.use((events) =>
       events.transaction(
         db,
         { traceId: "tr_1", source: "jobs.test" },

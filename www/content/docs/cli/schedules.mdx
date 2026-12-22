@@ -21,7 +21,7 @@ The command loads the app, opens its database, and reads the rows of the `schedu
 
 | Column     | Shows                                                                                                                                        |
 | :--------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NAME`     | The `name` given to `defineSchedule`.                                                                                                        |
+| `NAME`     | The `name` given to `service.schedule`.                                                                                                      |
 | `WHEN`     | The cron expression and time zone, or the interval, such as `every 1m`.                                                                      |
 | `NEXT RUN` | The next due time in ISO 8601, `running` while a run is going, `disabled`, or `not started yet` before any process has claimed the schedule. |
 | `LAST RUN` | The outcome and finish time of the last run, with its error when it failed, or `never`.                                                      |
@@ -44,7 +44,7 @@ If the schedule is running already, the command leaves it alone and prints `'che
 
 | Flag              | Default                   | Description                                     |
 | :---------------- | :------------------------ | :---------------------------------------------- |
-| `[entry]`         | `entry` from the config   | The module that default-exports the app.        |
+| `[entry]`         | `entry` from the config   | The module that exports the app.                |
 | `--run <name>`    | none                      | Makes this schedule due now instead of listing. |
 | `--config <path>` | nearest `brick.config.ts` | The config file to read.                        |
 
@@ -60,6 +60,6 @@ If the schedule is running already, the command leaves it alone and prints `'che
 | `1`  | The entry is missing, the app has no schedules, or no schedule has the name given to `--run`. |
 
 ```text
-Brick: this app has no schedules. Add them with brick({ events: { schedules } }).
+Brick: this app has no schedules. Declare one with service.schedule({ name, cron, run }).
 No schedule named 'nope'
 ```

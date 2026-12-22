@@ -1,4 +1,4 @@
-import { crud, NotFound } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Schema } from "effect";
 import { writesNeedAdminKey } from "../../../../admin";
@@ -10,7 +10,7 @@ const Minutes = Schema.Int.check(
   Schema.isBetween({ minimum: 5, maximum: 480 }),
 );
 
-export const eventType = crud(scheduling, {
+export const eventType = Brick.crud(scheduling, {
   name: "eventType",
   table: eventTypes,
   access: { guard: writesNeedAdminKey },
@@ -34,7 +34,7 @@ export const eventType = crud(scheduling, {
         .where(eq(hosts.id, String(data.hostId)))
         .limit(1);
       if (found.length === 0)
-        return yield* new NotFound({ message: "No such host" });
+        return yield* new Brick.NotFound({ message: "No such host" });
     },
   },
 });

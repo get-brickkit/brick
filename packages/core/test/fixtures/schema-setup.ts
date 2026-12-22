@@ -1,14 +1,7 @@
 import { Cause, Effect, ManagedRuntime } from "effect";
 import { pgTable, text as pgText } from "drizzle-orm/pg-core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import {
-  type DatabaseHandle,
-  defineDatabase,
-  definePatch,
-  migrateDatabase,
-  runPatches,
-  syncSchema,
-} from "../../src";
+import * as Brick from "../../src";
 
 export type Step = "sync" | "migrate" | "patches";
 
@@ -26,16 +19,16 @@ export function schemaSetup(
   // One engine or the other, chosen at run time: the type of either.
   const database = (
     postgres
-      ? defineDatabase({ postgres: target, tables: { table } })
-      : defineDatabase({ sqlite: target, tables: { table } })
-  ) as DatabaseHandle<any, any>;
+      ? Brick.Database("main", { postgres: target, tables: { table } })
+      : Brick.Database("main", { sqlite: target, tables: { table } })
+  ) as Brick.DatabaseHandle<any, any>;
   const setup = {
-    sync: syncSchema(database),
-    migrate: migrateDatabase(database, folder!),
+    sync: Brick.syncSchema(database),
+    migrate: Brick.migrateDatabase(database, folder!),
     patches: Effect.andThen(
-      syncSchema(database),
-      runPatches(database, [
-        definePatch({
+      Brick.syncSchema(database),
+      Brick.runPatches(database, [
+        Brick.Patch({
           name: `seed ${name}`,
           run: (tx) => tx.insert(table).values({ id: String(Math.random()) }),
         }),

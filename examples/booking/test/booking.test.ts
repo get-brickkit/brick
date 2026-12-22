@@ -1,12 +1,11 @@
 import "../_brick/services.gen";
 import { describe, expect, it } from "bun:test";
-import type { ClientIp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Clock, type Context, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { bookingApp } from "../src/booking-app";
 import { Email, EmailUnavailable, type Message } from "../src/email";
-import { adminKey } from "../src/secrets";
 import { book } from "../src/services/scheduling/actions/book.action";
 import { cancel } from "../src/services/scheduling/actions/cancel.action";
 import { database } from "../src/services/scheduling/scheduling.service";
@@ -70,7 +69,7 @@ interface Tools {
 type Needs = TestApp | Context.Service.Identifier<typeof database.Database>;
 
 /** The tests stand in for a proxy that sets `x-real-ip`. The app itself counts by the socket peer. */
-const proxyHeader: ClientIp = ({ request }) =>
+const proxyHeader: Brick.ClientIp = ({ request }) =>
   request.headers.get("x-real-ip") ?? undefined;
 
 const session = <E>(
@@ -97,7 +96,7 @@ const session = <E>(
       const tomorrow = startOfDay(yield* Clock.currentTimeMillis) + DAY;
       yield* TestClock.setTime(tomorrow + 8 * HOUR);
       const bookingDay = tomorrow + DAY;
-      const admin = client(fetch, { "x-admin-key": adminKey.require() });
+      const admin = client(fetch, { "x-admin-key": process.env.ADMIN_KEY! });
       const introCall = Effect.gen(function* () {
         const ada = yield* admin.post("/host", {
           name: "Ada",
@@ -131,7 +130,7 @@ const session = <E>(
         TestApp.layer({
           ...options,
           ...(behindProxy && { clientIp: proxyHeader }),
-          events: { ...options.events, dispatch: { timer: false } },
+          events: { dispatch: { timer: false } },
         }),
       ),
     ),

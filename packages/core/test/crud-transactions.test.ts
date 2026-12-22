@@ -2,14 +2,7 @@ import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Logger } from "effect";
-import {
-  BadRequest,
-  Unauthorized,
-  type AnyMiddleware,
-  crud,
-  generateOpenApiSpec,
-  defineMiddleware,
-} from "../src";
+import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
 const records = sqliteTable("records", {
@@ -28,14 +21,14 @@ const ddl = [
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
 /** Resolves the caller from the `x-user` header. */
-const Signed = defineMiddleware({
+const Signed = Brick.Middleware({
   provides: Actor,
-  error: Unauthorized,
+  error: Brick.Unauthorized,
   resolve: ({ request }) => {
     const id = request.headers.get("x-user");
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
 const as = (id: string) => ({
@@ -44,14 +37,14 @@ const as = (id: string) => ({
 
 function fixture(options: Record<string, unknown> = {}) {
   const { middleware, ...crudOptions } = options as {
-    middleware?: readonly AnyMiddleware[];
+    middleware?: readonly Brick.AnyMiddleware[];
   };
   const base = sqliteFixture(
     { records, audit },
     ddl,
     middleware && { middleware },
   );
-  const notes: any = crud(base.service, {
+  const notes: any = Brick.crud(base.service, {
     name: "note",
     table: audit,
     access: "public",
@@ -59,7 +52,7 @@ function fixture(options: Record<string, unknown> = {}) {
     // A hook makes the nested create open its own (joined) transaction.
     hooks: { beforeCreate: () => Effect.void },
   });
-  const resource: any = crud(base.service, {
+  const resource: any = Brick.crud(base.service, {
     name: "record",
     table: records,
     access: "public",
@@ -137,7 +130,7 @@ test("a failing before hook or write fires no afterCommit and keeps nothing", as
         Effect.gen(function* () {
           yield* tx.insert(audit).values({ note: "before" });
           if (data.name === "refused")
-            yield* new BadRequest({ message: "refused" });
+            yield* new Brick.BadRequest({ message: "refused" });
         }),
       afterCommit: ({ operation }: any) =>
         Effect.sync(() => void committed.push(operation)),
@@ -380,7 +373,7 @@ test("bulk operations are off unless enabled", () => {
   const f = fixture({ operations: {} });
   expect("bulkCreate" in f.resource).toBe(false);
   expect(typeof f.resource.create.run).toBe("function");
-  const spec = generateOpenApiSpec({ services: [f.service] });
+  const spec = Brick.generateOpenApiSpec({ services: [f.service] });
   expect(Object.keys(spec.paths)).not.toContain(
     `/api/${f.service.name}/record/bulk-create`,
   );

@@ -37,22 +37,20 @@ The last line deletes the template's `todos` service and its migrations, because
 The app needs two settings from the environment: where Redis is, and which proxies may tell it the client's address. Both are optional. This app has no database, so replace the template's `src/secrets.ts` with them:
 
 ```ts title="src/secrets.ts"
-import { defineSecret } from "@brickkit/core";
+import { Config, Schema } from "effect";
 
-// The only place that reads the environment. The app checks every secret at startup.
+// The only place that reads the environment.
 
 // Empty counts in this process's memory. Set it when more than one process serves the app.
-export const redisUrl = defineSecret("REDIS_URL")
-  .default("")
-  .validate(
-    (url) =>
-      url === "" || /^rediss?:\/\//.test(url) || "must be a redis:// URL",
-  );
+export const redisUrl = Config.schema(
+  Schema.String.check(Schema.isPattern(/^rediss?:\/\//)),
+  "REDIS_URL",
+).pipe(Config.withDefault(""));
 
 // The addresses of your own proxies, comma separated. Empty trusts no header.
-export const trustedProxies = defineSecret("TRUSTED_PROXIES")
-  .default("")
-  .transform(
+export const trustedProxies = Config.String("TRUSTED_PROXIES").pipe(
+  Config.withDefault(""),
+  Config.map(
     (list) =>
       new Set(
         list
@@ -60,10 +58,11 @@ export const trustedProxies = defineSecret("TRUSTED_PROXIES")
           .map((ip) => ip.trim())
           .filter(Boolean),
       ),
-  );
+  ),
+);
 ```
 
-A typo such as `REDIS_URL=localhost:6379` stops the app at startup with `Invalid value for secret "REDIS_URL"`, instead of on the first limited call.
+A typo such as `REDIS_URL=localhost:6379` stops the app when it loads, instead of on the first limited call.
 
 ## Say who the caller is
 
@@ -72,7 +71,7 @@ A per-user limit needs to know the user. In Brick that is a middleware that reso
 This one reads `Authorization: Bearer <user id>` and believes it, which keeps the guide about rate limits. It is not authentication, and the comment says so, so it survives a copy and paste:
 
 ```ts title="src/auth.ts"
-import { defineMiddleware, Unauthorized } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Context, Effect } from "effect";
 
 export interface User {
@@ -83,13 +82,13 @@ export class Actor extends Context.Service<Actor, User>()("app/Actor") {}
 
 // A stand-in that trusts "Bearer <user id>" as it is, so anyone can claim any id.
 // Never deploy this: replace `resolve` with your session lookup first.
-export const Authenticated = defineMiddleware({
+export const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
     const id = request.headers.get("authorization")?.replace(/^Bearer /, "");
     return id
       ? Effect.succeed({ id })
-      : Effect.fail(new Unauthorized({ message: "Sign in first" }));
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" }));
   },
   identity: (user) => ({ id: user.id }),
 });
@@ -98,10 +97,10 @@ export const Authenticated = defineMiddleware({
 Every action of the service runs this middleware first:
 
 ```ts title="src/services/bookings/bookings.service.ts"
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { Authenticated } from "../../auth";
 
-export const bookings = defineService("bookings", {
+export const bookings = Brick.Service("bookings", {
   middleware: [Authenticated],
 });
 ```
@@ -169,12 +168,12 @@ By default the address is the TCP peer. Behind a load balancer, that is the load
 That header is just text, though. If the app believes it from anyone, a client can send a new `x-real-ip` on every call and never hit the IP limit. So read it only when the request comes straight from an address in `TRUSTED_PROXIES`:
 
 ```ts title="src/client-ip.ts"
-import type { ClientIp } from "@brickkit/core";
+import type * as Brick from "@brickkit/core";
 
 // Reads x-real-ip only when the request comes straight from one of your proxies.
 // The proxy must overwrite that header, never append to what the client sent.
 export const clientIpBehind =
-  (trusted: ReadonlySet<string>): ClientIp =>
+  (trusted: ReadonlySet<string>): Brick.ClientIp =>
   ({ request, peer }) => {
     // Bun reports an IPv4 peer as ::ffff:10.0.0.2.
     const from = peer?.replace(/^::ffff:/, "");
@@ -210,19 +209,24 @@ export {};
 The app picks the store from `REDIS_URL` and the client address from `TRUSTED_PROXIES`:
 
 ```ts title="src/app.ts"
-import { brick, defineStorage, memory, redis } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
 import "../_brick/services.gen";
 import { clientIpBehind } from "./client-ip";
 import { redisUrl, trustedProxies } from "./secrets";
 import { bookings } from "./services/bookings/bookings.service";
 
-const url = redisUrl.require();
+// The app is built from these two, so read them as the module loads.
+const url = Effect.runSync(redisUrl);
+const proxies = Effect.runSync(trustedProxies);
 
-export default brick({
+export default Brick.App({
   services: [bookings],
   // The rate limit counters. Several processes share one count only in Redis.
-  storage: defineStorage({ driver: url ? redis({ url }) : memory() }),
-  clientIp: clientIpBehind(trustedProxies.require()),
+  storage: Brick.Storage({
+    driver: url ? Brick.redis({ url }) : Brick.memory(),
+  }),
+  clientIp: clientIpBehind(proxies),
 });
 ```
 
@@ -284,7 +288,7 @@ A test should not wait 60 seconds. `TestApp.layer` runs the app on Effect's `Tes
 
 ```ts title="src/services/bookings/actions/book.test.ts"
 import { expect, test } from "bun:test";
-import { defineStorage, memory } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
@@ -335,7 +339,7 @@ test("a user gets 3 bookings a minute, then 429 until the window ends", async ()
         TestApp.layer({
           services: [bookings],
           // A memory count follows TestClock. Redis keeps its own time.
-          storage: defineStorage({ driver: memory() }),
+          storage: Brick.Storage({ driver: Brick.memory() }),
         }),
       ),
     ),
@@ -371,4 +375,4 @@ bun test
 
 - [Rate limits](/docs/rate-limits) covers every `per` option and the error body.
 - [Authentication](/docs/authentication) replaces the stand-in middleware with a real session lookup.
-- [Configuration and secrets](/docs/configuration-and-secrets) covers `defineSecret` and how tests override a value.
+- [Configuration and secrets](/docs/configuration-and-secrets) covers Effect `Config` and how tests set a value.

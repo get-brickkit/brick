@@ -1,9 +1,9 @@
-import { defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { desc } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { notes } from "./schema";
 
-export const notesService = defineService("notes");
+export const notesService = Brick.Service("notes");
 
 export const create = notesService.action({
   name: "create",

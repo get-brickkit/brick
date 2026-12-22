@@ -1,16 +1,15 @@
-import { defineDatabase, defineService } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
 import { databaseUrl } from "../../secrets";
 import { todos } from "./resources/todo/todos.table";
 import { outbox } from "./tables/outbox.table";
 import { todoEvents } from "./todos.events";
 
-export const database = defineDatabase({
-  name: "main",
-  postgres: databaseUrl.require(),
+export const database = Brick.Database("main", {
+  postgres: databaseUrl,
   tables: { todos, outbox },
 });
 
-export const todosService = defineService("todos", {
+export const todosService = Brick.Service("todos", {
   database,
   events: todoEvents,
 });

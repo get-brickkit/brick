@@ -18,7 +18,7 @@ export type CorsOrigin =
   | readonly string[]
   | ((origin: string, request: Request) => boolean);
 
-/** `brick({ cors })`: an origin rule, or the rule plus `credentials`. */
+/** `Brick.App({ cors })`: an origin rule, or the rule plus `credentials`. */
 export type CorsOptions =
   | CorsOrigin
   | {
@@ -31,7 +31,7 @@ export type CorsOptions =
 const METHODS = "GET, POST, PUT, PATCH, DELETE";
 
 /**
- * What `brick({ cors })` does with a request: the headers to add to its
+ * What `Brick.App({ cors })` does with a request: the headers to add to its
  * response, and, for a preflight, the response to give instead of routing. An
  * origin that doesn't match gets no `Access-Control-Allow-Origin`, so the
  * browser blocks it; origins are compared exactly and never reflected unless
