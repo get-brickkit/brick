@@ -262,6 +262,41 @@ describe("the scope of a request", () => {
     expect(events).toEqual(["open stream", "chunk", "close stream"]);
   });
 
+  it.each([
+    ["the request logger throws", () => ({ ok: true }), true],
+    [
+      "the request logger throws before a stream is sent",
+      () => new Response(new ReadableStream()),
+      true,
+    ],
+    ["no response can be made", () => Response.error(), false],
+  ])("closes when %s", async (_, answer, broken) => {
+    const kept = Brick.Service("kept");
+    kept.action({
+      name: "read",
+      method: "GET",
+      execute: () => Effect.map(opened("read"), answer),
+    });
+    const app = track(
+      Brick.App({
+        services: [kept],
+        requestLogging: {
+          logger: () => {
+            if (broken) throw new Error("no disk");
+          },
+        },
+      }),
+    );
+    await app.start();
+    events.length = 0;
+    const response = await app.fetch(
+      new Request("http://localhost/api/kept/read"),
+    );
+    expect(response.status).toBe(500);
+    await Bun.sleep(1);
+    expect(events).toEqual(["open read", "close read"]);
+  });
+
   it("closes, and interrupts the call, when the client leaves", async () => {
     const left = Brick.Service("left");
     const seen: string[] = [];

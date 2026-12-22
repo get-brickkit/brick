@@ -1826,32 +1826,36 @@ export function createApp(
           )
         : exchange(web, respond, toAnswer),
     );
-    const send = (exit: Exit.Exit<Answer>) => {
-      const answer = Exit.isSuccess(exit) ? exit.value : unanswered(exit.cause);
-      if (Exit.isSuccess(exit)) logRequest(web, answer.status, started);
-      if (!isPlain(answer) && answer.body._tag === "Stream")
-        // The body outlives the call, and closes the scope when it ends.
-        return HttpServerResponse.toWeb(
+    const finish = (exit: Exit.Exit<Answer>) => {
+      let ended: Exit.Exit<unknown> | undefined = exit;
+      try {
+        const answer = Exit.isSuccess(exit)
+          ? exit.value
+          : unanswered(exit.cause);
+        if (Exit.isSuccess(exit)) logRequest(web, answer.status, started);
+        if (isPlain(answer))
+          return new Response(answer.text, {
+            status: answer.status,
+            headers: answer.headers,
+          });
+        if (answer.body._tag !== "Stream")
+          return HttpServerResponse.toWeb(answer);
+        const streamed = HttpServerResponse.toWeb(
           Effect.runSyncWith(context)(
             Effect.sync(() => HttpEffect.scopeTransferToStream(answer)),
           ),
           { context, signal: web.signal },
         );
-      const closing = Scope.closeUnsafe(scope, exit);
-      if (closing) Effect.runFork(closing);
-      return isPlain(answer)
-        ? new Response(answer.text, {
-            status: answer.status,
-            headers: answer.headers,
-          })
-        : HttpServerResponse.toWeb(answer);
-    };
-    const finish = (exit: Exit.Exit<Answer>) => {
-      try {
-        return send(exit);
+        // The body outlives the call, and closes the scope when it ends.
+        ended = undefined;
+        return streamed;
       } catch (error) {
         // A request logger that throws, or a status no response can have.
+        ended = Exit.die(error);
         return HttpServerResponse.toWeb(unanswered(Cause.die(error)));
+      } finally {
+        const closing = ended && Scope.closeUnsafe(scope, ended);
+        if (closing) Effect.runFork(closing);
       }
     };
     const exit = fiber.pollUnsafe();
