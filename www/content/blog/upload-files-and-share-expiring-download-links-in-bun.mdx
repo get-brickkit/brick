@@ -50,21 +50,17 @@ export const filesDir = Config.String("FILES_DIR").pipe(
 
 ## Add the file storage
 
-`Brick.Storage` with the `s3()` driver gives you a file storage handle. With `local`, it writes to a folder instead of S3, with the same checks. The `Files` class lets actions read the handle from the app's layer, so a test could swap it.
+`Brick.Files` names a place for files, and the `s3()` driver says where that is. With `local`, it writes to a folder instead of S3, with the same checks.
 
 ```ts title="src/files.ts"
 import * as Brick from "@brickkit/core";
-import { Context, Effect } from "effect";
+import { Effect } from "effect";
 import { filesDir } from "./secrets";
 
-export const files = Brick.Storage({
+export const files = Brick.Files("documents", {
   // The driver is picked as the module loads, so read the folder there.
   driver: Brick.s3({ local: Effect.runSync(filesDir) }),
 });
-
-export class Files extends Context.Service<Files, Brick.FileStorage>()(
-  "app/Files",
-) {}
 ```
 
 The storage never takes a path from you. `put` generates a UUID, `url`, `get` and `delete` take that ID, and every call goes through `in(tenant)`. A `../`, a pasted URL or another tenant's ID resolves to a file that doesn't exist. I like that a lot. Path traversal bugs in upload code are a classic, and here there is nothing to traverse.
@@ -155,15 +151,17 @@ export const apiKey = Brick.Middleware({
 ```ts title="src/services/documents/documents.service.ts"
 import * as Brick from "@brickkit/core";
 import { apiKey } from "./api-key";
+import { files } from "../../files";
 import { database } from "./database";
 
 export const documentsService = Brick.Service("documents", {
   database,
   middleware: [apiKey],
+  files: [files],
 });
 ```
 
-Every action of the service now runs the middleware, and reads the caller with `yield* Caller`.
+Every action of the service now runs the middleware, and reads the caller with `yield* Caller`. `files` lists the files its actions use. An action that uses others doesn't compile.
 
 ## Validate the upload
 
@@ -172,7 +170,7 @@ Every action of the service now runs the middleware, and reads the caller with `
 ```ts title="src/services/documents/actions/upload.action.ts"
 import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
-import { Files } from "../../../files";
+import { files } from "../../../files";
 import { Caller } from "../api-key";
 import { documentsService } from "../documents.service";
 import { documents } from "../tables/documents.table";
@@ -193,7 +191,7 @@ export const upload = documentsService.action({
   output: Schema.Struct({ id: Schema.String, size: Schema.Number }),
   execute: function* ({ input, ctx }) {
     const { ownerId } = yield* Caller;
-    const stored = yield* (yield* Files).in(ownerId).put(input.file);
+    const stored = yield* files.in(ownerId).put(input.file);
     yield* ctx.db.insert(documents).values({
       id: stored.id,
       ownerId,
@@ -218,7 +216,7 @@ Bun takes a file's type from the extension of its file name, not from the bytes.
 import * as Brick from "@brickkit/core";
 import { and, eq } from "drizzle-orm";
 import { Clock, Schema } from "effect";
-import { Files } from "../../../files";
+import { files } from "../../../files";
 import { Caller } from "../api-key";
 import { documentsService } from "../documents.service";
 import { documents } from "../tables/documents.table";
@@ -248,7 +246,7 @@ export const shareLink = documentsService.action({
     if (!document)
       return yield* new Brick.NotFound({ message: "No such document" });
     const expiresInMs = input.minutes * 60_000;
-    const url = yield* (yield* Files)
+    const url = yield* files
       .in(ownerId)
       .url(document.id, { expiresInMs, download: document.name });
     const now = yield* Clock.currentTimeMillis;
@@ -276,13 +274,12 @@ import "../src/services/documents/tables/keys.table";
 export {};
 ```
 
-The entry applies the migrations, provides `Files` in the layer, and passes the storage to `files`, so the app serves its local links at `/_brick/files`:
+The entry applies the migrations. The app serves the signed links of local files at `/_brick/files` by itself, because the service lists the files:
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import "../_brick/services.gen";
-import { Files, files } from "./files";
 import { database } from "./services/documents/database";
 import { documentsService } from "./services/documents/documents.service";
 
@@ -293,9 +290,7 @@ const Migrated = Layer.effectDiscard(
 
 export const appOptions = {
   services: [documentsService],
-  layer: Layer.mergeAll(Migrated, Layer.succeed(Files, files)),
-  // Serves the signed links of local files at /_brick/files.
-  files: [files],
+  layer: Migrated,
   // shortcut: memory() counts the rate limits in one process and resets on restart.
   // With several processes, use redis() with a REDIS_URL from src/secrets.ts.
   storage: Brick.Storage({ driver: Brick.memory() }),
@@ -444,21 +439,17 @@ export const s3Bucket = Config.String("S3_BUCKET").pipe(Config.withDefault(""));
 
 ```ts title="src/files.ts"
 import * as Brick from "@brickkit/core";
-import { Context, Effect } from "effect";
+import { Effect } from "effect";
 import { filesDir, s3Bucket } from "./secrets";
 
 // The driver is picked as the module loads, so read the bucket there.
 const bucket = Effect.runSync(s3Bucket);
 
-export const files = Brick.Storage({
+export const files = Brick.Files("documents", {
   driver: bucket
     ? Brick.s3({ bucket })
     : Brick.s3({ local: Effect.runSync(filesDir) }),
 });
-
-export class Files extends Context.Service<Files, Brick.FileStorage>()(
-  "app/Files",
-) {}
 ```
 
 The driver uses the S3 client built into Bun, and reads the credentials from the `S3_*` or `AWS_*` environment variables, such as `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `S3_REGION`. For R2 or MinIO, pass `endpoint` too. The actions don't change. `url` now returns a presigned S3 URL that the browser downloads from directly, with the same expiry.

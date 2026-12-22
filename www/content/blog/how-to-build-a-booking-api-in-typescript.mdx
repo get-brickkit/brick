@@ -29,7 +29,7 @@ bunx @brickkit/cli new my-app
 cd my-app
 ```
 
-To start from the finished code instead, run `bunx @brickkit/cli new my-app --example booking`.
+The [booking example](/examples/booking) is a finished app built the same way.
 
 The template ships a `todos` service. Delete it and its migrations, because the booking service replaces it:
 
@@ -37,12 +37,14 @@ The template ships a `todos` service. Delete it and its migrations, because the 
 rm -rf src/services/todos drizzle
 ```
 
-The template keeps the one place that reads the environment in `src/secrets.ts`. The database file comes from there, and `.env.test` sets it to `:memory:` for tests. Add an admin key next to it. Whoever holds it creates and edits hosts and event types:
+The template declares the app's environment variables in one file, `src/secrets.ts`. The database file comes from there, and `.env.test` sets it to `:memory:` for tests. Add an admin key next to it. Whoever holds it creates and edits hosts and event types:
 
 ```ts title="src/secrets.ts"
 import { Config, Schema } from "effect";
 
-// The only place that reads the environment.
+// Every environment variable of the app. Give each one to the Brick option that needs
+// it, or list it in the `config` of the service that reads it as `ctx.config`. The app
+// then checks them all when it starts.
 export const databasePath = Config.String("DATABASE_PATH").pipe(
   Config.withDefault("app.db"),
 );
