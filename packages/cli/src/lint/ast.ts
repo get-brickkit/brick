@@ -17,7 +17,7 @@ export interface RuleContext {
   cwd?: string;
   settings?: { brick?: Partial<BrickSettings> };
   options?: unknown[];
-  sourceCode: { getText(node?: Node): string };
+  sourceCode: { getText(node?: Node): string; scopeManager?: Node };
   report(descriptor: {
     node: Node;
     message: string;
@@ -67,6 +67,8 @@ export interface BrickSettings {
   services: string;
   entry: string;
   generated: string;
+  /** The variables Brick checks at startup, for `declared-config`, which `brick lint` runs on the bundled app. */
+  listedConfig?: string[];
 }
 
 /** Browser code folder, which may import only the client and the contract. */

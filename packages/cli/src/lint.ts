@@ -1,12 +1,20 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, relative, resolve, sep } from "node:path";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type * as Brick from "@brickkit/core";
 import { isCrudEvent } from "./protocol";
 import { loadBrickApp } from "./app-entry";
 import type { LoadedConfig } from "./config";
 import { APP_RULES, type Severity } from "./lint/presets";
 import { projectRules } from "./lint/project";
-import { serviceFolders } from "./lint/ast";
+import { serviceFolders, type BrickSettings } from "./lint/ast";
 import { runFileRules, type LintMessage } from "./lint/run";
 import {
   DEFINITION_EXTENSIONS,
@@ -22,6 +30,7 @@ const SOURCE = new Bun.Glob(
 );
 
 interface AppCheck {
+  settings: BrickSettings;
   root: string;
   entry: string;
   services: string;
@@ -48,6 +57,7 @@ export async function runLint(options: {
     if (project.file) await writeServiceManifest(project);
     messages.push(
       ...(await checkApp({
+        settings,
         root,
         entry,
         services,
@@ -112,6 +122,7 @@ const APP_CHECKS: Record<(typeof APP_RULES)[number], AppRule> = {
   // Startup refuses duplicate names, so checkApp reports it when the app loads.
   "unique-names": () => {},
   "declared-events": declaredEvents,
+  "declared-config": declaredConfig,
   "test-colocated": testColocated,
 };
 
@@ -288,6 +299,74 @@ function declaredEvents(check: AppCheck, app: Brick.App, add: Add) {
           );
     }
   }
+}
+
+/** The variables Brick checks at startup, asked of the app's own core. `undefined` when that is too old to say. */
+async function listedConfig(check: AppCheck, app: Brick.App) {
+  try {
+    const host: typeof import("@brickkit/core/host") = await import(
+      Bun.resolveSync("@brickkit/core/host", dirname(check.entry))
+    );
+    return host.needsOf(app).configs.flatMap(host.configNames);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Bundles the app, so that one file holds each `Config` with all that uses it, and lints that file. */
+async function declaredConfig(check: AppCheck, app: Brick.App, add: Add) {
+  const listed = await listedConfig(check, app);
+  if (!listed) return;
+  const bundle = await Bun.build({
+    entrypoints: [check.entry],
+    root: check.root,
+    target: "bun",
+    packages: "external",
+    sourcemap: "external",
+    // Bun would pick a side of `NODE_ENV === "production" ? Live : Dev`, and what depends on it is not certain.
+    define: {
+      "process.env.NODE_ENV": "process.env.NODE_ENV",
+      "process.env.BUN_ENV": "process.env.BUN_ENV",
+    },
+    throw: false,
+  });
+  const [output] = bundle.outputs;
+  if (!bundle.success || !output?.sourcemap) return;
+  const directory = mkdtempSync(join(tmpdir(), "brick-lint-app-"));
+  let names: Set<string>;
+  try {
+    const file = join(directory, "app.js");
+    writeFileSync(file, await output.text());
+    const messages = runFileRules({
+      root: check.root,
+      rules: { "brick/declared-config": "warn" },
+      settings: { ...check.settings, listedConfig: listed },
+      file,
+    });
+    names = new Set(
+      messages
+        .filter(({ rule }) => rule === "brick/declared-config")
+        .map(({ message }) => message),
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+  if (names.size === 0) return;
+  const { sources } = (await output.sourcemap.json()) as { sources: string[] };
+  const bundled = new Set(sources.map((source) => resolve(source)));
+  const files = sourceFiles(check).filter((file) => bundled.has(file));
+  for (const name of names)
+    for (const file of files) {
+      const source = readFileSync(file, "utf8");
+      const at = source.search(new RegExp(`(["'\`])${RegExp.escape(name)}\\1`));
+      if (at === -1) continue;
+      add(
+        file,
+        `The app reads ${name}, but its check at startup does not know of it. List this Config in \`Brick.App({ config })\`, or in the \`config\` of the service or plugin that reads it.`,
+        lineOf(source, at),
+      );
+      break;
+    }
 }
 
 function testColocated(check: AppCheck, _app: Brick.App, add: Add) {

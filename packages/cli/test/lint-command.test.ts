@@ -299,3 +299,95 @@ it("says it skipped the app rules when there is no config and no src/app.ts", as
   );
   expect(result.code).toBe(0);
 });
+
+/** An app whose mailer reads a Config that no service lists, and a script that reads one too. */
+const MAIL_APP = {
+  ...BASE,
+  "src/app.ts": `import * as Brick from "@brickkit/core";
+import { Mailer } from "@/mailer";
+import * as settings from "./settings";
+import { billing } from "./services/billing/billing.service";
+
+export default Brick.App({ services: [billing], layer: Mailer.layer, requestLogging: Boolean(settings.region) });
+`,
+  "tsconfig.json": `{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n`,
+  "src/settings.ts": `import { Config } from "effect";
+
+export const mailKey = Config.Redacted("LINT_MAIL_KEY");
+export const region = Config.String("LINT_REGION");
+`,
+  "src/mailer.ts": `import { Context, Effect, Layer, Redacted } from "effect";
+import { mailKey, region } from "./settings";
+
+export class Mailer extends Context.Service<Mailer, { readonly key: string }>()("Mailer") {
+  static readonly layer: Layer.Layer<Mailer, unknown> = Layer.effect(Mailer)(
+    Effect.gen(function* () {
+      yield* Effect.log(yield* region);
+      return { key: Redacted.value(yield* mailKey) };
+    }),
+  );
+}
+`,
+  "scripts/seed.ts": `import { Config, Effect } from "effect";
+
+await Effect.runPromise(Effect.gen(function* () { yield* Config.String("LINT_MAIL_KEY"); yield* Config.String("LINT_SEED"); }));
+`,
+  [`${S}/billing/billing.service.ts`]: `import * as Brick from "@brickkit/core";
+import { region } from "../../settings";
+
+const shared = { region };
+export const billing = Brick.Service("billing", { config: { ...shared } });
+`,
+};
+
+it("reports a Config the app needs and Brick is not given, where it is declared", async () => {
+  const found = await lint(await project(MAIL_APP));
+  expect(found.stderr).toBe("");
+  expect(found.stdout).toBe(
+    "src/settings.ts:3:1  warning  The app reads LINT_MAIL_KEY, but its check at startup does not know of it. List this Config in `Brick.App({ config })`, or in the `config` of the service or plugin that reads it.  brick/declared-config\n\n✖ 1 problem (0 errors, 1 warning)\n",
+  );
+  expect(found.code).toBe(0);
+
+  for (const [file, before, after] of [
+    [
+      "src/app.ts",
+      "layer: Mailer.layer",
+      "layer: Mailer.layer, config: { key: settings.mailKey }",
+    ],
+    [`${S}/billing/billing.service.ts`, "{ region }", "{ region, mailKey }"],
+  ] as const) {
+    const source = (MAIL_APP as Record<string, string>)[file]!;
+    const fixed = await lint(
+      await project({ ...MAIL_APP, [file]: source.replaceAll(before, after) }),
+    );
+    expect(fixed.stdout).toContain("No lint problems");
+  }
+});
+
+it("reports the same Config from a folder inside the project", async () => {
+  const root = await project({
+    "brick.config.ts": "export default {};\n",
+    ...MAIL_APP,
+  });
+  const found = await lint(join(root, "src"));
+  expect(found.stdout).toContain("The app reads LINT_MAIL_KEY");
+});
+
+// The bundler would keep one side of each, and make a layer for some environments look like one for all.
+it.each(["NODE_ENV", "BUN_ENV"])(
+  "does not report a Config of a layer that %s picks",
+  async (name) => {
+    const picked = await lint(
+      await project({
+        ...MAIL_APP,
+        "src/app.ts": MAIL_APP["src/app.ts"]
+          .replace(
+            "layer: Mailer.layer",
+            `layer: process.env.${name} !== "production" ? Mailer.layer : Layer.empty as never`,
+          )
+          .replace("import", `import { Layer } from "effect";\nimport`),
+      }),
+    );
+    expect(picked.stdout).toContain("No lint problems");
+  },
+);
