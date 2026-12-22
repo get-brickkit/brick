@@ -332,7 +332,11 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
         (messages) =>
           Effect.gen(function* () {
             for (const { body } of yield* Stream.runCollect(messages))
-              if (body.reason === "fire")
+              // Not one that a deploy has removed since.
+              if (
+                body.reason === "fire" &&
+                needs.schedules.some(({ name }) => name === body.schedule)
+              )
                 yield* fire(body.schedule, new Date(body.at));
             yield* run(drainDue).pipe(logged("The queue's drain failed"));
             yield* settle;
