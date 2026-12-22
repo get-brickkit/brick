@@ -33,12 +33,12 @@ The rules come in two kinds:
 
 A preset is a set of rules with their severity. `recommended` is on when `lint.presets` is not set.
 
-| Preset        | Turns on                                                                                      |
-| :------------ | :-------------------------------------------------------------------------------------------- |
-| `recommended` | The bug and security rules. `idempotent-listener` and `public-rate-limit` are warnings.       |
-| `layout`      | The project structure rules, and `single-app-entry`.                                          |
-| `strict`      | `recommended`, plus the style, docs, and test rules.                                          |
-| `plugin`      | The rules for a plugin package: `plugin-manifest`, `explicit-access`, `description-required`. |
+| Preset        | Turns on                                                                                                    |
+| :------------ | :---------------------------------------------------------------------------------------------------------- |
+| `recommended` | The bug and security rules. `declared-config`, `idempotent-listener`, and `public-rate-limit` are warnings. |
+| `layout`      | The project structure rules, and `single-app-entry`.                                                        |
+| `strict`      | `recommended`, plus the style, docs, and test rules.                                                        |
+| `plugin`      | The rules for a plugin package: `plugin-manifest`, `explicit-access`, `description-required`.               |
 
 Set presets, single rules, and ignored files in [`brick.config.ts`](/docs/cli/config):
 
@@ -296,6 +296,41 @@ const ordersService = Brick.Service("orders", {
 // Flagged: Action "orders.ship" emits "orders.shiped", which is not in orders's event catalog.
 ordersService.action({ name: "ship", emits: ["orders.shiped"] /* ... */ });
 ```
+
+### declared-config
+
+An app rule. Every `Config` that the app needs is in the `config` of the app, a service or a plugin, or in an option of Brick such as `postgres`. The app [checks those at startup](/docs/configuration-and-secrets#the-app-checks-its-config-at-startup). A variable that only a layer, a middleware, or a handler reads is not in that check, so a missing value can surface on the first request. On Cloudflare such a variable is not bound to the Worker at all.
+
+```ts nocheck="a code sample a rule flags, with names it does not define"
+export const mailKey = Config.Redacted("MAIL_KEY");
+
+const MailerLive = Layer.effect(Mailer)(
+  Effect.gen(function* () {
+    const key = yield* mailKey;
+    return makeMailer(key);
+  }),
+);
+
+// Flagged: The app reads MAIL_KEY, but its check at startup does not know of it.
+export default Brick.App({ services: [accounts], layer: MailerLive });
+
+// Fix: list it on the app. The layer stays as it is. What a handler reads goes in the `config` of its service.
+export default Brick.App({
+  services: [accounts],
+  layer: MailerLive,
+  config: { mailKey },
+});
+```
+
+The rule bundles the entry and follows each `Config` from the code that reads it to `Brick.App`. It reports a variable only when the app surely needs it, and says nothing about these:
+
+- A `Config` with `withDefault` or `option`. On Cloudflare, list it too, or a value you set does not reach the Worker.
+- A read under a condition, a read that recovers from a failure, and a layer that the app picks with a condition, such as one for production alone.
+- A read that goes through a function the rule does not know, such as a helper from another package.
+- A variable name that is built at run time, or changed by `Config.nested`.
+- A `Config` that nothing in the app uses, or that only a test or a script outside the app reads.
+- A layer given outside `Brick.App`, such as the `layer` of a Cloudflare Worker, or one provided to `Brick.layer(app)`.
+- An app that imports `ConfigProvider`, because a layer may then get the value from there.
 
 ### idempotent-listener
 
