@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 import { Worker } from "../src/cloudflare";
@@ -57,7 +58,11 @@ describe("a Worker refuses at deploy", () => {
         'the database "shop" caches reads',
       );
     checkCache("shop", { origin, caching: { disabled: true } });
-    // One that was looked up says nothing about its cache.
-    checkCache("shop", undefined);
+    // One that another stack or the dashboard made says nothing about its cache.
+    for (const { Props } of [
+      Cloudflare.Hyperdrive.Connection.lookup({ name: "shared" }),
+      Effect.runSync(Cloudflare.Hyperdrive.Connection.ref("ShopDb")),
+    ])
+      checkCache("shop", Props);
   });
 });

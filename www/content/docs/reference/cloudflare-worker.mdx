@@ -103,10 +103,10 @@ One object has limits:
 
 ## Errors at deploy
 
-| Message starts with                                                   | Cause                                                                                           |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `Missing required config:`                                            | A variable of the app's `config` is not in the environment. Lists them all.                     |
-| `Brick: the schedule '…' cannot be a Cloudflare Cron Trigger:`        | See [Schedules](#schedules).                                                                    |
-| `Brick: the database "…" of the service "…" opens its own connection` | The database has a URL. Use `engine: "postgres"` without one.                                   |
-| `Brick: the Hyperdrive connection of the database "…" caches reads`   | Give the connection `caching: { disabled: true }`. One from `Connection.lookup` is not checked. |
-| `Brick: recoverAfter must be`                                         | It is 0, or longer than 12 hours.                                                               |
+| Message starts with                                                   | Cause                                                                                                               |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `Missing required config:`                                            | A variable of the app's `config` is not in the environment. Lists them all.                                         |
+| `Brick: the schedule '…' cannot be a Cloudflare Cron Trigger:`        | See [Schedules](#schedules).                                                                                        |
+| `Brick: the database "…" of the service "…" opens its own connection` | The database has a URL. Use `engine: "postgres"` without one.                                                       |
+| `Brick: the Hyperdrive connection of the database "…" caches reads`   | Give the connection `caching: { disabled: true }`. One from `Connection.lookup` or `Connection.ref` is not checked. |
+| `Brick: recoverAfter must be`                                         | It is 0, or longer than 12 hours.                                                                                   |

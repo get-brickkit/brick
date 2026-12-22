@@ -93,8 +93,8 @@ const OUTAGE_SECONDS = 30;
 
 /**
  * Hyperdrive caches reads unless told not to, and then a page shows old data after
- * a write, and the outbox seems to have no retry due. One that was looked up has no
- * `props` to check.
+ * a write, and the outbox seems to have no retry due. One from `Connection.lookup` or
+ * `Connection.ref` passes: each of its props is a value known only at deploy.
  *
  * @throws When it caches.
  */
@@ -102,7 +102,7 @@ export const checkCache = (
   name: string,
   props: Cloudflare.Hyperdrive.Connection["Props"] | undefined,
 ) => {
-  if (props && props.caching?.disabled !== true)
+  if (props && !props.caching?.disabled)
     throw new Error(
       `Brick: the Hyperdrive connection of the database "${name}" caches reads, so an app would read what was there up to a minute ago, and a retry could be missed. Give it caching: { disabled: true }.`,
     );
